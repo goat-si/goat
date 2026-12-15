@@ -407,3 +407,36 @@ fn a_config_out_of_range_is_refused() {
     }
     assert_eq!(default_conversation_cache_config().drain_budget_ms, 20);
 }
+
+#[test]
+fn sealed_roster_survives_reopen_and_removal_preserves_the_thread() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (cache, _) = cache_in(dir.path());
+    let roster = format!(r#"["bot-roster",1,"a","{}"]"#, "a".repeat(64));
+    let thread = r#"["a","bot-roster"]"#;
+    let at = 1_797_000_000_000;
+    for op in [
+        baseline(&roster, at, "sealed"),
+        baseline(thread, 2, "thread"),
+    ] {
+        cache.write(1, CacheWriteClass::Optional, op).expect("save");
+    }
+    cache.did_enter_background();
+    assert_eq!(cache.open_connection_count(), 0);
+    cache.will_enter_foreground();
+    cache.did_become_active();
+    assert_eq!(stored(&cache, &roster), Some((at, "sealed".into())));
+    cache
+        .write(
+            cache.generation(),
+            CacheWriteClass::Essential,
+            CacheWriteOp::RemoveScope {
+                scope: roster.clone(),
+            },
+        )
+        .expect("remove");
+    cache.shutdown();
+    let (reopened, _) = cache_in(dir.path());
+    assert_eq!(stored(&reopened, &roster), None);
+    assert_eq!(stored(&reopened, thread), Some((2, "thread".into())));
+}

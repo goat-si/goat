@@ -681,17 +681,25 @@ function WorkspaceStackNavigator({
     screenLayout,
     UNSTABLE_router,
   });
+  const isOverlayRoute = useCallback(
+    (route: (typeof state.routes)[number]) => {
+      const presentation = descriptors[route.key]?.options.presentation;
+      return presentation !== undefined && presentation !== "card";
+    },
+    [descriptors],
+  );
   if (!nativeWorkspaceColumnsReady) return null;
   const settingsOpen = settingsOpenIn(
-    state.routes.slice(0, state.index + 1).filter((route) => {
-      const presentation = descriptors[route.key]?.options.presentation;
-      return presentation === undefined || presentation === "card";
-    }),
+    state.routes.slice(0, state.index + 1).filter((route) => !isOverlayRoute(route)),
   );
   return (
     <NativeWorkspaceModeContext value={usesNativeWorkspaceColumns}>
       <NavigationContent>
-        <WorkspaceTabsProvider settingsOpen={settingsOpen}>
+        <WorkspaceTabsProvider
+          settingsOpen={settingsOpen}
+          navigationState={state}
+          isOverlayRoute={isOverlayRoute}
+        >
           <WorkspaceStackView
             nativeColumns={usesNativeWorkspaceColumns}
             {...rest}

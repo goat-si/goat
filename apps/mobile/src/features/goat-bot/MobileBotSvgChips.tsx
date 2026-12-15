@@ -44,7 +44,7 @@ export type MobileBotFileIconName =
   | "archive"
   | "file";
 
-const ICON_PATHS: Readonly<Record<MobileBotSvgIconName, ReadonlyArray<string>>> = {
+export const ICON_PATHS: Readonly<Record<MobileBotSvgIconName, ReadonlyArray<string>>> = {
   laptop: ["M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v9H4V6z", "M2 18h20"],
   server: [
     "M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5z",

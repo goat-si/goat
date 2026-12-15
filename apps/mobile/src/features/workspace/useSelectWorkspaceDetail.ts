@@ -6,16 +6,140 @@ import {
   preloadConversationRouteScreen,
   type ConversationRouteName,
 } from "../../deferred-route-screens";
-import { prepareGoatBotConversation, startOpeningEnvironmentThread } from "../../state/threads";
+import type { MobilePoolRoute } from "../../state/goatBotHomeEnvironment";
+import type { ResolvedGoatBotTarget } from "../../state/prepare-conversation";
+import {
+  isEnvironmentConnectionRefused,
+  prepareGoatBotConversation,
+  readPassiveGoatBotTargetContext,
+  resolvePassiveBotTarget,
+  startOpeningEnvironmentThread,
+} from "../../state/threads";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import {
+  noteCommittedDetailPrep,
+  registerWorkspaceDetailPreloader,
   selectWorkspaceDetail,
+  workspaceDetailPrepKey,
   type WorkspaceDetail,
   type WorkspaceDetailSheet,
 } from "./workspace-detail-selection";
 
 const first = (value: string | readonly string[] | undefined) =>
   typeof value === "string" ? value : value?.[0];
+
+function poolRouteKeyOf(route: MobilePoolRoute | null | undefined): string {
+  if (route === undefined) return "legacy";
+  if (route === null) return "waiting";
+  const { clusterId, generation, rosterRevision, nodeId } = route.owner;
+  return JSON.stringify([route.sourceId, route.environmentId, clusterId, generation, rosterRevision, nodeId]);
+}
+
+export interface WorkspaceDetailTapSnapshot {
+  readonly homeEnvironmentId: EnvironmentId | null;
+  readonly poolRouteKey: string;
+  readonly explicitRosterEnvironmentId: string | null;
+  readonly resolvedTarget: ResolvedGoatBotTarget;
+  readonly threadEnvironmentId: string | null;
+}
+
+/**
+ * Captures the resolved target identity at tap time (including normal main/member taps without
+ * `rosterEnvironmentId`, multi-chat/task routes, and cross-computer member destinations) so delayed
+ * navigation can re-resolve against the current roster projection and abort on owner/remap/refusal.
+ */
+export function captureWorkspaceDetailTapSnapshot(
+  detail: WorkspaceDetail,
+): WorkspaceDetailTapSnapshot {
+  if (detail.name === "GoatBot") {
+    const params = detail.params as
+      | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
+      | undefined;
+    const context = readPassiveGoatBotTargetContext();
+    return {
+      homeEnvironmentId: context.homeEnvironmentId,
+      poolRouteKey: poolRouteKeyOf(context.poolRoute),
+      explicitRosterEnvironmentId: params?.rosterEnvironmentId ?? null,
+      resolvedTarget: resolvePassiveBotTarget(params),
+      threadEnvironmentId: null,
+    };
+  }
+  if (detail.name === "Thread") {
+    return {
+      homeEnvironmentId: null,
+      poolRouteKey: "thread",
+      explicitRosterEnvironmentId: null,
+      resolvedTarget: { kind: "unresolved" },
+      threadEnvironmentId: first(detail.params?.environmentId) ?? null,
+    };
+  }
+  return {
+    homeEnvironmentId: null,
+    poolRouteKey: "other",
+    explicitRosterEnvironmentId: null,
+    resolvedTarget: { kind: "unresolved" },
+    threadEnvironmentId: null,
+  };
+}
+
+/** Revalidates a tap's resolved destination against the current roster projection immediately before delayed navigation executes. */
+export function isWorkspaceDetailTapStillValid(
+  detail: WorkspaceDetail,
+  snapshot: WorkspaceDetailTapSnapshot,
+): boolean {
+  if (detail.name === "PullRequest") return true;
+  if (snapshot.resolvedTarget.kind === "blocked") return false;
+  const context = readPassiveGoatBotTargetContext();
+  const catalog = context.catalog;
+  if (detail.name === "Thread") {
+    const env = snapshot.threadEnvironmentId;
+    if (!env) return true;
+    const envId = EnvironmentId.make(env);
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
+    return !isEnvironmentConnectionRefused(envId);
+  }
+  if (!context.poolRouteLive) return false;
+  const nowPoolRoute = context.poolRoute;
+  const nowPoolKey = poolRouteKeyOf(nowPoolRoute);
+  const nowHome = context.homeEnvironmentId;
+  // Both explicit roster taps and normal taps must abort if home computer or Pool owner drifted.
+  if (nowPoolKey !== snapshot.poolRouteKey || nowHome !== snapshot.homeEnvironmentId) {
+    return false;
+  }
+  if (snapshot.explicitRosterEnvironmentId !== null) {
+    const envId = EnvironmentId.make(snapshot.explicitRosterEnvironmentId);
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(envId)) return false;
+    if (isEnvironmentConnectionRefused(envId)) return false;
+    if (nowPoolRoute !== undefined && (nowPoolRoute === null || nowPoolRoute.environmentId !== envId)) {
+      return false;
+    }
+  }
+  if (nowHome !== null && isEnvironmentConnectionRefused(nowHome)) return false;
+  const params = detail.params as
+    | { readonly taskId?: string; readonly botId?: string; readonly rosterEnvironmentId?: string }
+    | undefined;
+  const nowTarget: ResolvedGoatBotTarget = resolvePassiveBotTarget(params);
+  if (nowTarget.kind === "blocked") return false;
+  if (snapshot.resolvedTarget.kind === "resolved") {
+    if (nowTarget.kind !== "resolved") return false;
+    if (
+      nowTarget.environmentId !== snapshot.resolvedTarget.environmentId ||
+      nowTarget.threadId !== snapshot.resolvedTarget.threadId
+    ) {
+      return false;
+    }
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(nowTarget.environmentId)) {
+      return false;
+    }
+    if (isEnvironmentConnectionRefused(nowTarget.environmentId)) return false;
+  } else if (nowTarget.kind === "resolved") {
+    if (catalog !== null && catalog.isReady && !catalog.entries.has(nowTarget.environmentId)) {
+      return false;
+    }
+    if (isEnvironmentConnectionRefused(nowTarget.environmentId)) return false;
+  }
+  return true;
+}
 
 /**
  * Starts loading a selected thread or GOAT Bot conversation before navigation commits; see
@@ -35,6 +159,8 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
     startOpeningEnvironmentThread(envId, ThreadId.make(threadId));
   }
 }
+
+registerWorkspaceDetailPreloader(startOpeningDetail);
 
 type IdleRequest = (run: () => void) => unknown;
 
@@ -98,6 +224,7 @@ export function useSelectWorkspaceDetail(preferred?: ConversationRouteName) {
   return (
     selectDetail ??
     ((detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) => {
+      noteCommittedDetailPrep(workspaceDetailPrepKey(detail));
       startOpeningDetail(detail);
       navigation.dispatch(selectWorkspaceDetail(detail, sheet));
     })

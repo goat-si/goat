@@ -1,11 +1,15 @@
+import type { NavigationState } from "@react-navigation/native";
 import { resolveSelectedNavigationTab } from "./navigation-tab-order";
 import { useNavigationTabOrder, useHiddenNavigationTabs } from "./navigation-tabs";
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
+  useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -15,6 +19,15 @@ import {
   type WorkspaceTab,
 } from "./workspace-tabs-state";
 import { WorkspaceTabsContext } from "./workspace-tabs-context";
+import {
+  clearCommittedDetailPrep,
+  consumeCommittedDetailPrep,
+  detailLinkIntentSnapshot,
+  initialWorkspaceTabForState,
+  runRegisteredWorkspaceDetailPreloader,
+  subscribeDetailLinkIntent,
+  syncedWorkspaceDetailForState,
+} from "./workspace-detail-selection";
 import { afterNextPaint } from "../../perf/perfClock";
 import { isPerfTracingEnabled, markNavPainted } from "../../perf/perfTrace";
 
@@ -24,16 +37,65 @@ export function WorkspaceTabsProvider(props: {
   readonly children: ReactNode;
   readonly settingsOpen?: boolean;
   readonly initialTab?: WorkspaceTab;
+  readonly navigationState?: Pick<NavigationState, "index" | "routes">;
+  readonly isOverlayRoute?: (route: NavigationState["routes"][number]) => boolean;
 }) {
+  const syncedDetail =
+    props.navigationState !== undefined
+      ? syncedWorkspaceDetailForState(props.navigationState, props.isOverlayRoute)
+      : null;
+  const resolvedInitialTab =
+    props.initialTab ??
+    (props.navigationState !== undefined
+      ? initialWorkspaceTabForState(props.navigationState, props.isOverlayRoute)
+      : undefined);
   const [state, dispatch] = useReducer(
     workspaceTabsReducer,
-    props.initialTab,
+    resolvedInitialTab,
     initialWorkspaceTabsState,
   );
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
-  const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
+  const linkIntent = useSyncExternalStore(
+    subscribeDetailLinkIntent,
+    detailLinkIntentSnapshot,
+    detailLinkIntentSnapshot,
+  );
+  const [lastSyncedToken, setLastSyncedToken] = useState<string | null>(
+    () => syncedDetail?.token ?? null,
+  );
+  const [lastLinkSeq, setLastLinkSeq] = useState<number>(() => linkIntent?.seq ?? 0);
+
+  let targetTab = state.selectedTab;
+  if (syncedDetail === null && lastSyncedToken !== null) {
+    setLastSyncedToken(null);
+  } else if (syncedDetail !== null && syncedDetail.token !== lastSyncedToken) {
+    setLastSyncedToken(syncedDetail.token);
+    const resolved = resolveSelectedNavigationTab(order, hidden, syncedDetail.tab);
+    if (resolved === syncedDetail.tab) targetTab = resolved;
+  }
+  if (linkIntent !== null && linkIntent.seq !== lastLinkSeq) {
+    setLastLinkSeq(linkIntent.seq);
+    const resolved = resolveSelectedNavigationTab(order, hidden, linkIntent.tab);
+    if (resolved === linkIntent.tab) targetTab = resolved;
+  }
+  const selected = resolveSelectedNavigationTab(order, hidden, targetTab);
   if (selected && selected !== state.selectedTab) dispatch({ type: "select", tab: selected });
+
+  const preparedTokenRef = useRef<string | null>(null);
+  // oxlint-disable-next-line goat/react-effect-budget -- Prepare cold/warm deep-linked conversations once without duplicating committed tap preps or re-preparing inspector-only updates.
+  useEffect(() => {
+    if (syncedDetail === null) {
+      preparedTokenRef.current = null;
+      clearCommittedDetailPrep();
+      return;
+    }
+    if (preparedTokenRef.current === syncedDetail.prepToken) return;
+    preparedTokenRef.current = syncedDetail.prepToken;
+    if (consumeCommittedDetailPrep(syncedDetail.prepKey)) return;
+    runRegisteredWorkspaceDetailPreloader(syncedDetail.detail);
+  }, [syncedDetail]);
+
   const activeTab = useRef(state.selectedTab);
   const markedRevision = useRef(state.selectionRevision);
   useLayoutEffect(() => {

@@ -1,3 +1,4 @@
+import { cardProjectLabel } from "@goat2/contracts-rs";
 import { localizeHostError } from "../i18n/hostErrors";
 // Settings › Archived threads (P5-T; owner 2026-11-30): v1's ArchivedThreadsPanel
 // (components/settings/ArchivedThreadsPanel.tsx at 916b5ccc1b2): the archived threads grouped by project, newest archive
@@ -26,7 +27,7 @@ const PRIMARY_INK = "var(--goat2-primary-ink, #FFFFFF)";
 
 /** Archived thread cards (bots excluded, as the thread list excludes them), grouped by project, newest archive first.
  * A group is keyed by the project id, or by the thread's full folder when it has none (two folders with one name stay
- * apart); its label is the host project's title (v1 shows project.title), else the id, else the folder's name. */
+ * apart); its label is the host project's title (v1 shows project.title), else the checkout name. */
 export function archivedGroups(
   cards: Readonly<Record<string, ThreadCard>>,
   projectTitles: ReadonlyMap<string, string> = new Map(),
@@ -37,9 +38,7 @@ export function archivedGroups(
     .toSorted((a, b) => (b.archivedAt ?? "").localeCompare(a.archivedAt ?? "") || b.id.localeCompare(a.id));
   for (const c of archived) {
     const key = c.projectId !== null ? "project:" + c.projectId : "folder:" + c.engine.cwd;
-    const label = c.projectId !== null
-      ? projectTitles.get(c.projectId) ?? c.projectId
-      : c.engine.cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? c.engine.cwd;
+    const label = cardProjectLabel(c, !c.machine && c.projectId ? projectTitles.get(c.projectId) : null) ?? "";
     const group = groups.get(key) ?? { key, label, threads: [] };
     group.threads.push(c);
     groups.set(key, group);

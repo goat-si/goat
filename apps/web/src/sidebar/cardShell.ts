@@ -41,7 +41,7 @@ import { extractThreadGoal } from "../composer/threadComposerBanners.ts";
 import { assignSidebarHostHues, sidebarHostHueClassName } from "../components/Sidebar.logic.ts";
 import { resolveLauncherOwnerNode, threadKey } from "../host/threadIdentity.ts";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
-import { folderPlacementOf } from "@goat2/contracts-rs";
+import { folderPlacementOf, folderTitleOf } from "@goat2/contracts-rs";
 
 export type Goat2EnvironmentThreadShell = EnvironmentThreadShell & {
   readonly lastSnoozeWakeAt?: string | null | undefined;
@@ -160,7 +160,8 @@ export function projectFolderOf(
 ): string {
   if (card.projectId !== null) return card.projectId;
   const placement = folderPlacementOf(card);
-  return placement.kind === "checkout" ? placement.title : "";
+  // The shell key is also used for routing. A friendlier display name must never change it.
+  return placement.kind === "checkout" ? folderTitleOf(placement.root) : "";
 }
 
 interface BackgroundChild {

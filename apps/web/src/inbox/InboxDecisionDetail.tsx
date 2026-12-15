@@ -15,6 +15,7 @@ import {
   useOptionalHostNow,
 } from "../host/HostProvider.tsx";
 import type { HostClient } from "../host/client.ts";
+import { cardProjectLabel } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { setActiveInboxThreadId } from "./inboxSelection.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -28,7 +29,6 @@ import { DecisionCardBody } from "./InboxDecisionCard";
 import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
 import {
   buildInboxEntries,
-  cwdLabel,
   decisionAge,
   extractDecisionView,
   itemKindLabel,
@@ -141,7 +141,7 @@ function SelectedItemDetail({
   const parentTitle = parentShell?.title || item.routing.parentTitle;
   const machineName = meta.machine ? meta.machine.name || meta.machine.nodeId : null;
   const threadCwd = effectiveThreadCwd(card) ?? undefined;
-  const projectLabel = cwdLabel(threadCwd);
+  const projectLabel = card ? cardProjectLabel(card) : null;
   const kindLabel = itemKindLabel(item, t);
 
   const sourceThread = source.threads[meta.threadId];

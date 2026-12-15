@@ -16,11 +16,19 @@ vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environmen
 vi.mock("./nativeChatFeedLoader", async () => ({
   NativeChatFeed: (await import("./GoatBotNativeFeed")).GoatBotNativeFeed,
 }));
-const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));
+const nativeFeed = vi.hoisted(() => ({
+  mounted: 0,
+  top: undefined as number | undefined,
+  scrollToRow: vi.fn(async () => true),
+  visibleRange: null as null | ((event: { nativeEvent: { firstRowId?: string | null; lastRowId?: string | null; revision?: number } }) => void),
+  backgroundTap: null as null | ((event: { nativeEvent: Record<string, never> }) => void),
+  batchRevision: 0,
+}));
 const historyState = vi.hoisted(() => ({
   edge: null as null | ((event: unknown) => void),
   scroll: null as null | ((event: unknown) => void),
   revision: 0,
+  visibleRangeRevision: 0,
   controls: undefined as
     | undefined
     | {
@@ -39,12 +47,21 @@ vi.mock("../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx", () => ({
   GoatThreadFeedView: (props: {
     contentInsetTop?: number; ref: React.Ref<unknown>;
     onHistoryEdge: typeof historyState.edge; onScrollPositionChange: typeof historyState.scroll;
+    onVisibleRangeChange?: typeof nativeFeed.visibleRange;
+    onBackgroundTap?: typeof nativeFeed.backgroundTap;
   }) => {
     historyState.edge = props.onHistoryEdge;
     historyState.scroll = props.onScrollPositionChange;
+    nativeFeed.visibleRange = props.onVisibleRangeChange ?? null;
+    nativeFeed.backgroundTap = props.onBackgroundTap ?? null;
     useImperativeHandle(props.ref, () => ({
       prepareForHistory: async () => ({ rowId: "one", top: 22 }),
-      applyRowBatch: async () => ({ accepted: true }),
+      applyRowBatch: async (batch: { revision: number }) => {
+        nativeFeed.batchRevision = batch.revision;
+        return { accepted: true, revision: batch.revision };
+      },
+      scrollToRow: nativeFeed.scrollToRow,
+      scrollToBottom: async () => {},
     }), []);
     nativeFeed.mounted += 1;
     nativeFeed.top = props.contentInsetTop;
@@ -65,7 +82,16 @@ const reply = (id: string, extra: Partial<Extract<GoatBotRow, { kind: "bot" }>> 
   options: [],
   ...extra,
 });
-const linkedView = () => vi.stubGlobal("expo", { modules: { GoatThreadFeed: { get historyRevision() { return historyState.revision; } } }, getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null) });
+const linkedView = () =>
+  vi.stubGlobal("expo", {
+    modules: {
+      GoatThreadFeed: {
+        get historyRevision() { return historyState.revision; },
+        get visibleRangeRevision() { return historyState.visibleRangeRevision; },
+      },
+    },
+    getViewConfig: (name: string) => (name === "GoatThreadFeed" ? {} : null),
+  });
 const settle = () =>
   act(async () => {
     await import("./GoatBotNativeFeed");
@@ -78,9 +104,15 @@ afterEach(() => {
   list.props = null;
   nativeFeed.mounted = 0;
   nativeFeed.top = undefined;
+  nativeFeed.scrollToRow.mockReset();
+  nativeFeed.scrollToRow.mockResolvedValue(true);
+  nativeFeed.visibleRange = null;
+  nativeFeed.backgroundTap = null;
+  nativeFeed.batchRevision = 0;
   vi.restoreAllMocks();
   historyState.controls = undefined;
   historyState.revision = 0;
+  historyState.visibleRangeRevision = 0;
 });
 
 it("carries the glass header from the empty RN chat into the first native message", async () => {
@@ -300,6 +332,104 @@ it("resumes RN end-follow after native paging, returning to the bottom and recei
     await view.rerender(<GoatBotScreen visible />);
     expect(list.props).toMatchObject({ initialScrollAtEnd: true, maintainScrollAtEnd: true });
   } finally {
+    await view.unmount();
+  }
+});
+
+it("resets alertOpened when switching to another conversation on the reused GoatBot route", async () => {
+  linkedView();
+  setupComposer();
+  vi.spyOn(mapper, "goatBotNativeFeedTheme").mockReturnValue(mapper.goatBotNativeFeedTheme(defaultThemeVariables.light, 16));
+  screenSession.environmentId = "env-1";
+  screenSession.threadId = "thr-1";
+  screenSession.rows = [reply("earlier"), reply("ask", { answerQuestionId: "req-1", options: ["Yes", "No"] })];
+  const view = await render(<GoatBotScreen visible attentionRequest="req-1" />);
+  try {
+    await settle();
+    expect(nativeFeed.mounted).toBe(0);
+    // Switch to another bot conversation on the same reused route without attentionRequest.
+    screenSession.threadId = "thr-2";
+    screenSession.rows = [reply("hello")];
+    await view.rerender(<GoatBotScreen visible />);
+    await settle();
+    expect(nativeFeed.mounted).toBeGreaterThan(0);
+  } finally {
+    screenSession.environmentId = null;
+    screenSession.threadId = null;
+    screenSession.rows = [];
+    await view.unmount();
+  }
+});
+
+it("keeps unread bot chats native on visibleRangeRevision=1, jumps via scrollToRow, and ignores stale scrollToRow rejections after switching conversations", async () => {
+  linkedView();
+  setupComposer();
+  historyState.visibleRangeRevision = 1;
+  vi.spyOn(mapper, "goatBotNativeFeedTheme").mockReturnValue(mapper.goatBotNativeFeedTheme(defaultThemeVariables.light, 16));
+  screenSession.environmentId = "env-1";
+  screenSession.threadId = "thr-unread";
+  screenSession.rows = [
+    reply("old", { createdAt: "2026-12-14T01:00:00.000Z" }),
+    reply("new1", { createdAt: "2026-12-14T02:00:00.000Z" }),
+    reply("new2", { createdAt: "2026-12-14T02:01:00.000Z" }),
+  ];
+  const snapshot = {
+    key: "visit-1",
+    readUpTo: "2026-12-14T01:00:00.000Z",
+    newestAtOpen: "2026-12-14T02:01:00.000Z",
+    away: [],
+  };
+  const view = await render(<GoatBotScreen visible readSnapshot={snapshot} />);
+  try {
+    await settle();
+    expect(nativeFeed.mounted).toBeGreaterThan(0);
+    expect(list.props).toBeNull();
+    // Native viewport shows only the newest row -> divider is above -> unread pill renders.
+    await act(async () => {
+      nativeFeed.visibleRange?.({
+        nativeEvent: { firstRowId: "new2", lastRowId: "new2", revision: nativeFeed.batchRevision },
+      });
+    });
+    const pillButton = view.container.querySelector('button[aria-label*="scrolls to the first"]') as HTMLButtonElement | null;
+    expect(pillButton).not.toBeNull();
+    // Tap unread pill while scrollToRow resolves true -> stays native.
+    await act(async () => {
+      pillButton?.click();
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    expect(nativeFeed.scrollToRow).toHaveBeenCalledWith("unread-divider", "top", expect.any(Boolean));
+    expect(list.props).toBeNull();
+
+    // If a slow scrollToRow returns false AFTER switching to another chat, it must NOT release the new chat to RN.
+    const slowJump = Promise.withResolvers<boolean>();
+    nativeFeed.scrollToRow.mockReturnValueOnce(slowJump.promise);
+    const snapshot2 = { ...snapshot, key: "visit-2" };
+    await view.rerender(<GoatBotScreen visible readSnapshot={snapshot2} />);
+    await settle();
+    await act(async () => {
+      nativeFeed.visibleRange?.({
+        nativeEvent: { firstRowId: "new2", lastRowId: "new2", revision: nativeFeed.batchRevision },
+      });
+    });
+    const pillButton2 = view.container.querySelector('button[aria-label*="scrolls to the first"]') as HTMLButtonElement | null;
+    await act(async () => {
+      pillButton2?.click();
+    });
+    // Switch to another conversation before slowJump resolves false.
+    screenSession.threadId = "thr-next";
+    screenSession.rows = [reply("clean")];
+    await view.rerender(<GoatBotScreen visible readSnapshot={null} />);
+    await settle();
+    await act(async () => {
+      slowJump.resolve(false);
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    // New conversation must remain on the native feed.
+    expect(list.props).toBeNull();
+  } finally {
+    screenSession.environmentId = null;
+    screenSession.threadId = null;
+    screenSession.rows = [];
     await view.unmount();
   }
 });

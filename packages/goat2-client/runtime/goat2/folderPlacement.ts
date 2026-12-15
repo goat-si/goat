@@ -7,6 +7,8 @@ export {
   cardFolderOf,
   folderPlacementOf,
   folderTitleOf,
+  projectFolderLabel,
+  projectDisplayTitle,
   projectHoldingCard,
   trimFolder,
   type FolderPlacement,

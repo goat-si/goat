@@ -1,7 +1,8 @@
 import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { scopeProject, type EnvironmentProject } from "@goat2/client-runtime/state/shell";
+import { newTaskEnvironmentOptions } from "./new-task-environment-options";
 import type { HomeProjectScope } from "../home/homeThreadList";
 import { IncomingShareInbox } from "../sharing/incoming-share-inbox";
 import type { IncomingShareDraft } from "../sharing/incoming-share-model";
@@ -137,6 +138,22 @@ describe("newTaskFilteredProject", () => {
 });
 
 describe("resolveEnvironmentProjectMatch", () => {
+  it("does not route a draft by the display label of a managed worktree", () => {
+    const selected = makeProject("app", "mac", { workspaceRoot: "/src/primary" });
+    const leaf = "lane-1234567890abcdef";
+    const workspaceRoot = "/a/.goat2/worktrees/app/" + leaf;
+    const lane = scopeProject(EnvironmentId.make("peer"), makeProject("goat2-folder:" + workspaceRoot, "peer", {
+      title: leaf, workspaceRoot,
+    }));
+    const target = makeProject("app", "peer", { workspaceRoot: "/z/app" });
+    expect(lane.title).toBe("app");
+    expect(resolveEnvironmentProjectMatch([lane, target], selected)).toBe(target);
+    expect(newTaskEnvironmentOptions({
+      projects: [lane], selectedProject: selected, savedConnectionsById: { peer: { environmentLabel: "Peer" } },
+      scratchEnvironments: null, fleetMachines: [], fleetTarget: null,
+    })).toEqual([]);
+  });
+
   it("follows the same repository onto the target machine", () => {
     const selected = makeProject("t3code", "mac", {
       repositoryKey: "github.com/sample-tools/goat",
