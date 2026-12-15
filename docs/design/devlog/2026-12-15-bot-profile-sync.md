@@ -17,7 +17,18 @@ Reuse the current app's photo-aware renderer and preserve pin order, press targe
 3. `packages/client-runtime/src/goat2/shellMethod.ts:1015` updates the per-wire map. `botMethods.ts:260-295,444,541`
    projects name, purpose, face, image and crop. Local saves refresh two list keys. Mounted lists lack a trigger
    for other clients' edits. Observe existing permitted, environment-specific revisions in `state/channels.ts`
-   without polling, joining machines or exposing partial snapshots. Preserve pool ownership and full query keys.
+   for directly paired profiles, without polling or joining machines. Preserve pool ownership and full query keys.
+
+   D-1 correction for a secondary-only pairing. `cards_remote.rs:542-565` forwards cards, so an owner's
+   photo-only change cannot trigger a local revision. In `useMobileBotProfiles` schedule a bounded reread
+   after a settled query while foreground, connected and `owner.nodeId !== environmentId` (60 s, like Web
+   `poolMainBot.ts:30,94-108`). Cancel on background, route/key change, refusal, pending read or unmount.
+   Reuse the same owner-keyed list (cluster, node, generation, roster revision), never cache it on disk or
+   refresh it on unrelated local task events. Verify an unchanged owner with a photo-only edit by fake clock,
+   then switch owners and verify the old timer cannot refresh. Derive the asset machine from the encoded
+   owner session and append it only after path validation. A proxied read has bounded delay, unlike direct push.
+   Diff form edits against their opening values to avoid writing back untouched fields changed elsewhere.
+   Test a concurrent photo/name refresh during a purpose edit.
 4. `useMobileBotRoster.ts:65-145` gates live and retained answers. Extend the SQLite display whitelist
    (`keptSummaryStore.ts:18,90`) with optional validated path and crop only. Reject non-host URLs on write and restore.
    Keep private purpose in live/in-memory profiles only. Preserve TTL, pairing scope, purge, MMKV pins and old rows.
