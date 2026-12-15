@@ -33,6 +33,8 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { BoardWsAction } from "../packages/contracts-rs/src/generated/BoardWsAction.ts";
+import type { BoardWsActionResult } from "../packages/contracts-rs/src/generated/BoardWsActionResult.ts";
 
 // A relative path: Repo Hygiene runs these scripts with bare Node and no node_modules, so @goat2/client cannot resolve.
 import { readyPoolOwner, type HostStatus } from "../packages/goat2-client/src/hostStatus.ts";
@@ -149,6 +151,7 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
   if (platform === undefined) throw new Error("--platform ios|android|none is required");
   if (targets.length > 1) throw new Error("pick one target: --open-thread, --open-bot, --open-settings or --route");
   if (!seed && targets[0]?.kind === "thread" && targets[0].key === "limit") throw new Error("--open-thread limit requires seeding");
+  if (!seed && targets[0]?.kind === "thread" && targets[0].key === "board") throw new Error("--open-thread board requires seeding");
   if (targets[0]?.kind === "thread" && targets[0].key === "limit" && liveTurn && liveModel.instanceId === "codex") throw new Error("--open-thread limit cannot share the Codex instance with a live turn");
   return {
     platform,
@@ -167,6 +170,57 @@ export function parseArgs(argv: ReadonlyArray<string>, home: string = os.homedir
     runDir: path.join(home, ".cache", "goat2", "scratch", "mobile-paired-e2e", name),
     timeoutMs: timeoutS * 1000,
   };
+}
+
+/** Seed and verify a real board through the same commands as a paired client. */
+export async function seedBoard(
+  ws: { command(frame: { type: string; action: BoardWsAction }): Promise<Record<string, unknown>> },
+  threads: ReadonlyArray<{ key: string; threadId: string }>,
+) {
+  const thread = (key: string) => {
+    const found = threads.find((item) => item.key === key);
+    if (!found) throw new Error("board seed missing thread: " + key);
+    return found.threadId;
+  };
+  const boardId = "brd_" + thread("board");
+  const action = async (request: BoardWsAction): Promise<BoardWsActionResult> => {
+    const value = await ws.command({ type: "board_action", action: request });
+    const result = value.boardAction as BoardWsActionResult | undefined;
+    if (!result || result.action !== request.action) throw new Error("board seed: invalid " + request.action + " response");
+    return result;
+  };
+  for (const key of ["fix", "simulator"]) await action({ action: "join_thread", boardId, threadId: thread(key) });
+  const outcomes = [
+    { id: "o1", text: "CI green on the release branch" },
+    { id: "o2", text: "Signed iOS and Android builds uploaded" },
+    { id: "o3", text: "Release notes reviewed" },
+  ];
+  await action({ action: "plan_update", input: { boardId, expectedRevision: 0, goal: { title: "Ship release 2.4", line: "Green CI, signed builds and release notes by Friday." }, outcomes } });
+  const posts = [
+    { kind: "progress", text: "Release branch CI is running." },
+    { kind: "done", text: "Release notes are ready for review." },
+    { kind: "blocked", text: "The Android signing key is awaiting access." },
+    { kind: "ask", text: "Who can approve the release notes?" },
+  ] as const;
+  for (const post of posts) await action({ action: "post", input: { boardId, ...post, clientRequestId: "mobile-board-seed-" + post.kind } });
+  const read = await action({ action: "read", input: { boardId } });
+  const plan = await action({ action: "plan_read", input: { boardId } });
+  const members = await action({ action: "members", input: { boardId } });
+  if (read.action !== "read" || plan.action !== "plan_read" || members.action !== "members") throw new Error("board seed: invalid verification responses");
+  const eventSeqs: Record<string, number> = {};
+  let previous = 0;
+  for (const post of posts) {
+    const event = read.result.events.find((item) => item.kind === post.kind && item.text === post.text);
+    if (!event || event.seq <= previous) throw new Error("board seed: missing or out-of-order " + post.kind + " event");
+    previous = event.seq;
+    eventSeqs[post.kind] = event.seq;
+  }
+  const actualPlan = plan.result.plan;
+  const outcomeIds = actualPlan.outcomes.map((outcome) => outcome.id);
+  if (actualPlan.revision < 1 || actualPlan.goal?.title !== "Ship release 2.4" || outcomeIds.join(",") !== "o1,o2,o3") throw new Error("board seed: plan or outcomes missing");
+  const activeMembers = members.result.members.filter((member) => member.active).length;
+  if (activeMembers < 2 || !["fix", "simulator"].every((key) => members.result.members.some((member) => member.active && member.threadKey === thread(key)))) throw new Error("board seed: fewer than 2 active joined members");
+  return { boardId, epoch: read.result.epoch, highWater: read.result.highWater, eventSeqs, outcomeIds, activeMembers };
 }
 
 /** The path with its existing part resolved through symlinks (the rest appended as written). */
@@ -609,6 +663,7 @@ async function main(argv: ReadonlyArray<string>) {
     const threads: Array<{ key: string; title: string; threadId: string; link?: string }> = [];
     let botThreadId: string | undefined;
     let limitProof: unknown;
+    let boardProof: unknown;
     if (o.seed) {
       const repo = path.join(o.runDir, SEED_PROJECT_TITLE);
       makeRepo(repo);
@@ -629,6 +684,7 @@ async function main(argv: ReadonlyArray<string>) {
         if (failed) throw new Error("seeded thread " + failed.title + " failed");
         return states.every((c) => c?.status === "idle") ? true : undefined;
       }, 500);
+      if (o.target?.kind === "thread" && o.target.key === "board") boardProof = await seedBoard(ws, threads);
       log("seeded " + threads.length + " threads and a GOAT Bot conversation on Replay (dev)");
       if (seedLimit) {
         await waitUntil("the fake Codex provider to be probed", o.timeoutMs, async () => {
@@ -688,6 +744,7 @@ async function main(argv: ReadonlyArray<string>) {
       links: { bot: deepLink(SCHEME, { kind: "bot" }), settings: deepLink(SCHEME, { kind: "settings" }) },
       device: { platform: o.platform },
       ...(limitProof === undefined ? {} : { usageLimit: limitProof }),
+      ...(boardProof === undefined ? {} : { boardProof }),
     };
 
     if (o.platform === "none") {

@@ -87,6 +87,7 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
     title: "Pairing report visual",
     prompt: "[seed:visual] Show this week's pairing success rate as a live visual named Report.",
   },
+  { key: "board", title: "Release readiness", prompt: "[seed:board] Review release readiness." },
 ];
 
 export const SEED_BOT_NAME = "GOAT Bot";
@@ -101,6 +102,13 @@ const tool = (id: string, title: string, kind: string, rawInput: unknown, output
 export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
   return {
     turns: [
+      {
+        match: "[seed:board]",
+        steps: [
+          { thought: "Check CI, signed builds and release notes before the release." },
+          { text: "## Release readiness\n\nCI is running; confirm the signed builds and review the release notes before Friday." },
+        ],
+      },
       {
         match: "[seed:fix]",
         steps: [
