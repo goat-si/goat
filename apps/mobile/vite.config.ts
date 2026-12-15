@@ -204,6 +204,8 @@ const reactTests = [
   "src/features/goat-bot/GoatBotScreen.runtimeMode.test.tsx",
   "src/features/goat-bot/GoatBotScreen.alertFocus.test.tsx",
   "src/features/goat-bot/GoatBotScreen.keyboard.test.tsx",
+  "src/features/goat-bot/GoatBotComposerPane.typing.test.tsx",
+  "src/features/goat-bot/useGoatBotSettingsSheet.typing.test.tsx",
   "src/features/goat-bot/GoatBotScreen.longReply.test.tsx",
   "src/features/goat-bot/GoatBotFace.avatar.test.tsx",
   "src/features/goat-bot/GoatBotComposer.measure.test.tsx",
