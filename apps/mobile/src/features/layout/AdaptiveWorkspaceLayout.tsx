@@ -39,7 +39,8 @@ import { mobilePreferencesAtom } from "../../state/preferences";
 import { savedConnectionsByIdAtom } from "../../state/use-remote-environment-registry";
 import { DEFAULT_MOBILE_PROJECT_GROUPING_SETTINGS, resolveMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { parseActiveThreadPath, useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
-import { AndroidSidebarHomeSwitch } from "./AndroidSidebarHomeSwitch";
+import { deferredScreen } from "./deferredRouteScreen";
+import { SplitSidebarHome } from "./SplitSidebarHome";
 import { AndroidWorkspaceNavigation, ANDROID_WORKSPACE_RAIL_WIDTH } from "../workspace/AndroidWorkspaceNavigation";
 import { WorkspaceMuseDock } from "../workspace/WorkspaceMuseDock";
 import { AndroidWorkspaceSidebar } from "../workspace/AndroidWorkspaceSidebar";
@@ -67,7 +68,6 @@ import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
 import { WorkspaceContentWidthContext, WorkspaceSettledContentWidthContext } from "./workspace-content-width";
 import { NativeWorkspaceModeContext, NativeWorkspaceInspectorContext } from "../../native/v5-workspace-context";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { MobileBotList } from "../goat-bot/MobileBotList";
 import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
 import { WindowHingeContext } from "../../native/window-hinge-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
@@ -101,6 +101,13 @@ interface ContentProps extends AdaptiveWorkspaceLayoutProps {
   readonly savedThreadListFilters?: ThreadListFilters | undefined;
 }
 
+// The split sidebar creates both elements, but its tab host decides when each actually mounts.
+// Resolve synchronously there, including hidden mounts, without loading either list on phones.
+type SidebarBotListProps = { readonly showSegments: boolean; readonly visible: boolean };
+const MobileBotList = deferredScreen(
+  () => (require("../goat-bot/MobileBotList") as { MobileBotList: React.ComponentType<SidebarBotListProps> }).MobileBotList,
+);
+
 /** Isolates sidebar-only PR/pending-task hooks so iOS and compact phones never subscribe. */
 function AndroidSidebarBridge(props: {
   readonly enabled: boolean;
@@ -123,7 +130,7 @@ function AndroidSidebarBridge(props: {
   const handleOpenThreadPullRequests = useOpenThreadPullRequests();
   const { openPendingTask: handleOpenPendingTask } = usePendingTaskListActions(onSelectThreadRoute);
   return (
-    <AndroidSidebarHomeSwitch
+    <SplitSidebarHome
       {...rest}
       onOpenPendingTask={handleOpenPendingTask}
       onOpenThreadPullRequests={handleOpenThreadPullRequests}

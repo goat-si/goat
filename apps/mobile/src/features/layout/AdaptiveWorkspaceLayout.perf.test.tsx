@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, createContext, memo, useState, type ReactNode } from "react";
+import { Module } from "node:module";
+import { act, createContext, memo, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -10,7 +11,9 @@ const harness = vi.hoisted(() => ({
   nativeWorkspace: true,
   paneAnimationCalls: 0,
   androidContentStyleCalls: 0,
-  sidebarMounts: 0,
+  selectedTab: "bots" as "bots" | "threads",
+  openPendingTask: vi.fn(),
+  openPullRequests: vi.fn(),
   navigationRailMounts: 0,
   inspectorPaneMounts: 0,
   openWorkspaceTabCalls: [] as Array<unknown>,
@@ -94,8 +97,24 @@ vi.mock("../keyboard/hardwareKeyboardCommands", () => ({
   parseActiveThreadPath: () => null,
   useHardwareKeyboardCommand: () => {},
 }));
-vi.mock("./AndroidSidebarHomeSwitch", () => ({
-  AndroidSidebarHomeSwitch: () => null,
+vi.mock("../goat-bot/useMobileGoatBotHomeMode", () => ({
+  useMobileGoatBotModeWithOfflineSummary: () => ({ mode: "threads" }),
+}));
+vi.mock("./SplitSidebarHome", () => import("./SplitSidebarHome.native"));
+vi.mock("../home/AndroidHomeFab", () => ({
+  AndroidHomeFabLayout: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock("../threads/ThreadNavigationSidebar", () => ({
+  ThreadNavigationSidebar: (props: ComponentProps<typeof import("../threads/ThreadNavigationSidebar").ThreadNavigationSidebar>) => (
+    <aside
+      data-width={props.width}
+      data-pending={props.onOpenPendingTask === harness.openPendingTask}
+      data-pr={props.onOpenThreadPullRequests === harness.openPullRequests}
+    >
+      <button onClick={props.onOpenDecisions}>Decisions</button>
+      <button onClick={() => props.onSearchQueryChange("query")}>{props.searchQuery || "Search"}</button>
+    </aside>
+  ),
 }));
 vi.mock("../workspace/AndroidWorkspaceNavigation", () => ({
   ANDROID_WORKSPACE_RAIL_WIDTH: 72,
@@ -107,11 +126,11 @@ vi.mock("../workspace/AndroidWorkspaceNavigation", () => ({
 vi.mock("../workspace/WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: () => <footer data-testid="muse-dock" />,
 }));
-vi.mock("../workspace/AndroidWorkspaceSidebar", () => ({
-  AndroidWorkspaceSidebar: ({ children }: { children?: ReactNode }) => {
-    harness.sidebarMounts += 1;
-    return <aside data-testid="android-sidebar">{children}</aside>;
-  },
+vi.mock("../workspace/AndroidWorkspaceSidebar", () => import("../workspace/AndroidWorkspaceSidebar.android"));
+vi.mock("../workspace/navigation-tabs", () => ({ useEnabledNavigationTabs: () => ["bots", "threads"] }));
+vi.mock("../workspace/WorkspaceNoTabs", () => ({ WorkspaceNoTabs: () => null }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light", themeId: "default", systemColorsActive: false }),
 }));
 vi.mock("../workspace/workspace-detail-selection", () => ({
   selectWorkspaceDetail: (detail: unknown) => ({ type: "SELECT_DETAIL", detail }),
@@ -121,7 +140,7 @@ vi.mock("../workspace/useSelectWorkspaceDetail", () => ({
 }));
 vi.mock("../workspace/WorkspaceTabsContext", () => ({
   useWorkspaceTabs: () => ({
-    state: { selectedTab: "bots", selectionRevision: 0, tabs: {} },
+    state: { selectedTab: harness.selectedTab, selectionRevision: 0, tabs: {} },
     dispatch: vi.fn(),
     settingsOpen: false,
   }),
@@ -138,10 +157,10 @@ vi.mock("../threads/new-task-project-selection", () => ({
   newTaskFilteredProject: () => undefined,
 }));
 vi.mock("../home/usePendingTaskListActions", () => ({
-  usePendingTaskListActions: () => ({ openPendingTask: vi.fn() }),
+  usePendingTaskListActions: () => ({ openPendingTask: harness.openPendingTask }),
 }));
 vi.mock("../threads/use-open-thread-pull-requests", () => ({
-  useOpenThreadPullRequests: () => vi.fn(),
+  useOpenThreadPullRequests: () => harness.openPullRequests,
 }));
 vi.mock("../../components/RenderErrorBoundary", () => ({
   RenderErrorBoundary: ({ children }: { children?: ReactNode }) => children,
@@ -161,7 +180,9 @@ vi.mock("../../native/native-layout-metrics", () => ({
   useNativeLayoutMetrics: () => null,
 }));
 vi.mock("../goat-bot/MobileBotList", () => ({
-  MobileBotList: () => null,
+  MobileBotList: ({ visible, showSegments }: { visible: boolean; showSegments: boolean }) => (
+    <section data-visible={visible} data-segments={showSegments}>Bots</section>
+  ),
 }));
 vi.mock("../../native/AndroidHingeObserver", () => ({
   AndroidHingeObserver: () => null,
@@ -219,6 +240,8 @@ vi.mock("./android-split-helpers", () => ({
 
 import { NativeWorkspaceModeContext } from "../../native/v5-workspace-context";
 import { AdaptiveWorkspaceLayout, useAdaptiveWorkspaceLayout } from "./AdaptiveWorkspaceLayout";
+import * as homeSwitch from "./AndroidSidebarHomeSwitch";
+import * as botList from "../goat-bot/MobileBotList";
 
 describe("AdaptiveWorkspaceLayout startup & navigation perf", () => {
   it("skips Android Reanimated pane animation hooks on iOS nativeWorkspace and keeps context stable across route changes", () => {
@@ -272,12 +295,20 @@ describe("AdaptiveWorkspaceLayout startup & navigation perf", () => {
     }
   });
 
-  it("preserves child screen state across Android fold/unfold (compact <-> split) and skips inspector pane when null", () => {
+  it("loads each split list on first mount and keeps the Android screen across fold changes", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     harness.platform = "android";
     harness.width = 412;
     harness.height = 915;
-    harness.sidebarMounts = 0;
+    harness.selectedTab = "bots";
+    // Metro resolves literal TSX requires. Supply the same modules through Vite's TSX loader.
+    const loads: string[] = [];
+    const original = Module.prototype.require;
+    using _metro = vi.spyOn(Module.prototype, "require").mockImplementation(function (this: Module, path: string) {
+      if (path !== "../goat-bot/MobileBotList" && path !== "./AndroidSidebarHomeSwitch") return original.call(this, path);
+      loads.push(path);
+      return path === "./AndroidSidebarHomeSwitch" ? homeSwitch : botList;
+    });
     harness.navigationRailMounts = 0;
     harness.inspectorPaneMounts = 0;
 
@@ -289,7 +320,7 @@ describe("AdaptiveWorkspaceLayout startup & navigation perf", () => {
 
     const container = document.createElement("div");
     const root = createRoot(container);
-    try {
+    const render = () =>
       act(() =>
         root.render(
           <NativeWorkspaceModeContext value={false}>
@@ -299,27 +330,50 @@ describe("AdaptiveWorkspaceLayout startup & navigation perf", () => {
           </NativeWorkspaceModeContext>,
         ),
       );
+    try {
+      render();
       expect(container.querySelector('[data-testid="screen-instance"]')?.textContent).toBe("1");
-      expect(harness.sidebarMounts).toBe(0);
+      expect(loads).toEqual([]);
+      expect(container.querySelector("aside, section")).toBeNull();
       expect(harness.navigationRailMounts).toBe(0);
       expect(harness.inspectorPaneMounts).toBe(0);
 
-      // Unfold into tablet/foldable split width
       harness.width = 1100;
       harness.height = 800;
-      act(() =>
-        root.render(
-          <NativeWorkspaceModeContext value={false}>
-            <AdaptiveWorkspaceLayout pathname="/" workspaceRouteKey="home">
-              <StatefulScreen />
-            </AdaptiveWorkspaceLayout>
-          </NativeWorkspaceModeContext>,
-        ),
-      );
-      // Child instance MUST survive fold/unfold without remounting!
+      render();
       expect(container.querySelector('[data-testid="screen-instance"]')?.textContent).toBe("1");
-      expect(harness.sidebarMounts).toBeGreaterThan(0);
+      const bots = container.querySelector("section");
+      expect(bots?.dataset.visible).toBe("true");
+      expect(bots?.dataset.segments).toBe("false");
+      expect(loads).toEqual(["../goat-bot/MobileBotList"]);
       expect(harness.navigationRailMounts).toBeGreaterThan(0);
+
+      harness.selectedTab = "threads";
+      render();
+      expect(loads).toEqual(["../goat-bot/MobileBotList", "./AndroidSidebarHomeSwitch"]);
+      const sidebar = container.querySelector("aside");
+      expect(Number(sidebar?.dataset.width)).toBeGreaterThan(0);
+      expect(sidebar?.dataset.pending).toBe("true");
+      expect(sidebar?.dataset.pr).toBe("true");
+      act(() => sidebar?.querySelector("button")?.click());
+      expect(harness.navigateCalls).toContainEqual(["Decisions"]);
+      act(() => sidebar?.querySelector<HTMLButtonElement>("button:last-child")?.click());
+      expect(sidebar?.textContent).toContain("query");
+
+      harness.selectedTab = "bots";
+      render();
+      expect(container.querySelector("section")).toBe(bots);
+      harness.selectedTab = "threads";
+      render();
+      expect(container.querySelector("aside")).toBe(sidebar);
+      expect(sidebar?.textContent).toContain("query");
+      expect(loads).toHaveLength(2);
+
+      harness.width = 412;
+      harness.height = 915;
+      render();
+      expect(container.querySelector("aside, section, nav")).toBeNull();
+      expect(childInstanceCount).toBe(1);
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();
