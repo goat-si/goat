@@ -1,8 +1,7 @@
 // Compact neutral Spaces indicator for the right panel.
 // On browser tabs, renders a bottom-left floating chip (lifted above the webview in sheet mode)
-// when 2+ spaces exist or another thread's space is active. On non-browser tabs (Terminal, Diff,
-// Files, etc.), never floats over content: docks in a 24px bottom status bar strictly when another
-// space needs attention, pairing the #0169CC dot with a localized count label.
+// when 2+ spaces exist or another thread's space is active. Tool tabs dock attention and idle
+// management in a 24px status bar. Side Chat keeps the full height for its composer.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
@@ -54,6 +53,7 @@ const CLOSE_RESULT_TTL_MS = 5_000;
 
 export function SpacesChip(props: SpacesChipProps) {
   const { currentThreadId, activeSurfaceKind, mode = "inline", onOpenThread } = props;
+  const isSideChatTab = activeSurfaceKind === "side-chat";
   const t = useWebT();
   const client = useOptionalHostClient();
   const anchorSlotRef = useRef<HTMLDivElement | null>(null);
@@ -112,13 +112,13 @@ export function SpacesChip(props: SpacesChipProps) {
       : nextSpaceDeadline;
   // ratchet-allow react-effect-hooks -- schedules a window timer to expire idle spaces and close-result banners at their wall-clock deadlines
   useEffect(() => {
-    if (nextDeadline === null) return;
+    if (nextDeadline === null || isSideChatTab) return;
     const timer = window.setTimeout(
       () => setClockTick((value) => value + 1),
       Math.min(2_147_483_647, Math.max(0, nextDeadline - Date.now())),
     );
     return () => window.clearTimeout(timer);
-  }, [nextDeadline, clockTick]);
+  }, [isSideChatTab, nextDeadline, clockTick]);
 
   const isBrowserTab = activeSurfaceKind === "preview";
   const waitingSpaces = spaces.filter(
@@ -136,7 +136,7 @@ export function SpacesChip(props: SpacesChipProps) {
     isBrowserTab && spaces.length === 1 && spaces[0]?.isActiveThread === true;
   const shouldShowFloating = isBrowserTab && ((spaces.length > 0 && !onlyActiveBrowserSpace) || candidates.length > 0 || closeResult !== null);
   const shouldShowDockedBar = !isBrowserTab && (waitingCount > 0 || candidates.length > 0 || closeResult !== null);
-  const visible = shouldShowFloating || shouldShowDockedBar;
+  const visible = !isSideChatTab && (shouldShowFloating || shouldShowDockedBar);
 
   const hover = useHoverPreviewIntent({
     enabled: visible,
