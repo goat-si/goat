@@ -167,7 +167,7 @@ fallback descriptor.
 - The view stamps the first frame presented after it holds a populated model: iOS in the `CADisplayLink` tick
   after the layout pass that drew those rows, Android in `Choreographer.postFrameCallback` after the draw that
   drew them. It reports `propsToFrameMs` (monotonic: props applied to that frame) and `sinceProcessStartMs`
-  (wall clock both ends: iOS `kinfo_proc.p_starttime`, Android `Process.getStartElapsedRealtime`), via
+  (iOS wall clock both ends from `kinfo_proc.p_starttime`; Android `SystemClock.uptimeMillis` against `Process.getStartUptimeMillis`), via
   `os_log` / `Log.i` (tag `GoatBotRoster`, counts only) and the `onFirstPopulatedDisplay` event.
 - Fair baseline: the same build with the React Native list forced by an uncommitted measurement patch, where the
   RN grid mounts the module's zero-size frame marker view with the same `populated` rule and the same stamp
