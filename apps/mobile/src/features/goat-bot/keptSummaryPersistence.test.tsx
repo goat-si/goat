@@ -442,11 +442,11 @@ function phone() {
         Option.some({ httpAuthorization: { _tag: "Bearer", token } }) as never,
       );
     }
-    async function save(name: string, readAt = now) {
+    async function save(name: string, readAt = now, photo: Pick<BotProfile, "avatarImageUrl" | "avatarCrop"> = {}) {
       const [scope] = await persistence.scopes(registry, env, true);
       if (scope === undefined) throw new Error("Expected an authorized pairing.");
       await persistence.store.keep(persistence.store.lease(env), "bots", scope, readAt, {
-        bots: [{ ...bot, name }],
+        bots: [{ ...bot, name, ...photo }],
       });
     }
     async function saveAsk() {
@@ -1196,4 +1196,30 @@ it("a plain 4401 keeps the Bots Home kept from that machine, also after a relaun
   await using screen = await home(app);
   using roster = waitForOfflineRoster(screen.container);
   await roster.rendered;
+});
+
+it("restores the latest safe profile after an edit, never a stale photo or private fields", async () => {
+  using device = phone();
+  const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+  {
+    await using app = device.open();
+    app.pair("token-a");
+    await app.save("Before");
+    expect((await app.restore())?.data[0]?.name).toBe("Before");
+    await app.save("After", now + 2, { avatarImageUrl: path, avatarCrop: "square" });
+    await app.save("Late", now + 1);
+  }
+  await using app = device.open();
+  app.pair("token-a");
+  expect((await app.restore())?.data[0]).toMatchObject({
+    name: "After", avatarImageUrl: path, avatarCrop: "square",
+  });
+  expect(JSON.stringify(device.inspect())).not.toMatch(/Private instructions|private-thread/);
+  await app.save("Removed", now + 3, { avatarImageUrl: null });
+  expect((await app.restore())?.data[0]).not.toHaveProperty("avatarImageUrl");
+  for (const unsafe of ["file:///private/test", "data:image/png;base64,AAAA", path + "?token=secret"]) {
+    await app.save("Unsafe", now + 4, { avatarImageUrl: unsafe, avatarCrop: "square" });
+    expect(JSON.stringify(device.inspect())).not.toContain(unsafe);
+    expect((await app.restore())?.data[0]).not.toHaveProperty("avatarCrop");
+  }
 });

@@ -17,6 +17,7 @@ const answerOf = (bots: ReadonlyArray<Record<string, unknown>>) => {
 const state = vi.hoisted(() => ({
   capabilities: {} as Record<string, boolean>,
   calls: [] as string[],
+  refresh: vi.fn(),
   bots: [] as ReadonlyArray<Record<string, unknown>>,
   connected: true,
   poolRoute: undefined as unknown,
@@ -70,7 +71,7 @@ vi.mock("../../state/query", () => ({
       isDisabled: query === null,
       isPending: query === "profiles" && state.refreshed,
       isSuccess: query !== null && refused === null,
-      refresh: vi.fn(),
+      refresh: state.refresh,
     };
   },
 }));
@@ -531,4 +532,42 @@ it("shows only Hub-scoped chats through a secondary and never replaces that comp
   state.poolRoute = undefined;
   await act(async () => root?.render(<Probe />));
   expect(memberNames()).toEqual(["Echo"]);
+});
+
+it("rereads photo-only changes through a secondary and cancels a previous owner timer", async () => {
+  vi.useFakeTimers();
+  try {
+    state.refresh.mockReset();
+    state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+    const route = (nodeId: string) => ({
+      environmentId: "env", sourceId: "env", mainId: "main",
+      owner: { clusterId: "c", nodeId, generation: "1", rosterRevision: "1", roster: { root: "main" } },
+    });
+    state.poolRoute = route("hub");
+    const main = { botId: "main", role: "main", name: "Main", state: "active",
+      environmentId: "env", sessionThreadId: "goat2-remote:hub:bot" };
+    state.bots = [main];
+    const photo = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+    state.refresh.mockImplementation(() => {
+      state.bots = [{ ...main, avatarImageUrl: photo }];
+      root?.render(<Probe />);
+    });
+    root = createRoot(document.createElement("div"));
+    await act(async () => root?.render(<Probe />));
+    expect(value.groups.main?.avatarImageUrl).toBeUndefined();
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    expect(value.groups.main?.avatarImageUrl).toBe(photo);
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    state.poolRoute = route("other");
+    await act(async () => root?.render(<Probe />));
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+    state.poolRoute = undefined;
+    await act(async () => root?.render(<Probe />));
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(state.refresh).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });
