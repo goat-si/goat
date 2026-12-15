@@ -1539,3 +1539,26 @@ async fn auto_raft_stream_binds_both_ids_lineage_and_live_binding() {
     assert_eq!(cp.resolve_caller_node_id(pen), None);
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn auto_hub_cold_start_has_relay_budget_before_pen_reports_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = MultiEnvRestore::set(&[
+            (CONTROL_PLANE_ENV, None),
+            (CONTROL_PLANE_TRANSPORT_ENV, None),
+            (CONTROL_PLANE_PEERS_ENV, None),
+        ]);
+        ControlPlaneConfig::from_env(tmp.path().to_owned(), "cold-node".into())
+    };
+    assert_eq!(cfg.mode, ControlPlaneMode::Auto);
+    assert!(cfg.voter_paths().is_empty());
+    let cp = ControlPlaneHandle::start(cfg).await.unwrap();
+    let node = cp.node().unwrap();
+    let timings = node.status().await.unwrap().timings;
+    assert_eq!(timings.heartbeat_ms * 3 / 4, 2250);
+    assert_eq!(cp.configured_timings(), ControlTimings::relay());
+    assert_eq!(cp.recommended_timings(), ControlTimings::relay());
+    cp.shutdown().await;
+}

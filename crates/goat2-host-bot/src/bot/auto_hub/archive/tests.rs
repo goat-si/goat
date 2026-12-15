@@ -618,3 +618,73 @@ async fn intermediate_archive_can_replicate_but_cannot_install_as_a_live_roster(
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn auto_hub_orphan_channels_do_not_poison_replication() {
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    a.set_machine(goat2_contracts::MachineRef {
+        node_id: "source".into(),
+        name: "Source".into(),
+    });
+    let main = a.bot(&BotId::new("goat")).unwrap();
+    let LogEvent::ThreadCreated(created) = a
+        .store()
+        .read_after(&main.session_thread_id, 0)
+        .unwrap()
+        .remove(0)
+        .event
+    else {
+        panic!("missing main header")
+    };
+    let slack = ThreadId::new("thr_slack_orphan");
+    a.store().create(&slack, *created.clone()).unwrap();
+    let folder = src.path().join("channels/slack");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("state.sqlite");
+    drop(goat2_host_channels::slack::conversations::SlackConversationStore::open(&path).unwrap());
+    rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE slack_managed_conversations (
+        thread_id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, reply_address_json TEXT NOT NULL, notified_seq INTEGER NOT NULL
+    )").unwrap();
+    let verify = async |op: &str| {
+        let bytes = export(&a, &roster()).await.unwrap();
+        let archive = decode(&bytes).unwrap();
+        let member = &archive.bots["A/goat"];
+        assert!(member.channels.is_empty());
+        assert_eq!(member.chats.len(), 1);
+        assert_eq!(member.chats[0].id, main.session_thread_id);
+        assert_eq!(
+            verify_replica(&b, op, &bytes)
+                .await
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            roster().keys().collect::<Vec<_>>()
+        );
+        assert!(a.store().card(&slack).is_some());
+    };
+    verify("missing-row").await;
+    for id in ["thr_discord_missing", "thr_telegram_missing"] {
+        a.store()
+            .create(&ThreadId::new(id), *created.clone())
+            .unwrap();
+    }
+    verify("missing-db").await;
+    std::fs::hard_link(&path, folder.join("alias")).unwrap();
+    #[cfg(unix)]
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "linked channel state"
+    );
+    std::fs::remove_file(folder.join("alias")).unwrap();
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch("DROP TABLE slack_conversations")
+        .unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "cannot read channel mapping"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}

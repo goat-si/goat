@@ -1300,3 +1300,39 @@ async fn assigned_member_never_reverts_to_an_unfenced_local_bot_on_restart() {
         cp.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn auto_hub_owner_accepts_messages_while_three_voters_lack_replica_rpc() {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
+    let mut dirs = Vec::new();
+    let mut hosts = std::collections::BTreeMap::new();
+    for name in ["first", "second", "third"] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host_as(dir.path(), Some(true), Some(name)).await;
+        let cp = ControlPlaneHandle::start(ControlPlaneConfig {
+            mode: ControlPlaneMode::Auto,
+            ..ControlPlaneConfig::standalone(dir.path().to_owned(), name.into())
+        })
+        .await
+        .unwrap();
+        assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+        eventually("solo Hub lease", || {
+            crate::bot::pool_brain::held(&host).is_some()
+        })
+        .await;
+        hosts.insert(name.to_owned(), host);
+        dirs.push(dir);
+    }
+    let owner = &hosts["first"];
+    crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, async || {
+        for text in ["initial disconnected turn", "another disconnected turn"] {
+            talk_to_main(owner, text).await;
+            assert!(said(&log(owner, &main_of(owner).unwrap()), text));
+        }
+    })
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}

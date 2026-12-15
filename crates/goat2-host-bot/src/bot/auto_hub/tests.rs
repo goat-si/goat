@@ -51,11 +51,15 @@ fn enrollment_never_accepts_a_redirect_to_another_record() {
 /// delivery and Raft stream transport are in process. Each host owns its real disk and OpenRaft.
 struct Route {
     sender: String,
-    remote: std::sync::Weak<ControlPlaneHandle>,
+    remotes: Vec<std::sync::Weak<ControlPlaneHandle>>,
 }
 impl crate::control_plane::RaftDialer for Route {
     fn dial(&self, target: u64, _addr: &str) -> crate::control_plane::RaftDialFuture {
-        let dest = self.remote.upgrade();
+        let dest = self
+            .remotes
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .find(|cp| cp.node().is_some_and(|n| n.id() == target));
         let sender = self.sender.clone();
         Box::pin(async move {
             let dest = dest
@@ -103,7 +107,7 @@ pub(crate) async fn link(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
         here.control_plane().attach_transport(
             Arc::new(Route {
                 sender: who.into(),
-                remote: Arc::downgrade(&there.control_plane()),
+                remotes: vec![Arc::downgrade(&there.control_plane())],
             }),
             None,
         );
@@ -178,4 +182,121 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Keep Raft delivery up while the application protocol is unavailable.
+pub(crate) async fn with_unavailable_replicas(
+    hosts: &BTreeMap<String, Host>,
+    exercise: impl AsyncFnOnce(),
+) {
+    use crate::control_plane::PeerEndpoint;
+    let owner = &hosts["first"];
+    let mut locks = Vec::new();
+    for (name, host) in hosts {
+        locks.push(host.bot_services().auto_hub.transitions.lock().await);
+        host.control_plane().attach_transport(
+            Arc::new(Route {
+                sender: name.clone(),
+                remotes: hosts
+                    .values()
+                    .map(|h| Arc::downgrade(&h.control_plane()))
+                    .collect(),
+            }),
+            None,
+        );
+    }
+    let n = node(owner).unwrap();
+    let cluster = &n.lineage().id;
+    propose(
+        &n,
+        HubCommand::Assign {
+            generation: 1,
+            digest: "a".repeat(64),
+        },
+    )
+    .await
+    .unwrap();
+    let mut voters = BTreeSet::from([n.id()]);
+    for name in ["second", "third"] {
+        let id = ControlPlaneHandle::auto_node_id(cluster, name);
+        voters.insert(id);
+        propose(
+            &n,
+            HubCommand::Reserve {
+                generation: 1,
+                machine: name.into(),
+                candidate: id,
+            },
+        )
+        .await
+        .unwrap();
+        hosts[name]
+            .control_plane()
+            .adopt_learner(
+                cluster,
+                id,
+                ClusterPeerConfig::new(n.id(), "first").with_pen_node_id("first"),
+            )
+            .await
+            .unwrap();
+        owner.control_plane().peers().upsert_peer(PeerEndpoint {
+            node_id: id,
+            machine_id: name.into(),
+            pen_node_id: name.into(),
+            noise_pub: None,
+        });
+        owner.control_plane().add_learner(id, name).await.unwrap();
+        node(&hosts[name])
+            .unwrap()
+            .record_entry_format()
+            .await
+            .unwrap();
+    }
+    let challenges = n.auto_begin_voters(voters).await.unwrap().unwrap();
+    let mut receipts = BTreeMap::new();
+    for (name, challenge) in challenges {
+        let voter = node(&hosts[&name]).unwrap();
+        let receipt = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(r) = voter.auto_ack_voters("first", &challenge).await {
+                    return r;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        receipts.insert(name, receipt);
+    }
+    n.auto_finish_voters(receipts).await.unwrap();
+    assert_eq!(n.metrics_view().voters.len(), 3);
+    assert!(transfer::begin(&hosts["second"]).await.is_err());
+    exercise().await;
+    let dirty = state(owner).await.unwrap();
+    assert!(dirty.dirty.is_some() && dirty.clean.is_none());
+    assert!(transfer::switch(owner, "second", true).await.is_err());
+    let peers = Arc::new(hosts.clone());
+    owner
+        .bot_services()
+        .auto_hub
+        .test_mesh
+        .set(TestMesh {
+            me: "first".into(),
+            peers: Arc::downgrade(&peers),
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let _ = transfer::tick(owner).await;
+            if state(owner).await.unwrap().clean.is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("returning receivers certify the pending revision");
+    let clean = state(owner).await.unwrap();
+    assert!(clean.dirty.is_none());
+    assert!(!clean.clean.unwrap().receipts.is_empty());
 }
