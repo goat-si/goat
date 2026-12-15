@@ -35,6 +35,8 @@ goat2-host-ports.workspace = true
 goat2-host-control-runtime.workspace = true
 goat2-host-worktree-runtime.workspace = true
 goat2-host-core.workspace = true
+# Bot services the MCP effects call directly (layer 6; ADR host-core upward split, section 5).
+goat2-host-bot.workspace = true
 goat2-host-mcp.workspace = true
 # repo.map: the process-wide repository map service and its cache.
 goat2-host-search.workspace = true

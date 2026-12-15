@@ -314,6 +314,7 @@ impl BotRuntime for BotService {
     }
 
     fn observed(&self, host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+        super::board_collab::observed(host, thread, lines);
         guards::observed(host, thread, lines)
     }
 

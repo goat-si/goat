@@ -1947,6 +1947,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures-util",
+ "goat2-board",
  "goat2-contracts",
  "goat2-control",
  "goat2-engine-api",

@@ -193,7 +193,11 @@ fn build_with_handoff_options_and_range(
         journal: journal(&kids.recent),
         handoff_note,
         tail: recent,
-        open_work: open_work(&kids.open),
+        open_work: {
+            let mut open = open_work(&kids.open);
+            open.extend(crate::bot::board_collab::open_work(host, &bot.bot_id));
+            open
+        },
         message: message.to_owned(),
     };
     let record = SessionRecord {
