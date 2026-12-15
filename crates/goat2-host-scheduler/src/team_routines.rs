@@ -364,6 +364,27 @@ impl TeamRoutineExecutor {
         cwd: &Path,
         caller_mode: &RuntimeMode,
     ) -> Result<TeamRoutineRunRecord, ScheduleError> {
+        Self::execute_for_task(
+            runner,
+            host,
+            spec,
+            &format!("team-routine:{}", spec.id),
+            firing_id,
+            cwd,
+            caller_mode,
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_for_task(
+        runner: &Runner,
+        host: &Host,
+        spec: &TeamRoutineSpec,
+        task_id: &str,
+        firing_id: &str,
+        cwd: &Path,
+        caller_mode: &RuntimeMode,
+    ) -> Result<TeamRoutineRunRecord, ScheduleError> {
         spec.validate()?;
         if !spec.enabled {
             return Err(ScheduleError::PermissionDenied(format!(
@@ -499,6 +520,7 @@ impl TeamRoutineExecutor {
                 let runner_clone = runner.clone();
                 let firing_owned = firing_id.to_owned();
                 let routine_id = spec.id.clone();
+                let task_id = task_id.to_owned();
                 let cwd_owned = cwd.to_path_buf();
                 let mode_owned = caller_mode.clone();
 
@@ -520,6 +542,7 @@ impl TeamRoutineExecutor {
                         &runner_clone,
                         &host_clone,
                         &routine_id,
+                        &task_id,
                         &firing_owned,
                         &step_owned,
                         rendered_prompt,
@@ -584,6 +607,7 @@ async fn execute_single_step(
     runner: &Runner,
     host: &Host,
     routine_id: &str,
+    task_id: &str,
     firing_id: &str,
     step: &TeamRoutineStep,
     mut prompt: String,
@@ -699,7 +723,8 @@ async fn execute_single_step(
     // after), so it cannot create or fire schedules; the bot's session thread stays unmarked.
     let active_step = goat2_host_ports::scheduled_tasks::guards::ActiveRunGuard::register(
         runner.active_runs(),
-        format!("team-routine:{routine_id}"),
+        // Multiple schedules may reference the same routine. Deletion targets only its own steps.
+        task_id.to_owned(),
         step_req_id.clone(),
         tid.clone(),
         false,
@@ -801,6 +826,11 @@ async fn execute_single_step(
             loop {
                 match live_rx.recv().await {
                     Ok(ThreadLive::Line(line)) => match &line.event {
+                        LogEvent::InputChanged(change)
+                            if change.input_id == input_id && change.cancelled == Some(true) =>
+                        {
+                            return;
+                        }
                         LogEvent::RunStarted(rs)
                             if tracked_run.is_none() && rs.input_ids.contains(&input_id) =>
                         {

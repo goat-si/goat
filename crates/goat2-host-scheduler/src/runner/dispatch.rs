@@ -367,10 +367,11 @@ impl Runner {
             &effective_prompt,
         )? {
             let (team_cwd, effective_mode) = resolve_gate_context(host, &task);
-            let record = crate::team_routines::TeamRoutineExecutor::execute(
+            let record = crate::team_routines::TeamRoutineExecutor::execute_for_task(
                 self,
                 host,
                 &team_spec,
+                &task.id,
                 &firing_id,
                 std::path::Path::new(&team_cwd),
                 &effective_mode,

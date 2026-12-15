@@ -479,9 +479,11 @@ impl Actor {
                     if (input.client_request_id.starts_with("pr-watch:")
                         || (wake_ids.is_some()
                             && input.from == InputSource::System
-                            && crate::scheduled_tasks::is_scheduled_firing_id(
+                            && (crate::scheduled_tasks::is_scheduled_firing_id(
                                 &input.client_request_id,
-                            )))
+                            ) || input
+                                .client_request_id
+                                .starts_with(crate::scheduled_tasks::TEAM_STEP_PREFIX))))
                         && wake_ids.is_none_or(|ids| ids.contains(&input.client_request_id))
                         && pending.iter().any(|q| q.input_id == input.input_id) =>
                 {
