@@ -439,8 +439,11 @@ impl Host {
         ));
         let client_tokens = crate::auth::ClientTokenStore::new(&opts.data_dir);
         let data_dir_for_remote_mcp = opts.data_dir.clone();
-        let board = goat2_host_ports::board::HostBoardRuntime::open(opts.data_dir.join("threads"))
-            .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
+        let board = goat2_host_ports::board::HostBoardRuntime::open(
+            opts.data_dir.join("threads"),
+            uploads.clone(),
+        )
+        .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
         let external_mailboxes = Arc::new(
             external_mailbox::ExternalMailboxStore::open(
                 &opts.data_dir.join(external_mailbox::MAILBOX_DB_FILENAME),

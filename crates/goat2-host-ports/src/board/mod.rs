@@ -27,7 +27,9 @@ use goat2_contracts::{
     BoardWaitResult,
 };
 
-pub use admission::{BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments};
+pub use admission::{
+    AttachmentBlobIndex, BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments,
+};
 pub use dispatch::{BoardTool, dispatch_tool};
 pub use effects::{BoardEffectHub, BoardEffectListenerId};
 pub use goat2_board::AuthenticatedPrincipal as BoardCaller;

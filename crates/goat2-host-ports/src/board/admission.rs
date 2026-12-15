@@ -1,18 +1,26 @@
 //! Which attachment handles a board post may carry.
 //!
 //! A post names attachments by handle (`att_<id>`), never by path. The host admits a handle only when
-//! it names a file the board owner's thread already holds: `<threads root>/<owner>/blobs/<handle>`.
-//! Anything else fails closed: an unknown handle, a handle that is not a plain file name, a symlink,
-//! a folder or other special file, a file over the board's attachment size limit, or a file whose text
-//! the secret ruleset recognises.
+//! the board owner's thread holds a finished attachment under that id ([AttachmentBlobIndex], the
+//! thread's upload record, which names the stored file `blobs/<id><ext>`), and that file is a plain
+//! file inside the owner's `blobs/` folder. Anything else fails closed: an unknown handle, a handle that
+//! is not a plain name, a link anywhere on the way, a folder or other special file, a file over the
+//! board's attachment size limit, or a file whose text the secret ruleset recognises.
+//!
+//! On Unix the file is opened by walking held folders from the threads root without following any link
+//! (`goat2_host_assets::files::anchored`), so a folder swapped for a link between steps fails the open.
+//! Windows has no `openat`: it checks each step by name and opens the file as a reparse point, the
+//! residual the anchored module documents for its own Windows callers.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use goat2_board::store::layout::BoardLayout;
 use goat2_board::validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
-use goat2_contracts::{BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BoardAttachmentId, BoardId};
+use goat2_contracts::{BOARD_ATTACHMENTS_MAX_TOTAL_BYTES, BoardAttachmentId, BoardId, ThreadId};
+use goat2_host_assets::assets::uploads::AttachmentUploads;
 
 /// Folder of a thread's stored attachment bytes (the same name uploads use).
 pub const THREAD_BLOBS_DIR: &str = "blobs";
@@ -34,37 +42,61 @@ impl BoardAttachments for NoAttachments {
     }
 }
 
-/// [BoardAttachments] over the host's threads folder: `<threads root>/<owner>/blobs/<handle>`.
-#[derive(Debug, Clone)]
+/// Where a thread's finished attachments are stored.
+pub trait AttachmentBlobIndex: Send + Sync + 'static {
+    /// The file name inside `<thread>/blobs/` of the finished attachment `id` of `thread`; None when
+    /// the thread holds no such attachment (never uploaded, unfinished, discarded or swept).
+    fn blob_name(&self, thread: &ThreadId, id: &str) -> Option<String>;
+}
+
+/// The thread's upload record names the blob (`blobs/<id><ext>`).
+impl AttachmentBlobIndex for AttachmentUploads {
+    fn blob_name(&self, thread: &ThreadId, id: &str) -> Option<String> {
+        let (attachment, _sha256) = self.stored_upload(thread, id)?;
+        let path = attachment.blob?.path;
+        path.strip_prefix("blobs/").map(str::to_owned)
+    }
+}
+
+/// [BoardAttachments] over the host's threads folder and its threads' attachment records.
+#[derive(Clone)]
 pub struct ThreadBlobAttachments {
     threads_root: PathBuf,
+    index: Arc<dyn AttachmentBlobIndex>,
 }
 
 impl ThreadBlobAttachments {
     /// Admission over `threads_root` (the folder the thread store keeps threads in). Touches nothing.
-    pub fn new(threads_root: PathBuf) -> Self {
-        Self { threads_root }
+    pub fn new(threads_root: PathBuf, index: Arc<dyn AttachmentBlobIndex>) -> Self {
+        Self {
+            threads_root,
+            index,
+        }
     }
 }
 
 impl BoardAttachments for ThreadBlobAttachments {
     fn for_board(&self, board: &BoardId) -> Box<dyn AttachmentAdmission> {
-        // The board layout validates the owner id (one plain path component), so the owner folder
-        // is always directly under the threads root.
-        let owner_dir = board
+        // The board layout validates the owner id: one plain folder name under the threads root.
+        let owner = board
             .owner_thread_id()
-            .and_then(|owner| BoardLayout::for_owner(&self.threads_root, &owner).ok())
-            .and_then(|layout| layout.dir.parent().map(Path::to_path_buf));
-        match owner_dir {
-            Some(owner_dir) => Box::new(OwnerBlobs { owner_dir }),
+            .filter(|owner| BoardLayout::for_owner(&self.threads_root, owner).is_ok());
+        match owner {
+            Some(owner) => Box::new(OwnerBlobs {
+                threads_root: self.threads_root.clone(),
+                owner,
+                index: Arc::clone(&self.index),
+            }),
             None => Box::new(NoAttachments),
         }
     }
 }
 
-/// The admission for one owner thread's `blobs/` folder.
+/// The admission for one owner thread's attachments.
 struct OwnerBlobs {
-    owner_dir: PathBuf,
+    threads_root: PathBuf,
+    owner: ThreadId,
+    index: Arc<dyn AttachmentBlobIndex>,
 }
 
 impl AttachmentAdmission for OwnerBlobs {
@@ -72,18 +104,11 @@ impl AttachmentAdmission for OwnerBlobs {
         if !is_plain_handle(id.as_str()) {
             return None;
         }
-        // The owner and blobs folders must be real folders: a symlink could point outside the
-        // thread folder.
-        let blobs = self.owner_dir.join(THREAD_BLOBS_DIR);
-        if !is_real_dir(&self.owner_dir) || !is_real_dir(&blobs) {
+        let name = self.index.blob_name(&self.owner, id.as_str())?;
+        if !is_plain_name(&name) {
             return None;
         }
-        let path = blobs.join(id.as_str());
-        // Refuse symlinks, folders, FIFOs and devices before opening anything.
-        if !std::fs::symlink_metadata(&path).ok()?.file_type().is_file() {
-            return None;
-        }
-        let mut file = open_no_follow(&path).ok()?;
+        let mut file = open_blob(&self.threads_root, &self.owner, &name).ok()?;
         let meta = file.metadata().ok()?;
         if !meta.is_file() {
             return None;
@@ -113,7 +138,7 @@ impl AttachmentAdmission for OwnerBlobs {
     }
 }
 
-/// `att_` followed by 1..=96 ASCII letters, digits, `_` or `-`: always one plain file name.
+/// `att_` followed by 1..=96 ASCII letters, digits, `_` or `-`.
 fn is_plain_handle(id: &str) -> bool {
     id.strip_prefix("att_").is_some_and(|body| {
         !body.is_empty()
@@ -124,25 +149,54 @@ fn is_plain_handle(id: &str) -> bool {
     })
 }
 
-fn is_real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+/// One file name: no separator, not hidden, not `.` or `..`.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Open for reading without following a final symlink (one swapped in after the check) and without
-/// blocking on a FIFO.
-fn open_no_follow(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
+/// `<threads root>/<owner>/blobs/<name>` for reading, through no link (non-blocking: a FIFO cannot
+/// hang the caller; the caller checks the kind).
+#[cfg(unix)]
+fn open_blob(
+    threads_root: &std::path::Path,
+    owner: &ThreadId,
+    name: &str,
+) -> std::io::Result<File> {
+    use goat2_host_assets::files::anchored::{hold_root, open_dir_at, open_file_at};
+    use std::ffi::OsStr;
+    let (_, root) = hold_root(threads_root)?;
+    let owner_dir = open_dir_at(&root, OsStr::new(owner.as_str()))?;
+    let blobs = open_dir_at(&owner_dir, OsStr::new(THREAD_BLOBS_DIR))?;
+    open_file_at(&blobs, OsStr::new(name))
+}
+
+#[cfg(windows)]
+fn open_blob(
+    threads_root: &std::path::Path,
+    owner: &ThreadId,
+    name: &str,
+) -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let real_dir = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+    };
+    let owner_dir = threads_root.join(owner.as_str());
+    let blobs = owner_dir.join(THREAD_BLOBS_DIR);
+    let path = blobs.join(name);
+    if !real_dir(&owner_dir)
+        || !real_dir(&blobs)
+        || !std::fs::symlink_metadata(&path)?.file_type().is_file()
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a reparse point itself, never its target.
-        options.custom_flags(0x0020_0000);
-    }
-    options.open(path)
+    // FILE_FLAG_OPEN_REPARSE_POINT: a reparse point swapped in is opened itself, never its target.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(path)
 }

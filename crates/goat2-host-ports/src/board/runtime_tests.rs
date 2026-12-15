@@ -1,5 +1,6 @@
 //! [HostBoardRuntime], [BoardEffectHub] and [ThreadBlobAttachments].
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,9 +68,19 @@ impl BoardEffects for Counts {
     fn tombstoned(&self, _: &BoardId, _: &TombstoneOutcome) {}
 }
 
+fn runtime_with(root: &Path) -> (HostBoardRuntime, Arc<Blobs>) {
+    let blobs = Arc::new(Blobs::default());
+    let runtime = HostBoardRuntime::open_with_clock(
+        root.to_path_buf(),
+        blobs.clone(),
+        Arc::new(FixedClock::new(NOW_MS)),
+    )
+    .unwrap();
+    (runtime, blobs)
+}
+
 fn runtime(root: &Path) -> HostBoardRuntime {
-    HostBoardRuntime::open_with_clock(root.to_path_buf(), Arc::new(FixedClock::new(NOW_MS)))
-        .unwrap()
+    runtime_with(root).0
 }
 
 fn entries(root: &Path) -> usize {
@@ -202,28 +213,80 @@ async fn registered_listeners_see_posts_and_tombstones_after_commit() {
     assert_eq!(*recorder.tombstones.lock().unwrap(), vec![board]);
 }
 
-fn write_blob(root: &Path, owner: &str, name: &str, bytes: &[u8]) {
-    let blobs = root.join(owner).join(THREAD_BLOBS_DIR);
-    std::fs::create_dir_all(&blobs).unwrap();
-    std::fs::write(blobs.join(name), bytes).unwrap();
+/// A thread attachment record for tests: (thread, id) -> blob file name, and an optional step run
+/// when a handle is looked up (just before the file is opened).
+#[derive(Default)]
+struct Blobs {
+    names: Mutex<HashMap<(String, String), String>>,
+    on_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-fn admitted(root: &Path, owner: &str, handle: &str) -> Option<AdmittedAttachment> {
-    ThreadBlobAttachments::new(root.to_path_buf())
+impl AttachmentBlobIndex for Blobs {
+    fn blob_name(&self, thread: &ThreadId, id: &str) -> Option<String> {
+        if let Some(step) = self.on_lookup.lock().unwrap().take() {
+            step();
+        }
+        self.names
+            .lock()
+            .unwrap()
+            .get(&(thread.as_str().to_owned(), id.to_owned()))
+            .cloned()
+    }
+}
+
+impl Blobs {
+    /// Records `id` of `owner` as `<id><ext>` and writes its bytes there.
+    fn store(&self, root: &Path, owner: &str, id: &str, ext: &str, bytes: &[u8]) {
+        let name = format!("{id}{ext}");
+        let blobs = root.join(owner).join(THREAD_BLOBS_DIR);
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join(&name), bytes).unwrap();
+        self.record(owner, id, &name);
+    }
+
+    fn record(&self, owner: &str, id: &str, name: &str) {
+        self.names
+            .lock()
+            .unwrap()
+            .insert((owner.to_owned(), id.to_owned()), name.to_owned());
+    }
+}
+
+fn admitted(
+    root: &Path,
+    blobs: &Arc<Blobs>,
+    owner: &str,
+    handle: &str,
+) -> Option<AdmittedAttachment> {
+    ThreadBlobAttachments::new(root.to_path_buf(), blobs.clone())
         .for_board(&BoardId::for_owner(&ThreadId::new(owner)))
         .admitted(&BoardAttachmentId::new(handle))
 }
 
 #[test]
-fn thread_blobs_admit_only_the_owner_threads_plain_files() {
+fn thread_blobs_admit_only_the_owner_threads_recorded_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    write_blob(root, "thr_owner", "att_notes", b"plain build notes");
-    write_blob(root, "thr_other", "att_theirs", b"another thread's file");
+    let blobs = Arc::new(Blobs::default());
+    blobs.store(root, "thr_owner", "att_notes", ".txt", b"plain build notes");
+    blobs.store(
+        root,
+        "thr_other",
+        "att_theirs",
+        ".png",
+        b"another thread's file",
+    );
     std::fs::create_dir_all(root.join("thr_owner/blobs/att_folder")).unwrap();
+    blobs.record("thr_owner", "att_folder", "att_folder");
+    // On disk, but not in the owner's record.
+    std::fs::write(root.join("thr_owner/blobs/att_unrecorded"), b"stray").unwrap();
+    // Recorded names that are not one plain file name.
     std::fs::write(root.join("thr_owner/outside"), b"outside blobs").unwrap();
+    blobs.record("thr_owner", "att_up", "../outside");
+    blobs.record("thr_owner", "att_hidden", ".part");
+    std::fs::write(root.join("thr_owner/blobs/.part"), b"hidden").unwrap();
 
-    let ok = admitted(root, "thr_owner", "att_notes").unwrap();
+    let ok = admitted(root, &blobs, "thr_owner", "att_notes").unwrap();
     assert_eq!(ok.size_bytes, 17);
     assert!(ok.regular_file && !ok.secret_like);
 
@@ -231,19 +294,22 @@ fn thread_blobs_admit_only_the_owner_threads_plain_files() {
         "att_missing",
         "att_folder",
         "att_theirs",
+        "att_unrecorded",
+        "att_up",
+        "att_hidden",
         "att_../outside",
         "att_",
         "notes",
         "att_a/b",
     ] {
         assert!(
-            admitted(root, "thr_owner", handle).is_none(),
+            admitted(root, &blobs, "thr_owner", handle).is_none(),
             "{handle} must be refused"
         );
     }
     // An owner id that is not one plain folder name admits nothing.
     assert!(
-        ThreadBlobAttachments::new(root.to_path_buf())
+        ThreadBlobAttachments::new(root.to_path_buf(), blobs.clone())
             .for_board(&BoardId::new("brd_.."))
             .admitted(&BoardAttachmentId::new("att_notes"))
             .is_none()
@@ -254,21 +320,22 @@ fn thread_blobs_admit_only_the_owner_threads_plain_files() {
 fn thread_blobs_refuse_oversized_and_secret_files() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    let blobs = Arc::new(Blobs::default());
     let size = usize::try_from(BOARD_ATTACHMENTS_MAX_TOTAL_BYTES).unwrap() + 1;
-    write_blob(root, "thr_owner", "att_big", &vec![b'a'; size]);
+    blobs.store(root, "thr_owner", "att_big", ".bin", &vec![b'a'; size]);
     let token = format!("token = ghp_{}", "A1b2C3d4E5".repeat(4));
     assert_ne!(
         goat2_secret_redaction::redact_text(&token),
         token,
         "the fixture must look like a secret"
     );
-    write_blob(root, "thr_owner", "att_secret", token.as_bytes());
+    blobs.store(root, "thr_owner", "att_secret", ".txt", token.as_bytes());
 
-    let big = admitted(root, "thr_owner", "att_big").unwrap();
+    let big = admitted(root, &blobs, "thr_owner", "att_big").unwrap();
     assert_eq!(big.size_bytes, BOARD_ATTACHMENTS_MAX_TOTAL_BYTES + 1);
     assert!(big.secret_like, "an unscanned file is never cleared");
     assert!(
-        admitted(root, "thr_owner", "att_secret")
+        admitted(root, &blobs, "thr_owner", "att_secret")
             .unwrap()
             .secret_like
     );
@@ -276,34 +343,61 @@ fn thread_blobs_refuse_oversized_and_secret_files() {
 
 #[cfg(unix)]
 #[test]
-fn thread_blobs_refuse_symlinks() {
+fn thread_blobs_refuse_links_and_folders_swapped_before_the_open() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    write_blob(root, "thr_owner", "att_real", b"real");
-    std::fs::write(root.join("elsewhere"), b"outside the thread").unwrap();
+    let root = dir.path().join("threads");
+    let blobs = Arc::new(Blobs::default());
+    // The same names exist outside the owner's folder, where a link would lead.
+    let outside = dir.path().join("outside");
+    blobs.store(
+        &outside,
+        "thr_owner",
+        "att_real",
+        ".txt",
+        b"outside the thread",
+    );
+    blobs.store(&root, "thr_owner", "att_real", ".txt", b"real");
+    assert!(admitted(&root, &blobs, "thr_owner", "att_real").is_some());
+
+    // A link as the file itself.
     symlink(
-        root.join("elsewhere"),
-        root.join("thr_owner/blobs/att_link"),
+        outside.join("thr_owner/blobs/att_real.txt"),
+        root.join("thr_owner/blobs/att_link.txt"),
     )
     .unwrap();
-    assert!(admitted(root, "thr_owner", "att_link").is_none());
-    assert!(admitted(root, "thr_owner", "att_real").is_some());
+    blobs.record("thr_owner", "att_link", "att_link.txt");
+    assert!(admitted(&root, &blobs, "thr_owner", "att_link").is_none());
 
-    // A blobs folder that is itself a symlink admits nothing, even a real file behind it.
-    write_blob(root, "thr_target", "att_real", b"real");
-    std::fs::create_dir_all(root.join("thr_linked")).unwrap();
-    symlink(root.join("thr_target/blobs"), root.join("thr_linked/blobs")).unwrap();
-    assert!(admitted(root, "thr_linked", "att_real").is_none());
+    // The blobs folder swapped for a link after the record named the file, right before the open.
+    let owner_blobs = root.join("thr_owner/blobs");
+    let target = outside.join("thr_owner/blobs");
+    *blobs.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        std::fs::rename(&owner_blobs, owner_blobs.with_extension("moved")).unwrap();
+        symlink(&target, &owner_blobs).unwrap();
+    }));
+    assert!(admitted(&root, &blobs, "thr_owner", "att_real").is_none());
+
+    // The owner folder swapped for a link the same way.
+    let other = dir.path().join("other");
+    blobs.store(&other, "thr_two", "att_two", ".txt", b"elsewhere");
+    blobs.store(&root, "thr_two", "att_two", ".txt", b"real");
+    let owner_dir = root.join("thr_two");
+    let target = other.join("thr_two");
+    *blobs.on_lookup.lock().unwrap() = Some(Box::new(move || {
+        std::fs::rename(&owner_dir, owner_dir.with_extension("moved")).unwrap();
+        symlink(&target, &owner_dir).unwrap();
+    }));
+    assert!(admitted(&root, &blobs, "thr_two", "att_two").is_none());
 }
 
 #[tokio::test]
 async fn posts_carry_admitted_attachments_and_refuse_the_rest() {
     let dir = tempfile::tempdir().unwrap();
-    let runtime = runtime(dir.path());
+    let (runtime, blobs) = runtime_with(dir.path());
     let board = owner_board(&runtime, "thr_owner").await;
-    write_blob(dir.path(), "thr_owner", "att_log", b"build log");
-    write_blob(dir.path(), "thr_other", "att_log2", b"not yours");
+    blobs.store(dir.path(), "thr_owner", "att_log", ".txt", b"build log");
+    blobs.store(dir.path(), "thr_other", "att_log2", ".txt", b"not yours");
 
     let posted = post(&runtime, &board, "See the log.", &["att_log"])
         .await

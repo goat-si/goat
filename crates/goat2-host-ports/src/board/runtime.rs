@@ -11,7 +11,8 @@ use goat2_board::{BoardEffectiveWakePolicy, BoardResult, Clock, SystemClock};
 use goat2_contracts::{BoardSummary, BoardTrustPartition, ThreadId};
 
 use super::{
-    BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService, ThreadBlobAttachments,
+    AttachmentBlobIndex, BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService,
+    ThreadBlobAttachments,
 };
 
 /// The host's board store, service, effect hub and attachment admission.
@@ -23,16 +24,27 @@ pub struct HostBoardRuntime {
 
 impl HostBoardRuntime {
     /// The runtime over `threads_root` (`<data dir>/threads`, the thread store's folder), on the
-    /// system clock. Creates nothing.
-    pub fn open(threads_root: PathBuf) -> BoardResult<Self> {
-        Self::open_with_clock(threads_root, Arc::new(SystemClock))
+    /// system clock; attachments resolve through `attachments` (the host's upload records). Creates
+    /// nothing.
+    pub fn open(
+        threads_root: PathBuf,
+        attachments: Arc<dyn AttachmentBlobIndex>,
+    ) -> BoardResult<Self> {
+        Self::open_with_clock(threads_root, attachments, Arc::new(SystemClock))
     }
 
     /// [Self::open] on another clock (tests).
-    pub fn open_with_clock(threads_root: PathBuf, clock: Arc<dyn Clock>) -> BoardResult<Self> {
+    pub fn open_with_clock(
+        threads_root: PathBuf,
+        attachments: Arc<dyn AttachmentBlobIndex>,
+        clock: Arc<dyn Clock>,
+    ) -> BoardResult<Self> {
         let store = Arc::new(FileBoardStore::open(threads_root.clone(), clock)?);
         let effects = Arc::new(BoardEffectHub::new());
-        let attachments = Arc::new(ThreadBlobAttachments::new(threads_root.clone()));
+        let attachments = Arc::new(ThreadBlobAttachments::new(
+            threads_root.clone(),
+            attachments,
+        ));
         let service = Arc::new(StoreBoardService::new(store, attachments, effects.clone()));
         Ok(Self {
             threads_root,

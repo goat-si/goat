@@ -1,9 +1,15 @@
 //! [BoardEffectHub]: the one [BoardEffects] the host's board service is built with. Host parts that
 //! act on committed board changes (waking an actor, pushing a live delta to clients, mailbox
 //! hand-offs) register a listener here at any time, so wiring a new consumer never changes how the
-//! host opens. A listener that is missing, slow to register or panics loses nothing: the store keeps
-//! the same work in [goat2_board::store::BoardStore::pending_deliveries] and
-//! [goat2_board::store::BoardStore::pending_wakes] until the host confirms it.
+//! host opens.
+//!
+//! Notification is best effort. The hub does not replay a change committed before a listener
+//! registered, nor one a listener panicked on. It runs after the store released the board, so two
+//! changes committed at once on one board may reach listeners in either order. A listener that needs
+//! order uses the event's `seq`; one that needs every change reconciles from the store: deliveries
+//! and waiter wakes stay in [goat2_board::store::BoardStore::pending_deliveries] and
+//! [goat2_board::store::BoardStore::pending_wakes] until the host confirms them, and a live view
+//! re-reads the board after the last `seq` it showed.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};

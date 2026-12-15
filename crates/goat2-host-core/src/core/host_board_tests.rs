@@ -88,6 +88,47 @@ async fn host_boards_open_lazily_and_persist_across_reopen() {
     )
     .await
     .unwrap();
+
+    // A file uploaded to the owner thread the way the composer uploads it (stored as
+    // `blobs/<id>.txt`) can ride on a post; a handle the thread never uploaded cannot.
+    let uploads = host.inner.files.uploads().clone();
+    let request = goat2_contracts::attachment_upload::AttachmentUploadRequest::File {
+        name: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        size_bytes: 5,
+    };
+    let url = uploads.create(Some(&owner), "board-up", request).unwrap();
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let uploaded = uploads
+        .clone()
+        .put(token, Some(5), axum::body::Body::from("notes"))
+        .await
+        .unwrap();
+    assert_eq!(
+        uploaded.blob.unwrap().path,
+        format!("blobs/{}.txt", url.attachment_id)
+    );
+    let posted = dispatch_tool(
+        host.board().service().as_ref(),
+        &BoardCaller::Person,
+        BoardTool::Post,
+        json!({"boardId": board, "kind": "instruction", "text": "Notes attached.", "clientRequestId": "r2", "attachmentIds": [url.attachment_id]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(posted["event"]["attachmentIds"], json!([url.attachment_id]));
+    let refused = dispatch_tool(
+        host.board().service().as_ref(),
+        &BoardCaller::Person,
+        BoardTool::Post,
+        json!({"boardId": board, "kind": "instruction", "text": "Unknown.", "clientRequestId": "r3", "attachmentIds": ["att_never"]}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.code(),
+        goat2_contracts::BoardErrorCode::AttachmentRejected
+    );
     assert_eq!(
         board_dirs(&threads),
         vec![threads.join("thread-3/board").display().to_string()]
