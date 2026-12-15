@@ -538,6 +538,33 @@ fn registry_examples_decode() {
                 "thread.force_stop" => {
                     serde_json::from_value::<goat2_contracts::ThreadForceStopInput>(a).map(|_| ())
                 }
+                "board.read" => {
+                    serde_json::from_value::<goat2_contracts::BoardReadInput>(a).map(|_| ())
+                }
+                "board.post" => {
+                    serde_json::from_value::<goat2_contracts::BoardPostInput>(a).map(|_| ())
+                }
+                "board.wait" => {
+                    serde_json::from_value::<goat2_contracts::BoardWaitInput>(a).map(|_| ())
+                }
+                "board.ack" => {
+                    serde_json::from_value::<goat2_contracts::BoardAckInput>(a).map(|_| ())
+                }
+                "board.members" => {
+                    serde_json::from_value::<goat2_contracts::BoardMembersInput>(a).map(|_| ())
+                }
+                "board.join" => {
+                    serde_json::from_value::<goat2_contracts::BoardJoinInput>(a).map(|_| ())
+                }
+                "board.leave" => {
+                    serde_json::from_value::<goat2_contracts::BoardLeaveInput>(a).map(|_| ())
+                }
+                "board.plan.read" => {
+                    serde_json::from_value::<goat2_contracts::BoardPlanReadInput>(a).map(|_| ())
+                }
+                "board.plan.update" => {
+                    serde_json::from_value::<goat2_contracts::BoardPlanUpdateInput>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
                 // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
                 p if matches!(p, "surface.describe" | "surface.call")

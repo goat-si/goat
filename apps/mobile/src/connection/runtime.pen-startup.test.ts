@@ -58,10 +58,14 @@ async function launch(backend: "go" | "rust", options: {
   const transport = await import("./penTransportSwitch");
   const { PenSocket } = await import("./penSocket");
   const kv = createMemoryKvBackend();
-  kv.setStringSync(transport.PEN_TRANSPORT_STORAGE_KEY, JSON.stringify({
-    v: 1, configured: backend, pendingActivation: !!options.rollingBack,
-    crashes: options.rollingBack ? 1 : 0, rolledBackAtMs: null,
-  }));
+  // A new installation selects Rust. Use a previous automatic rollback for
+  // the Go control group, as a legacy Go preference alone now selects Rust.
+  if (backend === "go" || options.rollingBack) {
+    kv.setStringSync(transport.PEN_TRANSPORT_STORAGE_KEY, JSON.stringify({
+      v: 1, configured: backend, pendingActivation: !!options.rollingBack,
+      crashes: options.rollingBack ? 1 : 0, rolledBackAtMs: backend === "go" ? 1 : null,
+    }));
+  }
   const write = kv.setStringSync;
   const tracked = {
     ...kv,

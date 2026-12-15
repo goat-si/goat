@@ -661,6 +661,42 @@ fn registry_schema_fields_match_structs() {
                 e,
                 goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadForceStopInput>(),
             ),
+            "board.read" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardReadInput>(),
+            ),
+            "board.post" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPostInput>(),
+            ),
+            "board.wait" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardWaitInput>(),
+            ),
+            "board.ack" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardAckInput>(),
+            ),
+            "board.members" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardMembersInput>(),
+            ),
+            "board.join" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardJoinInput>(),
+            ),
+            "board.leave" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardLeaveInput>(),
+            ),
+            "board.plan.read" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPlanReadInput>(),
+            ),
+            "board.plan.update" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardPlanUpdateInput>(),
+            ),
             // The meta tools have no dedicated serde input structs; goat2-host-channels decodes the
             // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),

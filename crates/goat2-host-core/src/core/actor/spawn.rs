@@ -37,6 +37,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::InputWithCeiling(..)
         | Msg::ApprovedInput(..)
         | Msg::Wake(..)
+        | Msg::BoardWake(..)
         | Msg::CancelWatchWakes(..)
         | Msg::TuiReleased
         | Msg::OpenTui(..)

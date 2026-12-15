@@ -23,7 +23,7 @@ class GoatPenRsModule : Module() {
    * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
    */
   private var sockets: GoatClientCoreSockets? = null
-  /** Built on the first penOpenSocket: default `"go"` launches run zero Rust transport code. */
+  /** Pairing, idle launches and recovery launches do not construct a transport. */
   private var transport: GoatPenTransportBridge? = null
   private var destroyed = false
 
@@ -44,8 +44,14 @@ class GoatPenRsModule : Module() {
         enforceRelayAllowlist = true,
       )
       GoatPenTransportBridge(
+        context = appContext.applicationContext,
         config = cfg,
-        emit = { name, body -> sendEvent(name, body) },
+        emit = { name, body ->
+          if (isDevBuild && name == "onPenSocketOpen") {
+            android.util.Log.i("GoatPenRs", "GoatPenRs machine socket opened")
+          }
+          sendEvent(name, body)
+        },
       ).also { transport = it }
     }
   }
@@ -144,7 +150,7 @@ class GoatPenRsModule : Module() {
       )
     }
 
-    // Stage 4 experimental mobile Rust Pen transport (sync-only FFI, default off behind switch).
+    // Default transport for machine WebSockets on linked builds.
     Function("penTransportAvailable") { true }
 
     Function("penNewIdentity") {

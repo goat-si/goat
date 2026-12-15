@@ -16,6 +16,7 @@ use crate::bot::{
 use crate::core::Host;
 use publication::{directory, publish, read};
 
+pub(crate) mod boards;
 pub mod channels;
 mod history;
 mod ledger;
@@ -38,6 +39,11 @@ struct Manifest {
     blobs: BTreeMap<String, String>,
     ledger: ledger::Rows,
     routines: Vec<routines::Routine>,
+    /// The moved conversations' thread boards (Board W2 C05). Absent when they have none, so the
+    /// manifest of a move without boards is the one an older Hub reads; an older Hub refuses a
+    /// manifest with boards rather than drop them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boards: Option<boards::Boards>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -259,6 +265,7 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<Vec<u8>> {
         blobs,
         ledger: ledger::capture(host, roster, &threads)?,
         routines: routines::capture(host, &threads)?,
+        boards: boards::capture(host, &threads)?,
     };
     archive.mapping("validation")?;
     let bytes = canonical(&archive)?;
@@ -480,11 +487,18 @@ fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<R
     }
     routines::validate(&manifest.routines, &map)?;
     ledger::validate(&manifest.ledger, &map)?;
+    if let Some(boards) = &manifest.boards {
+        boards.validate(&map)?;
+    }
     history::build(host, &manifest, &map, &mut used, activate, &receipt)?;
     if used.len() != manifest.blobs.len() {
         return Err("unreferenced archive blobs".into());
     }
     if activate {
+        // Boards first: the conversations they belong to exist now, and nothing is active yet.
+        if let Some(boards) = &manifest.boards {
+            boards.install(host, &map)?;
+        }
         let bots = directory(root, &root.join("bots"), true)?;
         for (m, p) in manifest.bots.values().zip(&profiles) {
             let id = p.bot_id.as_str();

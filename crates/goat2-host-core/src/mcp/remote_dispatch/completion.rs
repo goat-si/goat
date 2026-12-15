@@ -3,6 +3,8 @@
 //! Split out of `remote_dispatch.rs` (PART_HOT W3 slice 5); items keep their `remote_dispatch::` paths.
 
 use super::*;
+use crate::core::actor::board_wake;
+use goat2_host_ports::thread_rules::ChildResult;
 
 pub(super) fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
     let thread_id = binding.thread_id.clone();
@@ -556,6 +558,13 @@ pub(super) async fn deliver_local_run_completion(
         _ => OriginReportStatus::Failed,
     };
     let summary = completion_summary(host, thread_id, finished).await;
+    // P0-01: a completed run the launcher's board takes is posted there instead of waking it.
+    let run = Some(finished.run_id.as_str());
+    let result = ChildResult::completed(launcher_thread_id, thread_id, &summary, run);
+    if status == OriginReportStatus::Completed && board_wake::route(host, result, false).await {
+        (host.inner.mesh.remote_dispatch()).settle_awaited(host, correlation_id);
+        return true;
+    }
     let client_request_id = format!("local-complete:{correlation_id}:{}", finished.run_id);
     host.inner
         .mesh

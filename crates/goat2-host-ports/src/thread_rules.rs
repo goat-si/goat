@@ -349,9 +349,26 @@ pub struct Admission {
 }
 
 /// Whether a queued input is an automatic wake (v1 `notification` / `delegatedCompletion`): a
-/// child's result, or an engine continuation the actor recorded (`continuations`).
+/// child's result, an engine continuation the actor recorded (`continuations`) or a board wake.
 pub fn is_automatic(input: &QueuedInput, continuations: &[InputId]) -> bool {
-    matches!(input.source, InputSource::Child { .. }) || continuations.contains(&input.input_id)
+    matches!(input.source, InputSource::Child { .. })
+        || continuations.contains(&input.input_id)
+        || is_board_wake(input)
+}
+
+/// A wake the host owes a thread for a board ([is_board_wake] once queued), and a child result a
+/// board may take instead of waking the parent.
+pub use goat2_board::{BoardWake, ChildResult};
+
+/// A board wake the host queued (`Msg::BoardWake`), told from what the queued entry keeps across a
+/// restart: written by the host itself (source `system`, no author or sender, created by the server)
+/// with the board wake text. A person's or an agent's message never has that shape.
+pub fn is_board_wake(input: &QueuedInput) -> bool {
+    matches!(input.source, InputSource::System)
+        && input.created_by.is_none()
+        && input.sender_thread_id.is_none()
+        && input.creation_source == Some(goat2_contracts::CreationSource::Server)
+        && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
 }
 
 /// v1 `settlementAdmission`. `running`: a run is going, starting or waiting for a slot (v1

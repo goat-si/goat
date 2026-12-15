@@ -95,7 +95,16 @@ export interface AccountRoomKeyFetchResult {
 export interface SocketOptions extends NodeOptions { path: string; purpose?: SocketPurpose; racer?: boolean }
 export type HttpFetchMethod = "GET" | "HEAD";
 export type HttpUploadMethod = "POST" | "PUT" | "PATCH";
-export interface FetchToSinkOptions extends NodeOptions {
+/**
+ * The owner tag of a request made with a retirable phone key (the signed-in account's): the key's reference (never key
+ * material) and the generation penOwnerGeneration gave before the key was read. Both or neither. Native refuses a
+ * generation the owner has moved past (commitPenOwnerRetirement), and sweepPenOwner stops what it still runs.
+ */
+export interface PenOwnerTag {
+  owner?: string;
+  ownerGen?: number;
+}
+export interface FetchToSinkOptions extends NodeOptions, PenOwnerTag {
   method?: HttpFetchMethod;
   path: string;
   headers?: Record<string, string>;
@@ -110,7 +119,7 @@ export interface FetchToSinkResult {
   contentType: string;
   bytesWritten: number;
 }
-export interface UploadOptions extends NodeOptions {
+export interface UploadOptions extends NodeOptions, PenOwnerTag {
   method?: HttpUploadMethod;
   path: string;
   headers?: Record<string, string>;
@@ -124,7 +133,7 @@ export interface UploadResult {
   contentType: string;
   body: string;
 }
-export interface MediaProxyRouteOptions extends NodeOptions {
+export interface MediaProxyRouteOptions extends NodeOptions, PenOwnerTag {
   path: string;
 }
 export interface SocketMessage { socketId: string; text: string }
@@ -332,6 +341,10 @@ interface NativePen {
   registerMediaProxyRoute?(options: MediaProxyRouteOptions): Promise<string>;
   unregisterMediaProxyRoute?(routeUrl: string): Promise<void>;
   evictPenTunnelSessions?(): Promise<number>;
+  // Owner generations; absent on native builds older than this JS (penOwnerApisAvailable).
+  penOwnerGeneration?(owner: string): Promise<number>;
+  commitPenOwnerRetirement?(owner: string): Promise<number>;
+  sweepPenOwner?(owner: string, belowGen: number): Promise<number>;
   subscribeAccountRoom(options: SubscribeAccountRoomOptions): Promise<string>;
   publishAccountRoomPresence(roomId: string, nodeId: string, name: string, online: boolean, relay: string): Promise<void>;
   updateAccountRoomNetworkState(roomId: string, state: AccountRoomNetworkState): Promise<void>;
@@ -467,6 +480,15 @@ function checkNode(options: NodeOptions): void {
   if (options.relays.length === 0 && direct.length === 0) throw new TypeError("at least one relay or direct address is required");
   checkTimeout(options.timeoutMs);
   if (!options.nodeId || !options.service) throw new TypeError("nodeId and service are required");
+}
+
+/** Throws unless options carry no owner tag, or a whole one this native build can enforce. */
+function checkOwnerTag(options: PenOwnerTag): void {
+  if (options.owner === undefined && options.ownerGen === undefined) return;
+  if (typeof options.owner !== "string" || options.owner === "" || !Number.isSafeInteger(options.ownerGen) || (options.ownerGen ?? 0) < 1) {
+    throw new TypeError("owner and ownerGen go together");
+  }
+  if (!penOwnerApisAvailable()) throw new TypeError("this native build cannot tag a request with its owner");
 }
 
 function readErrorProps(error: unknown): { code?: string | number; message?: string } {
@@ -739,6 +761,7 @@ function sanitizeHttpHeaders(headers: Record<string, string> | undefined): Recor
 
 export function fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult> {
   checkNode(options);
+  checkOwnerTag(options);
   checkHttpPath(options.path);
   checkFilePath(options.sinkPath, "sinkPath");
   const method = options.method ?? "GET";
@@ -765,6 +788,7 @@ export function fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkRes
 
 export function upload(options: UploadOptions): Promise<UploadResult> {
   checkNode(options);
+  checkOwnerTag(options);
   checkHttpPath(options.path);
   const method = options.method ?? "POST";
   if (method !== "POST" && method !== "PUT" && method !== "PATCH") {
@@ -815,10 +839,56 @@ export function evictPenTunnelSessions(): Promise<number> {
 export function registerMediaProxyRoute(options: MediaProxyRouteOptions): Promise<string> {
   checkNode(options);
   checkHttpPath(options.path);
+  checkOwnerTag(options);
   if (typeof native.registerMediaProxyRoute !== "function") {
     return Promise.reject(new Error("Native Pen media proxy is unavailable in this binary."));
   }
   return native.registerMediaProxyRoute(options);
+}
+
+/** Whether this native build has all three owner-generation calls (a partial set counts as none). */
+export function penOwnerApisAvailable(): boolean {
+  return (
+    typeof native.penOwnerGeneration === "function" &&
+    typeof native.commitPenOwnerRetirement === "function" &&
+    typeof native.sweepPenOwner === "function"
+  );
+}
+
+function checkOwnerName(owner: string): void {
+  if (typeof owner !== "string" || owner === "" || owner.length > 128 || /[^!-~]/.test(owner)) {
+    throw new TypeError("invalid owner");
+  }
+}
+
+function ownerApis() {
+  if (!penOwnerApisAvailable()) throw new Error("this native build has no owner generations");
+  return native as Required<Pick<NativePen, "penOwnerGeneration" | "commitPenOwnerRetirement" | "sweepPenOwner">>;
+}
+
+/**
+ * The owner's current generation (1 or more; 0 when native refused the name or its owner table is full: a request
+ * tagged with 0 is refused). Read it before the phone key: a request made with the key carries it as ownerGen.
+ */
+export async function penOwnerGeneration(owner: string): Promise<number> {
+  checkOwnerName(owner);
+  return ownerApis().penOwnerGeneration(owner);
+}
+
+/**
+ * Retires the owner's current generation and resolves to the new one (0: not committed). Every native check refuses
+ * the older generations from then on. Call it after the owner's phone key was deleted.
+ */
+export async function commitPenOwnerRetirement(owner: string): Promise<number> {
+  checkOwnerName(owner);
+  return ownerApis().commitPenOwnerRetirement(owner);
+}
+
+/** Stops the owner's requests, pooled sessions, media routes and streams of generations below belowGen. */
+export async function sweepPenOwner(owner: string, belowGen: number): Promise<number> {
+  checkOwnerName(owner);
+  if (!Number.isSafeInteger(belowGen) || belowGen < 1) throw new TypeError("belowGen must be a generation");
+  return ownerApis().sweepPenOwner(owner, belowGen);
 }
 
 export function unregisterMediaProxyRoute(routeUrl: string): Promise<void> {

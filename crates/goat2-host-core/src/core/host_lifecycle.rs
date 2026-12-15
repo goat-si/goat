@@ -335,6 +335,7 @@ impl Host {
         self.inner.screen.tab_port().shutdown().await;
         self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.mesh.remote_dispatch().shutdown();
+        let _ = (self.board().flush()).inspect_err(|e| tracing::warn!(%e, "board flush failed"));
         if let Some(links) = self.inner.mesh.remote_links().get() {
             links.stop_all();
         }

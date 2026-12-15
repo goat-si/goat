@@ -113,6 +113,8 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "decision_answer",
     "deliver_origin_report",
     "remote_app",
+    "board_call",
+    "board_push_wake",
 ];
 
 pub(super) fn safe_peer_rpc_op(value: Option<&serde_json::Value>) -> Option<&'static str> {
@@ -335,6 +337,10 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         // A desktop call whose stream closes ends with it: the caller reports an unknown outcome.
         | PeerRpcBody::RemoteApp { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => false,
+        // A board write commits in one store step; letting it finish keeps the asker's retry key
+        // honest. A push wake always finishes, so its receipt is written once the thread has it.
+        PeerRpcBody::BoardCall { call, .. } => call.writes(),
+        PeerRpcBody::BoardPushWake { .. } => true,
     }
 }
 
@@ -512,6 +518,16 @@ pub(super) async fn rpc_connection(
                             if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { .. }) {
                                 let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
                                     "not_allowed", "Only a full peer may drive this machine's desktop apps", false);
+                                let Ok(encoded) = serde_json::to_string(&denied) else { break };
+                                if out_tx.try_send(encoded).is_err() { break; }
+                                continue;
+                            }
+                            // Board frames from a peer without dispatch trust: a definite refusal, so the
+                            // sender dead-letters the wake or reports the call instead of an unknown outcome.
+                            if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::BoardCall { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::BoardPushWake { .. }) {
+                                let denied = PeerRpcResponse::err(req.req_id, crate::api::ErrorCode::PermissionDenied,
+                                    "not_allowed", "Peer may not use this machine's boards", false);
                                 let Ok(encoded) = serde_json::to_string(&denied) else { break };
                                 if out_tx.try_send(encoded).is_err() { break; }
                                 continue;

@@ -411,9 +411,10 @@ func TestMediaProxyIdleTimeoutAllowsSlowStreamAndAbortsStall(t *testing.T) {
 	}
 }
 
-// Playback reads a route's identity, node, service and path while RegisterRoute may refresh the
-// same route (same node ID, service and path) with a new identity and node. Each request must use
-// one consistent snapshot taken under the proxy lock; run with -race to catch unsynchronized reads.
+// Playback reads a route's identity, node, service and path while RegisterRoute refreshes routes of
+// one node ID, service and path for two phone identities. Each identity keeps its own URL, and each
+// request uses one consistent snapshot taken under the proxy lock; run with -race to catch
+// unsynchronized reads.
 func TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute(t *testing.T) {
 	idA, nodeA := makeTestIdentityAndNode(t)
 	idB, nodeB := makeTestIdentityAndNode(t)
@@ -458,6 +459,14 @@ func TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterRoute: %v", err)
 	}
+	routeURLB, err := proxy.RegisterRoute(idB, nodeB, "goat2", reqPath)
+	if err != nil {
+		t.Fatalf("RegisterRoute B: %v", err)
+	}
+	if routeURLB == routeURL {
+		t.Fatal("two phone identities share one media URL")
+	}
+	urls := [2]string{routeURL, routeURLB}
 
 	stop := make(chan struct{})
 	registerDone := make(chan error, 1)
@@ -479,8 +488,8 @@ func TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute(t *testing.T) {
 				registerDone <- regErr
 				return
 			}
-			if got != routeURL {
-				registerDone <- fmt.Errorf("re-register changed the route URL: %q -> %q", routeURL, got)
+			if got != urls[i%2] {
+				registerDone <- fmt.Errorf("re-register changed the route URL: %q -> %q", urls[i%2], got)
 				return
 			}
 		}
@@ -496,7 +505,7 @@ func TestMediaProxyPlaybackDuringReRegisterUsesConsistentRoute(t *testing.T) {
 		go func(p int) {
 			defer wg.Done()
 			for i := 0; i < playsPerPlayer; i++ {
-				req, _ := http.NewRequest(http.MethodGet, routeURL, nil)
+				req, _ := http.NewRequest(http.MethodGet, urls[(p+i)%2], nil)
 				start := (p*playsPerPlayer + i) % len(payload)
 				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
 				resp, doErr := client.Do(req)

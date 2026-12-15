@@ -624,6 +624,8 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         throw new Error("Board actions must be handled by the connection dispatcher");
       case "orchestration_change":
         return this.changeOrchestration(frame.request, now);
+      case "board_action":
+        return this.fail("not_available", "Thread boards are not available in this demo.");
     }
     return this.runThreadCommands(frame, now);
   }

@@ -127,6 +127,12 @@ fn handle_host_boxed<'a>(
         "environment.read" => Some(Box::pin(super::environment::handle_read(
             host, caller, args,
         ))),
+        p if board::handles(p) => {
+            let owned = p.to_owned();
+            Some(Box::pin(async move {
+                board::handle(host, caller, &owned, args).await
+            }))
+        }
         p if goat2_host_ports::mcp::provider_lifecycle::handles(p) => {
             let owned = p.to_owned();
             Some(Box::pin(async move {
@@ -425,6 +431,8 @@ use process::*;
 
 mod ssh;
 pub(crate) use ssh::*;
+
+mod board;
 
 // ------------------------------------------------------------------ Tests
 

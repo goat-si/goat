@@ -6,7 +6,7 @@ import GoatPenNative
 /// Bridge between Expo's `GoatPenRsModule` and Rust's sync-only `PenTransportManager` (Stage 4).
 ///
 /// Lazy by design: the `PenTransportManager` (and its internal 2-thread Tokio runtime) is created
-/// only on the first `openSocket` call, so default `"go"` launches run zero Rust transport code.
+/// only on the first `openSocket` call, so a Go recovery launch never starts the Rust transport.
 /// Inbound text frames pass through `NativeFrameIngress.shared` (`GoatClientCoreSockets`) so Rust
 /// Pen sockets get the exact same native ClientCore zero-copy fast path as Go Pen sockets.
 public final class GoatPenTransportBridge: @unchecked Sendable {

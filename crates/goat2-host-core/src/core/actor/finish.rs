@@ -860,6 +860,9 @@ impl Actor {
             child.as_ref().and_then(|c| c.parent.as_ref()),
             &outcome.status,
         );
+        // P0-01: a routine result the parent's board takes is posted there instead of waking it.
+        let routed = super::board_wake::route_child(&self.host, &self.id, &outcome, false).await;
+        let wakes = wakes && !routed;
         let child_title = child.map(|c| c.title).unwrap_or_default();
         let reported = ChildReported {
             child_thread_id: outcome.child_thread_id.clone(),
@@ -874,14 +877,17 @@ impl Actor {
             .host
             .has_live_child_waiter(&outcome.child_thread_id, &self.id)
         {
-            if self
-                .append(vec![LogEvent::ChildReported(reported.clone())])
-                .is_some()
-                && self.host.deliver_to_parent_waiters(&outcome, &self.id)
-            {
+            let recorded = (self.append(vec![LogEvent::ChildReported(reported.clone())])).is_some();
+            if recorded && self.host.deliver_to_parent_waiters(&outcome, &self.id) {
                 return;
             }
-            // The waiter went away in between: fall through to a normal wake.
+            // The waiter went away in between: the result wakes as it would have without a wait.
+            if !wakes {
+                if !recorded {
+                    let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                }
+                return;
+            }
             let _ = self
                 .accept_with_ceiling(
                     wake_input(&outcome, &child_title),

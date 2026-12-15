@@ -1,0 +1,70 @@
+//! Serving board frames from a Pen-proved peer (Board W2 C05, `board/1`): calls of a thread this host
+//! launched there ([serve_board_call]) and wakes of a thread it launched here ([receive_push_wake]).
+
+use super::*;
+use goat2_host_peer::board_wake::receive_push_wake;
+use goat2_host_peer::rpc::{launched_by, launched_on, not_a_board_frame};
+
+pub(super) async fn receive(
+    host: &Host,
+    peer: &Peer,
+    access: Option<&Arc<PeerAccess>>,
+    body: PeerRpcBody,
+) -> SurfaceResult {
+    let may = |cap| access.is_some_and(|a| a.peer_may(&peer.node_id, cap));
+    let svc = host.inner.mesh.remote_dispatch();
+    let ledger = || svc.state.lock().unwrap_or_else(|p| p.into_inner());
+    let (node, dispatch) = (&peer.node_id, may(PeerCapability::RemoteDispatch));
+    match body {
+        PeerRpcBody::BoardCall {
+            caller_thread_id: t,
+            call,
+        } => {
+            let launched = launched_on(ledger().persisted.dispatched.values(), node, &t);
+            let full = may(PeerCapability::ControlThreads);
+            let owner = call.board_id().owner_thread_id();
+            let bot = owner
+                .and_then(|t| host.inner.store.card(&t))
+                .and_then(|c| c.bot_id);
+            let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));
+            let (service, checks) = (host.board().service_dyn(), (dispatch, launched, full));
+            serve_board_call(service.as_ref(), t, call, checks, hub_write).await
+        }
+        PeerRpcBody::BoardPushWake { wake } => {
+            let thread = wake.thread_id.clone();
+            let bound = dispatch
+                && launched_by(ledger().persisted.origin_bindings.values(), node, &thread)
+                && host.inner.store.card(&thread).is_some();
+            let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+            let deliver = |client_request_id: String, text: String| async move {
+                let prior = host.input_with_key(&thread, &client_request_id).await;
+                if prior.map_err(|e| *e)?.is_some() {
+                    return Ok(true);
+                }
+                let input = NewInput {
+                    context_records: Vec::new(),
+                    caller_run: None,
+                    from: InputSource::System,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    text,
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id,
+                    model_override: None,
+                };
+                let sent = crate::core::commands::ask(host, &thread, |tx| Msg::Wake(input, tx));
+                sent.await.map(|_| false).map_err(|r| {
+                    SurfaceResult::err(ErrorCode::Unavailable, "not_delivered", r.message, true)
+                })
+            };
+            receive_push_wake(&host.inner.opts.data_dir, wake, bound, now, deliver).await
+        }
+        _ => not_a_board_frame(),
+    }
+}

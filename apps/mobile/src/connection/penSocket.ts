@@ -539,6 +539,9 @@ export class PenSocket implements Socket.WebSocketLike {
           useRust = true;
         } else {
           freezePenTransportFallbackToGo();
+          if (penTransportLaunch().effectiveBackend === "rust") {
+            throw new Error("Rust Pen is unavailable after activation");
+          }
         }
       }
       const direct = [...(this.options.direct ?? [])];
@@ -554,16 +557,18 @@ export class PenSocket implements Socket.WebSocketLike {
       // has an authenticated, identity-bound cache entry from an earlier session.
       const candidates = useRust ? [...native.lanCandidates(this.options.nodeId), ...direct] : direct;
       let relays = dialPenRelays(compiled, this.options.relays, candidates, useRust);
+      if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
+        throw new Error("upgrade dial skipped: the app is in the background");
+      }
       if (useRust && !markPenTransportRustActivated(this.options.isForeground?.() ?? true)) {
-        freezePenTransportFallbackToGo();
+        if (penTransportLaunch().effectiveBackend === "rust") {
+          throw new Error("Rust Pen activation could not be recorded");
+        }
         useRust = false;
         Pen = native;
         relays = dialPenRelays(compiled, this.options.relays, direct);
       }
       const dialDirect = useRust ? candidates : direct;
-      if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
-        throw new Error("upgrade dial skipped: the app is in the background");
-      }
       const resolveCore =
         this.options.attachClientCore && this.options.purpose !== "pairing" &&
         !this.options.racing && !this.options.preferDirect && this.options.isForeground?.() === true
