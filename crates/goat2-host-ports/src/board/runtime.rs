@@ -1,0 +1,109 @@
+//! [HostBoardRuntime]: the host's board, opened once per host over its threads folder. It owns the
+//! file store, the [BoardService] the MCP router and WebSocket handlers call, the [BoardEffectHub]
+//! committed changes fan out through, and the attachment admission over the owner threads' files.
+//! Opening it touches nothing on disk; a board folder appears only when a board is created.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use goat2_board::store::{BoardStore, FileBoardStore};
+use goat2_board::{BoardEffectiveWakePolicy, BoardResult, Clock, SystemClock};
+use goat2_contracts::{BoardSummary, BoardTrustPartition, ThreadId};
+
+use super::{
+    AttachmentBlobIndex, BoardEffectHub, BoardService, BoardServiceResult, StoreBoardService,
+    ThreadBlobAttachments,
+};
+
+/// The host's board store, service, effect hub and attachment admission.
+pub struct HostBoardRuntime {
+    threads_root: PathBuf,
+    service: Arc<StoreBoardService<FileBoardStore>>,
+    effects: Arc<BoardEffectHub>,
+}
+
+impl HostBoardRuntime {
+    /// The runtime over `threads_root` (`<data dir>/threads`, the thread store's folder), on the
+    /// system clock; attachments resolve through `attachments` (the host's upload records). Creates
+    /// nothing.
+    pub fn open(
+        threads_root: PathBuf,
+        attachments: Arc<dyn AttachmentBlobIndex>,
+    ) -> BoardResult<Self> {
+        Self::open_with_clock(threads_root, attachments, Arc::new(SystemClock))
+    }
+
+    /// [Self::open] on another clock (tests).
+    pub fn open_with_clock(
+        threads_root: PathBuf,
+        attachments: Arc<dyn AttachmentBlobIndex>,
+        clock: Arc<dyn Clock>,
+    ) -> BoardResult<Self> {
+        let store = Arc::new(FileBoardStore::open(threads_root.clone(), clock)?);
+        let effects = Arc::new(BoardEffectHub::new());
+        let attachments = Arc::new(ThreadBlobAttachments::new(
+            threads_root.clone(),
+            attachments,
+        ));
+        let service = Arc::new(StoreBoardService::new(store, attachments, effects.clone()));
+        Ok(Self {
+            threads_root,
+            service,
+            effects,
+        })
+    }
+
+    /// The folder boards live under (`<threads root>/<owner>/board/`).
+    pub fn threads_root(&self) -> &Path {
+        &self.threads_root
+    }
+
+    /// The file store, for host work the port does not cover (membership of spawned children,
+    /// pending deliveries and wakes, waiter expiry). Its calls block on disk: from async code run
+    /// them through [Self::with_store].
+    pub fn store(&self) -> &Arc<FileBoardStore> {
+        self.service.store()
+    }
+
+    /// The typed board service.
+    pub fn service(&self) -> &Arc<StoreBoardService<FileBoardStore>> {
+        &self.service
+    }
+
+    /// The board service as the port trait object.
+    pub fn service_dyn(&self) -> Arc<dyn BoardService> {
+        self.service.clone()
+    }
+
+    /// The hub committed posts and tombstones fan out through; host listeners register here.
+    pub fn effects(&self) -> &Arc<BoardEffectHub> {
+        &self.effects
+    }
+
+    /// Runs a store operation on the blocking pool, with errors as the wire reports them.
+    pub async fn with_store<T, F>(&self, op: F) -> BoardServiceResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&FileBoardStore) -> BoardResult<T> + Send + 'static,
+    {
+        self.service.run(op).await
+    }
+
+    /// Creates the owner thread's board (or returns the one it has) with the wake policy chosen for
+    /// this run. The policy is stored with the board when it is first created and kept after that.
+    pub async fn create_board(
+        &self,
+        owner: ThreadId,
+        partition: BoardTrustPartition,
+        wake: BoardEffectiveWakePolicy,
+    ) -> BoardServiceResult<BoardSummary> {
+        self.with_store(move |store| store.create_board(&owner, partition, wake))
+            .await
+    }
+
+    /// Writes every open board's snapshot (clean shutdown). The journal is already durable, so a
+    /// host that stops without this only replays the journal on the next open.
+    pub fn flush(&self) -> BoardResult<()> {
+        self.store().flush()
+    }
+}

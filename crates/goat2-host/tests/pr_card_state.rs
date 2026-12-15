@@ -637,7 +637,24 @@ async fn host_status_pr_refreshes_discovery_watch_toggle_unlink_and_auto_settle_
             placeholder: None,
         }]);
     }
+    // On GitHub a merge changes the PR's fingerprint, which sends the linked refresh past the
+    // summary cache. This backend offers no fingerprint, so the refresh reads through the cache,
+    // and the card-change PR sync in the background may have cached the open summary after the
+    // watch start cleared it (under load the sync then stored Open and the watch stop below did
+    // not settle). Drop it as the merge would.
+    let link_cwd = host.forge().linked_thread_prs(&tid)[0].cwd.clone();
+    host.forge().invalidate_pr(&PullRequestRef {
+        cwd: link_cwd,
+        host: "github.com".into(),
+        repository: "owner/repo".into(),
+        number: NonZeroU32::new(42).unwrap(),
+    });
     let _ = host.sync_thread_prs(&tid, true).await.unwrap();
+    assert_eq!(
+        host.forge().linked_thread_prs(&tid)[0].summary.state,
+        PullRequestState::Merged,
+        "the sync must store the merge before the watch decides settlement"
+    );
     assert!(
         host.store().card(&tid).unwrap().settled_at.is_none(),
         "active PR watch must block auto-settlement even when PR merged"

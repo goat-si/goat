@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
-use goat2_board::validate::AttachmentAdmission;
 use goat2_contracts::{
     BoardAckInput, BoardAckResult, BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult,
     BoardLeaveInput, BoardLeaveResult, BoardMembersInput, BoardMembersResult, BoardPlanReadInput,
@@ -18,7 +17,7 @@ use goat2_contracts::{
     BoardWaitResult,
 };
 
-use super::{BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
+use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
 
 /// The host side of committed board changes. Called after the change is durable; a failed hand-off is
 /// recovered from the store's pending lists, so implementations need not retry inline.
@@ -33,19 +32,19 @@ pub trait BoardEffects: Send + Sync + 'static {
 /// Serves [BoardService] from a store, the host's attachment admission and its effects.
 pub struct StoreBoardService<S: BoardStore + 'static> {
     store: Arc<S>,
-    admission: Arc<dyn AttachmentAdmission>,
+    attachments: Arc<dyn BoardAttachments>,
     effects: Arc<dyn BoardEffects>,
 }
 
 impl<S: BoardStore + 'static> StoreBoardService<S> {
     pub fn new(
         store: Arc<S>,
-        admission: Arc<dyn AttachmentAdmission>,
+        attachments: Arc<dyn BoardAttachments>,
         effects: Arc<dyn BoardEffects>,
     ) -> Self {
         Self {
             store,
-            admission,
+            attachments,
             effects,
         }
     }
@@ -54,17 +53,25 @@ impl<S: BoardStore + 'static> StoreBoardService<S> {
         &self.store
     }
 
-    async fn run<T, F>(&self, op: F) -> BoardServiceResult<T>
+    /// Runs a store operation on the blocking pool.
+    pub(super) async fn run<T, F>(&self, op: F) -> BoardServiceResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&S) -> goat2_board::BoardResult<T> + Send + 'static,
     {
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || op(&store))
-            .await
-            .map_err(|error| BoardServiceError::new(BoardErrorCode::Io, error.to_string()))?
-            .map_err(BoardServiceError::from)
+        blocking(move || op(&store)).await
     }
+}
+
+/// Runs `op` on the blocking pool, with errors as the wire reports them.
+async fn blocking<T: Send + 'static>(
+    op: impl FnOnce() -> goat2_board::BoardResult<T> + Send + 'static,
+) -> BoardServiceResult<T> {
+    tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|error| BoardServiceError::new(BoardErrorCode::Io, error.to_string()))?
+        .map_err(BoardServiceError::from)
 }
 
 #[async_trait]
@@ -101,11 +108,40 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
         input: BoardPostInput,
     ) -> BoardServiceResult<BoardPostResult> {
         let caller = caller.clone();
-        let admission = Arc::clone(&self.admission);
+        // Handles are checked against the board owner's files only.
+        let admission = self.attachments.for_board(&input.board_id);
         let board_id = input.board_id.clone();
-        let outcome = self
+        // The named uploads are kept from the upload sweep before the post can be written.
+        let hold = {
+            let attachments = Arc::clone(&self.attachments);
+            let (board, ids) = (board_id.clone(), input.attachment_ids.clone());
+            let key = format!(
+                "board:{}:{}:{}",
+                board_id.as_str(),
+                caller.idempotency_key(),
+                input.client_request_id
+            );
+            blocking(move || attachments.hold_for_post(&board, &ids, &key)).await?
+        };
+        let posted = self
             .run(move |store| store.post(&caller, &input, admission.as_ref()))
-            .await?;
+            .await;
+        let outcome = match posted {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // A refusal wrote nothing: give the hold back. An I/O failure may have written the
+                // event, so its uploads stay kept.
+                if let Some(hold) = hold.filter(|_| error.code() != BoardErrorCode::Io) {
+                    let attachments = Arc::clone(&self.attachments);
+                    if let Err(join) =
+                        tokio::task::spawn_blocking(move || attachments.release(hold)).await
+                    {
+                        tracing::warn!(%join, "board post refused; its uploads stay kept");
+                    }
+                }
+                return Err(error);
+            }
+        };
         if !outcome.result.replayed {
             self.effects.post_committed(&board_id, &outcome);
         }
