@@ -525,3 +525,34 @@ it("does not trigger refreshWorkspaceSnapshot on every keystroke in draftMessage
     vi.unstubAllGlobals();
   }
 });
+
+describe("mobile /board command", () => {
+  const provider = {
+    driver: ProviderDriverKind.make("codex"),
+    showInteractionModeToggle: true,
+    slashCommands: [{ name: "board", description: "Provider board" }],
+  };
+  const ids = (offersBoard: boolean) =>
+    buildComposerSlashCommandItems({
+      query: "boa",
+      atMessageStart: true,
+      hasThread: true,
+      offersBoard,
+      allowInteractionMode: true,
+      selectedProviderStatus: provider,
+    }).map((item) => item.id);
+
+  it("offers GOAT's /board only while the thread's Board is available, in place of a provider's /board", () => {
+    expect(ids(true)).toEqual(["cmd:board"]);
+    expect(ids(false)).toEqual(["pcmd:board"]);
+  });
+
+  it("catches a typed standalone /board only while the Board is available", () => {
+    const intercept = (text: string, boardOffered: boolean, attachmentCount = 0) =>
+      resolveComposerSendIntercept({ text, attachmentCount, usageLimitsOffered: false, inThread: true, boardOffered });
+    expect(intercept(" /BOARD ", true)).toBe("board");
+    expect(intercept("/board", false)).toBeNull();
+    expect(intercept("/board", true, 1)).toBeNull();
+    expect(intercept("/board please", true)).toBeNull();
+  });
+});

@@ -16,6 +16,8 @@ import { useSideChatCommand } from "./useSideChatCommand";
 export interface SideChatHeaderAction {
   readonly id: string;
   readonly title: string;
+  /** A quiet second line (iOS menu description, Android menu subtitle). */
+  readonly subtitle?: string;
   readonly onPress: () => void;
 }
 

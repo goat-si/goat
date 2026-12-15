@@ -2,6 +2,7 @@ import { mobileComposerDraftIsLocal } from "./composerLocalCommand";
 import { clearMobileSession } from "../../lib/goat2SessionActions";
 import { resolveModelVideoInput } from "@goat2/client";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
+import { useBoardEntry } from "../../lib/threadBoardEntry";
 import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
 export { COMPOSER_COLLAPSED_CHROME } from "./composerVisualConstants";
 import { composerAttachmentUploadKey } from "../../lib/composerAttachmentUploadQueue";
@@ -295,6 +296,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   });
   const sendLabel = sendPresentation.label;
   const statusScopeKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
+  const board = useBoardEntry(props.isDraft ? null : statusScopeKey);
   const openStatusSheet = () => {
     const contextUsage = props.isDraft
       ? null
@@ -363,6 +365,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     offersClear: canClearSession,
     onFork: composerFork.startFork,
     onClear: runClearSession,
+    onOpenBoard: board?.open,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,
     onOpenModelPicker: openSettings,
@@ -488,10 +491,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       attachmentCount: draftAttachments.length,
       usageLimitsOffered,
       inThread: composerFork.interceptsFork,
+      boardOffered: board !== null,
     });
     if (intercept === "status") {
       onChangeDraftMessage("");
       openStatusSheet();
+      return;
+    }
+    if (intercept === "board") {
+      onChangeDraftMessage("");
+      board?.open();
       return;
     }
     if (intercept === "usage-limits") {

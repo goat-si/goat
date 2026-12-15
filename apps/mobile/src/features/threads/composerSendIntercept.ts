@@ -7,9 +7,12 @@ export function resolveComposerSendIntercept(input: {
   readonly usageLimitsOffered: boolean;
   /** The composer belongs to an existing thread, where /fork and /clear are always GOAT's. */
   readonly inThread: boolean;
-}): "usage-limits" | "fork" | "clear" | "status" | null {
+  /** The thread's Board is available, so /board opens it instead of reaching the provider. */
+  readonly boardOffered?: boolean;
+}): "usage-limits" | "fork" | "clear" | "status" | "board" | null {
   const trimmedLower = input.text.trim().toLowerCase();
   if (trimmedLower === "/status") return "status";
+  if (input.boardOffered && trimmedLower === "/board" && input.attachmentCount === 0) return "board";
   if (input.usageLimitsOffered && isUsageLimitsCommand(input.text) && input.attachmentCount === 0) {
     return "usage-limits";
   }

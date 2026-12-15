@@ -31,7 +31,6 @@ import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp
 import { useThreadTranscriptSkills } from "./use-thread-transcript-skills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { HeaderHeightContext } from "@react-navigation/elements";
-import { ThreadTopAccessoryInsetContext } from "./threadTopAccessoryInset";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import * as Regions from "../../lib/reserved-regions";
 import {
@@ -390,7 +389,7 @@ function ThreadDetailBody(
   };
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [composerOverlayWidth, setComposerOverlayWidth] = useState<number | null>(null);
-  const navigationHeaderHeight = (useContext(HeaderHeightContext) ?? insets.top + 44) + useContext(ThreadTopAccessoryInsetContext);
+  const navigationHeaderHeight = useContext(HeaderHeightContext) ?? insets.top + 44;
   // The strip includes header clearance in its own height whenever it is in flow.
   const [automationStripVisible, setAutomationStripVisible] = useState(false);
   const headerOverlap =

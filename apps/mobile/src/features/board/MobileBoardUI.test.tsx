@@ -5,7 +5,6 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { BoardPatch } from "../../connection/board-core";
 import { MobileBoardAdaptiveSplit } from "./MobileBoardAdaptiveSplit";
-import { MobileBoardPill } from "./MobileBoardPill";
 import { MobileBoardSheet } from "./MobileBoardSheet";
 import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardTimeline } from "./MobileBoardTimeline";
@@ -165,24 +164,6 @@ function render(node: ReactNode) {
   };
 }
 describe("mobile board", () => {
-  it("constrains the pill title and badge in a 320pt container", () => {
-    const view = render(
-      <div style={{ width: 320 }}>
-        <MobileBoardPill summary={base.summary} onPress={() => {}} />
-      </div>,
-    );
-    const title = Array.from(view.container.querySelectorAll("span")).find(
-      (item) => item.textContent === "A long goal",
-    )!;
-    expect(title.dataset.lines).toBe("1");
-    expect(title.dataset.ellipsize).toBe("tail");
-    expect(view.container.querySelector("button")?.style.minHeight).toBe("44px");
-    expect(
-      Array.from(view.container.querySelectorAll("span")).find((item) => item.textContent === "8")
-        ?.style.minWidth,
-    ).toBe("28px");
-    view.cleanup();
-  });
   it("uses 62 percent of the safe usable height", () => {
     const view = render(
       <MobileBoardSheet visible onClose={() => {}}>

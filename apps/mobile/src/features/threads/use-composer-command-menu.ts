@@ -143,6 +143,8 @@ export function buildComposerSlashCommandItems(input: {
   /** Send runs /fork as GOAT's command here, so a provider's /fork would never reach it. */
   readonly reservesFork?: boolean;
   readonly offersClear?: boolean;
+  /** The thread's Board is available: GOAT's /board opens it, in place of a provider's /board. */
+  readonly offersBoard?: boolean;
   readonly allowInteractionMode: boolean;
   readonly selectedProviderStatus: Pick<
     ServerProvider,
@@ -182,6 +184,19 @@ export function buildComposerSlashCommandItems(input: {
       },
     },
   );
+  if (input.offersBoard) {
+    builtInCandidates.push({
+      name: "board",
+      description: "Open the board",
+      item: {
+        id: "cmd:board",
+        type: "slash-command",
+        command: "board",
+        label: "/board",
+        description: "Open the board",
+      },
+    });
+  }
   if (allowInteractionMode) {
     builtInCandidates.push(
       {
@@ -258,6 +273,7 @@ export function buildComposerSlashCommandItems(input: {
       if (command.name === "compact" && !input.hasCompactableConversation) continue;
       if (command.name === "fork" && input.reservesFork) continue;
       if (command.name === "clear" && input.offersClear) continue;
+      if (command.name === "board" && input.offersBoard) continue;
       if (command.name === USAGE_LIMITS_COMMAND.name && input.offersUsageLimits && !input.hasThread) {
         continue;
       }
@@ -408,6 +424,7 @@ export function useComposerCommandMenu({
   modelProviders = [],
   onFork,
   onClear,
+  onOpenBoard,
 }: {
   readonly draftMessage: string;
   readonly ownerKey: string | null;
@@ -454,6 +471,8 @@ export function useComposerCommandMenu({
   readonly modelProviders?: ReadonlyArray<ServerProvider>;
   readonly onFork?: () => void;
   readonly onClear?: () => void;
+  /** Set while the thread's Board is available; /board opens it. */
+  readonly onOpenBoard?: () => void;
 }) {
   const navigation = useNavigation();
   // Subscribe to persistent mention/skill usage picks so ranking updates immediately after selection.
@@ -656,6 +675,7 @@ export function useComposerCommandMenu({
         offersFork: offersFork && hasThread && onFork !== undefined,
         reservesFork: reservesFork && hasThread,
         offersClear: offersClear && hasThread && onClear !== undefined,
+        offersBoard: hasThread && onOpenBoard !== undefined,
         allowInteractionMode: onUpdateInteractionMode !== undefined,
         selectedProviderStatus: selectedProviderStatus
           ? {
@@ -1087,9 +1107,11 @@ export function useComposerCommandMenu({
         ? onOpenModelPicker
         : item.type === "slash-command" && item.command === "status"
           ? onShowStatus
-          : item.type === "provider-slash-command" && item.command.name === USAGE_LIMITS_COMMAND.name
-            ? onUsageLimits
-            : undefined;
+          : item.type === "slash-command" && item.command === "board"
+            ? onOpenBoard
+            : item.type === "provider-slash-command" && item.command.name === USAGE_LIMITS_COMMAND.name
+              ? onUsageLimits
+              : undefined;
     if (builtInAction) {
       const cleared = replaceTriggerRangeCleanly(
         draftMessage,

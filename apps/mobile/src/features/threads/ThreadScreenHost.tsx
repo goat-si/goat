@@ -8,7 +8,6 @@ import {
 } from "react";
 import { View } from "react-native";
 import { ScreenContentReveal } from "../../components/motion/ScreenContentReveal";
-import { ThreadTopAccessoryInsetContext } from "./threadTopAccessoryInset";
 import { MobileBoardHost } from "../board";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { createWorkShimmerArbiter, WorkShimmerArbiterContext } from "./work-shimmer-arbiter";
@@ -131,7 +130,6 @@ const ThreadScreenContext = createContext<ReturnType<typeof createThreadScreenSt
 function ThreadScreenOutlet() {
   const store = useContext(ThreadScreenContext)!;
   const content = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const [accessoryHeight, setAccessoryHeight] = useState(0);
   if (content === null) return null;
   const screenProps = "props" in content ? content.props : null;
   const fallback = "fallback" in content ? content.fallback : null;
@@ -140,29 +138,26 @@ function ThreadScreenOutlet() {
     <>
       {content.header}
       {screenProps !== null && content.header ? (
+        // Keyed by thread: switching threads closes an open sheet and drops the old thread's Board entry.
         <MobileBoardHost
+          key={`${screenProps.selectedThread.environmentId}:${screenProps.selectedThread.id}`}
           environmentId={screenProps.selectedThread.environmentId}
           threadId={screenProps.selectedThread.id}
           canOperateThread={screenProps.canOperateThread}
-          onTopAccessoryHeight={setAccessoryHeight}
         />
       ) : null}
-      <ThreadTopAccessoryInsetContext.Provider
-        value={screenProps !== null && content.header ? accessoryHeight : 0}
-      >
-        {screenProps === null && !isHydrating ? (
-          fallback
-        ) : (
-          <ScreenContentReveal
-            loading={isHydrating}
-            skeleton={fallback}
-            opacityOnly
-            retainSkeletonOverlay={false}
-          >
-            {screenProps !== null ? <ThreadDetailScreen {...screenProps} /> : null}
-          </ScreenContentReveal>
-        )}
-      </ThreadTopAccessoryInsetContext.Provider>
+      {screenProps === null && !isHydrating ? (
+        fallback
+      ) : (
+        <ScreenContentReveal
+          loading={isHydrating}
+          skeleton={fallback}
+          opacityOnly
+          retainSkeletonOverlay={false}
+        >
+          {screenProps !== null ? <ThreadDetailScreen {...screenProps} /> : null}
+        </ScreenContentReveal>
+      )}
     </>
   );
 }

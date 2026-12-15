@@ -1,0 +1,37 @@
+# 2026-12-16 Mobile thread Board: Thread actions entry, /board, quiet board wake rows
+
+Owner feedback from iPhone 20261215.2 dogfooding: the Board strip under the thread header cost a row above the
+feed. Follow-up of #6102 (C07b) and devlog 2026-12-15-board-cycle08-load-proof.md open gap 3.
+
+## Decisions
+
+- No strip: MobileBoardHost (apps/mobile/src/features/board/MobileBoardHost.tsx) renders only the Board sheet.
+  The glass overlay inset it fed (threadTopAccessoryInset.ts, read by ThreadDetailScreen) is gone with it.
+- One small store, apps/mobile/src/lib/threadBoardEntry.ts, keyed by scopedThreadKey: the host publishes
+  {needsYou, active, open} while the board is ready or known-but-failed. It lives in lib (shell) because the
+  header, composer and feed would otherwise import the board barrel and with it the native board bridge.
+- Thread actions (ThreadHeader.tsx): "Board" is the first item while an entry exists; its quiet second line
+  (iOS menu description, Android menu subtitle) reads "N need you · M active" and is omitted at 0/0. A failed
+  known board still shows the item; the sheet then offers Try again.
+- /board (use-composer-command-menu.ts, composerSendIntercept.ts, ThreadComposer.tsx): offered only while the
+  entry exists; it replaces a provider's own /board in the menu, and a typed standalone /board is caught on send.
+- Wide (>=700pt): unchanged inside the sheet (MobileBoardAdaptiveSplit), reached from the same item and /board.
+- ThreadScreenHost keys MobileBoardHost by environment and thread, so a thread switch closes an open sheet.
+- Board wakes: a user input with createdBy "system" whose text starts with "[board wake] " (goat2-board wake.rs
+  BOARD_WAKE_TEXT_PREFIX) renders as BoardWakeEventRow ("Board update" + time, opens the Board), never a bubble.
+  The native feed already falls back to the JS renderer for system inputs (threadFeedNativeRowMapper).
+- Copy: "Board update", the needs-you plural and "{count} active" in all 9 catalogs through
+  apps/mobile/scripts/sync-board-i18n.mts. Slash command descriptions stay plain English like the others.
+
+## Audits
+
+- Plan audit (codex gpt-6.1-terra, high): NEAR-PASS. P1 provider /board collision folded; P2 thread switch
+  folded (keyed host); P2 i18n: new gt copy synced, ICU plurals exercised by the header test with the real GT
+  runtime ("2 need you · 3 active").
+
+## Verification Proofs
+
+See the PR for the exact head and gate output.
+
+NOT RUN: Release Hermes simulator proof on mac-studio (no Xcode: build-goat-pen-rs.sh preflight ios reports
+"no iOS SDK"); handed to the coordinator.
