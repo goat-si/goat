@@ -20,3 +20,10 @@ passed after separating queued cancellation from run failures. The run keeps
 its error and unsuccessful status. Recovery here means the watcher's log replay.
 At process startup, `crates/goat2-host-ports/src/scheduled_tasks/service.rs:117`
 opens the store and settles interrupted runs separately.
+
+## Team step output
+
+Observed in the `team_step_output_is_only` regression. A three-step routine
+returned the first answer again for an empty step and a nested reply for the
+last step. Matching the completed run and excluding nested messages preserved
+the first answer and produced two empty outputs. The focused test passed.

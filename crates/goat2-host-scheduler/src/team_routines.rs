@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, BotRole, InputMode, InputSource, LogEvent, RunOutcome, RuntimeMode, ThreadId,
+    BotId, BotRole, InputMode, InputSource, LogEvent, RunId, RunOutcome, RuntimeMode, ThreadId,
     TurnItemBody,
 };
 use goat2_host_ports::scheduled_tasks::{ScheduleError, StoredSchedule};
@@ -779,7 +779,7 @@ async fn execute_single_step(
                     LogEvent::RunFinished(finished)
                         if tracked_run.as_ref() == Some(&finished.run_id) =>
                     {
-                        return Ok(finished.outcome.clone());
+                        return Ok((finished.run_id.clone(), finished.outcome.clone()));
                     }
                     _ => {}
                 },
@@ -823,8 +823,8 @@ async fn execute_single_step(
     }
 
     match wait_res {
-        Ok(Ok(RunOutcome::Completed)) => {
-            let output = read_redacted_last_assistant_output(host, &tid);
+        Ok(Ok((run_id, RunOutcome::Completed))) => {
+            let output = read_redacted_last_assistant_output(host, &tid, &run_id);
             TeamStepResult {
                 step_id: step.id.clone(),
                 bot_id: Some(bot.bot_id.as_str().to_owned()),
@@ -834,7 +834,7 @@ async fn execute_single_step(
                 error: None,
             }
         }
-        Ok(Ok(outcome)) => TeamStepResult {
+        Ok(Ok((_, outcome))) => TeamStepResult {
             step_id: step.id.clone(),
             bot_id: Some(bot.bot_id.as_str().to_owned()),
             thread_id: Some(tid.as_str().to_owned()),
@@ -861,7 +861,11 @@ async fn execute_single_step(
     }
 }
 
-fn read_redacted_last_assistant_output(host: &Host, tid: &ThreadId) -> Option<String> {
+fn read_redacted_last_assistant_output(
+    host: &Host,
+    tid: &ThreadId,
+    run_id: &RunId,
+) -> Option<String> {
     let last = host.store().last_seq(tid)?;
     let (lines, _) = host
         .store()
@@ -870,6 +874,8 @@ fn read_redacted_last_assistant_output(host: &Host, tid: &ThreadId) -> Option<St
     let values = host.approval_values();
     for line in lines.iter().rev() {
         if let LogEvent::ItemCompleted(done) = &line.event
+            && &done.run_id == run_id
+            && done.item.parent_item_id.is_none()
             && let TurnItemBody::AssistantMessage { text, .. } = &done.item.body
         {
             let trimmed = text.trim();
