@@ -15,7 +15,7 @@ export const cleanups: Array<() => void> = [];
 export function openProjects(container: HTMLElement) {
   const toggle = container.querySelector<HTMLButtonElement>('[data-memory-folder-toggle="projects/"]');
   expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-  act(() => toggle!.click());
+  act(() => toggle?.click());
   expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 }
 
