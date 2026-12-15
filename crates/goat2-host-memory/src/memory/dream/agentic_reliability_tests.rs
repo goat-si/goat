@@ -774,3 +774,40 @@ async fn assert_withdrawal(svc: &MemoryService) {
     assert!(cursor.last_dream_at.is_none());
     assert!(!svc.memory_root().join("entities/runner.md").exists());
 }
+
+#[tokio::test]
+async fn live_denial_survives_failed_policy_save_and_stale_file() {
+    let (_dir, svc, runner) = live_service("429");
+    seed_live(&svc, 1);
+    let store = svc.dream_engine().model_consent_store();
+    std::fs::create_dir_all(store.path()).unwrap();
+    svc.sync_dream_authorized_providers(&["!*".into()]);
+    std::fs::remove_dir(store.path()).unwrap();
+    store.save(&DreamModelConsentConfig::default()).unwrap();
+    let out = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(runner.calls.lock().unwrap().is_empty());
+    assert_eq!(out.executed_mode, "deterministic");
+    assert_eq!(
+        svc.refresh_status_now()
+            .await
+            .unwrap()
+            .dream_resolved_mode
+            .as_deref(),
+        Some("deterministic")
+    );
+}
+
+#[test]
+fn live_denial_blank_policy_is_not_a_fresh_install() {
+    let (_dir, svc, _) = live_service("all");
+    let store = svc.dream_engine().model_consent_store();
+    std::fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+    std::fs::write(store.path(), "  ").unwrap();
+    assert!(store.load().is_err());
+}

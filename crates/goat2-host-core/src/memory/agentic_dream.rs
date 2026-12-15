@@ -156,6 +156,7 @@ mod tests {
     }
 
     struct FakeCodexLunaFactory {
+        revoke_on_start: Mutex<Option<Arc<crate::memory::MemoryService>>>,
         only_model: Option<&'static str>,
         started_specs: Mutex<Vec<SessionSpec>>,
         answers: Arc<Mutex<Vec<(String, RequestOutcome)>>>,
@@ -196,6 +197,9 @@ mod tests {
                 allowed_goat_mcp_tools,
                 vec!["memory_list", "memory_read", "memory_search", "memory_edit"]
             );
+            if let Some(memory) = self.revoke_on_start.lock().unwrap().take() {
+                memory.sync_dream_authorized_providers(&["!*".into()]);
+            }
             self.start(spec).await
         }
 
@@ -239,6 +243,7 @@ mod tests {
         let answers = Arc::new(Mutex::new(Vec::new()));
         let shutdown_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let codex_factory = Arc::new(FakeCodexLunaFactory {
+            revoke_on_start: Mutex::default(),
             only_model: None,
             started_specs: Mutex::new(Vec::new()),
             answers: Arc::clone(&answers),
@@ -425,10 +430,11 @@ mod tests {
         host.shutdown().await;
     }
 
-    async fn cold_hub(driver: &str, stale: bool) {
+    async fn cold_hub(driver: &str, stale: bool, revoke: bool) {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_path_buf();
         let factory = Arc::new(FakeCodexLunaFactory {
+            revoke_on_start: Mutex::default(),
             only_model: Some(if stale { "stale-chat" } else { "live-chat-v42" }),
             started_specs: Mutex::default(),
             answers: Arc::default(),
@@ -451,6 +457,9 @@ mod tests {
         .unwrap();
         host.start_memory_v2_subsystems();
         let memory = host.inner.secrets.memory().clone();
+        if revoke {
+            *factory.revoke_on_start.lock().unwrap() = Some(memory.clone());
+        }
         if stale {
             host.inner.providers.refresh(&host, None).await.unwrap();
         }
@@ -465,6 +474,21 @@ mod tests {
             .await
             .unwrap();
         host.shutdown().await;
+        if revoke {
+            assert!(factory.shutdown_called.load(Ordering::SeqCst));
+            assert_eq!(factory.started_specs.lock().unwrap().len(), 1);
+            assert!(
+                factory.answers.lock().unwrap().is_empty(),
+                "revoked prompt reached start_turn"
+            );
+            assert!(
+                !memory
+                    .memory_root()
+                    .join("entities/goat-agentic.md")
+                    .exists()
+            );
+            return;
+        }
         if stale {
             assert!(factory.started_specs.lock().unwrap().is_empty());
             assert_eq!(out.executed_mode, "deterministic");
@@ -489,18 +513,22 @@ mod tests {
 
     #[tokio::test]
     async fn cold_hub_codex() {
-        cold_hub("codex", false).await;
+        cold_hub("codex", false, false).await;
     }
     #[tokio::test]
     async fn cold_hub_antigravity() {
-        cold_hub("antigravity", false).await;
+        cold_hub("antigravity", false, false).await;
     }
     #[tokio::test]
     async fn cold_hub_claude() {
-        cold_hub("claudeAgent", false).await;
+        cold_hub("claudeAgent", false, false).await;
     }
     #[tokio::test]
     async fn cold_hub_stale_catalog_survives_refresh() {
-        cold_hub("codex", true).await;
+        cold_hub("codex", true, false).await;
+    }
+    #[tokio::test]
+    async fn live_denial_after_strict_start_stops_before_prompt() {
+        cold_hub("codex", false, true).await;
     }
 }
