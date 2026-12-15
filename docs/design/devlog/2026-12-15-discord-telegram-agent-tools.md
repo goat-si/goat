@@ -32,3 +32,8 @@ NOT RUN: implementation checks and live provider actions at design time.
 - A first combined Rust run compiled across simultaneous edits and failed on missing runtime symbols. A separate pre-fix integration run exposed a Discord DM assertion that did not separate the identity frame. The updated test checks the original body and the structured identity separately.
 
 NOT RUN: production Worker deployment, live OAuth, live platform actions and release CI. Deployment of the matching Worker is required for managed calls. Existing provider permissions still apply, including Discord thread creation and privileged intents. No automated permission upgrade.
+
+## Review follow-up
+
+- `06f0d831a23` passed the Web and Worker suites, typecheck, lint, Web build and bundle, generation, layers, discipline and ratchet checks. Host-core measured 91,494 lines and the prompt measured 15,124 bytes. The tool crate, ports, host core, MCP crates, contracts and generated engine targets passed Clippy. The two host HTTP channel tests passed against the first implementation.
+- Independent review of that head found one P1. The old managed Telegram frame resolver trusted an existing connection hint and could route a managed message into a BYOB tool session. `3e33a22c490` canonicalizes the one-click sentinel before lookup, rejects other modes, disabled bindings and mismatched chats, then checks the transport against the admission snapshot. Tests cover the placeholder collision, a delayed frame after bot replacement, denied history, send and upload, and a replacement during admission. Tool schemas and runtime also accept the manager's 128-byte connection IDs.
