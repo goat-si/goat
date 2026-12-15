@@ -29,6 +29,8 @@ pub struct McpState {
     /// The MCP OAuth broker and gateway (W4-5); None when its sealed store did not open.
     oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
     connectors: Option<Arc<goat2_host_ports::connectors::ConnectorService>>,
+    /// The thread boards (`<dataDir>/threads/<owner>/board/`), opened lazily per board.
+    board: Arc<goat2_host_ports::board::HostBoardRuntime>,
     /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
     /// servers' processes. Read-only; shown in the diagnostics snapshot.
     mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
@@ -48,6 +50,7 @@ impl McpState {
         mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
         oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
         connectors: Option<Arc<goat2_host_ports::connectors::ConnectorService>>,
+        board: Arc<goat2_host_ports::board::HostBoardRuntime>,
     ) -> Self {
         Self {
             mcp_url: OnceLock::new(),
@@ -64,6 +67,7 @@ impl McpState {
             mcp_servers,
             oauth,
             connectors,
+            board,
             mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
             keys: Mutex::new(None),
             keys_refusal: Mutex::new(None),
@@ -76,6 +80,9 @@ impl McpState {
     }
     pub fn connectors(&self) -> Option<&Arc<goat2_host_ports::connectors::ConnectorService>> {
         self.connectors.as_ref()
+    }
+    pub fn board(&self) -> &Arc<goat2_host_ports::board::HostBoardRuntime> {
+        &self.board
     }
 
     /// This host's MCP endpoint URL, set once when the server starts.
@@ -202,6 +209,11 @@ impl Host {
         self.inner.mcp.bg_processes()
     }
 
+    /// The host's thread boards: store, service and effect hub.
+    pub fn board(&self) -> &Arc<goat2_host_ports::board::HostBoardRuntime> {
+        self.inner.mcp.board()
+    }
+
     /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
     /// (one file, one privacy check, one prune), opened on first use and kept for this host
     /// start; an open that failed is tried again on the next use.
@@ -249,6 +261,9 @@ impl Host {
     }
 }
 
+#[cfg(test)]
+#[path = "host_board_tests.rs"]
+mod host_board_tests;
 /// R2 P1: a keys store that is no longer private is refused, and the host says so once in its
 /// diagnostics log with what the person can do (Windows: the permissions are what is checked).
 /// Mounted here (file not moved) so it can close the private `keys` cache.

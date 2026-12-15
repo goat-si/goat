@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
-use goat2_board::validate::AttachmentAdmission;
 use goat2_contracts::{
     BoardAckInput, BoardAckResult, BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult,
     BoardLeaveInput, BoardLeaveResult, BoardMembersInput, BoardMembersResult, BoardPlanReadInput,
@@ -18,7 +17,7 @@ use goat2_contracts::{
     BoardWaitResult,
 };
 
-use super::{BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
+use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
 
 /// The host side of committed board changes. Called after the change is durable; a failed hand-off is
 /// recovered from the store's pending lists, so implementations need not retry inline.
@@ -33,19 +32,19 @@ pub trait BoardEffects: Send + Sync + 'static {
 /// Serves [BoardService] from a store, the host's attachment admission and its effects.
 pub struct StoreBoardService<S: BoardStore + 'static> {
     store: Arc<S>,
-    admission: Arc<dyn AttachmentAdmission>,
+    attachments: Arc<dyn BoardAttachments>,
     effects: Arc<dyn BoardEffects>,
 }
 
 impl<S: BoardStore + 'static> StoreBoardService<S> {
     pub fn new(
         store: Arc<S>,
-        admission: Arc<dyn AttachmentAdmission>,
+        attachments: Arc<dyn BoardAttachments>,
         effects: Arc<dyn BoardEffects>,
     ) -> Self {
         Self {
             store,
-            admission,
+            attachments,
             effects,
         }
     }
@@ -54,7 +53,8 @@ impl<S: BoardStore + 'static> StoreBoardService<S> {
         &self.store
     }
 
-    async fn run<T, F>(&self, op: F) -> BoardServiceResult<T>
+    /// Runs a store operation on the blocking pool.
+    pub(super) async fn run<T, F>(&self, op: F) -> BoardServiceResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&S) -> goat2_board::BoardResult<T> + Send + 'static,
@@ -101,7 +101,8 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
         input: BoardPostInput,
     ) -> BoardServiceResult<BoardPostResult> {
         let caller = caller.clone();
-        let admission = Arc::clone(&self.admission);
+        // Handles are checked against the board owner's files only.
+        let admission = self.attachments.for_board(&input.board_id);
         let board_id = input.board_id.clone();
         let outcome = self
             .run(move |store| store.post(&caller, &input, admission.as_ref()))
