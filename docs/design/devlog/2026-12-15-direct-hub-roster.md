@@ -73,3 +73,35 @@ typecheck, discipline and ratchets. The parent owns native verification and PR d
   `node scripts/check-discipline.ts 4f6ac622f7 HEAD` found zero violations and
   `git diff --check 4f6ac622f7 HEAD` exited 0.
 - NOT RUN: native builds, device checks, hosted CI and PR delivery. The parent owns them.
+
+## Integration follow-up on standalone and overlapping reads
+
+The coordinator reported a P1 on `466b03e470`. Observed with
+`pnpm --filter @goat2/client-runtime test --maxWorkers=2 botMethods.initialRoster`
+at `143b61b5c7`, 5 of 49 tests failed. An owner-only list sent zero cards requests,
+two mixed reader orders failed to consume the one-shot answer and both shell close orders
+lost the pending read. The simultaneous startup control still used one request.
+
+At `fcf6b462a384b3df7dc59a076ad4067224141259` under `packages/client-runtime/src/goat2/`:
+
+- `shellMethod.ts:354-365,821,1025-1033` claims each shell on subscription before
+  persistence and ties its proof to the lifetime of that stream.
+  `wire.ts:102-172` holds bounded active row references for one answer.
+  `botMethods.ts:73-179` checks one stream at a time. Closing a peer leaves the
+  surviving stream eligible. A removal invalidates the ID across the wire.
+- `botMethods.ts:229-233,461-521,577-631` coalesces concurrent standalone readers
+  onto the existing local cards request. They require that request's catch-up
+  and a fresh complete answer. Nothing retains the one-shot result for a later call.
+  A concurrently starting shell claims the stream before the request is sent.
+  If the shell starts after a one-shot went out, it cancels that subscription
+  and the waiting reads require the shell's own rows.
+- `botMethods.initialRoster.test.ts:543-734` includes both reader orders, partial
+  and stale retries, cancellation, refusal, timeout, remapping and overlap.
+  The delayed handoff, concurrent fork and remove-then-restore cases also failed
+  during implementation before their respective guards. The focused suite passed
+  all 54 tests. Runtime typecheck, scoped oxlint, discipline and diff checks passed.
+  Mobile roster tests passed 60 and the client status suite passed 19.
+- `pnpm --filter @goat2/client-runtime test --maxWorkers=4` passed 4,906 tests
+  in 415 files. `pnpm check:ratchets` passed, including the unchanged runtime
+  production file limit of 353.
+- NOT RUN: coordinator-owned Terra re-review, native device checks, hosted CI and PR.
