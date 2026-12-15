@@ -82,6 +82,37 @@ describe("board store review round 1", () => {
     stop();
   });
 
+  it("resumes from what it has read, not from a post's seq, after a second disconnect during catch-up", async () => {
+    const fake = manualSource();
+    const { store, stop } = await readyStore(fake);
+    fake.setConnection("closed");
+    fake.setConnection("open");
+    await flush();
+    const firstPage = fake.take("read");
+    expect(firstPage.action.input).toMatchObject({ afterSeq: 10 });
+
+    store.setDraft("m1", "keep going");
+    const sent = store.sendSteer(member);
+    await flush();
+    fake.take("post").resolve(ok({ action: "post", result: { event: event(501), replayed: false } }));
+    await sent;
+    expect(store.getSnapshot().view.lastSeq).toBe(501);
+
+    // The connection drops again before the catch-up page answered: the resume cursor is still 10.
+    fake.setConnection("closed");
+    fake.setConnection("open");
+    await flush();
+    expect(fake.subscribes.at(-1)).toMatchObject({ afterSeq: 10, epoch: "ep" });
+    expect(fake.take("read").action.input).toMatchObject({ afterSeq: 10, epoch: "ep", limit: 200 });
+
+    // Stopped and watched again before catch-up finished: still 10.
+    stop();
+    const again = store.subscribe(() => {});
+    await flush();
+    expect(fake.subscribes.at(-1)).toMatchObject({ afterSeq: 10, epoch: "ep" });
+    again();
+  });
+
   it("keeps plan edits typed while a save is in flight", async () => {
     const fake = manualSource();
     const { store, stop } = await readyStore(fake);

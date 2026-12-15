@@ -17,15 +17,17 @@ function createHandoffStore(client: HostClient, id: string): HandoffStore {
   const publish = (next: ReadonlyMap<string, string>) => { value = next; listeners.forEach((listener) => listener()); };
   const start = () => {
     generation += 1;
-    const current = generation;
     let requested = false;
     let enabled = false;
     stop = client.watchHostStatus((status) => {
       enabled = status?.boardWs === true;
       // Boards switched off: forget the answer, and read again if they come back.
-      if (!enabled) { requested = false; if (value !== empty) publish(empty); return; }
+      if (!enabled) { requested = false; generation += 1; if (value !== empty) publish(empty); return; }
       if (requested) return;
       requested = true;
+      // Only the newest request may publish: an older one settling late is ignored.
+      generation += 1;
+      const current = generation;
       void client.boardAction({ action: "members", input: { boardId: "brd_" + id, includeInactive: false } }).then((answer) => {
         if (current !== generation || !enabled) return;
         const result = answer.ok ? answer.value?.boardAction : undefined;

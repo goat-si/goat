@@ -100,6 +100,12 @@ export class BoardStore {
   private live = false;
   private generation = 0;
   private resyncs = 0;
+  /**
+   * Highest seq this store has received without a gap: read pages (nextAfterSeq) and the subscription's own stream (the
+   * host sends every event after the subscribe cursor, in order). A post's answer or the newest event shown never moves
+   * it, so a resume after any number of disconnects or stops reads everything it has not seen.
+   */
+  private recoveredSeq = 0;
   private subscription: { readonly close: () => void } | null = null;
   private stopConnection: (() => void) | null = null;
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -210,7 +216,7 @@ export class BoardStore {
     const generation = ++this.generation;
     this.subscription?.close();
     const view = this.snapshot.view;
-    const cursor = view.epoch !== null && view.status === "ready" ? { afterSeq: view.lastSeq, epoch: view.epoch } : undefined;
+    const cursor = view.epoch !== null && view.status === "ready" ? { afterSeq: this.recoveredSeq, epoch: view.epoch } : undefined;
     const watch = this.source.subscribeBoard(this.boardId, (update) => this.onUpdate(generation, update), cursor);
     this.subscription = watch;
     const answer = await subscriptionOf(watch.answer);
@@ -241,6 +247,7 @@ export class BoardStore {
     ]);
     if (generation !== this.generation) return;
     if (!read.ok) return this.failLoad(read.failure);
+    this.recoveredSeq = Math.max(this.recoveredSeq, read.value.result.nextAfterSeq);
     let view = applyRead({ ...this.snapshot.view, epoch: this.snapshot.view.epoch ?? read.value.result.epoch }, read.value.result);
     if (read.value.result.epoch !== view.epoch) return this.resync();
     if (members.ok) view = { ...view, members: members.value.result.members.filter((member) => member.active) };
@@ -262,6 +269,7 @@ export class BoardStore {
       const page = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq, epoch, limit: BOARD_CATCH_UP_PAGE } });
       if (generation !== this.generation) return;
       if (!page.ok) return this.failLoad(page.failure);
+      this.recoveredSeq = Math.max(this.recoveredSeq, page.value.result.nextAfterSeq);
       this.emit({ view: applyRead(this.snapshot.view, page.value.result) });
       if (!page.value.result.more || page.value.result.nextAfterSeq <= afterSeq) break;
       afterSeq = page.value.result.nextAfterSeq;
@@ -286,6 +294,7 @@ export class BoardStore {
   /** Start over: drop the cached events (their epoch or cursor is gone) and subscribe from the newest window. */
   private resync(): void {
     this.resyncs += 1;
+    this.recoveredSeq = 0;
     this.subscription?.close();
     this.subscription = null;
     if (this.resyncs > MAX_RESYNCS) {
@@ -305,6 +314,10 @@ export class BoardStore {
 
   private onUpdate(generation: number, update: BoardUpdate): void {
     if (generation !== this.generation) return;
+    // The subscription's stream has no gaps after its cursor, so its events count as recovered.
+    if (update.type === "event" && (this.snapshot.view.epoch === null || update.event.epoch === this.snapshot.view.epoch)) {
+      this.recoveredSeq = Math.max(this.recoveredSeq, update.event.seq);
+    }
     const wasMissing = this.snapshot.view.status === "missing";
     const outcome = applyUpdate(this.snapshot.view, update);
     if (outcome.resync) return this.resync();
