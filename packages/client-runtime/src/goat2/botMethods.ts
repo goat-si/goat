@@ -102,12 +102,16 @@ class HubRoster {
   epoch = 0;
   readonly waiters = new Set<() => void>();
   private retry: RosterRetry | undefined;
-  refused = false;
+  readonly refusal = Deferred.makeUnsafe<void>();
   refreshed = false;
+
+  get refused() {
+    return Deferred.isDoneUnsafe(this.refusal);
+  }
 
   observeRefusal(frame: HostFrame | null) {
     if (frame?.type !== "error" || !denied(frame.code)) return;
-    this.refused = true;
+    Deferred.doneUnsafe(this.refusal, Effect.void);
     this.invalidateRetry();
     for (const wake of this.waiters) wake();
   }
@@ -238,6 +242,7 @@ interface BotStoreState {
   rosterRevision: number;
   readonly listeners: Set<(revision: number) => void>;
   snapshotReady: boolean;
+  priorRows?: WeakSet<Goat2BotProfile>;
   shellSubscribers: number;
   readonly snapshotWaiters: Set<() => void>;
 }
@@ -286,6 +291,7 @@ export const goat2HubRoster = (wire: Goat2Wire) => botStoreFor(wire).hub;
 
 export function beginGoat2BotsSync(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
+  if (!store.shellSubscribers && !store.snapshotReady) store.priorRows = new WeakSet(store.bots.values());
   store.shellSubscribers += 1;
   if (store.hub.bootstrap) Deferred.doneUnsafe(store.hub.bootstrap.claimed, Effect.void);
 }
@@ -301,7 +307,17 @@ export function endGoat2BotsSync(wire: Goat2Wire): void {
 
 export function markGoat2BotsSnapshotReady(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
+  // A command may still use a known target after its wait expires. The next
+  // snapshot must not inherit those rows unless it actually received them.
+  const previousSize = store.bots.size;
+  if (store.priorRows) {
+    for (const [id, bot] of store.bots) {
+      if (store.priorRows.has(bot)) store.bots.delete(id);
+    }
+    delete store.priorRows;
+  }
   store.snapshotReady = true;
+  if (store.bots.size !== previousSize) notifyBotListeners(store);
   wakeSnapshotWaiters(store);
 }
 
@@ -310,6 +326,7 @@ export function applyGoat2BotsSnapshot(
   bots: ReadonlyArray<Goat2BotProfile>,
 ): void {
   const store = botStoreFor(wire);
+  delete store.priorRows;
   store.bots.clear();
   for (const bot of bots) {
     store.bots.set(bot.botId, bot);
@@ -338,6 +355,7 @@ export function applyGoat2BotRemoved(wire: Goat2Wire, botId: string): void {
 
 export function clearGoat2Bots(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
+  delete store.priorRows;
   store.snapshotReady = false;
   if (store.bots.size === 0) return;
   store.bots.clear();
@@ -529,11 +547,16 @@ function bootstrapGoat2BotsSnapshot(
   return Effect.acquireUseRelease(
     Effect.sync(() => {
       const answer = new CardsBotAnswer();
+      // An owner-keyed one-shot can run with a completed ordinary snapshot.
+      // Keep that snapshot intact until its replacement catches up.
+      const staged = store.snapshotReady ? new Map<string, Goat2BotProfile>() : undefined;
+      if (!staged) store.priorRows = new WeakSet(store.bots.values());
       store.hub.bootstrap = { answer, done: Deferred.makeUnsafe<void>(), claimed: Deferred.makeUnsafe<void>() };
-      return store.hub.bootstrap;
+      return { ...store.hub.bootstrap, staged, revision: store.rosterRevision };
     }),
-    ({ answer, claimed }) =>
-      Effect.raceFirst(
+    ({ answer, claimed, staged, revision }) => {
+      let appliedRevision = revision;
+      return Effect.raceFirst(
         // Coalesce readers first, then check the shell claim again just before subscribing.
         Stream.unwrap(Effect.map(Effect.yieldNow, () => {
           if (store.shellSubscribers) return Stream.empty;
@@ -544,17 +567,23 @@ function bootstrapGoat2BotsSnapshot(
           });
         }))
           .pipe(
-            Stream.takeUntil((frame) => frame.type === "cards_caught_up"),
+            Stream.takeUntil((frame) => answer.closed || frame.type === "cards_caught_up"),
             Stream.runForEach((frame) =>
               Effect.sync(() => {
-                if (store.shellSubscribers) return;
+                if (store.shellSubscribers || answer.closed) return;
+                // A command reply can overtake even the first bot frame. From
+                // then on this subscription cannot overwrite or prove the list.
+                if (store.rosterRevision !== appliedRevision) return answer.close();
                 if (frame.type === "bot_changed") {
-                  applyGoat2BotChanged(wire, frame.bot);
+                  if (staged) staged.set(frame.bot.botId, frame.bot);
+                  else applyGoat2BotChanged(wire, frame.bot);
                   answer.applied(frame.bot);
                 } else if (frame.type === "bot_removed") {
-                  applyGoat2BotRemoved(wire, frame.botId);
+                  if (staged) staged.delete(frame.botId);
+                  else applyGoat2BotRemoved(wire, frame.botId);
                 } else if (frame.type === "cards_reset" && !frame.machine) {
-                  clearGoat2Bots(wire);
+                  if (staged) staged.clear();
+                  else clearGoat2Bots(wire);
                 } else if (frame.type === "card_changed" && !frame.card.machine) {
                   recordGoat2ThreadCardMeta(wire, {
                     threadId: frame.card.id,
@@ -565,8 +594,11 @@ function bootstrapGoat2BotsSnapshot(
                   });
                 } else if (frame.type === "cards_caught_up") {
                   answer.caughtUp(frame);
-                  markGoat2BotsSnapshotReady(wire);
+                  if (!answer.live || store.hub.refused) return;
+                  if (staged) applyGoat2BotsSnapshot(wire, [...staged.values()]);
+                  else markGoat2BotsSnapshotReady(wire);
                 }
+                appliedRevision = store.rosterRevision;
               }),
             ),
             Effect.catch((error) =>
@@ -574,7 +606,8 @@ function bootstrapGoat2BotsSnapshot(
             ),
           ),
         Effect.raceFirst(Deferred.await(claimed), Effect.sleep(`${timeoutMs} millis`)),
-      ).pipe(Effect.as(answer)),
+      ).pipe(Effect.as(answer));
+    },
     ({ done }) =>
       Effect.sync(() => {
         store.hub.bootstrap = undefined;
@@ -594,6 +627,14 @@ export function ensureGoat2BotsSnapshot(
   wire: Goat2Wire,
   timeoutMs: number = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
 ): Effect.Effect<void, Goat2WireClosedError | Goat2WireError> {
+  return ensureBotsSnapshot(wire, "command", timeoutMs);
+}
+
+function ensureBotsSnapshot(
+  wire: Goat2Wire,
+  purpose: "command" | "list",
+  timeoutMs = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+) {
   return Effect.gen(function* () {
     const store = botStoreFor(wire);
     if (store.snapshotReady) return;
@@ -601,7 +642,8 @@ export function ensureGoat2BotsSnapshot(
       yield* waitForStoreSnapshotWake(wire, store, timeoutMs);
       return;
     }
-    if (store.bots.size > 0) return;
+    // Commands may already know their target from a previous command result.
+    if (purpose === "command" && store.bots.size > 0) return;
     yield* bootstrapGoat2BotsSnapshot(wire, store, timeoutMs);
     if (store.shellSubscribers && !store.snapshotReady) yield* waitForStoreSnapshotWake(wire, store, timeoutMs);
   });
@@ -822,15 +864,28 @@ export function listGoat2Bots(
     if (input.expectedPoolOwner?.nodeId === hello.environmentId) {
       return yield* directHubList(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
     }
-    const bots = yield* readGoat2BotRoster(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
-    const projected: Array<V1BotProfile> = [];
-    for (const bot of bots) {
-      try {
-        projected.push(toV1BotProfile(bot, hello.environmentId));
-      } catch {
-        // Ignore malformed bot profile rather than failing the roster read.
+    const store = botStoreFor(wire);
+    if (store.hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+    let bots: ReadonlyArray<Goat2BotProfile>;
+    if (input.expectedPoolOwner) {
+      bots = yield* readGoat2BotRoster(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
+    } else {
+      if (!store.snapshotReady) {
+        yield* Effect.raceFirst(
+          ensureBotsSnapshot(wire, "list", options?.snapshotWaitMs),
+          Deferred.await(store.hub.refusal),
+        );
       }
+      bots = getGoat2CachedBots(wire);
     }
+    if (store.hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
+    if (!input.expectedPoolOwner && !store.snapshotReady) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    }
+    const projected = yield* Effect.try({
+      try: () => bots.map(bot => toV1BotProfile(bot, hello.environmentId)),
+      catch: mapBotError,
+    });
     return { bots: sortBotsMainFirst(projected) };
   }).pipe(Effect.mapError(mapBotError));
 }
