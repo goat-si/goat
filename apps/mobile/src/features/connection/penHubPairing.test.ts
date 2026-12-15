@@ -4,7 +4,9 @@ const stored = vi.hoisted(() => ({ list: vi.fn() }));
 vi.mock("../../connection/penPairingPlatform", () => ({ getMobilePenMachines: async () => ({ list: stored.list }) }));
 vi.mock("../../connection/penRelays", () => ({ decodeMobilePenPairQr: vi.fn(), loadPenRelays: async () => [] }));
 
-import { selectPairedPenHub } from "./penHubPairing";
+import { EnvironmentId } from "@goat2/contracts";
+
+import { selectPairedPenHub, verifyPenRoute } from "./penHubPairing";
 
 const machine = {
   nodeId: "node-new",
@@ -68,5 +70,33 @@ describe("selectPairedPenHub", () => {
       expect(view.complete).not.toHaveBeenCalled();
       expect(view.refresh).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("verifyPenRoute", () => {
+  it("explains a QR that does not decode like a pairing does", async () => {
+    const { decodeMobilePenPairQr } = await import("../../connection/penRelays");
+    const { PenError } = await import("../../../../../packages/pen-protocol/src/client/errors");
+    const { PenPairingDecodeError } = await import("../../connection/penPairing");
+    stored.list.mockResolvedValueOnce([machine]);
+    vi.mocked(decodeMobilePenPairQr).mockImplementationOnce(() => {
+      throw new PenError("qr/expired", "expired");
+    });
+    const failure = await verifyPenRoute(EnvironmentId.make("env-new"), "payload", undefined, (text) => text).catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(PenPairingDecodeError);
+    expect((failure as InstanceType<typeof PenPairingDecodeError>).code).toBe("qr/expired");
+  });
+
+  it("refuses a QR from another machine before pairing", async () => {
+    const { decodeMobilePenPairQr } = await import("../../connection/penRelays");
+    stored.list.mockResolvedValueOnce([machine]);
+    vi.mocked(decodeMobilePenPairQr).mockReturnValueOnce({ nodeId: "node-other", secret: new Uint8Array(4) } as never);
+    await expect(
+      verifyPenRoute(EnvironmentId.make("env-new"), "payload", undefined, (text, options) =>
+        text.replace("{machine}", String(options?.machine)),
+      ),
+    ).rejects.toThrow("This QR code is for a different machine. Scan the code shown on Studio Mac.");
   });
 });

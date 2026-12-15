@@ -2,6 +2,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 
 import type { PenMachine } from "../../connection/penMachines";
+import { toPenPairingDecodeError } from "../../connection/penPairing";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
 import { decodeMobilePenPairQr, loadPenRelays } from "../../connection/penRelays";
 import type { SafeGTFn } from "../../i18n/safeGT";
@@ -24,11 +25,14 @@ export async function verifyPenRoute(
   }
   let nodeId = resumeNodeId;
   if (!nodeId) {
-    // A QR that does not decode throws its own PenPairingDecodeError, which the screen explains (expired, version...).
-    const qr = decodeMobilePenPairQr(payload, {
-      compiledRelays: await loadPenRelays(),
-      nowSeconds: Math.floor(Date.now() / 1000),
-    });
+    const compiledRelays = await loadPenRelays();
+    let qr: ReturnType<typeof decodeMobilePenPairQr>;
+    try {
+      qr = decodeMobilePenPairQr(payload, { compiledRelays, nowSeconds: Math.floor(Date.now() / 1000) });
+    } catch (error) {
+      // The same decode error as a pairing, so the screen explains it (expired, version, relay...).
+      throw toPenPairingDecodeError(error);
+    }
     qr.secret.fill(0);
     nodeId = qr.nodeId;
   }
