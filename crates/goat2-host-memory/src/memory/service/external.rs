@@ -4,7 +4,7 @@
 //! passes after host start and after each dream cycle (no watcher, no timer of its own).
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
@@ -128,7 +128,7 @@ impl MemoryService {
 
     fn external_policy(&self) -> RootPolicy {
         RootPolicy {
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home: goat2_engine_api::home::home_dir(),
             data_dirs: vec![self.data_dir.clone(), self.memory_root.clone()],
         }
     }

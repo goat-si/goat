@@ -9,7 +9,7 @@
 // mode refused, pages are no longer told to install the probe. The host's environment loses every GOAT2_BENCH* variable.
 import { app, BrowserWindow } from "electron";
 import { homedir, userInfo } from "node:os";
-import { DESKTOP_BUILD_CHANNELS, desktopChannelIdentity, resolveDesktopDataDir } from "../app/desktopChannel.ts";
+import { defaultDataDirs } from "../app/desktopChannel.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { BenchWindowPort, DesktopBench } from "./desktopBench.ts";
 import { liveHostPidOf } from "./liveHost.ts";
@@ -49,7 +49,7 @@ export function startMainBench(
   const loading: Promise<DesktopBench | null> = import("./desktopBench.ts").then(
     (module) => {
       bench = module.startDesktopBench(env, {
-      defaultDataDirs: defaultDataDirs(),
+      defaultDataDirs: defaultDataDirs(env, homedir(), userInfo().homedir),
       liveHostPid: () => hostBefore,
       platform: process.platform,
       log,
@@ -92,10 +92,3 @@ export function startMainBench(
     },
   };
 }
-
-/** Every channel's own data folder, under this process' HOME and under the account's home: bench mode refuses them all. */
-function defaultDataDirs(): string[] {
-  const homes = new Set([homedir(), userInfo().homedir]);
-  return [...homes].flatMap((home) => DESKTOP_BUILD_CHANNELS.map((c) => resolveDesktopDataDir(desktopChannelIdentity(c), {}, home)));
-}
-

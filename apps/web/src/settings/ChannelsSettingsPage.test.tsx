@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { BotChannelHostPort, BotChannelHostState } from "./botChannelHostAdapter.ts";
+import { SlackWorkspacesPanel } from "./SlackWorkspacesPanel.tsx";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import type { SlackChannelList, SlackHostPort, SlackHostSnapshot, SlackHostState } from "./slackHostAdapter.ts";
 import type { SlackConnectionConfig, SlackSettingsSavePayload } from "./slackSettingsModel.ts";
@@ -101,6 +102,7 @@ function slackPortMock(
     unlinkUser: vi.fn(async () => after),
     listChannels: vi.fn(async (_connectionId?: string) => channels),
     saveToolOptIns: vi.fn(async () => after),
+    saveSearchToken: vi.fn(async () => after),
     saveUserToken: vi.fn(async () => after),
   };
 }
@@ -196,6 +198,180 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-slack-workspaces-panel]')).not.toBeNull();
     expect(host.querySelectorAll('[data-channel-connection]')).toHaveLength(2);
     expect(host.querySelector('[data-channel-disclosure="slack-byob"]')).not.toBeNull();
+  });
+
+  it.each(["oauthManaged", "byob"] as const)("shows and saves Slack agent tools only for the selected %s workspace", async (mode) => {
+    setWebLocaleForTest("en");
+    const managed = {
+      ...channelConn({ connectionId: "slack-ws-acme" }),
+      displayName: "Acme Engineering", externalScopeId: "T01ACMEENG", botHandle: "@goat-acme",
+      slackToolOptIns: { members: true, history: false, historyChannelIds: [], search: false },
+    };
+    const byob = {
+      ...channelConn({ connectionId: "slack-ws-studio", mode: "byob", authMode: "workspace", hasAppToken: true, hasUserToken: true }),
+      displayName: "Studio Research", externalScopeId: "T02STUDIO01", botHandle: "@studio-bot",
+      slackToolOptIns: { members: false, history: true, historyChannelIds: ["C02STUDIO01"], search: true },
+    };
+    const selected = mode === "oauthManaged" ? managed : byob;
+    const other = mode === "oauthManaged" ? byob : managed;
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [managed, byob] });
+    const slackPort = slackPortMock({ kind: "ready", config: null, linkedUsers: [] });
+    vi.mocked(slackPort.saveToolOptIns).mockImplementation(async (connectionId, toolOptIns) => ({
+      config: config({
+        connectionId, teamId: selected.externalScopeId, hasAppToken: selected.hasAppToken,
+        hasUserToken: selected.hasUserToken, authMode: selected.authMode, toolOptIns,
+      }),
+      linkedUsers: [],
+    }));
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort, botChannelPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const card = (id: string) => host.querySelector<HTMLElement>(`[data-channel-connection="${id}"]`);
+    const toggle = (id: string, name: string) =>
+      card(id)?.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${name}"]`);
+    const save = (id: string) => card(id)?.querySelector<HTMLButtonElement>('button[aria-label="Save Slack agent tools"]');
+    const id = selected.connectionId;
+    const row = card(id);
+    expect(row?.textContent).toContain(selected.displayName);
+    expect(row?.textContent).toContain(selected.externalScopeId);
+    expect(row?.textContent).toContain(selected.botHandle);
+    expect(row?.textContent).toContain(mode === "oauthManaged" ? "OAuth" : "BYOB");
+    expect.soft(row?.textContent).toContain(mode === "oauthManaged" ? "Linked accounts only" : "Workspace members");
+    const initial = selected.slackToolOptIns;
+    for (const [name, enabled] of [["Member lookup", initial.members], ["Channel history", initial.history], ["Search", initial.search]] as const) {
+      expect.soft(toggle(id, name)?.getAttribute("aria-checked"), `${mode} ${name}`).toBe(String(enabled));
+    }
+    if (initial.history) expect(row?.querySelector('[data-slack-history-channel="C02STUDIO01"]')).toBeTruthy();
+    expect(save(id)?.disabled).toBe(true);
+    await act(async () => toggle(id, "Member lookup")?.click());
+    expect(save(id)?.disabled).toBe(false);
+    expect(save(other.connectionId)?.disabled).toBe(true);
+    await act(async () => save(id)?.click());
+    expect(slackPort.saveToolOptIns).toHaveBeenCalledTimes(1);
+    expect(slackPort.saveToolOptIns).toHaveBeenCalledWith(id, { ...initial, members: !initial.members }, selected.externalScopeId, initial);
+    expect(toggle(id, "Member lookup")?.getAttribute("aria-checked")).toBe(String(!initial.members));
+    expect(save(id)?.disabled).toBe(true);
+    expect(toggle(other.connectionId, "Member lookup")?.getAttribute("aria-checked")).toBe(String(other.slackToolOptIns.members));
+    expect(slackPort.save).not.toHaveBeenCalled();
+    expect(slackPort.saveUserToken).not.toHaveBeenCalled();
+    expect(botChannelPort.configureByob).not.toHaveBeenCalled();
+  });
+
+  it.each(["oauthManaged", "byob"] as const)("writes and clears a %s search token without losing the tool draft", async (mode) => {
+    setWebLocaleForTest("en");
+    const connectionId = "slack-ws-1";
+    const teamId = "T01ACME";
+    const toolOptIns = { members: false, history: false, historyChannelIds: [], search: false };
+    const workspace = channelConn({
+      connectionId, externalScopeId: teamId, mode, slackToolOptIns: toolOptIns,
+      channelScope: "listed", allowedScopeIds: ["C01ROUTING"],
+      scopeReport: { granted: [], missingRequired: [], missingFeature: ["users:read"] },
+    });
+    const botChannelPort = botChannelPortMock({ kind: "ready", connections: [workspace] });
+    const slackPort = slackPortMock({ kind: "ready", config: config({ connectionId, teamId, toolOptIns }), linkedUsers: [] });
+    vi.mocked(slackPort.saveSearchToken).mockImplementation(async (_id, _team, token) => ({
+      config: config({ connectionId, teamId, toolOptIns, hasUserToken: token !== null }), linkedUsers: [],
+    }));
+    const host = await mount(createElement(ChannelsSettingsMain, { slackPort, botChannelPort }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    expect(host.querySelectorAll("[data-slack-tool-opt-ins]")).toHaveLength(1);
+    const card = host.querySelector<HTMLElement>("[data-channel-connection]")!;
+    expect(card.textContent).toContain("C01ROUTING");
+    expect(card.textContent).toContain("users:read");
+    expect(card.textContent).toContain(mode === "oauthManaged" ? "Re-authorize this workspace" : "reinstall");
+    const button = (name: string) => [...card.querySelectorAll("button")].find((b) => b.textContent === name)!;
+    const search = card.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Search"]')!;
+    await act(async () => search.click());
+    expect(card.textContent).toContain("search:read");
+    const field = card.querySelector<HTMLInputElement>('[data-slack-search-token] input[type=password]')!;
+    const token = ["xoxp", "1", "2", "test"].join("-");
+    await act(async () => setInputValue(field, token));
+    await act(async () => button("Save token").click());
+    expect(slackPort.saveSearchToken).toHaveBeenCalledWith(connectionId, teamId, token);
+    expect(field.value).toBe("");
+    expect(search.getAttribute("aria-checked")).toBe("true");
+    expect(button("Save tools").disabled).toBe(false);
+    await act(async () => button("Remove token").click());
+    expect(slackPort.saveSearchToken).toHaveBeenLastCalledWith(connectionId, teamId, null);
+    expect(card.textContent).toContain("search:read");
+    expect(slackPort.saveToolOptIns).not.toHaveBeenCalled();
+    expect(slackPort.save).not.toHaveBeenCalled();
+    expect(slackPort.saveUserToken).not.toHaveBeenCalled();
+    expect(botChannelPort.configureByob).not.toHaveBeenCalled();
+    expect(botChannelPort.reconnect).not.toHaveBeenCalled();
+  });
+
+  it("keeps drafts on rejected or mismatched Slack responses and redacts token errors", async () => {
+    const toolOptIns = { members: false, history: false, historyChannelIds: [], search: true };
+    const workspace = channelConn({ slackToolOptIns: toolOptIns });
+    const slackPort = slackPortMock({ kind: "ready", config: null, linkedUsers: [] });
+    const token = ["xoxp", "1", "2", "test"].join("-");
+    vi.mocked(slackPort.saveSearchToken).mockRejectedValueOnce(new Error("Rejected " + token));
+    vi.mocked(slackPort.saveToolOptIns).mockResolvedValueOnce({
+      config: config({ connectionId: workspace.connectionId, teamId: "TOTHER", toolOptIns: { ...toolOptIns, members: true } }),
+      linkedUsers: [],
+    });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort, botChannelPort: botChannelPortMock({ kind: "ready", connections: [workspace] }),
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    const tools = host.querySelector<HTMLElement>("[data-slack-tool-opt-ins]")!;
+    await act(async () => tools.querySelector<HTMLButtonElement>('[aria-label="Member lookup"]')!.click());
+    const save = tools.querySelector<HTMLButtonElement>('[aria-label="Save Slack agent tools"]')!;
+    await act(async () => save.click());
+    expect(tools.querySelector("[role=alert]")?.textContent).toContain("unexpected");
+    expect(save.disabled).toBe(false);
+    const field = tools.querySelector<HTMLInputElement>('input[type=password]')!;
+    await act(async () => setInputValue(field, token));
+    await act(async () => tools.querySelector<HTMLButtonElement>("[data-slack-search-token] button")!.click());
+    expect(tools.querySelector("[role=alert]")?.textContent).toContain("Rejected");
+    expect(tools.textContent).not.toContain(token);
+    expect(field.value).toBe(token);
+  });
+
+  it("discards an in-flight save and token input when another team replaces the same connection ID", async () => {
+    const toolOptIns = { members: false, history: false, historyChannelIds: [], search: true };
+    const workspace = channelConn({ slackToolOptIns: toolOptIns });
+    const port = botChannelPortMock({ kind: "ready", connections: [workspace] });
+    const toolsPort = slackPortMock({ kind: "ready", config: null, linkedUsers: [] });
+    let finish!: (result: SlackHostSnapshot) => void;
+    vi.mocked(toolsPort.saveToolOptIns).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const onUpsertWorkspace = vi.fn();
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    cleanup = () => act(() => root.unmount());
+    const render = (externalScopeId: string) => root.render(createElement(SlackWorkspacesPanel, {
+      port, toolsPort, workspaces: [{ ...workspace, externalScopeId }], onUpsertWorkspace,
+      onRemoveWorkspace: vi.fn(), onReloadWorkspaces: vi.fn(),
+    }));
+    await act(async () => render("T01ACME"));
+    const members = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Member lookup"]')!;
+    await act(async () => members().click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Save Slack agent tools"]')!.click());
+    expect(members().disabled).toBe(true);
+    await act(async () => render("T02STUDIO"));
+    await act(async () => finish({
+      config: config({ connectionId: workspace.connectionId, teamId: "T01ACME", toolOptIns: { ...toolOptIns, members: true } }),
+      linkedUsers: [],
+    }));
+    expect(onUpsertWorkspace).not.toHaveBeenCalled();
+    expect(members().getAttribute("aria-checked")).toBe("false");
+    expect(members().disabled).toBe(false);
+    await act(async () => setInputValue(document.querySelector<HTMLInputElement>('input[type=password]')!, ["xoxp", "test"].join("-")));
+    await act(async () => render("T03DEMO"));
+    expect(document.querySelector<HTMLInputElement>('input[type=password]')?.value).toBe("");
+    await act(async () => render(""));
+    expect(document.querySelector("[data-slack-tool-opt-ins]")).toBeNull();
+    expect(document.body.textContent).toContain("Reconnect to verify");
+  });
+
+  it("keeps one legacy editor when an older unified card has no opt-in field", async () => {
+    const workspace = channelConn({ mode: "byob", hasAppToken: true });
+    const host = await mount(createElement(ChannelsSettingsMain, {
+      slackPort: slackPortMock({ kind: "ready", config: config({ connectionId: workspace.connectionId }), linkedUsers: [] }),
+      botChannelPort: botChannelPortMock({ kind: "ready", connections: [workspace] }),
+    }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-open="slack"]')?.click());
+    expect(host.querySelector("[data-channel-connection] [data-slack-tool-opt-ins]")).toBeNull();
+    expect(host.querySelectorAll("[data-slack-tool-opt-ins]")).toHaveLength(1);
   });
 
   it("shows each scope report on the corresponding unified Slack connection", async () => {

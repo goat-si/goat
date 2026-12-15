@@ -367,3 +367,58 @@
 }
 .memory-external-submit:disabled { opacity: 0.5; cursor: default; }
 .memory-external-submit:focus-visible { outline: 2px solid var(--fg-primary); outline-offset: 2px; }
+
+.memory-tree-filter {
+  width: 100%;
+  min-width: 0;
+  padding: .45rem .65rem;
+  border-radius: .55rem;
+  border: thin solid var(--goat2-border);
+  background: var(--goat2-surface);
+  color: var(--goat2-ink);
+  font: inherit;
+}
+
+.memory-project-toggle {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  width: 100%;
+  padding: .4rem .55rem;
+  border: none;
+  border-radius: .45rem;
+  color: var(--goat2-muted);
+  cursor: pointer;
+}
+
+.memory-project-toggle span:first-of-type {
+  flex: 1;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.memory-project-files {
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
+
+[data-memory-project] .memory-project-files {
+  margin-inline-start: .85rem;
+  padding-inline-start: .25rem;
+  border-inline-start: thin solid var(--goat2-border);
+}
+
+.memory-project-size {
+  border-radius: .4rem;
+  padding: .1rem .3rem;
+  background: var(--goat2-surface-muted);
+  color: var(--goat2-muted);
+}
+
+[data-memory-file-tree] :is(.memory-tree-btn, .memory-tree-filter):focus-visible {
+  outline: thin solid var(--goat2-ink);
+  outline-offset: -.05rem;
+}

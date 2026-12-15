@@ -512,7 +512,7 @@ impl Actor {
             }
             PreparationFailureReason::WorktreeHook => {
                 let git = crate::worktree::git::Git::default();
-                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let home = goat2_engine_api::home::home_dir();
                 match crate::worktree::create::resolve_post_checkout_hook(
                     &git,
                     &project_root,

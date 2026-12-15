@@ -324,3 +324,252 @@ fn only_a_slack_user_linked_to_the_owner_counts_as_the_owner() {
     assert!(!notes.caller(true).search_ok);
     assert!(!lineage_sender_ok(None, None, [&conn, &team, &owner, &dm]));
 }
+
+#[test]
+fn failed_opt_in_write_never_enables_tools_in_memory_or_on_reopen() {
+    let (dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, CONN, None);
+    let state = dir.path().join("channels/slack");
+    let db = rusqlite::Connection::open(state.join("state.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_settings BEFORE UPDATE OF tool_opt_ins_json
+        ON slack_connections BEGIN SELECT RAISE(ABORT, 'storage failure'); END;",
+    )
+    .unwrap();
+    assert!(mgr.save_tool_opt_ins(CONN, all_on(), T0).is_err());
+    assert_eq!(mgr.tool_opt_ins(CONN), SlackToolOptIns::default());
+    assert!(save(&mgr, Some(all_on()), None).is_err());
+    assert_eq!(mgr.tool_opt_ins(CONN), SlackToolOptIns::default());
+    drop(mgr);
+    let reopened = SlackChannelManager::open_at(
+        state,
+        dir.path().join("secrets"),
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+    assert_eq!(reopened.tool_opt_ins(CONN), SlackToolOptIns::default());
+}
+
+#[test]
+fn oauth_reauthorization_cannot_move_opt_ins_to_a_different_team() {
+    let (_dir, mgr) = new_test_manager();
+    mgr.upsert_oauth_connection(CONN, "T1", None, None, T0)
+        .unwrap();
+    mgr.save_tool_opt_ins(CONN, all_on(), T0).unwrap();
+    assert!(matches!(
+        mgr.upsert_oauth_connection(CONN, "T2", None, None, T0),
+        Err(super::SlackManagerError::WorkspaceMismatch { .. })
+    ));
+    assert_eq!(
+        mgr.get_connection(CONN, T0)
+            .unwrap()
+            .unwrap()
+            .team_id
+            .as_deref(),
+        Some("T1")
+    );
+    assert!(mgr.tool_opt_ins(CONN).members);
+}
+
+#[test]
+fn slack_card_operations_preserve_the_expected_team() {
+    let legacy: SlackChannelOp = serde_json::from_value(serde_json::json!({
+        "op":"set_tool_opt_ins", "toolOptIns":{}
+    }))
+    .unwrap();
+    assert!(matches!(
+        legacy,
+        SlackChannelOp::SetToolOptIns { team_id: None, .. }
+    ));
+    assert!(
+        serde_json::from_value::<SlackChannelOp>(serde_json::json!({
+            "op":"set_search_token", "connectionId":CONN
+        }))
+        .is_err()
+    );
+    for op in [
+        serde_json::json!({"op":"set_tool_opt_ins", "connectionId":CONN, "teamId":"T1", "toolOptIns":{}}),
+        serde_json::json!({"op":"set_search_token", "connectionId":CONN, "teamId":"T1"}),
+    ] {
+        let parsed: SlackChannelOp = serde_json::from_value(op).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap()["teamId"], "T1");
+    }
+}
+
+#[test]
+fn first_oauth_commit_binds_both_secrets_and_settings_even_when_callbacks_race() {
+    use crate::slack_oauth::{SlackOAuthTokenBundle, SlackOAuthTokenStore};
+    let (dir, mgr) = new_test_manager();
+    let tokens = SlackOAuthTokenStore::open(dir.path().join("oauth")).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let grant = |team: &str| SlackOAuthTokenBundle {
+        connection_id: CONN.into(),
+        team_id: team.into(),
+        team_name: Some(format!("Studio {team}")),
+        bot_token: fake_token("xoxb", team),
+        ..Default::default()
+    };
+    let install = |team: &str| {
+        barrier.wait();
+        mgr.commit_oauth_connection(&grant(team), Some(&tokens), None, T0)
+    };
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| install("T1"));
+        let second = install("T2");
+        (first.join().unwrap(), second)
+    });
+    let (team, other) = match (first, second) {
+        (Ok(_), Err(super::SlackManagerError::WorkspaceMismatch { .. })) => ("T1", "T2"),
+        (Err(super::SlackManagerError::WorkspaceMismatch { .. }), Ok(_)) => ("T2", "T1"),
+        _ => panic!("exactly one team must be authorized"),
+    };
+    assert_eq!(mgr.tool_team(CONN).as_deref(), Some(team));
+    assert_eq!(tokens.load(CONN).unwrap().unwrap(), grant(team));
+    mgr.save_search_token(CONN, team, Some(&user_token()), T0)
+        .unwrap();
+    mgr.save_team_tool_opt_ins(CONN, Some(team), Some(&Default::default()), all_on(), T0)
+        .unwrap();
+    assert!(mgr.save_search_token(CONN, other, None, T0).is_err());
+    assert!(
+        mgr.save_team_tool_opt_ins(CONN, Some(other), Some(&all_on()), Default::default(), T0)
+            .is_err()
+    );
+    assert!(
+        mgr.commit_oauth_connection(&grant(other), Some(&tokens), None, T0)
+            .is_err()
+    );
+    assert_eq!(tokens.load(CONN).unwrap().unwrap(), grant(team));
+    assert!(mgr.user_token(CONN).unwrap() == Some(user_token()));
+    let config = mgr.get_connection(CONN, T0).unwrap().unwrap();
+    let card = super::slack_to_unified_config(config, Some(&grant(team)));
+    assert_eq!(card.display_name, grant(team).team_name);
+    assert!(card.has_user_token && card.slack_tool_opt_ins.unwrap().members);
+    // An interrupted first installation can also leave a sealed record with no settings row.
+    let orphan = SlackOAuthTokenBundle {
+        connection_id: "orphan".into(),
+        ..grant(team)
+    };
+    tokens.save(&orphan).unwrap();
+    let wrong = SlackOAuthTokenBundle {
+        connection_id: "orphan".into(),
+        ..grant(other)
+    };
+    assert!(
+        mgr.commit_oauth_connection(&wrong, Some(&tokens), None, T0)
+            .is_err()
+    );
+    assert_eq!(tokens.load("orphan").unwrap().unwrap(), orphan);
+    assert!(mgr.tool_team("orphan").is_none());
+}
+
+#[test]
+fn verified_workspace_name_survives_a_reopen_and_refreshes_on_ping() {
+    struct Verifier(&'static str);
+    impl super::SlackTokenVerifier for Verifier {
+        fn verify(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> Result<super::VerifiedSlackIdentity, super::SlackManagerError> {
+            Ok(super::VerifiedSlackIdentity {
+                team_id: "T01234567".into(),
+                bot_user_id: "U0BOT".into(),
+                team_name: Some(self.0.into()),
+            })
+        }
+    }
+    let (dir, mgr) = new_test_manager();
+    let mgr = mgr.with_token_verifier(Arc::new(Verifier("  Studio  ")));
+    configure_ready_connection(&mgr, CONN, None);
+    assert_eq!(mgr.tool_team_name(CONN).as_deref(), Some("Studio"));
+    drop(mgr);
+    let open = || {
+        SlackChannelManager::open_at(
+            dir.path().join("channels/slack"),
+            dir.path().join("secrets"),
+            Arc::new(InMemoryControlLeaseBackend::new()),
+        )
+        .unwrap()
+    };
+    let mgr = open().with_token_verifier(Arc::new(Verifier("Renamed")));
+    assert_eq!(mgr.tool_team_name(CONN).as_deref(), Some("Studio"));
+    mgr.test_ping(CONN, T0).unwrap();
+    drop(mgr);
+    let mgr = Arc::new(open());
+    assert_eq!(mgr.tool_team_name(CONN).as_deref(), Some("Renamed"));
+    let unified = crate::unified_manager::UnifiedBotChannelsManager::open(
+        dir.path().to_path_buf(),
+        mgr.clone(),
+    )
+    .unwrap();
+    let card = unified.slack_to_unified(mgr.get_connection(CONN, T0).unwrap().unwrap());
+    assert_eq!(card.display_name.as_deref(), Some("Renamed"));
+    assert_eq!(card.slack_tool_opt_ins, Some(SlackToolOptIns::default()));
+}
+
+#[test]
+fn stale_status_cannot_restore_the_previous_workspace_under_a_reused_id() {
+    let (dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, CONN, None);
+    let old = mgr.connections.lock().unwrap()[CONN].clone();
+    mgr.remove_connection(CONN, "local", T0).unwrap();
+    mgr.upsert_oauth_connection(CONN, "T2", None, None, T0)
+        .unwrap();
+    mgr.persist_connection(&old).unwrap();
+    drop(mgr);
+    let mgr = SlackChannelManager::open_at(
+        dir.path().join("channels/slack"),
+        dir.path().join("secrets"),
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+    assert_eq!(mgr.tool_team(CONN).as_deref(), Some("T2"));
+    assert!(
+        mgr.save_team_tool_opt_ins(
+            CONN,
+            Some("T01234567"),
+            Some(&Default::default()),
+            all_on(),
+            T0
+        )
+        .is_err()
+    );
+    assert!(
+        mgr.save_search_token(CONN, "T01234567", Some(&user_token()), T0)
+            .is_err()
+    );
+    assert!(!mgr.tool_opt_ins(CONN).members);
+    assert!(mgr.user_token(CONN).unwrap().is_none());
+}
+
+#[test]
+fn stale_card_cannot_reenable_revoked_history_by_editing_members() {
+    let (_dir, mgr) = new_test_manager();
+    mgr.upsert_oauth_connection(CONN, "T1", None, None, T0)
+        .unwrap();
+    mgr.save_tool_opt_ins(CONN, all_on(), T0).unwrap();
+    let original = mgr.tool_opt_ins(CONN);
+    let revoked = SlackToolOptIns {
+        history: false,
+        history_channel_ids: Vec::new(),
+        ..original.clone()
+    };
+    mgr.save_team_tool_opt_ins(CONN, Some("T1"), Some(&original), revoked.clone(), T0)
+        .unwrap();
+    let stale = SlackToolOptIns {
+        members: false,
+        ..original.clone()
+    };
+    assert!(
+        mgr.save_team_tool_opt_ins(CONN, None, Some(&original), stale.clone(), T0)
+            .is_err()
+    );
+    assert_eq!(mgr.tool_opt_ins(CONN), revoked);
+    for previous in [None, Some(&original)] {
+        assert!(
+            mgr.save_team_tool_opt_ins(CONN, Some("T1"), previous, stale.clone(), T0)
+                .is_err()
+        );
+        assert_eq!(mgr.tool_opt_ins(CONN), revoked);
+    }
+}

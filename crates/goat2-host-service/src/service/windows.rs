@@ -164,7 +164,7 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
     // The spelling the existing task was registered with, when `dir` is the same folder in
     // another case: its task name and junction come from that text (#4763).
     let adopted = super::windows_data_dir::adopt(&runner, dir).map_err(|e| (1, e))?;
-    let dir = adopted.as_path();
+    let dir = adopted.dir.as_path();
     // A new task gets the plain path a person reads in Task Scheduler; ownership checks accept a
     // task written either way (task::verify_xml_owned).
     let binary = std::env::current_exe()
@@ -174,7 +174,10 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
     // A managed build registers its install's stable path; any other build (a dev build, the
     // desktop app's copy) registers itself.
     let (stable, source) = match windows_stable::managed_parts(&binary) {
-        Some((prefix, version)) => (Some(Stable::new(&prefix, dir)), Some(version)),
+        Some((prefix, version)) => (
+            Some(Stable::for_unit(&prefix, &adopted.unit)),
+            Some(version),
+        ),
         None => (None, None),
     };
     let exe = stable
@@ -184,7 +187,7 @@ pub fn dispatch(command: ServiceCommand, dir: &Path) -> Result<Value, (i32, Stri
     let ctx = Context {
         runner: &runner,
         dir,
-        name: super::windows_task_name(dir),
+        name: adopted.name(),
         spec: Spec {
             exe,
             data_dir: dir.into(),

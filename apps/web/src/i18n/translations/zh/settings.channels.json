@@ -153,7 +153,7 @@
   "settings.channels.routing.toggleHide": "收起路由",
   "settings.channels.routing.toggleShow": "配置路由",
   "settings.channels.slack.addAnotherCta": "添加另一个工作区",
-  "settings.channels.slack.byobHint": "自建 xapp/xoxb 令牌、自定义清单与代理搜索选项",
+  "settings.channels.slack.byobHint": "自托管的 xapp/xoxb 令牌和自定义清单",
   "settings.channels.slack.byobTitle": "高级：使用你自己的 Slack 应用 (Socket Mode BYOB)",
   "settings.channels.slack.connectCta": "连接 Slack 工作区",
   "settings.channels.slack.connectDescription": "通过一键 OAuth v2 连接一个或多个 Slack 工作区，无需自行创建 Slack 应用。",

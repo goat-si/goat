@@ -427,7 +427,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
             skills: discover_skills(options, None).await,
             installed: true,
             models: manifest_models(version.as_deref()),
-            catalog_freshness: None,
+            catalog_freshness: Some(goat2_contracts::CatalogFreshness::CuratedFallback),
             catalog_fetched_at: None,
             version,
             installed_version: None,
@@ -834,7 +834,31 @@ pub(crate) async fn probe_with_usage_budget(
         let reported = parse_reported_models(init_response);
         if !reported.is_empty() {
             let base = std::mem::take(&mut probe.models);
-            let (merged, routes) = merge_reported_models(base, &reported);
+            let (mut merged, routes) = merge_reported_models(base, &reported);
+            // Keep manifest choices visible to sessions. Background generation needs
+            // positive evidence from this account, including routed and gateway IDs.
+            for info in &reported {
+                for id in [info.resolved_model.as_deref(), Some(info.value.as_str())]
+                    .into_iter()
+                    .flatten()
+                {
+                    let id = crate::models::strip_context_window_suffix(id);
+                    if id == "default" {
+                        continue;
+                    }
+                    let canonical = crate::models::strip_claude_backend_decoration(id);
+                    if let Some(slug) =
+                        crate::models::resolve_reported_model_slug(&merged, &canonical)
+                            .or_else(|| crate::models::resolve_reported_model_slug(&merged, id))
+                            .map(str::to_owned)
+                        && let Some(m) = merged.iter_mut().find(|m| m.slug == slug)
+                    {
+                        m.supports_text_generation = Some(true);
+                        probe.catalog_freshness = Some(goat2_contracts::CatalogFreshness::Live);
+                        break;
+                    }
+                }
+            }
             probe.models = merged;
             Some(routes)
         } else {

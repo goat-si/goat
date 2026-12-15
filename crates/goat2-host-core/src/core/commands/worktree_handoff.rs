@@ -447,7 +447,7 @@ pub async fn bind_worktree(
         strategy,
         default_dir: host.options().data_dir.join("worktrees"),
         worktrees_directory: String::new(),
-        home: std::env::var_os("HOME").map(PathBuf::from),
+        home: goat2_engine_api::home::home_dir(),
         shell: default_shell(),
         extras: PrepareExtras::default(),
         resume: None,

@@ -164,6 +164,7 @@ impl Drop for CatalogHold {
 #[derive(Debug, Default)]
 struct Profile {
     account: Option<ObservedAccount>,
+    models_observed_at: Option<String>,
     slash_commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
     /// v1 `defaultModelSlug`: the model a fresh session opened with.
     default_model: Option<String>,
@@ -615,6 +616,7 @@ impl AntigravityAccounts {
             // A new session proves its commands again. The engine replays early advertisements
             // after this point, so a provider/version change cannot inherit stale capabilities.
             p.slash_commands.clear();
+            p.models_observed_at = Some(crate::probe::checked_at_now());
             p.account = Some(ObservedAccount::SignedIn {
                 models,
                 version: effective_version,
@@ -647,6 +649,7 @@ impl AntigravityAccounts {
             );
             if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
                 *models = next;
+                p.models_observed_at = Some(crate::probe::checked_at_now());
             }
         });
     }
@@ -672,6 +675,7 @@ impl AntigravityAccounts {
             );
             if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
                 *models = next;
+                p.models_observed_at = Some(crate::probe::checked_at_now());
             }
         });
     }
@@ -741,6 +745,20 @@ impl AntigravityAccounts {
             identity_changed
         })
         .unwrap_or(false)
+    }
+
+    /// Read the account and the provenance of its inventory under the same lock.
+    pub(crate) fn observed_catalog(
+        &self,
+        profile: &Path,
+    ) -> Option<(ObservedAccount, Option<String>, CatalogCheck)> {
+        let profiles = self.profiles.lock().expect("antigravity accounts");
+        let p = profiles.get(profile)?;
+        Some((
+            p.account.clone()?,
+            p.models_observed_at.clone(),
+            p.catalog.clone(),
+        ))
     }
 
     /// What sessions of this profile showed; None before any session.

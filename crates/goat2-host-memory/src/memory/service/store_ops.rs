@@ -4,6 +4,22 @@
 use super::*;
 
 impl MemoryService {
+    pub(crate) fn project_page_name(&self, path: &str) -> Option<String> {
+        let rest = path.strip_prefix("projects/")?;
+        let stem = match rest.split_once('/') {
+            Some((key, _)) => key,
+            None => rest.strip_suffix(".md")?,
+        };
+        let resolver = self
+            .label_resolver
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()?;
+        crate::memory::labels::project_names_by_slug(resolver.as_ref())
+            .remove(stem)
+            .flatten()
+    }
+
     /// Lists day-grouped history runs from `<memory_root>/.history/runs.jsonl` (newest first).
     pub async fn list_history_runs(
         &self,
@@ -228,14 +244,12 @@ impl MemoryService {
                     .or_else(|| Some("model_failure:dream_failed".to_owned()));
             }
             let reason = r.fallback_reason.as_deref()?;
-            if r.executed_tier.as_deref() != Some("agentic")
-                && !matches!(
-                    reason,
-                    "policy_deterministic_only"
-                        | "pressure_dream_tier0_only"
-                        | "no_clean_episodic_signal"
-                )
-            {
+            if !matches!(
+                reason,
+                "policy_deterministic_only"
+                    | "pressure_dream_tier0_only"
+                    | "no_clean_episodic_signal"
+            ) {
                 Some(reason.to_owned())
             } else {
                 None
@@ -264,7 +278,7 @@ impl MemoryService {
         snap.dream_model = Some(dream_model);
         snap.dream_resolved_model = resolved_model;
         snap.dream_resolved_mode = Some(resolved_mode.to_owned());
-        snap.dream_fallback_reason = resolved.fallback_reason.or(last_run_fallback_reason);
+        snap.dream_fallback_reason = last_run_fallback_reason.or(resolved.fallback_reason);
         snap.dream_last_run_tier = dream_last_run_tier;
         snap.dream_last_run_model = last_finished
             .as_ref()
@@ -314,9 +328,11 @@ impl MemoryService {
     /// typed `.history/runs.jsonl` record), then updates watcher tracking post-I/O and notifies sync links.
     pub async fn write_file_v2(
         &self,
-        req: EditRequest,
+        mut req: EditRequest,
         opts: WriteV2Options,
     ) -> Result<(MemoryEditResult, Option<MemoryHistoryRun>), MemoryError> {
+        let name = self.project_page_name(&req.path);
+        goat2_memory::labels::name_project_page(&req.path, &mut req.content, name.as_deref());
         let watcher = self.watcher_handle();
         let res = self
             .run_blocking(move |s| {
@@ -388,11 +404,17 @@ impl MemoryService {
         &self,
         req: RememberRequest,
     ) -> Result<MemoryRememberResult, MemoryError> {
+        let project_name = req.project_key.as_deref().and_then(|key| {
+            self.project_page_name(&format!(
+                "projects/{}.md",
+                goat2_memory::paths::sanitize_slug(key)
+            ))
+        });
         let watcher = self.watcher_handle();
         let res = self
             .run_blocking(move |s| {
                 let mutation = watcher.as_ref().map(|w| w.begin_internal_mutation());
-                let out = s.remember(req)?;
+                let out = s.remember_with_project_name(req, project_name.as_deref())?;
                 if let Some(guard) = mutation.as_ref() {
                     guard.record_sync_from_disk(&out.path);
                 }

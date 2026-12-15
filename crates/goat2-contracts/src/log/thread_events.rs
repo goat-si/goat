@@ -176,6 +176,15 @@ fn serialize_workspace_handoff_id<S: serde::Serializer>(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadChanged {
+    /// Sidebar parent override. Omit to keep the current placement, null to move to top level.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable_thread_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<crate::ProjectText>")]
+    pub organized_parent_thread_id: Option<Option<ThreadId>>,
     /// Per-round child registration metadata accompanying child.started on the parent log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -1165,7 +1165,7 @@ pub trait McpHost: Send + Sync + 'static {
     /// The Slack tool tiers (`slack.*`, [goat2_contracts::SlackToolTier]) this host's Slack
     /// connection turns on for agents. The default, all off, keeps every Slack tool out of
     /// `tools/list`, goat_describe and calls.
-    fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+    fn slack_tool_gate(&self, _caller: Option<&Caller>) -> goat2_contracts::SlackToolGate {
         goat2_contracts::SlackToolGate::default()
     }
     /// The Discord tools (`discord.*`) this host's Discord connections turn on for agents; the

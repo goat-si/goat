@@ -145,6 +145,17 @@ async fn connected_host_lists_every_slack_tool_but_search_without_its_opt_in() {
 }
 
 #[tokio::test]
+async fn slack_read_alias_uses_the_thread_read_gate_and_executor() {
+    let (url, host) = serve().await;
+    let off = call_path(&url, "slack.read").await;
+    assert_eq!(off["error"]["reason"], "slack_not_connected");
+    assert!(host.slack_calls.lock().unwrap().is_empty());
+    *host.slack_gate.lock().unwrap() = gate(true, false, false, false);
+    let on = call_path(&url, "slack.read").await;
+    assert_eq!(on["value"]["ran"], "slack.thread_read");
+}
+
+#[tokio::test]
 async fn search_appears_and_runs_only_with_its_opt_in() {
     let (url, host) = serve().await;
     *host.slack_gate.lock().unwrap() = gate(true, true, true, true);

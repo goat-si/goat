@@ -175,7 +175,7 @@ pub(super) fn open_local_browser(_validated: &ValidatedAuthUrl) -> Result<(), &'
 /// Discover the `aside` CLI executable safely (`~/.local/bin/aside` or `PATH` via `split_paths`).
 pub(super) fn find_aside_binary() -> Option<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = goat2_engine_api::home::home_dir() {
         candidates.push(home.join(".local").join("bin").join("aside"));
     }
     if let Some(path) = std::env::var_os("PATH") {

@@ -273,12 +273,14 @@ interface GoatBotFaceAvatarProps {
   readonly avatarImageUrl?: string | null | undefined;
   /** Owning environment used to resolve `avatarImageUrl` over Pen when needed. */
   readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   /** Crop framing (`circle` | `rounded` | `square`). */
   readonly imageCrop?: string | null | undefined;
   /** A member's color fills its circle, with text that reads on it. */
   readonly accent?: GoatBotAccent | null | undefined;
   /** The surface behind the avatar; the screen when absent. */
   readonly surface?: GoatBotAvatarSurface;
+  readonly hideWaitingDot?: boolean;
 }
 
 /**
@@ -303,6 +305,7 @@ export function GoatBotFaceAvatar(props: GoatBotFaceAvatarProps) {
         <LazyMobileBotAvatarImageBridge
           environmentId={props.avatarEnvironmentId}
           avatarImageUrl={safePath}
+          sessionThreadId={props.avatarSessionThreadId}
           render={(resolvedUri) => <GoatBotFaceAvatarInner {...props} imageUri={resolvedUri} />}
         />
       </Suspense>
@@ -320,6 +323,7 @@ function GoatBotFaceAvatarInner(props: {
   readonly imageCrop?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
   readonly surface?: GoatBotAvatarSurface;
+  readonly hideWaitingDot?: boolean;
 }) {
   const [failedUri, setFailedUri] = useState<string | null>(null);
   const validImageUri =
@@ -396,7 +400,7 @@ function GoatBotFaceAvatarInner(props: {
       ) : (
         <GoatBotFace state={props.state} size={props.size * 0.86} motion={props.motion ?? null} />
       )}
-      {signal.waitingDot ? (
+      {signal.waitingDot && !props.hideWaitingDot ? (
         <View
           className={`absolute rounded-full bg-warning-foreground ${DOT_RING[place]}`}
           style={waitingDotStyle(props.size)}
@@ -469,6 +473,7 @@ function GoatBotHeaderTitle(props: {
   readonly imageUri?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent: GoatBotAccent | null;
   readonly onPress?: (() => void) | undefined;
@@ -511,6 +516,7 @@ function GoatBotHeaderTitle(props: {
                 imageUri={props.imageUri}
                 avatarImageUrl={props.avatarImageUrl}
                 avatarEnvironmentId={props.avatarEnvironmentId}
+                avatarSessionThreadId={props.avatarSessionThreadId}
                 imageCrop={props.imageCrop}
                 accent={props.accent}
                 surface="chip"
@@ -559,6 +565,7 @@ function GoatBotHeaderTitle(props: {
           imageUri={props.imageUri}
           avatarImageUrl={props.avatarImageUrl}
           avatarEnvironmentId={props.avatarEnvironmentId}
+          avatarSessionThreadId={props.avatarSessionThreadId}
           imageCrop={props.imageCrop}
           accent={props.accent}
         />
@@ -587,6 +594,7 @@ export function GoatBotChipFace(props: {
   readonly imageUri?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
 }) {
@@ -599,6 +607,7 @@ export function GoatBotChipFace(props: {
       imageUri={props.imageUri}
       avatarImageUrl={props.avatarImageUrl}
       avatarEnvironmentId={props.avatarEnvironmentId}
+      avatarSessionThreadId={props.avatarSessionThreadId}
       imageCrop={props.imageCrop}
       accent={props.accent}
       surface="chip"
@@ -617,6 +626,7 @@ export function GoatBotHeaderFace(props: {
   readonly imageUri?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly imageCrop?: string | null | undefined;
   readonly accent?: GoatBotAccent | null | undefined;
   /** Opens the bot's home; absent on a task's own screen, whose header is that task. */
@@ -657,6 +667,7 @@ export function GoatBotHeaderFace(props: {
   const imageUri = props.imageUri ?? null;
   const avatarImageUrl = props.avatarImageUrl ?? null;
   const avatarEnvironmentId = props.avatarEnvironmentId ?? null;
+  const avatarSessionThreadId = props.avatarSessionThreadId ?? null;
   const imageCrop = props.imageCrop ?? null;
   const renderTitle = useCallback(
     () => (
@@ -668,6 +679,7 @@ export function GoatBotHeaderFace(props: {
         imageUri={imageUri}
         avatarImageUrl={avatarImageUrl}
         avatarEnvironmentId={avatarEnvironmentId}
+        avatarSessionThreadId={avatarSessionThreadId}
         imageCrop={imageCrop}
         accent={accent}
         onPress={onPress}
@@ -677,13 +689,13 @@ export function GoatBotHeaderFace(props: {
         maxWidth={titleMaxWidth}
       />
     ),
-    [state, motion, title, emoji, imageUri, avatarImageUrl, avatarEnvironmentId, imageCrop, accent, onPress, onNewChat, newChatDisabled, newChatLabel, titleMaxWidth],
+    [state, motion, title, emoji, imageUri, avatarImageUrl, avatarEnvironmentId, avatarSessionThreadId, imageCrop, accent, onPress, onNewChat, newChatDisabled, newChatLabel, titleMaxWidth],
   );
   return (
     <NativeStackScreenOptions
       // The title is also the navigation bar's accessible name; the stack's default says GOAT Bot.
       options={{ title, headerTitle: renderTitle }}
-      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${avatarEnvironmentId ?? ""}:${avatarImageUrl ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}:${onNewChat ? "new" : "none"}:${newChatDisabled ? "busy" : "idle"}:${newChatLabel}:${titleMaxWidth}`}
+      optionsVersion={`${title}:${state}:${emoji ?? ""}:${imageUri ?? ""}:${avatarEnvironmentId ?? ""}:${avatarSessionThreadId ?? ""}:${avatarImageUrl ?? ""}:${imageCrop ?? ""}:${accent?.background ?? ""}:${motion === null ? "still" : "moving"}:${onPress ? "chip" : "title"}:${onNewChat ? "new" : "none"}:${newChatDisabled ? "busy" : "idle"}:${newChatLabel}:${titleMaxWidth}`}
     />
   );
 }

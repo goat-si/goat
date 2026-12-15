@@ -912,7 +912,18 @@ pub fn check_antigravity_provider_with(
     } else if factory.flavor().observed_account().is_none() {
         start_catalog(factory, config, &runtime.executable, Claim::Due);
     }
-    let observed = factory.flavor().observed_account();
+    let inventory = factory
+        .flavor()
+        .antigravity_accounts()
+        .and_then(|a| a.observed_catalog(&factory.flavor().account_profile()));
+    let (observed, fetched_at, check) = match inventory {
+        Some((account, stamp, check)) => (Some(account), stamp, check),
+        None => (
+            factory.flavor().observed_account(),
+            None,
+            CatalogCheck::Idle,
+        ),
+    };
     match observed {
         // v1 onSessionStarted + applyCheck: ready, no message.
         Some(ObservedAccount::SignedIn {
@@ -927,6 +938,16 @@ pub fn check_antigravity_provider_with(
                 .unwrap_or_else(|| label.to_owned());
             ProviderProbeResult {
                 version: version.or(known_version),
+                catalog_freshness: Some(
+                    if fetched_at.is_none()
+                        || matches!(check, CatalogCheck::Running | CatalogCheck::Failed { .. })
+                    {
+                        goat2_contracts::CatalogFreshness::Cached
+                    } else {
+                        goat2_contracts::CatalogFreshness::Live
+                    },
+                ),
+                catalog_fetched_at: fetched_at,
                 models,
                 slash_commands: Some(
                     factory
@@ -1408,6 +1429,7 @@ mod tests {
                 Some("1.6.0"),
                 can_logout,
             );
+            let accounts = flavor.accounts.clone();
             let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
             let config = ProbeConfig {
                 launch: Some(goat2_engine_api::LaunchSpec {
@@ -1417,7 +1439,26 @@ mod tests {
                 }),
                 ..ProbeConfig::default()
             };
-            check_antigravity_provider(&factory, &config)
+            let result = check_antigravity_provider(&factory, &config);
+            let claim = accounts.request_catalog(&profile_dir).unwrap();
+            let checking = check_antigravity_provider(&factory, &config);
+            assert_eq!(
+                checking.catalog_freshness,
+                Some(goat2_contracts::CatalogFreshness::Cached)
+            );
+            assert!(
+                accounts
+                    .end_catalog(&profile_dir, claim, Err("offline".into()))
+                    .is_none()
+            );
+            let failed = check_antigravity_provider(&factory, &config);
+            assert_eq!(
+                failed.catalog_freshness,
+                Some(goat2_contracts::CatalogFreshness::Cached)
+            );
+            assert!(result.catalog_fetched_at.is_some());
+            assert_eq!(result.catalog_fetched_at, failed.catalog_fetched_at);
+            result
         };
 
         let oauth_logout = build(

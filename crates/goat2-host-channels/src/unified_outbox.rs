@@ -610,7 +610,7 @@ async fn flush_managed_telegram(deps: &RuntimeDeps, jwt: &str, nid: &str) {
 async fn flush_managed_slack(deps: &RuntimeDeps) {
     let conns = deps.slack.list_connections(now_ms()).unwrap_or_default();
     for c in conns.into_iter().filter(|c| c.enabled && !c.has_app_token) {
-        let Ok(Some(bundle)) = deps.slack_oauth.load(&c.connection_id) else {
+        let Some((_, bundle)) = super::managed_slack::workspace(deps, &c.connection_id) else {
             continue;
         };
         let Some(lease_seq) = ensure_slack_lease(deps, &c.connection_id) else {
@@ -626,6 +626,25 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
             Arc::new(SlackSecretToken::new(bundle.bot_token)),
         );
         ctx.post_started = Some(post_started.clone());
+        let current = deps.clone();
+        let id = c.connection_id.clone();
+        let token = ctx.token.clone();
+        let team = bundle.team_id;
+        ctx.fence = Some(Arc::new(move || {
+            if current
+                .slack
+                .leases()
+                .verify_fence(&id, &current.holder_id, lease_seq, now_ms())
+                .is_ok()
+                && super::managed_slack::workspace(&current, &id).is_some_and(|(_, grant)| {
+                    grant.team_id == team && grant.bot_token == token.expose()
+                })
+            {
+                Ok(())
+            } else {
+                Err(SlackError::fence("Slack workspace changed before delivery"))
+            }
+        }));
 
         for _ in 0..OUTBOX_BATCH_LIMIT {
             let claim_now = now_ms();
@@ -646,6 +665,21 @@ async fn flush_managed_slack(deps: &RuntimeDeps) {
             else {
                 break;
             };
+            if entry
+                .reply_address
+                .team_id
+                .as_ref()
+                .is_some_and(|team| Some(team) != c.team_id.as_ref())
+            {
+                let _ = deps.slack.outbox().mark_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    "Slack workspace mismatch",
+                    &[],
+                    claim_now,
+                );
+                continue;
+            }
             post_started.store(false, Ordering::SeqCst);
             let mut body = Map::new();
             body.insert("channel".into(), json!(entry.reply_address.channel_id));

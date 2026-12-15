@@ -1,5 +1,4 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { memo, useState } from "react";
 import { Pressable, View } from "react-native";
 
@@ -7,8 +6,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { cn } from "../../lib/cn";
 import { environmentThreadShells } from "../../state/threads";
-import { GoatBotFace, GoatBotFaceAvatar } from "../goat-bot/GoatBotFace";
-import { mobileGoatBotMemberPicture } from "../goat-bot/mobileGoatBotMembers";
+import { GoatBotFace } from "../goat-bot/GoatBotFace";
+import { MobileBotProfileAvatar } from "../goat-bot/MobileBotProfileAvatar";
 import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { runningBotCodingThreadsAtom } from "./threadListBotsFoldAtom";
@@ -71,20 +70,23 @@ function BotsFoldRows(props: {
   const threads = useAtomValueWhileVisible(environmentThreadShells.quietThreadShellsAtom, props.visible);
   const roster = useMobileBotRoster();
   const bots = roster.listedBots ?? [];
+  const main = bots.find((bot) => bot.role === "main" || bot.botId === "main");
   return <>{props.running.map((thread) => {
-        const bot = dispatchingBot(thread, threads, bots);
-        const member = bot !== null && bot.role !== "main" && bot.botId !== "main";
+        const bot = dispatchingBot(thread, threads, bots, "none");
+        const label = bot?.name ?? main?.name ?? "GOAT";
         const { title, machine } = botsFoldRowLabel(thread);
         return (
           <Pressable key={rowKey(thread)} accessibilityRole="button"
-            accessibilityLabel={`${title}, ${bot?.name ?? "GOAT"}${machine ? `, on ${machine}` : ""}, running`}
+            accessibilityLabel={`${title}, ${label}${machine ? `, on ${machine}` : ""}, running`}
             accessibilityHint="Opens the thread."
             className={cn("min-h-[44px] android:min-h-[48px] flex-row items-center gap-2.5 py-2 active:opacity-70", props.sidebar ? "px-3" : "px-5")}
             onPress={() => props.onSelectThread(thread)}>
-            {member ? <GoatBotFaceAvatar state="working" size={20} emoji={bot.avatar ?? mobileGoatBotMemberPicture(bot)} accent={goatBotAccent(bot)} /> : <GoatBotFace state="working" size={20} />}
+            {bot && (bot.role === "member" || bot.avatar || bot.avatarImageUrl)
+              ? <MobileBotProfileAvatar profile={bot} state="working" size={20} />
+              : <GoatBotFace state="working" size={20} />}
             <View className="min-w-0 flex-1">
               <Text className={cn("text-sm", props.sidebar ? "text-drawer-foreground" : "text-foreground")} numberOfLines={1}>{title}</Text>
-              <Text className={cn("text-xs", props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>{bot?.name ?? "GOAT"}{machine ? ` · ${machine}` : ""}</Text>
+              <Text className={cn("text-xs", props.sidebar ? "text-drawer-foreground-muted" : "text-foreground-tertiary")} numberOfLines={1}>{label}{machine ? ` · ${machine}` : ""}</Text>
             </View>
           </Pressable>
         );

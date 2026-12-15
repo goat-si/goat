@@ -66,6 +66,7 @@ fn target(is_dm: bool) -> Target {
 fn call<'a>(target: Option<&'a Target>, opt_ins: &'a SlackToolOptIns) -> SlackToolCall<'a> {
     SlackToolCall {
         connection_id: "slack-default",
+        team_id: "T0123",
         lease_seq: 7,
         target,
         bot_name: None,
@@ -253,6 +254,7 @@ async fn history_for_people_in_slack_reads_only_allowlisted_channels_they_can_se
     io.queue.lock().unwrap().extend([
         members(&["U0OWNER01", "U0OTHER02"]),
         members(&["U0OWNER01"]),
+        Ok(json!({"id":t.channel_id,"isPrivate":true})),
     ]);
     let out = run(
         &io,
@@ -270,12 +272,14 @@ async fn history_for_people_in_slack_reads_only_allowlisted_channels_they_can_se
         [
             "slack/member_ids",
             "slack/member_ids",
+            "slack/channel_info",
             "slack/channel_history"
         ]
     );
     assert_eq!(sent[0].1["channelId"], "C0ALLOWED1");
     assert_eq!(sent[1].1["channelId"], "C0123456789");
-    assert_eq!(sent[2].1["channelId"], "C0ALLOWED1");
+    assert_eq!(sent[2].1["channelId"], "C0123456789");
+    assert_eq!(sent[3].1["channelId"], "C0ALLOWED1");
 }
 
 #[tokio::test]
@@ -503,7 +507,6 @@ async fn people_writing_in_slack_cannot_reach_other_conversations() {
     let t = target(false);
     let on = all_on();
     for (path, args) in [
-        ("slack.channels_list", json!({})),
         (
             "slack.send",
             json!({"channelId": "C0123456789", "text": "x"}),
@@ -647,7 +650,7 @@ fn connection_choice_never_guesses_between_workspaces() {
         ids(pick_connections(&two, "slack.send", None, Some("slack-a"), &[], names).unwrap()),
         ["slack-a"]
     );
-    let lineage = ["slack-b".to_owned(), "slack-a".to_owned()];
+    let lineage = ["slack-b".to_owned()];
     assert_eq!(
         ids(pick_connections(&two, "slack.send", None, None, &lineage, names).unwrap()),
         ["slack-b"]
@@ -655,7 +658,7 @@ fn connection_choice_never_guesses_between_workspaces() {
     // The conversation's own or nearest workspace is down: refused, never another workspace.
     for (own, lineage) in [
         (Some("slack-gone"), vec![]),
-        (None, vec!["slack-gone".to_owned(), "slack-a".to_owned()]),
+        (None, vec!["slack-gone".to_owned()]),
     ] {
         for path in ["slack.send", "slack.channels_list"] {
             let err = pick_connections(&two, path, None, own, &lineage, names).unwrap_err();
@@ -663,11 +666,10 @@ fn connection_choice_never_guesses_between_workspaces() {
             assert!(err.message.contains("slack-gone"));
         }
         assert_eq!(
-            ids(
-                pick_connections(&two, "slack.send", Some("slack-a"), own, &lineage, names)
-                    .unwrap()
-            ),
-            ["slack-a"]
+            pick_connections(&two, "slack.send", Some("slack-a"), own, &lineage, names)
+                .unwrap_err()
+                .code,
+            "slack_workspace_mismatch"
         );
     }
     let err = pick_connections(&two, "slack.send", Some("slack-z"), None, &[], names).unwrap_err();
@@ -865,4 +867,198 @@ async fn history_forwards_optional_cursor_and_preserves_next_cursor() {
             .unwrap()
             .contains("\"nextCursor\":\"cur-next-2\"")
     );
+}
+
+#[tokio::test]
+async fn linked_installer_cannot_disclose_private_reads_to_a_public_channel() {
+    let t = target(false);
+    let on = all_on();
+    let mut notes = super::tools::SlackLineage::default();
+    notes.note(&t.connection_id, &t.channel_id);
+    let caller = notes.caller(true);
+    for (path, args) in [
+        ("slack.members_list", json!({"channelId":"C0ALLOWED1"})),
+        ("slack.history", json!({"channelId":"C0ALLOWED1"})),
+        ("slack.thread_read", json!({"channelId":"C0ALLOWED1"})),
+    ] {
+        let io = FakeIo::default();
+        io.queue.lock().unwrap().extend([
+            members(&["U0OWNER01"]),
+            members(&["U0OWNER01"]),
+            Ok(json!({"id":t.channel_id, "isPrivate":false})),
+        ]);
+        let mut c = call(Some(&t), &on);
+        c.owner = caller.owner;
+        let err = run(&io, &c, path, args).await.unwrap_err();
+        assert!(matches!(
+            err.code,
+            "slack_disclosure_refused" | "slack_owner_only"
+        ));
+        assert!(
+            io.sent()
+                .iter()
+                .all(|(m, _)| matches!(m.as_str(), "slack/member_ids" | "slack/channel_info"))
+        );
+    }
+}
+
+#[test]
+fn bound_workspace_rejects_foreign_ids_without_disclosing_choices() {
+    let running = [RunningConnection {
+        connection_id: "slack-other".into(),
+        lease_seq: 7,
+    }];
+    for own in [Some("slack-active"), None] {
+        let err = pick_connections(
+            &running,
+            "slack.user_lookup",
+            Some("slack-other"),
+            own,
+            &["slack-active".into()],
+            || panic!("must not enumerate workspaces"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "slack_workspace_mismatch");
+    }
+}
+
+#[tokio::test]
+async fn shared_channels_list_only_the_current_conversation() {
+    let io = FakeIo::default();
+    let target = target(false);
+    let on = all_on();
+    *io.answer.lock().unwrap() = Some(Ok(
+        json!({"id":target.channel_id,"name":"demo","isPrivate":false}),
+    ));
+    let result = run(
+        &io,
+        &call(Some(&target), &on),
+        "slack.channels_list",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(result["untrustedData"].as_str().unwrap().contains("demo"));
+    let sent = io.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "slack/channel_info");
+    assert_eq!(sent[0].1["channelId"], target.channel_id);
+}
+
+#[test]
+fn slack_lineage_rejects_multiple_conversations_even_with_an_explicit_choice() {
+    let one = [RunningConnection {
+        connection_id: "slack-a".into(),
+        lease_seq: 1,
+    }];
+    for requested in [None, Some("slack-a")] {
+        let result = pick_connections(
+            &one,
+            "slack.send",
+            requested,
+            None,
+            &["slack-a".into(), "slack-b".into()],
+            || panic!("must not enumerate"),
+        );
+        assert_eq!(result.unwrap_err().code, "slack_workspace_mismatch");
+    }
+}
+
+#[tokio::test]
+async fn socket_tools_keep_the_admitted_root_and_recheck_live_access() {
+    use super::tests_support::{T0, configure_ready_connection, new_test_manager};
+    use goat2_contracts::SlackChannelScope;
+    let (_dir, mgr) = new_test_manager();
+    let id = "slack-live";
+    configure_ready_connection(&mgr, id, None);
+    let seq = mgr
+        .start_connection(id, "mac-1", T0)
+        .unwrap()
+        .lease
+        .unwrap()
+        .lease_seq;
+    mgr.auth()
+        .link_user(id, "T01234567", "U_ALICE", "owner", T0)
+        .unwrap();
+    let ts = "1700000200.000001";
+    let event = super::safety_tests::linked_event(id, seq, "EvRoot", ts);
+    let super::SlackIngestOutcome::Accepted(accepted) = mgr.admit_event(event, T0 + 1).unwrap()
+    else {
+        panic!("missing root")
+    };
+    let t = super::tools::accepted_target(&accepted.input_source).unwrap();
+    let io = FakeIo::default();
+    let agent = crate::slack_agent::AgentState::default();
+    let rt =
+        super::tools::SlackToolRuntime::new(&mgr, &io, &agent, [(id.to_owned(), seq)].into_iter());
+    let caller = super::tools::SlackCaller {
+        owner: true,
+        search_ok: true,
+        ..Default::default()
+    };
+    let call = |path, args| rt.run_bound("thr_slack_demo", &caller, path, args, Some(&t));
+    assert!(rt.gate_for(&t).connected);
+    call("slack.thread_read", json!({})).await.unwrap();
+    call("slack.reply", json!({"text":"thread only"}))
+        .await
+        .unwrap();
+    let sent = io.sent();
+    assert_eq!(sent[0].0, "slack/thread_read");
+    assert_eq!(sent[1].0, "slack/tool_post");
+    assert!(sent.iter().all(|(_, p)| p["threadTs"] == ts));
+    mgr.update_routing(
+        id,
+        None,
+        None,
+        None,
+        Some(SlackChannelScope::Listed),
+        Some(vec!["C0OTHER001".into()]),
+        None,
+        T0 + 2,
+    )
+    .unwrap();
+    assert!(!rt.gate_for(&t).connected);
+    for (path, args) in [
+        ("slack.thread_read", json!({})),
+        ("slack.reply", json!({"text":"no"})),
+        ("slack.upload", json!({"path":"no"})),
+    ] {
+        assert_eq!(
+            call(path, args).await.unwrap_err().code,
+            "slack_source_denied"
+        );
+    }
+    assert_eq!(io.sent(), sent);
+}
+
+#[tokio::test]
+async fn channel_command_has_no_message_root_or_implicit_history() {
+    let t = target(false);
+    let source = goat2_contracts::InputSource::Slack {
+        connection_id: t.connection_id.clone(),
+        team_id: t.team_id.clone(),
+        channel_id: t.channel_id.clone(),
+        user_id: t.user_id.clone(),
+        message_ts: "12345.67890.trigger".into(),
+        thread_ts: None,
+        reply_address: goat2_contracts::ReplyAddress {
+            channel_id: t.channel_id,
+            thread_ts: None,
+            team_id: Some(t.team_id),
+            reply_broadcast: false,
+        },
+    };
+    let target = super::tools::accepted_target(&source).unwrap();
+    assert_eq!(target.thread_ts(), None);
+    let io = FakeIo::default();
+    let off = SlackToolOptIns::default();
+    let c = call(Some(&target), &off);
+    for params in [json!({}), json!({"channelId":"C0123456789"})] {
+        assert!(run(&io, &c, "slack.thread_read", params).await.is_err());
+    }
+    assert!(io.sent().is_empty());
+    run(&io, &c, "slack.reply", json!({"text":"in channel"}))
+        .await
+        .unwrap();
+    assert!(io.sent()[0].1.get("threadTs").is_none());
 }

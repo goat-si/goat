@@ -141,9 +141,7 @@ pub async fn run_shell_script_with_env(
     let mut cmd = tokio::process::Command::new(shell);
     cmd.no_console_window();
     cmd.arg("-l").arg("-c").arg(command).current_dir(cwd);
-    let home = std::env::var_os("HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     let scratch_target = worktree.unwrap_or(cwd);
     let scratch_dir = crate::worktree::directory::resolve_worktree_scratch_dir(
         home.as_deref(),

@@ -8,6 +8,7 @@ export function GoatBotHeroFace(props: {
   readonly conversation?: Parameters<typeof useMobileGoatBotFace>[1];
   readonly emoji?: string | null | undefined;
   readonly imageUri?: string | null | undefined;
+  readonly avatarSessionThreadId?: string | null | undefined;
   readonly avatarImageUrl?: string | null | undefined;
   readonly avatarEnvironmentId?: EnvironmentId | null | undefined;
   readonly imageCrop?: string | null | undefined;
@@ -23,6 +24,7 @@ export function GoatBotHeroFace(props: {
       emoji={props.emoji}
       imageUri={props.imageUri}
       avatarImageUrl={props.avatarImageUrl}
+      avatarSessionThreadId={props.avatarSessionThreadId}
       avatarEnvironmentId={props.avatarEnvironmentId}
       imageCrop={props.imageCrop}
       accent={props.accent}

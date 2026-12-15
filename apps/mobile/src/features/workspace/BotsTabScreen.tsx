@@ -1,5 +1,5 @@
 import { TransitionRows } from "../../components/ui/TransitionRows";
-import { goatBotName } from "@goat2/client-runtime/goatBot";
+import { goatBotName, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
@@ -36,14 +36,13 @@ import { useWorkspaceState } from "../../state/workspace";
 import { selectFleetMachine, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
-import { GoatBotFace } from "../goat-bot/GoatBotFace";
+import { MobileBotProfileAvatar, useMobileBotRoster } from "../goat-bot";
 import { goatBotPlainLine } from "../goat-bot/goatBotPlainLine";
 import {
   MobileBotActionChip,
   MobileBotMetaChip,
   MobileBotSvgIcon,
 } from "../goat-bot/MobileBotSvgChips";
-import { useMobileBotRoster } from "../goat-bot/useMobileBotRoster";
 import { useMobileBotManage } from "../goat-bot/useMobileBotManage";
 import { setMobileBotPinnedIds, useMobileBotPinnedIds } from "../goat-bot/mobileBotPinned";
 import { isComputerReadable } from "../goat-bot/useKeptPerComputer";
@@ -60,7 +59,7 @@ import { BotsTabNewBotSheet } from "./BotsTabNewBotSheet";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
-import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
+import { WorkspaceBotGlyph } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
 
@@ -90,17 +89,12 @@ function loadFleetSwitcherSheet(): ComponentType<FleetSwitcherSheetProps> {
 
 type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
-const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
 /** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
 const MAX_PINNED_BOTS = 6;
 /** Default pinned count before a user explicitly pins/unpins member bots. */
 const DEFAULT_PINNED_BOTS = 3;
 /** Unpinned bot rows shown before Show more. */
 const COLLAPSED_UNPINNED_BOTS = 6;
-
-function memberShapeFor(index: number): WorkspaceBotShape {
-  return MEMBER_SHAPES[index % MEMBER_SHAPES.length] ?? "squircle";
-}
 
 function sessionKey(ref: ScopedThreadRef): string {
   return `${String(ref.environmentId)}:${String(ref.threadId)}`;
@@ -243,7 +237,7 @@ function botLabel(entry: BotRosterEntry): string {
 
 interface BotEntryProps {
   readonly entry: BotRosterEntry;
-  readonly shape: WorkspaceBotShape;
+  readonly environmentId: EnvironmentId | null;
   readonly sessionRef: ScopedThreadRef | null;
   readonly ownedAsks: number;
   readonly machineLabelFor: (thread: EnvironmentThreadShell) => string;
@@ -252,10 +246,37 @@ interface BotEntryProps {
   readonly onPress: () => void;
 }
 
+function RosterFace(props: {
+  readonly entry: BotRosterEntry;
+  readonly environmentId: EnvironmentId | null;
+  readonly size: number;
+  readonly needsYou: boolean;
+  readonly state?: GoatBotFaceState;
+}) {
+  return (
+    <View className="relative">
+      <MobileBotProfileAvatar
+        profile={props.entry.profile}
+        hideWaitingDot
+        environmentId={props.environmentId}
+        size={props.size}
+        state={props.state ?? "idle"}
+      />
+      {props.needsYou ? (
+        <View
+          testID="bots-needs-you-dot"
+          className={cn("absolute -top-0.5 -right-0.5 rounded-full border-2 border-screen bg-attention",
+            props.size === 66 ? "size-3" : "size-2.5")}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 /** A pinned bot face; the only bot also shows its status line under its name. */
 function PinnedBotFace(
   props: BotEntryProps & {
-    readonly mainFaceState: Parameters<typeof GoatBotFace>[0]["state"];
+    readonly mainFaceState: GoatBotFaceState;
     readonly showStatus: boolean;
     readonly onUnpin?: (() => void) | undefined;
   },
@@ -281,19 +302,8 @@ function PinnedBotFace(
         onPress={props.onPress}
         className="w-full items-center gap-2.5 active:opacity-80"
       >
-        {props.entry.kind === "main" ? (
-          <View className="relative">
-            <GoatBotFace state={props.mainFaceState} size={66} />
-            {needsYou ? (
-              <View
-                testID="bots-needs-you-dot"
-                className="absolute -top-0.5 -right-0.5 size-3 rounded-full border-2 border-screen bg-attention"
-              />
-            ) : null}
-          </View>
-        ) : (
-          <WorkspaceBotGlyph shape={props.shape} size={66} needsYou={needsYou} />
-        )}
+        <RosterFace entry={props.entry} environmentId={props.environmentId} size={66}
+          needsYou={needsYou} state={props.entry.kind === "main" ? props.mainFaceState : "idle"} />
         <View className="items-center gap-0.5">
           <Text numberOfLines={1} className="font-goat-medium text-[14px] text-foreground">
             {label}
@@ -338,7 +348,7 @@ function BotRow(
         onPress={props.onPress}
         className="min-h-[64px] flex-1 flex-row items-center gap-3.5 pl-5 pr-2 py-3 active:bg-row-hover"
       >
-        <WorkspaceBotGlyph shape={props.shape} size={34} needsYou={needsYou} />
+        <RosterFace entry={props.entry} environmentId={props.environmentId} size={34} needsYou={needsYou} />
         <View className="min-w-0 flex-1 gap-1">
           <Text numberOfLines={1} className="font-goat-semibold text-[16px] text-foreground">
             {label}
@@ -501,7 +511,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     entry,
     idx,
     id: entry.kind === "main" ? "main" : String(entry.profile.botId),
-    shape: entry.kind === "main" ? ("goat" as const) : memberShapeFor(idx - 1),
   }));
   const defaultPinnedIds = rosterEntries
     .slice(0, Math.min(DEFAULT_PINNED_BOTS, rosterEntries.length))
@@ -688,11 +697,11 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             testID="bots-pinned-grid"
             className="mb-5 flex-row flex-wrap items-start justify-around gap-y-4 px-4 pt-3"
           >
-            {pinnedEntries.map(({ entry, idx, id, shape }) => (
+            {pinnedEntries.map(({ entry, idx, id }) => (
               <PinnedBotFace
                 key={id}
                 entry={entry}
-                shape={shape}
+                environmentId={roster.environmentId}
                 sessionRef={sessionRefs[idx] ?? null}
                 ownedAsks={ownedAsksAt(idx)}
                 machineLabelFor={machineLabelFor}
@@ -721,11 +730,11 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
             <Text className="px-5 pb-1 font-goat-medium text-[13px] text-foreground-muted">
               {gt("Bots")}
             </Text>
-            {visibleUnpinned.map(({ entry, idx, id, shape }) => (
+            {visibleUnpinned.map(({ entry, idx, id }) => (
               <BotRow
                 key={entry.kind === "main" ? "main-row" : id}
                 entry={entry}
-                shape={shape}
+                environmentId={roster.environmentId}
                 sessionRef={sessionRefs[idx] ?? null}
                 ownedAsks={ownedAsksAt(idx)}
                 machineLabelFor={machineLabelFor}

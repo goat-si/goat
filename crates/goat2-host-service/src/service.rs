@@ -209,8 +209,12 @@ pub fn suffix(data_dir: &Path) -> Option<String> {
     if home().is_some_and(|h| h.join(".goat2") == data_dir) {
         return None;
     }
+    Some(path_hash(data_dir))
+}
+
+fn path_hash(data_dir: &Path) -> String {
     let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
-    Some(digest[..4].iter().map(|b| format!("{b:02x}")).collect())
+    digest[..4].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Launchd label, with a data-directory hash for non-default directories.
@@ -430,19 +434,22 @@ pub(crate) fn render_unit_s4b(spec: &Spec) -> Result<String, String> {
 /// Task Scheduler definition (v1 `pen-task.xml`). Task Scheduler expands %VAR% without an escape,
 /// so a path with % is refused (as Pen does).
 pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
+    render_named_task(spec, account, &windows_task_name(&spec.data_dir))
+}
+
+fn render_named_task(spec: &Spec, account: &str, name: &str) -> Result<String, String> {
     check(spec, &['%', '"'], "task")?;
     if account.is_empty() || bad_text(account) {
         return Err("task requires an account without control characters".into());
     }
-    let name = windows_task_name(&spec.data_dir);
     let mut task_args = args(spec);
-    task_args.extend(["--service-unit".to_owned(), name.clone()]);
+    task_args.extend(["--service-unit".to_owned(), name.to_owned()]);
     let arguments: Vec<String> = task_args.iter().map(|a| win_quote(a)).collect();
     let (exe, user, arguments, uri, description) = (
         xml_text(&spec.exe.to_string_lossy()),
         xml_text(account),
         xml_text(&arguments.join(" ")),
-        xml_text(&name),
+        xml_text(name),
         xml_text(&format!("{MARKER}: data-dir={}", spec.data_dir.display())),
     );
     Ok(format!(

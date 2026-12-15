@@ -153,7 +153,7 @@
   "settings.channels.routing.toggleHide": "Скрыть маршрутизацию",
   "settings.channels.routing.toggleShow": "Настроить маршрутизацию",
   "settings.channels.slack.addAnotherCta": "Добавить ещё пространство",
-  "settings.channels.slack.byobHint": "Свои токены xapp/xoxb, манифест и настройки поиска агента",
+  "settings.channels.slack.byobHint": "Собственные токены xapp/xoxb и манифест приложения",
   "settings.channels.slack.byobTitle": "Дополнительно: своё приложение Slack (Socket Mode BYOB)",
   "settings.channels.slack.connectCta": "Подключить рабочее пространство Slack",
   "settings.channels.slack.connectDescription": "Авторизуйте одно или несколько рабочих пространств Slack через OAuth v2 в 1 клик без создания собственного приложения.",

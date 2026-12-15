@@ -163,8 +163,11 @@ vi.mock("../../i18n/I18nProvider", () => ({
         )
       : source,
 }));
+vi.mock("../goat-bot/useMobileBotRoster", () => ({ useMobileBotRoster: () => ({ listedBots: [] }) }));
+vi.mock("../goat-bot/GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("../../state/entities", () => ({
-  useThreadShell: () => null,
+  useThreadShell: (ref: ScopedThreadRef | null) => mocks.threadShells.find((s) =>
+    s.environmentId === ref?.environmentId && s.id === ref?.threadId) ?? null,
   useProject: () => null,
 }));
 vi.mock("../../state/threads", () => ({
@@ -275,12 +278,33 @@ describe("InboxTabScreen 30-machine Grouped Inbox", () => {
     mocks.onAnswerDecision.mockReset();
     mocks.summaryCount = 0;
     mocks.inboxState = { loadingRefs: [], errors: [], unlistedApprovals: 0 };
+    mocks.threadShells = [];
     mocks.queue = [];
     mocks.savedConnectionsById = {
       "env-mac": { environmentLabel: "Mac Studio" },
       "env-linux": { environmentLabel: "Linux Box" },
       "env-mini": { environmentLabel: "Mac mini" },
     };
+  });
+
+  it("shows a renamed thread in a mounted group even when the request still carries its old title", () => {
+    const ref = { environmentId: EnvironmentId.make("env-mac"), threadId: ThreadId.make("job") };
+    mocks.queue = [{ id: "ask", ref, kind: "decision", routing: { routedTo: "person", threadTitle: "Before" },
+      decision: { title: "Choose channel" } }];
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const draw = () => act(() => root.render(<InboxTabScreen onOpenAccountMenu={() => {}} />));
+    try {
+      draw();
+      expect(host.textContent).toContain("Before");
+      mocks.threadShells = [{ environmentId: ref.environmentId, id: ref.threadId, title: "After" }];
+      draw();
+      expect(host.textContent).toContain("After");
+      expect(host.textContent).not.toContain("Before");
+      expect(host.textContent).toContain("Choose channel");
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("does not report empty while the selected machine reconnects before its feed", () => {

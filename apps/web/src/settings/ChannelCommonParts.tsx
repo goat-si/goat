@@ -16,6 +16,8 @@ import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { CARD_STYLE, PRIMARY_BUTTON, SECONDARY_BUTTON, StatusPill, type PillTone } from "./projects/styles.tsx";
 import { copySlackText } from "./slackManifest.ts";
 import { isValidSlackBindingScopeId, isValidSlackChannelId, normalizeSlackChannelId, type SlackBotOption } from "./slackSettingsModel.ts";
+import type { SlackHostPort } from "./slackHostAdapter.ts";
+import { SlackWorkspaceTools } from "./SlackWorkspaceTools.tsx";
 import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
@@ -454,6 +456,7 @@ export function ChannelLinkedUsersCard({
 }
 
 export interface ChannelConnectionItemProps {
+  readonly slackPort?: SlackHostPort | null | undefined;
   readonly connection: ChannelConnectionConfig;
   readonly port: BotChannelHostPort;
   readonly availableBots?: readonly SlackBotOption[] | undefined;
@@ -500,10 +503,10 @@ function ChannelOwnerTools({ connection }: { readonly connection: ChannelConnect
 }
 
 export function ChannelConnectionCard({
-  connection, port, availableBots, onUpdated, onRemoved, onReauthorize,
+  connection, port, slackPort, availableBots, onUpdated, onRemoved, onReauthorize,
 }: ChannelConnectionItemProps) {
   const t = useWebT();
-  const [busyAction, setBusyAction] = useState<"ping" | "reconnect" | "disconnect" | "remove" | "save" | null>(null);
+  const [busyAction, setBusyAction] = useState<"ping" | "reconnect" | "disconnect" | "remove" | "save" | "tools" | null>(null);
   const [feedback, setFeedback] = useState<{ readonly tone: "neutral" | "error"; readonly text: string } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [routingOpen, setRoutingOpen] = useState(false);
@@ -633,8 +636,9 @@ export function ChannelConnectionCard({
           </div>
           {connection.platform === "slack" ? (
             <div style={rowCenter}>
-              {connection.externalScopeId ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.externalScopeId}</span> : null}
-              {connection.botHandle ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.botHandle}</span> : null}
+              {connection.externalScopeId && connection.externalScopeId !== label ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.externalScopeId}</span> : null}
+              {connection.botHandle && connection.botHandle !== label ? <span style={{ ...text(12, MUTED), fontFamily: MONO }}>{connection.botHandle}</span> : null}
+              <span style={text(12, MUTED)}>{t(connection.authMode === "linked" ? "settings.slack.authMode.linked.heading" : "settings.slack.authMode.workspace.heading")}</span>
             </div>
           ) : (
             <div style={{ ...rowCenter, ...text(12, MUTED), overflowWrap: "anywhere" }}>
@@ -649,7 +653,15 @@ export function ChannelConnectionCard({
         <ChannelStatusPill status={connection.status} />
       </div>
 
-      {connection.platform === "slack" ? <SlackScopeNotice report={connection.scopeReport} /> : null}
+      {connection.platform === "slack" && connection.channelScope === "listed" ? (
+        <div style={{ ...rowCenter, ...text(12, MUTED), overflowWrap: "anywhere" }}>
+          <span>{t("settings.slack.allowlist.label")}</span>
+          {connection.allowedScopeIds.length ? connection.allowedScopeIds.map((id) => (
+            <span key={id} style={codeChipStyle}>{id}</span>
+          )) : t("settings.slack.allowlist.empty")}
+        </div>
+      ) : null}
+      {connection.platform === "slack" ? <SlackScopeNotice report={connection.scopeReport} managed={connection.mode === "oauthManaged"} /> : null}
       {connection.platform === "slack" ? (
         <ChannelCapabilityNote platform={connection.platform} capability={connection.attachmentCapability} botHandle={connection.botHandle} />
       ) : (
@@ -699,6 +711,13 @@ export function ChannelConnectionCard({
         <div role={feedback.tone === "error" ? "alert" : "status"} data-channel-action-feedback="" style={text(12, feedback.tone === "error" ? DANGER : MUTED)}>
           {feedback.text}
         </div>
+      ) : null}
+
+      {connection.platform === "slack" && connection.slackToolOptIns !== undefined ? (
+        <SlackWorkspaceTools
+          workspace={connection} port={slackPort} disabled={busy}
+          onSaving={(saving) => setBusyAction(saving ? "tools" : null)} onUpdated={onUpdated}
+        />
       ) : null}
 
       {routingOpen ? (

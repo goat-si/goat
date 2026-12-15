@@ -1,0 +1,33 @@
+// The display edge never changes launch provenance or a hidden task's owner. Keep this
+// check pure so the demo host uses the same walk as the picker and the pointer sensor.
+import type { Goat2SidebarCard } from "./cardShell.ts";
+
+type Card = Pick<Goat2SidebarCard, "id" | "machine" | "archivedAt" | "parent" | "sideChatOf" | "launchedBy" | "organizedParentThreadId">;
+
+export function isParentRow(card: Card): boolean {
+  return card.archivedAt == null && card.sideChatOf == null && card.parent == null;
+}
+
+export function hasDisplayParent(card: Card): boolean {
+  return card.organizedParentThreadId === undefined ? !!card.launchedBy : card.organizedParentThreadId !== null;
+}
+
+export function canNestThread(source: Card, target: Card, lookup: (id: string) => Card | undefined, localNodeId?: string | null): boolean {
+  if (!isParentRow(source) || !isParentRow(target)) return false;
+  const seen = new Set([source.id]);
+  let at: Card | undefined = target;
+  for (let depth = 0; at && depth < 256; depth++) {
+    if (at.machine?.nodeId !== source.machine?.nodeId || seen.has(at.id)) return false;
+    seen.add(at.id);
+    let next: string | null | undefined = at.parent?.threadId ?? at.organizedParentThreadId;
+    if (next === undefined) {
+      const machine = at.launchedBy?.environmentId;
+      if (machine != null && machine !== (source.machine?.nodeId ?? localNodeId)) return false;
+      next = at.launchedBy?.threadId ?? null;
+    }
+    if (next === null) return true;
+    at = lookup(next);
+    if (at?.id !== next) return false;
+  }
+  return false;
+}

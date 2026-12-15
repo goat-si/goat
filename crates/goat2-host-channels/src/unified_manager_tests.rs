@@ -3862,6 +3862,12 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
         .unwrap()
         .unwrap();
     assert_eq!(m3.text, "fresh topic");
+    let tool_target = crate::slack::tools::accepted_target(&m3.input_source).unwrap();
+    assert_eq!(
+        tool_target.thread_ts(),
+        None,
+        "a slash trigger is not a thread root"
+    );
     assert_ne!(m3.suggested_thread_id, m2.suggested_thread_id);
     sink.emit_bot_reply(
         &ThreadId::new(m3.suggested_thread_id.clone()),
@@ -4417,7 +4423,7 @@ async fn channel_tools_route_managed_reads_and_writes_through_the_authenticated_
         })
         .unwrap();
     assert!(mgr.discord_tools().gate().connected && mgr.telegram_tools().gate().connected);
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr)).unwrap();
+    let rule = crate::agent_rule::session_rule(None, Some(&mgr), None).unwrap();
     assert!(rule.contains("discord.*") && rule.contains("telegram.*"));
     let discord = mgr
         .discord_tools()

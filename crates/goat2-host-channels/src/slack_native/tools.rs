@@ -502,8 +502,17 @@ async fn search(
         .put("query", text(params, "query", 500)?)
         .put("count", limit(params, "count", 20, 50)?)
         .put("sort", "score");
-    let answer = ctx
-        .with_token(token)
+    let expected = require_slack_id("teamId", params.get("teamId"))?;
+    let user = ctx.with_token(token);
+    let identity = user
+        .call("auth.test", Map::new(), HttpMethod::Post, None)
+        .await?;
+    if identity.get("team_id").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(SlackError::validation(
+            "Search token belongs to a different workspace. Replace it in Settings > Channels > Slack.",
+        ));
+    }
+    let answer = user
         .call("search.messages", body.into_map(), HttpMethod::Get, None)
         .await?;
     let messages = answer.get("messages").and_then(Value::as_object);
@@ -616,6 +625,7 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
         ));
     };
     let size = bytes.len();
+    ctx.check_fence()?;
     let sent = ctx
         .http
         .files_client()

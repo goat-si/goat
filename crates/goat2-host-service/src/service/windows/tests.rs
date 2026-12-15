@@ -1,5 +1,36 @@
 use super::*;
+use crate::service::windows_data_dir::Registration;
 use std::{cell::RefCell, collections::VecDeque};
+
+fn update_with(
+    runner: &dyn Manager,
+    dir: &Path,
+    prefix: &Path,
+    exe: &Path,
+    version: &str,
+    account: &str,
+    sid: &str,
+) -> Result<Value, String> {
+    update::update_with(
+        runner,
+        &Registration::new(dir),
+        prefix,
+        exe,
+        version,
+        account,
+        sid,
+    )
+}
+
+fn status_for_update_with(
+    runner: &dyn Manager,
+    dir: &Path,
+    prefix: &Path,
+    account: &str,
+    sid: &str,
+) -> Result<Value, String> {
+    update::status_for_update_with(runner, &Registration::new(dir), prefix, account, sid)
+}
 
 #[derive(Default)]
 struct State {
@@ -1841,4 +1872,61 @@ fn undo_never_replaces_a_task_changed_since_the_install() {
     assert!(err.contains("refusing to restore it"), "{err}");
     assert_eq!(fake.0.borrow().xml.as_deref(), Some(replaced.as_str()));
     assert_eq!(calls_of(&fake, "/Create"), 1);
+}
+
+#[test]
+fn original_default_keeps_its_task_and_junction_when_the_profile_changes() {
+    use crate::service::{MARKER, render_named_task, windows_data_dir::select};
+    let tmp = temp();
+    let dir = tmp.path();
+    let record = format!("goat2-host\0{MARKER}: data-dir={}", dir.display());
+    let registered = select(dir, std::slice::from_ref(&record)).unwrap();
+    assert_eq!(registered.name(), r"\GOAT 2\goat2-host");
+    let hashed = format!(
+        "{}\0{MARKER}: data-dir={}",
+        crate::service::unit_base(dir),
+        dir.display()
+    );
+    assert_eq!(
+        select(dir, std::slice::from_ref(&hashed)).unwrap().unit,
+        crate::service::unit_base(dir)
+    );
+    assert!(select(dir, &[record.clone(), hashed]).is_err());
+    assert!(select(dir, &[record.replace("goat2-host\0", "..\0")]).is_err());
+    let profile = crate::config::home_dir().unwrap().join(".goat2");
+    assert_ne!(select(&profile, &[record]).unwrap().unit, "goat2-host");
+
+    let fake = Fake::default();
+    let mut ctx = context(&fake, dir);
+    ctx.name = registered.name();
+    ctx.execute(install()).unwrap();
+    assert_eq!(
+        ctx.execute(ServiceCommand::Status).unwrap()["installed"],
+        true
+    );
+    ctx.execute(install()).unwrap();
+    assert_eq!(mutations(&fake), ["/Create", "/Run", "/Run"]);
+    ctx.execute(ServiceCommand::Uninstall).unwrap();
+    assert!(fake.0.borrow().calls.iter().any(|s| s == "graceful-stop"));
+
+    let fake = Fake::default();
+    let (prefix, old, new) = update_fixture(dir, &fake);
+    ctx.spec.exe = old;
+    fake.0.borrow_mut().xml = Some(render_named_task(&ctx.spec, &ctx.account, &ctx.name).unwrap());
+    update::update_with(
+        &fake,
+        &registered,
+        &prefix,
+        &new,
+        "new",
+        &ctx.account,
+        &ctx.sid,
+    )
+    .unwrap();
+    let stable = Stable::for_unit(&canonical_prefix(&prefix).unwrap(), "goat2-host");
+    let state = fake.0.borrow();
+    let xml = state.xml.as_ref().unwrap();
+    assert_eq!(task::task_executable(xml).unwrap(), stable.exe);
+    assert!(state.links.contains_key(&stable.link));
+    assert!(xml.contains(&registered.name()));
 }

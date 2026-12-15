@@ -1118,3 +1118,69 @@ async fn bot_channel_default_enabled_lists_connections_and_bypasses_dedupe() {
     assert!(!host.has_dedupe_entry_for_test("cid-bot-list-1"));
     host.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workspace_tool_saves_are_write_only_and_never_restart_the_bridge() {
+    let h = harness().await;
+    handle_command(&h.host, configure(true)).await.unwrap();
+    let rt = runtime(&h.host).unwrap();
+    rt.manager
+        .upsert_oauth_connection("managed", "T2", None, None, super::now_ms())
+        .unwrap();
+    let before = h.helper.calls.lock().unwrap().len();
+    for (cid, team) in [(DEFAULT_CONNECTION_ID, "T0123"), ("managed", "T2")] {
+        let search = |team: &str, token: Option<&str>| SlackChannelOp::SetSearchToken {
+            connection_id: cid.into(),
+            team_id: team.into(),
+            user_token: token.map(Into::into),
+        };
+        let permissions = |team: &str| SlackChannelOp::SetToolOptIns {
+            connection_id: Some(cid.into()),
+            team_id: Some(team.into()),
+            expected_tool_opt_ins: Some(Default::default()),
+            tool_opt_ins: goat2_contracts::SlackToolOptIns {
+                search: true,
+                ..Default::default()
+            },
+        };
+        let token = concat!("xox", "p-123456789-123456789-WriteOnlyMarker");
+        for op in [
+            permissions("T_WRONG"),
+            SlackChannelOp::SetToolOptIns {
+                connection_id: None,
+                team_id: Some(team.into()),
+                expected_tool_opt_ins: Some(Default::default()),
+                tool_opt_ins: Default::default(),
+            },
+            search("T_WRONG", Some(token)),
+            search(team, Some(BOT_TOKEN)),
+            search(team, Some("")),
+        ] {
+            let err = handle_command(&h.host, op).await.unwrap_err();
+            assert_eq!(err.reason, Reason::InvalidRequest.as_str());
+            assert!(!err.message.contains(token) && !err.message.contains(BOT_TOKEN));
+        }
+        assert!(rt.manager.user_token(cid).unwrap().is_none());
+        assert!(!rt.manager.tool_opt_ins(cid).search);
+        handle_command(&h.host, permissions(team)).await.unwrap();
+        let op = search(team, Some(token));
+        assert!(!format!("{op:?}").contains(token));
+        let saved = slack(handle_command(&h.host, op).await.unwrap());
+        assert!(!serde_json::to_string(&saved).unwrap().contains(token));
+        let config = saved.config.unwrap();
+        assert_eq!(config.connection_id, cid);
+        assert!(config.has_user_token && config.tool_opt_ins.search);
+        assert!(
+            handle_command(&h.host, search("T_WRONG", None))
+                .await
+                .is_err()
+        );
+        assert!(rt.manager.user_token(cid).unwrap().as_deref() == Some(token));
+        let cleared = slack(handle_command(&h.host, search(team, None)).await.unwrap());
+        let config = cleared.config.unwrap();
+        assert!(!config.has_user_token && config.tool_opt_ins.search);
+        assert!(rt.manager.user_token(cid).unwrap().is_none());
+    }
+    assert_eq!(h.helper.calls.lock().unwrap().len(), before);
+    h.host.shutdown().await;
+}

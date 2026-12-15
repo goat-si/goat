@@ -87,14 +87,23 @@ export function desktopChannelIdentity(channel: DesktopBuildChannel): DesktopCha
   return IDENTITIES[channel];
 }
 
-/** Absolute data folder: GOAT2_DATA_DIR when set, else ~/<channel data folder>. */
+/** Windows tools can redirect HOME independently of the user's profile. */
+export function desktopHome(
+  env: Readonly<Record<string, string | undefined>>,
+  fallback: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "win32") return fallback;
+  return env.USERPROFILE || (env.HOMEDRIVE && env.HOMEPATH && env.HOMEDRIVE + env.HOMEPATH) || env.HOME || fallback;
+}
+
+/** Both overrides name the data folder itself, independent of the build channel. */
 export function resolveDesktopDataDir(
   identity: DesktopChannelIdentity,
   env: Readonly<Record<string, string | undefined>>,
   homeDir: string,
 ): string {
-  // Same rule as before channels existed: only an unset variable falls back to the default.
-  return resolve(env.GOAT2_DATA_DIR ?? join(homeDir, identity.dataDirName));
+  return resolve(env.GOAT2_DATA_DIR || env.GOAT2_HOME || join(desktopHome(env, homeDir), identity.dataDirName));
 }
 
 /** Host port: GOAT2_HOST_PORT when set, else the channel's port. */
@@ -109,4 +118,10 @@ export function resolveDesktopHostPort(
 export function penChannelForDataDir(dataDir: string): PenChannelName {
   const name = resolve(dataDir).split(/[\\/]/).pop();
   return name === ".goat2-dev" ? "dev" : "release";
+}
+
+/** Bench mode must exclude every channel under both OS homes and the profile selected at startup. */
+export function defaultDataDirs(env: NodeJS.ProcessEnv, osHome: string, accountHome: string): string[] {
+  const homes = new Set([osHome, accountHome, desktopHome(env, osHome)]);
+  return [...homes].flatMap((home) => DESKTOP_BUILD_CHANNELS.map((c) => resolveDesktopDataDir(desktopChannelIdentity(c), {}, home)));
 }

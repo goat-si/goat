@@ -309,6 +309,8 @@ it("shownLaunchChildrenWithAttention shows all 7 needs_you children without capp
   });
   expect(direct.map((t) => t.id)).toEqual(["n1", "n2", "n3", "n4", "n5", "n6", "n7"]);
 
+  expect(shownLaunchChildrenWithAttention(shells, { expanded: true, attentionPrefix: 7 })).toEqual(direct);
+
   // Same result when called with useLaunchGroups's 5-item baseShown slice.
   const viaBase = shownLaunchChildrenWithAttention(shells, {
     expanded: true,

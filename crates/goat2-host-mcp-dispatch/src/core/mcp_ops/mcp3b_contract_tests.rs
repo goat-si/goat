@@ -5941,3 +5941,140 @@ async fn p1_5b_watch_for_external_mailbox_dedups_and_releases_on_shutdown() {
         0
     );
 }
+
+#[tokio::test]
+async fn display_parent_rejects_unavailable_destination_before_mutation() {
+    let (_dir, host, id, caller) = make_host();
+    let before = host.store().card(&id).unwrap();
+    let args = serde_json::from_value(
+        json!({"action":"reparent","parentThreadId":"missing","clientRequestId":"missing-target"}),
+    )
+    .unwrap();
+    let result = host.mcp().thread_organize(&caller, args).await;
+    assert!(matches!(result, SurfaceResult::Error { .. }), "{result:?}");
+    assert_eq!(host.store().card(&id).unwrap(), before);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_uses_launch_ownership_and_checks_both_runtime_modes() {
+    let (dir, host, id, caller) = make_host();
+    let target = make_top_level(&host, &dir, "Readable destination", None);
+    let launched = host
+        .mcp()
+        .thread_launch(
+            &caller,
+            serde_json::from_value(json!({
+                "title":"Local launch", "cwd":dir.path(), "clientRequestId":"launch"
+            }))
+            .unwrap(),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = launched else {
+        panic!("launch failed: {launched:?}");
+    };
+    let source = ThreadId::new(value["threadId"].as_str().unwrap());
+    let before = host.store().card(&source).unwrap();
+    let args = serde_json::from_value(json!({
+        "threadId":source, "action":"reparent", "parentThreadId":target, "clientRequestId":"move"
+    }))
+    .unwrap();
+    host.mcp()
+        .authorize_thread_organize(&caller, &args)
+        .await
+        .unwrap();
+    let moved = host.mcp().thread_organize(&caller, args.clone()).await;
+    assert!(matches!(moved, SurfaceResult::Ok { .. }), "{moved:?}");
+    let card = host.store().card(&source).unwrap();
+    assert_eq!(card.organized_parent_thread_id, Some(Some(target.clone())));
+    assert_eq!(card.launched_by, before.launched_by);
+    assert!(!host.is_owned_child_or_launch(&target, &card));
+    assert!(host.is_owned_child_or_launch(&id, &card));
+    let foreign = serde_json::from_value(json!({
+        "threadId":target, "action":"unparent", "clientRequestId":"foreign"
+    }))
+    .unwrap();
+    assert_eq!(
+        host.mcp()
+            .authorize_thread_organize(&caller, &foreign)
+            .await
+            .unwrap_err()
+            .reason,
+        "not_your_child"
+    );
+
+    let set_mode = |thread: &ThreadId, mode| {
+        host.append(
+            thread,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode: Some(mode),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    };
+    for endpoint in [&target, &source] {
+        set_mode(endpoint, RuntimeMode::FullAccess);
+        let before = host.store().card(&source).unwrap();
+        let denied = host
+            .mcp()
+            .authorize_thread_organize(&caller, &args)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.reason, "runtime_mode_escalation_denied");
+        let result = host.mcp().thread_organize(&caller, args.clone()).await;
+        assert_eq!(
+            result.error().unwrap().reason,
+            "runtime_mode_escalation_denied"
+        );
+        assert_eq!(host.store().card(&source).unwrap(), before);
+        set_mode(endpoint, RuntimeMode::Auto);
+    }
+    host.runtime_update(&id, |rt| rt.active_run = None);
+    let unparent = serde_json::from_value(json!({
+        "threadId":source, "action":"unparent", "clientRequestId":"ended"
+    }))
+    .unwrap();
+    let stale = host.mcp().thread_organize(&caller, unparent).await;
+    assert_eq!(stale.error().unwrap().reason, "no_active_run");
+    assert_eq!(
+        host.store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(target))
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_requires_cross_thread_read_permission_for_the_destination() {
+    let (dir, host, id, caller) = make_host();
+    let target = make_top_level(&host, &dir, "Other thread", None);
+    register_bot_fixture(&host, &id);
+    host.bot_state()
+        .lock_bots()
+        .unwrap()
+        .last_mut()
+        .unwrap()
+        .capabilities = Some(goat2_contracts::BotSessionCapabilities::NO_PERSONAL_CAPABILITIES);
+    let input = serde_json::from_value(json!({
+        "action":"reparent","parentThreadId":target,"clientRequestId":"restricted"
+    }))
+    .unwrap();
+    let denied = host
+        .mcp()
+        .authorize_thread_organize(&caller, &input)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.reason, "capability_denied");
+    let result = host.mcp().thread_organize(&caller, input).await;
+    assert_eq!(result.error().unwrap().reason, "capability_denied");
+    assert_eq!(
+        host.store().card(&id).unwrap().organized_parent_thread_id,
+        None
+    );
+    host.shutdown().await;
+}

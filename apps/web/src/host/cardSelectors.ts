@@ -67,6 +67,8 @@ export interface BotRowData {
   tabThreadId?: string;
   /** Session identity and authority from the current Hub read. Never infer either from the local profile. */
   poolProfile?: BotProfile;
+  /** A remote roster can arrive before its session card. This is only for loading its face. */
+  avatarMachineId?: string;
   logicalId?: string;
   poolKey?: string;
   expectedPoolOwner?: PoolFence;

@@ -292,6 +292,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::SnoozeThread { .. }
         | ClientFrame::UnsnoozeThread { .. }
         | ClientFrame::SetAutoSettle { .. }
+        | ClientFrame::SetThreadParent { .. }
         | ClientFrame::PinThread { .. }
         | ClientFrame::UnpinThread { .. }
         | ClientFrame::ReorderPinnedThread { .. }
@@ -812,7 +813,9 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
         | Op::IssueLinkCode { .. }
         | Op::UnlinkUser { .. }
         | Op::SetToolOptIns { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::Configure { .. } | Op::Disconnect { .. } => PhoneFramePolicy::LocalUiOnly,
+        Op::Configure { .. } | Op::SetSearchToken { .. } | Op::Disconnect { .. } => {
+            PhoneFramePolicy::LocalUiOnly
+        }
     }
 }
 

@@ -480,6 +480,16 @@ fn file_extension(path: &Path) -> Option<String> {
 }
 
 fn secret_location(path: &Path, home: &Path) -> bool {
+    #[cfg(windows)]
+    if goat2_engine_api::home::protected_homes()
+        .any(|h| secret_under(path, &h) || secret_under(path, &canonical_home(&h)))
+    {
+        return true;
+    }
+    secret_under(path, home)
+}
+
+fn secret_under(path: &Path, home: &Path) -> bool {
     if home.as_os_str().is_empty() {
         return false;
     }

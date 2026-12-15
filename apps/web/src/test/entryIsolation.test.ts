@@ -89,3 +89,9 @@ describe("web entry chunk isolation", () => {
     }
   });
 });
+
+it("keeps the full thread sidebar out of a bot's split conversation", () => {
+  const split = staticGraph(join(src, "bot-home/SplitThreadPane.tsx"));
+  const sidebar = join(src, "sidebar/ThreadSidebarList.tsx");
+  expect(split.has(sidebar), chain(split, sidebar)).toBe(false);
+});

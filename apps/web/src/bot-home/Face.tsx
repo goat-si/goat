@@ -15,7 +15,7 @@ import type { ThreadCard } from "../host/wire.ts";
 const NO_WORKERS: ReadonlyArray<ThreadCard> = [];
 
 export function Face({ bot, size, live = false, place, reading = false }: {
-  bot: Pick<BotRowData, "botId" | "face" | "state" | "name" | "role" | "card" | "threadId">;
+  bot: Pick<BotRowData, "botId" | "face" | "state" | "name" | "role" | "card" | "threadId" | "avatarMachineId">;
   size: number;
   /** The open chat's or panel's face (header rank). */
   live?: boolean;
@@ -34,6 +34,6 @@ export function Face({ bot, size, live = false, place, reading = false }: {
   return (
     <V1BotFace face={face} main={bot.role === "main"} size={size} place={place ?? (live ? "header" : "list")}
       card={bot.card} workers={workers} waitingCount={waitingCount} reading={reading} seed={bot.botId}
-      machineId={bot.card?.machine?.nodeId} />
+      machineId={bot.avatarMachineId ?? bot.card?.machine?.nodeId} />
   );
 }

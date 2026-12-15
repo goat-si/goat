@@ -59,12 +59,13 @@ pub fn status_for_update(dir: &Path, prefix: &Path) -> Result<Value, (i32, Strin
 
 pub(super) fn status_for_update_with(
     runner: &dyn Manager,
-    dir: &Path,
+    registration: &crate::service::windows_data_dir::Registration,
     prefix: &Path,
     account: &str,
     sid: &str,
 ) -> Result<Value, String> {
-    let stable = Stable::new(&canonical_prefix(prefix)?, dir);
+    let dir = registration.dir.as_path();
+    let stable = Stable::for_unit(&canonical_prefix(prefix)?, &registration.unit);
     let mut ctx = Context {
         runner,
         dir,
@@ -77,7 +78,7 @@ pub(super) fn status_for_update_with(
         binary: PathBuf::new(),
         stable: Some(stable),
         source: None,
-        name: crate::service::windows_task_name(dir),
+        name: registration.name(),
         account: account.into(),
         sid: sid.into(),
         deadline: Instant::now() + Duration::from_secs(60),
@@ -154,7 +155,7 @@ pub(super) fn recovery_commands(
 
 pub(super) fn update_with(
     runner: &dyn Manager,
-    dir: &Path,
+    registration: &crate::service::windows_data_dir::Registration,
     prefix: &Path,
     exe: &Path,
     version: &str,
@@ -166,13 +167,14 @@ pub(super) fn update_with(
         .parent()
         .ok_or("managed executable has no version folder")?
         .to_path_buf();
-    let stable = Stable::new(&canonical_prefix(prefix)?, dir);
+    let dir = registration.dir.as_path();
+    let stable = Stable::for_unit(&canonical_prefix(prefix)?, &registration.unit);
     let deadline = Instant::now() + Duration::from_secs(180);
     let _lock = crate::service::lock_unit(&dir.join(".goat2-service.lock"), deadline)?;
     let mut ctx = Context {
         runner,
         dir,
-        name: crate::service::windows_task_name(dir),
+        name: registration.name(),
         spec: Spec {
             exe: stable.exe.clone(),
             data_dir: dir.into(),
@@ -346,7 +348,7 @@ pub(super) fn update_with(
             ctx.spec = new_spec.clone();
         } else {
             // Once: move a versioned task to the stable path, pointed at the new version.
-            let xml = crate::service::render_task(&new_spec, account)?;
+            let xml = crate::service::render_named_task(&new_spec, account, &ctx.name)?;
             let temp = TempXml::create(dir, &crate::service::task_xml_utf16(&xml))?;
             if ctx.xml()?.as_deref() != Some(&old_xml) {
                 return Err("service changed before replacement".into());
@@ -369,7 +371,7 @@ pub(super) fn update_with(
             .map_err(|e| format!("{e}; {}", elevation_hint(&new_exe, dir)))?;
             ctx.spec = new_spec.clone();
             let registered = ctx.xml()?.ok_or("updated task disappeared")?;
-            task::verify_xml_owned(&registered, &ctx.spec, account, sid)?;
+            task::verify_named_task(&registered, &ctx.spec, account, sid, &ctx.name)?;
             registered_xml = Some(registered);
         }
         ctx.ensure_stopped()?;
@@ -400,7 +402,7 @@ pub(super) fn update_with(
                 if registered_xml.as_deref() != Some(current.as_str()) {
                     return Err("task definition changed or registration outcome is unknown; refusing rollback".into());
                 }
-                task::verify_xml_owned(&current, &ctx.spec, account, sid)?;
+                task::verify_named_task(&current, &ctx.spec, account, sid, &ctx.name)?;
             }
             if let Some(replacement_pid) = ctx.pid()? {
                 // An instance is the replacement only when this update changed what the task

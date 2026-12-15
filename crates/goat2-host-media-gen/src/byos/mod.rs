@@ -370,17 +370,5 @@ pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
 
 /// Resolve the user's home directory without relying on external crates.
 pub(crate) fn user_home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-    }
+    goat2_engine_api::home::home_dir()
 }

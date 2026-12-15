@@ -6,7 +6,7 @@ macro_rules! impl_fake_host {
             async fn screen_tools_enabled(&self) -> bool {
                 !self.screen_surfaces_off.load(Ordering::SeqCst)
             }
-            fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
+            fn slack_tool_gate(&self, _: Option<&api::Caller>) -> goat2_contracts::SlackToolGate {
                 *self.slack_gate.lock().unwrap()
             }
             async fn slack_tool(&self, _: &api::Caller, path: &str, _: Value) -> SurfaceResult {

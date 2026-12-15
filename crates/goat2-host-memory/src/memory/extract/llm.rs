@@ -1,16 +1,6 @@
-//! Stage 1 structured LLM episodic extraction with 3-tier routing:
-//! 1. **Priority 1 (Session model first):** Prefer the turn's own `session_model` when ready,
-//!    startable, chat-capable, and within `<= 100,000` context tokens (`reasoning_effort: "low"`),
-//!    incurring zero new cross-provider egress.
-//! 2. **Priority 2 (Lightweight fallback chain):** Prefer a ready lightweight model on the same
-//!    provider instance first, then fall back along the shared lightweight chain
-//!    (`goat2_host_kit::lightweight_model::pick_auto`: `codex/gpt-6-luna` ->
-//!    `claudeAgent/claude-haiku-5-5` -> `antigravity/gemini-4-hydrogen` -> lowest-tier lightweight
-//!    model) strictly across providers authorized by memory egress consent or the host's
-//!    configured `text_generation_model_selection`.
-//! 3. **Priority 3 (Offline deterministic fallback):** Fall back explicitly to regex-based
-//!    [`super::extract_digest_now`] whenever no eligible LLM route is available or LLM extraction
-//!    fails/times out.
+//! Stage 1 prefers a valid Memory pin, then warm session and ranked live models.
+//! Only verified tool-disabled drivers may receive a digest. After two attempts,
+//! or without a safe route (including Codex-only), extract locally.
 //!
 //! All LLM outputs are strictly verified in Rust before touching disk: speaker attribution
 //! grounding (never misattributing assistant text or pasted assistant blocks as `src:user`),
@@ -24,12 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{
-    ModelSelection, ServerProviderAuthStatus, ServerProviderEntry, ServerProviderModel,
-    ServerProviderState,
-};
+use goat2_contracts::{ModelSelection, ServerProviderEntry, ServerProviderModel};
 use goat2_engine_api::TextGenerationRequest;
-use goat2_host_kit::lightweight_model::{self as light, AutoCandidate, AutoChoice};
+use goat2_host_kit::lightweight_model::{self as light, AutoCandidate};
 use goat2_memory::MemoryError;
 use goat2_memory::paths::sanitize_slug;
 use serde::{Deserialize, Serialize};
@@ -43,7 +30,12 @@ use super::{
     TurnDigest, extract_digest_now, generate_entry_id,
 };
 use crate::memory::boilerplate::TurnOriginKind;
-use crate::memory::dream::{DreamFactoryLookup, DreamModelConsentConfig, DreamModelConsentStore};
+use crate::memory::dream::{
+    DreamFactoryLookup, DreamModelConsentConfig, DreamModelConsentStore, DreamModelPolicy,
+    driver_supports_tool_disabled_text_generation, ready_for_memory, usable_memory_model,
+};
+#[cfg(test)]
+use goat2_contracts::ServerProviderAuthStatus;
 
 #[path = "llm_grounding.rs"]
 mod grounding;
@@ -134,14 +126,14 @@ impl Drop for EmptyExtractScratchDir {
     }
 }
 
-/// Resolves the ordered list of Stage 1 LLM extraction routes (Priority 1 session model ->
-/// Priority 2a same-provider lightweight -> Priority 2b authorized lightweight chain).
+/// Rank a preview of the reported inventory. The bridge filters launch isolation
+/// and rechecks the live row and authorization before each call.
 pub fn resolve_stage1_extraction_routes(
     session_model: Option<&ModelSelection>,
     session_context_tokens: Option<u64>,
     providers: &[ServerProviderEntry],
     consent: &DreamModelConsentConfig,
-    configured_text_gen_instance: Option<&str>,
+    _configured_text_gen_instance: Option<&str>,
     startable: impl Fn(&str) -> bool,
     price_lookup: impl Fn(&str) -> (Option<f64>, Option<u64>),
 ) -> Vec<Stage1Route> {
@@ -163,6 +155,30 @@ pub fn resolve_stage1_extraction_routes(
         }
     };
 
+    if consent.policy == DreamModelPolicy::DeterministicOnly {
+        return routes;
+    }
+    if let DreamModelPolicy::Pinned {
+        provider_instance_id,
+        model_id,
+    } = &consent.policy
+        && consent.is_provider_authorized(provider_instance_id)
+        && providers.iter().any(|p| {
+            p.instance_id.as_str() == provider_instance_id
+                && ready_for_memory(p)
+                && is_model_usable(p, model_id)
+        })
+        && startable(provider_instance_id)
+    {
+        push_route(
+            &mut routes,
+            &mut seen,
+            "llm_pinned",
+            provider_instance_id.clone(),
+            model_id.clone(),
+        );
+    }
+
     // Priority 1: Warm-cache / same-session model reuse when within <= 100K token bound.
     if let Some(sel) = session_model
         && session_context_tokens.unwrap_or(0) <= STAGE1_WARM_CACHE_MAX_TOKENS
@@ -173,7 +189,7 @@ pub fn resolve_stage1_extraction_routes(
             && !model.is_empty()
             && startable(pid)
             && providers.iter().any(|p| {
-                p.instance_id.as_str() == pid && is_provider_ready(p) && is_model_usable(p, model)
+                p.instance_id.as_str() == pid && ready_for_memory(p) && is_model_usable(p, model)
             })
         {
             push_route(
@@ -193,7 +209,7 @@ pub fn resolve_stage1_extraction_routes(
             && startable(pid)
             && let Some(entry) = providers
                 .iter()
-                .find(|p| p.instance_id.as_str() == pid && is_provider_ready(p))
+                .find(|p| p.instance_id.as_str() == pid && ready_for_memory(p))
             && let Some((inst, model)) =
                 pick_lightweight_from_providers(std::slice::from_ref(entry), &seen, &price_lookup)
         {
@@ -209,18 +225,16 @@ pub fn resolve_stage1_extraction_routes(
 
     // Priority 2b: Shared lightweight fallback chain strictly across consented ready providers.
     // Never bypass cross-provider egress consent via default `text_generation_model_selection`.
-    // Iterate in priority order (codex/gpt-6-luna -> claudeAgent/claude-haiku-5-5 ->
-    // antigravity/gemini-4-hydrogen -> lowest-tier lightweight) trying at most one best model
-    // per authorized provider instance (bounded to 4 hops).
-    let _ = configured_text_gen_instance;
-    let mut tried_instances: HashSet<String> = HashSet::new();
+    // Preserve the full route preview. Runtime uses at most two distinct pairs.
+    let mut tried_instances: HashSet<String> =
+        routes.iter().map(|r| r.instance_id.clone()).collect();
     for _ in 0..4 {
         let authorized_providers: Vec<ServerProviderEntry> = providers
             .iter()
             .filter(|p| {
                 let pid = p.instance_id.as_str();
                 !tried_instances.contains(pid)
-                    && is_provider_ready(p)
+                    && ready_for_memory(p)
                     && startable(pid)
                     && consent.is_provider_authorized(pid)
             })
@@ -235,35 +249,36 @@ pub fn resolve_stage1_extraction_routes(
         push_route(&mut routes, &mut seen, "llm_lightweight", inst, model);
     }
 
+    // A single account can still recover from a retired model or per-model limit.
+    if routes.len() == 1
+        && let Some(primary) = providers
+            .iter()
+            .find(|p| p.instance_id.as_str() == routes[0].instance_id)
+        && let Some((inst, model)) =
+            pick_lightweight_from_providers(std::slice::from_ref(primary), &seen, &price_lookup)
+    {
+        push_route(
+            &mut routes,
+            &mut seen,
+            "llm_lightweight_same_provider",
+            inst,
+            model,
+        );
+    }
     routes
 }
 
-fn is_provider_ready(provider: &ServerProviderEntry) -> bool {
-    provider.enabled
-        && provider.probe.installed
-        && matches!(
-            provider.probe.status,
-            ServerProviderState::Ready | ServerProviderState::Warning
-        )
-        && provider.probe.auth.status != ServerProviderAuthStatus::Unauthenticated
-}
-
 fn is_model_usable(provider: &ServerProviderEntry, model_id: &str) -> bool {
-    if !light::is_chat_model_id(model_id) {
-        return false;
-    }
-    let models = &provider.probe.models;
-    match models.iter().find(|m| m.slug == model_id) {
-        Some(m) => m.supports_text_generation != Some(false),
-        None => models.is_empty(),
-    }
+    light::is_chat_model_id(model_id)
+        && provider
+            .probe
+            .models
+            .iter()
+            .any(|m| m.slug == model_id && usable_memory_model(m))
 }
 
 fn is_auto_extract_model(model: &ServerProviderModel) -> bool {
-    !model.is_custom
-        && model.is_legacy != Some(true)
-        && model.supports_text_generation != Some(false)
-        && light::is_chat_model_id(&model.slug)
+    !model.is_custom && usable_memory_model(model) && light::is_chat_model_id(&model.slug)
 }
 
 fn pick_lightweight_from_providers(
@@ -276,7 +291,6 @@ fn pick_lightweight_from_providers(
         if light::keeps_configured_model(&entry.driver) {
             continue;
         }
-        let mut added_any = false;
         for m in &entry.probe.models {
             if !is_auto_extract_model(m) {
                 continue;
@@ -294,17 +308,6 @@ fn pick_lightweight_from_providers(
                 m.aliases.clone().unwrap_or_default(),
                 micros,
             ));
-            added_any = true;
-        }
-        if !added_any
-            && entry.probe.models.is_empty()
-            && let Some(default_text) = light::text_generation_model(&entry.driver)
-            && !skip.contains(&(
-                entry.instance_id.as_str().to_owned(),
-                default_text.to_owned(),
-            ))
-        {
-            pool.push((entry, default_text.to_owned(), Vec::new(), None));
         }
     }
     let ranked: Vec<AutoCandidate<'_>> = pool
@@ -320,23 +323,30 @@ fn pick_lightweight_from_providers(
             cost_rank: u32::try_from(pos).ok(),
         })
         .collect();
-    let (at, choice) = light::pick_auto(&ranked)?;
-    let (cand, (entry, model_id, _, _)) = (ranked.get(at)?, pool.get(at)?);
-    if choice == AutoChoice::LowestTier
-        && !cand.is_lightweight()
-        && cand.input_cost_micros_per_mtok.is_none()
-    {
-        return None;
-    }
+    let (at, _) = light::pick_auto(&ranked)?;
+    let (entry, model_id, _, _) = pool.get(at)?;
     Some((entry.instance_id.as_str().to_owned(), model_id.clone()))
 }
 
 /// Bridges [`DreamFactoryLookup`] into [`EpisodicLlmExtractor`].
-pub struct BridgedEpisodicLlmExtractor<L: DreamFactoryLookup>(Arc<L>);
+pub struct BridgedEpisodicLlmExtractor<L: DreamFactoryLookup> {
+    lookup: Arc<L>,
+    service: Option<std::sync::Weak<crate::memory::MemoryService>>,
+}
 
 impl<L: DreamFactoryLookup> BridgedEpisodicLlmExtractor<L> {
     pub fn new(lookup: Arc<L>) -> Self {
-        Self(lookup)
+        Self {
+            lookup,
+            service: None,
+        }
+    }
+
+    pub(crate) fn for_service(lookup: Arc<L>, service: &Arc<crate::memory::MemoryService>) -> Self {
+        Self {
+            lookup,
+            service: Some(Arc::downgrade(service)),
+        }
     }
 }
 
@@ -354,33 +364,78 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
         if cancel.load(Ordering::SeqCst) {
             return Err("stage1_cancelled".to_owned());
         }
-        let providers = self.0.list_provider_statuses();
-        let consent = DreamModelConsentStore::new(memory_root.to_path_buf())
-            .load()
-            .unwrap_or_default();
-        let configured_hint = self.0.active_provider_hint();
-        let configured_pid = configured_hint
-            .as_ref()
-            .map(|h| h.provider_instance_id.as_str());
+        let store = DreamModelConsentStore::new(memory_root.to_path_buf());
+        let service = self.service.as_ref().and_then(std::sync::Weak::upgrade);
+        let generation = service.as_ref().map(|s| s.policy_generation());
+        let load = || {
+            let mut consent = match &service {
+                Some(svc) => svc.dream_engine().current_consent(),
+                None => store.load(),
+            }
+            .map_err(|_| "stage1_policy_unavailable".to_owned())?;
+            if let Some(svc) = &service {
+                if !svc.is_enabled() || Some(svc.policy_generation()) != generation {
+                    return Err("stage1_disabled".to_owned());
+                }
+                let policy = DreamModelPolicy::from_contract(&svc.dream_model_config());
+                if policy != DreamModelPolicy::Auto
+                    && consent.policy != DreamModelPolicy::DeterministicOnly
+                {
+                    consent.policy = policy;
+                }
+            } else if self.service.is_some() {
+                return Err("stage1_disabled".to_owned());
+            }
+            Ok(consent)
+        };
+        let consent = load()?;
+        if consent.policy == DreamModelPolicy::DeterministicOnly {
+            return Ok(None);
+        }
+        self.lookup.refresh_for_memory().await;
+        let consent = load()?;
+        let eligible = |p: &ServerProviderEntry, cfg: &DreamModelConsentConfig| {
+            ready_for_memory(p)
+                && driver_supports_tool_disabled_text_generation(&p.driver)
+                && cfg.policy != DreamModelPolicy::DeterministicOnly
+                && cfg.is_provider_authorized(p.instance_id.as_str())
+        };
+        let providers: Vec<_> = self
+            .lookup
+            .list_provider_statuses()
+            .into_iter()
+            .filter(|p| eligible(p, &consent))
+            .collect();
         let routes = resolve_stage1_extraction_routes(
             digest.session_model.as_ref(),
             digest.session_context_tokens,
             &providers,
             &consent,
-            configured_pid,
-            |pid| self.0.factory_for_start(pid).is_some(),
-            |m| self.0.model_price_and_context(m),
+            None,
+            |pid| self.lookup.factory_for_start(pid).is_some(),
+            |m| self.lookup.model_price_and_context(m),
         );
         if routes.is_empty() {
             return Ok(None);
         }
 
         let mut last_err = String::new();
-        for route in routes {
+        for route in routes.into_iter().take(2) {
+            let current = load()?;
+            if current.policy != consent.policy {
+                return Ok(None);
+            }
+            let Some(provider) = self.lookup.list_provider_statuses().into_iter().find(|p| {
+                p.instance_id.as_str() == route.instance_id
+                    && eligible(p, &current)
+                    && is_model_usable(p, &route.model)
+            }) else {
+                continue;
+            };
             if cancel.load(Ordering::SeqCst) {
                 return Err("stage1_cancelled".to_owned());
             }
-            let Some((factory, target)) = self.0.factory_for_start(&route.instance_id) else {
+            let Some((factory, target)) = self.lookup.factory_for_start(&route.instance_id) else {
                 continue;
             };
             let scratch = EmptyExtractScratchDir::create()?;
@@ -393,33 +448,54 @@ impl<L: DreamFactoryLookup + 'static> EpisodicLlmExtractor for BridgedEpisodicLl
                 cwd: scratch.0.clone(),
                 timeout: STAGE1_LLM_TIMEOUT,
             };
+            // Claude verifies its exact CLI arguments at launch, including managed MCP.
+            let generate = if provider.driver == "claudeAgent" {
+                factory.generate_text_isolated(&target, req)
+            } else {
+                factory.generate_text(&target, req)
+            };
             let answer_res = tokio::select! {
                 biased;
                 _ = cancel_notify.notified() => {
                     return Err("stage1_cancelled".to_owned());
                 }
-                res = tokio::time::timeout(STAGE1_LLM_TIMEOUT, factory.generate_text(&target, req)) => res,
+                res = tokio::time::timeout(STAGE1_LLM_TIMEOUT, generate) => res,
             };
+            let current = load()?;
+            if current.policy != consent.policy
+                || !current.is_provider_authorized(&route.instance_id)
+            {
+                return Ok(None);
+            }
             match answer_res {
                 Ok(Ok(val)) => {
-                    if !self.0.validate_schema(schema, &val) {
+                    if !self.lookup.validate_schema(schema, &val) {
                         last_err = format!("stage1_schema_mismatch:{}", route.model);
                         continue;
                     }
                     match serde_json::from_value::<Stage1LlmOutput>(val) {
+                        Ok(parsed)
+                            if parsed
+                                .user_facts
+                                .iter()
+                                .chain(&parsed.assistant_decisions)
+                                .all(|v| v.trim().is_empty()) =>
+                        {
+                            last_err = "stage1_empty_output".to_owned();
+                        }
                         Ok(parsed) => {
                             return Ok(Some((
                                 parsed,
                                 format!("{}:{}/{}", route.tier, route.instance_id, route.model),
                             )));
                         }
-                        Err(e) => {
-                            last_err = format!("stage1_parse_failed:{e}");
+                        Err(_) => {
+                            last_err = "stage1_parse_failed".to_owned();
                         }
                     }
                 }
-                Ok(Err(err)) => {
-                    last_err = format!("stage1_generate_failed:{err}");
+                Ok(Err(_)) => {
+                    last_err = "stage1_generate_failed".to_owned();
                 }
                 Err(_) => {
                     last_err = format!("stage1_timeout:{}", route.model);
@@ -516,7 +592,6 @@ pub async fn extract_digest_with_llm_async(
                     assistant_decisions = llm_out.assistant_decisions.len(),
                     "stage 1 LLM episodic extraction succeeded"
                 );
-                let llm_had_user_facts = !llm_out.user_facts.is_empty();
                 let user_lines = prepared.user_lines;
                 let assistant_lines = prepared.assistant_lines;
                 let root_c = memory_root.clone();
@@ -537,7 +612,6 @@ pub async fn extract_digest_with_llm_async(
                 .await
                 .map_err(|e| MemoryError::Io(std::io::Error::other(e.to_string())))??;
                 if outcome.appended
-                    || !llm_had_user_facts
                     || outcome.skipped_reason.as_deref() != Some("no_durable_signal")
                 {
                     return Ok(outcome);
@@ -552,6 +626,9 @@ pub async fn extract_digest_with_llm_async(
                     thread_id = %digest.thread_id,
                     "stage 1 LLM extraction unavailable; using deterministic offline fallback"
                 );
+            }
+            Err(reason) if reason == "stage1_disabled" => {
+                return Ok(ExtractionOutcome::skipped("memory_disabled"));
             }
             Err(reason) => {
                 if cancel.load(Ordering::SeqCst) {

@@ -161,3 +161,23 @@ it("unlocks model editing for the main bot and submits the chosen model via mana
     await act(async () => root.unmount());
   }
 });
+
+it("does not submit the original model when another client changes it while editing", async () => {
+  harness.editable = true;
+  const update = vi.fn(async () => null);
+  const manage = { canEdit: true, connected: true, update } as unknown as ReturnType<typeof useMobileBotManage>;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const draw = (bot: BotProfile) => act(async () => root.render(
+    <MobileBotEditSheet bot={bot} environmentId={bot.environmentId} manage={manage} mainName="GOAT Bot" onClose={vi.fn()} />,
+  ));
+  try {
+    await draw(mainBot);
+    const edited = { ...mainBot, defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "new" } };
+    await draw(edited);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="save-bot"]')!.click());
+    expect(update).toHaveBeenCalledWith(edited, {}, undefined);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

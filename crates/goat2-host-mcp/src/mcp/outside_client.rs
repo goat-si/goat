@@ -317,6 +317,15 @@ pub(crate) fn check_outside_client_policy(
         ));
     }
 
+    if path == "thread.organize"
+        && args.is_some_and(|a| a["action"] == "reparent")
+        && !client.has_scope(SCOPE_ORCHESTRATION_READ)
+    {
+        return Err(outside_client_capability_denied(
+            "Choosing a display parent requires permission to read the destination thread.",
+        ));
+    }
+
     if !client.has_scope(required_scope) {
         return Err(outside_client_capability_denied(format!(
             "This MCP client token does not have the required '{required_scope}' scope for {path}."

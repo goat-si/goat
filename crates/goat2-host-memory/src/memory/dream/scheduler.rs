@@ -202,6 +202,7 @@ pub fn spawn_transactional_dream_scheduler(
     let weak_service = Arc::downgrade(&service);
     let weak_engine = Arc::downgrade(&engine);
     let trigger_bg = trigger.clone();
+    let auto_check = Arc::clone(&engine.auto_check);
     let interval = check_interval.max(Duration::from_secs(1));
 
     tokio::spawn(async move {
@@ -210,6 +211,7 @@ pub fn spawn_transactional_dream_scheduler(
 
         loop {
             let manual = tokio::select! {
+                _ = auto_check.notified() => false,
                 changed = shutdown_rx.changed() => {
                     if changed.is_err() || *shutdown_rx.borrow() {
                         return;
@@ -256,6 +258,7 @@ pub fn spawn_transactional_dream_scheduler(
                         format!("dream-{}", Uuid::new_v4().simple()),
                         &failed_ts,
                     ));
+                    svc.mark_status_dirty();
                 }
             }
         }

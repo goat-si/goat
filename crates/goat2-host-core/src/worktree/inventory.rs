@@ -20,7 +20,7 @@ pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, Invent
         .as_ref()
         .map_err(|e| InventoryError::Unavailable(e.clone()))?;
     let default_dir = host.inner.opts.data_dir.join("worktrees");
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = goat2_engine_api::home::home_dir();
     Ok(InventoryContext {
         threads: {
             // v1 worktreeThreadBusy also counts pendingBackgroundTasks: here the actor's live

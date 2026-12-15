@@ -642,7 +642,11 @@ fn home_dir_falls_back_to_userprofile_and_homedrive_homepath() {
             None,
             None,
         ),
-        Some(PathBuf::from("/home/alice"))
+        Some(PathBuf::from(if cfg!(windows) {
+            r"C:\Users\alice"
+        } else {
+            "/home/alice"
+        }))
     );
     assert_eq!(
         resolve_home_dir_from(None, Some(OsStr::new(r"C:\Users\alice")), None, None),

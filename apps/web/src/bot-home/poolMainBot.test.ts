@@ -393,3 +393,33 @@ it("rebinds a quiet A card only after the new A roster resolves, without revivin
     expect(botCanSend(client, current)).toBe(false);
   } finally { stop(); client.close(); }
 });
+
+it("rereads a local Hub on a profile-only edit and coalesces edits during a read", async () => {
+  const { transport, client } = connectedClient(makeBotCard("thr-home-main", { botId: "goat" }));
+  const reader = poolMainReaderFor(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    emitStatus(transport, { poolOwner: owner(HOME.nodeId, "1") });
+    answer(transport, 0, { ok: true, bots: hubProfiles });
+    await settle();
+    const subId = client.getSnapshot().state.cardsSubId!;
+    const edit = profile({ name: "Review", purpose: "Check builds",
+      face: { ...profile().face, imageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png" } });
+    transport.emit({ type: "bot_changed", subId, bot: edit });
+    await vi.waitFor(() => expect(listBotsFrames(transport)).toHaveLength(2));
+    const latest = { ...edit, name: "Release review" };
+    transport.emit({ type: "bot_changed", subId, bot: latest });
+    await vi.waitFor(() => expect(client.getSnapshot().state.bots.goat?.name).toBe(latest.name));
+    answer(transport, 1, { ok: true, bots: [edit] });
+    await vi.waitFor(() => expect(listBotsFrames(transport)).toHaveLength(3));
+    answer(transport, 2, { ok: true, bots: [latest] });
+    await settle();
+    expect(poolMainRows(client.getSnapshot().state.cards, reader.get()!)[0]).toMatchObject({
+      name: latest.name, purpose: latest.purpose, face: latest.face,
+    });
+  } finally { stop(); client.close(); }
+});
+
+it("retains the avatar machine on a remote roster row with no session card", () => {
+  expect(poolMainRows({}, HOME_MAIN)[0]).toMatchObject({ avatarMachineId: HOME.nodeId, card: null });
+});

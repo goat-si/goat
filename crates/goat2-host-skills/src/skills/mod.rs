@@ -449,19 +449,7 @@ pub struct TurnSkillContext<'a> {
 /// Returns the user's home directory from `HOME` (Unix) or `USERPROFILE` (Windows) without
 /// reading or logging unrelated environment variables.
 pub fn default_home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }
+    goat2_engine_api::home::home_dir()
 }
 
 pub fn directory_name(name: &str) -> Option<&str> {

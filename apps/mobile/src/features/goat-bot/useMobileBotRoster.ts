@@ -72,13 +72,41 @@ function useMobileBotProfiles(botId?: string) {
     [environmentId, enabled, supportsMembers, owner],
   );
   const profiles = useEnvironmentQuery(list);
+  // A secondary forwards cards, but the Hub roster comes from a one-shot list_bots read.
+  // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
+  const active = useAppActive();
+  const remoteKey = list && owner && owner.nodeId !== environmentId
+    ? JSON.stringify([environmentId, expectedOwner(owner)])
+    : null;
+  const refreshRemote = active && remoteKey && !profiles.isPending && !queryDenied(profiles.cause)
+    ? profiles.refresh : null;
+  // oxlint-disable-next-line goat/react-effect-budget -- Match Web poolMainBot's interval. Cancel on owner change, background or pending query.
+  useEffect(() => {
+    if (!refreshRemote) return;
+    const timer = setInterval(refreshRemote, 60_000);
+    return () => clearInterval(timer);
+  }, [refreshRemote, list, remoteKey]);
   // The per-computer cache has no cluster or generation key. Even a directly
   // paired Hub has a different list query from an ordinary computer preview.
   // Never let those two answers overwrite each other on every cache update.
   const { data: listed, display: kept } = useKeptRead(
     "bots", environmentId, profiles, !connected, poolRoute === undefined ? "normal" : "live-only",
   );
-  const live = profiles.successResult?.value.bots;
+  // A pending refresh still exposes the prior answer. Keep the chat mounted only if this
+  // hook saw that exact answer settle under the same owner and it still passes the read gate.
+  const [accepted, setAccepted] = useState<{
+    readonly key: string;
+    readonly answer: NonNullable<typeof listed>;
+  } | null>(null);
+  const sameAnswer = accepted !== null && accepted.key === remoteKey && accepted.answer === listed;
+  const settled = profiles.successResult?.value;
+  const refreshing = sameAnswer && profiles.isPending && profiles.isSuccess;
+  if (remoteKey && settled && listed === settled) {
+    if (!sameAnswer) setAccepted({ key: remoteKey, answer: settled });
+  } else if (accepted && !refreshing) {
+    setAccepted(null);
+  }
+  const live = (settled ?? (refreshing ? listed : null))?.bots;
   const bots = useMemo(() => {
     if (supportsProfiles === false || poolRoute === null) return undefined;
     if (!poolRoute) return listed?.bots;
@@ -100,6 +128,7 @@ function useMobileBotProfiles(botId?: string) {
     profiles,
     kept,
     bots,
+    active,
     loadingHome: home.prefsLoading,
   };
 }
@@ -116,6 +145,7 @@ export function useMobileBotRoster() {
     profiles,
     kept,
     bots,
+    active,
     loadingHome,
   } = useMobileBotProfiles();
   const denied = queryDenied(profiles.cause);
@@ -147,7 +177,6 @@ export function useMobileBotRoster() {
     : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
   const readable = useComputerReadable(environmentId);
   const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
-  const active = useAppActive();
   const retried = useRef<string | null>(null);
   const retry =
     (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending

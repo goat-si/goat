@@ -44,6 +44,7 @@ import { folderPlacementOf } from "@goat2/contracts-rs";
 
 export type Goat2EnvironmentThreadShell = EnvironmentThreadShell & {
   readonly lastSnoozeWakeAt?: string | null | undefined;
+  readonly organizedParentThreadId?: string | null | undefined;
 };
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
@@ -65,6 +66,8 @@ export interface Goat2SidebarCard {
   } | null;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
+  /** Sidebar only. Missing follows the launcher, null explicitly keeps a top-level row. */
+  readonly organizedParentThreadId?: string | null | undefined;
   readonly launchedBy?: {
     readonly kind: string;
     readonly threadId: string;
@@ -562,7 +565,8 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   const wire = JSON.stringify(wireShell);
   const lastSnoozeWakeAt = nonEmptyTrimmed(card.lastSnoozeWakeAt);
   const same = byId.get(card.id);
-  if (same !== undefined && same.envId === envId && same.wire === wire && same.lastSnoozeWakeAt === lastSnoozeWakeAt) {
+  if (same !== undefined && same.envId === envId && same.wire === wire && same.lastSnoozeWakeAt === lastSnoozeWakeAt &&
+    same.shell?.organizedParentThreadId === card.organizedParentThreadId) {
     shellCache.set(card, { envId, launcherEnvId, launcherTitle, root, opens, background, shell: same.shell });
     return same.shell;
   }
@@ -571,6 +575,8 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   if (exit._tag === "Success") {
     const presented = presentThreadShell(envId, exit.value);
     shell = lastSnoozeWakeAt !== null ? { ...presented, lastSnoozeWakeAt } : presented;
+    // Keep display organization out of the wire source, lineage and delegated work.
+    if (card.organizedParentThreadId !== undefined) shell = { ...shell, organizedParentThreadId: card.organizedParentThreadId };
   } else if (!reported.has(card.id)) {
     reported.add(card.id);
     console.error("v1 sidebar: a thread card v1 cannot decode", { threadId: card.id, message: String(exit.cause) });

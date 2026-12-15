@@ -140,7 +140,13 @@ fn validation_refuses_unsafe_roots() {
     symlink(&f.vault, &link).unwrap();
     assert_eq!(code(link.to_str().unwrap(), &[]), "external_source_symlink");
     assert_eq!(code("/", &[]), "external_source_denied");
-    assert_eq!(code("/etc", &[]), "external_source_denied");
+    // macOS exposes /etc through a symlink. Exercise both the link refusal and
+    // the denied system directory itself, which is the subject of this check.
+    let etc = fs::canonicalize("/etc").unwrap();
+    if Path::new("/etc").is_symlink() {
+        assert_eq!(code("/etc", &[]), "external_source_symlink");
+    }
+    assert_eq!(code(etc.to_str().unwrap(), &[]), "external_source_denied");
     fs::create_dir_all(f.base.join("home")).unwrap();
     assert_eq!(
         code(f.base.join("home").to_str().unwrap(), &[]),

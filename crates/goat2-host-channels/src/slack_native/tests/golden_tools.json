@@ -205,6 +205,11 @@
     },
     {
       "auth": "user",
+      "body": {},
+      "method": "auth.test"
+    },
+    {
+      "auth": "user",
       "body": {
         "count": "3",
         "query": "deploy",

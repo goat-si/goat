@@ -45,6 +45,25 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Move a sidebar subtree on its owning machine. Explicit null moves it to top level.
+            #[serde(deserialize_with = "closed_set_thread_parent")]
+            #[schemars(extend("additionalProperties" = false))]
+            SetThreadParent {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(with = "crate::ProjectText")]
+                thread_id: ThreadId,
+                #[schemars(with = "crate::serde_util::Nullable<crate::ProjectText>")]
+                parent_thread_id: Option<ThreadId>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
             RenameThread {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

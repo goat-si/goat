@@ -328,16 +328,11 @@ pub fn is_home_directory(cwd: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|h| !h.is_empty())
-    else {
-        return false;
-    };
-    let Some(home_str) = home.to_str() else {
-        return false;
-    };
-    normalize_path_for_compare(trimmed) == normalize_path_for_compare(home_str)
+    goat2_engine_api::home::protected_homes()
+        .filter_map(|h| h.into_os_string().into_string().ok())
+        .any(|h| {
+            !h.is_empty() && normalize_path_for_compare(trimmed) == normalize_path_for_compare(&h)
+        })
 }
 
 /// Human-readable effective `cwd` note for remote task diagnostics, including configured project

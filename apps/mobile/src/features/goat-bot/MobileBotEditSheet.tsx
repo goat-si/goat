@@ -26,12 +26,12 @@ export function MobileBotEditSheet(props: {
 }) {
   const { bot, manage } = props;
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
-  const initialModel = bot.defaultModelSelection ?? null;
+  const [initialModel] = useState(bot.defaultModelSelection ?? null);
   const [model, setModel] = useState<BotProfile["defaultModelSelection"]>(initialModel);
   // Both main and member bots can edit their model and color via updateBot when the host advertises it.
   const modelEditable = useMobileGoatBotMemberModelEditable(props.environmentId).editable;
   const colorEditable = useMobileGoatBotColorEditable(props.environmentId);
-  const avatarActions = useMobileBotAvatarActions(props.environmentId);
+  const avatarActions = useMobileBotAvatarActions(props.environmentId, bot.sessionThreadId);
   const modelChanged = modelEditable && !sameModel(model, initialModel);
   return (
     <MobileBotProfileSheet

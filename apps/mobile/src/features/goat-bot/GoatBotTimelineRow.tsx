@@ -12,7 +12,7 @@ import {
   type GoatBotEventSubject,
 } from "@goat2/contracts";
 import { mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
-import { lazy, memo, Suspense, useCallback, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
@@ -98,6 +98,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   /** Who the conversation belongs to; its name heads each run of bot messages. */
   readonly botName?: string;
   /** The bot's profile avatar, shown beside its name. */
+  readonly profilePhoto?: ReactNode;
   readonly botEmoji?: string | null | undefined;
   /** A member bot's color, on its avatar beside an update; messages and controls stay neutral. */
   readonly accent?: GoatBotAccent | null | undefined;
@@ -334,6 +335,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
         <GoatBotUpdateLabel
           at={row.createdAt}
           name={botName}
+          profilePhoto={props.profilePhoto}
           emoji={props.botEmoji}
           accent={props.accent}
         />

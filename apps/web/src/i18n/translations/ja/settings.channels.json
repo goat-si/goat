@@ -153,7 +153,7 @@
   "settings.channels.routing.toggleHide": "ルーティングを閉じる",
   "settings.channels.routing.toggleShow": "ルーティングを設定",
   "settings.channels.slack.addAnotherCta": "別のワークスペースを追加",
-  "settings.channels.slack.byobHint": "自前ホストの xapp/xoxb トークン、独自マニフェスト、検索オプトイン",
+  "settings.channels.slack.byobHint": "セルフホストの xapp/xoxb トークンと独自のマニフェスト",
   "settings.channels.slack.byobTitle": "詳細設定: 独自の Slack アプリを使う (Socket Mode BYOB)",
   "settings.channels.slack.connectCta": "Slack ワークスペースを接続",
   "settings.channels.slack.connectDescription": "独自の Slack アプリを作成せず、ワンクリック OAuth v2 で複数の Slack ワークスペースを接続できます。",

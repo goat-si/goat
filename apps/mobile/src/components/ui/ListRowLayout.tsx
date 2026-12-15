@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { Platform, useWindowDimensions, View } from "react-native";
 
 import { cn } from "../../lib/cn";
@@ -6,7 +6,7 @@ import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 
 export interface ListRowContentProps {
-  readonly icon?: AppSymbolName;
+  readonly icon?: AppSymbolName | ReactElement;
   readonly label: string;
   readonly description?: string;
   readonly detail?: string;
@@ -34,13 +34,15 @@ export function ListRowLayout({
     >
       {icon ? (
         <View className="size-6 items-center justify-center">
-          <SymbolView
-            name={icon}
-            size={Platform.OS === "android" ? 24 : 22}
-            tintColorClassName={tone === "danger" ? "accent-danger-foreground" : "accent-icon"}
-            type="monochrome"
-            weight="regular"
-          />
+          {isValidElement(icon) ? icon : (
+            <SymbolView
+              name={icon}
+              size={Platform.OS === "android" ? 24 : 22}
+              tintColorClassName={tone === "danger" ? "accent-danger-foreground" : "accent-icon"}
+              type="monochrome"
+              weight="regular"
+            />
+          )}
         </View>
       ) : null}
       <View className="min-w-0 flex-1 gap-1">

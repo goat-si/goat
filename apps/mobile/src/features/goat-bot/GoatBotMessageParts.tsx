@@ -79,6 +79,7 @@ function GoatBotAvatar(props: {
 
 /** Opens a run of messages the bot sent on its own, so an update never reads as a reply. */
 export function GoatBotUpdateLabel(props: {
+  readonly profilePhoto?: ReactNode;
   readonly at: string;
   readonly name: string;
   readonly emoji?: string | null | undefined;
@@ -88,7 +89,7 @@ export function GoatBotUpdateLabel(props: {
   const time = goatBotTime(props.at);
   return (
     <View className="flex-row items-center gap-2" style={{ marginLeft: 14 }}>
-      <GoatBotAvatar emoji={props.emoji} accent={props.accent} />
+      {props.profilePhoto ?? <GoatBotAvatar emoji={props.emoji} accent={props.accent} />}
       <Text className="text-foreground-muted" style={caption}>
         {`${props.name} · Update${time ? ` · ${time}` : ""}`}
       </Text>
@@ -355,6 +356,7 @@ const SPOKEN_WAIT = {
  * other work stays still, so the line never shows motion that is not happening.
  */
 export function GoatBotActivityLine(props: {
+  readonly profilePhoto?: ReactNode;
   readonly activity: GoatBotActivity;
   readonly botName: string;
   /** The bot's profile avatar; an emoji replaces the drawn face. */
@@ -386,12 +388,14 @@ export function GoatBotActivityLine(props: {
   return (
     <View className="min-h-[32px] flex-row items-center gap-2" style={{ marginTop: 10 }}>
       <View accessible accessibilityLiveRegion="polite" accessibilityLabel={status}>
-        <GoatBotProgressFace
-          state={face}
-          emoji={props.emoji}
-          accent={props.accent}
-          inView={props.inView}
-        />
+        {props.profilePhoto ?? (
+          <GoatBotProgressFace
+            state={face}
+            emoji={props.emoji}
+            accent={props.accent}
+            inView={props.inView}
+          />
+        )}
       </View>
       <View
         accessible

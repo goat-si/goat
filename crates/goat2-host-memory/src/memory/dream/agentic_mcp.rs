@@ -589,6 +589,15 @@ pub async fn run_agentic_dream_with_factory(
         return Err(DreamSemanticError::Cancelled);
     }
 
+    // Startup may have awaited a sign-in, a slow CLI or a settings change.
+    let service = &req.sandbox.service;
+    let permit = service.try_send_fence_read();
+    if permit.is_none() || !service.may_send_dream(&model_selection) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle.session.shutdown()).await;
+        return Err(DreamSemanticError::PolicyViolation {
+            reason: "memory_egress_withdrawn".into(),
+        });
+    }
     let turn_prompt = build_agentic_dream_turn_prompt(&req);
     let turn_input = vec![EngineInput {
         kind: EngineInputKind::Prompt,
@@ -615,6 +624,7 @@ pub async fn run_agentic_dream_with_factory(
         ) => res,
     };
 
+    drop(permit);
     let active_turn_id = match start_res {
         Ok(TurnStartResult::Accepted { turn_id }) => turn_id,
         Ok(TurnStartResult::Declined { reason })
@@ -857,7 +867,10 @@ pub async fn run_agentic_dream_with_factory(
 /// Host provider lookup adapter used by [`install_dream_bridge`] to wire all three Dreaming traits
 /// (`DreamProviderPool`, `DreamSemanticConsolidator`, `DreamAgenticRunner`) without duplicating
 /// boilerplate in `goat2-host-core`.
+#[async_trait::async_trait]
 pub trait DreamFactoryLookup: Send + Sync {
+    async fn refresh_for_memory(&self) {}
+
     fn list_provider_statuses(&self) -> Vec<goat2_contracts::ServerProviderEntry>;
     fn factory_for_start(&self, pid: &str) -> Option<(Arc<dyn EngineFactory>, ProviderTarget)>;
     fn model_price_and_context(&self, model: &str) -> (Option<f64>, Option<u64>);
@@ -869,7 +882,12 @@ pub trait DreamFactoryLookup: Send + Sync {
 
 struct BridgedDreamRuntime<L: DreamFactoryLookup>(Arc<L>);
 
+#[async_trait::async_trait]
 impl<L: DreamFactoryLookup + 'static> super::DreamProviderPool for BridgedDreamRuntime<L> {
+    async fn refresh_for_memory(&self) {
+        self.0.refresh_for_memory().await;
+    }
+
     fn list_candidates(&self) -> Vec<super::DreamProviderCandidate> {
         let statuses = self.0.list_provider_statuses();
         super::dream_candidates_with_metadata(&statuses, |m| self.0.model_price_and_context(m))
@@ -878,7 +896,7 @@ impl<L: DreamFactoryLookup + 'static> super::DreamProviderPool for BridgedDreamR
                 let (factory, _) = self.0.factory_for_start(&c.provider_instance_id)?;
                 // Live fail-closed check against the real driver factory (never guessed).
                 c.supports_agentic_sandbox =
-                    !c.models.is_empty() && factory.supports_strict_mcp_session();
+                    c.supports_agentic_sandbox && factory.supports_strict_mcp_session();
                 Some(c)
             })
             .collect()

@@ -314,9 +314,11 @@ pub struct MemoryDreamEngine {
     running_tx: watch::Sender<bool>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
+    auto_check: Arc<Notify>,
     stage_tx: watch::Sender<Option<DreamStage>>,
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
     provider_pool: Mutex<Arc<dyn DreamProviderPool>>,
+    live_egress: Mutex<DreamModelConsentConfig>,
     semantic_consolidator: Mutex<Arc<dyn DreamSemanticConsolidator>>,
     agentic_runner: Mutex<Arc<dyn DreamAgenticRunner>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
@@ -348,9 +350,11 @@ impl MemoryDreamEngine {
             running_tx,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(Notify::new()),
+            auto_check: Arc::default(),
             stage_tx,
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
             provider_pool: Mutex::new(Arc::new(EmptyDreamProviderPool)),
+            live_egress: Mutex::default(),
             semantic_consolidator: Mutex::new(Arc::new(NoopDreamSemanticConsolidator)),
             agentic_runner: Mutex::new(Arc::new(NoopDreamAgenticRunner)),
             last_report: Mutex::new(None),
@@ -422,7 +426,20 @@ impl MemoryDreamEngine {
             );
         }
         let candidates = self.provider_pool().list_candidates();
-        let consent = self.model_consent_store().load().unwrap_or_default();
+        let Ok(consent) = self.current_consent() else {
+            return (
+                DreamModelResolution {
+                    tier: DreamExecutionTier::Tier0Deterministic,
+                    fallback_reason: Some("memory_policy_unavailable".into()),
+                },
+                "deterministic",
+            );
+        };
+        let policy = if consent.policy == DreamModelPolicy::DeterministicOnly {
+            DreamModelPolicy::DeterministicOnly
+        } else {
+            policy
+        };
         let resolution = resolve_agentic_dream_model(&policy, &consent, &candidates);
         let mode = match resolution.tier {
             DreamExecutionTier::Tier0Deterministic => "deterministic",
@@ -430,6 +447,20 @@ impl MemoryDreamEngine {
             | DreamExecutionTier::Tier2PinnedOverride { .. } => "agentic",
         };
         (resolution, mode)
+    }
+
+    pub(crate) fn sync_egress(&self, providers: &[String]) -> Result<(), MemoryError> {
+        let mut active = self.live_egress.lock().unwrap_or_else(|p| p.into_inner());
+        *active = DreamModelConsentConfig::from_providers(providers.iter().cloned());
+        self.model_consent_store()
+            .set_authorized_providers(providers.iter().cloned())?;
+        Ok(())
+    }
+
+    pub(crate) fn current_consent(&self) -> Result<DreamModelConsentConfig, MemoryError> {
+        let mut consent = self.model_consent_store().load()?;
+        consent.restrict_to(&self.live_egress.lock().unwrap_or_else(|p| p.into_inner()));
+        Ok(consent)
     }
 
     /// Returns the persistent fail-closed memory-egress consent & model policy store.
@@ -486,6 +517,10 @@ impl MemoryDreamEngine {
     /// Returns the `.dream/cursor.json` sidecar store.
     pub fn cursor_store(&self) -> DreamCursorStore {
         DreamCursorStore::new(self.memory_root.clone())
+    }
+
+    pub(crate) fn request_auto_check(&self) {
+        self.auto_check.notify_one();
     }
 
     /// Returns the engine's configured memory root directory.

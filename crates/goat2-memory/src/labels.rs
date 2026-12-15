@@ -1,9 +1,10 @@
 //! Human-readable labels for memory files (MEM-V25-P1): a title, a short subtitle and a one-line
 //! summary derived from a file's own content, so the Settings tree can show names instead of
 //! `projects/<uuid>.md`. The path stays the file's identity; labels are display-only and never
-//! written back. The host overlays project names, thread titles and bot names it knows.
+//! written back on read. The host overlays project names, thread titles and bot names it knows.
 
 use crate::io::parse_frontmatter;
+use crate::parts::{FamilyMember, parse_member_path};
 use crate::paths::episodic_date_from_path;
 use crate::search::is_boilerplate_heading;
 
@@ -24,7 +25,7 @@ pub struct FileLabels {
 ///
 /// Title: frontmatter `title:` or `name:` unless it only repeats the file name (dream writes
 /// `title: <file stem>`), else the first `# ` heading that is not generated boilerplate.
-/// Subtitle: the date of an episodic file. Summary: the first fact line of the body, without
+/// Subtitle: the stored project name or the date of an episodic file. Summary: the first fact line of the body, without
 /// bullet markers, metadata comments or episodic timestamps.
 pub fn derive_file_labels(path: &str, content: &str) -> FileLabels {
     let fm = parse_frontmatter(content);
@@ -33,11 +34,18 @@ pub fn derive_file_labels(path: &str, content: &str) -> FileLabels {
         .next()
         .unwrap_or(path)
         .trim_end_matches(".md");
+    let member = parse_member_path(path).filter(|m| m.dir == "projects");
     let fm_title = ["title", "name"]
         .iter()
         .filter_map(|k| fm.fields.get(*k))
         .map(|v| clean_inline(v))
-        .find(|v| !v.is_empty() && !v.eq_ignore_ascii_case(stem));
+        .find(|v| {
+            !v.is_empty()
+                && !v.eq_ignore_ascii_case(stem)
+                && !member
+                    .as_ref()
+                    .is_some_and(|m| generated_member_title(m.stem, m.member, v))
+        });
     let body = content
         .get(fm.body_start_offset.min(content.len())..)
         .unwrap_or("");
@@ -51,12 +59,20 @@ pub fn derive_file_labels(path: &str, content: &str) -> FileLabels {
     let title = fm_title
         .or_else(heading_title)
         .map(|t| clip(&t, LABEL_TITLE_MAX_CHARS));
-    let subtitle = episodic_date_from_path(path).map(str::to_owned);
+    let subtitle = if path.starts_with("projects/") {
+        fm.fields
+            .get("projectname")
+            .map(|s| clean_inline(s))
+            .filter(|s| !s.is_empty())
+    } else {
+        episodic_date_from_path(path).map(str::to_owned)
+    };
     // Comments can span lines (`<!--\nmetadata\n-->`): strip them across the whole body first so
     // their text never becomes a summary.
     let visible_body = strip_html_comments(body);
     let summary = visible_body
         .lines()
+        .filter(|line| member.is_none() || !line.trim().starts_with("Continued from: ["))
         .filter_map(summary_line)
         .next()
         .map(|s| clip(&s, LABEL_SUMMARY_MAX_CHARS));
@@ -65,6 +81,86 @@ pub fn derive_file_labels(path: &str, content: &str) -> FileLabels {
         subtitle,
         summary,
     }
+}
+
+fn generated_member_title(key: &str, member: FamilyMember, title: &str) -> bool {
+    let suffix = match member {
+        FamilyMember::Part(n) => format!(" (part {n})"),
+        FamilyMember::History => " (history)".to_owned(),
+    };
+    title == key || title.strip_suffix(&suffix) == Some(key)
+}
+
+/// Enrich a project save before validation and hashing. Keep the original body and every
+/// unrelated frontmatter line. Never copy fact text into metadata (forget must erase it).
+pub fn name_project_page(path: &str, content: &mut String, catalog: Option<&str>) {
+    let Some(rest) = path.strip_prefix("projects/") else {
+        return;
+    };
+    let fm = parse_frontmatter(content);
+    let member = parse_member_path(path);
+    let key = member
+        .as_ref()
+        .map_or(rest.trim_end_matches(".md"), |m| m.stem);
+    let stored = fm.fields.get("projectname").map(String::as_str);
+    let Some(name) = catalog
+        .or(stored)
+        .map(clean_inline)
+        .filter(|name| !name.is_empty() && uuid::Uuid::try_parse(name).is_err())
+    else {
+        return;
+    };
+    let stem = rest
+        .rsplit('/')
+        .next()
+        .unwrap_or(rest)
+        .trim_end_matches(".md");
+    let replace_title = fm.title().is_none_or(|t| {
+        t == stem
+            || member
+                .as_ref()
+                .is_some_and(|m| generated_member_title(key, m.member, t))
+    });
+    if stored == Some(name.as_str()) && !replace_title {
+        return;
+    }
+
+    // Only touch these two top-level keys. Preserve custom metadata, comments, the
+    // closing delimiter and the body, including when an existing file uses CRLF.
+    let mut insert = String::new();
+    if stored != Some(name.as_str()) {
+        insert.push_str(&format!("projectName: {name}\n"));
+    }
+    if replace_title {
+        let title = derive_file_labels(path, content).title.unwrap_or_else(|| {
+            match member.map(|m| m.member) {
+                Some(FamilyMember::Part(n)) => format!("{name} · Part {n}"),
+                Some(FamilyMember::History) => format!("{name} · History"),
+                None => name.clone(),
+            }
+        });
+        insert.push_str(&format!("title: {title}\n"));
+    }
+    if fm.body_start_offset == 0 {
+        content.insert_str(0, &format!("---\n{insert}---\n"));
+        return;
+    }
+    let mut header = String::new();
+    for line in content[..fm.body_start_offset].split_inclusive('\n') {
+        if let Some((field, _)) = line.split_once(':')
+            && ((stored != Some(name.as_str())
+                && field.trim_end().eq_ignore_ascii_case("projectName"))
+                || (replace_title && field.trim_end().eq_ignore_ascii_case("title")))
+        {
+            continue;
+        }
+        header.push_str(line);
+        if !insert.is_empty() {
+            header.push_str(&insert);
+            insert.clear();
+        }
+    }
+    content.replace_range(..fm.body_start_offset, &header);
 }
 
 /// The fact text of a body line, or `None` for structure (blank, heading, rule, comment-only).
@@ -139,6 +235,23 @@ fn clip(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_project_name_works_offline_without_changing_authored_fields() {
+        let path = "projects/stable-key/part-14.md";
+        let mut text = "---\ncustom: keep\ntitle: Rollout\n---\nContinued from: [Old](../stable-key.md)\n## Current\n- Verify offline.\n".to_owned();
+        name_project_page(path, &mut text, Some("Goat Desktop"));
+        let saved = text.clone();
+        name_project_page(path, &mut text, None);
+        assert_eq!(text, saved);
+        assert!(text.contains("custom: keep\ntitle: Rollout\n"));
+        let labels = derive_file_labels(path, &text);
+        assert_eq!(labels.title.as_deref(), Some("Rollout"));
+        assert_eq!(labels.subtitle.as_deref(), Some("Goat Desktop"));
+        assert_eq!(labels.summary.as_deref(), Some("Verify offline."));
+        name_project_page(path, &mut text, Some("Renamed"));
+        assert_eq!(text, saved.replace("Goat Desktop", "Renamed"));
+    }
 
     #[test]
     fn frontmatter_title_wins_unless_it_repeats_the_file_name() {

@@ -21,11 +21,11 @@ import {
   SelectValue,
 } from "./components/ui/select";
 import { Switch } from "./components/ui/switch";
-import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
+import { DEFAULT_MATH_RENDERING_ENABLED, updateClientSettings, useClientSettings } from "./hooks/useSettings";
 import type { GeneralClientSettings } from "./surfaces.types";
 
 export const DEFAULT_GENERAL_CLIENT_SETTINGS: GeneralClientSettings = {
-  mathRenderingEnabled: DEFAULT_CLIENT_SETTINGS.mathRenderingEnabled,
+  mathRenderingEnabled: DEFAULT_MATH_RENDERING_ENABLED,
   screenReaderAnnouncements: DEFAULT_CLIENT_SETTINGS.screenReaderAnnouncements,
   panelAnimationDurationMs: DEFAULT_CLIENT_SETTINGS.panelAnimationDurationMs,
   diffLayout: DEFAULT_CLIENT_SETTINGS.diffLayout,

@@ -8,6 +8,7 @@ import type { ChannelPlatform } from "./ChannelPlatform.ts";
 import type { ChannelScope } from "./ChannelScope.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SlackScopeReport } from "./SlackScopeReport.ts";
+import type { SlackToolOptIns } from "./SlackToolOptIns.ts";
 
 /**
  * Non-secret configuration and status snapshot for a multi-platform bot channel connection.
@@ -27,6 +28,10 @@ lastError?: string,
  * Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.
  */
 remoteRevokeWarning?: string,
+/**
+ * The saved Slack tool permissions. Other platforms and older hosts omit this field.
+ */
+slackToolOptIns?: SlackToolOptIns,
 /**
  * Slack only: the bot token's scopes against what GOAT uses ([crate::SlackScopeReport]);
  * absent while unknown and on other platforms.

@@ -194,7 +194,7 @@ pub struct OrchestratorMcpThreadSearchResult {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "read_nullable_thread_id"
+        deserialize_with = "crate::serde_util::present_nullable_thread_id"
     )]
     #[ts(optional)]
     #[schemars(with = "Option<ProjectText>")]

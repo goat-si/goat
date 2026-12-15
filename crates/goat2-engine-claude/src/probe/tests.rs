@@ -787,6 +787,18 @@ for line in sys.stdin:
             .any(|m| m.slug == "gateway/internal-1")
     );
     assert_eq!(gateway.model_routes, Some(BTreeMap::new()));
+    let live: Vec<_> = gateway
+        .probe
+        .models
+        .iter()
+        .filter(|m| m.supports_text_generation == Some(true))
+        .map(|m| m.slug.as_str())
+        .collect();
+    assert_eq!(live, ["gateway/internal-1"]);
+    assert_eq!(
+        foundry.probe.catalog_freshness,
+        Some(goat2_contracts::CatalogFreshness::CuratedFallback)
+    );
 
     // 5. `initialize` failure falls back cleanly to manifest_models and returns `None` routes
     // so previously cached Bedrock/Vertex routes are preserved across transient probe failures.
@@ -794,6 +806,10 @@ for line in sys.stdin:
     assert_eq!(fallback.probe.status, ServerProviderState::Ready);
     assert_eq!(fallback.probe.models.len(), base_count);
     assert_eq!(fallback.model_routes, None);
+    assert_eq!(
+        fallback.probe.catalog_freshness,
+        Some(goat2_contracts::CatalogFreshness::CuratedFallback)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,3 +1,4 @@
+import { projectRow, projectTree } from "./projectTree";
 import { useState, type FormEvent } from "react";
 import type { MemoryFileEntry } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
@@ -113,9 +114,18 @@ export function MemoryFileTree({
   );
   const [newPageName, setNewPageName] = useState("");
   const [entityKind, setEntityKind] = useState<string>("all");
-  const [firstEpisodicDefaultOpen, setFirstEpisodicDefaultOpen] = useState(true);
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
 
   const groups = groupMemoryFiles(files, scopeFilter ?? "all");
+
+  const { projects, loose } = projectTree(groups.find((group) => group.id === "projects")?.files ?? []);
+  const matches = query
+    ? groups.flatMap((group) => group.files).filter((file) =>
+        [file.title, file.subtitle, file.summary, file.path, projectRow(file, nowIso)?.primary]
+          .some((value) => value?.toLowerCase().includes(query)),
+      )
+    : [];
 
   const resolveGroupLabel = (groupId: string, fallback: string): string => {
     const key = GROUP_LABEL_KEYS[groupId];
@@ -145,7 +155,8 @@ export function MemoryFileTree({
   const renderFileRow = (file: MemoryFileEntry, prefix: string | null) => {
     const isSelected = selectedPath === file.path;
     const isTaxonomy = file.path === "TAXONOMY.md";
-    const label = memoryFileRowLabel(file, displayFileName(file.path, prefix));
+    const project = projectRow(file, nowIso);
+    const label = { ...memoryFileRowLabel(file, displayFileName(file.path, prefix)), ...project };
     return (
       <HintTooltip key={file.path} label={label.tooltip} side="right" describe>
         <button
@@ -222,7 +233,7 @@ export function MemoryFileTree({
                 data-memory-file-secondary=""
                 style={{
                   ...text(12, FAINT),
-                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  fontFamily: project ? "inherit" : "var(--font-mono, ui-monospace, monospace)",
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
@@ -254,7 +265,7 @@ export function MemoryFileTree({
                 fontVariantNumeric: "tabular-nums",
               }}
             >
-              {formatMemoryBytes(file.bytes)}
+              <span className={project ? "memory-project-size" : undefined}>{formatMemoryBytes(file.bytes)}</span>
             </span>
           </span>
         </button>
@@ -273,6 +284,18 @@ export function MemoryFileTree({
         minWidth: 0,
       }}
     >
+      {files.length > 0 ? (
+        <input type="search" className="memory-tree-filter" value={filter}
+          aria-label={webT("settings.memory.tree.filter")} placeholder={webT("settings.memory.tree.filter")}
+          onChange={(event) => setFilter(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && filter && !event.nativeEvent.isComposing) {
+              event.stopPropagation();
+              setFilter("");
+            }
+          }}
+        />
+      ) : null}
       {files.length === 0 ? (
         loading ? (
           <div
@@ -336,6 +359,11 @@ export function MemoryFileTree({
             ) : null}
           </div>
         )
+      ) : query ? (
+        <div className="memory-project-files">
+          {matches.length ? matches.map((file) => renderFileRow(file, null))
+            : <span style={text(12, MUTED)}>{webT("settings.memory.search.empty")}</span>}
+        </div>
       ) : groups.length === 0 ? (
         <div
           data-memory-tree-scope-empty=""
@@ -357,13 +385,7 @@ export function MemoryFileTree({
         groups.map((group) => {
           const isTopLevel = group.prefix === null;
           const folderKey = group.prefix ?? group.id;
-          const isOpen =
-            isTopLevel ||
-            expandedFolders.has(group.id) ||
-            (group.prefix !== null && expandedFolders.has(group.prefix)) ||
-            (group.id === "people" && ["people/", "companies/"].some((key) => expandedFolders.has(key))) ||
-            (group.id === "projects" && expandedFolders.has("work/")) ||
-            (group.id === "playbooks" && expandedFolders.has("agent/"));
+          const isOpen = isTopLevel || expandedFolders.has(group.id) || expandedFolders.has(folderKey);
           const hasConflicts = group.isConflictGroup && group.files.length > 0;
           const groupLabel = resolveGroupLabel(group.id, group.label);
           const entityKinds = ["person", "org", "school", "course", "service", "place", "other"] as const;
@@ -495,19 +517,10 @@ export function MemoryFileTree({
                     </div>
                   ) : null}
                   {episodicMonths !== null ? (
-                    episodicMonths.map((month, idx) => {
+                    episodicMonths.map((month) => {
                       const monthToggleKey = `episodic-month:${month.monthKey}`;
-                      const explicitlyOpen = expandedFolders.has(monthToggleKey);
-                      const isMonthOpen =
-                        explicitlyOpen || (idx === 0 && firstEpisodicDefaultOpen);
-                      const handleToggleMonth = () => {
-                        if (idx === 0 && firstEpisodicDefaultOpen && !explicitlyOpen) {
-                          setFirstEpisodicDefaultOpen(false);
-                          return;
-                        }
-                        if (idx === 0) setFirstEpisodicDefaultOpen(false);
-                        onToggleFolder(monthToggleKey);
-                      };
+                      const isMonthOpen = expandedFolders.has(monthToggleKey);
+                      const handleToggleMonth = () => onToggleFolder(monthToggleKey);
                       return (
                         <div
                           key={month.monthKey}
@@ -554,6 +567,29 @@ export function MemoryFileTree({
                         </div>
                       );
                     })
+                  ) : group.id === "projects" ? (
+                    <>
+                      {projects.map(({ prefix, name, members }) => {
+                        const open = expandedFolders.has(prefix);
+                        return (
+                          <div key={prefix} data-memory-project={prefix}>
+                            <button type="button" className="memory-tree-btn memory-project-toggle"
+                              aria-expanded={open} data-memory-folder-toggle={prefix}
+                              onClick={() => onToggleFolder(prefix)}>
+                              <Chevron open={open} />
+                              <span style={text(12, INK, 600)}>{name}</span>
+                              <span style={text(12, MUTED)}>{members.length}</span>
+                            </button>
+                            {open ? (
+                              <div className="memory-project-files">
+                                {members.map((file) => renderFileRow(file, prefix))}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      {loose.map((file) => renderFileRow(file, group.prefix))}
+                    </>
                   ) : group.id === "bots" ? (
                     Array.from(new Set(group.files.map((file) => file.path.split("/")[1]).filter((id): id is string => Boolean(id)))).map((botId) => {
                       const botPrefix = `bots/${botId}/`;

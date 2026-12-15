@@ -124,9 +124,16 @@ vi.mock("react-native-svg", () => ({
   ),
   Path: (props: { d?: string }) => <path d={props.d} />,
 }));
-vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
+vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}), withUniwind: <T,>(component: T) => component }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  useWindowDimensions: () => ({ width: 390 }),
+  StyleSheet: { absoluteFill: {} },
+  Easing: { linear: (value: number) => value },
+  useAnimatedValue: () => ({ setValue: () => {}, interpolate: () => 0 }),
+  Animated: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  Image: ({ source, style }: { source: { uri: string }; style: { borderRadius: number } }) =>
+    <img alt="" src={source.uri} data-radius={style.borderRadius} />,
   Alert: { alert: (...args: unknown[]) => mocks.alert(...args) },
   AppState: {
     get currentState() {
@@ -273,9 +280,22 @@ vi.mock("../goat-bot/useMobileGoatBotHomeMode", async () => ({
   mainBotChat: (await import("../goat-bot/mobilePoolOwner")).mainBotChat,
   useMobileGoatBotHomeMode: () => ({ botRef: mocks.homeBotRef }),
 }));
-vi.mock("../goat-bot/GoatBotFace", () => ({
-  GoatBotFace: () => <span data-testid="goat-bot-face" />,
-  GoatBotFaceAvatar: () => <span data-testid="goat-bot-avatar" />,
+vi.mock("react-native-reanimated", () => {
+  const chain = { duration: () => chain, reduceMotion: () => chain };
+  return {
+    default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+    FadeIn: chain, ReduceMotion: { System: "system" },
+  };
+});
+vi.mock("../../native/StackHeader", () => ({
+  NativeStackScreenOptions: ({ options }: { options: { headerTitle: () => ReactNode } }) =>
+    <header>{options.headerTitle()}</header>,
+}));
+vi.mock("../../connection/penHttpTunnel", () => ({ PEN_HTTP_HOST: "pen.invalid" }));
+vi.mock("../../lib/environmentMediaUri", () => ({
+  useEnvironmentMediaUri: (id: string, uri: string) => ({
+    uri: id ? uri.replace("http://pen.invalid", "file:///cache/" + id) : null,
+  }),
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
   useMobileBotRoster: () => mocks.roster,
@@ -298,6 +318,7 @@ vi.mock("../goat-bot/useKeptPerComputer", () => ({
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "req-" + ++mocks.uuidCount }));
 vi.mock("../goat-bot/useMobileGoatBotFace", () => ({
   useMobileGoatBotFace: () => ({ state: "idle" }),
+  useMobileGoatBotFaceMotion: () => null,
 }));
 vi.mock("../settings/settings-navigation", () => ({
   openSettings: (...args: unknown[]) => mocks.openSettings(...args),
@@ -328,6 +349,8 @@ vi.mock("./WorkspaceMuseDock", () => ({
   museDockBottomClearance: () => 120,
 }));
 
+const { GoatBotHeaderFace } = await import("../goat-bot/GoatBotFace");
+const { botProfileChanges } = await import("@goat2/client-runtime/state/channels");
 const { BotsTabScreen } = await import("./BotsTabScreen");
 const { resetFleetUiState, selectFleetMachine } = await import("../fleet/fleetModel");
 const { remoteMachineKey } = await import("../fleet/threadMachine");
@@ -459,6 +482,56 @@ describe("BotsTabScreen live production data", () => {
     mocks.inboxItems = [];
     mocks.threads = [];
     mocks.homeBotRef = null;
+  });
+
+  it("updates a mounted member row, pinned tile and chat title across photo edits and removal", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const environmentId = EnvironmentId.make("env-uuid-mac");
+    const base = { botId: "review", role: "member" as const, name: "Before", purpose: "Read",
+      environmentId, sessionThreadId: "review-chat", avatar: "bean", avatarImageUrl: null as string | null };
+    const draw = async (profile: Omit<typeof base, "avatar"> & { avatar: string | null }, pinned: boolean) => {
+      const others = ["first", "second"].map((botId) => ({
+        kind: "member" as const, profile: { botId, name: botId },
+      }));
+      const member = { kind: "member" as const, profile };
+      mocks.roster.bots = [{ kind: "main", profile: null }, ...(pinned ? [member, ...others] : [...others, member])];
+      await act(async () => root.render(<>
+        <BotsTabScreen onOpenAccountMenu={() => {}} />
+        <GoatBotHeaderFace activity={null} title={profile.name} emoji={profile.avatar}
+          avatarImageUrl={profile.avatarImageUrl} avatarEnvironmentId={environmentId}
+          avatarSessionThreadId={profile.sessionThreadId} />
+      </>));
+    };
+    const edit = (name: string, avatarImageUrl: string | null) => {
+      const draft = { name, avatar: "bean", purpose: name + " builds", avatarImageUrl };
+      return { ...base, ...botProfileChanges("edit", base, draft) };
+    };
+    const path = "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png";
+    const replacement = path.replace("0123", "abcd");
+    const row = () => host.querySelector('button[aria-label^="Open Review"]');
+    try {
+      await draw(base, false);
+      expect(host.querySelector("img")).toBeNull();
+      await draw(edit("Review", path), false);
+      await act(async () => { await import("../goat-bot/MobileBotAvatarImageBridge"); });
+      expect(row()?.textContent).toContain("Review builds");
+      expect(host.querySelector("header")?.textContent).toBe("Review");
+      expect(host.querySelector("header img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + path);
+      expect(row()?.querySelector("img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + path);
+      await draw(edit("Review", replacement), true);
+      expect(row()?.querySelector("img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement);
+      expect(host.querySelector("header img")?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement);
+      await draw({ ...edit("Review", replacement), sessionThreadId: "goat2-remote:studio%3A1:chat" }, true);
+      for (const img of [row()?.querySelector("img"), host.querySelector("header img")]) {
+        expect(img?.getAttribute("src")).toBe("file:///cache/env-uuid-mac" + replacement + "?machine=studio%3A1");
+      }
+      await draw(edit("Review", null), true);
+      expect(host.querySelector("img")).toBeNull();
+      expect([...row()!.querySelectorAll("path")].some((node) => node.getAttribute("d") === SHAPES.bean.body)).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it.each([false, true])("offers Home recovery with 8/10 online after a tab return (connected %s)", (connected) => {
@@ -728,12 +801,10 @@ describe("BotsTabScreen live production data", () => {
     ]);
     expect(host.querySelector('[data-testid="bots-needs-you-dot"]')).not.toBeNull();
     const needsYouOf = (name: string) =>
-      host
-        .querySelector('button[aria-label^="Open ' + name + '"] [data-needs-you]')
-        ?.getAttribute("data-needs-you");
-    expect(needsYouOf("Ops Bot")).toBe("true");
-    expect(needsYouOf("Docs Bot")).toBe("false");
-    expect(needsYouOf("Nightly Bot")).toBe("true");
+      host.querySelector('button[aria-label^="Open ' + name + '"] [data-testid="bots-needs-you-dot"]');
+    expect(needsYouOf("Ops Bot")).not.toBeNull();
+    expect(needsYouOf("Docs Bot")).toBeNull();
+    expect(needsYouOf("Nightly Bot")).not.toBeNull();
     expect(text).not.toContain("Fleet health");
     expect(text).not.toContain("Allow git push?");
     expect(text).not.toContain("Rotate the build cache?");

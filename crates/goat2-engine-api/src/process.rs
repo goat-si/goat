@@ -16,6 +16,7 @@ pub const HOST_RUNTIME_ENV_KEYS: &[&str] = &[
     "GOAT2_PASSKEY_BRIDGE_SOCKET",
     "GOAT2_PASSKEY_HELPER",
     "GOAT2_DATA_DIR",
+    "GOAT2_HOME",
     "GOAT2_HOST_PORT",
     "GOAT2_HOST_OWNER",
     "GOAT2_APP_OWNER_ID",
@@ -656,6 +657,7 @@ mod tests {
         for key in [
             "GOAT2_HOST_TOKEN",
             "GOAT2_DATA_DIR",
+            "GOAT2_HOME",
             "goat2_data_dir",
             "GOAT2_HOST_PORT",
             "GOAT2_HOST_OWNER",

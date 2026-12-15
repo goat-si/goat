@@ -420,7 +420,7 @@ pub fn request(
         default_dir: opts.data_dir.join("worktrees"),
         // Host settings (`worktreesDirectory`) arrive with lane E's settings slice.
         worktrees_directory: String::new(),
-        home: std::env::var_os("HOME").map(PathBuf::from),
+        home: goat2_engine_api::home::home_dir(),
         shell: super::setup_script::default_shell(),
         extras,
         resume,

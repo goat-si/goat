@@ -42,6 +42,7 @@ function BotSuggestionAvatar(props: {
         size={20}
         emoji={emoji}
         avatarImageUrl={bot.avatarImageUrl}
+        avatarSessionThreadId={bot.avatarSessionThreadId}
         avatarEnvironmentId={environmentId}
         imageCrop={bot.avatarCrop}
         accent={accent}

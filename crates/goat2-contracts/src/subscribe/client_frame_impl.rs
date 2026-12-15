@@ -261,6 +261,9 @@ impl ClientFrame {
             | Self::RemovePhones {
                 client_request_id, ..
             }
+            | Self::SetThreadParent {
+                client_request_id, ..
+            }
             | Self::RenameThread {
                 client_request_id, ..
             }

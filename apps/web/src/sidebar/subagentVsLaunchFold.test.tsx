@@ -152,6 +152,20 @@ afterEach(() => {
 });
 
 describe("GOAT 1 1:1 subagent vs thread.launch sidebar folding", () => {
+  it("limits visual indentation to four levels without dropping a deep active route", () => {
+    const cards: Record<string, Goat2SidebarCard> = {};
+    for (let i = 0; i <= 6; i++) {
+      cards["deep-" + i] = makeCard("deep-" + i, "Nested " + i, i, {
+        status: "running", organizedParentThreadId: i === 0 ? null : "deep-" + (i - 1),
+      });
+    }
+    const { container } = renderSidebar({ cards, activeThreadId: "deep-6" });
+    const groups = container.querySelectorAll("[data-launch-group] > ul");
+    expect(groups).toHaveLength(6);
+    expect([...groups].filter((group) => group.classList.contains("pl-3"))).toHaveLength(4);
+    expect(container.querySelector('[data-sidebar-row="goat2-local:deep-6"]')).toBeTruthy();
+  });
+
   it("folds twelve launched threads across machines, excludes six tasks, and switches layouts", () => {
     const owner = makeCard("bulk-owner", "Bulk owner", 0, { status: "running" });
     const cards: Record<string, Goat2SidebarCard> = { [owner.id]: owner };
@@ -653,4 +667,21 @@ it("keeps a snoozed child on the shelf when a hidden launcher releases it", asyn
   const { container } = renderSidebar({ cards: { launcher, child, other }, sidebarView: "projects", snoozedOpen: true });
   const rows = container.querySelectorAll("[data-projects-snoozed] [data-sidebar-row]");
   expect([...rows].map(row => row.getAttribute("data-sidebar-row"))).toEqual(["goat2-local:child", "goat2-local:other"]);
+});
+
+it("counts only visible display children after a top section hides a sibling in Projects", async () => {
+  const { DeferredTopSectionList } = await import("../orchestration/lazy.ts");
+  await DeferredTopSectionList.preload();
+  const owner = makeCard("owner", "Review", 0);
+  const shown = makeCard("shown", "Review tests", 1, { organizedParentThreadId: owner.id });
+  const hidden = makeCard("hidden", "Review docs", 2, { organizedParentThreadId: owner.id });
+  localStorage.setItem("goat2:sidebar:top-sections:v1", JSON.stringify({
+    sections: [{ id: "one", title: "Docs", collapsed: false, members: ["hidden"] }], hideInProjects: true,
+  }));
+  const { container } = renderSidebar({ cards: { owner, shown, hidden }, sidebarView: "projects" });
+  const summary = container.querySelector<HTMLButtonElement>("[data-launch-group] > button")!;
+  expect(summary.textContent).toBe("1 thread");
+  act(() => summary.click());
+  expect(container.querySelectorAll("[data-launch-group] [data-sidebar-row]")).toHaveLength(1);
+  expect(container.querySelector("[data-launch-more]")).toBeNull();
 });

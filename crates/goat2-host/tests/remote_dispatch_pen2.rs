@@ -8412,23 +8412,28 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE, MESH_CAP_REMOTE_STOP,
     };
     use tokio_tungstenite::tungstenite::Message;
-    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>);
+    struct OlderPeer(Arc<std::sync::atomic::AtomicUsize>, bool);
     #[async_trait]
     impl PeerDialer for OlderPeer {
         async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
             let (client, server) = tokio::io::duplex(1 << 16);
             let frames = self.0.clone();
+            let knows_organize = self.1;
             tokio::spawn(async move {
                 let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+                let mut capabilities = vec![
+                    MESH_CAP_REMOTE_DISPATCH.into(),
+                    MESH_CAP_REMOTE_SEND_MODE.into(),
+                    MESH_CAP_REMOTE_STOP.into(),
+                ];
+                if knows_organize {
+                    capabilities.push(goat2_host::ws::peer::MESH_CAP_REMOTE_ORGANIZE.into());
+                }
                 let hello = HostFrame::MeshHello {
                     hello: MeshHello {
                         protocol_version: 1,
                         min_protocol_version: 1,
-                        capabilities: vec![
-                            MESH_CAP_REMOTE_DISPATCH.into(),
-                            MESH_CAP_REMOTE_SEND_MODE.into(),
-                            MESH_CAP_REMOTE_STOP.into(),
-                        ],
+                        capabilities,
                         host_version: "test".into(),
                     },
                     machine: serde_json::from_value(
@@ -8440,8 +8445,21 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
                     .await
                     .unwrap();
                 while let Some(Ok(message)) = ws.next().await {
-                    if matches!(message, Message::Text(_)) {
+                    if let Message::Text(frame) = message {
                         frames.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let request: PeerRpcRequest = serde_json::from_str(&frame).unwrap();
+                        let refused = goat2_host::mcp::remote_dispatch::PeerRpcResponse::err(
+                            request.req_id,
+                            ErrorCode::InvalidRequest,
+                            "bad_frame",
+                            "unknown action",
+                            false,
+                        );
+                        ws.send(Message::Text(
+                            serde_json::to_string(&refused).unwrap().into(),
+                        ))
+                        .await
+                        .unwrap();
                     }
                 }
             });
@@ -8455,7 +8473,8 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
     }
     let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
-    a.host.set_peer_dialer(Arc::new(OlderPeer(frames.clone())));
+    a.host
+        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), false)));
     let (_, coord) = create_active_thread(
         &a.host,
         &a.fake,
@@ -8488,6 +8507,15 @@ async fn organize_on_an_older_peer_is_refused_before_sending() {
         0,
         "nothing was sent to the older peer"
     );
+    // Older enum, but a new enough host to advertise organize. A decoded refusal
+    // must be distinguishable from a lost response after an actual write.
+    a.host
+        .set_peer_dialer(Arc::new(OlderPeer(frames.clone(), true)));
+    let refused = surface_error(a.host.mcp().thread_organize(&coord, organize(serde_json::json!({
+        "action":"unparent", "threadId":"thr_remote", "host":"peer-b", "clientRequestId":"orgo-2"
+    }))).await);
+    assert_eq!(refused.reason, "remote_outdated", "{refused:?}");
+    assert_eq!(frames.load(std::sync::atomic::Ordering::SeqCst), 1);
     a.host.shutdown().await;
 }
 
@@ -8832,4 +8860,183 @@ async fn remote_thread_send_steers_followup_target_and_sends_steer_on_wire() {
         ]
     );
     sender.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_peer_checks_both_launch_bindings_before_replay() {
+    let (a, b) = linked_pair().await;
+    let (_, coord) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "coordinator",
+        "Coordinator",
+        RuntimeMode::Auto,
+    )
+    .await;
+    let (source, _) = remote_launch_running(&a, &b, &coord, "move-source").await;
+    let (owned, _) = remote_launch_running(&a, &b, &coord, "move-owned").await;
+    let (other, _) =
+        create_active_thread(&b.host, &b.fake, "other", "Other", RuntimeMode::Auto).await;
+    let (higher, _) = create_active_thread(
+        &b.host,
+        &b.fake,
+        "higher",
+        "Higher",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let call = async |args| a.host.mcp().thread_organize(&coord, organize(args)).await;
+    let move_to = |parent: &ThreadId, key: &str| {
+        serde_json::json!({
+            "action":"reparent", "host":"peer-b", "threadId":source, "parentThreadId":parent,
+            "clientRequestId":key
+        })
+    };
+    let clear = |id: &ThreadId, key: &str| {
+        serde_json::json!({
+            "action":"unparent", "host":"peer-b", "threadId":id, "clientRequestId":key
+        })
+    };
+    let denied = surface_error(call(move_to(&higher, "high")).await);
+    assert_eq!(denied.reason, "runtime_mode_escalation_denied");
+    let before = b.host.store().card(&source).unwrap();
+    let first = unwrap_ok(call(move_to(&other, "move")).await);
+    let moved = b.host.store().card(&source).unwrap();
+    assert_eq!(moved.organized_parent_thread_id, Some(Some(other.clone())));
+    assert_eq!(moved.launched_by, before.launched_by);
+    unwrap_ok(call(clear(&source, "clear-source")).await);
+    let replay = unwrap_ok(call(move_to(&other, "move")).await);
+    assert_eq!(replay["deduplicated"], true);
+    assert_eq!(replay["sequence"], first["sequence"]);
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(None)
+    );
+    let conflict = surface_error(call(move_to(&owned, "move")).await);
+    assert_eq!(conflict.reason, "idempotency_mismatch");
+
+    // Only the destination is outside the caller's launches. Even the receipt is now denied.
+    b.access.set_member_role("peer-a", PeerRole::Worker);
+    for args in [
+        move_to(&other, "move"),
+        move_to(&other, "fresh"),
+        clear(&other, "foreign"),
+    ] {
+        let denied = surface_error(call(args).await);
+        assert_eq!(denied.reason, "not_authorized", "{denied:?}");
+    }
+    // Give the destination a local root so tracing it never crosses machines.
+    unwrap_ok(call(clear(&owned, "clear-owned")).await);
+    unwrap_ok(call(move_to(&owned, "worker-move")).await);
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(owned))
+    );
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_rechecks_caller_after_history_wait() {
+    let (a, b) = linked_pair().await;
+    let (id, caller) = create_active_thread(
+        &a.host,
+        &a.fake,
+        "origin",
+        "Origin",
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (source, _) =
+        create_active_thread(&b.host, &b.fake, "source", "Source", RuntimeMode::Auto).await;
+    let (parent, _) =
+        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let before = b.host.store().card(&source).unwrap();
+    let pause = a
+        .host
+        .secrets_state()
+        .memory()
+        .send_fence_pause()
+        .await
+        .unwrap();
+    let args = organize(serde_json::json!({
+        "action":"reparent", "host":"peer-b", "threadId":source, "parentThreadId":parent,
+        "clientRequestId":"paused-move"
+    }));
+    let (reached, resume) = a
+        .host
+        .mesh_state()
+        .remote_dispatch()
+        .pause_at("before-reparent-history");
+    let mut moving = Box::pin(a.host.mcp().thread_organize(&caller, args));
+    tokio::select! {
+        result = &mut moving => panic!("sent before history check: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(10), reached) => ready.unwrap().unwrap(),
+    }
+    drop(resume);
+    // Poll through the released checkpoint into the actual policy wait.
+    assert!(futures_util::poll!(&mut moving).is_pending());
+    a.fake.finish_turn(&id, "finished during policy change");
+    wait_run_finished(&a.host, &id, &caller.run_id).await;
+    drop(pause);
+    let result = moving.await;
+    assert_eq!(
+        b.host.store().card(&source).unwrap().applied_seq,
+        before.applied_seq
+    );
+    assert_eq!(surface_error(result).reason, "no_active_run");
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn display_parent_ui_keys_are_scoped_to_each_trusted_peer() {
+    let b = make_peer("peer-b", &["peer-a", "peer-b", "peer-c"], manual_script()).await;
+    let (source, _) =
+        create_active_thread(&b.host, &b.fake, "child", "Child", RuntimeMode::Auto).await;
+    let (parent, _) =
+        create_active_thread(&b.host, &b.fake, "parent", "Parent", RuntimeMode::Auto).await;
+    let apply = async |node: &str, key: &str, target: Option<&ThreadId>| {
+        let peer = Peer {
+            node_id: node.into(),
+            name: node.into(),
+        };
+        let request = PeerRpcRequest {
+            brain_fence: None, req_id: key.into(),
+            body: serde_json::from_value(serde_json::json!({"op":"ui_thread_control","frame":{
+                "type":"set_thread_parent","reqId":"r","clientRequestId":key,"threadId":source,"parentThreadId":target
+            }})).unwrap(),
+        };
+        let result = WsHost::handle_peer_rpc_with_access(&b.host, &peer, request, &b.access).await;
+        assert!(result.ok, "{result:?}");
+    };
+    apply("peer-a", "move", Some(&parent)).await;
+    apply("peer-a", "clear", None).await;
+    apply("peer-a", "move", Some(&parent)).await;
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(None)
+    );
+    apply("peer-c", "move", Some(&parent)).await;
+    assert_eq!(
+        b.host
+            .store()
+            .card(&source)
+            .unwrap()
+            .organized_parent_thread_id,
+        Some(Some(parent))
+    );
+    b.host.shutdown().await;
 }

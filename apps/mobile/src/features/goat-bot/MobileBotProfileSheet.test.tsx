@@ -411,3 +411,18 @@ it("starts Edit from a name typed elsewhere and saves it, alone or with other ch
   await act(async () => save().click());
   expect(onSubmit).toHaveBeenLastCalledWith({ name: "Ada", purpose: "Watch the deploys." });
 });
+
+it("saves only the edited purpose when another client replaces the name and photo mid-edit", async () => {
+  const submit = vi.fn(async (_changes: object) => null);
+  await mount(submit);
+  await type("Purpose", "Check builds");
+  await act(async () => root?.render(
+    <SafeGTContext.Provider value={(s) => s}>
+      <MobileBotProfileSheet mode="edit" canSubmit onClose={vi.fn()} onSubmit={submit}
+        initial={{ ...initial, name: "Changed", avatarImageUrl: "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png" }}
+      />
+    </SafeGTContext.Provider>,
+  ));
+  await act(async () => save().click());
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ purpose: "Check builds" });
+});

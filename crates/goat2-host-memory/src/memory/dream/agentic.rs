@@ -442,7 +442,7 @@ pub(super) fn build_agentic_episodic_digests(
 /// secrets/PII, tombstones, L1 char budgets, and the claim-level diff gate, staging accepted edits
 /// in memory for Stage 3/4 transactional commit.
 pub struct DreamMemorySandbox {
-    service: Arc<MemoryService>,
+    pub(super) service: Arc<MemoryService>,
     tombstones: Vec<ForgetTombstone>,
     overlay: DreamStagingOverlay,
     telemetry: Mutex<AgenticRunTelemetry>,

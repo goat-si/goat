@@ -2418,3 +2418,128 @@ async fn outside_client_inbox_recovers_after_a_host_restart() {
     assert_eq!(failed["pending"], 0, "{failed}");
     running2.shutdown().await;
 }
+
+#[tokio::test]
+async fn display_parent_http_replay_is_caller_scoped_and_rechecks_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let client = reqwest::Client::new();
+    let (id, thread_token) =
+        start_thread_and_get_mcp_token(&running.host, &fake, "owner", dir.path()).await;
+    let (_, token, _) = create_client_token_cli(
+        dir.path(),
+        &["auth", "client", "create", "--label", "Organizer", "--json"],
+    );
+    let low = RuntimeMode::ApprovalRequired;
+    let child = create_thread(
+        &running.host,
+        "child",
+        "Child",
+        None,
+        dir.path(),
+        Some(low.clone()),
+    )
+    .await;
+    let parent = create_thread(
+        &running.host,
+        "parent",
+        "Parent",
+        None,
+        dir.path(),
+        Some(low.clone()),
+    )
+    .await;
+    let other = create_thread(&running.host, "other", "Other", None, dir.path(), Some(low)).await;
+    let call = async |grant: &str, args: Value| {
+        mcp_call(
+            &client,
+            &running.ready.mcp_url,
+            grant,
+            "thread.organize",
+            args,
+        )
+        .await
+    };
+    let read_parent = async |grant: &str, source: &ThreadId| {
+        let read = mcp_call(
+            &client,
+            &running.ready.mcp_url,
+            grant,
+            "thread.read",
+            json!({"threadId":source,"view":"summary"}),
+        )
+        .await;
+        assert_eq!(read["status"], "ok", "{read}");
+        read["value"]["card"]
+            .get("organizedParentThreadId")
+            .cloned()
+    };
+    assert_eq!(read_parent(&token, &child).await, None);
+    let move_to = |target: &ThreadId| {
+        json!({
+            "action":"reparent", "threadId":child, "parentThreadId":target, "clientRequestId":"move"
+        })
+    };
+    let own = json!({"action":"reparent","parentThreadId":parent,"clientRequestId":"move"});
+    let denied = call(&token, own.clone()).await;
+    assert_eq!(denied["error"]["reason"], "target_required", "{denied}");
+    let thread_move = call(&thread_token, own.clone()).await;
+    assert_eq!(thread_move["status"], "ok", "{thread_move}");
+    assert_eq!(read_parent(&thread_token, &id).await, Some(json!(parent)));
+    let denied = call(&thread_token, move_to(&other)).await;
+    assert_eq!(denied["error"]["reason"], "not_your_child", "{denied}");
+
+    // Same key, distinct caller. A later unparent must survive a replay of the first move.
+    let first = call(&token, move_to(&parent)).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    assert_eq!(read_parent(&token, &child).await, Some(json!(parent)));
+    let mismatch = call(&token, move_to(&other)).await;
+    assert_eq!(
+        mismatch["error"]["reason"], "idempotency_mismatch",
+        "{mismatch}"
+    );
+    let clear =
+        |id: &ThreadId| json!({"action":"unparent","threadId":id,"clientRequestId":"clear"});
+    for (grant, source, args, original) in [
+        (&token, &child, move_to(&parent), first),
+        (&thread_token, &id, own, thread_move),
+    ] {
+        let cleared = call(grant, clear(source)).await;
+        assert_eq!(cleared["status"], "ok", "{cleared}");
+        let replay = call(grant, args).await;
+        assert_eq!(
+            replay["value"]["sequence"], original["value"]["sequence"],
+            "{replay}"
+        );
+        assert_eq!(read_parent(grant, source).await, Some(Value::Null));
+    }
+    running
+        .host
+        .command(ClientFrame::ChangeThread {
+            machine: None,
+            interaction_mode: None,
+            req_id: "raise".into(),
+            client_request_id: "raise".into(),
+            thread_id: parent.clone(),
+            model_selection: None,
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+    for args in [move_to(&parent), clear(&parent)] {
+        let denied = call(&token, args).await;
+        assert_eq!(
+            denied["error"]["reason"], "runtime_mode_escalation_denied",
+            "{denied}"
+        );
+    }
+    running.shutdown().await;
+}

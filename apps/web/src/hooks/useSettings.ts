@@ -34,10 +34,18 @@ export const PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE =
   "This setting is saved on a server, and the hosted app is not anchored to one. Change it from the desktop app or from the server's own address.";
 
 const CLIENT_SETTINGS_KEY = "goat2:v1-client-settings";
+const MATH_RENDERING_VERSION = 1;
+export const DEFAULT_MATH_RENDERING_ENABLED = true;
+
 // GOAT 2 defaults over v1's (owner 2026-11-29, structure/71 O-5): thread notifications are on as banners out of the
 // box, sound off (v1 packages/contracts/src/settings.ts:278 defaults notificationMode to "off"). What they cover (needs
 // you by default, results opt-in) is GOAT 2's notifications/prefs.ts.
-const GOAT2_CLIENT_SETTINGS: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, language: "system", notificationMode: "notifications" };
+const GOAT2_CLIENT_SETTINGS: ClientSettings = {
+  ...DEFAULT_CLIENT_SETTINGS,
+  language: "system",
+  notificationMode: "notifications",
+  mathRenderingEnabled: DEFAULT_MATH_RENDERING_ENABLED,
+};
 const VALID_NOTIFICATION_MODES = new Set<string>(["off", "notifications", "sound", "notifications-and-sound"]);
 const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
 
@@ -45,19 +53,27 @@ function isValidNotificationMode(value: unknown): value is ClientSettings["notif
   return typeof value === "string" && VALID_NOTIFICATION_MODES.has(value);
 }
 
-function readStoredClientSettings(): ClientSettings {
+function readStoredClientSettings(fallback = GOAT2_CLIENT_SETTINGS): ClientSettings {
   try {
     const raw = window.localStorage.getItem(CLIENT_SETTINGS_KEY);
-    if (!raw) return GOAT2_CLIENT_SETTINGS;
+    if (!raw) return fallback;
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return GOAT2_CLIENT_SETTINGS;
-    const merged = { ...GOAT2_CLIENT_SETTINGS, ...(parsed as Partial<ClientSettings>) };
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return fallback;
+    // Earlier saves included the old false default even for unrelated edits. Only
+    // a snapshot saved under the new default can identify a subsequent opt-out.
+    const { mathRenderingVersion, ...stored } = parsed as Partial<ClientSettings> & {
+      mathRenderingVersion?: unknown;
+    };
+    const merged = { ...GOAT2_CLIENT_SETTINGS, ...stored };
+    if (mathRenderingVersion !== MATH_RENDERING_VERSION || typeof merged.mathRenderingEnabled !== "boolean") {
+      merged.mathRenderingEnabled = GOAT2_CLIENT_SETTINGS.mathRenderingEnabled;
+    }
     if (!isValidNotificationMode(merged.notificationMode)) {
       merged.notificationMode = GOAT2_CLIENT_SETTINGS.notificationMode;
     }
     return merged;
   } catch {
-    return GOAT2_CLIENT_SETTINGS;
+    return fallback;
   }
 }
 
@@ -111,9 +127,16 @@ export function updateClientSettings(patch: ClientSettingsPatch): Promise<boolea
   if ("notificationMode" in patch && !isValidNotificationMode(patch.notificationMode)) {
     return Promise.resolve(false);
   }
-  const next = { ...getClientSettingsSnapshot(), ...patch } as ClientSettings;
+  const current = getClientSettingsSnapshot();
+  // A different window may have changed the switch since this one hydrated.
+  const mathRenderingEnabled =
+    patch.mathRenderingEnabled ?? readStoredClientSettings(current).mathRenderingEnabled;
+  const next = { ...current, ...patch, mathRenderingEnabled } as ClientSettings;
   try {
-    window.localStorage.setItem(CLIENT_SETTINGS_KEY, JSON.stringify(next));
+    window.localStorage.setItem(
+      CLIENT_SETTINGS_KEY,
+      JSON.stringify({ ...next, mathRenderingVersion: MATH_RENDERING_VERSION }),
+    );
   } catch {
     toastManager.add({ type: "error", title: webT("settings.general.toast.notSaved"), description: webT("toast.settingDeviceFailed") });
     return Promise.resolve(false);

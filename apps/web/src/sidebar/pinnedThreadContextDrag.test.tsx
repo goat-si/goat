@@ -331,3 +331,89 @@ describe("pinned sidebar rows drag out of the list as thread context", () => {
   });
 });
 
+
+describe("sidebar display parents", () => {
+  const menuFor = async (title: string) => {
+    const row = rowOf(title);
+    act(() => {
+      row.dispatchEvent(new PointerEvent("pointerdown", { button: 2, bubbles: true }));
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    // The fallback menu starts accepting pointer clicks on its first layout frame.
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  };
+  const release = () => act(() => {
+    document.dispatchEvent(new PointerEvent("pointerup", { pointerId, clientX: 120, clientY: 20, bubbles: true }));
+  });
+  it("marks the parent during a plain drag, sends one edge and leaves pins in place", () => {
+    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const parent = rowOf("Pinned one");
+    drag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }], { release: false });
+    expect(parent.dataset.threadParentOver).toBe("true");
+    release();
+    expect(parent.dataset.threadParentOver).toBeUndefined();
+    expect(command.mock.calls).toEqual([[{ type: "set_thread_parent", threadId: "plain", parentThreadId: "pin-one" }]]);
+    expect(reorders).toEqual([]);
+  });
+
+  it("does not accept cross-machine drops or a cycle introduced after hover", () => {
+    const command = vi.spyOn(hostClient, "command");
+    const foreign = rowOf("Pinned remote");
+    drag(rowOf("Plain thread"), [{ x: 120, y: 100, over: foreign }]);
+    expect(foreign.dataset.threadParentOver).toBeUndefined();
+    const parent = rowOf("Pinned one");
+    drag(rowOf("Plain thread"), [{ x: 120, y: 20, over: parent }], { release: false });
+    expect(parent.dataset.threadParentOver).toBe("true");
+    mount({ cards: { "pin-one": { ...CARDS["pin-one"]!, organizedParentThreadId: "plain" } } });
+    release();
+    expect(parent.dataset.threadParentOver).toBeUndefined();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it.each(["peer-denied", "peer-b"])("checks operate access and scopes a remote move on %s", (nodeId) => {
+    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const machine = { nodeId, name: nodeId };
+    mount({ cards: { peer: card("peer", "Peer row", { machine }), other: card("other", "Other row", { machine }) } });
+    drag(rowOf("Peer row"), [{ x: 120, y: 80, over: rowOf("Other row") }]);
+    if (nodeId === "peer-denied") expect(command).not.toHaveBeenCalled();
+    else expect(command.mock.calls).toEqual([[{ type: "set_thread_parent", threadId: "peer", parentThreadId: "other", machine }]]);
+  });
+
+  it("searches only eligible same-machine rows and accepts the keyboard pick", async () => {
+    const command = vi.spyOn(hostClient, "command").mockResolvedValue({ type: "command_result", reqId: "move", ok: true });
+    const items = await menuFor("Plain thread");
+    expect(items.some((item) => item.textContent === "Move to top level")).toBe(false);
+    await act(async () => {
+      items.find((item) => item.textContent === "Move under thread…")!.click();
+      await import("./ThreadParentPicker.tsx");
+    });
+    const picker = document.querySelector<HTMLElement>("[data-thread-parent-picker]")!;
+    const input = picker.querySelector<HTMLInputElement>("input")!;
+    expect(picker.textContent).not.toContain("Pinned remote");
+    expect(picker.textContent).toContain("Pinned one");
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "TWO");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(picker.textContent).not.toContain("Pinned one");
+    expect(picker.textContent).toContain("Pinned two");
+    act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(command.mock.calls).toEqual([[{ type: "set_thread_parent", threadId: "plain", parentThreadId: "pin-two" }]]);
+    expect(picker.isConnected).toBe(false);
+  });
+
+  it("moves a launched row to the top in one pick and reports a refusal", async () => {
+    const onError = vi.fn();
+    const command = vi.spyOn(hostClient, "command").mockResolvedValue({
+      type: "command_result", reqId: "move", ok: false,
+      error: { code: "permission_denied", reason: "not_allowed", message: "Move denied", retryable: false },
+    });
+    mount({ cards: { plain: { ...CARDS.plain!, launchedBy: { kind: "launch", threadId: "missing" } } }, props: { onError } });
+    const items = await menuFor("Plain thread");
+    expect(items.some((item) => item.textContent === "Move under thread…")).toBe(true);
+    await act(async () => items.find((item) => item.textContent === "Move to top level")!.click());
+    expect(command.mock.calls).toEqual([[{ type: "set_thread_parent", threadId: "plain", parentThreadId: null }]]);
+    expect(onError).toHaveBeenCalledWith("Move denied");
+  });
+});

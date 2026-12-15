@@ -4,7 +4,63 @@ use super::*;
 use goat2_contracts::PromptSuggestion;
 use goat2_host_ports::push::{dismiss::Settle, ring::ring_for_lines};
 
+#[derive(Default)]
+pub(super) struct PublicationOrder {
+    pub(super) threads: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    display_moves: Mutex<()>,
+}
+
 impl Host {
+    /// Only moves take two publish locks. Always serialize moves first, then lock
+    /// destination before source so a competing archive, mode change or delete
+    /// cannot slip between the ancestry check and the single published append.
+    pub(super) fn commit_display_parent(
+        &self,
+        id: &ThreadId,
+        parent: Option<&ThreadId>,
+        source_ceiling: Option<&goat2_contracts::RuntimeMode>,
+        parent_ceiling: Option<&goat2_contracts::RuntimeMode>,
+    ) -> Result<u64, crate::api::Refusal> {
+        use crate::api::{Reason, Refusal, WsHost};
+        use crate::thread_actions::display_parent;
+        let _moving = self
+            .inner
+            .publish_order
+            .display_moves
+            .lock()
+            .map_err(|_| Refusal::new(Reason::Internal, "Display order unavailable."))?;
+        let store = &self.inner.store;
+        if store.card(id).is_none() || parent.is_some_and(|p| store.card(p).is_none()) {
+            return Err(display_parent::missing());
+        }
+        let machine = self.this_machine();
+        let target = parent.filter(|p| *p != id).map(|p| self.publish_order(p));
+        let _held = target
+            .as_ref()
+            .map(|lock| lock.lock())
+            .transpose()
+            .map_err(|_| Refusal::new(Reason::Internal, "Destination unavailable."))?;
+        let mut outcome = Err(display_parent::missing());
+        let written = self
+            .append_decided(id, |card| {
+                match display_parent::decide(
+                    card,
+                    parent,
+                    source_ceiling,
+                    parent_ceiling,
+                    machine.as_ref().map(|m| m.node_id.as_str()),
+                    |key| store.card(key),
+                ) {
+                    Ok(Some(change)) => return vec![LogEvent::ThreadChanged(Box::new(change))],
+                    Ok(None) => outcome = Ok(card.applied_seq),
+                    Err(error) => outcome = Err(error),
+                }
+                Vec::new()
+            })
+            .map_err(|error| Refusal::new(Reason::Internal, error.to_string()))?;
+        written.map_or(outcome, |appended| Ok(appended.card.applied_seq))
+    }
+
     /// Append and broadcast. Every log write goes through here.
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
         self.append_with(id, events, None, true)
@@ -321,6 +377,7 @@ impl Host {
     pub(super) fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
         self.inner
             .publish_order
+            .threads
             .lock()
             .expect("publish order")
             .entry(id.clone())

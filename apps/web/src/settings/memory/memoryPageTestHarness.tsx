@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { HostClient } from "../../host/client.ts";
 import { DEMO_NOW, demoWorld } from "../../host/demoWorld.ts";
 import { FakeHost } from "../../host/fakeHost.ts";
@@ -11,6 +11,13 @@ import type { CommandBody, HostFrame } from "../../host/wire.ts";
 import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
 
 export const cleanups: Array<() => void> = [];
+
+export function openProjects(container: HTMLElement) {
+  const toggle = container.querySelector<HTMLButtonElement>('[data-memory-folder-toggle="projects/"]');
+  expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+  act(() => toggle?.click());
+  expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+}
 
 async function renderV2ConnectedMemoryPage(options?: {
   readonly hasGitDir?: boolean;

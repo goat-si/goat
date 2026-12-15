@@ -196,9 +196,7 @@ pub async fn execute_ws_clone_with_cleanup(
     named: PathBuf,
 ) -> Result<(ProjectCloneResult, bool), (CloneError, bool)> {
     let policy = permit.policy.clone().unwrap_or_else(|| {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from);
+        let home = goat2_engine_api::home::host_home();
         let worktrees = crate::worktree::directory::managed_worktrees_directories(
             "",
             &[],

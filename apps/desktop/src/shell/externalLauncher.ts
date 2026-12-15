@@ -6,6 +6,8 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, readdir, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { desktopHome } from "../app/desktopChannel.ts";
 import * as nodePath from "node:path";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
@@ -619,7 +621,7 @@ export async function resolveEditorCommand(
     }
   }
 
-  const home = options.homeDirectory || env.HOME;
+  const home = options.homeDirectory || desktopHome(env, env.HOME ?? "", platform);
   const names = INSTALL_NAMES[editor.id] ?? [editor.label];
   const command = editor.commands[0];
   const jetbrains = editor.launchStyle === "line-column";
@@ -795,7 +797,7 @@ export interface DesktopExternalLauncher {
 export function createExternalLauncher(deps: ExternalLauncherDeps = {}): DesktopExternalLauncher {
   const platform = deps.platform ?? process.platform;
   const getEnv = deps.getEnv ?? (() => process.env);
-  const homeDirectory = deps.homeDirectory ?? process.env.HOME ?? "";
+  const homeDirectory = deps.homeDirectory ?? (platform === "win32" ? desktopHome(getEnv(), homedir(), platform) : process.env.HOME ?? "");
   const fs = deps.fs ?? defaultLauncherFs;
   const probeZed = deps.probeZed ?? defaultProbeZed;
   const spawnDetached = deps.spawnDetached ?? defaultSpawnDetached;

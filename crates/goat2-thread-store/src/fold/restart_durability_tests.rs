@@ -185,3 +185,42 @@ fn uncertain_accepted_and_pending_steers_share_one_hold() {
         1
     );
 }
+
+#[test]
+fn display_parent_survives_checkpoints_and_unrelated_changes_without_rewriting_lineage() {
+    use serde_json::json;
+
+    let (mut card, mut fold) = fixture();
+    let launch = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null});
+    card.launched_by = Some(serde_json::from_value(launch.clone()).unwrap());
+    let parent = card.parent.clone();
+    assert!(
+        serde_json::to_value(&card)
+            .unwrap()
+            .get("organizedParentThreadId")
+            .is_none()
+    );
+    for (seq, patch, expected) in [
+        (
+            2,
+            json!({"organizedParentThreadId":"new-parent"}),
+            json!("new-parent"),
+        ),
+        (3, json!({"title":"renamed"}), json!("new-parent")),
+        (4, json!({"organizedParentThreadId":null}), json!(null)),
+        (5, json!({"title":"again"}), json!(null)),
+    ] {
+        let change: ThreadChanged = serde_json::from_value(patch).unwrap();
+        event(
+            &mut card,
+            &mut fold,
+            seq,
+            LogEvent::ThreadChanged(Box::new(change)),
+        );
+        let saved = serde_json::to_value(&card).unwrap();
+        assert_eq!(saved.get("organizedParentThreadId"), Some(&expected));
+        assert_eq!(saved["launchedBy"], launch);
+        card = serde_json::from_value(saved).unwrap();
+        assert_eq!(card.parent, parent);
+    }
+}
