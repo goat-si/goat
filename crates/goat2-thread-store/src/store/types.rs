@@ -58,6 +58,9 @@ pub struct Faults {
     /// `create_thread`'s cleanup after an identity refusal cannot remove the empty log (as when
     /// another process holds it open).
     pub fail_create_cleanup: bool,
+    /// `compact_cold_thread`: stop after the blob pack is written and checked, before any loose
+    /// file is unlinked (as a crash there would).
+    pub stop_pack_before_unlink: bool,
 }
 
 pub(super) fn injected(what: &str) -> std::io::Error {

@@ -11,11 +11,15 @@ use goat2_contracts::limits::{
 use serde_json::Value;
 
 mod io;
+pub(crate) mod pack;
 #[cfg(test)]
 use io::read_bounded;
+pub(crate) use io::read_loose;
 pub use io::{read_blob, read_blob_bounded, write_blob};
 #[cfg(test)]
 mod bounded_tests;
+#[cfg(test)]
+mod pack_tests;
 #[cfg(test)]
 mod seal_tests;
 

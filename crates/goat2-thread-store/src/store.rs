@@ -24,6 +24,7 @@ use crate::log::{self, LOG_FILE, PendingRepair, Repair, Tail, TailError};
 use crate::segment;
 use crate::syncgroup::SyncGroup;
 
+mod cold;
 mod compact;
 mod create;
 mod file_identity;
@@ -38,6 +39,7 @@ mod rows;
 mod types;
 mod write;
 
+pub use cold::{ColdPolicy, ColdReport};
 pub use file_identity::*;
 use types::injected;
 pub use types::*;
@@ -121,6 +123,9 @@ struct Slot {
     hot_checkpoint_bytes: u64,
     /// A compaction of this thread is running (its compression happens without the thread lock).
     compacting: bool,
+    /// The thread's head (`appliedSeq`) when [Store::compact_cold_thread] last finished with it in
+    /// this process, so the background pass does not read the same cold thread again.
+    cold_seq: Option<u64>,
     /// The fold's native agent history (C5-8) is in memory. The index doc leaves it out to keep
     /// startup small, so a slot loaded from an index row restores it from card.json (or a replay)
     /// before it folds a line or writes its cache.
