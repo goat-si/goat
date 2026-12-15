@@ -323,16 +323,13 @@ impl BoardPeerError {
 
 /// A `board_call` the serving host has checked: the Pen-proved asker may dispatch here (`may_dispatch`)
 /// and this host launched `caller` on it (`launched`). Answers the caller, the partition it acts in,
-/// the tool path and its arguments, or the refusal to send back. `frozen`: the board belongs to a Hub
-/// bot whose writes are frozen here (a Hub move's cutover, or a Hub that handed its bots on), so a
-/// write is refused (retryable) and only reads pass.
+/// the tool path and its arguments, or the refusal to send back.
 pub fn admit_board_call(
     caller: ThreadId,
     call: BoardPeerCall,
     may_dispatch: bool,
     launched: bool,
     full_peer: bool,
-    frozen: bool,
 ) -> Result<(ThreadId, BoardTrustPartition, &'static str, Value), SurfaceResult> {
     let refuse =
         |code, reason: &str, message: &str| SurfaceResult::err(code, reason, message, false);
@@ -357,14 +354,6 @@ pub fn admit_board_call(
             ErrorCode::PermissionDenied,
             "not_authorized",
             "This machine did not launch that thread on the asking machine",
-        ));
-    }
-    if frozen && call.writes() {
-        return Err(SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "board_frozen",
-            "This board's Hub is moving; retry once the move ends",
-            true,
         ));
     }
     let (path, args) = call.into_args().map_err(|_| {

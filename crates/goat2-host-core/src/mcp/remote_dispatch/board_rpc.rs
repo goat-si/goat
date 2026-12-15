@@ -26,9 +26,9 @@ pub(super) async fn receive(
             let bot = owner
                 .and_then(|t| host.inner.store.card(&t))
                 .and_then(|c| c.bot_id);
-            let frozen = bot.is_some() && host.bot_runtime().bot_writes_frozen(host);
-            let service = host.board().service_dyn();
-            serve_board_call(service.as_ref(), t, call, dispatch, launched, full, frozen).await
+            let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));
+            let (service, checks) = (host.board().service_dyn(), (dispatch, launched, full));
+            serve_board_call(service.as_ref(), t, call, checks, hub_write).await
         }
         PeerRpcBody::BoardPushWake { wake } => {
             let thread = wake.thread_id.clone();

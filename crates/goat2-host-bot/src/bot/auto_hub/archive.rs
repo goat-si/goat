@@ -16,7 +16,7 @@ use crate::bot::{
 use crate::core::Host;
 use publication::{directory, publish, read};
 
-mod boards;
+pub(crate) mod boards;
 pub mod channels;
 mod history;
 mod ledger;

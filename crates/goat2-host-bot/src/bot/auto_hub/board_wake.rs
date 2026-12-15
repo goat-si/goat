@@ -6,16 +6,16 @@
 //! wake committed just before a crash is offered again, and one the receiver already has is answered
 //! as a duplicate there. Nothing long-polls over Pen 2.
 //!
-//! It lives with the Hub because the Hub decides which machine may wake for a Hub bot's board: while
-//! this machine's bot writes are frozen (a Hub move's cutover, or for good once it handed its bots on)
-//! those wakes stay held here, and each one carries the Hub generation it was sent under, so a
-//! receiver that has seen the successor refuses the old Hub's late wakes.
+//! It lives with the Hub because the Hub decides which machine may wake for a Hub bot's board: only
+//! the Ready Pool owner, and not while its bot writes are frozen (a move's cutover). Elsewhere those
+//! wakes stay held, and each one carries the Hub generation it was sent under, so a receiver that
+//! has seen the successor refuses an older Hub's late wakes.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use goat2_contracts::{BoardId, ThreadId};
+use goat2_contracts::{BoardId, PoolOwnerPhase, ThreadId};
 use goat2_host_core::mcp::remote_dispatch::{open_and_handshake_peer_rpc, rpc_round_trip};
 use goat2_host_peer::board_wake::{BoardWakeOutbox, DeadReason, OutboxEntry};
 use goat2_host_peer::peer::PeerCapability;
@@ -27,6 +27,7 @@ use goat2_host_ports::board::{BoardEffects, BoardStore as _, PostOutcome, Tombst
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::api::WsHost as _;
 use crate::core::Host;
 
 /// Longest pause between passes; a committed wake or mention starts one at once.
@@ -134,24 +135,33 @@ fn remote_children(host: &Host) -> Vec<Child> {
         .collect()
 }
 
-/// The Hub authority this machine sends a Hub bot's wakes under: its record's lineage and generation.
-async fn authority(host: &Host) -> Option<BoardWakeAuthority> {
-    if !super::enabled(host) {
-        return None;
+/// Whether this machine may wake for a Hub bot's board now, and the authority it sends under: with
+/// the automatic Hub, only the Ready Pool owner, under its cluster and generation (a machine that
+/// handed its bots on holds their wakes, since its old boards are copies); otherwise while its bot
+/// writes are not frozen.
+fn hub_authority(host: &Host) -> (bool, Option<BoardWakeAuthority>) {
+    if host.bot_runtime().bot_writes_frozen(host) {
+        return (false, None);
     }
-    let lineage = super::node(host).ok()?.lineage().clone();
-    let hub = super::state(host).await.ok()?;
-    let digest = Sha256::digest(format!("{}/{}", lineage.n, lineage.id).as_bytes());
-    Some(BoardWakeAuthority {
-        scope: format!("hub:{}", &format!("{digest:x}")[..32]),
-        generation: hub.generation,
-    })
+    if !super::enabled(host) {
+        return (true, None);
+    }
+    let me = host.this_machine().map(|m| m.node_id);
+    let owner = host.host_status().and_then(|s| s.pool_owner);
+    match owner {
+        Some(o) if o.phase == PoolOwnerPhase::Ready && Some(&o.node_id) == me.as_ref() => {
+            let digest = Sha256::digest(o.cluster_id.as_bytes());
+            let scope = format!("hub:{}", &format!("{digest:x}")[..32]);
+            let generation = o.generation;
+            (true, Some(BoardWakeAuthority { scope, generation }))
+        }
+        _ => (false, None),
+    }
 }
 
 /// One pass: offer what the boards still want, sweep, then send what is due.
 pub(crate) async fn pass(host: &Host) -> Result<(), String> {
-    let frozen = host.bot_runtime().bot_writes_frozen(host);
-    let authority = authority(host).await;
+    let (may_wake, authority) = hub_authority(host);
     let now = now_ms();
     let (mut offered, mut covered, mut wanted, mut held) = (
         Vec::new(),
@@ -167,7 +177,7 @@ pub(crate) async fn pass(host: &Host) -> Result<(), String> {
             .store()
             .card(&child.origin)
             .is_some_and(|c| c.bot_id.is_some());
-        if bot && frozen {
+        if bot && !may_wake {
             held.insert(child.board.clone());
         }
         let key = child.board.clone();
@@ -289,3 +299,7 @@ async fn send(host: &Host, outbox: &BoardWakeOutbox, entry: OutboxEntry) -> Resu
         .await
         .map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+#[path = "board_wake_tests.rs"]
+mod tests;

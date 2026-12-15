@@ -93,6 +93,8 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Opt
         {
             let mut line: Value = serde_json::from_slice(raw).map_err(|_| "corrupt Hub board")?;
             scrub(host, &mut line, false)?;
+            // The manifest is canonical (sorted keys), so the digest is over the sorted lines.
+            line.sort_all_objects();
             lines.push(line);
         }
         if lines.is_empty() {
@@ -224,3 +226,7 @@ impl Boards {
             .map_err(|_| "cannot keep moved board wake receipts".into())
     }
 }
+
+#[cfg(test)]
+#[path = "boards_tests.rs"]
+pub(crate) mod tests;
