@@ -76,6 +76,12 @@ for (const theme of ["light", "dark"] as const) {
     await expect(pause).toBeEnabled();
     await expect(stop).toBeEnabled();
     await expect(status.getByRole("status")).toHaveText("Persistence mode · Running");
+    // One banner, attached in the composer's banner dock (the Goal surface) and inside the composer's width.
+    await expect(status).toHaveCount(1);
+    await expect(composer.locator("[data-slot=composer-banner-attachment] [data-persistence-status]")).toBeVisible();
+    const [banner, box] = await Promise.all([status.boundingBox(), composer.boundingBox()]);
+    expect(banner!.x).toBeGreaterThanOrEqual(box!.x);
+    expect(banner!.x + banner!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
     await expect(toggle).toBeDisabled();
     await expect(indicator).toBeVisible();
     await expect(indicator).toHaveAttribute("data-persistence-indicator", "on");
