@@ -3,6 +3,7 @@ import type * as Socket from "effect/socket/Socket";
 import {
   remoteThreadOp,
   remoteThreadOpRefusal,
+  type BotProfile,
   type LiveViewInputAck,
   type LiveViewInputEvent,
   type MachineRef,
@@ -95,6 +96,78 @@ const uuid = () => {
   const s = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
   return `${s.slice(0,8)}-${s.slice(8,12)}-${s.slice(12,16)}-${s.slice(16,20)}-${s.slice(20)}`;
 };
+
+/** Bot provenance for one cards subscription. Concurrent answers can interleave on
+ * the socket. Keep only references to that stream's active rows until it closes. */
+export class CardsBotAnswer {
+  readonly rows = new Map<string, BotProfile>();
+  early = new WeakSet<BotProfile>();
+  private queued = new WeakSet<BotProfile>();
+  private catchup: HostFrame | undefined;
+  pending = 0;
+  live = false;
+  closed = false;
+
+  private readonly changed?: (answer: CardsBotAnswer) => void;
+  constructor(changed?: (answer: CardsBotAnswer) => void) {
+    if (changed) this.changed = changed;
+  }
+
+  private reset() {
+    this.rows.clear();
+    this.early = new WeakSet();
+    this.queued = new WeakSet();
+    this.catchup = undefined;
+    this.pending = 0;
+    this.live = false;
+  }
+
+  // Invalidate at ingress, before independent Effect queues can reorder status and cards.
+  readonly cards = (frame: HostFrame | null) => {
+    if (this.closed) return;
+    if (!frame || frame.type === "error") return this.close();
+    if (frame.type === "cards_reset" && !frame.machine) {
+      this.reset();
+    } else if (frame.type === "cards_caught_up" && !this.live) {
+      this.catchup ??= frame;
+      return;
+    } else if (frame.type === "bot_removed") {
+      this.rows.delete(frame.botId);
+    } else if (frame.type === "bot_changed") {
+      const bot = frame.bot;
+      if (!bot || typeof bot.botId !== "string" || bot.botId.length > 256 ||
+        (!this.rows.has(bot.botId) && this.rows.size >= 1024)) return this.close();
+      this.queued.add(bot);
+      this.pending++;
+      if (bot.archivedAt !== undefined) this.rows.delete(bot.botId);
+      else {
+        this.rows.set(bot.botId, bot);
+        if (!this.live) this.early.add(bot);
+      }
+    } else return;
+    this.changed?.(this);
+  };
+
+  applied(bot: BotProfile) {
+    if (!this.queued.delete(bot)) return;
+    this.pending--;
+    if (!this.pending) this.changed?.(this);
+  }
+
+  caughtUp(frame: HostFrame) {
+    if (frame !== this.catchup) return;
+    this.catchup = undefined;
+    this.live = true;
+    this.changed?.(this);
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.reset();
+    this.changed?.(this);
+  }
+}
 
 /** Scoped phone frame session. Correlation follows apps/web/src/host/client.ts; no reconnect or retries. */
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number; readonly hostNodeId?: string } = {}) => Effect.acquireRelease(Effect.sync(() => {

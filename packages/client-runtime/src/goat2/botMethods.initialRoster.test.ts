@@ -23,8 +23,9 @@ const main = {
 const member = { ...main, botId: "ops", sessionThreadId: "desk", role: "member", name: "Ops" };
 const flush = TestClock.adjust("1 millis");
 
-const setup = Effect.gen(function* () {
+const sessionSetup = Effect.gen(function* () {
   const cards = yield* Queue.unbounded<string>();
+  const local = yield* Queue.unbounded<string>();
   const statuses = yield* Queue.unbounded<string>();
   const host = makeHostDouble({
     command: () => ({ type: "command_result", ok: true, value: { inputId: "accepted" } }),
@@ -34,7 +35,7 @@ const setup = Effect.gen(function* () {
       subscribe_inbox: [{ type: "inbox", items: [] }],
     },
     onSend(frame) {
-      if (frame.type === "subscribe_cards") Queue.offerUnsafe(cards, frame.subId);
+      if (frame.type === "subscribe_cards") Queue.offerUnsafe(frame.includeRemote ? cards : local, frame.subId);
       if (frame.type === "subscribe_host_status") Queue.offerUnsafe(statuses, frame.subId);
     },
   });
@@ -68,7 +69,12 @@ const setup = Effect.gen(function* () {
   });
   const list = (expectedPoolOwner = expected) =>
     client[channels.listBots]({ expectedPoolOwner, includeDeleted: true }).pipe(Effect.forkScoped);
-  return { sync, changed: Queue.take(changes), client, host, open, status, statusId, list, ...yield* open };
+  return { sync, standalone: Queue.take(local), changed: Queue.take(changes), client, host, open, status, statusId, list };
+});
+
+const setup = Effect.gen(function* () {
+  const session = yield* sessionSetup;
+  return { ...session, ...yield* session.open };
 });
 
 it.effect("returns the complete direct Hub list while remote cards hold shell, legacy list and status", () =>
@@ -524,6 +530,204 @@ it.effect("a queued old catch-up cannot complete a reset that has only one row",
     yield* flush;
     expect(read.pollUnsafe()).toBeUndefined();
     bot(member);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()?._tag).toBe("Success");
+  }));
+
+function cardsFor(host: ReturnType<typeof makeHostDouble>) {
+  return host.sent.filter(frame => frame.type === "subscribe_cards");
+}
+
+for (const first of ["direct", "ordinary"]) {
+  it.effect(first + " standalone read shares one complete local answer with concurrent readers", () =>
+    Effect.gen(function* () {
+      const { host, status, list, client, standalone } = yield* sessionSetup;
+      status(owner);
+      const ordinary = client[channels.listBots]({}).pipe(Effect.forkScoped);
+      const one = yield* (first === "direct" ? list() : ordinary);
+      const two = yield* list();
+      const three = yield* (first === "direct" ? ordinary : list());
+      const subId = yield* standalone;
+      expect(cardsFor(host)).toEqual([expect.objectContaining({ after: null, includeRemote: false })]);
+      host.push({ type: "bot_changed", subId, bot: main });
+      host.push({ type: "bot_changed", subId, bot: member });
+      yield* flush;
+      expect(two.pollUnsafe()).toBeUndefined();
+      host.push({ type: "cards_caught_up", subId, cursor: { epoch: "a", cardSeq: 0 } });
+      yield* flush;
+      yield* TestClock.adjust("3 seconds");
+      for (const read of [one, two, three]) {
+        expect(read.pollUnsafe()?._tag).toBe("Success");
+        expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+      }
+      expect(cardsFor(host)).toHaveLength(1);
+      expect(host.sent.filter(f => f.type === "unsubscribe" && f.subId === subId)).toHaveLength(1);
+    }));
+}
+
+it.effect("an owner-only standalone call rejects partial and stale answers and can retry", () =>
+  Effect.gen(function* () {
+    const { list, host, status, standalone } = yield* sessionSetup;
+    status(owner);
+    for (const [index, rows] of [[main], [member], [main, member], [member, main]].entries()) {
+      const read = yield* list();
+      const subId = yield* standalone;
+      expect(cardsFor(host)).toHaveLength(index + 1);
+      for (const bot of rows) host.push({ type: "bot_changed", subId, bot });
+      if (index === 2) status({ ...owner, generation: "3" });
+      host.push({ type: "cards_caught_up", subId, cursor: { epoch: "a", cardSeq: 1 } });
+      yield* flush;
+      expect(read.pollUnsafe()?._tag).toBe(index === 3 ? "Success" : "Failure");
+      status(owner);
+    }
+  }));
+
+it.effect("a shell starting in the same turn owns the cards subscription", () =>
+  Effect.gen(function* () {
+    const { list, status, host, open, changed } = yield* sessionSetup;
+    status(owner);
+    const read = yield* list();
+    const { bot } = yield* open;
+    yield* flush;
+    expect(cardsFor(host)).toEqual([expect.objectContaining({ includeRemote: true })]);
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()?._tag).toBe("Success");
+  }));
+
+for (const survivor of ["first", "second"]) {
+  it.effect("the " + survivor + " overlapping shell remains usable when its peer closes", () =>
+    Effect.gen(function* () {
+      const first = yield* setup;
+      first.status(owner);
+      const pending = yield* first.list();
+      const second = yield* first.open;
+      const [keep, drop] = survivor === "first" ? [first, second] : [second, first];
+      keep.bot(main);
+      drop.bot(member);
+      yield* first.changed;
+      yield* first.changed;
+      yield* flush;
+      expect(pending.pollUnsafe()).toBeUndefined();
+      keep.bot({ ...member, name: "Current" });
+      yield* first.changed;
+      yield* flush;
+      expect(pending.pollUnsafe()?._tag).toBe("Success");
+      expect((yield* Fiber.join(pending)).bots[1]?.name).toBe("Current");
+      drop.bot({ ...main, name: "Retired" });
+      drop.caught();
+      yield* first.changed;
+      yield* Queue.take(first.sync);
+      yield* Fiber.interrupt(drop.shell);
+      keep.caught();
+      yield* Queue.take(first.sync);
+      const read = yield* first.list();
+      yield* flush;
+      expect(read.pollUnsafe()?._tag).toBe("Success");
+      expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["Hub", "Current"]);
+      expect(cardsFor(first.host)).toHaveLength(2);
+    }));
+}
+
+it.effect("concurrent owner-only readers share a fresh one-shot, including a canceled waiter", () =>
+  Effect.gen(function* () {
+    const { list, status, host, standalone } = yield* sessionSetup;
+    status(owner);
+    const first = yield* list();
+    const second = yield* list();
+    const canceled = yield* list();
+    const subId = yield* standalone;
+    expect(cardsFor(host)).toHaveLength(1);
+    yield* Fiber.interrupt(canceled);
+    host.push({ type: "bot_changed", subId, bot: main });
+    host.push({ type: "bot_changed", subId, bot: member });
+    host.push({ type: "cards_caught_up", subId, cursor: { epoch: "a", cardSeq: 1 } });
+    yield* flush;
+    expect((yield* Fiber.join(first)).bots).toHaveLength(2);
+    expect((yield* Fiber.join(second)).bots).toHaveLength(2);
+    expect(cardsFor(host)).toHaveLength(1);
+  }));
+
+it.effect("a delayed shell takes over a pending one-shot without trusting its partial answer", () =>
+  Effect.gen(function* () {
+    const { list, status, host, open, changed, standalone } = yield* sessionSetup;
+    status(owner);
+    const first = yield* list();
+    const second = yield* list();
+    const subId = yield* standalone;
+    host.push({ type: "bot_changed", subId, bot: main });
+    yield* changed;
+    const { bot } = yield* open;
+    bot(member);
+    yield* changed;
+    yield* flush;
+    expect(first.pollUnsafe()).toBeUndefined();
+    expect(second.pollUnsafe()).toBeUndefined();
+    expect(host.sent.some(f => f.type === "unsubscribe" && f.subId === subId)).toBe(true);
+    bot({ ...main, name: "Shell" });
+    yield* changed;
+    yield* flush;
+    for (const read of [first, second]) {
+      expect(read.pollUnsafe()?._tag).toBe("Success");
+      expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["Shell", "Ops"]);
+    }
+    expect(cardsFor(host)).toHaveLength(2);
+  }));
+
+it.effect("standalone owner reads discard timed-out and canceled answers", () =>
+  Effect.gen(function* () {
+    const { list, status, host, standalone } = yield* sessionSetup;
+    status(owner);
+    for (const action of ["timeout", "cancel", "refuse"]) {
+      const read = yield* list();
+      const subId = yield* standalone;
+      host.push({ type: "bot_changed", subId, bot: main });
+      host.push({ type: "bot_changed", subId, bot: member });
+      if (action === "cancel") yield* Fiber.interrupt(read);
+      else if (action === "timeout") yield* TestClock.adjust("3 seconds");
+      else host.push({ type: "error", subId, code: "not_available", message: "refused" });
+      expect((yield* Fiber.await(read))._tag).toBe("Failure");
+      expect(host.sent.some(f => f.type === "unsubscribe" && f.subId === subId)).toBe(true);
+    }
+    expect(cardsFor(host)).toHaveLength(3);
+  }));
+
+it.effect("a standalone answer cannot revive a mapping removed during the request", () =>
+  Effect.gen(function* () {
+    const { list, status, host, changed, standalone } = yield* sessionSetup;
+    status(owner);
+    const first = yield* list();
+    const subId = yield* standalone;
+    host.push({ type: "bot_changed", subId, bot: main });
+    host.push({ type: "bot_changed", subId, bot: member });
+    yield* changed;
+    yield* changed;
+    status({ ...owner, rosterRevision: "8", roster: { "a/goat": "mapped" } });
+    const newer = { ...expected, rosterRevision: "9" };
+    status({ ...owner, ...newer });
+    const second = yield* list(newer);
+    yield* flush;
+    host.push({ type: "cards_caught_up", subId, cursor: { epoch: "a", cardSeq: 1 } });
+    expect((yield* Fiber.await(first))._tag).toBe("Failure");
+    expect((yield* Fiber.await(second))._tag).toBe("Failure");
+    expect(cardsFor(host)).toHaveLength(1);
+  }));
+
+it.effect("a concurrently forked shell and owner list do not double-subscribe", () =>
+  Effect.gen(function* () {
+    const { list, status, host, open, changed } = yield* sessionSetup;
+    status(owner);
+    const read = yield* list();
+    const opening = yield* open.pipe(Effect.forkScoped);
+    const { bot } = yield* Fiber.join(opening);
+    expect(cardsFor(host)).toEqual([expect.objectContaining({ includeRemote: true })]);
+    bot(main);
+    bot(member);
+    yield* changed;
     yield* changed;
     yield* flush;
     expect(read.pollUnsafe()?._tag).toBe("Success");
