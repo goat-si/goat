@@ -503,6 +503,9 @@ var allowedProxyResponseHeaders = []string{
 	"Last-Modified",
 }
 
+// proxyWriteCancelHook runs at the start of a request's cancellation callback (tests only).
+var proxyWriteCancelHook func()
+
 func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -525,11 +528,28 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	stopProxyCancel := context.AfterFunc(p.ctx, cancel)
 	defer stopProxyCancel()
 	// A cancelled request (its owner retired, the proxy closed) must not stay in a write to a player that stopped
-	// reading: that would hold its stream slot. The deadline ends the write; a request that finishes on its own stops
-	// this first, so a kept-alive connection never inherits the deadline.
+	// reading: that would hold its stream slot. The deadline ends the write. endWriteCancel runs before this handler
+	// writes its own answer and before it returns: it stops the callback or, when the callback already started, waits
+	// for it and clears the deadline, so a kept-alive connection never carries it into the next request.
 	responses := http.NewResponseController(w)
-	stopWriteCancel := context.AfterFunc(reqCtx, func() { _ = responses.SetWriteDeadline(time.Now()) })
-	defer stopWriteCancel()
+	writeCancelled := make(chan struct{})
+	stopWriteCancel := context.AfterFunc(reqCtx, func() {
+		defer close(writeCancelled)
+		if hook := proxyWriteCancelHook; hook != nil {
+			hook()
+		}
+		_ = responses.SetWriteDeadline(time.Now())
+	})
+	var endOnce sync.Once
+	endWriteCancel := func() {
+		endOnce.Do(func() {
+			if !stopWriteCancel() {
+				<-writeCancelled
+				_ = responses.SetWriteDeadline(time.Time{})
+			}
+		})
+	}
+	defer endWriteCancel()
 
 	select {
 	case p.sem <- struct{}{}:
@@ -546,8 +566,14 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stream, err := p.dial(withOwnerDialFence(reqCtx, ownerDialFence{owner: route.owner, gen: route.ownerGen}), route.id, route.node, route.service, p.dialTimeout)
+	fence := ownerDialFence{owner: route.owner, gen: route.ownerGen}
+	stream, err := p.dial(withOwnerDialFence(reqCtx, fence), route.id, route.node, route.service, p.dialTimeout)
 	if err != nil {
+		if fence.Canceled() {
+			endWriteCancel()
+			http.Error(w, "Gone", http.StatusGone)
+			return
+		}
 		if reqCtx.Err() != nil {
 			return
 		}
@@ -565,6 +591,16 @@ func (p *MediaProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ifRange := r.Header.Get("If-Range"); ifRange != "" && !strings.ContainsAny(ifRange, "\r\n\x00") {
 		upHeaders.Set("If-Range", ifRange)
+	}
+
+	// The last check before the first upstream byte: a dial that came up after the retirement never sends its request.
+	if fence.Canceled() {
+		endWriteCancel()
+		http.Error(w, "Gone", http.StatusGone)
+		return
+	}
+	if reqCtx.Err() != nil {
+		return
 	}
 
 	upReq := &http.Request{

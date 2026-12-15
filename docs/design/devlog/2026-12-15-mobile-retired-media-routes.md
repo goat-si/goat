@@ -293,12 +293,31 @@ no P0; P1 #1, #4, #5 CLOSED; #2 and #3 OPEN; two new P1s. Fixed in b75a23c624, r
   files. Self-paired keys keep the old keys. Test: penHttpTunnel.test.ts "never deletes a self-paired file when a
   retired download of the same path fails" (red: hung to the 60 s test timeout).
 
-Windows that remain (no protocol or pen/mobile change in scope): a handshake already past the check before
-attempt.Dial may still send its first message until the sweep cancels the attempt, and pathrace never confirms that
-session, so the node opens no stream; a request already past startRequest may still write until the sweep stops its op
-and closes the session.
+Windows that remain (no protocol or pen/mobile change in scope; the round-2 review rated them P2): a handshake already
+past the check before attempt.Dial may send its first message until the sweep cancels the attempt; pathrace checks the
+fence before and after Confirm (pen/internal/pathrace/pathrace.go:483-501), so a confirmation already in progress when
+the commit lands can reach the wire, and the session is then closed before it is used; a request already past
+startRequest may write until the sweep stops its op and closes the session.
 
 Verification at b75a23c624 (lidge): go test -race -count=1 (goat-pen go) ok; 13 owner/proxy tests -race
 -test.count=50 -test.cpu=4 with 4 busy loops: 50/50 each; 6 mobile test files 121/121; tsc exit 0; discipline 0
 findings; full apps/mobile suite 10851 passed, 2 skipped, exit 0. Native Swift/Kotlin and exported Go APIs are unchanged since 29561d3c1c (its Android compile and bindings
 check stand).
+
+
+## Code review round 2: REJECT; fixes and narrow confirmation (2026-12-15)
+
+Round 2 (same reviewer) at b75a23c624: #2, stalled players and file deletion CLOSED; two P1s. Fixed red first:
+
+- #3, proxy first write: media_proxy.go serveHTTP now checks the route's generation after a successful dial and right
+  before upReq.Write, and a dial that failed because its owner was retired answers 410 (it answered an empty 200).
+  Test TestARetiredProxyDialNeverWritesItsRequest (red: "the player got 200, want 410").
+- New P1, the cancellation callback outlived the handler: its write deadline could hit the next response on a
+  kept-alive connection. endWriteCancel stops the callback or, when it already started, waits for it and clears the
+  deadline; it runs before the handler writes its own answer and before it returns. Test
+  TestACancelledRequestsWriteDeadlineNeverHitsTheNextResponse holds the callback (proxyWriteCancelHook, tests only)
+  until the self-paired request on the same connection is being served (red 5/5: "unexpected EOF").
+- P2s: the devlog's limit wording above; the test nopConn now ends its read on Close (no leaked goroutine).
+
+Verification: go test -race -count=1 (goat-pen go) ok; 15 owner/proxy tests -race -test.count=50 -test.cpu=4 with 4 busy
+loops: 50/50 each. Only media_proxy.go and tests changed since b75a23c624 (no exported API, native or JS change).

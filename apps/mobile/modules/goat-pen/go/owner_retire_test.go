@@ -612,18 +612,26 @@ func TestRetireAfterAcquireRefusesTheWrite(t *testing.T) {
 	waitFor(t, "the session to close", func() bool { return h.closedConns() == 1 })
 
 	// The last check is right before the first byte: a pooled connection of a retired pool refuses to start a request.
-	c := newTunnelConn(&fakeStream{Conn: nopConn{}})
+	c := newTunnelConn(&fakeStream{Conn: newNopConn()})
+	defer c.Close() // ends the idle watch's read
 	c.np = &nodePool{owner: lookupPenOwner(owner, false), ownerGen: g}
 	if err := c.startRequest(); !errors.Is(err, errOwnerRetired) {
 		t.Fatalf("startRequest on a retired pool = %v", err)
 	}
 }
 
-type nopConn struct{ net.Conn }
+// nopConn takes every write and blocks reads until it is closed.
+type nopConn struct {
+	net.Conn
+	done chan struct{}
+	once *sync.Once
+}
 
-func (nopConn) Read([]byte) (int, error)    { select {} }
+func newNopConn() nopConn { return nopConn{done: make(chan struct{}), once: &sync.Once{}} }
+
+func (c nopConn) Read([]byte) (int, error)  { <-c.done; return 0, io.EOF }
 func (nopConn) Write(p []byte) (int, error) { return len(p), nil }
-func (nopConn) Close() error                { return nil }
+func (c nopConn) Close() error              { c.once.Do(func() { close(c.done) }); return nil }
 
 // Two local players that stop reading hold both stream slots of the account's routes. Retiring the account frees them
 // at once, so self-paired playback is not blocked behind a write that never ends.
@@ -691,5 +699,157 @@ func TestRetireFreesTheSlotsOfPlayersThatStopReading(t *testing.T) {
 	resp.Body.Close()
 	if string(body) != "self" {
 		t.Fatalf("self-paired body %q", body)
+	}
+}
+
+// A proxy dial that comes up after the commit never writes its request: the generation is checked right before the
+// first upstream write, and the player gets 410.
+func TestARetiredProxyDialNeverWritesItsRequest(t *testing.T) {
+	idAcc, node := makeTestIdentityAndNode(t)
+	gate := make(chan struct{})
+	dialing := make(chan struct{}, 1)
+	var wrote atomic.Int32
+	dial := func(_ context.Context, _ *mobile.Identity, _ *mobile.Node, _ string, _ time.Duration) (io.ReadWriteCloser, error) {
+		dialing <- struct{}{}
+		<-gate
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				return
+			}
+			wrote.Add(1)
+			_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+		}()
+		return client, nil
+	}
+	proxy, err := newMediaProxyWithDialer(dial, 5*time.Second, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	owner := testOwner(t)
+	accURL, err := proxy.RegisterOwnedRoute(idAcc, node, "goat2", "/a.mp4", owner, PenOwnerGeneration(owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := make(chan int, 1)
+	go func() {
+		resp, err := http.Get(accURL)
+		if err != nil {
+			status <- -1
+			return
+		}
+		resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+	<-dialing
+	CommitPenOwnerRetirement(owner) // committed; the sweep has not run
+	close(gate)
+	if got := <-status; got != http.StatusGone {
+		t.Fatalf("the player got %d, want 410", got)
+	}
+	// discipline-allow: test-fixed-sleep Grace for an upstream write that should never come; the assertion is that none arrives.
+	time.Sleep(50 * time.Millisecond)
+	if n := wrote.Load(); n != 0 {
+		t.Fatalf("the retired key's request reached the node %d times", n)
+	}
+}
+
+// A request cancelled by the retirement must not leave its write deadline behind on a kept-alive player connection:
+// the next request on that connection (self-paired playback) gets its whole response. proxyWriteCancelHook holds the
+// cancellation callback so it runs after the handler would otherwise have returned.
+func TestACancelledRequestsWriteDeadlineNeverHitsTheNextResponse(t *testing.T) {
+	idAcc, node := makeTestIdentityAndNode(t)
+	idSelf, _ := makeTestIdentityAndNode(t)
+	selfDialing := make(chan struct{}, 1)
+	selfGo := make(chan struct{})
+	dial := func(ctx context.Context, id *mobile.Identity, _ *mobile.Node, _ string, _ time.Duration) (io.ReadWriteCloser, error) {
+		if id == idAcc {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		selfDialing <- struct{}{}
+		<-selfGo
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			if _, err := http.ReadRequest(bufio.NewReader(server)); err != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(server, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nself")
+		}()
+		return client, nil
+	}
+	proxy, err := newMediaProxyWithDialer(dial, 5*time.Second, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var held sync.Once
+	proxyWriteCancelHook = func() {
+		// Holds the first cancellation callback (the retired account request's) only.
+		held.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	defer func() { proxyWriteCancelHook = nil }()
+	owner := testOwner(t)
+	accURL, err := proxy.RegisterOwnedRoute(idAcc, node, "goat2", "/a.mp4", owner, PenOwnerGeneration(owner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfURL, err := proxy.RegisterRoute(idSelf, node, "goat2", "/a.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ua, _ := url.Parse(accURL)
+	us, _ := url.Parse(selfURL)
+	conn, err := net.Dial("tcp4", ua.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", ua.Path, ua.Host)
+	waitFor(t, "the account request to dial", func() bool {
+		proxy.mu.Lock()
+		defer proxy.mu.Unlock()
+		return len(proxy.streams) == 1
+	})
+	SweepPenOwner(owner, CommitPenOwnerRetirement(owner))
+	<-entered
+	_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", us.Path, us.Host)
+	// Without the join the account handler has returned and the self request is already being served: let the held
+	// callback run in the middle of it. With the join the self request starts only after the callback ran.
+	select {
+	case <-selfDialing:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	// discipline-allow: test-fixed-sleep Gives the released callback time to set its deadline before the self response is written.
+	time.Sleep(20 * time.Millisecond)
+	close(selfGo)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(conn)
+	first, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("the account response: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, first.Body)
+	first.Body.Close()
+	if first.StatusCode == http.StatusOK {
+		t.Fatal("the retired account request answered 200")
+	}
+	second, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("the self-paired response on the same connection was lost: %v", err)
+	}
+	body, err := io.ReadAll(second.Body)
+	second.Body.Close()
+	if err != nil || string(body) != "self" {
+		t.Fatalf("self-paired body %q, %v", body, err)
 	}
 }
