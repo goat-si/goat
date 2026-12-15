@@ -1,4 +1,4 @@
-import { nativeDollarTextMarkdown, nativeMathMarkdown } from "./nativeMathMarkdown";
+import { nativeDisplayMarkdown } from "./nativeDisplayMarkdown";
 import {
   GOAT_CONTEXT_CLIPBOARD_ATTRIBUTE,
   GOAT_CONTEXT_CLIPBOARD_UTI,
@@ -143,7 +143,7 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     fileEmbedLabel,
   ]);
   const displayMarkdown = useMemo(
-    () => (mathRenderingEnabled ? nativeMathMarkdown : nativeDollarTextMarkdown)(markdown),
+    () => nativeDisplayMarkdown(markdown, mathRenderingEnabled),
     [markdown, mathRenderingEnabled],
   );
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
@@ -360,7 +360,11 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
               preserveWindowsPaths: true,
             }}
             enableTaskListItemToggle={props.onTaskListItemPress !== undefined}
-            onTaskListItemPress={props.onTaskListItemPress}
+            onTaskListItemPress={
+              props.onTaskListItemPress
+                ? (event) => props.onTaskListItemPress?.({ ...event, mathRenderingEnabled })
+                : undefined
+            }
             enableCodeBlockWrapToggle
             spoilerOverlay="solid"
             onLinkPress={

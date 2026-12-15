@@ -19,6 +19,15 @@ function accepts(body: string, single: boolean, after: string): boolean {
     && !/^(?:loop|cxc-loop|goat:[\w-]+|[A-Z_][A-Z0-9_]+)(?:\s+[a-zA-Z]+)*$/.test(body));
 }
 
+// MD4C ends bracket math at the first backslash pair naming its closer (enrmrkd.c:3161). The
+// scan skips indented lines inside a display formula, so such a body can hold that closer.
+function bracketSafe(body: string, closer: string): boolean {
+  for (let i = 0; i + 1 < body.length; i += body[i] === "\\" ? 2 : 1) {
+    if (body[i] === "\\" && body[i + 1] === closer) return false;
+  }
+  return !/(?:^|[^\\])(?:\\\\)*\\$/.test(body);
+}
+
 function codePointBefore(text: string, index: number): string {
   const low = text.charCodeAt(index - 1);
   const pair = low >= 0xdc00 && low <= 0xdfff && /[\uD800-\uDBFF]/.test(text[index - 2] ?? "");
@@ -110,9 +119,13 @@ export function nativeMathMarkdown(source: string): string {
     if (!formula.mark.startsWith("$")) continue;
     const before = endsAt.get(formula.start)?.slice(-1) || codePointBefore(source, formula.start);
     const after = startsAt.get(formula.end)?.[0] ?? codePointAt(source, formula.end);
+    const single = formula.mark === "$";
+    const body = source.slice(formula.start + formula.open, formula.end - formula.close);
     // MD4C would miss "$x$는" or a dollar beside a joiner; bracket math has no flanking rule.
-    if ((before && !boundary.test(before)) || (after && !boundary.test(after))) {
-      const single = formula.mark === "$";
+    if (
+      ((before && !boundary.test(before)) || (after && !boundary.test(after))) &&
+      bracketSafe(body, single ? ")" : "]")
+    ) {
       edits.push(
         { start: formula.start, end: formula.start + formula.open, text: single ? "\\(" : "\\[" },
         { start: formula.end - formula.close, end: formula.end, text: single ? "\\)" : "\\]" },

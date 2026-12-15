@@ -15,8 +15,10 @@ type NativeNode = Awaited<ReturnType<typeof parseMarkdown>>;
 // The flags EnrichedMarkdownText passes on mobile.
 const MOBILE_FLAGS = { latexMath: true, admonitions: true, preserveWindowsPaths: true };
 
-function inline(node: NativeNode, showCode = false): string {
-  const children = (node.children ?? []).map((child) => inline(child, showCode)).join("");
+function inline(node: NativeNode, showCode = false, showMath = false): string {
+  const children = (node.children ?? [])
+    .map((child) => inline(child, showCode, showMath))
+    .join("");
   switch (node.type) {
     case "Code":
       return showCode ? `<code>${node.content ?? children}</code>` : (node.content ?? children);
@@ -31,7 +33,10 @@ function inline(node: NativeNode, showCode = false): string {
     case "Link":
       return `<a ${node.attributes?.url ?? ""}>${children}</a>`;
     case "LatexMathInline":
-      return `$${node.content ?? children}$`;
+      // Show typeset math apart from literal dollars when a test asks for it.
+      return showMath
+        ? `<m>${node.content ?? children}</m>`
+        : `$${node.content ?? children}$`;
     default:
       return node.content ?? children;
   }
@@ -303,6 +308,7 @@ async function displayed(markdown: string, latexMath = true) {
       latexMath,
     }),
     true,
+    true,
   );
 }
 
@@ -310,23 +316,23 @@ describe("Korean study notes with inline math (IMG_3409)", () => {
   it.each([
     [
       "다른 조건이 같을 때, 흑인이면 대출 거절의 **로그오즈가 +0.711 증가**하고, **오즈(승산)가 $e^{0.711} \\approx 2.04$배** 된다.",
-      "다른 조건이 같을 때, 흑인이면 대출 거절의 <b>로그오즈가 +0.711 증가</b>하고, <b>오즈(승산)가 $e^{0.711} \\approx 2.04$배</b> 된다.",
+      "다른 조건이 같을 때, 흑인이면 대출 거절의 <b>로그오즈가 +0.711 증가</b>하고, <b>오즈(승산)가 <m>e^{0.711} \\approx 2.04</m>배</b> 된다.",
     ],
     [
       "확률 $p$로 역산 안 하고 **로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)**를 그대로 뱉어 버려!",
-      "확률 $p$로 역산 안 하고 <b>로그오즈(Xb, 범위 $-\\infty \\sim +\\infty$)</b>를 그대로 뱉어 버려!",
+      "확률 <m>p</m>로 역산 안 하고 <b>로그오즈(Xb, 범위 <m>-\\infty \\sim +\\infty</m>)</b>를 그대로 뱉어 버려!",
     ],
     [
       "(참고: $-2.15$를 역산하면 $p = \\frac{e^{-2.15}}{1+e^{-2.15}} \\approx 0.104$, 즉 거절 확률 10.4%!)",
-      "(참고: $-2.15$를 역산하면 $p = \\frac{e^{-2.15}}{1+e^{-2.15}} \\approx 0.104$, 즉 거절 확률 10.4%!)",
+      "(참고: <m>-2.15</m>를 역산하면 <m>p = \\frac{e^{-2.15}}{1+e^{-2.15}} \\approx 0.104</m>, 즉 거절 확률 10.4%!)",
     ],
-    ["**확률 $p$**로 역산해서", "<b>확률 $p$</b>로 역산해서"],
-    ["확률$p$로 변수$X$의 평균$\\mu$와", "확률$p$로 변수$X$의 평균$\\mu$와"],
-    ["*확률 $p$*로 역산", "<i>확률 $p$</i>로 역산"],
-    ["> **확률 $p$**로 역산해서", "<b>확률 $p$</b>로 역산해서"],
-    ["**$p_i = a*b$**를 **합 $a+b=c$, $x \\sim y$**를", "<b>$p_i = a*b$</b>를 <b>합 $a+b=c$, $x \\sim y$</b>를"],
-    ["**$\\text{한글}$**로 **값 $x^2 = y_1$**은", "<b>$\\text{한글}$</b>로 <b>값 $x^2 = y_1$</b>은"],
-    ["한국어**$x$**입니다", "한국어<b>$x$</b>입니다"],
+    ["**확률 $p$**로 역산해서", "<b>확률 <m>p</m></b>로 역산해서"],
+    ["확률$p$로 변수$X$의 평균$\\mu$와", "확률<m>p</m>로 변수<m>X</m>의 평균<m>\\mu</m>와"],
+    ["*확률 $p$*로 역산", "<i>확률 <m>p</m></i>로 역산"],
+    ["> **확률 $p$**로 역산해서", "<b>확률 <m>p</m></b>로 역산해서"],
+    ["**$p_i = a*b$**를 **합 $a+b=c$, $x \\sim y$**를", "<b><m>p_i = a*b</m></b>를 <b>합 <m>a+b=c</m>, <m>x \\sim y</m></b>를"],
+    ["**$\\text{한글}$**로 **값 $x^2 = y_1$**은", "<b><m>\\text{한글}</m></b>로 <b>값 <m>x^2 = y_1</m></b>은"],
+    ["한국어**$x$**입니다", "한국어<b><m>x</m></b>입니다"],
   ])("typesets the formula and closes the emphasis: %s", async (markdown, expected) => {
     expect(await displayed(markdown)).toBe(expected);
   });
@@ -350,5 +356,21 @@ describe("Korean study notes with inline math (IMG_3409)", () => {
     const markdown = "확률 $p$로 **확률 $p$**로";
     expect(nativeDollarTextMarkdown(markdown)).not.toContain("\\(");
     expect(await displayed(markdown, false)).toBe("확률 $p$로 <b>확률 $p$</b>로");
+  });
+});
+
+describe("formulas that cross block or cell boundaries", () => {
+  it.each([
+    "**식 $$\nx\n- y\n$$**로",
+    "**식 $$\n    a \\] b\n$$**로",
+    "|a|b|\n|-|-|\n|__값 ($a|b$)__이|끝|",
+  ])("leaves the display copy as authored: %j", (markdown) => {
+    expect(nativeMathMarkdown(markdown)).toBe(markdown);
+  });
+
+  it("keeps a pipe inside a formula on one line", async () => {
+    expect(await displayed("**확률 $p$**로 **$a|b$**를")).toBe(
+      "<b>확률 <m>p</m></b>로 <b><m>a|b</m></b>를",
+    );
   });
 });

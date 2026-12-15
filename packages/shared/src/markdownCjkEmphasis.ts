@@ -170,7 +170,7 @@ const ESCAPABLE = /[!-\/:-@\[-`{-~]/;
 
 // Walk the block once in source order. A rejected block never publishes partial
 // edits. Skip over code even when it contains native marks (e.g. `IMG_3390~3392`).
-function blockEdits(source: string, block: Node): Edit[] {
+function blockEdits(source: string, block: Node, formulaEnds?: ReadonlyMap<number, number>): Edit[] {
   const start = block.position?.start.offset;
   const end = block.position?.end.offset;
   if (start === undefined || end === undefined) return [];
@@ -180,7 +180,7 @@ function blockEdits(source: string, block: Node): Edit[] {
   let depth = 0;
   let dollar = 0;
   let beforeFormula = 0;
-  const syntax = /[\\`$*|~=^_]/g;
+  const syntax = /[\\`$*|~=^_%]/g;
   const text = source.slice(start, end);
   let match: RegExpExecArray | null;
   while ((match = syntax.exec(text))) {
@@ -188,6 +188,12 @@ function blockEdits(source: string, block: Node): Edit[] {
     const codeEnd = ranges.codeEnds.get(i);
     if (codeEnd !== undefined) {
       syntax.lastIndex = codeEnd - start;
+      continue;
+    }
+    // A typeset formula is one atom. Its pipes stay visible to the table parser only.
+    const formulaEnd = formulaEnds?.get(i);
+    if (formulaEnd !== undefined) {
+      syntax.lastIndex = formulaEnd - start;
       continue;
     }
     const ch = source[i];
@@ -283,24 +289,33 @@ function needsRepair(source: string): boolean {
 }
 
 // MD4C reads a typeset formula as one punctuation-bounded atom and every other
-// dollar as text. Give remark the same view at the same offsets.
+// dollar as text. Give remark the same view at the same offsets. Pipes stay, so
+// table cells split where MD4C splits them. A formula over several lines keeps
+// its block syntax (a list or quote line inside it still counts) and its blocks
+// stay as authored.
 function maskFormulas(source: string, offset: number, formulas: ReadonlyArray<MarkdownFormula>) {
   const parts: string[] = [];
+  const multiline: Array<[number, number]> = [];
+  const ends = new Map<number, number>();
   let cursor = 0;
   for (const formula of formulas) {
     const start = formula.start - offset;
     const end = formula.end - offset;
     if (start < cursor || end > source.length || start + formula.open > end - formula.close) continue;
+    const body = source.slice(start + formula.open, end - formula.close);
+    const lines = /[\r\n]/.test(body);
+    if (lines) multiline.push([start, end]);
+    else ends.set(start, end);
     parts.push(
       source.slice(cursor, start).replaceAll("$", "%"),
       "%".repeat(formula.open),
-      source.slice(start + formula.open, end - formula.close).replace(/[^\s>]/g, "x"),
+      lines ? body : body.replace(/[^\s|]/g, "x"),
       "%".repeat(formula.close),
     );
     cursor = end;
   }
   parts.push(source.slice(cursor).replaceAll("$", "%"));
-  return parts.join("");
+  return { masked: parts.join(""), multiline, ends };
 }
 
 /**
@@ -315,12 +330,16 @@ export function commonMarkCjkEmphasisEdits(
 ): Edit[] {
   const offset = markdown.startsWith("\uFEFF") ? 1 : 0;
   const authored = markdown.slice(offset);
-  const source = formulas ? maskFormulas(authored, offset, formulas) : authored;
+  const mask = formulas ? maskFormulas(authored, offset, formulas) : undefined;
+  const source = mask ? mask.masked : authored;
   if (!needsRepair(source)) return [];
   const edits: Edit[] = [];
   const visit = (node: Node) => {
     if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
-      for (const edit of blockEdits(source, node)) {
+      const start = node.position?.start.offset ?? 0;
+      const end = node.position?.end.offset ?? source.length;
+      if (mask?.multiline.some(([from, to]) => from < end && to > start)) return;
+      for (const edit of blockEdits(source, node, mask?.ends)) {
         edits.push({ start: edit.start + offset, end: edit.end + offset, text: edit.text });
       }
     } else if ("children" in node) node.children.forEach(visit);

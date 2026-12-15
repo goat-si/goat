@@ -1,11 +1,11 @@
 import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import { beforeAll, expect, it } from "@effect/vitest";
 import { toggleNoteCheckbox } from "@goat2/client-runtime/notes";
-import { applyNoteCheckboxEvent, parsedNoteCheckboxes } from "./note-markdown";
+import { applyNoteCheckboxEvent, noteDisplayMarkdown, parsedNoteCheckboxes } from "./note-markdown";
 import createMd4cModule from "../../../node_modules/react-native-enriched-markdown/src/web/wasm/md4c.js";
 import type { ASTNode } from "../../../node_modules/react-native-enriched-markdown/src/web/types";
 
-let nativeTaskTexts: (markdown: string) => string[];
+let nativeTaskTexts: (markdown: string, latexMath?: boolean) => string[];
 let nativeTaskStates: (markdown: string) => boolean[];
 beforeAll(async () => {
   // The shipped WASM uses the same MD4CParser as both native clients.
@@ -19,7 +19,7 @@ beforeAll(async () => {
       content + (["Paragraph", "Heading", "TableRow", "ListItem"].includes(node.type) ? "\n" : "")
     );
   };
-  nativeTaskTexts = (markdown) => {
+  nativeTaskTexts = (markdown, latexMath = true) => {
     const texts: string[] = [];
     const visit = (node: ASTNode) => {
       if (node.type === "ListItem" && node.attributes?.isTask === "true") {
@@ -32,7 +32,7 @@ beforeAll(async () => {
       }
       node.children?.forEach(visit);
     };
-    visit(JSON.parse(String(parse(markdown, 0, 1, 0, 0, 0, 0, 0, 1))) as ASTNode);
+    visit(JSON.parse(String(parse(markdown, 0, latexMath ? 1 : 0, 0, 0, 0, 0, 0, 1))) as ASTNode);
     return texts;
   };
   nativeTaskStates = (markdown) => {
@@ -416,4 +416,18 @@ it("matches the actual native label when a linked task is left literal after ano
       source.replace(linked, linked.replace("[ ]", "[x]")),
     );
   }
+});
+
+it.each([true, false])("verifies a tap against the copy the note view drew (math %s)", (math) => {
+  // MD4C sees two tasks here and remark only the last; both labels read the same once the bold closes.
+  const hidden = "    a\n  2. [ ] **가격 $5(세금 포함)**를 확인\n\n- [ ] 가격 $5(세금 포함)를 확인";
+  const labels = nativeTaskTexts(noteDisplayMarkdown(hidden, math), math);
+  expect(labels).toHaveLength(2);
+  const event = { index: 0, checked: true, mathRenderingEnabled: math };
+  expect(applyNoteCheckboxEvent(hidden, { ...event, text: labels[0]! })).toBeNull();
+  const single = "- [ ] **가격 $5(세금 포함)**를 확인";
+  const label = nativeTaskTexts(noteDisplayMarkdown(single, math), math)[0]!;
+  expect(applyNoteCheckboxEvent(single, { ...event, text: label })).toBe(
+    single.replace("[ ]", "[x]"),
+  );
 });
