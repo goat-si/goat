@@ -1,24 +1,38 @@
 import { useState } from "react";
 
+interface SheetOrigin {
+  readonly ownerId: string;
+  readonly connectionKey: string;
+  readonly account: string | null;
+  readonly hadShell: boolean;
+}
+
 /**
- * Whether the chat stays drawn behind its own settings sheet. It holds from the moment the sheet
- * covers a live conversation until the sheet goes. A new connection key (generation, home or
- * account) or the conversation no longer being live while covered releases it, and it stays
- * released for the rest of that cover even if the conversation comes back.
+ * Only a focused, readable conversation can remain visible under its sheet. Remember its identity,
+ * never its messages. Once the cover is broken, a late reply cannot restore it without focus.
  */
-export function useGoatBotOwnSheetCover(covered: boolean, live: boolean, connectionKey: string | null): boolean {
-  const [cover, setCover] = useState<{ readonly key: string | null; readonly released: boolean } | null>(null);
-  if (!covered) {
-    if (cover !== null) setCover(null);
+export function useGoatBotOwnSheetCover(input: {
+  readonly focused: boolean;
+  readonly ownerId: string;
+  readonly coveringOwner: string | null;
+  readonly connectionKey: string | null;
+  readonly account: string | null;
+  readonly readable: boolean;
+  readonly hasShell: boolean;
+  readonly shellLive: boolean;
+}): boolean {
+  const [origin, setOrigin] = useState<SheetOrigin | null>(null);
+  const { focused, ownerId, coveringOwner, connectionKey, account, readable, hasShell, shellLive } = input;
+  const same = origin !== null && origin.ownerId === ownerId &&
+    origin.connectionKey === connectionKey && origin.account === account;
+  if (focused && readable && connectionKey !== null) {
+    if (!same || origin.hadShell !== hasShell) {
+      setOrigin({ ownerId, connectionKey, account, hadShell: hasShell });
+    }
     return false;
   }
-  if (cover === null) {
-    setCover({ key: connectionKey, released: !live });
-    return live;
-  }
-  if (!cover.released && (!live || cover.key !== connectionKey)) {
-    setCover({ key: cover.key, released: true });
-    return false;
-  }
-  return !cover.released;
+  if (!focused && readable && same && ownerId === coveringOwner &&
+    (!origin.hadShell || !shellLive || hasShell)) return true;
+  if (origin !== null) setOrigin(null);
+  return false;
 }

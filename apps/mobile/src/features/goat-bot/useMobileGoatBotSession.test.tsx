@@ -603,6 +603,8 @@ describe("mobile GOAT Bot session selection", () => {
 
 describe("mobile GOAT Bot activity", () => {
   function setup(worker: object) {
+    harness.environments = [environment("env")];
+    harness.botRef = bot(EnvironmentId.make("env"));
     harness.items = conversation(worker);
     harness.workerShell = { activityRunStatus: "preparing", pendingRuntimeRequest: null };
     harness.shellReads.length = 0;

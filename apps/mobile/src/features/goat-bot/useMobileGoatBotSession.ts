@@ -37,6 +37,7 @@ import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { couldBeBotNoReplyPlaceholderPrefix } from "@goat2/client/bot-notify-dedup";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
+import { AuthOrchestrationReadScope, sessionGrantsScope, type AuthSessionState } from "@goat2/contracts";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -196,7 +197,7 @@ function goat2HostShownKeys(
 }
 const NO_PERMISSION = Atom.make(false);
 const NO_CONNECTION = Atom.make(null);
-const NO_SESSION_STATE = Atom.make<AsyncResult.AsyncResult<unknown, unknown> | null>(null);
+const NO_SESSION_STATE = Atom.make<AsyncResult.AsyncResult<AuthSessionState, unknown> | null>(null);
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => {
@@ -884,14 +885,16 @@ export function useMobileGoatBotSession(
       : savedBot?.environmentId === environmentId && history.savedThreadId === savedBot?.threadId);
   const bot = refused ? null : (confirmedBot ?? (waitingForConfirmation ? history.bot : savedBot));
   // The bot's shell is also read under a sheet over the chat, so a deleted bot releases it there.
-  const shellWatched = visible || (ownSheet?.coveringOwner ?? null) !== null;
+  const sheetReadable = !!ownSheet && !!sessionStateResult && AsyncResult.isSuccess(sessionStateResult) &&
+    sessionGrantsScope(sessionStateResult.value, AuthOrchestrationReadScope);
+  const shellWatched = visible || (sheetReadable && ownSheet.coveringOwner !== null);
   const threadRef = useMemo(
     () => (shellWatched && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
     [shellWatched, bot],
   );
   const shell = useThreadShell(threadRef);
   const shellReadiness = useEnvironmentShellReadiness(
-    visible ? (bot?.environmentId ?? null) : null,
+    shellWatched ? (bot?.environmentId ?? null) : null,
   );
   const seenBot = useRef<string | null>(null);
   useEffect(() => {
@@ -941,12 +944,27 @@ export function useMobileGoatBotSession(
   const settingsOwnerId = goatBotSettingsOwnerId(
     ownSheet?.routeKey ?? "", target?.environmentId ?? null, target?.threadId ?? null, member?.botId,
   );
-  const behindOwnSheet = useGoatBotOwnSheetCover(
-    !visible && ownSheet?.coveringOwner === settingsOwnerId,
-    connectionKey !== null && canOperate && target !== null && (member === null || memberActive) &&
-      shell?.deletedAt == null,
-    connectionKey,
+  // Observe the displayed member or tab as well as the main bot. These are local shell reads.
+  const watchThread = visible || (sheetReadable && ownSheet.coveringOwner === settingsOwnerId);
+  const watchedEnvironment = watchThread ? target?.environmentId ?? null : null;
+  const watchedThread = watchThread ? target?.threadId ?? null : null;
+  const watchedRef = useMemo(
+    () => watchedEnvironment !== null && watchedThread !== null
+      ? scopeThreadRef(watchedEnvironment, watchedThread) : null,
+    [watchedEnvironment, watchedThread],
   );
+  const watchedShell = useThreadShell(watchedRef);
+  const behindOwnSheet = useGoatBotOwnSheetCover({
+    focused: visible,
+    ownerId: settingsOwnerId,
+    coveringOwner: ownSheet?.coveringOwner ?? null,
+    connectionKey,
+    account: home.account ?? null,
+    readable: sheetReadable && canOperate && target !== null && (member === null || memberActive) &&
+      shell?.deletedAt == null && watchedShell?.deletedAt == null,
+    hasShell: watchedShell !== null,
+    shellLive: shellReadiness.status === "live",
+  });
   const displayed = visible || behindOwnSheet;
   // The live roster already authorized the main preview. Let that same conversation paint
   // while the separate status check runs. Never substitute it for an action or outbox target.
@@ -963,15 +981,9 @@ export function useMobileGoatBotSession(
   // while a snapshot loads. Read for the same thread and lifetime as the items above.
   const historyEnvironmentId = displayed ? (target?.environmentId ?? null) : null;
   const historyThreadId = displayed ? (target?.threadId ?? null) : null;
-  const historyRef = useMemo(
-    () =>
-      historyEnvironmentId === null || historyThreadId === null
-        ? null
-        : scopeThreadRef(historyEnvironmentId, historyThreadId),
-    [historyEnvironmentId, historyThreadId],
-  );
+  const historyRef = displayed ? watchedRef : null;
   // The shown conversation's thread: its running turn and the provider that turn runs on.
-  const chatShell = useThreadShell(historyRef);
+  const chatShell = displayed ? watchedShell : null;
   const historyProjection = useResidentThreadProjection(historyRef);
   const chatActivityRun = useMemo(
     () =>
