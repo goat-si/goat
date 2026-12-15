@@ -9,3 +9,7 @@ Gate D-1 design against 4f6ac622f7ff220a2d9c3f48b9fdc251c012f131 (C4).
 - Verify with isolated Windows child regression before and after, conflicting values and empty/missing fallbacks, actual scratch writes, alias scrubbing, Desktop tests, touched-crate tests and Clippy, formatting, ratchets, discipline and exact-head independent review.
 
 NOT RUN: implementation gates pending design approval.
+
+## D-1 revision for Windows service compatibility
+
+The default changes which data dir qualifies for the unsuffixed scheduled task. Extend service/windows_data_dir.rs task enumeration to carry the registered name with its description. For a matching marked directory adopt only the literal goat2-host or its exact path-hashed name, refusing duplicate or unexpected identities. When the unsuffixed slot serves another folder, use the new folder's hashed name. Feed that same validated name through windows.rs dispatch (status/stop/reinstall), windows/update.rs, windows_stable.rs junction and service.rs task rendering including --service-unit. Preserve independent account, executable, arguments and directory ownership checks. No task moves or rewrites on discovery. Test both legacy unsuffixed and hashed identities, collisions, and rejection. This is solely compatibility for the change of default profile.
