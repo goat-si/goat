@@ -766,3 +766,151 @@ async fn retry_respects_a_scheduled_fallback_but_not_an_earlier_bubble() {
     assert_eq!(later.len(), 1);
     assert_eq!(later[0].event, event);
 }
+
+/// A queued message whose guard is waiting (no run yet), as [watch] leaves it.
+fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
+    let pending = Pending {
+        thread: thread.clone(),
+        accepted: Instant::now(),
+        run: None,
+        receipt: None,
+        lang: ReceiptLang::En,
+    };
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap()
+        .pending
+        .insert(input.clone(), pending.clone());
+    pending
+}
+
+/// A person's message waiting in the queue (no run).
+fn queued(input: &InputId) -> LogEvent {
+    LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+        input_id: input.clone(),
+        from: goat2_contracts::InputSource::User,
+        mode: goat2_contracts::InputMode::Followup,
+        text: "and another thing".into(),
+        attachments: vec![],
+        context_records: vec![],
+        client_request_id: format!("cid-{input}"),
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        kind: None,
+        source: None,
+        request_hash: None,
+        starts_run: false,
+        model_override: None,
+    })
+}
+
+fn cancel(input: &InputId) -> LogEvent {
+    LogEvent::InputChanged(goat2_contracts::InputChanged {
+        input_id: input.clone(),
+        text: None,
+        mode: None,
+        cancelled: Some(true),
+        position: None,
+        starts_run: None,
+    })
+}
+
+fn host_lines(host: &Host, thread: &ThreadId) -> Vec<String> {
+    host.store()
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            LogEvent::UserNotified(n) => Some(n.text),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn started_host() -> (tempfile::TempDir, Host, goat2_contracts::BotProfile) {
+    let (dir, host) = test_host();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let bot = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .unwrap();
+    (dir, host, bot)
+}
+
+/// A channel conversation of a bot (Telegram here) guards a person's message like the session:
+/// its cancel ends the guard too.
+#[tokio::test]
+async fn a_cancel_in_a_channel_conversation_ends_its_guard() {
+    let (_dir, host, bot) = started_host().await;
+    let thread = ThreadId::new(format!(
+        "{}c1",
+        goat2_contracts::TELEGRAM_CONVERSATION_THREAD_PREFIX
+    ));
+    host.store()
+        .create(
+            &thread,
+            goat2_contracts::ThreadCreated {
+                kind: goat2_contracts::ThreadKind::Bot,
+                bot_id: Some(bot.bot_id.clone()),
+                ..crate::test_store::created()
+            },
+        )
+        .unwrap();
+    let input = InputId::new("queued-in-channel");
+    host.append(&thread, vec![queued(&input)]).unwrap();
+    let snapshot = queued_guard(&host, &thread, &input);
+    host.append(&thread, vec![cancel(&input)]).unwrap();
+    assert_eq!(
+        commit(&host, &snapshot, &input, Source::Fallback, "line".into()),
+        Committed::Cancelled
+    );
+    assert!(host_lines(&host, &thread).is_empty());
+}
+
+/// The guard's line and the cancel race for the thread's publication order: the cancel holds it
+/// while the guard reaches its write. The line is decided inside that order, so it never lands
+/// after the cancel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_published_while_the_line_waits_ends_the_guard() {
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id.clone();
+    let input = InputId::new("queued-racing");
+    host.append(&thread, vec![queued(&input)]).unwrap();
+    let snapshot = queued_guard(&host, &thread, &input);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let canceller = {
+        let (host, thread, input) = (host.clone(), thread.clone(), input.clone());
+        tokio::task::spawn_blocking(move || {
+            host.append_decided(&thread, |_| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                vec![cancel(&input)]
+            })
+            .unwrap()
+        })
+    };
+    entered_rx.recv().unwrap();
+    let guard = {
+        let (host, input) = (host.clone(), input.clone());
+        tokio::task::spawn_blocking(move || {
+            commit(&host, &snapshot, &input, Source::Fallback, "line".into())
+        })
+    };
+    // discipline-allow: test-fixed-sleep lets the guard reach the publication order the cancel holds; too short only lets the old code pass, it never fails the fix
+    std::thread::sleep(Duration::from_millis(300));
+    release_tx.send(()).unwrap();
+    canceller.await.unwrap();
+    // Cancelled when the guard reached the order first; Stale when the observer task ended the
+    // guard first. Never a written line.
+    let result = guard.await.unwrap();
+    assert!(
+        matches!(result, Committed::Cancelled | Committed::Stale),
+        "{result:?}"
+    );
+    assert!(host_lines(&host, &thread).is_empty());
+}

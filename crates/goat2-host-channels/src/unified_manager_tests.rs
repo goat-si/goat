@@ -820,9 +820,12 @@ async fn slack_test_ping_probes_auth_test_and_fails_on_invalid_auth() {
     );
 }
 
-#[tokio::test]
-async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
-    let dir = tempfile::tempdir().unwrap();
+async fn discord_gateway_manager(
+    dir: &std::path::Path,
+) -> (
+    UnifiedBotChannelsManager,
+    mpsc::UnboundedReceiver<DiscordSendMessageRequest>,
+) {
     let gw_app = Router::new().route("/", get(|ws: WebSocketUpgrade| async move {
         ws.on_upgrade(|mut s| async move {
             let _ = s.send(AxumMsg::Text(json!({"op": 10, "d": {"heartbeat_interval": 45_000}}).to_string().into())).await;
@@ -837,10 +840,9 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
         })
     }));
     let gw_ws = spawn_router(gw_app).await.replacen("http://", "ws://", 1);
-    let (d_api, mut sent_rx) = RecordingDiscordApi::new(gw_ws);
-    let mgr = build_mgr(dir.path(), d_api, None, "http://127.0.0.1:1")
+    let (d_api, sent_rx) = RecordingDiscordApi::new(gw_ws);
+    let mgr = build_mgr(dir, d_api, None, "http://127.0.0.1:1")
         .with_outbox_flush_interval(Duration::from_millis(25));
-    let ctx = test_ctx();
 
     mgr.handle_op(
         BotChannelOp::ConfigureByob {
@@ -857,11 +859,19 @@ async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
                 ..Default::default()
             }),
         },
-        ctx.clone(),
+        test_ctx(),
     )
     .await
     .unwrap();
 
+    (mgr, sent_rx)
+}
+
+#[tokio::test]
+async fn byob_discord_gateway_e2e_inbound_and_outbox_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, mut sent_rx) = discord_gateway_manager(dir.path()).await;
+    let ctx = test_ctx();
     let (sink, mut inbound_rx) = MockSink::new(None);
     mgr.start(sink.clone());
 
@@ -4553,3 +4563,6 @@ async fn managed_telegram_frames_never_authorize_a_byob_bot_with_the_same_id() {
         }
     }
 }
+
+#[path = "hub_ingress_tests.rs"]
+mod hub_ingress;

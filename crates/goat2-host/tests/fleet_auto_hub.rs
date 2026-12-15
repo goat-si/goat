@@ -208,7 +208,9 @@ impl Desktop {
 }
 
 async fn describe(from: &Desktop, to: &str) -> Result<Value, String> {
-    fleet_hub_rpc(&from.host, to, json!({"kind":"describe"})).await
+    fleet_hub_rpc(&from.host, to, json!({"kind":"describe"}))
+        .await
+        .map(|(value, _)| value)
 }
 
 async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) -> PoolOwner {

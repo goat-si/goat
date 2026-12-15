@@ -1680,6 +1680,57 @@ async fn unbacked_promise_nudges_once_then_notices_and_resets() {
     eventually("new chain guard", || t.host.store().read_after(&id, 0).unwrap().iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id.starts_with("guard:fake-async-promise:"))).count() == 2).await;
 }
 
+/// A bot that registered a wait (`bot.wait_until`) and says it will report later keeps its word
+/// through the wait: the promise guard counts the bot's active waits, so it neither injects a
+/// "nothing is running" turn nor tells the person no watcher runs.
+#[tokio::test]
+async fn a_promise_backed_by_an_active_wait_is_not_nudged() {
+    use goat2_host::api::{BotWaitUntilArgs, WaitCondition};
+    let t = setup_quiet().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "wait-promise-1", "tell me when the file shows up").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let path = t.dir.path().join("arrives-later");
+    let result = t
+        .host
+        .mcp()
+        .bot_wait_until(
+            &me,
+            BotWaitUntilArgs {
+                condition: WaitCondition::FileExists {
+                    path: path.to_string_lossy().into_owned(),
+                },
+                ttl_seconds: None,
+                label: None,
+                client_request_id: Some("wait-promise-wait".into()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(result, SurfaceResult::Ok { ref value, .. } if value["state"] == "watching"),
+        "{result:?}"
+    );
+    t.fake.finish_turn(&id, "I'll check later.");
+    eventually("idle", || !running(&t, &id)).await;
+    // discipline-allow: test-fixed-sleep the assertion is that no guard turn follows the finished run in this window; no fake child, nothing it writes is read back
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let lines = t.host.store().read_after(&id, 0).unwrap();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputAccepted(i)
+            if i.client_request_id.starts_with("guard:fake-async-promise:"))),
+        "an active wait backs the promise: no guard turn"
+    );
+    assert!(
+        !notified(&t, &id)
+            .iter()
+            .any(|n| n.kind == NotifyKind::Notice),
+        "no 'nothing is running' notice while the wait runs"
+    );
+}
+
 #[tokio::test]
 async fn ack_first_then_result_and_no_second_ack() {
     let t = setup_quiet().await;
@@ -1919,6 +1970,69 @@ async fn without_steering_a_queued_message_gets_the_queued_line_at_20s() {
             .calls()
             .iter()
             .any(|c| matches!(c, FakeCall::Steer { .. }))
+    );
+}
+
+/// Live 20261215.1 (seq 6517-6520): a person's queued message to a bot was cancelled 4 s after it
+/// was accepted, and 16 s later its guard still wrote "I'll start on it as soon as I finish the one
+/// before it" for a message that will never run. A cancelled message gets no host line: not the
+/// 20 s line and not the 55 s line.
+#[tokio::test]
+async fn a_cancelled_queued_message_gets_no_host_line() {
+    let t = setup_steering_opts(false, |o| {
+        o.bot_guards.ack_after = Duration::from_millis(2_000);
+        o.bot_guards.fixed_after = Duration::from_millis(3_000);
+    })
+    .await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "c-1", "start the long thing").await;
+    eventually("running", || running(&t, &id)).await;
+    // Taken before the send: the guard's own clock starts inside it, never earlier.
+    let accepted = Instant::now();
+    say_default(&t, &id, "c-2", "and another thing").await;
+    let queued = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|l| match l.event {
+            LogEvent::InputAccepted(input) if input.client_request_id == "c-2" => {
+                Some(input.input_id)
+            }
+            _ => None,
+        })
+        .expect("c-2 accepted");
+    command(
+        &t,
+        serde_json::json!({"type":"cancel_queued", "reqId":"cancel-c-2",
+            "clientRequestId":"cancel-c-2", "threadId":id, "inputId":queued}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        accepted.elapsed() < Duration::from_millis(2_000),
+        "the cancel must land before the 20 s line is due for the test to mean anything"
+    );
+    assert!(
+        t.host
+            .store()
+            .read_after(&id, 0)
+            .unwrap()
+            .iter()
+            .any(|l| matches!(&l.event, LogEvent::InputChanged(c)
+                if c.input_id == queued && c.cancelled == Some(true))),
+        "the queued message is cancelled in the log"
+    );
+    // Past both the 20 s (2 s) and 55 s (3 s) lines of the cancelled message.
+    tokio::time::sleep_until((accepted + Duration::from_millis(3_800)).into()).await;
+    let lines: Vec<_> = notified(&t, &id)
+        .into_iter()
+        .filter(|n| n.run_id.is_none())
+        .collect();
+    assert!(
+        lines.is_empty(),
+        "no host line for a cancelled queued message: {lines:?}"
     );
 }
 

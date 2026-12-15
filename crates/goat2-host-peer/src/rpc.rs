@@ -95,6 +95,19 @@ pub fn valid_hub_request(value: &Value) -> bool {
             })
         && serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= FLEET_HUB_MAX_BYTES)
 }
+
+/// A Fleet Hub reply fits [FLEET_HUB_MAX_BYTES].
+pub fn hub_reply_bounded(value: &Value) -> bool {
+    serde_json::to_vec(value).is_ok_and(|b| b.len() <= FLEET_HUB_MAX_BYTES)
+}
+
+/// A non-empty string field with no surrounding whitespace (Fleet Hub scope facts).
+pub fn hub_text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)?
+        .as_str()
+        .filter(|s| !s.is_empty() && *s == s.trim())
+}
 pub use body::PeerRpcBody;
 use validation::deserialize_ui_thread_control;
 

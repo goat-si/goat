@@ -75,6 +75,43 @@ fn scrub(host: &Host, value: &mut Value, free: bool) -> ResultOf<()> {
     Ok(())
 }
 
+/// Only needed when a live probe found an older peer. Avoid exporting the
+/// entire history on each retry of an unprotected revision. A board created
+/// after admission is covered by the separate check of the sealed export.
+pub(in crate::bot::auto_hub) async fn required(host: &Host, roster: &Roster) -> ResultOf<bool> {
+    let (host, roster) = (host.clone(), roster.clone());
+    tokio::task::spawn_blocking(move || {
+        let bots: BTreeSet<_> = roster.values().map(BotId::new).collect();
+        for card in host.store().cards() {
+            let Some(id) = card.bot_id.as_ref().filter(|id| bots.contains(id)) else {
+                continue;
+            };
+            if card.machine.is_some() || card.kind != goat2_contracts::ThreadKind::Bot {
+                continue;
+            }
+            let owned = host.bot(id).is_some_and(|bot| bot.owns_chat(&card.id));
+            if !owned && !history::channel(&card.id) {
+                continue;
+            }
+            let Some(bytes) = scoped(&host.options().data_dir, &journal(&host, &card.id))? else {
+                continue;
+            };
+            if bytes.is_empty()
+                || (!bytes.contains(&b'\n')
+                    && serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).is_err())
+            {
+                continue;
+            }
+            if owned || channels::capture(&host, &card.id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|_| "Hub board lookup interrupted")?
+}
+
 /// The boards of `threads` (the moved conversations) and their wake state. None when they have none,
 /// so a move without boards keeps the manifest an older Hub reads.
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Option<Boards>> {
