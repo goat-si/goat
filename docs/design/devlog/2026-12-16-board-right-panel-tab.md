@@ -52,3 +52,14 @@ No ratchet or budget was raised.
 - P2, fix forward: under React StrictMode in development the visible-scoped ref is replayed once at mount, so its
   cleanup marks the board seen as of opening and releases (no) holds then; production builds do not replay refs, and
   the "new" divider is already pinned by that render.
+
+## After merging goat2 `a7875d58aa` (PR conflict in BoardOverview.test.tsx, resolved by keeping both tests)
+
+| state | goat2 a7875d58aa gzip | merged head gzip | ceiling |
+|---|---|---|---|
+| entry JS | 1,424,252 | 1,424,190 (-62) | 1,428,000 |
+| threads | 2,922,201 | 2,922,696 (+495) | 2,934,000 |
+| threads with a terminal drawer | 2,959,063 | 2,959,558 (+495) | 2,960,000 (442 B left) |
+
+Web unit failures on the merged head (`HostedBrowserWebview.agentActive`, `NewThreadToolbar` NEW-CHAT-MODEL-01,
+`BotVisualFollowUp`) fail the same way on goat2 `a7875d58aa`.
