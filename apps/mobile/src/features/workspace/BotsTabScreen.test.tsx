@@ -1639,6 +1639,27 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("drops a delayed tap after the structure changes and returns", () => {
+      mocks.nativeLinked = true;
+      setRoster(9);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const screen = renderBots();
+      const before = latest().model.epoch;
+      act(() => latest().onAction({ kind: "pin", botId: "bot-3", epoch: before }));
+      const pinned = latest();
+      act(() => pinned.onAction({ kind: "unpin", botId: "bot-3", epoch: pinned.model.epoch }));
+      // Same pins as at the start, a new generation: the tap made before the pin is stale.
+      expect(latest().model.rows.filter((row) => row.section === "pinned").map((row) => row.id)).toEqual([
+        "main", "bot-1", "bot-2",
+      ]);
+      expect(latest().model.epoch).not.toBe(before);
+      mocks.selectDetail.mockReset();
+      act(() => latest().onAction({ kind: "open", botId: "bot-4", epoch: before }));
+      expect(mocks.selectDetail).not.toHaveBeenCalled();
+      warn.mockRestore();
+      screen.unmount();
+    });
+
     it("refuses a pin past the six-bot cap even when the tap claims a free slot", () => {
       mocks.nativeLinked = true;
       setRoster(9);

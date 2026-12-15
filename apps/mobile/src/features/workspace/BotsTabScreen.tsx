@@ -97,6 +97,8 @@ function loadFleetSwitcherSheet(): ComponentType<FleetSwitcherSheetProps> {
 type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
 const sessionKey = rosterSessionKey;
+/** Keeps epoch tokens from one app session apart from another's. */
+const rosterEpochSession = Math.random().toString(36).slice(2);
 
 /** A roster entry's own conversation: its profile's, or the bot home's for a main bot without a profile. */
 function rosterSessionRef(
@@ -543,9 +545,10 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const moreLabel = showAllBots ? gt("Show less") : gt("Show more ({count})", { count: hiddenUnpinnedCount });
   // Native list unless this binary lacks it; the demo keeps its React Native showcase.
   const nativeRoster = !demoEnabled && goatBotRosterLinked();
-  // What a native tap may act on: it changes with the roster's structure, never with a status line or face.
-  // Native gets only an opaque token of it.
-  const rosterEpoch = rosterEpochToken(JSON.stringify([
+  // What a native tap may act on: a generation that advances on every change of the roster's structure (never
+  // with a status line or face), so a delayed tap from an earlier structure is dropped even if the structure
+  // returns to it. Native gets only the opaque token.
+  const structureKey = JSON.stringify([
     roster.environmentId,
     roster.poolRoute?.owner?.nodeId ?? null,
     pinnedEntries.map((item) => item.id),
@@ -553,7 +556,11 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     showAllBots,
     canPinMore,
     roster.error ?? null,
-  ]));
+  ]);
+  const [structure, setStructure] = useState({ key: structureKey, generation: 0 });
+  const generation = structure.key === structureKey ? structure.generation : structure.generation + 1;
+  if (structure.key !== structureKey) setStructure({ key: structureKey, generation });
+  const rosterEpoch = rosterEpochToken(`${rosterEpochSession}:${generation}`);
   const onRosterAction = (action: RosterActionEvent) => {
     const drop = (reason: string) => console.warn(`[bot-roster] dropped ${action.kind}: ${reason}`);
     if (action.epoch !== rosterEpoch) return drop("the roster changed");

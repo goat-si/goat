@@ -14,7 +14,7 @@ export function rosterSessionKey(ref: ScopedThreadRef): string {
 }
 
 /**
- * An opaque token for the roster's structure key: the native view gets this, never the key, so no computer,
+ * An opaque token for the roster's structure generation: the native view gets this, never the key, so no computer,
  * owner or error text crosses into native props. Two FNV-1a passes give 64 bits; equal keys give equal tokens.
  */
 export function rosterEpochToken(key: string): string {
