@@ -1,6 +1,6 @@
 import type { BotProfile, ChannelBotRef, EnvironmentId, ThreadId } from "@goat2/contracts";
 
-import { mobileBotOpenChats } from "../features/goat-bot/mobileBotChatTabs";
+import { mobileBotHasOneOpenChat } from "../features/goat-bot/mobileBotChatTabs";
 
 /**
  * Conversations being opened, held loaded until their screen subscribes. Selecting a thread or a
@@ -175,10 +175,6 @@ export interface GoatBotConversationReads<Route extends PreparedPoolRoute = Prep
   readonly canReadStandalone?: (environmentId: EnvironmentId) => boolean;
 }
 
-// The chat a bot screen shows can be a chat tab the person picked earlier in this app run, kept
-// where selection cannot read it; with other tabs open the shown conversation is unknown.
-const showsOneChat = (bot: BotProfile) => mobileBotOpenChats(bot).length === 1;
-
 /**
  * Passively resolved destination identity of a GOAT Bot route, derived independently of lease
  * eligibility so delayed-navigation guards cover multi-chat bots, task routes, B->C remaps,
@@ -288,7 +284,7 @@ export function goatBotConversation<Route extends PreparedPoolRoute = PreparedPo
     if (bots === null) return null;
     if (botId === undefined) {
       const main = bots.find((bot) => bot.role === "main" && bot.state !== "deleted");
-      if (main === undefined || !showsOneChat(main)) return null;
+      if (main === undefined || !mobileBotHasOneOpenChat(main)) return null;
       return {
         destination: "bot",
         environmentId: main.environmentId,
@@ -297,7 +293,7 @@ export function goatBotConversation<Route extends PreparedPoolRoute = PreparedPo
     }
     if (!reads.membersSupported(poolRoute.environmentId)) return null;
     const member = bots.find((bot) => bot.role === "member" && bot.botId === botId);
-    if (member === undefined || member.state === "deleted" || !showsOneChat(member)) return null;
+    if (member === undefined || member.state === "deleted" || !mobileBotHasOneOpenChat(member)) return null;
     return {
       destination: "bot",
       environmentId: member.environmentId,
@@ -310,7 +306,7 @@ export function goatBotConversation<Route extends PreparedPoolRoute = PreparedPo
     if (!botRef) return null;
     if (reads.canReadStandalone && !reads.canReadStandalone(botRef.environmentId)) return null;
     const main = reads.keptBots(botRef.environmentId)?.find((bot) => bot.role === "main");
-    if (main !== undefined && !showsOneChat(main)) return null;
+    if (main !== undefined && !mobileBotHasOneOpenChat(main)) return null;
     return {
       destination: "bot",
       environmentId: botRef.environmentId,
@@ -324,7 +320,7 @@ export function goatBotConversation<Route extends PreparedPoolRoute = PreparedPo
   const member = reads
     .keptBots(environmentId)
     ?.find((bot) => bot.role === "member" && bot.botId === botId);
-  if (member === undefined || member.state === "deleted" || !showsOneChat(member)) return null;
+  if (member === undefined || member.state === "deleted" || !mobileBotHasOneOpenChat(member)) return null;
   if (reads.canReadStandalone && !reads.canReadStandalone(member.environmentId)) return null;
   return {
     destination: "bot",

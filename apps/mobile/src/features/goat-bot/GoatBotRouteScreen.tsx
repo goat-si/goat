@@ -1,4 +1,5 @@
 import { mainBotChat } from "./mobilePoolOwner";
+import { mobileBotHasOneOpenChat } from "./mobileBotChatTabs";
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
@@ -52,14 +53,6 @@ const NO_HISTORY_STATUS = Atom.make<string>("live").pipe(
 const NO_HISTORY_ERROR = Atom.make<unknown>(null).pipe(
   Atom.withLabel("goat-bot-route-history-error:none"),
 );
-
-// With a second open chat the tab on screen is kept where this route cannot read it, as for
-// conversation leases (goatBotConversation), so no single history to wait for is known.
-const opensOneChat = (bot: {
-  readonly sessionThreadId: string;
-  readonly chatTabs?: ReadonlyArray<{ readonly threadId: string; readonly closedAt?: string }> | undefined;
-}) =>
-  !(bot.chatTabs ?? []).some((tab) => !tab.closedAt && tab.threadId !== bot.sessionThreadId);
 
 /**
  * Parks idle route warmups (the Thread route, the Notes group) while the shown chat's history is
@@ -178,7 +171,7 @@ export function GoatBotRouteScreen({
   const shownBot = mainChat ? main : member;
   useParkRouteWarmupsWhileHistoryArrives(
     ref,
-    focused && foreground && chatConnected && (shownBot === null || opensOneChat(shownBot)),
+    focused && foreground && chatConnected && (shownBot === null || mobileBotHasOneOpenChat(shownBot)),
     holdRouteWarmups,
   );
   // A member's chat marks its own conversation read, as the main chat does, so its roster row and
