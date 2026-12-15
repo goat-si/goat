@@ -116,7 +116,7 @@ func waitStored(t *testing.T, c *DirectAddrCache, nodeID string) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		c.mu.Lock()
-		asking := c.inflight[nodeID]
+		_, asking := c.inflight[nodeID]
 		c.mu.Unlock()
 		if !asking {
 			return
