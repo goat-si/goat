@@ -1771,6 +1771,24 @@ describe("BotsTabScreen live production data", () => {
       screen.unmount();
     });
 
+    it("does not park idle route work on an offline or unpaired Home with unknown capabilities", () => {
+      mocks.roster.membersUnknown = true;
+      mocks.roster.connected = false;
+      mocks.roster.environmentId = null;
+      const screen = renderBots();
+      try {
+        expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+        mocks.workspace.environments = [
+          { environmentId: "env-uuid-mac", environmentLabel: "Mac Studio", connectionState: "offline" },
+        ];
+        mocks.roster.environmentId = "env-uuid-mac";
+        screen.redraw();
+        expect(mocks.preloadPolicy).toHaveBeenLastCalledWith("GoatBot", false);
+      } finally {
+        screen.unmount();
+      }
+    });
+
     it("counts only real roster data as populated", () => {
       mocks.nativeLinked = true;
       mocks.workspace.environments = [

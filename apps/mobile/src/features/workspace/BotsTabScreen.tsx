@@ -430,11 +430,12 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const populated = roster.bots.some((entry) => entry.profile !== null);
-  const selectDetail = useSelectWorkspaceDetail(
-    "GoatBot",
-    onScreen && !demoEnabled && !populated && !roster.error &&
-      (roster.restoring || roster.waitingForRoster || roster.connecting || roster.membersUnknown),
-  );
+  const awaitingFirstRoster = onScreen && !demoEnabled && !populated && !roster.error &&
+    workspace.state?.networkStatus !== "offline" && (
+      roster.restoring || roster.connecting || workspace.state?.hasConnectingEnvironment === true ||
+      (roster.connected && (roster.waitingForRoster || roster.membersUnknown))
+    );
+  const selectDetail = useSelectWorkspaceDetail("GoatBot", awaitingFirstRoster);
   const nowMs = useVisibleNowMinuteMs(onScreen);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [showAllBots, setShowAllBots] = useState(false);
