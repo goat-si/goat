@@ -59,6 +59,11 @@ The Hub file refusal and the board capability needed new host-core lines, and `h
 
 ## Verification
 
-- RED to GREEN per fix as listed. Lead-run: #1 and #2 (`cargo test -p goat2-host --test bot_runtime <name>`). The workers ran the rest in their own worktrees, and the lead re-ran the crate suites on the combined branch (see the PR).
-- `cargo test -p goat2-host --test bot_runtime` on a loaded Mac (load 23-34 on 18 cores, three worker builds running): five existing timer tests fail intermittently (`wait_lines_follow_the_language_the_person_wrote_in`, `a_message_during_a_bot_turn_is_steered_in_when_the_engine_can`, `a_working_session_without_its_line_gets_the_20s_progress_line_only`, `an_ack_in_the_start_window_is_the_messages_receipt`, `each_message_keeps_its_own_receipt_timer`). They fail the same way with the three base bot files restored (5, 2, then 0 failures in three runs), so the cause is load, not this branch.
-- NOT RUN: packaged-app or cross-machine end-to-end with a real 20261215.1 binary (the Auto Hub tests model the old strict reader on the real OpenRaft fixture), live Slack/Discord/Telegram, CI (freeze: no `ci:*` labels), load proofs (never on this machine).
+Fresh local runs at `576cc413f60`. The last commit, `0f85281dcb0`, only folds a wrapper in the scheduler, so the scheduler suite, clippy and ratchets were rerun there.
+
+- `cargo test`: goat2-host-bot 300/0 failed; goat2-host-core 623/0 failed (1 ignored); goat2-host-scheduler 63/0 failed (again at 0f85281dcb0); goat2-host-channels 329+1+3/0 failed; goat2-host-peer 78/0 failed; goat2-host-ports 364+1/0 failed; goat2-host `--test fleet_auto_hub` 1/0 failed.
+- `cargo test -p goat2-host --test bot_runtime`: 110/113 on a loaded Mac (load 15-49 on 18 cores). The three failures are timing tests that also fail on base under load: `a_message_during_a_bot_turn_is_steered_in_when_the_engine_can`, `wait_lines_follow_the_language_the_person_wrote_in` and `a_guard_line_never_goes_out_for_a_run_the_message_left`. For the last, which runs next to the guard code changed here, base and branch test binaries were run alternately under the same load: base failed 2/25, branch 0/25. Every new bot_runtime test passes on repeat runs.
+- `cargo clippy -p goat2-host-bot -p goat2-host-core -p goat2-host-scheduler -p goat2-host-channels -p goat2-host-peer -p goat2-host-ports -p goat2-host --all-targets -- -D warnings`: clean. `cargo fmt --all --check`: clean.
+- `pnpm check:ratchets`: pass, including `host-core-src-lines` and `rust-file-lines-over-1000` at 0f85281dcb0. `scripts/check-layers.py`: 0 violations. `scripts/check-discipline.ts de5ec10b87c HEAD`: 0 findings. `git diff --check`: clean.
+
+NOT RUN: CI (release freeze, no `ci:*` labels added), packaged-app or cross-machine end-to-end with a real 20261215.1 binary (the Auto Hub tests model the old strict reader on the real OpenRaft fixture), live Slack/Discord/Telegram, load proofs (never on this machine).
