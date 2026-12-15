@@ -216,3 +216,28 @@ async fn solo_must_drain_and_verify_the_exact_seal_before_retirement() {
     host.shutdown().await;
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn auto_hub_writer_waits_out_exclusive_seal_then_rechecks_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        crate::core::HostOptions::new(
+            dir.path().to_owned(),
+            0,
+            "fixture".into(),
+            "/local-only".into(),
+        ),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let g = gates(&host).unwrap();
+    let seal = g.writes.try_write().unwrap();
+    let mut writer = std::pin::pin!(begin(&host));
+    assert!(futures_util::poll!(&mut writer).is_pending());
+    drop(seal);
+    assert!(matches!(writer.await, Err(e) if e == "inactive Hub"));
+    host.shutdown().await;
+}

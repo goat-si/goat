@@ -1303,6 +1303,15 @@ async fn assigned_member_never_reverts_to_an_unfenced_local_bot_on_restart() {
 
 #[tokio::test]
 async fn auto_hub_owner_accepts_messages_while_three_voters_lack_replica_rpc() {
+    three_voters(false).await;
+}
+
+#[tokio::test]
+async fn auto_hub_follower_owner_can_write_without_the_leaders_application_rpc() {
+    three_voters(true).await;
+}
+
+async fn three_voters(move_leader: bool) {
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
     let mut dirs = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
@@ -1324,7 +1333,7 @@ async fn auto_hub_owner_accepts_messages_while_three_voters_lack_replica_rpc() {
         dirs.push(dir);
     }
     let owner = &hosts["first"];
-    crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, async |text| {
+    crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, move_leader, async |text| {
         talk_to_main(owner, text).await;
         assert!(said(&log(owner, &main_of(owner).unwrap()), text));
     })

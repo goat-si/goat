@@ -187,6 +187,7 @@ pub(crate) async fn move_home(a: &Host, b: &Host) {
 /// Keep Raft delivery up while the application protocol is unavailable.
 pub(crate) async fn with_unavailable_replicas(
     hosts: &BTreeMap<String, Host>,
+    move_leader: bool,
     exercise: impl AsyncFn(&'static str),
 ) {
     use crate::control_plane::PeerEndpoint;
@@ -274,6 +275,27 @@ pub(crate) async fn with_unavailable_replicas(
     // Lose a non-owner entirely. The other voter still answers Raft but
     // cannot handle a Fleet Hub RPC (for example during a rolling upgrade).
     hosts["third"].control_plane().shutdown().await;
+    if move_leader {
+        let second = node(&hosts["second"]).unwrap();
+        n.raft()
+            .trigger()
+            .transfer_leader(second.id())
+            .await
+            .unwrap();
+        n.raft()
+            .wait(Some(Duration::from_secs(12)))
+            .metrics(
+                |m| m.current_leader == Some(second.id()),
+                "the second desktop leads Raft",
+            )
+            .await
+            .unwrap();
+        assert_eq!(state(owner).await.unwrap().owner, "first");
+        exercise("follower owner turn").await;
+        let current = state(owner).await.unwrap();
+        assert!(current.dirty.is_some() && current.clean.is_none());
+        return;
+    }
     let inputs = [
         "initial disconnected turn",
         "another disconnected turn",
@@ -322,4 +344,17 @@ pub(crate) async fn with_unavailable_replicas(
                 .any(|chunk| chunk == input.as_bytes())
         );
     }
+
+    let coordinator = &owner.bot_services().auto_hub;
+    coordinator
+        .lose_ack
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    exercise("lost acknowledgment").await;
+    assert!(
+        !coordinator
+            .lose_ack
+            .load(std::sync::atomic::Ordering::SeqCst)
+    );
+    let pending = state(owner).await.unwrap();
+    assert!(pending.dirty.is_some() && pending.clean.is_none());
 }

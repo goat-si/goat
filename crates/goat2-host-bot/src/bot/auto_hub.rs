@@ -38,6 +38,8 @@ pub(crate) struct Coordinator {
     pub(crate) wake: tokio::sync::Notify,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
+    #[cfg(test)]
+    lose_ack: std::sync::atomic::AtomicBool,
 }
 
 pub(crate) fn enabled(host: &Host) -> bool {
@@ -145,6 +147,15 @@ impl Mesh {
                 fixtures: self.fixtures.clone(),
             };
             let response = Box::pin(dispatch(destination, &other, &self.me, req)).await?;
+            if response.pointer("/reply/type").and_then(Value::as_str) == Some("Receipt")
+                && host
+                    .bot_services()
+                    .auto_hub
+                    .lose_ack
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err("lost receipt reply".into());
+            }
             return serde_json::from_value(response).map_err(|e| e.to_string());
         }
         let response =
