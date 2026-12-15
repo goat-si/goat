@@ -24,6 +24,7 @@ import ko from "../i18n/translations/ko.ts";
 import { createDesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import type { DesktopUpdateState, Goat2DesktopBridge } from "../env.d.ts";
 import { RestartProgressOverlay } from "../updates/RestartCoordinators.tsx";
+import * as cloudAccount from "../auth/cloudAccountClient.ts";
 import { BootDisconnected } from "./workspaceParts.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +33,7 @@ const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.m
 const INDEX = read("../../index.html");
 const APP_CSS = read("../app.css");
 const DESKTOP_APPEARANCE = read("../../../desktop/src/window/DesktopWindowAppearance.ts");
+const THEME_BOOT = read("../../public/theme-boot.js");
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -88,6 +90,25 @@ describe("index.html boot shell", () => {
     const root = /<div id="root">([\s\S]*?)<\/div><script/.exec(INDEX)?.[1] ?? "";
     expect(root).toMatch(/<div class="goat-boot-late" data-boot-stalled="html">[\s\S]*<a class="goat-boot-button" href="" data-boot-reload="html">/);
     expect(style).toMatch(/\.goat-boot-late\{[^}]*calc\(15s \+ var\(--goat-boot-t,0s\)\)/);
+  });
+
+  it("reloads in place from theme-boot.js, so a #token= fragment survives the reload", () => {
+    new Function(THEME_BOOT)();
+    const link = document.createElement("a");
+    link.href = "";
+    link.setAttribute("data-boot-reload", "html");
+    document.body.appendChild(link);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    const reload = vi.fn();
+    const original = window.location;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...original, reload } });
+    try {
+      link.dispatchEvent(click);
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: original });
+    }
+    expect(click.defaultPrevented).toBe(true);
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("stays inside the page CSP and a small footprint: no inline script, no external URL, under 3 KB of style", () => {
@@ -161,6 +182,7 @@ describe("React boot states", () => {
     const loc = new URL("http://localhost/?host=ws%3A%2F%2F127.0.0.1%3A9") as unknown as Location;
     const host = createHostFromLocation(loc) as HostContextValue;
     const reconnect = vi.spyOn(host.client, "reconnectNow").mockImplementation(() => undefined);
+    const refreshStatus = vi.spyOn(cloudAccount, "refreshCloudAccountStatus").mockResolvedValue(null);
     const container = mount(
       <HostProvider value={host} offline={<BootDisconnected />}>
         <div />
@@ -171,6 +193,7 @@ describe("React boot states", () => {
     expect(retry).not.toBeNull();
     act(() => retry?.click());
     expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(refreshStatus).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -195,6 +218,12 @@ describe("Desktop update restart", () => {
     expect(overlay?.querySelector(".goat-boot-below [data-restart-step-copy]")?.textContent).toBe("Saving thread state…");
     // Modal: focus moves into the overlay and comes back when it goes.
     expect(document.activeElement).toBe(overlay);
+    // Focus that fell to the body comes back into the overlay on Tab.
+    before.focus();
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    window.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(overlay?.contains(document.activeElement)).toBe(true);
     cleanups.pop()?.();
     expect(document.activeElement).toBe(before);
     before.remove();

@@ -46,7 +46,7 @@ export function BootScreen({
   readonly phase?: BootPhase;
   readonly busy?: boolean;
   readonly children?: ReactNode;
-  readonly retry?: () => void;
+  readonly retry?: (() => void) | undefined;
 }) {
   const t = useWebT();
   const clock = useBootClock();

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   desktopReleasePageUrl,
   useDesktopUpdates,
@@ -187,6 +187,7 @@ export function RestartProgressOverlay({
     tick();
     const timer = window.setInterval(tick, 1000);
     const onKeyDown = (event: KeyboardEvent) => {
+      containTab(event);
       if (event.key === "Escape" && canCancel) {
         event.preventDefault();
         void desktop.installUpdate({ mode: "cancel" });
@@ -198,16 +199,6 @@ export function RestartProgressOverlay({
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [active, startedAtMs, canCancel, desktop, nowMs]);
-
-  // The overlay is modal: focus moves into it when it appears and returns where it was when it goes.
-  const holdFocus = useCallback((node: HTMLDivElement | null) => {
-    if (node === null) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    node.focus();
-    return () => {
-      if (previous?.isConnected) previous.focus();
-    };
-  }, []);
 
   if (!active || state === null) return null;
 
@@ -228,7 +219,6 @@ export function RestartProgressOverlay({
       data-restart-stalled={stalled ? "true" : "false"}
       ref={holdFocus}
       tabIndex={-1}
-      onKeyDown={containTab}
       className="goat-boot"
       style={{
         zIndex: "var(--z-index-modal, 50)",
@@ -312,16 +302,39 @@ export function RestartProgressOverlay({
   );
 }
 
-/** Keeps Tab inside the restart overlay: the workspace behind it is covered and must not take focus. */
-function containTab(event: ReactKeyboardEvent<HTMLDivElement>): void {
+/**
+ * The restart overlay is modal: focus moves into it when it appears and goes back where it was when it goes. A module
+ * function, so React calls it once per mount (a ref callback's returned cleanup runs on unmount).
+ */
+function holdFocus(node: HTMLDivElement | null): (() => void) | undefined {
+  if (node === null) return undefined;
+  const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  node.focus();
+  return () => {
+    if (previous?.isConnected) previous.focus();
+  };
+}
+
+/**
+ * Keeps Tab inside the restart overlay: the workspace behind it is covered and must not take focus. Runs on the window,
+ * so focus that fell to the body (the focused Cancel disappears when the restart stalls) comes back into the overlay.
+ */
+function containTab(event: KeyboardEvent): void {
   if (event.key !== "Tab") return;
-  const items = [...event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]), a[href]")];
+  const overlay = document.querySelector<HTMLElement>("[data-restart-progress-overlay]");
+  if (overlay === null) return;
+  const items = [...overlay.querySelectorAll<HTMLElement>("button:not([disabled]), a[href]")];
   const first = items[0];
   const last = items.at(-1);
   const at = document.activeElement;
+  const inside = at instanceof Node && overlay.contains(at);
   if (first === undefined || last === undefined) {
     event.preventDefault();
-  } else if (event.shiftKey && (at === first || at === event.currentTarget)) {
+    overlay.focus();
+  } else if (!inside) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  } else if (event.shiftKey && (at === first || at === overlay)) {
     event.preventDefault();
     last.focus();
   } else if (!event.shiftKey && at === last) {

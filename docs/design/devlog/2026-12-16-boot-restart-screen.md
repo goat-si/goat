@@ -31,14 +31,22 @@ One boot surface, drawn in three places with the same CSS:
 Independent review (codex `gpt-6.3-astra`, high) of `5f03d7dfc8`: APPROVE, 0 P0 / 0 P1. Its three P2s (reload losing
 a `?host=` token, "Connecting" forever on a reasonless host-down, the recovery column cut off on short windows), two
 P3s (double phase alignment of the sweep, no focus capture in the restart overlay) and the GOAT 1 parity note (recovery
-when the entry module never loads) are fixed in the final head and covered by `bootScreen.test.tsx`.
+when the entry module never loads) are fixed and covered by `bootScreen.test.tsx`.
+
+Round 2 on `94a8d0c964`: APPROVE, 0 P0 / 0 P1. Its two P2s (Try again should also re-read a stalled account status:
+`bootRetry` now calls `refreshCloudAccountStatus()` with `reconnectNow()`; the HTML `href=""` drops a `#token=`
+fragment: `theme-boot.js` turns that click into `location.reload()`) and its P3 (focus left on the body when the focused
+Cancel disappears: Tab containment now runs on the window and pulls focus back into the overlay) are fixed in the final
+head, with the gate fixes it needed (`exactOptionalPropertyTypes`, no manual `useCallback`: `holdFocus` is a module
+function).
 
 ## Proof
 
 - Handoff probe (Chromium, bundle held 1.5 s, both looks): mark at (625, 375, 30 px) in the HTML copy and in all three React samples; `#root` never empty; the sweep transform advances in the React copy.
 - `apps/web/src/app/bootScreen.test.tsx`: 7 tests RED on the base (7 failing assertions) and GREEN on the change; 3 more
-  added for the review fixes (reasonless host-down, in-place retry for `?host=`, the HTML reload) and a focus assertion. They pin the boot colours to `app.css` and the Electron constants, the mark to the shared geometry, the CSP/footprint limits, the account hold, both offline states and the restart overlay.
-- With the neighbouring suites (restart coordinators, theme-boot, host diagnostics, favicon, boot cache): 50/50. Desktop `mainBootNoReload`, `mainPostPaint`, `startupImportGraph`, `DesktopWindowAppearance`, `appearanceSafeMode`, `ElectronProtocol`: 39/39.
+  added for the review fixes (reasonless host-down, in-place retry for `?host=`, the HTML reload) and focus assertions;
+  round 2 added the theme-boot reload and the account re-read. They pin the boot colours to `app.css` and the Electron constants, the mark to the shared geometry, the CSP/footprint limits, the account hold, both offline states and the restart overlay.
+- With the neighbouring suites (restart coordinators, theme-boot, host diagnostics, favicon, boot cache): 51/51. Desktop `mainBootNoReload`, `mainPostPaint`, `startupImportGraph`, `DesktopWindowAppearance`, `appearanceSafeMode`, `ElectronProtocol`: 39/39.
 - Gates: `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:i18n` (11,400 keys, 0 missing), `check-web-flat`, `check-frontend-layers --changed`, `check-discipline` (0), `git diff --check`; build and entry bundle in the PR body.
 - `$dev-design` ui-lint static on the three changed UI files: 0 findings; copy-lint on the EN/KO strings: 0 findings.
 - NOT RUN: a packaged Electron launch and a real update restart (Chromium with a mocked desktop bridge stands in; the Electron frame-0 colour code is unchanged).
