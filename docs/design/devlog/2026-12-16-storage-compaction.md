@@ -40,6 +40,8 @@ Baseline `origin/goat2` de5ec10b87 (2026-12-16).
 |---|---|---|---|
 | lane worktree branch | storage lane | thread-store cold storage | 375678fd46 (2026-12-16) |
 | lane worktree branch | search worker + lane fix | FTS5 maintenance | 322d8fd92a, ec2c7f79dc (2026-12-16) |
+| lane worktree branch | wiring worker | host pass, doctor, Settings, scan ceiling | f5c89edf1c..a1625bae36 (2026-12-16) |
+| lane worktree branch | storage lane | search after a full pass, Auto Hub test, review fixes | 121f3a1e23..5018f14911 (2026-12-16) |
 
 ## Verification Proofs
 - `cargo test -p goat2-thread-store` on ec2c7f79dc -> 445 passed, 0 failed.
@@ -50,7 +52,25 @@ Baseline `origin/goat2` de5ec10b87 (2026-12-16).
   disk, 8,325 -> 523 files, 73 logs sealed, 7,978 blobs packed, 106/106 threads byte-identical
   (raw lines, every blob, fold) before/after and after reopen; slowest thread 77 ms.
 - Consistent backup of a real 39 MB `search.sqlite`: compaction 39.51 MB -> 38.97 MB in 0.49 s.
+- Auto Hub: `cargo test -p goat2-host-bot auto_hub::archive` -> 19 passed; the two-move test now
+  compacts the session first (answer blob packed, history sealed, attachment loose).
+- On 11fdadb0ad: `cargo test` of goat2-thread-store, -host-search, -host-store, -host-ports, -host-ws,
+  -host-cli, -host-diagnostics, -host-bot, -host-core, goat2-contracts -> 225 suites, 3567 passed,
+  0 failed. Clippy `--all-targets -D warnings` on those plus goat2-host, `cargo fmt --check`,
+  `check-layers --manifests`, `check-discipline origin/goat2 HEAD` (0 findings), `pnpm check:ratchets`
+  (host-core-src-lines 91492/91495) -> pass.
+- On 5018f14911: thread-store, host-search, host-store, host-ports tests -> 60 suites, 1050 passed,
+  0 failed; clippy and fmt clean; `git diff --check` against the merge base clean.
+- Review (gpt-6.3-astra high): R1 4 P1 (soft-delete snapshot race, no idle recheck after the unlocked
+  seal, offline doctor ran store recovery, non-durable Windows renames) fixed; R2 1 P1 (snapshot
+  fallback on any gate error) fixed with a lock-only `with_thread_held`.
+- NOT RUN: Windows and Linux runs; Electron app; full `cargo test -p goat2-host`; live 286 MiB index.
 
 ## Open Gaps
-- Host wiring (background pass, `goat2 doctor --storage`, Settings > Storage, scan ceiling) is in
-  progress in a worker lane.
+- P2 (fix forward): a build older than this one cannot read packed blobs after a downgrade (tool
+  outputs and long messages show as missing until the newer build runs again). Next step: an unpack
+  command or a release that ships the reader before the packer.
+- The background pass packs at most 25 threads per 15 minutes; a large backlog is reached in about a
+  day, or at once with Settings > Storage > Compact storage or `goat2 doctor --storage`.
+- `goat2 doctor --storage` needs a running host; the search index is compacted only by a pass that
+  reached every idle thread.
