@@ -357,3 +357,36 @@ async fn an_unknown_steer_stays_held_for_a_person_across_a_restart() {
     assert!(!turns(&t, &id).iter().flatten().any(|input| input == &maybe));
     drop(keep);
 }
+
+/// Under an open usage limit a person's new message runs before a waiting host wake; the limit
+/// stays open during that run and clears when it ends, then the wake runs.
+#[tokio::test]
+async fn a_persons_message_runs_before_a_waiting_host_wake_under_a_usage_limit() {
+    let t = setup(manual()).await;
+    set_auto_resume(&t, "qh-pf-settings", false).await;
+    let id = start_user_thread(&t, "qh-pf", Some("ship it")).await;
+    eventually("running", || running(&t, &id)).await;
+    hit_usage_limit(&t, &id, in_ms(600_000));
+    eventually("limit open", || {
+        count(&t, &id, "run.finished") == 1
+            && open_request(&t, &id, RequestKind::UsageLimit).is_some()
+    })
+    .await;
+    t.host
+        .wake_wait_completion(&id, &id, serde_json::json!({"status": "completed"}))
+        .await;
+    let wake = accepted(&t, &id, "background-wait:")[0]
+        .input_id
+        .to_string();
+    let go = input_id(send(&t, &id, "qh-pf-go", "go on", InputMode::Followup).await);
+    eventually("the person's run", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![go]);
+    assert!(t.fake.finish_turn(&id, "ok"));
+    eventually(
+        "the wake runs once the person's run cleared the limit",
+        || turns(&t, &id).len() == 3,
+    )
+    .await;
+    assert_eq!(turns(&t, &id)[2], vec![wake]);
+    assert!(open_request(&t, &id, RequestKind::UsageLimit).is_none());
+}
