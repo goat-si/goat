@@ -10476,3 +10476,253 @@ async fn branched_fresh_replay_preserves_old_active_branch_past_desktop_and_comp
         "resumed subscriber must reset on live edit-and-resend and include pending unassigned input before run.started: reset={live_reset} in1={live_in1} edit={live_edit}"
     );
 }
+
+#[tokio::test]
+async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() {
+    use goat2_contracts::{
+        Actor, BranchExecutionMode, BranchSwitched, CreationSource, EngineConfig, FollowUpMode,
+        InputAccepted, InputId, InputMode, InputSource, ItemCompleted, ItemId, ModelSelection,
+        ProviderInstanceId, RunFinished, RunId, RunOutcome, RunStarted, RuntimeMode, ThreadCreated,
+        ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    };
+    let (_dir, host, url) = setup().await;
+    let id = ThreadId::from("thr_branch_evict_600");
+    let ts = "2026-12-16T00:00:00Z".to_owned();
+    host.store
+        .create(
+            &id,
+            ThreadCreated {
+                capability_ceiling: None,
+                kind: ThreadKind::User,
+                title: "evict 600".into(),
+                project_id: None,
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: None,
+                client_request_id: None,
+                request_hash: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId::new("codex"),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId::new("codex"),
+                        model: "gpt-6.1-terra".into(),
+                        options: None,
+                    },
+                    cwd: "/tmp/p".into(),
+                    runtime_mode: RuntimeMode::FullAccess,
+                    interaction_mode: None,
+                },
+                follow_up_mode: FollowUpMode::Steer,
+                bot_work_kind: None,
+            },
+        )
+        .unwrap();
+    host.store
+        .append(
+            &id,
+            vec![
+                LogEvent::InputAccepted(InputAccepted {
+                    input_id: InputId::new("inA"),
+                    client_request_id: "cA".into(),
+                    from: InputSource::User,
+                    text: "promptA".into(),
+                    mode: InputMode::Steer,
+                    attachments: Vec::new(),
+                    context_records: Vec::new(),
+                    starts_run: true,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    created_by: Some(Actor::User),
+                    sender_thread_id: None,
+                    creation_source: Some(CreationSource::Web),
+                    model_override: None,
+                }),
+                LogEvent::RunStarted(RunStarted {
+                    run_id: RunId::new("rA"),
+                    input_ids: vec![InputId::new("inA")],
+                    generation: 1,
+                    engine_ref: None,
+                }),
+                LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: RunId::new("rA"),
+                    engine_locator: None,
+                    blob: None,
+                    item: TurnItem {
+                        id: ItemId::new("mA"),
+                        thread_id: id.clone(),
+                        run_id: Some(RunId::new("rA")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: TurnItemStatus::Completed,
+                        title: None,
+                        started_at: Some(ts.clone()),
+                        completed_at: Some(ts.clone()),
+                        updated_at: ts.clone(),
+                        body: TurnItemBody::AssistantMessage {
+                            message_id: "mA".into(),
+                            text: "replyA".into(),
+                            streaming: false,
+                            phase: None,
+                            delivery: None,
+                            attachments: None,
+                        },
+                    },
+                })),
+                LogEvent::RunFinished(RunFinished {
+                    run_id: RunId::new("rA"),
+                    outcome: RunOutcome::Completed,
+                    token_usage: None,
+                    reason: None,
+                    stopped_by: None,
+                    model_unavailable: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+    // Subscribe while the thread is small (seq 1..5 -> full fresh replay, reset_on_branch_switch=false).
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_thread","subId":"sub_mobile","threadId":id,"compactWindow":true}),
+    )
+    .await;
+    let _ = read_until(&mut ws, |f| f["type"] == "thread_caught_up").await;
+
+    // Stream >550 lines on Branch B (crossing mobile's 600-line eviction cap), then switch back to A.
+    let mut events = vec![
+        LogEvent::BranchSwitched(Box::new(BranchSwitched {
+            active_head_run_id: None,
+            previous_head_run_id: Some(RunId::new("rA")),
+            rewound_before_run_id: Some(RunId::new("rA")),
+            execution_mode: BranchExecutionMode::FreshRoot,
+            engine_ref: None,
+            restored_checkpoint_turn: None,
+        })),
+        LogEvent::InputAccepted(InputAccepted {
+            input_id: InputId::new("inB"),
+            client_request_id: "cB".into(),
+            from: InputSource::User,
+            text: "promptB".into(),
+            mode: InputMode::Steer,
+            attachments: Vec::new(),
+            context_records: Vec::new(),
+            starts_run: true,
+            kind: None,
+            source: None,
+            request_hash: None,
+            created_by: Some(Actor::User),
+            sender_thread_id: None,
+            creation_source: Some(CreationSource::Web),
+            model_override: None,
+        }),
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new("rB"),
+            input_ids: vec![InputId::new("inB")],
+            generation: 2,
+            engine_ref: None,
+        }),
+    ];
+    for i in 0..560 {
+        events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
+            run_id: RunId::new("rB"),
+            engine_locator: None,
+            blob: None,
+            item: TurnItem {
+                id: ItemId::new(format!("mB_{i}")),
+                thread_id: id.clone(),
+                run_id: Some(RunId::new("rB")),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: (i + 1) as u32,
+                status: TurnItemStatus::Completed,
+                title: None,
+                started_at: Some(ts.clone()),
+                completed_at: Some(ts.clone()),
+                updated_at: ts.clone(),
+                body: TurnItemBody::AssistantMessage {
+                    message_id: format!("mB_{i}").into(),
+                    text: format!("step {i}"),
+                    streaming: false,
+                    phase: None,
+                    delivery: None,
+                    attachments: None,
+                },
+            },
+        })));
+    }
+    events.push(LogEvent::RunFinished(RunFinished {
+        run_id: RunId::new("rB"),
+        outcome: RunOutcome::Completed,
+        token_usage: None,
+        reason: None,
+        stopped_by: None,
+        model_unavailable: None,
+    }));
+    let b_batch = host.store.append(&id, events).unwrap();
+    let switch_back = host
+        .store
+        .append(
+            &id,
+            vec![LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: Some(RunId::new("rA")),
+                previous_head_run_id: Some(RunId::new("rB")),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::ContextCarryover,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            }))],
+        )
+        .unwrap();
+    let _ = host
+        .lines
+        .send(ThreadLive::Line(Arc::new(b_batch.lines[0].clone())));
+    let _ = host
+        .lines
+        .send(ThreadLive::Line(Arc::new(switch_back.lines[0].clone())));
+
+    let (mut saw_reset, mut saw_in_a, mut saw_reply_a, mut replay_line_count) =
+        (false, false, false, 0usize);
+    loop {
+        let f = read(&mut ws).await;
+        if f["type"] == "thread_reset" {
+            saw_reset = true;
+            replay_line_count = 0;
+        } else if saw_reset && f["type"] == "thread_event" {
+            replay_line_count += 1;
+            let line = &f["line"];
+            if line["type"] == "input.accepted" && line["inputId"] == "inA" {
+                saw_in_a = true;
+            }
+            if line["type"] == "item.completed" && line["runId"] == "rA" {
+                saw_reply_a = true;
+            }
+        } else if saw_reset && f["type"] == "thread_event_batch" {
+            for line in f["lines"].as_array().into_iter().flatten() {
+                replay_line_count += 1;
+                if line["type"] == "input.accepted" && line["inputId"] == "inA" {
+                    saw_in_a = true;
+                }
+                if line["type"] == "item.completed" && line["runId"] == "rA" {
+                    saw_reply_a = true;
+                }
+            }
+        } else if saw_reset && f["type"] == "thread_caught_up" {
+            break;
+        }
+    }
+    assert!(
+        saw_reset && saw_in_a && saw_reply_a && replay_line_count <= 500,
+        "trimmed compact subscriber must reset on live switch past 500 seqs and deliver <=500 lines with Branch A: reset={saw_reset} inA={saw_in_a} replyA={saw_reply_a} lines={replay_line_count}"
+    );
+}

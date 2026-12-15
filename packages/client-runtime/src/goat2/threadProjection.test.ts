@@ -2694,4 +2694,86 @@ describe("branched threads on paired mobile read path (threadProjection)", () =>
     expect(earlierHistoryBeforeSeq(paged)).toBeNull();
     expect(hasEarlierThreadHistory(paged)).toBe(false);
   });
+
+  it("reconciles dormant branch inputs across 600-line live eviction without leaking promptB after switching back to A", () => {
+    const threadId = "t-evict-branch";
+    const headLines: LogLine[] = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Evict branch",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "full-access",
+          cwd: "/workspace/app",
+        },
+        followUpMode: "followup",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, { type: "input.accepted", inputId: "inA", from: { kind: "user" }, mode: "steer", text: "promptA", clientRequestId: "cA", attachments: [], startsRun: true } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+      makeLine(3, { type: "run.started", runId: "rA", inputIds: ["inA"], generation: 1, engineRef: null } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(4, {
+        type: "item.completed",
+        runId: "rA",
+        engineLocator: null,
+        item: { ...baseItem("a1", 1), threadId, type: "assistant_message", text: "replyA" },
+      } as unknown as Extract<LogLine, { type: "item.completed" }>),
+      makeLine(5, { type: "run.finished", runId: "rA", outcome: "completed" } as unknown as Extract<LogLine, { type: "run.finished" }>),
+    ];
+    const rewindLines: LogLine[] = [
+      makeLine(6, {
+        type: "branch.switched",
+        activeHeadRunId: null,
+        previousHeadRunId: "rA",
+        rewoundBeforeRunId: "rA",
+        executionMode: "fresh_root",
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "branch.switched" }>),
+      makeLine(7, { type: "input.accepted", inputId: "inB", from: { kind: "user" }, mode: "steer", text: "promptB", clientRequestId: "cB", attachments: [], startsRun: true } as unknown as Extract<LogLine, { type: "input.accepted" }>),
+    ];
+    const bLines: LogLine[] = [
+      makeLine(8, { type: "run.started", runId: "rB", inputIds: ["inB"], generation: 1, engineRef: null } as unknown as Extract<LogLine, { type: "run.started" }>),
+      makeLine(9, { type: "input.delivered", inputId: "inB", runId: "rB", as: "turn", outcome: "accepted" } as unknown as Extract<LogLine, { type: "input.delivered" }>),
+    ];
+    for (let i = 0; i < 596; i += 1) {
+      bLines.push(
+        makeLine(10 + i, {
+          type: "item.completed",
+          runId: "rB",
+          engineLocator: null,
+          item: { ...baseItem(`b-item-${i}`, i + 1), threadId, type: "reasoning", text: `step ${i}` },
+        } as unknown as Extract<LogLine, { type: "item.completed" }>),
+      );
+    }
+    bLines.push(
+      makeLine(606, { type: "run.finished", runId: "rB", outcome: "completed" } as unknown as Extract<LogLine, { type: "run.finished" }>),
+      makeLine(607, {
+        type: "branch.switched",
+        activeHeadRunId: "rA",
+        previousHeadRunId: "rB",
+        executionMode: "context_carryover",
+        engineRef: null,
+      } as unknown as Extract<LogLine, { type: "branch.switched" }>),
+    );
+
+    let state = applyThreadEvents(emptyThreadState(threadId), threadId, headLines);
+    state = applyThreadCaughtUp(state, { type: "thread_caught_up", subId: "s1", threadId, cursor: { epoch: "ep-1", seq: 5 } });
+    state = applyThreadEvents(state, threadId, [...rewindLines, ...bLines]);
+    // seq 1..7 were evicted past 600 lines; promptB must NOT leak as an unassigned active input.
+    expect(projectGoat2Thread(state).messages.map((m) => m.text)).toEqual([]);
+
+    // Backfilling seq 1..7 restores Branch A cleanly without leaking promptB.
+    const backfilled = applyThreadPage(
+      state,
+      { type: "page", reqId: "pg-backfill", threadId, lines: [...headLines, ...rewindLines], hasMore: false },
+      { expand: true, beforeSeq: 8 },
+    );
+    expect(projectGoat2Thread(backfilled).messages.map((m) => m.text)).toEqual(["promptA", "replyA"]);
+  });
 });

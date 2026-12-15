@@ -735,13 +735,15 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
             : undefined;
         const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores);
         const hasGap = newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
+        const childStuck = prior === undefined && frame.hasMore && frame.lines.length === 0 && !hasGap;
+        const childMore = !childStuck && (frame.hasMore || hasGap);
         return {
           ...v, lines: merged,
           ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),
           ...(page && !stuck ? { inherited: mergeInherited(v.inherited, page), inheritedStatus: inheritedStatus(page) } : stuck ? { inheritedStatus: "error" as const } : {}),
-          childHasOlder: frame.hasMore || hasGap || page?.status === "pending",
-          hasOlder: stuck || frame.hasMore || hasGap || page?.status === "pending" || page?.nextCursor !== undefined,
-          loadedOlder: true, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: stuck ? "History page did not advance." : null,
+          childHasOlder: childMore || page?.status === "pending",
+          hasOlder: stuck || childMore || page?.status === "pending" || page?.nextCursor !== undefined,
+          loadedOlder: true, pageReqId: null, pageBeforeSeq: undefined, pageCursor: undefined, pageError: stuck || childStuck ? "History page did not advance." : null,
         };
       }));
     }

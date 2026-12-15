@@ -194,7 +194,7 @@ pub(super) async fn thread(
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(host.as_ref(), &tx, &full, &sub, &id);
-                        if sparse_branch
+                        if (sparse_branch || line.seq > 500)
                             && matches!(line.event, goat2_contracts::LogEvent::BranchSwitched(_))
                         {
                             again = Some(Again::Reset(ResetReason::TooFarBehind));

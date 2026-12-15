@@ -491,7 +491,12 @@ export function loadEarlierGoat2ThreadHistory(
         }
         const page = pageForThread(frame, input.threadId);
         if (!page) return { _tag: "error", message: "Page belongs to another thread or machine." };
-        if (frame.hasMore && (frame.lines.length === 0 || frame.lines.every((l) => l.seq >= before))) {
+        const isInternalBranchGap = state.oldestSeq === 1 && before > 1;
+        if (
+          !isInternalBranchGap &&
+          frame.hasMore &&
+          (frame.lines.length === 0 || frame.lines.every((l) => l.seq >= before))
+        ) {
           return { _tag: "error", message: "History did not advance." };
         }
         return controller.applyLoadedPage(token.generation, page, before)

@@ -110,6 +110,11 @@ All 10 C-Gate R1 P1 blockers (8 Rust/Host/Store/WS from `gpt-6.3-astra` + 2 Clie
   - **Paired mobile / `client-runtime` read parity (`packages/client-runtime/src/goat2/{threadProjection.ts,threadMethod.ts}`):** `projectGoat2Thread` and `hasVisibleTimelineContent` filter inactive branches via `@goat2/client`'s `projectThreadBranches`; `hasEarlierThreadHistory` / `earlierHistoryBeforeSeq` / `applyThreadCaughtUp` / `applyThreadPage` / `threadMethod.ts` support sparse branched pagination past `seq 1`.
   - **Monotonic gap pagination past skipped event tags (`threadSync.ts`, `hostStore.ts`, `threadProjection.ts`):** `clearedGapBefores` + `recordResolvedGapBefore` prevent looping on the same `before` cursor when unknown/skipped event tags sit inside a gap.
 
+- **R4 Rust/WS/Client-Runtime P1 + P2 (resolved in final commit on `goat/5c2b04e8`):**
+  - **Trimmed live-subscriber recovery (`ws/replay_branch.rs`, `ws/thread_feed.rs`):** Capped compact/desktop branched replays to `500` / `1,800` lines (strictly under mobile's `600` and web's `2,000` live eviction caps) and triggered `Again::Reset(ResetReason::TooFarBehind)` on live `BranchSwitched` when `sparse_branch || line.seq > 500`, so initially-small subscribers that crossed 600 lines live always recover the active branch cleanly.
+  - **Visibility-independent queue reconciliation (`packages/client-runtime/src/goat2/threadProjection.ts`):** Reconciles `currentRunId` and `applyQueueTrackerLine` across all lines (including dormant branch runs) so fold-seeded inputs after 600-line eviction bind to their dormant `runId` and are filtered out of `timeline` when inactive.
+  - **All-skipped page + `hasMore=true` guard (`threadMethod.ts`, `threadCommands.ts`, `hostStore.ts`):** Internal branch gaps record `clearedGapBefores` even on empty `hasMore: true` pages; `planReadOlder` returns `null` when all local gaps are cleared rather than looping on a cleared first `seq` or `1`.
+
 Fresh runs on current tree:
 - `scripts/disk-preflight.sh` -> `disk-preflight: ok`, `dev-machine-check: ok, kache 2.4.0`.
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 67 crates, 0 without a layer, 0 layer violations`.
@@ -117,19 +122,19 @@ Fresh runs on current tree:
 - `cargo clippy -p goat2-contracts -p goat2-thread-store -p goat2-host-checkpoint -p goat2-host-ports -p goat2-host-core -p goat2-host-bot -p goat2-host-ws -p goat2-parity -p goat2-host --all-targets --locked -- -D warnings` -> exit 0 (0 warnings).
 - `cargo test -p goat2-contracts --test generated --test frozen_v1 --locked` -> `generated` 7/7, `frozen_v1` 4/4.
 - `cargo test -p goat2-thread-store --test log_and_fold --locked` -> **20/20 passed**.
-- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (plus fresh `core::branch` 4/4 on exact HEAD).
+- `cargo test -p goat2-host-ports --lib --locked` -> **367/367 passed** (plus fresh `core::branch` 4/4).
 - `cargo test -p goat2-host-core --lib git_text --locked` -> **5/5 passed**.
 - `cargo test -p goat2-host-bot --lib auto_hub::archive::history::tests::project_strips_native_refs_and_checkpoints_from_branch_switched --locked` -> 1/1 passed.
-- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed** (desktop 1 MiB, `compactWindow: true` 128 KiB, live passive sparse reset, cursor-resume missed-switch reset, cursor-resume exact-cursor live edit-and-resend withheld-permit reset).
+- `cargo test -p goat2-host-ws --lib ws::tests::branched_fresh_replay --locked` -> **2/2 passed**; `ws::tests::live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber` -> **1/1 passed**.
 - `cargo test -p goat2-host --test conversation_branching --locked` -> 2/2 passed.
 - `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` -> `0`.
 - `pnpm --filter @goat2/client test src/branchTree.test.ts src/hostStore.test.ts src/threadCommands.test.ts` -> **38/38 passed** (full `@goat2/client` suite 265/265 files, 2,493/2,493 passed prior to final gap helper).
-- `pnpm --filter @goat2/client-runtime test src/goat2/threadProjection.test.ts` -> **40/40 passed**; `src/goat2/threadMethod` -> **29/29 passed**.
+- `pnpm --filter @goat2/client-runtime test src/goat2/threadProjection.test.ts src/goat2/threadMethod` -> **4 files, 70/70 passed** (including 600-line eviction + backfill regression).
 - `pnpm --filter @goat2/client typecheck && pnpm --filter @goat2/client-runtime typecheck && pnpm --filter @goat2/web typecheck` -> exit 0.
 - `pnpm lint:oxlint` -> `0 warnings and 0 errors`.
 - `pnpm check:i18n` -> `9 languages, 11412 keys, 0 missing keys, 0 problems`, `0 new` hard-coded UI text.
 - `node scripts/check-ratchets.ts` -> all ratchets PASS (7 improved, 0 regressions; `host-core-src-lines: 91489 / 91495`).
-- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,898 B gzip`).
+- `node apps/web/scripts/check-entry-bundle.mjs` -> `entry bundle check passed` (`first-frame JS, threads with a terminal drawer: 2,959,977 B gzip`).
 - `pnpm --filter @goat2/web exec vitest run --project browser src/timeline/BranchSwitcher.browser.test.tsx` -> **6/6 passed** in real Chromium.
 - `pnpm --filter @goat2/web exec playwright test e2e/conversation-branching.spec.ts` -> 1/1 passed in real Chromium (6.6s).
 - `git diff --check` -> exit 0.

@@ -205,8 +205,10 @@ export function planReadOlder(input: {
   if (!thread.hasOlder || thread.pageReqId) return null;
   const parts = threadKeyParts(threadId);
   if (parts && !machine) return { kind: "unavailable", error: REMOTE_MACHINE_UNAVAILABLE };
-  const before = newestSeqGapBefore(thread.lines, thread.foldedTurns, thread.clearedGapBefores) ?? (thread.lines[0]?.seq ?? 1);
   const cursor = !thread.childHasOlder ? thread.inherited?.nextCursor ?? undefined : undefined;
+  const gapBefore = newestSeqGapBefore(thread.lines, thread.foldedTurns, thread.clearedGapBefores);
+  if (cursor === undefined && thread.lines.length > 0 && gapBefore === null) return null;
+  const before = gapBefore ?? (thread.lines[0]?.seq ?? 1);
   const frame: ReadPageFrame = {
     type: "read_page", reqId, threadId: parts?.threadId ?? threadId, before, limit, includeInherited: true,
     ...(cursor ? { inheritedCursor: cursor } : {}),

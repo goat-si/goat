@@ -1108,16 +1108,38 @@ export function projectGoat2Thread(
   const hasPendingRequest = (requestId: string): boolean =>
     requests.get(requestId)?.status === "pending";
 
-  const visibleBranchSeqs = projectThreadBranches(state.lines).visibleLineSeqs;
+  const branchProjection = projectThreadBranches(state.lines);
+  const visibleBranchSeqs = branchProjection.visibleLineSeqs;
   for (const line of state.lines) {
     if (caughtUpFoldSeq !== null && !caughtUpFoldApplied && line.seq > caughtUpFoldSeq) {
       applyCaughtUpFold();
     }
-    if (visibleBranchSeqs !== null && !visibleBranchSeqs.has(line.seq)) {
+    const prevRunId = currentRunId;
+    const isVisibleBranchLine = visibleBranchSeqs === null || visibleBranchSeqs.has(line.seq);
+    if (!isVisibleBranchLine) {
+      // Reconcile run lifecycle & queue tracker across ALL lines even on dormant branches so
+      // fold-seeded inputs (after live 600-line eviction) bind to their dormant runId and are
+      // never leaked as unassigned pending inputs onto the active branch.
+      if (line.type === "checkpoint") {
+        currentRunId = line.fold.activeRunId;
+      } else if (line.type === "run.started") {
+        currentRunId = line.runId;
+      } else if (line.type === "run.finished" && currentRunId === line.runId) {
+        currentRunId = null;
+      }
+      const dormantAt = parseDate(line.at) ?? meta.updatedAt ?? meta.createdAt ?? FALLBACK_EPOCH;
+      applyQueueTrackerLine(
+        queueTracker,
+        line,
+        inputs,
+        line.type === "run.finished" ? prevRunId : currentRunId,
+        hasPendingRequest,
+        dormantAt,
+        queueInputFactory,
+      );
       continue;
     }
     const at = applyMetaLine(meta, line, threadId);
-    const prevRunId = currentRunId;
     resultWatermarks.observe(line);
     switch (line.type) {
       case "checkpoint":
@@ -1471,7 +1493,11 @@ export function projectGoat2Thread(
           !i.cancelled &&
           !i.held &&
           !coveredUserInputIds.has(i.inputId) &&
-          !(droppedQueueSet?.has(i.inputId) ?? false),
+          !(droppedQueueSet?.has(i.inputId) ?? false) &&
+          (visibleBranchSeqs === null ||
+            (i.runId !== null
+              ? branchProjection.activeRunIds.has(i.runId)
+              : visibleBranchSeqs.has(i.seq) || pendingQueueSet.has(i.inputId))),
       )
       // An input that starts a run shows where that run starts, as GOAT 1 and the web draw it (projectThread.ts showInput
       // at run.started): one accepted while an earlier run went on (a queued followup, a declined steer) otherwise sat

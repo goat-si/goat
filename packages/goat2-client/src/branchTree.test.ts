@@ -231,5 +231,23 @@ describe("projectThreadBranches", () => {
     const cleared2 = recordResolvedGapBefore(afterSkippedPage, 20, cleared1);
     expect(cleared2).toEqual([50, 20]);
     expect(newestSeqGapBefore(afterSkippedPage, undefined, cleared2)).toBeNull();
+
+    // When the oldest seq (e.g. 500) was already cleared after an all-skipped page, planReadOlder
+    // stops cleanly instead of falling back to 500 or 1.
+    expect(
+      planReadOlder({
+        thread: {
+          hasOlder: true,
+          childHasOlder: true,
+          pageReqId: null,
+          lines: [{ seq: 500, type: "branch.switched" }],
+          clearedGapBefores: [500],
+        },
+        threadId: "t1",
+        machine: undefined,
+        reqId: "p-stop",
+        limit: 100,
+      }),
+    ).toBeNull();
   });
 });
