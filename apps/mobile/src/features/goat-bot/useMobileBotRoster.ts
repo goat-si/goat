@@ -219,19 +219,22 @@ export function useMobileBotRoster(options?: { readonly includeSlack?: boolean }
       ? profiles.refresh
       : null;
   const settled = profiles.successResult !== null && !incomplete;
+  // A previous Hub's answer may be entirely filtered out on cutover. Never
+  // schedule work for the new owner on the strength of those unrelated rows.
+  const automaticRetry = incomplete && !groups.main ? null : retry;
   // oxlint-disable-next-line goat/react-effect-budget -- Retry an incomplete or failed read once per active Home and revision. Cancel on background, unmount or refusal.
   useEffect(() => {
     if (!active || !connected || settled) {
       retried.current = null;
       return;
     }
-    if (!retry || !retryKey || retried.current === retryKey) return;
+    if (!automaticRetry || !retryKey || retried.current === retryKey) return;
     const timer = setTimeout(() => {
       retried.current = retryKey;
-      retry();
+      automaticRetry();
     }, 2_000);
     return () => clearTimeout(timer);
-  }, [active, connected, retryKey, retry, settled]);
+  }, [active, connected, retryKey, automaticRetry, settled]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)

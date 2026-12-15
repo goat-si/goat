@@ -20,7 +20,6 @@ const probes = vi.hoisted(() => ({
   deviceIdReadStarted: false,
   resolveDeviceId: null as ((value: string | null) => void) | null,
   openSocketCalls: [] as Array<{ nodeId: string }>,
-  openSocketStarted: null as (() => void) | null,
   appStateListeners: new Set<(state: string) => void>(),
 }));
 
@@ -31,7 +30,6 @@ vi.mock("expo", () => ({
 vi.mock("@goat/mobile-pen-native", () => ({
   openSocket: vi.fn((opts: { nodeId: string }) => {
     probes.openSocketCalls.push({ nodeId: opts.nodeId });
-    probes.openSocketStarted?.();
     return new Promise<string>(() => {});
   }),
   cancelOpen: vi.fn(async () => {}),
@@ -182,18 +180,13 @@ function resetProbes() {
   probes.deviceIdReadStarted = false;
   probes.resolveDeviceId = null;
   probes.openSocketCalls.length = 0;
-  probes.openSocketStarted = null;
   probes.appStateListeners.clear();
 }
 
 async function waitFor(predicate: () => boolean, label: string, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for: ${label}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+  await vi.waitFor(() => {
+    expect(predicate(), label).toBe(true);
+  }, { timeout: timeoutMs, interval: 10 });
 }
 
 async function seedSinglePenHost() {
@@ -245,9 +238,6 @@ describe("mobile cold-launch connection runtime boot path", () => {
       resetProbes();
       const { envId, environmentCatalog } = await seedSinglePenHost();
 
-      const dialReached = deferred<void>();
-      probes.openSocketStarted = () => dialReached.resolve();
-
       const registry = AtomRegistry.make();
       const unmount = registry.mount(environmentCatalog.catalogValueAtom);
 
@@ -262,20 +252,7 @@ describe("mobile cold-launch connection runtime boot path", () => {
         // getNetworkStateAsync() and blocks Pen.openSocket indefinitely here.
         probes.networkStateCalls[0]!.resolve({ isConnected: true, type: "WIFI" });
 
-        await Promise.race([
-          dialReached.promise,
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () =>
-                reject(
-                  new Error(
-                    `First Pen host dial did not start after 1st connectivity.status resolved (networkStateCalls=${probes.networkStateCalls.length})`,
-                  ),
-                ),
-              1_000,
-            ),
-          ),
-        ]);
+        await waitFor(() => probes.openSocketCalls.length > 0, "first dial after one native connectivity read", 1_000);
         expect(probes.openSocketCalls).toEqual([{ nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
 
         // BackgroundActivity.layerReporter's Keychain read for goat.agent-awareness.device-id
@@ -315,9 +292,6 @@ describe("mobile cold-launch connection runtime boot path", () => {
       resetProbes();
       const { envId, environmentCatalog } = await seedSinglePenHost();
 
-      const dialReached = deferred<void>();
-      probes.openSocketStarted = () => dialReached.resolve();
-
       const registry = AtomRegistry.make();
       const unmount = registry.mount(environmentCatalog.catalogValueAtom);
 
@@ -335,8 +309,8 @@ describe("mobile cold-launch connection runtime boot path", () => {
           1_000,
         );
         expect(registry.get(environmentCatalog.catalogValueAtom).entries.has(envId)).toBe(true);
-        // Must NOT dial Pen host while offline.
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        // Both boot services have reached their parked states before we allow a network change.
+        await waitFor(() => probes.deviceIdReadStarted, "offline reporter is parked on Keychain");
         expect(probes.openSocketCalls).toHaveLength(0);
 
         // Network comes online after offline boot -> must dial promptly without stale offline replay.
@@ -349,15 +323,7 @@ describe("mobile cold-launch connection runtime boot path", () => {
           listener({ isConnected: true, type: "WIFI" });
         }
 
-        await Promise.race([
-          dialReached.promise,
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () => reject(new Error("Pen host dial did not start after offline -> online transition")),
-              1_500,
-            ),
-          ),
-        ]);
+        await waitFor(() => probes.openSocketCalls.length > 0, "first dial after offline to online", 1_500);
         expect(probes.openSocketCalls).toEqual([{ nodeId: "aaaaaaaaaaaaaaaaaaaaaaaaaa" }]);
 
         // Wait for BackgroundActivity's deferred Keychain read, record AppState listeners before it
