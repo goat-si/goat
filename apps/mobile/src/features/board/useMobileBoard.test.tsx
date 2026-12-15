@@ -2,6 +2,7 @@
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as Queue from "effect/Queue";
 import { AsyncResult } from "effect/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -53,6 +54,25 @@ async function mount(peek = false) {
   return { board: () => board!, peek: () => view!, unmount: () => act(() => root.unmount()) };
 }
 describe("useMobileBoard", () => {
+  it("shares the subscription and native projection until the last mount leaves", async () => {
+    let emit: ((event: unknown) => void) | undefined;
+    const subscribe = vi.fn(() => Stream.callback(queue => Effect.sync(() => {
+      emit = event => { Queue.offerUnsafe(queue, event); };
+      emit({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } });
+    })));
+    f.client["goat2.subscribeBoard"] = subscribe;
+    const first = await mount();
+    const second = await mount();
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(f.attach).toHaveBeenCalledOnce();
+    first.unmount();
+    expect(f.detach).not.toHaveBeenCalled();
+    await act(async () => { emit!({ type: "update", update: { type: "member", membership: {} } }); });
+    expect(f.apply).toHaveBeenCalledOnce();
+    expect(second.board().state.status).toBe("ready");
+    second.unmount();
+    expect(f.detach).toHaveBeenCalledOnce();
+  });
   it("is off without capability or the native bridge", async () => {
     f.supported = false; const first = await mount(); expect(first.board().state.status).toBe("off"); first.unmount();
     f.supported = true; f.native = false; const second = await mount(); expect(second.board().state.status).toBe("off"); second.unmount();

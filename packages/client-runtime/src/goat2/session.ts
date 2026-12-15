@@ -894,8 +894,10 @@ export function registerGoat2BoardMethods() {
         yield* Effect.acquireRelease(
           Effect.sync(() => wire.onBoardUpdate(input.boardId, offer, error => Queue.failCauseUnsafe(queue, Cause.fail(error)))),
           remove => Effect.sync(() => {
-            remove();
-            if (!wire.isClosed()) Effect.runFork(wire.command({ type: "unsubscribe_board", boardId: input.boardId }, { omitClientRequestId: true }).pipe(Effect.ignore));
+            if (!remove()) return;
+            Effect.runFork(Effect.suspend(() => wire.isClosed() || wire.hasBoardWatchers(input.boardId)
+              ? Effect.void
+              : wire.command({ type: "unsubscribe_board", boardId: input.boardId }, { omitClientRequestId: true }).pipe(Effect.ignore)));
           }),
         );
         const value = yield* wire.command({ type: "subscribe_board", ...input }, { omitClientRequestId: true });

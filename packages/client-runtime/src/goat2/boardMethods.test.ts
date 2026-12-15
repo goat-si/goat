@@ -1,11 +1,39 @@
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import { describe, expect, it } from "vite-plus/test";
 import { registerGoat2BoardMethods } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
 describe("board wire methods", () => {
+  it("keeps the host watch until the last of two streams ends, including late cleanup", async () => {
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({ onSend(frame, { push }) {
+        if (frame.type === "subscribe_board") push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardSubscription: { boardId: frame.boardId, afterSeq: 0 } } });
+        if (frame.type === "unsubscribe_board") push({ type: "command_result", reqId: frame.reqId, ok: true });
+      } });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const firstReady = yield* Deferred.make<void>();
+      const secondReady = yield* Deferred.make<void>();
+      const update = yield* Deferred.make<void>();
+      const stream = () => registerGoat2BoardMethods()["goat2.subscribeBoard"](wire, { boardId: "brd_t" });
+      const first = yield* Effect.forkChild(stream().pipe(Stream.runForEach(event => event.type === "subscribed" ? Deferred.succeed(firstReady, undefined) : Effect.void)));
+      yield* Deferred.await(firstReady);
+      const second = yield* Effect.forkChild(stream().pipe(Stream.runForEach(event => event.type === "subscribed" ? Deferred.succeed(secondReady, undefined) : Deferred.succeed(update, undefined))));
+      yield* Deferred.await(secondReady);
+      yield* Fiber.interrupt(first);
+      yield* Effect.yieldNow;
+      const before = host.sent.filter(frame => frame.type === "unsubscribe_board").length;
+      host.push({ type: "board_update", boardId: "brd_t", update: { type: "resync", boardId: "brd_t", error: { code: "gap", message: "refresh" } } });
+      yield* Deferred.await(update);
+      yield* Fiber.await(second);
+      yield* Effect.yieldNow;
+      return { before, after: host.sent.filter(frame => frame.type === "unsubscribe_board").length };
+    })));
+    expect(result).toEqual({ before: 0, after: 1 });
+  });
   it("routes early updates by board, ends on resync and unsubscribes without a client request id", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble({ onSend(frame, { push }) {
