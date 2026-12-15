@@ -368,6 +368,7 @@ export function subscribeGoat2Shell(
         const envId = hello.environmentId;
         const owner = retiredOwners.get(envId);
         const retired = () => owner !== retiredOwners.get(envId);
+        roster.answer.retired = retired;
         recordGoat2EnvironmentId(wire, envId);
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);

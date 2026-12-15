@@ -100,6 +100,7 @@ const uuid = () => {
 /** Bot provenance for one cards subscription. Concurrent answers can interleave on
  * the socket. Keep only references to that stream's active rows until it closes. */
 export class CardsBotAnswer {
+  retired?: () => boolean;
   readonly rows = new Map<string, BotProfile>();
   early = new WeakSet<BotProfile>();
   private queued = new WeakSet<BotProfile>();
@@ -364,7 +365,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow(scoped as ClientFrame); return e ? Effect.fail(e) : Effect.void;
   }));
   // Never automatically resend a command whose result is unknown; it may already have taken effect.
-  const command = (
+  const sendCommand = (
     raw: CommandBody,
     options?: {
       clientRequestId?: string;
@@ -388,6 +389,21 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (error) { requests.delete(reqId); resume(Effect.fail(error)); }
     return Effect.sync(() => { requests.delete(reqId); });
   }));
+  // Fence a private roster snapshot even before the mutation reply reaches the bot store.
+  let botWriteRevision = 0;
+  let activeBotWrites = 0;
+  const command = (raw: CommandBody, options?: Parameters<typeof sendCommand>[1]) => {
+    const request = sendCommand(raw, options);
+    switch (raw.type) {
+      case "create_bot": case "update_bot": case "archive_bot": case "restore_bot": case "bot_chat_tab":
+        return Effect.acquireUseRelease(
+          Effect.sync(() => { activeBotWrites++; botWriteRevision++; }),
+          () => request,
+          () => Effect.sync(() => { activeBotWrites--; }),
+        );
+      default: return request;
+    }
+  };
   const read = (body: ReadBody) => Effect.flatMap(hello, () => Effect.callback<HostFrame, Failure | Goat2ReadError>(resume => {
     const scoped = scopeRemoteThreadCommand(body, self ?? undefined);
     if (scoped instanceof Goat2CommandError) { resume(Effect.fail(new Goat2ReadError({ code: scoped.reason, message: scoped.message }))); return; }
@@ -688,7 +704,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError);
     activitySocket.removeEventListener("activity", onActivity); socket.close(1000);
-  } };
+  }, get botWriteRevision() { return activeBotWrites ? null : botWriteRevision; } };
   self = wireObject;
   return wireObject;
 }), wire => Effect.sync(wire.dispose));
