@@ -181,6 +181,10 @@ async fn collect_events(mut ws: Socket, count: usize) -> (Socket, Vec<(u64, std:
                 std::time::Instant::now(),
             ));
         }
+        if frame["type"] == "ping" {
+            let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
+            ws.send(Message::text(pong)).await.unwrap();
+        }
     }
     (ws, seen)
 }
@@ -382,6 +386,11 @@ async fn c08_c_full() {
                     let frame: Value = serde_json::from_str(&text).unwrap();
                     if frame["type"] == "board_update" && frame["update"]["type"] == "event" {
                         drained.send_modify(|n| *n += 1);
+                    }
+                    // A client answers the host's heartbeat, as the apps do.
+                    if frame["type"] == "ping" {
+                        let pong = json!({"type": "pong", "at": frame["at"]}).to_string();
+                        ws.send(Message::text(pong)).await.unwrap();
                     }
                 }
                 Some(Ok(_)) => {}
