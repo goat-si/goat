@@ -103,6 +103,7 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
   private var propsAppliedAt: Long? = null
   private var stamped = false
   private var framePending = false
+  private val firstFrame = Choreographer.FrameCallback { stampFirstFrame() }
   /** A populated model arrived and its first frame is not stamped yet. */
   val awaitingFirstFrame get() = propsAppliedAt != null && !stamped
 
@@ -128,7 +129,10 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
     }
     model = next
     reconcile(next)
-    if (next.populated && !stamped && propsAppliedAt == null && next.rows.isNotEmpty()) {
+    if (!next.populated || next.rows.isEmpty()) {
+      propsAppliedAt = null
+      cancelFrame()
+    } else if (!stamped && propsAppliedAt == null) {
       propsAppliedAt = SystemClock.uptimeMillis()
     }
     requestLayout()
@@ -137,6 +141,8 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
 
   private fun fail(reason: String) {
     failed = true
+    propsAppliedAt = null
+    cancelFrame()
     Log.e(TAG, "unsupported model: $reason")
     emit("onUnsupported", mapOf("reason" to reason))
   }
@@ -491,13 +497,23 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
     requestLayout()
   }
 
+  private fun cancelFrame() {
+    if (framePending) Choreographer.getInstance().removeFrameCallback(firstFrame)
+    framePending = false
+  }
+
+  override fun onDetachedFromWindow() {
+    cancelFrame()
+    super.onDetachedFromWindow()
+  }
+
   // MARK: first populated frame
 
   override fun dispatchDraw(canvas: Canvas) {
     super.dispatchDraw(canvas)
     if (awaitingFirstFrame && !framePending && width > 0 && model?.rows?.isNotEmpty() == true) {
       framePending = true
-      Choreographer.getInstance().postFrameCallback { stampFirstFrame() }
+      Choreographer.getInstance().postFrameCallback(firstFrame)
     }
   }
 
@@ -505,7 +521,7 @@ open class GoatBotRosterView(context: Context, appContext: AppContext) : ExpoVie
     framePending = false
     val appliedAt = propsAppliedAt ?: return
     val model = model ?: return
-    if (stamped) return
+    if (stamped || !model.populated || model.rows.isEmpty()) return
     stamped = true
     val now = SystemClock.uptimeMillis()
     val propsToFrameMs = (now - appliedAt).toDouble()

@@ -257,6 +257,7 @@ class GoatBotRosterViewTest {
     val avatar = view.tiles.getValue("p").avatar
     val deadline = System.currentTimeMillis() + 5_000
     while (avatar.failedPhoto == null && System.currentTimeMillis() < deadline) {
+      // discipline-allow: test-fixed-sleep Poll the asynchronous decoder result, bounded by the deadline above.
       Thread.sleep(10)
       shadowOf(Looper.getMainLooper()).idle()
     }
@@ -279,6 +280,10 @@ class GoatBotRosterViewTest {
   @Test
   fun armsOneFirstFrameStampOnlyForAPopulatedModel() {
     val view = mount(model(populated = false))
+    assertFalse(view.awaitingFirstFrame)
+    view.setModelJson(model(populated = true))
+    assertTrue(view.awaitingFirstFrame)
+    view.setModelJson(model(populated = false))
     assertFalse(view.awaitingFirstFrame)
     view.setModelJson(model(populated = true))
     assertTrue(view.awaitingFirstFrame)

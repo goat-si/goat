@@ -26,8 +26,6 @@ final class GoatBotRosterView: ExpoView {
 
   /// Height this view last measured for its width; what it asks Yoga for.
   private(set) var measuredHeight: CGFloat = 0
-  /// Every height request, for the harness and the log.
-  private(set) var heightRequests: [CGFloat] = []
   /// The last request and the frame height it was made against: asked once per height and frame.
   private var lastRequest: (height: CGFloat, frame: CGFloat)?
 
@@ -76,7 +74,11 @@ final class GoatBotRosterView: ExpoView {
     model = next
     self.palette = palette
     reconcile(next, palette: palette)
-    if next.populated, !stamped, propsAppliedAt == nil, !next.rows.isEmpty {
+    if !next.populated || next.rows.isEmpty {
+      propsAppliedAt = nil
+      displayLink?.invalidate()
+      displayLink = nil
+    } else if !stamped, propsAppliedAt == nil {
       propsAppliedAt = CACurrentMediaTime()
     }
     setNeedsLayout()
@@ -94,6 +96,9 @@ final class GoatBotRosterView: ExpoView {
 
   private func fail(_ reason: String) {
     failed = true
+    propsAppliedAt = nil
+    displayLink?.invalidate()
+    displayLink = nil
     Self.log.error("unsupported model: \(reason, privacy: .public)")
     onUnsupported(["reason": reason])
   }
@@ -243,7 +248,6 @@ final class GoatBotRosterView: ExpoView {
     // view's state): ask once per height and frame. A new frame or a new window asks again.
     if abs(height - bounds.height) > 0.5, lastRequest?.height != height || lastRequest?.frame != bounds.height {
       lastRequest = (height, bounds.height)
-      heightRequests.append(height)
       setStyleSize(nil, height: NSNumber(value: Double(height)))
     }
     if propsAppliedAt != nil, !stamped, displayLink == nil, window != nil {
@@ -410,7 +414,7 @@ final class GoatBotRosterView: ExpoView {
   @objc private func framePresented(_ link: CADisplayLink) {
     link.invalidate()
     displayLink = nil
-    guard let appliedAt = propsAppliedAt, !stamped, let model else { return }
+    guard let appliedAt = propsAppliedAt, !stamped, let model, model.populated, !model.rows.isEmpty else { return }
     stamped = true
     let now = CACurrentMediaTime()
     let propsToFrameMs = (now - appliedAt) * 1000

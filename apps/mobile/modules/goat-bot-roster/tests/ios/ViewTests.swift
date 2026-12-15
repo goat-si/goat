@@ -209,4 +209,8 @@ private func testFirstPopulated() {
   check(!waiting.awaitingFirstFrame, "no stamp armed before populated")
   waiting.setModelJson(RosterFixtures.json(RosterFixtures.model(populated: true)))
   check(waiting.awaitingFirstFrame, "populated model arms one stamp")
+  waiting.setModelJson(RosterFixtures.json(RosterFixtures.model(populated: false)))
+  check(!waiting.awaitingFirstFrame, "a cleared roster cannot stamp a placeholder")
+  waiting.setModelJson(RosterFixtures.json(RosterFixtures.model(populated: true)))
+  check(waiting.awaitingFirstFrame, "a verified replacement can arm the frame again")
 }
