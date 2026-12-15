@@ -840,6 +840,7 @@ fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
         if let Some(v) = f() {
             return v;
         }
+        // discipline-allow: test-wall-clock The deadline only bounds the poll; nothing asserts a duration.
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         // discipline-allow: test-fixed-sleep Bounded poll for a background report the store records.
         std::thread::sleep(Duration::from_millis(10));
