@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -29,6 +30,9 @@ const (
 	SharedWinnerRelay  = "relay"
 )
 
+// cacheIncarnations numbers the cache instances of this process (DirectAddrCache.inc).
+var cacheIncarnations atomic.Uint64
+
 // askHold is a node's refresh reservation: when it was taken and its number.
 type askHold struct {
 	at  time.Time
@@ -37,6 +41,7 @@ type askHold struct {
 
 // dialToken is a parsed DialToken.
 type dialToken struct {
+	inc                         uint64
 	clearGen, nodeGen, issuedMs int64
 }
 
@@ -87,17 +92,22 @@ func (c *DirectAddrCache) bumpNodeLocked(nodeID string) {
 func (c *DirectAddrCache) DialToken(nodeID string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return fmt.Sprintf("v1.%d.%d.%d", c.clearGen, c.nodeGen[nodeID], c.now().UnixMilli())
+	return fmt.Sprintf("v1.%d.%d.%d.%d", c.inc, c.clearGen, c.nodeGen[nodeID], c.now().UnixMilli())
 }
 
 func parseDialToken(token string) (dialToken, bool) {
 	parts := strings.Split(token, ".")
-	if len(parts) != 4 || parts[0] != "v1" {
+	if len(parts) != 5 || parts[0] != "v1" {
 		return dialToken{}, false
 	}
 	var t dialToken
+	inc, err := strconv.ParseUint(parts[1], 10, 64)
+	if err != nil {
+		return dialToken{}, false
+	}
+	t.inc = inc
 	for i, p := range []*int64{&t.clearGen, &t.nodeGen, &t.issuedMs} {
-		v, err := strconv.ParseInt(parts[i+1], 10, 64)
+		v, err := strconv.ParseInt(parts[i+2], 10, 64)
 		if err != nil || v < 0 {
 			return dialToken{}, false
 		}
@@ -109,7 +119,7 @@ func parseDialToken(token string) (dialToken, bool) {
 // tokenCurrentLocked reports a well-formed token whose generations are still the node's.
 func (c *DirectAddrCache) tokenCurrentLocked(token, nodeID string) (dialToken, bool) {
 	t, ok := parseDialToken(token)
-	if !ok || t.clearGen != c.clearGen || t.nodeGen != c.nodeGen[nodeID] {
+	if !ok || t.inc != c.inc || t.clearGen != c.clearGen || t.nodeGen != c.nodeGen[nodeID] {
 		return dialToken{}, false
 	}
 	return t, true
@@ -157,18 +167,20 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 	return string(b)
 }
 
-// ObserveShared records how a shared dial ended and returns a refresh reservation ("" for none). winner is
-// SharedWinnerDirect, SharedWinnerRelay or "" (no session); raced the direct candidates the race tried (bare ip:port or
-// ws://, newline-separated); refused that the node itself refused this phone (4401 other than "unregistered"). With a
-// stale token it changes nothing. A refusal forgets the node when its entry is for noisePub or absent. A relay win
-// drops the entry's candidates that lost the race (only an entry stored no later than the token was issued) and asks
-// again; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
-// caller asks the node itself under the reservation and must call CompleteShared with it.
-func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, winner, raced string, refused bool) string {
+// ObserveShared records how a shared dial ended and returns a refresh reservation ("" for none). phone is the phone
+// Noise key the dial used; winner is SharedWinnerDirect, SharedWinnerRelay or "" (no session); raced the direct
+// candidates the race tried (bare ip:port or ws://, newline-separated); refused that the node itself refused this phone
+// (4401 other than "unregistered"). With a stale token it changes nothing. A refusal forgets the node only when its
+// entry is for noisePub and was learned through phone (or does not say), or there is none. A relay win drops the
+// entry's candidates that lost the race (only an entry stored no later than the token was issued) and asks again; a
+// direct win asks only when the entry is missing, for another key or older than directRefreshAge. The caller asks the
+// node itself under the reservation and must call CompleteShared with it.
+func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, raced string, refused bool) string {
 	key, ok := canonicalKey(noisePub)
 	if !ok || !ident.ValidNodeID(nodeID) {
 		return ""
 	}
+	phone, _ = canonicalKey(phone)
 	c.mu.Lock()
 	t, current := c.tokenCurrentLocked(token, nodeID)
 	if !current {
@@ -180,7 +192,7 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, winner, raced s
 	now := c.now()
 	switch {
 	case refused:
-		if !has || e.Key == key {
+		if refusalMayForget(e, has, key, phone) {
 			change = c.forgetLocked(nodeID)
 		}
 		c.mu.Unlock()
@@ -212,34 +224,64 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, winner, raced s
 	if !reserved {
 		return ""
 	}
-	return strconv.FormatUint(seq, 10)
+	return fmt.Sprintf("%d.%d", c.inc, seq)
+}
+
+// refusalMayForget reports whether the node's refusal of phone may forget its entry: there is none, or it is for the
+// node's key and was learned through that phone key (or the entry does not say which). A refusal of an unknown phone
+// ("") forgets only an entry that does not say either.
+func refusalMayForget(e directEntry, has bool, key, phone string) bool {
+	return !has || e.Key == key && (e.Phone == "" || e.Phone == phone)
 }
 
 // CompleteShared ends reservation (from ObserveShared). When answered, the reservation is still the node's active
-// one and the token current, it stores the node's authenticated answer (direct candidates and relays,
-// newline-separated) under noisePub with the rules of the cache's own asks: canonical dialable candidates, at most
-// maxDirectCandidates, allowlisted relays, earlier relays kept with their age when the answer has none, an empty
-// answer drops the entry. Anything else only releases the reservation it still owns.
-func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub string, answered bool, direct, relayLines string) {
-	seq, err := strconv.ParseUint(reservation, 10, 64)
-	if err != nil {
+// one in this cache instance and the token current, it stores the node's authenticated answer (direct candidates and
+// relays, newline-separated) under noisePub, as learned through phone, with the rules of the cache's own asks:
+// canonical dialable candidates, at most maxDirectCandidates, allowlisted relays, earlier relays kept with their age
+// when the answer has none, an empty answer drops the entry. Anything else only releases the reservation it still owns.
+func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, phone string, answered bool, direct, relayLines string) {
+	incPart, seqPart, found := strings.Cut(reservation, ".")
+	inc, err1 := strconv.ParseUint(incPart, 10, 64)
+	seq, err2 := strconv.ParseUint(seqPart, 10, 64)
+	if !found || err1 != nil || err2 != nil || inc != c.inc {
 		return
 	}
 	key, keyOK := canonicalKey(noisePub)
+	phone, _ = canonicalKey(phone)
 	c.mu.Lock()
 	var change uint64
 	if c.releaseAskLocked(nodeID, seq) && answered && keyOK {
 		if _, current := c.tokenCurrentLocked(token, nodeID); current {
-			change = c.applyAnswerLocked(nodeID, key, canonicalLines(direct), parseLines(relayLines))
+			change = c.applyAnswerLocked(nodeID, key, phone, canonicalLines(direct), parseLines(relayLines))
 		}
 	}
 	c.mu.Unlock()
 	c.persistLater(change)
 }
 
+// ForgetStoredBefore forgets what a node told this phone up to atMs (Unix ms) and raises the node's generation, so
+// every dial and ask begun before it changes nothing. It is the sign-out forget: run late (after the app moved on and
+// the node was paired again), it leaves what the new pairing learned after atMs.
+func (c *DirectAddrCache) ForgetStoredBefore(nodeID string, atMs int64) {
+	c.mu.Lock()
+	c.epoch++
+	c.bumpNodeLocked(nodeID)
+	c.touchLocked(nodeID)
+	var change uint64
+	if e, has := c.entries[nodeID]; has && e.At <= atMs {
+		delete(c.entries, nodeID)
+		change = c.markLocked()
+	} else if !has && c.loading {
+		change = c.markLocked()
+	}
+	c.mu.Unlock()
+	c.persist(change)
+}
+
 // ObserveDialResultFenced is ObserveDialResult for a dial that took token (DialToken) as it started: the node's
-// refusal forgets it only when the token is still current and the entry is for the node's key, so a refusal from
-// before an unpair and re-pair cannot forget what the new pairing learned.
+// refusal forgets it only when the token is still current and the entry is for the node's key and was learned through
+// id's key (or does not say), so neither a refusal from before an unpair and re-pair nor a refusal of a retired phone
+// key forgets what the current pairing learned.
 func (c *DirectAddrCache) ObserveDialResultFenced(epoch int64, token string, id *Identity, node *Node, path string, err error) {
 	if c == nil || node == nil {
 		return
@@ -250,10 +292,14 @@ func (c *DirectAddrCache) ObserveDialResultFenced(epoch int64, token string, id 
 	}
 	if path == "" && code == CloseCodeNotAdmitted {
 		key := ident.B64.EncodeToString(node.noisePub)
+		phone := ""
+		if id != nil {
+			phone = id.NoisePub()
+		}
 		var change uint64
 		c.mu.Lock()
 		if _, current := c.tokenCurrentLocked(token, node.nodeID); current {
-			if e, has := c.entries[node.nodeID]; !has || e.Key == key {
+			if e, has := c.entries[node.nodeID]; refusalMayForget(e, has, key, phone) {
 				change = c.forgetLocked(node.nodeID)
 			}
 		}

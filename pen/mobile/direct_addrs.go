@@ -111,8 +111,11 @@ type DirectAddrCache struct {
 	// tokens of the others current.
 	clearGen int64
 	nodeGen  map[string]int64
-	wg       sync.WaitGroup
-	saveSeq  uint64 // counts the changes the file must take, under mu
+	// inc names this cache instance in its tokens and reservations, so none of them is ever taken by another instance
+	// (the bridge replaces its memory-only cache once the app names the file).
+	inc     uint64
+	wg      sync.WaitGroup
+	saveSeq uint64 // counts the changes the file must take, under mu
 	// While the file is still being read (LoadDirectAddrCache): loading is set, touched names the nodes this run
 	// changed or dropped and cleared records a Clear, so the read never brings back what this run removed or replaced.
 	loading bool
@@ -138,6 +141,9 @@ type directEntry struct {
 	// RelaysAt is when the node last told Relays (ms): relays expire 7 days after it, whatever later answers without
 	// relays did to At (contract "Relay refresh").
 	RelaysAt int64 `json:"relaysAt,omitempty"`
+	// Phone is the phone Noise key (ident.B64) the answer came through, when known: the node's refusal of another phone
+	// key (an account's retired key) does not forget what this one learned. Older files have none.
+	Phone string `json:"phone,omitempty"`
 }
 
 type directFile struct {
@@ -189,7 +195,7 @@ func LoadDirectAddrCache(path string) *DirectAddrCache {
 func newDirectAddrCache(path string) *DirectAddrCache {
 	return &DirectAddrCache{path: path, now: time.Now, writeFile: writeDirectFile, fetchAnswer: fetchDirectAnswer,
 		entries: map[string]directEntry{}, inflight: map[string]askHold{}, lastAsk: map[string]time.Time{},
-		nodeGen: map[string]int64{}, loaded: make(chan struct{})}
+		nodeGen: map[string]int64{}, inc: cacheIncarnations.Add(1), loaded: make(chan struct{})}
 }
 
 // waitLoaded returns once the file has been read, or after limit.
@@ -239,6 +245,9 @@ func validEntry(e directEntry, now time.Time) (directEntry, bool) {
 	}
 	if _, err := ident.DecodeKey(e.Key); err != nil {
 		return e, false
+	}
+	if _, err := ident.DecodeKey(e.Phone); e.Phone != "" && err != nil {
+		e.Phone = ""
 	}
 	if !fresh(e.At, now) {
 		return e, false
@@ -586,27 +595,27 @@ func (c *DirectAddrCache) askLater(epoch int64, id *Identity, node *Node, key st
 		} else {
 			addrs, offered, err = c.fetchAnswer(id, node, directFetchTimeoutMs)
 		}
-		c.persist(c.storeAnswer(epoch, seq, node, key, addrs, offered, err))
+		c.persist(c.storeAnswer(epoch, seq, node, key, id.NoisePub(), addrs, offered, err))
 	}()
 }
 
 // storeAnswer records a node's answer to askLater (reservation seq) and returns the change for persist (0: nothing to
 // write). An answer whose reservation is no longer the node's active one (it outlived askHoldFor and another ask took
 // the node) is dropped.
-func (c *DirectAddrCache) storeAnswer(epoch int64, seq uint64, node *Node, key string, addrs, offered []string, err error) uint64 {
+func (c *DirectAddrCache) storeAnswer(epoch int64, seq uint64, node *Node, key, phone string, addrs, offered []string, err error) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.releaseAskLocked(node.nodeID, seq) || err != nil || epoch != c.epoch {
 		// No answer (an older node, a refusal, no path): the phone stays on what it has.
 		return 0
 	}
-	return c.applyAnswerLocked(node.nodeID, key, addrs, offered)
+	return c.applyAnswerLocked(node.nodeID, key, phone, addrs, offered)
 }
 
-// applyAnswerLocked stores a node's authenticated answer (canonical candidates, offered relays) for key and returns
-// the change for persist. An answer without relays keeps the relays the node told earlier for the same key, with their
-// own age; an answer without candidates and relays drops the node's entry.
-func (c *DirectAddrCache) applyAnswerLocked(nodeID, key string, addrs, offered []string) uint64 {
+// applyAnswerLocked stores a node's authenticated answer (canonical candidates, offered relays) for key, as learned
+// through phone key phone, and returns the change for persist. An answer without relays keeps the relays the node told
+// earlier for the same key, with their own age; an answer without candidates and relays drops the node's entry.
+func (c *DirectAddrCache) applyAnswerLocked(nodeID, key, phone string, addrs, offered []string) uint64 {
 	now := c.now()
 	relaysAt := now.UnixMilli()
 	if offered = relays.Allowed(offered); len(offered) == 0 {
@@ -628,7 +637,7 @@ func (c *DirectAddrCache) applyAnswerLocked(nodeID, key string, addrs, offered [
 		addrs = addrs[:maxDirectCandidates]
 	}
 	c.entries[nodeID] = directEntry{Node: nodeID, Key: key, Addrs: addrs, Relays: offered, At: now.UnixMilli(),
-		RelaysAt: relaysAt}
+		RelaysAt: relaysAt, Phone: phone}
 	c.touchLocked(nodeID)
 	c.evictLocked()
 	return c.markLocked()

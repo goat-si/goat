@@ -656,7 +656,7 @@ export function createPenPairing(options: PenPairingOptions) {
      */
     async removeAccountApprovedMachines(
       phoneKeyRef: string,
-      forgetDirectAddrs?: (nodeIds: readonly string[]) => Promise<void>,
+      forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
     ): Promise<{ readonly removed: readonly string[]; readonly restored: readonly string[]; readonly hintsForgotten?: boolean }> {
       try {
         const outcome = await machines.removeByPhoneKeyRef(phoneKeyRef, forgetDirectAddrs);

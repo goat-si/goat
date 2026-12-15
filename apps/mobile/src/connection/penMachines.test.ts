@@ -173,7 +173,7 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
     const log: string[] = [];
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
-    const forget = vi.fn(async (ids: readonly string[]) => {
+    const forget = vi.fn(async (ids: readonly string[], _storedBeforeMs: number) => {
       await held;
       for (const id of ids) hints.delete(id);
       log.push(`forget ${ids.join(",")}`);
@@ -182,7 +182,7 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
     const removal = machines.removeByPhoneKeyRef(accountKey, forget);
     // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory storage microtasks run; it waits for no clock or child.
     await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 0))]);
-    expect(forget).toHaveBeenCalledWith([nodeId]);
+    expect(forget).toHaveBeenCalledWith([nodeId], expect.any(Number));
     // The person pairs the same machine again while the forget runs; the pairing learns addresses once it is stored.
     const repair = machines.put({ ...machine, phoneKeyRef: "goat.pen.key.new" }).then(() => {
       log.push("re-pair");
@@ -209,15 +209,15 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
     // Paired with its own key first, then approved through the account: signing out gives its own key back.
     await machines.put({ ...machine, nodeId: nodeC, phoneKeyRef: ownKey, environmentId: "env-c", label: "Mini" });
     await machines.putCompletedMachine({ ...machine, nodeId: nodeC, phoneKeyRef: accountKey, pairedAt: 2 }, { environmentId: "env-c", label: "Mini" });
-    const forget = vi.fn(async (_ids: readonly string[]) => undefined);
+    const forget = vi.fn(async (_ids: readonly string[], _storedBeforeMs: number) => undefined);
 
     const first = await machines.removeByPhoneKeyRef(accountKey, forget);
-    expect(forget.mock.calls).toEqual([[[nodeId, nodeC]]]);
+    expect(forget.mock.calls.map(([ids]) => ids)).toEqual([[nodeId, nodeC]]);
     expect(first.removed.map((m) => m.nodeId)).toEqual([nodeId]);
     expect(first.restored.map((m) => m.nodeId)).toEqual([nodeC]);
 
     const second = await machines.removeByPhoneKeyRef(otherAccountKey, forget);
-    expect(forget.mock.calls[1]).toEqual([[nodeB]]);
+    expect(forget.mock.calls[1]?.[0]).toEqual([nodeB]);
     expect(second.removed.map((m) => m.nodeId)).toEqual([nodeB]);
     expect(await machines.load(nodeC)).toMatchObject({ phoneKeyRef: ownKey });
   });
@@ -248,4 +248,39 @@ describe("Pen machines on sign-out: the account machines' direct addresses", () 
       vi.useRealTimers();
     }
   });
+
+  it("passes the queued step's start, so a forget that completes after the bound leaves a later pairing's hints", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const s = gatedStorage();
+      const machines = createPenMachines(s.storage, async () => undefined, async (relays) => [...relays]);
+      await machines.put({ ...machine, phoneKeyRef: accountKey });
+      // Hints with the time they were learned; the native forget drops only those learned up to its fence.
+      const hints = new Map<string, number>([[nodeId, Date.now()]]);
+      let finish!: () => void;
+      const late = new Promise<void>((resolve) => { finish = resolve; });
+      const accountEra = hints.get(nodeId) ?? 0;
+      let fence: unknown;
+      const removal = machines.removeByPhoneKeyRef(accountKey, async (ids, storedBeforeMs) => {
+        fence = storedBeforeMs;
+        await late;
+        for (const id of ids) if ((hints.get(id) ?? Infinity) <= storedBeforeMs) hints.delete(id);
+      });
+      await vi.advanceTimersByTimeAsync(FORGET_DIRECT_ADDRS_WAIT_MS);
+      expect(await removal).toMatchObject({ hintsForgotten: false });
+      await machines.put({ ...machine, phoneKeyRef: "goat.pen.key.new" });
+      await vi.advanceTimersByTimeAsync(1000);
+      hints.set(nodeId, Date.now()); // the new pairing learns
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      // The fence is the queued step's start: it covers the account era and not the new pairing.
+      expect(typeof fence).toBe("number");
+      expect(fence as number).toBeGreaterThanOrEqual(accountEra);
+      expect(fence as number).toBeLessThan(hints.get(nodeId) ?? 0);
+      expect(hints.has(nodeId)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+

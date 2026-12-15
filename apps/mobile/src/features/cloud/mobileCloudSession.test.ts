@@ -610,10 +610,10 @@ describe("mobileCloudSession storage failures during restore and sign-out", () =
 
 describe("sign-out prune of the account's Pen machines", () => {
   it("hands the direct-address forget to the queued removal and reports one that did not finish", async () => {
-    const forget = vi.fn(async (_ids: readonly string[]) => undefined);
+    const forget = vi.fn(async (_ids: readonly string[], _storedBeforeMs: number) => undefined);
     const removeAccountApprovedMachines = vi.fn(
-      async (_ref: string, forgetDirectAddrs?: (ids: readonly string[]) => Promise<void>) => {
-        await forgetDirectAddrs?.(["n1"]);
+      async (_ref: string, forgetDirectAddrs?: (ids: readonly string[], storedBeforeMs: number) => Promise<void>) => {
+        await forgetDirectAddrs?.(["n1"], 42);
         return { removed: ["n1"], restored: [], hintsForgotten: true };
       },
     );
@@ -622,7 +622,7 @@ describe("sign-out prune of the account's Pen machines", () => {
       forgetDirectAddrs: forget,
     });
     expect(removeAccountApprovedMachines).toHaveBeenCalledWith(MOBILE_CLOUD_NOISE_KEY, forget);
-    expect(forget).toHaveBeenCalledWith(["n1"]);
+    expect(forget).toHaveBeenCalledWith(["n1"], 42);
 
     removeAccountApprovedMachines.mockResolvedValueOnce({ removed: ["n1"], restored: [], hintsForgotten: false });
     await expect(
@@ -648,3 +648,34 @@ describe("sign-out prune of the account's Pen machines", () => {
     expect(ctrl.getSnapshot().error).toMatch(/could not be erased/);
   });
 });
+
+describe("phone identity across sign-out", () => {
+  it("never lets an old session's late key write replace or delete a newer session's key", async () => {
+    const store = makeMemoryStore();
+    let releaseFirstWrite!: () => void;
+    const firstWriteHeld = new Promise<void>((resolve) => { releaseFirstWrite = resolve; });
+    let writes = 0;
+    const set = store.setItemAsync;
+    store.setItemAsync = async (k, v) => {
+      if (k === MOBILE_CLOUD_NOISE_KEY && writes++ === 0) await firstWriteHeld;
+      await set(k, v);
+    };
+    const fake = makeFakeBridge();
+    let n = 0;
+    fake.bridge.newIdentity = vi.fn(async () => ({ noiseKey: `key-${++n}`, noisePub: `pub-${n}` }));
+    const ctrl = createMobileCloudSessionController({ store, loadPenBridge: async () => fake.bridge } as Parameters<typeof createMobileCloudSessionController>[0]);
+
+    const oldSession = ctrl.ensurePhoneIdentity();
+    // discipline-allow: test-fixed-sleep A zero-delay macrotask lets the in-memory microtasks run; it waits for no clock or child.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const signedOut = ctrl.signOut();
+    const newSession = ctrl.ensurePhoneIdentity();
+    releaseFirstWrite();
+    await expect(oldSession).rejects.toThrow(/Signed out/);
+    await signedOut;
+    const fresh = await newSession;
+    expect(fresh.noiseKey).toBe("key-2");
+    expect(store.map.get(MOBILE_CLOUD_NOISE_KEY)).toBe("key-2");
+  });
+});
+

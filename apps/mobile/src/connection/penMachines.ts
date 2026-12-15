@@ -281,9 +281,12 @@ export function createPenMachines(
    */
   const removeByPhoneKeyRef = async (
     phoneKeyRef: string,
-    forgetDirectAddrs?: (nodeIds: readonly string[]) => Promise<void>,
+    forgetDirectAddrs?: (nodeIds: readonly string[], storedBeforeMs: number) => Promise<void>,
   ) => {
     const outcome = await write(async () => {
+      // What the machines' nodes told this phone up to now goes; a forget that completes after this step (the bound
+      // below) still leaves what a pairing queued after it learns.
+      const storedBeforeMs = Date.now();
       const removed: PenMachine[] = [];
       const restored: PenMachine[] = [];
       const matched: PenMachine[] = [];
@@ -295,7 +298,7 @@ export function createPenMachines(
         forgetDirectAddrs === undefined || matched.length === 0
           ? true
           : await settledWithin(
-              Promise.resolve().then(() => forgetDirectAddrs(matched.map((machine) => machine.nodeId))),
+              Promise.resolve().then(() => forgetDirectAddrs(matched.map((machine) => machine.nodeId), storedBeforeMs)),
               FORGET_DIRECT_ADDRS_WAIT_MS,
             );
       for (const stored of matched) {

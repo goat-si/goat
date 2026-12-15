@@ -79,8 +79,8 @@ func TestConformanceDirectHintHandoff(t *testing.T) {
 	for _, c := range v.RustAnswerToGo {
 		cache := mobile.NewDirectAddrCache("")
 		tok := cache.DialToken(nodeID)
-		res := cache.ObserveShared(tok, nodeID, pub, mobile.SharedWinnerRelay, "", false)
-		cache.CompleteShared(res, tok, nodeID, pub, true, c.Answer, "https://goat2-pen-relay.pos090001.workers.dev")
+		res := cache.ObserveShared(tok, nodeID, pub, "", mobile.SharedWinnerRelay, "", false)
+		cache.CompleteShared(res, tok, nodeID, pub, "", true, c.Answer, "https://goat2-pen-relay.pos090001.workers.dev")
 		want := ""
 		if c.Stored != nil {
 			want = *c.Stored
