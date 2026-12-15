@@ -641,6 +641,45 @@ pub async fn dial_pen_session(
     cancel: &Notify,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    let started = Instant::now();
+    let cached = direct_cache
+        .map(|c| {
+            let (direct, relays) = c.hints(&opts.node_id, opts.remote_noise_pub);
+            CachedHints { direct, relays }
+        })
+        .unwrap_or_default();
+    let (link, session, path, raced) =
+        dial_pen_session_with_hints(opts, identity, winners, &cached, cancel, canceled_flag)
+            .await?;
+    if let (WinningPathKind::Relay, Some(cache)) = (path, direct_cache) {
+        let urls: Vec<String> = raced
+            .iter()
+            .filter_map(|a| a.parse::<SocketAddr>().ok())
+            .map(|a| direct_ws_url(a, &opts.node_id))
+            .collect();
+        cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &urls);
+    }
+    Ok((link, session, path))
+}
+
+/// The hints a phone-side cache holds for one node (`pen/mobile` `DirectAddrCache`): direct
+/// candidates (bare `ip:port` or MagicDNS names) and the relays the node itself told the phone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CachedHints {
+    pub direct: Vec<String>,
+    pub relays: Vec<String>,
+}
+
+/// `dial_pen_session` with the cached hints given by the caller (a cache another transport owns),
+/// also returning the direct endpoints the race tried, as bare `ip:port`.
+pub async fn dial_pen_session_with_hints(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    cached: &CachedHints,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<(OuterLink, NoiseSession, WinningPathKind, Vec<String>), PenClientError> {
     bounded_dial(
         opts.timeout.min(DIAL_RACE_TIMEOUT),
         cancel,
@@ -649,7 +688,7 @@ pub async fn dial_pen_session(
             opts,
             identity,
             winners,
-            direct_cache,
+            cached,
             canceled_flag,
             SessionPayload::service(&opts.service, opts.ask_refusal),
         ),
@@ -681,25 +720,24 @@ async fn dial_session_inner(
     opts: &PenDialOptions,
     identity: &PenIdentity,
     winners: &RelayWinnerCache,
-    direct_cache: Option<&DirectAddrCache>,
+    cached: &CachedHints,
     canceled_flag: &AtomicBool,
     payload: SessionPayload,
-) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+) -> Result<(OuterLink, NoiseSession, WinningPathKind, Vec<String>), PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
-    let started = Instant::now();
     let mut direct_urls = Vec::new();
+    let mut raced: Vec<String> = Vec::new();
     let mut magic_names: Vec<(String, u16)> = Vec::new();
-    let push_direct = |urls: &mut Vec<String>, url: String| {
+    let push_direct = |urls: &mut Vec<String>, raced: &mut Vec<String>, addr: SocketAddr| {
+        let url = direct_ws_url(addr, &opts.node_id);
         if urls.len() < MAX_DIRECT_CANDIDATES && !urls.contains(&url) {
             urls.push(url);
+            raced.push(addr.to_string());
         }
     };
-    let (cached_direct, cached_relays) = direct_cache
-        .map(|c| c.hints(&opts.node_id, opts.remote_noise_pub))
-        .unwrap_or_default();
-    for raw in opts.direct.iter().chain(&cached_direct) {
+    for raw in opts.direct.iter().chain(&cached.direct) {
         if let Some(addr) = validate_direct_socket_addr(raw, opts.allow_loopback_direct) {
-            push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
+            push_direct(&mut direct_urls, &mut raced, addr);
         } else if magic_names.len() < MAX_DIRECT_CANDIDATES
             && let Some(hint) = parse_magicdns_hint(raw)
             && !magic_names.contains(&hint)
@@ -720,10 +758,7 @@ async fn dial_session_inner(
         });
         for (ips, port) in futures_util::future::join_all(queries).await {
             for ip in ips.into_iter().flatten() {
-                push_direct(
-                    &mut direct_urls,
-                    direct_ws_url(SocketAddr::new(ip, port), &opts.node_id),
-                );
+                push_direct(&mut direct_urls, &mut raced, SocketAddr::new(ip, port));
             }
         }
     }
@@ -735,15 +770,20 @@ async fn dial_session_inner(
         }
         Some(ws)
     };
+    // The relays the node told this phone race first, then the saved ones, each origin once, even
+    // when nothing was saved (Go's DirectAddrCache.DialRelays); fallback relays are then computed
+    // from that merged list, as Go's fallbackFor is.
+    let merged: Vec<String> = cached.relays.iter().chain(&opts.relays).cloned().collect();
     let effective_relays: Vec<String> = if opts.enforce_relay_allowlist {
-        let mut saved = allowed_relays(opts.channel, &opts.relays);
-        if !saved.is_empty() && !cached_relays.is_empty() {
-            saved.splice(..0, cached_relays);
-            saved = allowed_relays(opts.channel, &saved);
-        }
-        saved
+        allowed_relays(opts.channel, &merged)
     } else {
-        opts.relays.clone()
+        let mut out: Vec<String> = Vec::new();
+        for r in merged {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
     };
     let effective_fallbacks: Vec<String> = if opts.enforce_relay_allowlist {
         fallback_relays_for(opts.channel, &direct_urls, &effective_relays)
@@ -778,12 +818,7 @@ async fn dial_session_inner(
         }
         Err(other) => Err(other.into_client_error()),
     };
-    if let (Ok((_, _, WinningPathKind::Relay)), Some(cache)) = (&result, direct_cache)
-        && payload.stream == "service"
-    {
-        cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &direct_urls);
-    }
-    result
+    result.map(|(link, session, path)| (link, session, path, raced))
 }
 
 /// Ask the paired node over a separate authenticated kind-1 control session.
@@ -800,17 +835,39 @@ pub async fn refresh_direct_addrs(
     if !cache.begin_refresh(node, key, epoch, path == WinningPathKind::Direct) {
         return;
     }
+    let (direct, relays) = cache.hints(node, key);
+    if let Some((direct, offered)) =
+        fetch_direct_answer(opts, identity, &CachedHints { direct, relays }).await
+    {
+        cache.store_if_current(
+            node,
+            key,
+            epoch,
+            direct,
+            allowed_relays(opts.channel, &offered),
+        );
+    }
+}
+
+/// Ask the paired node for its direct candidates over a separate authenticated kind-1 control
+/// session (contract "Direct addresses"), bounded at 10 s. Returns the dialable candidates (bare
+/// `ip:port`) and the relays it offered (unfiltered), or `None` when it did not answer.
+pub async fn fetch_direct_answer(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    cached: &CachedHints,
+) -> Option<(Vec<String>, Vec<String>)> {
     let fetch = async {
         let payload = SessionPayload {
             stream: "addrs".into(),
             name: None,
             ..SessionPayload::service("", false)
         };
-        let (mut link, mut session, _) = dial_session_inner(
+        let (mut link, mut session, _, _) = dial_session_inner(
             opts,
             identity,
             &RelayWinnerCache::new(),
-            Some(cache),
+            cached,
             &AtomicBool::new(false),
             payload,
         )
@@ -821,16 +878,10 @@ pub async fn refresh_direct_addrs(
         link.close(close_code::NORMAL).await;
         decode_address_answer(&record, opts.allow_loopback_direct)
     };
-    if let Ok(Some((direct, offered))) = tokio::time::timeout(Duration::from_secs(10), fetch).await
-    {
-        cache.store_if_current(
-            node,
-            key,
-            epoch,
-            direct,
-            allowed_relays(opts.channel, &offered),
-        );
-    }
+    tokio::time::timeout(Duration::from_secs(10), fetch)
+        .await
+        .ok()
+        .flatten()
 }
 
 // pen/internal/directaddrs.DecodeWithRelays. A malformed optional relay
