@@ -5,15 +5,17 @@
 //! board whose member T lives on A (B's dispatch ledger names T as launched on A by the bot's thread;
 //! A's launch binding names B), so mentions of T are pushed to A over board/1 by B's durable outbox.
 //!
-//! Load: a writer posts an instruction addressed to T every POST_EVERY, always as a Hub write (it takes
-//! the Hub's write admission on whichever desktop grants one, as a member machine's board call does,
-//! and posts there as the bot's current session thread). A sampler takes both desktops' Hub write
-//! admission every SAMPLE_EVERY: two at once would be two Hub owners. Halfway through, A asks for the
-//! online Hub move; the load keeps running through it and after it.
+//! Load: a writer posts an instruction addressed to T every POST_EVERY, always as a Hub write: it takes
+//! the Hub's write admission on whichever desktop grants one (as a member machine's board call does)
+//! and posts there as the person on the board of the bot's conversation (found by the board's epoch;
+//! members are held to 20 posts per 5 minutes). A passive sampler reads each desktop's own applied
+//! Pool-owner view every SAMPLE_EVERY: both claiming the Hub at once would be two owners; the writer
+//! also records which desktop admitted each write. After C08_D_LOAD_SECS, A asks for the online Hub
+//! move; the load keeps running through it and after it.
 //!
 //! Measured: duplicate wakes (inputs T accepted per board event, push or local, more than one), lost
 //! events (acknowledged posts missing from the final Hub's board), dual Hub owners (samples where both
-//! desktops admitted a Hub write) and post-transfer convergence (observed from the move's return,
+//! desktops claimed the Hub, and writes the old Hub admitted after the new one admitted any) and post-transfer convergence (observed from the move's return,
 //! with the load still running, to: every post acknowledged before the return on the new Hub's
 //! board and its mention of T woken on T).
 
@@ -226,27 +228,43 @@ async fn member_thread(host: &Host) -> ThreadId {
     .unwrap()
 }
 
-/// The bot's current session thread on `host` (a Hub move gives it a new id there).
-fn bot_thread(host: &Host, bot: &BotProfile) -> Option<ThreadId> {
+/// The bot thread on `host` that holds the board of `epoch` (a Hub move gives the bot's
+/// conversation a new id there, and the new Hub keeps its own main bot too).
+fn board_thread(host: &Host, epoch: &goat2_contracts::BoardEpoch) -> Option<ThreadId> {
     host.bots_snapshot()
         .into_iter()
-        .find(|b| b.bot_id == bot.bot_id)
-        .map(|b| b.session_thread_id)
+        .map(|bot| bot.session_thread_id)
+        .find(|thread| {
+            let board = goat2_contracts::BoardId::for_owner(thread);
+            host.board()
+                .store()
+                .summary(&board)
+                .ok()
+                .flatten()
+                .is_some_and(|summary| summary.epoch == *epoch)
+        })
 }
 
-/// One post as a Hub write: on whichever desktop admits a Hub write now. The acknowledged key, or
-/// None when no desktop admitted one (the move's cutover); the caller tries again.
+/// One post as a Hub write: on whichever desktop admits a Hub write now, posted by the person (a
+/// person's post on the bot's board; members are held to 20 posts per 5 minutes). The acknowledged
+/// key, or why no desktop took it (the move's cutover); the caller tries again.
 async fn hub_post(
     desktops: [&Desktop; 2],
-    bot: &BotProfile,
+    epoch: &goat2_contracts::BoardEpoch,
     member: &str,
     key: &str,
-) -> Option<String> {
-    for desk in desktops {
-        let Ok(_write) = desk.host.bot_runtime().begin_bot_write(&desk.host).await else {
-            continue;
+) -> Result<usize, Vec<String>> {
+    let mut why = Vec::new();
+    for (index, desk) in desktops.into_iter().enumerate() {
+        let _write = match desk.host.bot_runtime().begin_bot_write(&desk.host).await {
+            Ok(write) => write,
+            Err(reason) => {
+                why.push(format!("no Hub write: {reason}"));
+                continue;
+            }
         };
-        let Some(thread) = bot_thread(&desk.host, bot) else {
+        let Some(thread) = board_thread(&desk.host, epoch) else {
+            why.push("no bot thread".into());
             continue;
         };
         let input = serde_json::from_value(json!({
@@ -254,12 +272,18 @@ async fn hub_post(
             "text": format!("step {key}"), "to": [member], "clientRequestId": key
         }))
         .unwrap();
-        let me = BoardCaller::thread(thread, PERSONAL);
-        if desk.host.board().service().post(&me, input).await.is_ok() {
-            return Some(key.to_owned());
+        match desk
+            .host
+            .board()
+            .service()
+            .post(&BoardCaller::Person, input)
+            .await
+        {
+            Ok(_) => return Ok(index),
+            Err(error) => why.push(format!("post refused: {error}")),
         }
     }
-    None
+    Err(why)
 }
 
 fn event_of(request: &str) -> Option<String> {
@@ -351,6 +375,7 @@ async fn c08_d_full() {
         )
         .await
         .unwrap();
+    let epoch = board.epoch.clone();
     let member = member_thread(&a.host).await;
     let (id, kid) = (board.board_id.clone(), member.clone());
     let membership = b
@@ -415,8 +440,19 @@ async fn c08_d_full() {
             },
         );
     // A push wake reaches the member before any load starts.
-    let warm = hub_post([&b, &a], &bot, &member_id, "c08d-warm").await;
-    assert!(warm.is_some());
+    // Right after pairing the Hub seals its copy for the learner and takes no Hub write yet.
+    let started = Instant::now();
+    loop {
+        match hub_post([&b, &a], &epoch, &member_id, "c08d-warm").await {
+            Ok(_) => break,
+            Err(why) => assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "no Hub write in 60 s: {why:?}"
+            ),
+        }
+        // discipline-allow: test-fixed-sleep bounded retry (60 s) until the Hub takes writes
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     wait("the first push wake over board/1", || {
         !wakes_per_event(&a.host, &member).is_empty()
     })
@@ -425,6 +461,9 @@ async fn c08_d_full() {
     // Load and the ownership sampler, through the move.
     let stop = Arc::new(AtomicBool::new(false));
     let (dual, samples) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    // C08_D_SAMPLER=0 / C08_D_WRITER=0 turn the sampler or the writer off (diagnosis).
+    let sampling = env_u64("C08_D_SAMPLER", 1) == 1;
+    let writing = env_u64("C08_D_WRITER", 1) == 1;
     let sampler = {
         let (a, b, stop, dual, samples) = (
             a.clone(),
@@ -435,41 +474,38 @@ async fn c08_d_full() {
         );
         tokio::spawn(async move {
             let mut tick = interval(SAMPLE_EVERY);
-            while !stop.load(Ordering::SeqCst) {
+            while sampling && !stop.load(Ordering::SeqCst) {
                 tick.tick().await;
-                let (wa, wb) = tokio::join!(
-                    a.host.bot_runtime().begin_bot_write(&a.host),
-                    b.host.bot_runtime().begin_bot_write(&b.host)
-                );
+                // Passive: each desktop's own applied Pool-owner view (taking a Hub write here
+                // would contend with the move it measures).
+                let claims_a = owner(&a.host).is_some_and(|o| o.node_id == A);
+                let claims_b = owner(&b.host).is_some_and(|o| o.node_id == B);
                 samples.fetch_add(1, Ordering::SeqCst);
-                if wa.is_ok() && wb.is_ok() {
+                if claims_a && claims_b {
                     dual.fetch_add(1, Ordering::SeqCst);
                 }
             }
         })
     };
     let acked = Arc::new(std::sync::Mutex::new(vec!["c08d-warm".to_owned()]));
+    // Which desktop (0 = B, the first Hub; 1 = A) admitted each acknowledged write, and when.
+    let admitted = Arc::new(std::sync::Mutex::new(Vec::<(usize, Instant)>::new()));
     let writer = {
-        let (a, b, stop, bot, member_id) = (
-            a.clone(),
-            b.clone(),
-            stop.clone(),
-            bot.clone(),
-            member_id.clone(),
-        );
-        let acked = acked.clone();
+        let (a, b, stop, member_id) = (a.clone(), b.clone(), stop.clone(), member_id.clone());
+        let (acked, admitted, epoch) = (acked.clone(), admitted.clone(), epoch.clone());
         tokio::spawn(async move {
             let (mut retries, mut n) = (0usize, 0usize);
             let mut tick = interval(POST_EVERY);
-            while !stop.load(Ordering::SeqCst) {
+            while writing && !stop.load(Ordering::SeqCst) {
                 tick.tick().await;
                 let key = format!("c08d-{n}");
-                match hub_post([&b, &a], &bot, &member_id, &key).await {
-                    Some(key) => {
+                match hub_post([&b, &a], &epoch, &member_id, &key).await {
+                    Ok(desk) => {
                         acked.lock().unwrap().push(key);
+                        admitted.lock().unwrap().push((desk, Instant::now()));
                         n += 1;
                     }
-                    None => retries += 1,
+                    Err(_) => retries += 1,
                 }
             }
             retries
@@ -503,7 +539,7 @@ async fn c08_d_full() {
     assert!(moved.generation > joined.generation);
     // Convergence, observed from the move's return while the load keeps running: every post
     // acknowledged before the move returned is on the new Hub's board and its mention woken.
-    let renamed = bot_thread(&a.host, &bot).expect("the bot on the new Hub");
+    let renamed = board_thread(&a.host, &epoch).expect("the bot's board on the new Hub");
     let before_return: Vec<String> = acked.lock().unwrap().clone();
     let converged = timeout(Duration::from_secs(60), async {
         loop {
@@ -525,6 +561,18 @@ async fn c08_d_full() {
     let remaining = side.saturating_sub(transfer_done.elapsed());
     // discipline-allow: test-fixed-sleep the load's planned duration after the move, not a wait for a result
     tokio::time::sleep(remaining).await;
+    // The load goes on until the new Hub has taken writes of its own (bounded).
+    let on_new_hub = || {
+        admitted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(d, _)| *d == 1)
+            .count()
+    };
+    if writing {
+        wait("ten writes admitted by the new Hub", || on_new_hub() >= 10).await;
+    }
     stop.store(true, Ordering::SeqCst);
     let retries = writer.await.unwrap();
     sampler.await.unwrap();
@@ -559,6 +607,23 @@ async fn c08_d_full() {
         .map(|at| at.saturating_duration_since(transfer_done).as_secs_f64())
         .unwrap_or(f64::INFINITY);
     let dual = dual.load(Ordering::SeqCst);
+    // A write the old Hub admitted after the new Hub admitted one would be two owners writing.
+    let admitted = admitted.lock().unwrap().clone();
+    let first_new = admitted
+        .iter()
+        .find(|(desk, _)| *desk == 1)
+        .map(|(_, at)| *at);
+    let old_after_new = first_new.map_or(0, |t0| {
+        admitted
+            .iter()
+            .filter(|(desk, at)| *desk == 0 && *at > t0)
+            .count()
+    });
+    let on_old = admitted.iter().filter(|(desk, _)| *desk == 0).count();
+    let first_new_write_s = first_new
+        .map(|at| at.saturating_duration_since(transfer_done).as_secs_f64())
+        .unwrap_or(f64::INFINITY);
+    let on_new = admitted.len() - on_old;
     let samples = samples.load(Ordering::SeqCst);
     let distinct_boards: BTreeSet<_> = [owner_thread.clone(), renamed.clone()]
         .into_iter()
@@ -608,6 +673,22 @@ async fn c08_d_full() {
             unwoken == 0,
         ),
         ("ownership_samples", samples as f64, "count", "info", true),
+        ("writes_on_old_hub", on_old as f64, "count", "info", true),
+        ("writes_on_new_hub", on_new as f64, "count", "info", true),
+        (
+            "new_hub_first_write_after_move",
+            first_new_write_s,
+            "s",
+            "info",
+            true,
+        ),
+        (
+            "old_hub_writes_after_new_hub",
+            old_after_new as f64,
+            "count",
+            "=0",
+            old_after_new == 0,
+        ),
         (
             "dual_hub_owner_samples",
             dual as f64,

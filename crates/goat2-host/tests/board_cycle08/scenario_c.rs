@@ -68,13 +68,16 @@ async fn subscribe(
     }
 }
 
-async fn post(host: &Host, owner: &ThreadId, board: &BoardId, index: usize) -> u64 {
+/// One post as the person (the WebSocket person path). Agent members are held to the board's
+/// per-member rate limit (20 posts per 5 minutes), so a 1,000 events/s stream can only come from the
+/// person or the host; this measures the board's ingest and live fan-out, not an agent's pace.
+async fn post(host: &Host, _owner: &ThreadId, board: &BoardId, index: usize) -> u64 {
     let input: BoardPostInput = serde_json::from_value(json!({
         "boardId":board, "kind":"progress", "text":"progress", "clientRequestId":format!("c08-{index}")
     })).unwrap();
     host.board()
         .service()
-        .post(&BoardCaller::personal_thread(owner.clone()), input)
+        .post(&BoardCaller::Person, input)
         .await
         .unwrap()
         .event
