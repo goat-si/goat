@@ -15,6 +15,7 @@ import {
   unmountSession,
   view,
 } from "./useMobileGoatBotSession.testHarness";
+import { conversation } from "./useMobileGoatBotSession.fixtures";
 import * as botSessions from "./useMobileGoatBotSession";
 
 const kept = vi.hoisted(() => ({
@@ -215,6 +216,52 @@ const healthyStatus: HostStatus = {
   disk: { level: "ok", since: "now", availableBytes: 100, totalBytes: 200 },
   admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
 };
+
+it.each(["confirm", "mismatch", "lost"] as const)(
+  "shows the authorized Hub reply while status is pending without granting sends (%s)",
+  async (outcome) => {
+    const hub = EnvironmentId.make("early-" + outcome);
+    const owner = {
+      clusterId: "early", nodeId: hub, generation: "1", rosterRevision: "2",
+      v: 1 as const, phase: "ready" as const, roster: { "origin/goat": "mapped-main" },
+    };
+    const observer = mobilePoolObserver(hub);
+    observer.hello(hub);
+    observer.status({ ...healthyStatus, poolOwner: owner });
+    const status = Promise.withResolvers<unknown>();
+    harness.environments = [environment(hub)];
+    harness.poolRoute = { environmentId: hub, sourceId: hub, owner };
+    view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
+    harness.items = conversation({ environmentId: hub, threadId: "worker-1" }).slice(0, 2).map(({ item, ...row }) => ({
+      ...row, item: { ...item, channel: undefined },
+    }));
+    harness.run.mockImplementation(() => status.promise);
+    try {
+      await render();
+      expect(harness.run).toHaveBeenCalledTimes(1);
+      expect(harness.itemReads[0]).toBe("bot");
+      expect(view.session.rows).toContainEqual(expect.objectContaining({ kind: "bot", text: "Checking now." }));
+      expect(view.session.sendThreadId).toBeNull();
+      expect(view.session.onSend("premature")).toBe(false);
+      expect(view.session.onAnswer("premature")).toBe(false);
+      expect(kept.saves).toBe(0);
+      if (outcome === "lost") {
+        observer.close();
+        harness.poolRoute = null;
+        await render();
+        expect(harness.itemReads.at(-1)).toBeNull();
+      }
+      await act(async () => status.resolve({ _tag: "Success", value: {
+        bot: outcome === "mismatch" ? { ...bot(hub), threadId: "different" } : bot(hub),
+      } }));
+      expect(view.session.canSend).toBe(outcome === "confirm");
+      expect(harness.itemReads.at(-1)).toBe(outcome === "confirm" ? "bot" : null);
+      expect(harness.run).toHaveBeenCalledTimes(1);
+    } finally {
+      observer.close();
+    }
+  },
+);
 
 it("routes through the elected computer without changing the saved pick and fences every queued send", async () => {
   const secondary = EnvironmentId.make("paired-secondary");

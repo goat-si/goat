@@ -13,6 +13,9 @@ vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: true }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [] }) }));
+vi.mock("./nativeChatFeedLoader", async () => ({
+  NativeChatFeed: (await import("./GoatBotNativeFeed")).GoatBotNativeFeed,
+}));
 const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));
 const historyState = vi.hoisted(() => ({
   edge: null as null | ((event: unknown) => void),
@@ -203,7 +206,7 @@ it("keeps a chat with earlier history on an older build on the RN list so scroll
   };
   const view = await render(<GoatBotScreen visible />);
   try {
-    // Renders the RN list directly on the first render without waiting for LazyGoatBotNativeFeed.
+    // Renders the RN list directly on the first render without the native renderer.
     expect(nativeFeed.mounted).toBe(0);
     expect(((list.props?.data ?? []) as GoatBotRow[]).map((row) => row.id)).toEqual(["one", "two"]);
     expect(list.props?.ListHeaderComponent).not.toBeNull();

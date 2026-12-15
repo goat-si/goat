@@ -60,6 +60,20 @@ describe("scheduleConversationRoutePreloads", () => {
     expect(idle).toHaveLength(2);
   });
 
+  it("gives the first idle slot to the visible Bots tab, even if another screen scheduled both", () => {
+    const jobs: Array<() => void> = [];
+    const idle = (run: () => void) => jobs.push(run);
+    scheduleConversationRoutePreloads(idle);
+    scheduleConversationRoutePreloads(idle, "GoatBot");
+    expect(jobs).toHaveLength(2);
+    jobs.shift()!();
+    expect(mocks.preloadConversationRouteScreen.mock.calls).toEqual([["GoatBot"]]);
+    scheduleConversationRoutePreloads(idle, "GoatBot");
+    expect(jobs).toHaveLength(1);
+    jobs.shift()!();
+    expect(mocks.preloadConversationRouteScreen.mock.calls).toEqual([["GoatBot"], ["Thread"]]);
+  });
+
   it("leaves a module that fails to load to its route's first render", () => {
     mocks.preloadConversationRouteScreen.mockImplementationOnce(() => {
       throw new Error("module init failed");

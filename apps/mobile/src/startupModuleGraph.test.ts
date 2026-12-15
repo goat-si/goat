@@ -362,6 +362,8 @@ const SHARED_STARTUP_IMPORTERS: ReadonlyArray<readonly [string, ReadonlyArray<st
 ];
 
 const DEFERRED_WORKSPACE_AND_NAV_FILES = [
+  "apps/mobile/src/features/home/HomeRouteScreen.tsx",
+  "apps/mobile/src/features/workspace/BotsTabNewBotSheet.tsx",
   // Non-initial workspace tabs, conditional chrome, and modals stay off synchronous app start.
   "apps/mobile/src/features/workspace/InboxTabScreen.tsx",
   "apps/mobile/src/features/workspace/LibraryTabScreen.tsx",

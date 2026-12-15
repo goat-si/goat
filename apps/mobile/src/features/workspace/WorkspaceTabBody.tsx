@@ -12,6 +12,8 @@ export function WorkspaceTabBody(props: {
   readonly children: ReactNode;
 }) {
   const gt = useSafeGT();
+  // Bots is the launch surface. Start its roster read in this commit, even when the host is slow.
+  if (props.tab === "bots") return props.children;
   return (
     <AfterFirstPaint
       fallback={

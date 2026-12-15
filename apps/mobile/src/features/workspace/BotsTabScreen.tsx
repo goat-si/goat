@@ -56,7 +56,7 @@ import {
   useMobilePreviewDemoState,
   type DemoBotItem,
 } from "../showcase/mobilePreviewDemo";
-import { BotsTabNewBotSheet } from "./BotsTabNewBotSheet";
+import { BotsTabNewBotSheet } from "./deferredBotHomeParts";
 import { WorkspaceTabHeader, WorkspaceTabHeaderButton } from "./WorkspaceTabHeader";
 import { useWorkspaceFloatingDockClearance } from "./workspace-bottom-clearance-context";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
@@ -252,10 +252,16 @@ interface BotEntryProps {
   readonly onPress: () => void;
 }
 
+// Live message changes only update the main avatar. Keep its subscription out of the list.
+function MainBotFace({ chat }: { readonly chat: ScopedThreadRef | null }) {
+  const face = useMobileGoatBotFace(null, chat);
+  return <GoatBotFace state={face.state} size={66} />;
+}
+
 /** A pinned bot face; the only bot also shows its status line under its name. */
 function PinnedBotFace(
   props: BotEntryProps & {
-    readonly mainFaceState: Parameters<typeof GoatBotFace>[0]["state"];
+    readonly mainChat: ScopedThreadRef | null;
     readonly showStatus: boolean;
     readonly onUnpin?: (() => void) | undefined;
   },
@@ -283,7 +289,7 @@ function PinnedBotFace(
       >
         {props.entry.kind === "main" ? (
           <View className="relative">
-            <GoatBotFace state={props.mainFaceState} size={66} />
+            <MainBotFace chat={props.mainChat} />
             {needsYou ? (
               <View
                 testID="bots-needs-you-dot"
@@ -394,7 +400,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const selectDetail = useSelectWorkspaceDetail();
+  const selectDetail = useSelectWorkspaceDetail("GoatBot");
   const isFocused = useIsFocused();
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
@@ -406,7 +412,6 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const manage = useMobileBotManage(roster.environmentId, mainName);
   const home = useMobileGoatBotHomeMode();
   const botRef = mainBotChat(home.poolRoute, home.botRef, roster.groups.main);
-  const mainFace = useMobileGoatBotFace(null, botRef);
   const inboxState = useAtomValueWhileVisible(decisionInbox.itemsAtom, onScreen);
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
@@ -698,7 +703,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
                 machineLabelFor={machineLabelFor}
                 nowMs={nowMs}
                 visible={onScreen}
-                mainFaceState={mainFace.state}
+                mainChat={homeRef}
                 showStatus={onlyBot}
                 onPress={() => openBotEntry(entry)}
                 onUnpin={entry.kind === "member" ? () => unpinMember(id) : undefined}

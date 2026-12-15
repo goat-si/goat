@@ -289,6 +289,7 @@ vi.mock("../goat-bot/useMobileGoatBotMemberModel", () => ({
 vi.mock("../goat-bot/useMobileBotAvatarActions", () => ({
   useMobileBotAvatarActions: () => undefined,
 }));
+vi.mock("./deferredBotHomeParts", async () => import("./BotsTabNewBotSheet"));
 vi.mock("../goat-bot/MobileNewBotModel", () => ({
   MobileNewBotModel: () => <span data-testid="new-bot-model" />,
 }));
