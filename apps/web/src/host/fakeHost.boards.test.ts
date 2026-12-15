@@ -13,7 +13,7 @@ it("serves the fixture board, cursors, subscriptions and actions", async () => {
   await vi.waitFor(() => { if (host.state !== "open") throw new Error("not open yet"); });
   const result = (reqId: string) => frames.find((f) => f.type === "command_result" && f.reqId === reqId);
   // Each frame is answered (its command_result, or the status a subscribe starts); pushed updates follow in order.
-  const send = async (frame: { reqId?: string; subId?: string }) => {
+  const send = async (frame: { readonly type: string; readonly reqId?: string; readonly subId?: string; readonly [field: string]: unknown }) => {
     host.send(frame as ClientFrame);
     await vi.waitFor(() => {
       const answered = frame.reqId ? result(frame.reqId) : frames.some((f) => "subId" in f && f.subId === frame.subId);
