@@ -56,6 +56,64 @@ final class FeedMathAttachment: NSTextAttachment {
   required init?(coder: NSCoder) { return nil }
 }
 
+/// A tall cell can stay attached as a formula leaves and re-enters the viewport.
+/// Remember only unresolved bindings. No timers, cell retention or whole-list visits.
+struct FeedFormulaTarget {
+  weak var view: FeedTextView?
+  let row: ExactRowID?
+  let version: UInt64
+
+  init(_ view: FeedTextView) {
+    self.view = view
+    row = view.formulaRow
+    version = view.formulaVersion
+  }
+
+  var bound: FeedTextView? {
+    guard let view, view.formulaRow == row, view.formulaVersion == version else { return nil }
+    return view
+  }
+
+  func visible(in collection: FeedCollectionView) -> FeedTextView? {
+    guard let view = bound else { return nil }
+    guard view.convert(view.bounds, to: collection).intersects(collection.bounds) else {
+      collection.deferredFormulas[ObjectIdentifier(view)] = self
+      return nil
+    }
+    return view
+  }
+
+  var current: FeedTextView? {
+    guard let view = bound, view.window != nil, !view.isHidden else { return nil }
+    var parent = view.superview
+    while let ancestor = parent {
+      if let collection = ancestor as? FeedCollectionView { return visible(in: collection) }
+      parent = ancestor.superview
+    }
+    return view
+  }
+}
+
+extension FeedCollectionView {
+  @discardableResult
+  func retryFormulaPaints() -> Int {
+    guard !deferredFormulas.isEmpty else { return 0 }
+    var count = 0
+    for (id, target) in deferredFormulas {
+      guard let label = target.bound, label.isDescendant(of: self) else {
+        deferredFormulas.removeValue(forKey: id)
+        continue
+      }
+      if label.convert(label.bounds, to: self).intersects(bounds) {
+        deferredFormulas.removeValue(forKey: id)
+        label.setNeedsDisplay()
+        count += 1
+      }
+    }
+    return count
+  }
+}
+
 /// Single-flight renderer. Only the main queue touches pending work and the pixel cache.
 private final class FeedFormulaRenderer {
   static let shared = FeedFormulaRenderer()
@@ -63,24 +121,12 @@ private final class FeedFormulaRenderer {
   private var images: [FormulaKey: UIImage] = [:]
   private var order: [FormulaKey] = []
   private var bytes = 0
-  private var pending: [FormulaKey: [Target]] = [:]
+  private var pending: [FormulaKey: [FeedFormulaTarget]] = [:]
   private var queue: [FormulaKey] = []
-
-  private struct Target {
-    weak var view: FeedTextView?
-    let row: ExactRowID?
-    let version: UInt64
-
-    var current: FeedTextView? {
-      guard let view, let window = view.window, view.formulaRow == row, view.formulaVersion == version,
-            !view.isHidden, view.convert(view.bounds, to: window).intersects(window.bounds) else { return nil }
-      return view
-    }
-  }
 
   func image(_ key: FormulaKey, for view: FeedTextView) -> UIImage? {
     if let hit = images[key] { return hit }
-    let target = Target(view: view, row: view.formulaRow, version: view.formulaVersion)
+    let target = FeedFormulaTarget(view)
     guard target.current != nil else { return nil }
     if var targets = pending[key] {
       if targets.contains(where: { $0.current === view }) { return nil }

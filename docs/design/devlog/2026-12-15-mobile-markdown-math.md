@@ -62,5 +62,10 @@ and final review are recorded in the PR. The code preserves raw row selection th
 apps/mobile/modules/goat-thread-feed/ios/FeedTextSelection.swift:5–27 and Android
 spanned text. The pixel cache uses the allocated formula slot as the width constraint.
 The Swift harness exercises parsing and slots without the CocoaPods binary.
+At 7aae809312 the first final review found two P1s. Reproduced viewer changes to autolinks,
+list fences and indented displays with two failing tests. The revised C probe now also checks
+the href and code events. The iOS renderer keeps weak references to deferred block bindings
+and retries when the same binding returns to the feed viewport. The scroll-away and return
+test in apps/mobile/modules/goat-thread-feed/tests/ios/ViewTests.swift requires the Mac harness.
 NOT RUN: Apple SDK build, Catalyst tests and real 60/120 Hz frame measurements on Linux.
 NOT RUN: Release Hermes iOS Simulator (delegated to thr_9e715430).

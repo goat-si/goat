@@ -1,7 +1,8 @@
 // Feed the installed MD4C fork a display copy. Source, link targets and code remain authored.
 // Pair one candidate at a time so failed openers cannot trigger repeated suffix searches.
-const tokens = /^ {0,3}(?:> *)*(?:`{3,}|~{3,})[^\n]*|^(?: {4}|\t)[^\n]*|\n[ \t]*\n|\]\((?:\\.|[^()\\\n]|\([^()\\\n]*\))*\)|`+|\\.|\$+/gm;
-const fenceStart = /^ {0,3}(?:> *)*(`{3,}|~{3,})(.*)$/;
+// Match container prefixes before treating indentation as code. Keep autolinks and
+// destinations opaque because MD4C preserves backslashes in those URLs.
+const tokens = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})([^\n]*)|^(?: {4}|\t)[^\n]*|\n[ \t]*\n|<[^\s<>`]+[:@][^\s<>`]*>|(?:https?:\/\/|www\.)[^\s<>`]+|\]\((?:\\.|[^()\\\n]|\([^()\\\n]*\))*\)|`+|\\.|\$+/gim;
 const adjacent = /[\p{L}\p{N}]/u;
 
 function accepts(body: string, single: boolean, after: string): boolean {
@@ -31,11 +32,11 @@ export function nativeMathMarkdown(source: string): string {
   for (const match of source.matchAll(tokens)) {
     const mark = match[0];
     const at = match.index;
-    const block = (at === 0 || source[at - 1] === "\n") && fenceStart.exec(mark);
-    if (block && !ticks) {
+    const marker = match[1];
+    if (marker && !ticks) {
       reject();
-      if (!fence) fence = block[1]!;
-      else if (block[1]!.startsWith(fence) && !block[2]!.trim()) fence = "";
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence) && !match[2]!.trim()) fence = "";
       continue;
     }
     if (fence) continue;
@@ -45,6 +46,7 @@ export function nativeMathMarkdown(source: string): string {
       continue;
     }
     if (ticks) continue;
+    if ((open?.mark === "$$" || open?.mark === "\\[") && /^[ \t]/.test(mark)) continue;
     if (mark.startsWith("\\") && !/^\\[()[\]]$/.test(mark)) continue;
     if (!mark.startsWith("$") && !mark.startsWith("\\")) {
       reject();

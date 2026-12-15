@@ -212,6 +212,11 @@ final class FeedTextView: UILabel {
     super.touchesEnded(touches, with: event)
   }
 
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil && !formulas.isEmpty { setNeedsDisplay() }
+  }
+
   override func drawText(in rect: CGRect) {
     let inner = rect.inset(by: textContainerInset)
     if formulas.isEmpty { super.drawText(in: inner) } else { drawFormulaText(in: inner) }

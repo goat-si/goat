@@ -75,7 +75,31 @@ private func checkShortFeedInsets() {
   checkRows(44, "short reset")
 }
 
+private func checkFormulaReentry() {
+  let scroll = FeedCollectionView(frame: CGRect(x: 0, y: 0, width: 320, height: 200),
+                                  collectionViewLayout: UICollectionViewFlowLayout())
+  let tall = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 900))
+  scroll.addSubview(tall)
+  let label = FeedTextView()
+  label.frame = CGRect(x: 0, y: 30, width: 300, height: 40)
+  tall.addSubview(label)
+  label.formulaRow = ExactRowID("formula")
+  let original = FeedFormulaTarget(label)
+  scroll.bounds.origin.y = 500
+  check(original.visible(in: scroll) == nil, "offscreen formula defers instead of rendering")
+  check(scroll.retryFormulaPaints() == 0, "no redraw while away")
+  scroll.bounds.origin.y = 0
+  check(scroll.retryFormulaPaints() == 1, "retained label retries on reentry")
+  check(scroll.retryFormulaPaints() == 0, "visible binding retries only once")
+  scroll.bounds.origin.y = 500
+  _ = original.visible(in: scroll)
+  label.formulaVersion &+= 1
+  scroll.bounds.origin.y = 0
+  check(scroll.retryFormulaPaints() == 0, "stale completion cannot repaint a replacement")
+}
+
 func runViewTests() {
+  checkFormulaReentry()
   checkShortFeedInsets()
   check(FeedTheme.decode(themeJSON()) != nil, "theme decodes")
   check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,

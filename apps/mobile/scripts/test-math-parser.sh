@@ -10,3 +10,7 @@ node --input-type=module <<'JS' | "$out/probe" | grep -Fx '가격 $5 ~ $10 $loop
 import { nativeMathMarkdown } from "./src/native/nativeMathMarkdown.ts";
 process.stdout.write(nativeMathMarkdown("가격 $5 ~ $10 $loop $HOME $x$는 $$\\text{건}$$ \\(y\\) \\[z\\] \\(a `$code$` b\\) \\[x"));
 JS
+node --input-type=module <<'JS' | "$out/probe" | grep -F '<href>https://api.example.test/users?$select=name</href>https://api.example.test/users?$select=name<code>echo $HOME</code>'
+import { nativeMathMarkdown } from "./src/native/nativeMathMarkdown.ts";
+process.stdout.write(nativeMathMarkdown("<https://api.example.test/users?$select=name>\n\n- ~~~sh\n  echo $HOME\n  ~~~"));
+JS

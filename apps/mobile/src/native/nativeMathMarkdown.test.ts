@@ -28,3 +28,14 @@ it("never gives md4c an unmatched streaming dollar", () => {
     expect(nativeMathMarkdown(prefix)).toBe(prefix.replaceAll("$", "\\$"));
   }
 });
+
+it("keeps autolinks and code nested in lists intact", () => {
+  const text = "<https://api.example.test/users?$select=name>\n\n- ~~~sh\n  echo $HOME\n  ~~~\n\n1. ```\n   $HOME\n   ```\n\n$x$";
+  expect(nativeMathMarkdown(text)).toBe(text);
+});
+
+it("keeps indented continuations inside a display formula", () => {
+  for (const source of ["$$\n    a+b\n$$", "\\[\n    x+y\n\\]"]) {
+    expect(nativeMathMarkdown(source)).toBe(source);
+  }
+});
