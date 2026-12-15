@@ -1,48 +1,120 @@
-# Native storage for the verified Bot roster
+# A sealed Bot roster for returning mobile users
 
-A returning phone should show the selected computer's real names and safe avatar references while asks and live data are pending. Store one display projection in the existing Rust conversation cache. Keep the old scoped SQLite key as the record of which projection is current. No cached data grants actions.
+The selected computer can show verified Bot names and avatar references before its open asks or live
+roster arrive. The linked app stores the projection once, sealed in the existing Rust conversation
+cache. The old SQL key holds a small receipt. Losing either half yields a miss. A cached row supplies
+no chat destination, membership, grant or send authority.
 
-## P · C4 · single implementation slice
+## P · Follow-up to #6074
 
-- The trigger is the mobile first-open follow-up to #6074 on `goat2_native1215_cache`. This is a scoped P/A design review. Stop for the coordinator's roadmap decision before B. Record the audit and later proof in this one entry.
-- Success for P/A requires a reviewed plan with a reachable native read, upgrade and wipe behavior, and verification criteria. Escalate an unresolved data boundary or an additional owner. No changes to transport, startup, roster UI, chat, device state or toolchains. The coordinator owns exact-head simulator evidence, PR and merge.
-- Observed with `git rev-parse HEAD origin/goat2` at planning time, both were `b64506f7a36dc3e5165dfe8b71dc933d422a1bf6`. All GOAT 2 references below use that pin. Mobile paths below start at `apps/mobile/src/` and Bot paths at `features/goat-bot/`.
-- GOAT 1 at `916b5ccc1b2`, verified from Git objects, already filters hidden/deleted rows, checks the exact pairing and expires at seven days in `keptSummaryStore.ts:14-24,89-99,142-170,198`. `keptSummaryPersistence.ts:32-73,130-155,219-229` covers bearer, relay, hub and independent secure invalidation. `useOfflineBotSummary.ts:84-100` reconciles credentials. Keep these lifted behaviors in place. GOAT 2 adds Pen, safe photos and early single-scope delivery. No new v1 lift.
-- Part 12 context comes from the [cache](2026-12-12-p12-10-client-cache-wal-suspension.md), [lifecycle](2026-12-12-p12-15-conversation-cache-lifecycle.md) and [linking](2026-12-13-p12-link-goat-pen-rs.md) records. There is no `docs/lanes/PART12.md` at the pin. The live selector in `connection/runtime.ts:672-702` already looks up the optional module.
+The C4 plan on `goat2_native1215_cache` used `b64506f7a36dc3e5165dfe8b71dc933d422a1bf6` as its base.
+`git rev-parse HEAD origin/goat2` matched at planning time. The scoped plan is recorded at
+`147a2b16c3`. The coordinator granted implementation after the roadmap audit and owns the simulator,
+PR and merge. No startup, transport, roster UI or chat changes.
 
-## Decisions and order of work after approval
+GOAT 1 at `916b5ccc1b2`, checked from Git objects, already filters hidden and deleted rows, validates
+pairing and expires at seven days in `apps/mobile/src/features/goat-bot/keptSummaryStore.ts:14-24,89-99,142-170,198`.
+In that folder `keptSummaryPersistence.ts:32-73,130-155,219-229` covers independent invalidation and
+bearer, relay and hub credentials. `useOfflineBotSummary.ts:84-100` reconciles different credentials.
+These lifted behaviors stay in place. Pen, safe custom avatar paths and native storage are GOAT 2
+additions. No further v1 source lift.
 
-1. **R01 · Reuse Rust and its lifecycle.** `crates/goat2-client-cache/src/store.rs:9-26,61-74,139-185` stores opaque baselines transactionally. Replacement is unconditional. `crates/goat2-client-ffi/src/cache.rs:802-851` exposes writes, scope loads and enumeration. Both hosts in `apps/mobile/modules/goat-pen-rs/` use the same cache (`ios/GoatConversationCacheHost.swift:118-157`, `android/src/main/java/expo/modules/goatpenrs/GoatConversationCacheHost.kt:60-87`). Reuse the lazily resolved module and its queue, generation and bounded removal. No new database, thread codec, LRU entry, native export, binding generation or dependency. Add a real roster/ordinary-thread isolation and suspend/reopen case to `crates/goat2-client-ffi/tests/conversation_cache.rs`.
-2. **R02 · One native payload and one small commit record.** In `connection/conversation-cache.ts:22-68,232-237,359-374` share a strict roster key builder/parser and a predicate for both scoped clears. Use JSON tuple `["bot-roster",1,id,scope]`, where scope is the existing verified digest or Pen route/proof digest pair. Keep two-string thread parsing separate. In `keptSummaryPersistence.ts:43-84,295-329,389-407` derive an owner digest over the verified account fingerprint (including null), environment, exact scope and durable display fence. In `persistence/pairedDisplayCache.ts:19-26,58-64,99-149` add a roster-specific lease that reuses the installed seal/open functions, captures current generation and durable fence, and binds the environment, account digest, exact scope and original timestamp inside the sealed envelope. Deny native access without the installed lease or durable epoch storage. The existing validated pairing check is required before this API, without a redundant keychain wave. Recheck generation, account and durable stamp after async work. Capture the installed display store, durable fence and resume epoch in the lease returned by `keptSummaryStore.ts:239-246` at first acquisition (`keptAnswerWrites.ts:84`, before the proof at line 113). Make `isCurrent` compare them and let the next lease call refresh an obsolete lease. Require an unblocked epoch at acquisition and publication. Keep temporary account detach separate from hard retirement. Capture display generation and account work for the current proof and recheck on resolution. No producer file edit. A changed identity, refusal, blocked retirement or changed fence cancels admission and publication. Never obtain a replacement scope for a queued operation.
-3. **R03 · Strict projection.** `keptSummaryStore.ts:17-52,94-106,177-207,290-305` owns the allowlist, decoder, serialization and timestamp order. Only sealed ciphertext enters Rust. The plaintext inside is JSON of the projected bots summary (kind, scope, original readAt and data), with no credentials, full profiles, instructions, threads, asks, grant or image bytes. Keep botId, role, name, avatar, color and only canonical host-managed paths with valid associated crop per `packages/bot-face/src/shapes.ts:301-308`. Reject invalid envelopes, mismatched scope or sequence, unsafe numbers, future native timestamps and age at least seven days. Recheck expiry at delivery. Keep the legacy decoder compatible. A photo removal or empty live roster replaces the entire projection.
-4. **R04 · Publication and upgrades.** Amend the proposed mirror to avoid duplicate content. At the existing `goat-bot-summary:bots:<scope>` SQLite key store only `{nativeRoster:1,readAt,digest}` for linked writes. Digest covers the exact sealed bytes. Validate the embedded owner and row on open. Only this record and an exact matching baseline (seq = readAt) publish a native result. In the existing serialized writer compare the persisted readAt too, reject older writes, permit ordered equal-time replacements. Replace the old SQL row with the new receipt before the native save, so interruption cannot expose the prior photo or resurrect an empty roster. On seal, digest or receipt failure for a current admitted replacement (excluding obsolete leases and temporary detach), revoke the lease and retire the previous publication via the existing independent secure marker and SQLite purge path. Initiate purge immediately and propagate the error without waiting inside the same serialized tail. Wait for marker attempts before reporting failure, with physical cleanup queued behind the active work. If both markers fail, also try direct deletion and report any unresolved durability failure. Never report success for a rejected receipt. A deferred or failed native save leaves a miss, never an acknowledged save. Discard failed work on owner changes. A later verified live save can refill. Never fall back from a receipt to older content. An old client that drops the unfamiliar record goes cold, and an old client that writes a fresh v2 row makes that row authoritative. Read valid v2 rows in place until a verified live replacement. Absent or incomplete bridges keep v2 writes, with no native writes. Asks stay on their existing path.
-5. **R05 · Wipe and cleanup.** Keep `keptSummaryStore.ts:129-175,209-235` synchronous lease revocation, immediate SQLite and independent secure marks, all-settled barrier and serialized retry. Delete all matching roster keys on explicit summary purge before acknowledging the sweep or clearing an independent marker. No summary purge clears other machines or thread rows. A SQL-only marker from an interrupted purge is consumed with its receipts by `persistence/mobile-database.ts:768-814`. Missing receipt always denies. Reclaim native orphans (including absent bridge, stale receipt, downgrade and expiry) with deferred maintenance on launch/resume after SQL sweep. Enumerate only the roster namespace via listScopes and strict filtering, compare the matching SQL key and remove retired rows in bounded batches under the same serialization, outside the first restore. Retain failed cleanup for retry. Do not turn transient load misses into deletion. Preserve account observation on clear-all. Register admitted writes through `connection/resumeCacheRetirement.ts:13-31,47-59` so retirement drains them. Both clear paths, including before first thread and after launch selection, remove roster keys. Existing global clear handles all native keys. A hard wipe means logical deletion confirmed and durable non-restorability. No forensic erasure claim about WAL pages.
-6. **Read and display path.** After `keptSummaryPersistence.ts:102-125,143-252,389-407` proves the account and pairing and existing invalidations have reconciled, issue one exact native read alongside the SQL key read. No list scan, second credential pass or thread fetch on a hit. Receive only a projected summary through `restorePair` at `keptSummaryStore.ts:261-287`. Preserve one-scope early bots, newest matching multi-scope arbitration, all-settled failures, and the original ask deadline. In `useOfflineBotSummary.ts:156-205,247-340,344-377` subscribe to display generations for candidate IDs and relevant pool readings. Include the lease and pool state in flight reuse, early replay, completion and held-state checks, including the unselected offline scan. Invalidate immediately on clear, denial, unsupported capability, route, pairing, account or owner changes. Revalidate on remount. A waiting or pooled reading (`mobilePoolOwner.ts:99-132`) admits no disk roster, including via other summary consumers. Preserve standalone reconnect across address-only churn. `useMobileBotRoster.ts:95-100,170-207,238-242` stays live-only for pools and derives send membership only from live/full answers. Existing avatar resolution at `useMobileBotAvatarUri.ts:6-21` still requires an available image. No offline pixel guarantee.
+Part 12 sources were the [cache](2026-12-12-p12-10-client-cache-wal-suspension.md),
+[lifecycle](2026-12-12-p12-15-conversation-cache-lifecycle.md) and
+[linking](2026-12-13-p12-link-goat-pen-rs.md) records. There is no `docs/lanes/PART12.md` at the base.
+The base's `apps/mobile/src/connection/runtime.ts:672-702` already selects the optional native module.
 
-## A · revision 4
+## A · One content owner and two independent invalidation paths
 
-The architect accepted R01–R05 after moving the capture to producer lease acquisition and covering failed receipt replacement. The coordinator required sealed bytes. Revision 3 review found three P1 gaps, all accepted.
+The architect accepted R01–R05 with the SQL receipt replacing the proposed duplicate content.
+Revision 2 captured the lease before asynchronous pairing proof and retired prior content on failed
+receipt publication. The coordinator required sealing before the native boundary. The independent
+revision 3 review found three P1s. Revision 4 included seal and digest rejection in retirement,
+protected scoped SQL purge markers from LRU eviction, and tracked same-key Pen re-pairing through
+`pairedAt`. The architect confirmed alignment and the independent re-audit returned PASS.
 
-- Treat sealing and digest rejection before the receipt exactly like a receipt failure. Reopen after a failed photo removal and a failed empty roster save. Verify no previous display or fallback even if SQLite deletion fails.
-- In `persistence/mobile-database.ts:674-699` protect environment-specific SQL purge markers from LRU under the same policy as local markers. Fail the secure mark, prune to zero between marking and recovery, restart and verify denial.
-- In `keptSummaryPersistence.ts:102-125,255-293` remember the observed pairing timestamp during proof and compare it with notifications including those received while proof was pending. On changed pairedAt for the same route, revoke prior leases and held summaries and purge. Never accept a late proof of an earlier timestamp. Keep address and label-only updates valid. Test same-key re-pair with held rows and delayed proof.
-- The display projection crosses the JS/native boundary. A different account, expired proof, copied SQL record, substituted ciphertext, lost key or unavailable durable storage must not disclose the old names. Verify the installed adapter with a real SQLite fixture and controlled sealing, latency and call counts, plus mounted readers across pool transitions. The preexisting in-memory perf fixture alone cannot prove native performance.
+## B · Implementation at 54534213b84ef9d5896a659ed079e76cef8a6746
 
-Independent review of revision 4 at the base returned PASS after rechecking all three P1s. The architect also confirmed alignment. The coordinator granted implementation and push to the lane branch only.
+Mobile paths below start at `apps/mobile/src/`. Bot files are in `features/goat-bot/`.
 
-## Audit and proof criteria
+- **R01.** Reuse `crates/goat2-client-cache/src/store.rs:9-26,61-74,139-185` and
+  `crates/goat2-client-ffi/src/cache.rs:802-851`. Both Expo hosts already support exact reads,
+  replacement, enumeration and bounded removal, with suspension handled by their existing queues.
+  No ABI, schema, binding, dependency or additional database. The real Rust lifecycle test is
+  `crates/goat2-client-ffi/tests/conversation_cache.rs:412`.
+- **R02.** `connection/conversation-cache.ts:51-76` separates the versioned roster tuple
+  `["bot-roster",1,id,scope]` from two-string thread keys. Both environment clear paths recognize
+  it. The scope is an existing credential digest or a Pen route and proof digest pair.
+  `persistence/pairedDisplayCache.ts:133-154` seals the environment, owner digest, durable fence,
+  original timestamp and projection with the installed display key. The owner digest binds the
+  observed account, environment and exact validated pairing. The display generation and resume
+  epoch also fence pending operations in memory.
+- **R03.** `keptSummaryStore.ts:17-29,98-112` retains only visible bot ID, role, name, avatar,
+  optional color and canonical host-managed photo path with associated crop. No image bytes,
+  thread IDs, instructions or asks go into the roster. The existing media resolver still needs
+  an available image. Pool owners and waiting pool routes stay live-only. The hook subscribes
+  to the selected display and pool state in `useOfflineBotSummary.ts:144-191,264-323`.
+  `useMobileBotRoster.ts:238-242,295-320` continues to use full answers for membership and chat.
+- **R04.** `keptSummaryPersistence.ts:108-169` writes a compact `{nativeRoster:1,readAt,digest}`
+  at the existing SQL key before saving the ciphertext with sequence equal to readAt. The digest
+  covers the sealed bytes. A mismatched sequence, digest, owner, fence, future timestamp or age
+  of seven days or more cannot publish. Valid v2 answers remain readable until a live replacement.
+  An absent or partial bridge retains v2 writes. An older app may discard an unfamiliar receipt
+  and start cold. Its later v2 replacement takes precedence. SQL loss cannot revive a native orphan.
+- **R05.** `keptSummaryStore.ts:133-146,223-265,290-346` revokes synchronously and drains work
+  before completing a purge. Errors keep the marker pending. The SQL sweep and secure-store
+  invalidation protect relaunch. Deferred pruning removes native orphans after SQL expiry or
+  downgrade. Hard wipe means logical removal and durable denial. No claim of physical WAL erasure.
+  The selected read overlaps SQL and exact native reads with both marker probes and waits for
+  permission before opening. One scope permits early display. Multiple scopes still reconcile
+  the newest matching pair. No second keychain proof or thread fetch is needed.
 
-This is a client display check (E7 review of the implementation). A call directly to the generic native store bypasses the client checks and can only read the sealed bytes. The final display decision belongs to the validated adapter and hook. It grants no server authority. Confirm actual latency on the same fixture before claiming an improvement.
+## C · Review and verification
 
-- Fail first in `keptSummaryPersistence.test.tsx` with synthetic SQLite and a controlled native bridge. Verify native bytes and SQL receipt, one real payload, v2 upgrade, absent/partial bridge, old-client overwrite/delete, mismatches, safe photo edit/removal, empty and equal-time results, interrupted replacement, refusal and retry across restart. Delay reads, writes and deletes using controlled promises. Hold the original pairing proof across a completed Settings wipe and assert no SQL or native recreation after release. Fail a receipt replacement of a previously committed photo or populated roster, restart and assert no old row. Check both marker failures, denial, account detach/switch, re-pair and a plain 4401 versus definite unlisting (`keptSummaryPersistence.test.tsx:1144-1199`).
-- Exercise scoped/global clears before and after thread initialization in `connection/conversation-cache.test.ts`. Include a thread with a confusing ID, sibling machine, raced save, failed clear and blocked retirement. Check durable fence changes in `persistence/pairedDisplayCache.test.ts`.
-- Record every rendered commit in `useMobileBotRoster.hydration.test.tsx` and `useMobileBotRoster.perf.test.tsx`. Hold asks and live reads, verify exact names/crop with a single credential wave, no stale pool or action, no old frame on display wipe or denial. Verify multi-scope disagreement, expiry, simultaneous consumers, unmount/remount and unrelated peer churn. Compare baseline and candidate first verified roster, call count and bytes.
-- After the grant and disk preflight, target `cargo test --locked -p goat2-client-cache -p goat2-client-ffi`, then `pnpm --filter @goat/mobile test --maxWorkers=4` with the named paths first and the full package later. Include mobile typecheck, freeze/startup guards, ratchets, changed-file discipline, formatting and touched-crate Clippy. Coordinator verifies the paired Release Hermes build and required CI at the final head.
+The five baseline files passed 105 tests. With the regression cases in `1debdfde26` the unchanged
+implementation failed five and passed 105. The failures covered missing native content, both scoped
+clears, marker eviction and same-key re-pairing. The initial fix in `a115705309` passed 121 focused tests.
 
-The coordinator granted B after A, requiring sealing before the native boundary. On the unmodified base the five named mobile files passed 105 tests, and `pnpm check:ratchets` exited 0 after offline dependency installation.
+Independent Astra review blocked that head. All three P1 findings and the ordering P2 were reproduced
+at `718a8236a3` with four failures and 46 passes in `keptSummaryPersistence.test.tsx`.
 
-NOT RUN: Candidate builds, tests, timing, device and CI checks.
+1. An invalidation read could fail before replacement cleanup. The failure handler now includes
+   marker reads and retires the previous publication on failure.
+2. Failed SQL fallback deletion could skip native retirement. Both operations now settle independently.
+3. A delayed v2 insert could outlive Settings clear. Both storage paths now register admitted
+   writes with resume retirement. Both check persisted timestamp ordering before replacing a roster.
 
-## C · first implementation review
+Astra round 2 returned PASS on `54534213b8` with no remaining or introduced P0/P1. The four cases
+are in `keptSummaryPersistence.test.tsx:1626-1711`. The focused five files then passed 125 tests.
+The main lane ran the checks. Reviews were static.
 
-The independent Astra review at `a115705309` blocked on three P1s. All accepted. The failure boundary in `keptSummaryStore.ts:320-333` starts after marker reads, so a failed probe can leave the old publication. Move the probe inside replacement failure handling. Cleanup at lines 137–140 waits on SQL before removing ciphertext. Attempt both independently and wait for both results before releasing the queue. The v2 fallback in `keptSummaryPersistence.ts:145-151` escapes both drain tracking and persisted ordering. Apply the same retirement tracking and timestamp floor to it. The ordering issue was separately rated P2. These changes preserve distinct per-account, per-pairing and per-environment boundaries.
+## D · Evidence and limits
+
+Commands below exited 0 unless marked otherwise. The final implementation is `54534213b8`.
+The closing commit updates this note only.
+
+| Check | Observed result |
+| --- | --- |
+| `pnpm --filter @goat/mobile test --maxWorkers=6` | 1,134 files, 10,836 passed, 0 failed, 1 skipped. The opt-in Fleet measurement at `connection/fleet-perf.test.tsx:438` was off. |
+| `pnpm --filter @goat/mobile test --maxWorkers=2` with the five files below | 125 passed, 0 failed or skipped |
+| `pnpm --filter @goat/mobile typecheck`, `pnpm check:ratchets` | Both passed after the review fixes. Ratchets scanned 11,985 files. |
+| `pnpm -r --workspace-concurrency=3 typecheck`, `pnpm check:i18n` | 21 package checks and 9 locales passed on `a115705309`. Only mobile code and this log changed afterward. |
+| `cargo test --locked -j 4 -p goat2-client-cache -p goat2-client-ffi` | 91 passed, 0 failed or ignored on `a115705309`, including suspension, reopen and targeted retirement. No subsequent Rust change. |
+| `cargo clippy --locked -j 4 -p goat2-client-cache -p goat2-client-ffi --all-targets -- -D warnings` | Passed on the same Rust sources. Zero dSYM bundles. |
+| `cargo fmt --all --check`, `pnpm lint:oxlint` on changed mobile files, `pnpm check:frontend --changed b64506f7a3`, `python3 scripts/check-layers.py --manifests` | Passed |
+| `node scripts/check-surface-parity.ts`, `node scripts/check-discipline.ts b64506f7a3 HEAD` | Zero findings |
+
+The focused run included `keptSummaryPersistence.test.tsx`, `useMobileBotRoster.hydration.test.tsx`,
+`useMobileBotRoster.perf.test.tsx`, `connection/conversation-cache.test.ts` and
+`persistence/pairedDisplayCache.test.ts`. The first three live under `features/goat-bot/`.
+
+The installed-adapter fixture in `keptSummaryPersistence.test.tsx:1589-1624` uses real SQLite,
+Node AES-GCM and a synthetic bridge. For 32 profiles the v2 SQL payload was 2,342 bytes and the
+receipt was 117 bytes. This measures the legacy SQL row only. The ciphertext is stored separately
+in Rust. The test observed one native load per restore. Three runs, each with three warm-ups and
+20 measured deliveries, gave median times of 0.126, 0.176 and 0.177 ms for v2 and 0.128, 0.175
+and 0.172 ms for sealed storage. The timings show no consistent speedup. The scheduling test at
+line 1501 proves the native read overlaps both invalidation probes without decrypting before permission.
+
+NOT RUN: Device latency, paired Release Hermes simulator proof, Android device tests and hosted CI.
+The coordinator owns app evidence and landing. No native binding generation was required.
