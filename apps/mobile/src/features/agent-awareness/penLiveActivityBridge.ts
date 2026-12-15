@@ -9,11 +9,13 @@ import {
   supportsLocalAgentLiveActivity,
   updateAgentLiveActivity,
 } from "./agentLiveActivity";
+import {
+  LIVE_ACTIVITY_LOW_POWER_COALESCE_MS,
+  LIVE_ACTIVITY_PROGRESS_COALESCE_MS,
+} from "./liveActivityIntervals";
 
-/** Standard progress coalesce floor (>= 2s) to protect ActivityKit update budget and battery. */
-export const LIVE_ACTIVITY_PROGRESS_COALESCE_MS = 2_000;
-/** Wider progress coalesce interval when iOS Low Power Mode is active (urgent flushes stay 0ms). */
-export const LIVE_ACTIVITY_LOW_POWER_COALESCE_MS = 5_000;
+export { LIVE_ACTIVITY_LOW_POWER_COALESCE_MS, LIVE_ACTIVITY_PROGRESS_COALESCE_MS };
+
 /** Default stale deadline horizon (15 minutes) so an unreachable phone never displays stale work as running. */
 export const LIVE_ACTIVITY_DEFAULT_STALE_MS = 15 * 60 * 1_000;
 

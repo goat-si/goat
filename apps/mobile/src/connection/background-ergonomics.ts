@@ -1,11 +1,11 @@
 import {
   LIVE_ACTIVITY_LOW_POWER_COALESCE_MS,
   LIVE_ACTIVITY_PROGRESS_COALESCE_MS,
-} from "../features/agent-awareness/penLiveActivityBridge";
+} from "../features/agent-awareness/liveActivityIntervals";
 import {
   WATCH_SYNC_LOW_POWER_INTERVAL_MS,
   WATCH_SYNC_MIN_INTERVAL_MS,
-} from "../features/watch/watchCompanionBridge";
+} from "../features/watch/watchSyncIntervals";
 import { DIRECT_SOCKET_BACKGROUND_CLOSE_MS } from "./mobile-socket-governor";
 import { MOBILE_BACKGROUND_PEER_RELEASE_MS } from "./one-hop-demand-loop";
 

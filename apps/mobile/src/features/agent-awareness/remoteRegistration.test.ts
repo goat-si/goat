@@ -11,7 +11,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { Cookies, FetchHttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { ManagedRelay } from "@goat2/client-runtime/relay";
+import { ManagedRelay, managedRelaySessionAtom } from "@goat2/client-runtime/relay";
 import { RelayAccountAccessDeniedError } from "@goat2/contracts/relay";
 
 import type { EnvironmentId } from "@goat2/contracts";
@@ -96,10 +96,11 @@ vi.mock("./agentLiveActivity", () => ({
   startAgentLiveActivity: widgetMocks.start,
 }));
 
-// Avoid importing the native connection stack; this gate only needs configs.
+// The local auth provider starts without a managed relay session.
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
-    get: () => environmentConfigsMock.configs,
+    get: (atom: unknown) =>
+      atom === managedRelaySessionAtom ? null : environmentConfigsMock.configs,
   },
 }));
 
@@ -498,6 +499,31 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch),
       Effect.provide(layerRelayTest),
     );
+  });
+
+  it("detaches loaded providers synchronously at local launch and reinstall without signing out", async () => {
+    const readToken = vi.fn(async () => null);
+    const remove = vi.fn();
+    const end = vi.fn();
+    widgetMocks.getInstances.mockReturnValue([{ end }] as never);
+    vi.mocked(Notifications.addPushTokenListener).mockReturnValueOnce({ remove });
+    setAgentAwarenessRelayTokenProvider(readToken, "first");
+    expect(appStateMock.listeners).toHaveLength(1);
+
+    const { installCloudAccountService } = await import("../cloud/CloudAuthProvider");
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(appStateMock.listeners).toHaveLength(0);
+
+    vi.mocked(Notifications.addPushTokenListener).mockReturnValueOnce({ remove });
+    setAgentAwarenessRelayTokenProvider(readToken, "second");
+    expect(appStateMock.listeners).toHaveLength(1);
+    const dispose = installCloudAccountService();
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(appStateMock.listeners).toHaveLength(0);
+    expect(readToken).not.toHaveBeenCalled();
+    expect(clearAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+    dispose();
   });
 
   it("ends local Live Activities and stops foreground reconciliation on cloud sign-out", () => {
