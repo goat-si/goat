@@ -321,6 +321,8 @@ struct RunDigestCapture {
     system_inputs: Vec<InputId>,
     /// Whether a person's own message started the run (its first input), set once.
     started_by_person: Option<bool>,
+    /// A person's own `/goal` came in with the run ([thread_rules::starts_goal]): a goal run.
+    person_goal: bool,
 }
 
 impl RunDigestCapture {
@@ -345,6 +347,7 @@ impl RunDigestCapture {
         use crate::memory::boilerplate::TurnOriginKind;
         let person = || crate::core::queue_policy::is_person_queued(q);
         self.started_by_person.get_or_insert_with(person);
+        self.person_goal |= goat2_host_ports::thread_rules::starts_goal(q);
         let origin = if matches!(q.source, InputSource::Child { .. }) {
             TurnOriginKind::SubagentWorker
         } else if q.created_by == Some(goat2_contracts::Actor::Agent)

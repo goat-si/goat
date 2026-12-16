@@ -1553,3 +1553,32 @@ async fn an_engine_that_cannot_steer_keeps_one_queued_board_wake() {
     assert_eq!(queued.len(), 1, "{queued:#?}");
     assert_eq!(queued[0].mode, InputMode::Followup);
 }
+
+#[tokio::test]
+async fn a_goal_command_from_another_thread_does_not_make_a_goal_run() {
+    let t = setup().await;
+    let parent = start_user_thread(&t, "goal-parent", Some("work")).await;
+    eventually("parent running", || running(&t, &parent)).await;
+    let me = caller(&t, &parent).await;
+    let input = ThreadStartMcpInput {
+        capabilities: None,
+        interaction_mode: None,
+        task: "/goal ship the release".into(),
+        mode: None,
+        ..thread_start_input("")
+    };
+    let SurfaceResult::Ok { value, .. } = t.host.mcp().thread_start(&me, input).await else {
+        panic!("child not started")
+    };
+    let child = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("child running", || running(&t, &child)).await;
+    let owner = start_user_thread(&t, "goal-board-owner", None).await;
+    create_board(&t, &owner, Wake::BoardOnly);
+    let member_id = add_member(&t, &owner, &child);
+    post_wake(&t, &owner, &child, &member_id, "agent-goal", false).await;
+    item_tick(&t, &child, 1);
+    wake_goal(&t, &child, "paused", "barrier").await;
+    // Only a person's own /goal makes a goal run: this routine wake waits for the turn to end.
+    assert_eq!(steers(&t, &child), 0);
+    assert_eq!(queued_wakes(&t, &child).len(), 1);
+}

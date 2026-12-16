@@ -41,9 +41,13 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
   running turn, as the owner asked first. The owner then reversed that for normal turns.
 - (lead) "Nothing holds it": no Stop hold, no open usage limit, no open request, and wake_steers_now
   (a started, unstopped turn on an engine that steers, not a bot thread, no resend hold).
-- (lead) A goal run is a card with a busy provider goal (Codex, goal_busy) or a running turn whose
-  person-authored inputs include "/goal <objective>" or "/goal resume" (codex_goal_command), which
-  covers an Antigravity or Claude /goal prompt with no provider goal state.
+- (lead) A goal run is a card with a busy provider goal (Codex, goal_busy) or a running run that
+  carries a person's own "/goal <objective>" or "/goal resume" (thread_rules::starts_goal: source
+  User, person-authored, recorded when the input joins the run). This covers an Antigravity or Claude
+  /goal prompt with no provider goal state. Coordinator (2026-12-16): a live Antigravity agent
+  entered /goal from "/goal" text inside an untrusted child report. Report, child, system and
+  other-thread inputs therefore never count here (unit test, and an integration test for a child
+  whose task text is "/goal ...").
 - (lead) Retry: after each EngineEvent::ItemCompleted or TokenUsage while a run is going
   (Actor::on_engine), queued board wakes that may steer (urgent rows, or every row in a goal run) go
   in when nothing holds them. Urgency of a queued row is kept in the actor (urgent_wakes) and

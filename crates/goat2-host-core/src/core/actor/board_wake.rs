@@ -179,19 +179,12 @@ impl Actor {
         accepted
     }
 
-    /// A goal run: the provider reports a goal (Codex), or a person started the run with `/goal`
-    /// (any engine). Its turns can last for hours, so board wakes go in at its item boundaries.
+    /// A goal run: the provider reports a goal (Codex), or the running run carries a person's own
+    /// `/goal` ([thread_rules::starts_goal]; never a report, child or system input).
     fn goal_run(&self) -> bool {
-        use goat2_engine_api::CodexGoalCommand::{Resume, Set};
         let card = self.host.inner.store.card(&self.id);
-        let goal = |t: &String| {
-            matches!(
-                goat2_engine_api::codex_goal_command(t),
-                Some(Set(_) | Resume)
-            )
-        };
-        card.is_some_and(|c| goat2_host_ports::core::persistence::goal_busy(&c))
-            || matches!(&self.phase, Phase::Running(r) if r.digest_capture.user_messages.iter().any(goal))
+        matches!(&self.phase, Phase::Running(r) if r.digest_capture.person_goal)
+            || card.is_some_and(|c| goat2_host_ports::core::persistence::goal_busy(&c))
     }
 
     /// A board wake steers only into a started turn that steers ([Self::wake_steers_now]: not a
