@@ -1,5 +1,5 @@
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
-import { hasUnseenCompletion, resolveSidebarRowStatus, resolveThreadLastVisitedAt } from "../components/Sidebar.logic.ts";
+import { hasUnseenCompletion, resolveSidebarRowStatus, resolveThreadLastVisitedAt, withSidebarChildRequest, type SidebarChildAttention } from "../components/Sidebar.logic.ts";
 import { observeSidebarSpinner } from "../components/sidebar/sidebarSpinner.ts";
 import { CircleAlertIcon, CircleDotIcon, MessageCircleQuestionIcon, ShieldQuestionIcon, UserRoundIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -10,8 +10,8 @@ export type TopSectionRowStatusKind = "working" | "waiting" | "approval" | "inpu
 
 /** A section row's status as its project row resolves it (SidebarThreadRow topStatus): the lifecycle first, then an
  * unread completion. A card that needs the person but carries no request yet still reads as needs-input. */
-export function topSectionRowStatus(thread: EnvironmentThreadShell, card: Goat2SidebarCard, lastVisitedAt: string | undefined): TopSectionRowStatusKind | null {
-  const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+export function topSectionRowStatus(thread: EnvironmentThreadShell, card: Goat2SidebarCard, lastVisitedAt: string | undefined, childAttention?: SidebarChildAttention): TopSectionRowStatusKind | null {
+  const status = resolveSidebarRowStatus({ ...withSidebarChildRequest(thread, childAttention), lastVisitedAt });
   if (status === "failed" || status === "limited") return "failed";
   if (status !== "ready") return status;
   if (card.needsYou) return "input";
@@ -38,10 +38,10 @@ const label = {
 } as const;
 
 /** The status mark at the end of a top section row: the same icons and colours as the project rows (#6109). */
-export function TopSectionRowStatus({ thread, card, threadKey }: { thread: EnvironmentThreadShell; card: Goat2SidebarCard; threadKey: string }) {
+export function TopSectionRowStatus({ thread, card, threadKey, childAttention }: { thread: EnvironmentThreadShell; card: Goat2SidebarCard; threadKey: string; childAttention?: SidebarChildAttention | undefined }) {
   const t = useWebT();
   const localVisitedAt = useUiStateStore(state => state.threadLastVisitedAtById[threadKey]);
-  const kind = topSectionRowStatus(thread, card, resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisitedAt));
+  const kind = topSectionRowStatus(thread, card, resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisitedAt), childAttention);
   if (kind === null) return null;
   return (
     <span data-top-status={kind} className={"inline-flex shrink-0 items-center " + tone[kind]}>

@@ -67,7 +67,7 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
-import { joinStartedThread, readPendingTopSection } from "../../sidebar/newThreadSection.ts";
+import { joinStartedThread, pendingTopSectionForStart } from "../../sidebar/newThreadSection.ts";
 import { NewThreadSectionBanner } from "../../sidebar/NewThreadSectionBanner.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
@@ -514,8 +514,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
-    // #6109: the top section picked with its + when this was sent; the started thread joins it.
-    const joinSection = readPendingTopSection();
+    // #6109: the top section picked with its + when this was sent; the started thread joins it by its card key, which
+    // for another machine is machine-scoped (remoteThreadKey), so the join never waits for the card or this view.
+    const joinSection = pendingTopSectionForStart();
     const r = await client.startThread(body);
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
@@ -524,13 +525,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
       if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();
+      joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
         // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
         void waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current)
-          .then((remoteKey) => { if (remoteKey) joinStartedThread(joinSection, remoteKey); if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
+          .then((remoteKey) => { if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
       }
-      else { joinStartedThread(joinSection, r.value.threadId); if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); } }
+      else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
       if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
       composer.restoreAfterFailedSend(snapshot);
@@ -544,19 +546,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (!startable.ok) { setError(startable.reason); return null; }
     const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
-    const joinSection = readPendingTopSection();
+    const joinSection = pendingTopSectionForStart();
     const r = await client.startThread(body);
     if (!r.ok || !r.value?.threadId) {
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
-    if (!newTarget.machine) joinStartedThread(joinSection, r.value.threadId);
+    joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
     if (!mounted.current) return null;
     setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
       const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
-      if (remoteKey) joinStartedThread(joinSection, remoteKey);
       if (!remoteKey || !mounted.current) return null;
       replaceNextPlace();
       onStarted(remoteKey);

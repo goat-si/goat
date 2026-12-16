@@ -820,7 +820,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
               projectName: (thread, card) => rowProject(thread, card).projectDisplayName,
               open: props.onOpenThread,
               menu: openMenu,
-              renaming: renaming?.section ? renaming : null,
+              renaming: renaming?.section ? renaming : null, childAttention: childAttentionOf,
               rename: { change: handleRenameTitleChange, cancel: handleCancelRename, commit: (thread, title) => handleCommitRename(scopeThreadRef(thread.environmentId, thread.id), title) },
             }}
             pager={pager} pages={pages} budgets={budgets}

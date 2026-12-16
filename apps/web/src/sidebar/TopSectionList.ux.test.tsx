@@ -81,6 +81,11 @@ it("shows running, unread completion and needs-input as three distinct indicator
   expect(status("quiet")).toBeNull();
 });
 
+it("lifts a delegated child's pending question onto the section row like the project row", () => {
+  const { host } = setup([makeCard("owner")], { childAttention: key => key.endsWith("::owner") ? "input" : undefined });
+  expect(host.querySelector('[data-top-member="owner"] [data-top-status]')?.getAttribute("data-top-status")).toBe("input");
+});
+
 it("opens the row menu from a section row with rename available and renames inline there", () => {
   const commit = vi.fn();
   const menu = vi.fn();

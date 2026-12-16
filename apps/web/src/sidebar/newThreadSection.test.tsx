@@ -6,7 +6,7 @@ import { setWebLocaleForTest } from "../i18n/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { changeTopSections, readTopSections } from "./topSections.ts";
 import { NewThreadSectionBanner } from "./NewThreadSectionBanner.tsx";
-import { joinStartedThread, readPendingTopSection, setPendingTopSection } from "./newThreadSection.ts";
+import { joinStartedThread, pendingTopSectionForStart, readPendingTopSection, setPendingTopSection } from "./newThreadSection.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 let cleanups: Array<() => void> = [];
@@ -51,11 +51,22 @@ it("a started thread joins the section picked before the send, local or remote",
   changeTopSections({ type: "create", title: "Release" });
   const id = readTopSections().sections[0]!.id;
   setPendingTopSection(id);
-  joinStartedThread(id, "t-new");
-  const remote = threadKey("t-far", { nodeId: "peer" });
-  joinStartedThread(id, remote);
-  joinStartedThread(null, "t-none");
-  joinStartedThread("gone", "t-gone");
-  expect(readTopSections().sections[0]!.members).toEqual(["t-new", remote]);
+  joinStartedThread(pendingTopSectionForStart(), "t-new");
   expect(readPendingTopSection()).toBeNull();
+  const remote = threadKey("t-far", { nodeId: "peer" });
+  joinStartedThread({ id }, remote);
+  joinStartedThread(null, "t-none");
+  joinStartedThread({ id: "gone" }, "t-gone");
+  expect(readTopSections().sections[0]!.members).toEqual(["t-new", remote]);
+});
+
+it("a start sent for an earlier pick keeps a later pick of the same section", () => {
+  changeTopSections({ type: "create", title: "Release" });
+  const id = readTopSections().sections[0]!.id;
+  setPendingTopSection(id);
+  const sent = pendingTopSectionForStart();
+  setPendingTopSection(id);
+  joinStartedThread(sent, "t-first");
+  expect(readPendingTopSection()).toBe(id);
+  expect(readTopSections().sections[0]!.members).toEqual(["t-first"]);
 });

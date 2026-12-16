@@ -4,6 +4,7 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models"
 import type { ContextMenuItem } from "@goat2/contracts";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow.tsx";
+import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
 import { ThreadRenameInput } from "./ThreadRenameInput.tsx";
 import { ChevronRightIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon, Rows3Icon } from "../components/solar/index.tsx";
 import { Button } from "../components/ui/button.tsx";
@@ -62,6 +63,8 @@ export interface ShortcutActions {
   open: (id: string) => void;
   /** The row menu, opened from a section row: Rename edits the title on this row (#6109). */
   menu: (key: string, position: { x: number; y: number }, from: "section") => void;
+  /** A delegated child's pending approval or question, lifted onto its owner as on the project rows. */
+  childAttention?: (key: string) => SidebarChildAttention | undefined;
   /** A rename started from a section row (the project list keeps its own). */
   renaming?: { readonly key: string; readonly title: string } | null;
   rename?: {
@@ -226,7 +229,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
           accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
           acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
         <span dir="auto" className={"min-w-0 flex-1 truncate" + (card.unread ? " font-semibold" : "")}>{thread.title}</span>
-        <TopSectionRowStatus thread={thread} card={card} threadKey={key} />
+        <TopSectionRowStatus thread={thread} card={card} threadKey={key} childAttention={actions?.childAttention?.(key)} />
       </span>
       {compact ? null : <span data-top-project="" className="block truncate text-xs text-sidebar-muted-foreground">{project}</span>}
     </button>
