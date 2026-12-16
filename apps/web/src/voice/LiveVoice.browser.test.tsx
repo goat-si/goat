@@ -12,7 +12,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { setWebLocaleForTest } from "../i18n/index";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index";
 import { V1I18n } from "../i18n.tsx";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -196,8 +196,12 @@ it("the unified composer Live action starts Thread Live and streams captions in 
 
   act(() => button?.click());
   await expect.poll(() => host?.querySelector("[data-live-voice-context]")?.textContent ?? "").toContain("Live Voice Orb Redesign");
+  // The panel is on screen while the call still connects; the session reads host events only from "listening" on
+  // (its event socket is open), so a caption sent before that is dropped.
+  await expect.poll(() => getLiveVoiceSnapshot().state).toBe("listening");
+  const socket = FakeSocket.instances[0]!;
   act(() => {
-    FakeSocket.instances[0]?.emit({ type: "transcript_delta", sessionId: "live-shot-1", turnId: 1, role: "user", delta: "Rename the helper and update its tests" });
+    socket.emit({ type: "transcript_delta", sessionId: "live-shot-1", turnId: 1, role: "user", delta: "Rename the helper and update its tests" });
   });
   await expect.poll(() => host?.querySelector("[data-live-voice-captions]")?.textContent ?? "").toContain("Rename the helper");
 });
@@ -849,6 +853,8 @@ it("a failed call says why and what to do, in Korean, and a narrow window overla
   await page.viewport(1024, 760);
   document.documentElement.classList.remove("dark");
   document.documentElement.style.colorScheme = "light";
+  // Korean loads on first use and the panel shows English until it arrives (src/i18n/index.ts): wait for the catalog.
+  await loadWebLocale("ko");
   setWebLocaleForTest("ko");
   writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
   (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
