@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ClientFrame, LiveV2Status } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
 import { fetchLiveVoiceCapabilities, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
-import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { livePlayout } from "./liveVoicePlayback.ts";
 import {
   approveLiveVoiceActivity,
@@ -295,6 +295,47 @@ describe("Live v2 review regressions", () => {
     return { ch, sent };
   }
 
+  it("keeps the call when the host refuses one control, as the landed host does, and reports heard audio only where it was accepted", () => {
+    const effects: LiveV2Effect[] = [];
+    const { ch } = channelWith(effects);
+    // The host answers a refused control with a recoverable error and keeps the session (v2.rs drive).
+    ch.receive(frame(1, { kind: "error", code: "not_allowed", recoverable: true }));
+    ch.receive(frame(2, { kind: "error", code: "scope_changed", recoverable: true }));
+    ch.receive(frame(3, { kind: "error", code: "invalid_frame", recoverable: true }));
+    expect(ch.terminal).toBe(false);
+    expect(effects.map((effect) => effect.kind)).toEqual(["soft_error", "soft_error", "soft_error"]);
+    const patches: Array<Record<string, unknown>> = [];
+    const pcm = { cut: vi.fn(), heardMs: () => 120, enqueue: vi.fn(), setGain: vi.fn(), close: vi.fn() };
+    const sent: string[] = [];
+    const channelOf = (playbackFeedback: boolean) =>
+      new LiveV2Channel(
+        { sessionId: "s1", epoch: "e1", scopeRevision: 0, acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: [], playbackFeedback, observations: [] } },
+        { send: (text) => (sent.push(text), true), dispatch: (event) => reduceLiveTimeline(createLiveTimeline(), event), getTimeline: () => createLiveTimeline(), now: () => 0, onEffect: () => {} },
+      );
+    let active = channelOf(false);
+    const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => null, pcm: () => pcm as never, channel: () => active, generation: { current: "g1" }, onIdle: () => {}, onTerminal: () => {} };
+    for (const effect of effects) applyLiveV2Effect(effect, deps);
+    // The person is told what the host refused; a control that merely no longer applied raises nothing.
+    expect(patches).toEqual([{ noticeCause: "not_allowed" }, { noticeCause: "scope_changed" }]);
+    // A session that did not accept playback feedback gets no playback control: the host would refuse it.
+    applyLiveV2Effect({ kind: "cut", generation: "g1", current: false }, deps);
+    expect(sent).toEqual([]);
+    active = channelOf(true);
+    applyLiveV2Effect({ kind: "cut", generation: "g1", current: false }, deps);
+    expect(sent.map((raw) => (JSON.parse(raw) as { kind: string; args: unknown }))).toEqual([expect.objectContaining({ kind: "playback", args: { outputGeneration: "g1", heardMs: 120 } })]);
+    livePlayout.reset({ clearSpeakerMute: true });
+
+    // The same codes end the session when the host says they do, and a closed frame always does.
+    const ended: LiveV2Effect[] = [];
+    const refused = channelWith(ended);
+    refused.ch.receive(frame(1, { kind: "error", code: "not_allowed", recoverable: false }));
+    expect(refused.ch.terminal).toBe(true);
+    const closed = channelWith(ended);
+    closed.ch.receive(frame(1, { kind: "closed", code: "scope_changed", recoverable: false }));
+    expect(closed.ch.terminal).toBe(true);
+    expect(ended.map((effect) => effect.kind)).toEqual(["terminal", "terminal"]);
+  });
+
   it("treats a revocation as terminal even when the frame calls it recoverable", () => {
     const effects: LiveV2Effect[] = [];
     const { ch } = channelWith(effects);
@@ -349,76 +390,6 @@ describe("Live v2 review regressions", () => {
     livePlayout.reset({ clearSpeakerMute: true });
   });
 
-  describe("an interrupt whose caption never named a generation", () => {
-    const phase = (seq: number, turnId: string, output: string, generation?: string) =>
-      frame(seq, { kind: "phase", turnId, input: "listening", output, ...(generation ? { outputGeneration: generation } : {}) });
-    const bare = (rev: number, op: string, text: string | undefined, extra: object = {}) => caption(rev, op, text, { outputGeneration: undefined, ...extra });
-    function playout() {
-      livePlayout.reset({ clearSpeakerMute: true });
-      const effects: LiveV2Effect[] = [];
-      const { ch } = channelWith(effects);
-      const audio = { volume: 1 } as HTMLAudioElement;
-      const generation = { current: "g0" };
-      const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
-      const receive = (raw: string) => {
-        const accepted = ch.receive(raw);
-        for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);
-        return accepted;
-      };
-      return { receive, audio, generation };
-    }
-    afterEach(() => livePlayout.reset({ clearSpeakerMute: true }));
-
-    it("does not silence a newer turn that plays before its first caption while the old segment is still open", () => {
-      const p = playout();
-      p.receive(frame(1, bare(1, "append", "first reply ")));
-      p.receive(phase(2, "t1", "playing", "g1"));
-      // The next turn's audio starts before any caption of it: seg1 is still the last open text.
-      p.receive(phase(3, "t2", "playing", "g2"));
-      expect(p.generation.current).toBe("g2");
-      expect(p.receive(frame(4, bare(2, "interrupt", undefined)))).toBe(true);
-      expect(p.audio.volume).toBe(1);
-      expect(livePlayout.state).toBe("normal");
-    });
-
-    it("cuts the reply that is still playing when its text was already final", () => {
-      const p = playout();
-      p.receive(phase(1, "t1", "playing", "g1"));
-      p.receive(frame(2, bare(1, "final", "A short answer.")));
-      // The words are complete, the audio is not: the person interrupts it.
-      expect(p.receive(frame(3, bare(2, "interrupt", undefined, { heardChars: 7 })))).toBe(true);
-      expect(p.audio.volume).toBe(0);
-      expect(livePlayout.state).toBe("cut");
-    });
-
-    it("follows the playing turn when the host names no generation anywhere", () => {
-      const p = playout();
-      p.receive(frame(1, bare(1, "append", "first reply ")));
-      p.receive(phase(2, "t1", "playing"));
-      p.receive(phase(3, "t2", "playing"));
-      // An interrupt of the earlier turn's segment: another turn is the one playing.
-      p.receive(frame(4, bare(2, "interrupt", undefined)));
-      expect(p.audio.volume).toBe(1);
-      // A final of the playing turn, then its interrupt: that is the audible output.
-      p.receive(frame(5, bare(1, "final", "second reply.", { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
-      p.receive(frame(6, bare(2, "interrupt", undefined, { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
-      expect(p.audio.volume).toBe(0);
-    });
-
-    it("keeps a segment with the generation its turn had when it appeared, when the turn later gets another", () => {
-      const p = playout();
-      p.receive(phase(1, "t1", "playing", "g1"));
-      p.receive(frame(2, bare(1, "final", "Part one.")));
-      // The same turn continues with a new generation (a later part of the response).
-      p.receive(phase(3, "t1", "playing", "g2"));
-      p.receive(frame(4, bare(2, "interrupt", undefined)));
-      expect(p.audio.volume).toBe(1);
-      // A phase cut that names no generation takes the turn's newest one.
-      p.receive(phase(5, "t1", "cut"));
-      expect(p.audio.volume).toBe(0);
-    });
-  });
-
   it("leaves the playout alone for a cut that names neither a generation nor the reply that is playing", () => {
     livePlayout.reset({ clearSpeakerMute: true });
     const audio = { volume: 1 } as HTMLAudioElement;
@@ -441,7 +412,7 @@ describe("Live v2 review regressions", () => {
     applyLiveV2Effect({ kind: "cut", generation: "g1", current: false }, deps);
     expect(audio.volume).toBe(1);
     expect(livePlayout.state).toBe("normal");
-    applyLiveV2Effect({ kind: "snapshot", cuts: ["g2"], phase: undefined }, deps);
+    applyLiveV2Effect({ kind: "snapshot", cuts: ["g2"], phase: undefined, playing: undefined }, deps);
     expect(audio.volume).toBe(0);
     expect(livePlayout.state).toBe("cut");
     livePlayout.reset({ clearSpeakerMute: true });
@@ -568,6 +539,8 @@ const startedResponse = (sessionId: string, transport: string) => ({
 describe("live voice start negotiation (v2 host, v1 host, no usable host)", () => {
   beforeEach(() => {
     localStorage.clear();
+    // The rollout switch of the v2 wire is off by default; these tests are about a browser that has it on.
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     resetLiveVoiceCapabilitiesForTest();
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
     FakeSocket.instances = [];
@@ -632,6 +605,47 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/v2/sessions"))).toHaveLength(1);
     // The v2 wire has no stop route: the session ended with its socket, and nothing is posted under it.
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
+  });
+
+  it("stays on the v1 wire while the rollout switch is off, without asking the host's v2 route", async () => {
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/sessions")) return json(startedResponse("v1-1", "composable_pipeline"), 201);
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1", state: "listening", v2Transport: null });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/v2/"))).toBe(false);
+    // Gemini exists only on v2: with the switch off it is not available, and nothing is substituted for it.
+    await stopLiveVoiceSession();
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "gemini_live" });
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
+  });
+
+  it("keeps a call on v1 when its target cannot be named on the v2 wire", async () => {
+    expect(liveV2TargetRef("thread_live", "thread:new", null)).toBeNull();
+    expect(liveV2TargetRef("thread_live", "node-7:thr-1", null)).toBeNull();
+    expect(liveV2TargetRef("thread_live", " thr-1", null)).toBeNull();
+    expect(liveV2TargetRef("bot_live", null, "main:tab")).toBeNull();
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/sessions")) return json(startedResponse("v1-1", "composable_pipeline"), 201);
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // The empty composer's unsaved thread: the host's resolver would refuse "thread:thread:new".
+    await startLiveVoiceSession({ scopeKey: "thread:new", mode: "thread_live", threadId: "thread:new" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1", state: "listening" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/api/speech/live/v2/sessions"))).toBe(false);
   });
 
   it("treats a missing, refused, unreachable or malformed v2 capabilities answer as a v1-only host", async () => {
@@ -737,28 +751,35 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
 
   it("releases a session the host created for a start that was superseded, through its socket", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
-    const waiting: Array<(response: Response) => void> = [];
+    let sessions = 0;
+    let giveFirstTicket: (response: Response) => void = () => {};
+    let tickets = 0;
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
-      if (url.endsWith("/api/speech/live/v2/sessions")) return new Promise<Response>((resolve) => waiting.push(resolve));
-      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      if (url.endsWith("/api/speech/live/v2/sessions")) return json({ ...started, sessionId: (sessions += 1) === 1 ? "v2-orphan" : "v2-1" }, 201);
+      if (url.endsWith("/auth/ws-ticket")) {
+        // The first start already has its answer and waits for its socket ticket when it is replaced.
+        if ((tickets += 1) === 1) return new Promise<Response>((resolve) => (giveFirstTicket = resolve));
+        return json({ ticket: "t" });
+      }
       return json({ ok: true });
     });
     vi.stubGlobal("fetch", fetchMock);
     void startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
-    await flushPromises();
+    for (let i = 0; i < 3; i += 1) await flushPromises();
+    expect(sessions).toBe(1);
     expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
-    await flushPromises();
-    expect(waiting).toHaveLength(2);
-    // The host answers the superseded start after all: it created a session nobody attached to.
-    waiting[0]?.(json({ ...started, sessionId: "v2-orphan" }, 201));
-    waiting[1]?.(json(started, 201));
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1", activeThreadId: "thr-2" });
+    // Nobody will attach to the first session. Left alone, the host would hold its microphone lock for the
+    // whole attach window: the session is ended by attaching its socket and closing it at once.
+    giveFirstTicket(json({ ticket: "t" }));
     for (let i = 0; i < 6; i += 1) await flushPromises();
     const orphan = FakeSocket.instances.find((socket) => socket.url.includes("/ws/speech/live/v2/v2-orphan"));
     expect(orphan?.readyState).toBe(3);
     expect(orphan?.sent).toEqual([]);
-    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1", activeThreadId: "thr-2" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1" });
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
   });
 
@@ -845,11 +866,13 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const starts: string[] = [];
     let holdFirst: Promise<void> | null = new Promise<void>(() => {});
+    const signals: AbortSignal[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/v2/sessions")) {
         starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
+        if (init?.signal) signals.push(init.signal);
         if (holdFirst) await holdFirst;
         return json(started, 201);
       }
@@ -864,9 +887,12 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     // thr-2, so the session restarts on it instead of showing a target the host is not bound to.
     holdFirst = null;
     expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    // The replaced start's request is cancelled, so the host drops it with its microphone lock.
+    expect(signals[0]?.aborted).toBe(true);
     await flushPromises();
     await flushPromises();
     expect(starts).toEqual(["thread:thr-1", "thread:thr-2"]);
+    expect(signals[1]?.aborted).toBe(false);
     expect(getLiveVoiceSnapshot()).toMatchObject({ activeThreadId: "thr-2", targetMode: "follow", state: "listening" });
 
     // The host asks to wait before another attempt: the manual retry stays off until then.

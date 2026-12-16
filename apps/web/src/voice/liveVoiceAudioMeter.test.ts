@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
+import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
 import {
   adoptAssistantAudioElement,
   cutAssistantOutputWithRamp,
@@ -10,6 +11,7 @@ import {
   setAssistantSpeakerMuted,
 } from "./liveVoiceAudioMeter.ts";
 import { createLivePlayout, LIVE_DUCK_GAIN, livePlayout } from "./liveVoicePlayback.ts";
+import { applyLiveV2Effect, LiveV2Channel, type LiveV2Effect } from "./liveVoiceV2.ts";
 
 const audio = () => ({ volume: 1 }) as HTMLAudioElement;
 
@@ -84,4 +86,128 @@ describe("assistant playout: normal, ducked, cut", () => {
     playout.cut();
     expect(gains).toEqual([1, LIVE_DUCK_GAIN, 0, 1]);
   });
+});
+
+// ---------------------------------------------------------------------------
+// From a v2 frame to the playout: what is audible follows turns and generations, never captions.
+// ---------------------------------------------------------------------------
+
+const frame = (seq: number, payload: object) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 0, payload });
+const caption = (rev: number, op: string, text: string | undefined, extra: object = {}) => ({
+  kind: "caption",
+  turnId: "t1",
+  role: "assistant",
+  segmentId: "seg1",
+  utteranceId: "u1",
+  outputGeneration: "g1",
+  rev,
+  op,
+  ...(text === undefined ? {} : { text }),
+  ...extra,
+});
+function channelWith(effects: LiveV2Effect[]) {
+  let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 0 });
+  const ch = new LiveV2Channel(
+    { sessionId: "s1", epoch: "e1", scopeRevision: 0 },
+    { send: () => true, dispatch: (event) => (timeline = reduceLiveTimeline(timeline, event)), getTimeline: () => timeline, now: () => 0, onEffect: (effect) => effects.push(effect) },
+  );
+  return { ch };
+}
+
+describe("an interrupt whose caption never named a generation", () => {
+  const phase = (seq: number, turnId: string, output: string, generation?: string) =>
+    frame(seq, { kind: "phase", turnId, input: "listening", output, ...(generation ? { outputGeneration: generation } : {}) });
+  const bare = (rev: number, op: string, text: string | undefined, extra: object = {}) => caption(rev, op, text, { outputGeneration: undefined, ...extra });
+  function playout() {
+    livePlayout.reset({ clearSpeakerMute: true });
+    const effects: LiveV2Effect[] = [];
+    const { ch } = channelWith(effects);
+    const audio = { volume: 1 } as HTMLAudioElement;
+    const generation = { current: "g0" };
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+    const receive = (raw: string) => {
+      const accepted = ch.receive(raw);
+      for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);
+      return accepted;
+    };
+    return { receive, audio, generation };
+  }
+  afterEach(() => livePlayout.reset({ clearSpeakerMute: true }));
+
+  it("does not silence a newer turn that plays before its first caption while the old segment is still open", () => {
+    const p = playout();
+    p.receive(frame(1, bare(1, "append", "first reply ")));
+    p.receive(phase(2, "t1", "playing", "g1"));
+    // The next turn's audio starts before any caption of it: seg1 is still the last open text.
+    p.receive(phase(3, "t2", "playing", "g2"));
+    expect(p.generation.current).toBe("g2");
+    expect(p.receive(frame(4, bare(2, "interrupt", undefined)))).toBe(true);
+    expect(p.audio.volume).toBe(1);
+    expect(livePlayout.state).toBe("normal");
+  });
+
+  it("cuts the reply that is still playing when its text was already final", () => {
+    const p = playout();
+    p.receive(phase(1, "t1", "playing", "g1"));
+    p.receive(frame(2, bare(1, "final", "A short answer.")));
+    // The words are complete, the audio is not: the person interrupts it.
+    expect(p.receive(frame(3, bare(2, "interrupt", undefined, { heardChars: 7 })))).toBe(true);
+    expect(p.audio.volume).toBe(0);
+    expect(livePlayout.state).toBe("cut");
+  });
+
+  it("follows the playing turn when the host names no generation anywhere", () => {
+    const p = playout();
+    p.receive(frame(1, bare(1, "append", "first reply ")));
+    p.receive(phase(2, "t1", "playing"));
+    p.receive(phase(3, "t2", "playing"));
+    // An interrupt of the earlier turn's segment: another turn is the one playing.
+    p.receive(frame(4, bare(2, "interrupt", undefined)));
+    expect(p.audio.volume).toBe(1);
+    // A final of the playing turn, then its interrupt: that is the audible output.
+    p.receive(frame(5, bare(1, "final", "second reply.", { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
+    p.receive(frame(6, bare(2, "interrupt", undefined, { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
+    expect(p.audio.volume).toBe(0);
+  });
+
+  it("keeps a segment with the generation its turn had when it appeared, when the turn later gets another", () => {
+    const p = playout();
+    p.receive(phase(1, "t1", "playing", "g1"));
+    p.receive(frame(2, bare(1, "final", "Part one.")));
+    // The same turn continues with a new generation (a later part of the response).
+    p.receive(phase(3, "t1", "playing", "g2"));
+    p.receive(frame(4, bare(2, "interrupt", undefined)));
+    expect(p.audio.volume).toBe(1);
+    // A phase cut that names no generation takes the turn's newest one.
+    p.receive(phase(5, "t1", "cut"));
+    expect(p.audio.volume).toBe(0);
+  });
+});
+
+it("takes the playing generation from a snapshot when the phase that announced it was lost", () => {
+  livePlayout.reset({ clearSpeakerMute: true });
+  const effects: LiveV2Effect[] = [];
+  const { ch } = channelWith(effects);
+  const audio = { volume: 1 } as HTMLAudioElement;
+  const generation = { current: "g0" };
+  const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+  const receive = (raw: string) => {
+    const accepted = ch.receive(raw);
+    for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);
+    return accepted;
+  };
+  receive(frame(1, { kind: "phase", turnId: "t1", outputGeneration: "g1", input: "listening", output: "playing" }));
+  receive(frame(2, { kind: "phase", turnId: "t1", outputGeneration: "g1", input: "speech", output: "cut" }));
+  expect(audio.volume).toBe(0);
+  // The frames that announced the next reply (g2) are lost; the host answers the resync with a snapshot and
+  // sends g2's audio right after it.
+  receive(frame(5, { kind: "phase", turnId: "t2", outputGeneration: "g2", input: "listening", output: "playing" }));
+  expect(generation.current).toBe("g1");
+  const snapshot = { kind: "snapshot", throughSeq: 5, activeSegments: [], recentFinals: [], jobs: [], notices: [], generations: [{ turnId: "t1", outputGeneration: "g1", cut: true }, { turnId: "t2", outputGeneration: "g2", cut: false }] };
+  expect(receive(frame(6, snapshot))).toBe(true);
+  // Audio that arrives now is g2's, and it is heard.
+  expect(generation.current).toBe("g2");
+  expect(audio.volume).toBe(1);
+  expect(livePlayout.state).toBe("normal");
+  livePlayout.reset({ clearSpeakerMute: true });
 });

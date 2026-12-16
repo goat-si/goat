@@ -6,10 +6,10 @@ import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, ty
 import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
-import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
-import { getLiveVoiceSnapshot, registerLiveVoiceWorkspaceBridge, sendLiveVoiceTypedInput, startLiveVoiceSession, stopLiveVoiceSession } from "./liveVoiceSession.ts";
+import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { getLiveVoiceSnapshot, registerLiveVoiceWorkspaceBridge, sendLiveVoiceTypedInput, startLiveVoiceSession, stopLiveVoiceSession, triggerLiveVoiceBargeIn } from "./liveVoiceSession.ts";
 
-function harness(options: { readonly forward?: boolean | "held" } = {}) {
+function harness(options: { readonly forward?: boolean | "held" | "unbound" } = {}) {
   const sent: Array<Record<string, unknown>> = [];
   let onMessage: ((ev: MessageEvent) => void) | null = null;
   const channel = {
@@ -60,7 +60,8 @@ function harness(options: { readonly forward?: boolean | "held" } = {}) {
             } else settled?.(true);
             return true;
           },
-          targetRefFor: (threadId: string) => "thread:" + threadId,
+          // "unbound": a Bot Live session, or a thread the call is not bound to.
+          targetRefFor: (threadId: string) => (options.forward === "unbound" ? null : "thread:" + threadId),
         }
       : {}),
   };
@@ -180,6 +181,16 @@ describe("OpenAI Realtime events channel", () => {
     expect(h.cards).toEqual([]);
     const output = h.sent.find((ev) => ev["type"] === "conversation.item.create") as { item: { output: string } };
     expect(output.item.output).toContain("waiting_for_on_screen_approval");
+  });
+
+  it("answers a proposal for a thread the v2 session is not bound to itself, instead of sending it to be refused", () => {
+    const h = harness({ forward: "unbound" });
+    h.fire({ type: "response.function_call_arguments.done", call_id: "c1", name: "steer_current_thread", arguments: JSON.stringify({ text: "Run the tests" }) });
+    expect(h.forwarded).toEqual([]);
+    const output = h.sent.find((ev) => ev["type"] === "conversation.item.create") as { item: { call_id: string; output: string } };
+    expect(output.item).toMatchObject({ call_id: "c1" });
+    expect(output.item.output).toContain("not_available_in_this_call");
+    expect(output.item.output).not.toContain("waiting_for_on_screen_approval");
   });
 
   it("tells the model a proposal waits for approval only once the host took it, and that it did not arrive when it was lost", () => {
@@ -370,6 +381,7 @@ describe("a v2 OpenAI call before the host's event socket is open", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     resetLiveVoiceCapabilitiesForTest();
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
     sentDc = [];
@@ -512,6 +524,13 @@ describe("a v2 OpenAI call before the host's event socket is open", () => {
       expect(sendLiveVoiceTypedInput(typed)).toBe(true);
       expect(socket.controls().at(-1)).toMatchObject({ kind: "typed_input", args: { text: typed } });
       expect(sentDc.some((raw) => raw.includes(typed))).toBe(false);
+
+      // Stop speaking before the reply's first caption: the host knows no generation to cut yet, and the
+      // reply lives in the provider's channel, so it is cancelled there.
+      fireDc({ type: "response.created", response: { id: "resp-1" } });
+      const beforeStop = sentDc.length;
+      await triggerLiveVoiceBargeIn();
+      expect(sentDc.slice(beforeStop).map((raw) => (JSON.parse(raw) as { type: string }).type)).toEqual(["response.cancel", "output_audio_buffer.clear"]);
     } finally {
       unregister();
     }

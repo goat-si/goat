@@ -327,6 +327,8 @@ describe("VoiceSettingsMain", () => {
 
   it("offers the connection and voice controls on a host whose only usable Live connection is on the v2 wire", async () => {
     window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
+    // The v2 wire is behind its rollout switch; this is a browser that has it on.
+    localStorage.setItem("goat2:live-v2", "1");
     const unavailable = (transport: string) => ({ transport, available: false, authPolicy: "local_only", byokProviders: [], voices: [] });
     const liveVoice = {
       consumerOauthProxyingAllowed: false,
@@ -377,6 +379,7 @@ describe("VoiceSettingsMain", () => {
     // descriptor the host marked unavailable offers nothing.
     resetSpeechStatusForTest();
     localStorage.clear();
+    localStorage.setItem("goat2:live-v2", "1");
     fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] }));
     const second = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
