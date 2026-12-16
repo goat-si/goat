@@ -273,6 +273,15 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "        timelineTurnFoldRunIdsByEntryId({\n          openRequestIds,\n", "        timelineTurnFoldRunIdsByEntryId({\n");
   s = cut(s, "    expandedRunIds: visibleExpandedRunIds,\n    openRequestIds,\n", "    expandedRunIds: visibleExpandedRunIds,\n");
   s = cut(s, "    contentInsetEndAdjustment,\n    openRequestIds,\n", "    contentInsetEndAdjustment,\n");
+  // #6153: route Side Chat file/PR links to the parent thread's mounted right panel.
+  s = cut(s, "  /** Scoped key of the thread that owns the mounted right panel (e.g. parent thread for a Side Chat). */\n  panelThreadKey?: string;\n", "");
+  s = cut(s, "  routeThreadKey,\n  panelThreadKey,\n", "  routeThreadKey,\n");
+  s = cut(
+    s,
+    "  const panelThreadRef = panelThreadKey ? parseScopedThreadKey(panelThreadKey) : citationThreadRef;\n  const openPullRequest = useOpenPrLink(panelThreadRef ?? undefined);\n",
+    "  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);\n",
+  );
+  s = cut(s, "    threadRef: citationThreadRef,\n    panelThreadRef,\n", "    threadRef: citationThreadRef,\n");
   return undoPackageRename(s);
 }
 

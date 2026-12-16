@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -16,12 +16,25 @@ import { V1I18n } from "../i18n.tsx";
 import { clearThreadSidebarScope, clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 import { ThreadSidebarList } from "./ThreadSidebarList.tsx";
 import {
+  DeferredSidebarArchivedView,
+  DeferredSidebarFlatView,
+  DeferredSidebarStatusView,
+} from "./deferredGroupedViews.ts";
+import {
   __resetSidebarOrganizeStateForTests,
   SIDEBAR_GROUP_MODE_STORAGE_KEY,
 } from "./sidebarOrganizeState.ts";
 import { useSidebarActivityToggle } from "../components/sidebar/SidebarViewToggles.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(async () => {
+  await Promise.all([
+    DeferredSidebarArchivedView.preload(),
+    DeferredSidebarStatusView.preload(),
+    DeferredSidebarFlatView.preload(),
+  ]);
+});
 
 let cleanup: (() => void) | null = null;
 

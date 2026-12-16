@@ -4,7 +4,7 @@
 // a release out there never reorders the pins. Inside the list the same press still reorders them.
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
@@ -18,11 +18,19 @@ import { MuxStage } from "../mux/MuxStage.tsx";
 import { activeSpace, paneForEntity, spacePanes, type MuxEntity, type MuxSpace } from "../mux/spaces.ts";
 import { createSpacesStore, type SpacesStore } from "../mux/spacesStore.ts";
 import { ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
+import { DeferredSidebarFlatView, DeferredSidebarStatusView } from "./deferredGroupedViews.ts";
 import { SIDEBAR_VIRTUALIZE_THRESHOLD } from "./ThreadSidebarVirtualList.tsx";
 import { setSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(async () => {
+  await Promise.all([
+    DeferredSidebarStatusView.preload(),
+    DeferredSidebarFlatView.preload(),
+  ]);
+});
 
 // The person may operate threads on peer-b, so its pin sorts like a local one and takes the pinned drag (without that
 // grant a remote pin only drags out, through the plain row handle).
