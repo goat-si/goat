@@ -84,4 +84,8 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
   events stay on the board and the next board.read returns them.
 - A joined row's text names its first event only. The agent reads the rest with board.read.
 - A goal run started by an agent's message (not a person's) with "/goal" text is not detected on
-  engines without a provider goal.
+  engines without a provider goal. That is deliberate (see Decisions).
+- Review P2, to fix later: a joined wake returns the row's input id and records no line of its own.
+  If its board confirmation fails and the board hands it over again after that row already ran,
+  prior_wake cannot recognize it, so the agent gets one extra board wake. That is a duplicate, never
+  a lost wake. Fix: record the joined request id durably.
