@@ -546,6 +546,7 @@ pub(crate) async fn fleet_update_report_rpc(
     include_runtimes: bool,
     wait: Duration,
     relayed: bool,
+    hub: Option<bool>,
 ) -> goat2_host_service::service::fleet_member::MemberReport {
     use goat2_host_service::service::fleet_member::MemberReport;
     let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
@@ -563,29 +564,23 @@ pub(crate) async fn fleet_update_report_rpc(
         if client.peer_device_id != device_id {
             return MemberReport::Unreachable("the machine's identity changed".to_owned());
         }
-        if !client.supports_fleet_update_report {
+        if !client.supports_fleet_update_report
+            || (hub.is_some() && !client.supports_fleet_update_hub)
+        {
             return MemberReport::TooOld;
         }
         // A member that also applies its own updates over Pen keeps its rows as it marks them.
-        let applies_itself = client.supports_fleet_update_apply;
+        let applies_itself = hub.is_none() && client.supports_fleet_update_apply;
         client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
-        match send_peer_rpc(client, PeerRpcBody::FleetUpdateReport { include_runtimes }).await {
-            Ok((response, _, _)) if response.ok => match response
-                .value
-                .map(serde_json::from_value::<goat2_contracts::FleetUpdateCheckResult>)
-            {
-                Some(Ok(report)) if applies_itself => MemberReport::AppliesItself(report),
-                Some(Ok(report)) => MemberReport::Answered(report),
-                _ => MemberReport::Unreachable(
-                    "it answered something this machine cannot read".to_owned(),
-                ),
-            },
-            Ok((response, _, _)) => MemberReport::Unreachable(one_line(&format!(
-                "it refused: {}",
-                response
-                    .error
-                    .map_or_else(|| "no reason".to_owned(), |e| e.message)
-            ))),
+        let body = PeerRpcBody::FleetUpdateReport {
+            include_runtimes,
+            fleet: hub.is_some(),
+            force: hub.unwrap_or(false),
+        };
+        match send_peer_rpc(client, body).await {
+            Ok((response, _, _)) => {
+                MemberReport::from_response(response.fleet_answer(), applies_itself)
+            }
             Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
                 MemberReport::NoAnswer { relayed }
             }
@@ -747,6 +742,7 @@ pub(crate) async fn fleet_update_apply_rpc(
     runtime_ids: Vec<String>,
     wait: Duration,
     force: bool,
+    hub: bool,
 ) -> goat2_host_service::service::fleet_member::MemberApply {
     use goat2_host_service::service::fleet_member::MemberApply;
     let one_line = goat2_host_service::service::opencodex_child_sync::one_line;
@@ -766,6 +762,9 @@ pub(crate) async fn fleet_update_apply_rpc(
     if client.peer_device_id != device_id {
         return MemberApply::NotRun("the machine's identity changed".to_owned());
     }
+    if hub && !client.supports_fleet_update_hub {
+        return MemberApply::NotRun("its Hub runs an older GOAT 2 that cannot update the fleet for other machines; update GOAT 2 on the Hub".into());
+    }
     if !client.supports_fleet_update_apply {
         return MemberApply::NotRun(
             "it runs an older GOAT 2 that cannot apply its updates over Pen; update GOAT 2 on that machine itself"
@@ -781,25 +780,13 @@ pub(crate) async fn fleet_update_apply_rpc(
         );
     }
     let body = PeerRpcBody::FleetUpdateApply {
+        fleet: hub,
         server_ids,
         runtime_ids,
         force: force && client.supports_fleet_update_idle_gate,
     };
     match send_peer_rpc(client, body).await {
-        Ok((response, _, _)) if response.ok => match response
-            .value
-            .map(serde_json::from_value::<goat2_contracts::FleetUpdateApplyResult>)
-        {
-            Some(Ok(result)) => MemberApply::Applied(result),
-            _ => MemberApply::Unknown("it answered something this machine cannot read".to_owned()),
-        },
-        // Refused before anything ran (no access, a malformed request): nothing changed there.
-        Ok((response, _, _)) => MemberApply::NotRun(one_line(&format!(
-            "it refused: {}",
-            response
-                .error
-                .map_or_else(|| "no reason".to_owned(), |e| e.message)
-        ))),
+        Ok((response, _, _)) => MemberApply::from_response(response.fleet_answer()),
         Err(SurfaceResult::Error { error }) if error.code == ErrorCode::Timeout => {
             MemberApply::Unknown(format!("no answer in {} s", wait.as_secs()))
         }

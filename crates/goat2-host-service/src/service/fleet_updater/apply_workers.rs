@@ -7,6 +7,7 @@ impl FleetUpdater {
         &self,
         server_ids: &[String],
         runtime_ids: &[String],
+        role: FleetRole,
     ) -> CachedFleetSnapshot {
         if let Some(cached) = self.read_cache() {
             let all_servers_known = server_ids
@@ -30,7 +31,7 @@ impl FleetUpdater {
             }
         }
 
-        let _ = self.check(true, None).await;
+        let _ = self.check_as(true, None, false, role).await;
         self.read_cache().unwrap_or_else(empty_snapshot)
     }
 

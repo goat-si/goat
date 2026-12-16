@@ -41,6 +41,8 @@ mod apply;
 mod apply_workers;
 mod check;
 mod entries;
+#[path = "fleet_hub.rs"]
+mod fleet_hub;
 mod live_backend;
 mod live_backend_feed;
 mod live_backend_guard;
@@ -54,6 +56,8 @@ mod targets;
 mod versions;
 pub(crate) use versions::current_host_feed_tag;
 
+use crate::service::fleet_member::FleetRole;
+use apply::tally;
 use entries::*;
 use live_backend::*;
 use live_backend_guard::*;
@@ -173,6 +177,10 @@ pub struct ApplyStepOutcome {
 /// Pluggable host/transport backend used by [`FleetUpdater`].
 #[async_trait]
 pub trait FleetBackend: Send + Sync + 'static {
+    /// Whether SSH configuration routes this Pen member alias on this machine.
+    async fn ssh_route_configured(&self, _host: &str) -> bool {
+        true
+    }
     /// Discovers local and remote machines, optionally narrowed by `hosts_filter`.
     async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget>;
 
@@ -326,7 +334,7 @@ struct CachedProbe {
     last_access: tokio::time::Instant,
 }
 
-type ProbeCache = Arc<Mutex<HashMap<(FleetTarget, bool), CachedProbe>>>;
+type ProbeCache = Arc<Mutex<HashMap<(FleetTarget, bool, Option<bool>), CachedProbe>>>;
 type DiscoveryResult = Result<Vec<FleetTarget>, String>;
 type DiscoveryCache =
     Arc<Mutex<HashMap<Option<Vec<String>>, tokio::sync::watch::Receiver<Option<DiscoveryResult>>>>>;
@@ -691,3 +699,7 @@ mod tests;
 #[cfg(test)]
 #[path = "fleet_updater_install_tests.rs"]
 mod install_tests;
+
+#[cfg(test)]
+#[path = "fleet_hub_tests.rs"]
+mod fleet_hub_tests;

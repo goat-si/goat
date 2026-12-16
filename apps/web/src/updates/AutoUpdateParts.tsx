@@ -38,15 +38,22 @@ export function AutoUpdateLine({ state }: { readonly state: FleetAutoUpdateState
     }
   })();
   return (
-    <p
-      data-fleet-auto-update={state.outcome}
-      className={cn(
-        "mt-0.5 text-xs",
-        state.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground",
-      )}
-    >
-      {text}
-    </p>
+    <>
+      <p
+        data-fleet-auto-update={state.outcome}
+        className={cn(
+          "mt-0.5 text-xs",
+          state.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground",
+        )}
+      >
+        {text}
+      </p>
+      {state.needsPerson ? (
+        <p data-fleet-auto-update-needs-person="" className="mt-0.5 text-xs text-muted-foreground">
+          {t("fleetUpdates.auto.needsPerson", { detail: state.needsPerson })}
+        </p>
+      ) : null}
+    </>
   );
 }
 

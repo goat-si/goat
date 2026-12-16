@@ -4,6 +4,21 @@ use super::*;
 
 #[async_trait]
 impl FleetBackend for LiveFleetBackend {
+    async fn ssh_route_configured(&self, host: &str) -> bool {
+        if !is_valid_ssh_host_alias(host) {
+            return false;
+        }
+        // run_local_command uses null stdin, no console window and kill-on-drop.
+        let config = self
+            .run_local_command(
+                std::ffi::OsStr::new("ssh"),
+                &["-G", "--", host],
+                Duration::from_secs(5),
+            )
+            .await;
+        matches!(config, Ok((true, stdout, _)) if ssh_has_route(host, &stdout))
+    }
+
     async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
         let mut targets = vec![FleetTarget {
             id: "local".to_string(),

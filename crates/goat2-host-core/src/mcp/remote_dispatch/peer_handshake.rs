@@ -172,6 +172,7 @@ pub(super) async fn open_scoped_peer_rpc(
         supports_ui_start,
         supports_ui_start_interaction: has(MESH_CAP_UI_START_INTERACTION),
         supports_opencodex_child_sync: has(goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
+        supports_fleet_update_hub: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_HUB),
         supports_fleet_update_report: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
         supports_fleet_update_apply: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
         supports_fleet_update_idle_gate: has(

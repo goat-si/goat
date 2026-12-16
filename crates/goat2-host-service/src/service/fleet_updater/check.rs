@@ -26,6 +26,18 @@ impl FleetUpdater {
         hosts: Option<Vec<String>>,
         force: bool,
     ) -> FleetUpdateCheckResult {
+        self.check_as(include_runtimes, hosts, force, self.fleet_role())
+            .await
+    }
+
+    // Pin the role through discovery and probe dispatch so a serving Hub cannot forward.
+    pub(super) async fn check_as(
+        &self,
+        include_runtimes: bool,
+        hosts: Option<Vec<String>>,
+        force: bool,
+        role: FleetRole,
+    ) -> FleetUpdateCheckResult {
         if force {
             self.backend.forget_failed_feeds();
         }
@@ -35,6 +47,7 @@ impl FleetUpdater {
             force,
             self.config.check_soft_budget,
             true,
+            role,
         )
         .await
     }
@@ -45,13 +58,16 @@ impl FleetUpdater {
     /// next ask. It never replaces the check this machine's own applies read.
     pub async fn member_report(&self, include_runtimes: bool) -> FleetUpdateCheckResult {
         let within = self.config.report_within;
+        let role = self.fleet_role();
         let here = || Some(vec!["local".to_owned()]);
         if !include_runtimes {
-            return self.check_within(false, here(), false, within, false).await;
+            return self
+                .check_within(false, here(), false, within, false, role.clone())
+                .await;
         }
         let (full, servers) = tokio::join!(
-            self.check_within(true, here(), false, within, false),
-            self.check_within(false, here(), false, within, false)
+            self.check_within(true, here(), false, within, false, role.clone()),
+            self.check_within(false, here(), false, within, false, role.clone())
         );
         if !full.checking_more {
             return full;
@@ -71,9 +87,14 @@ impl FleetUpdater {
         // Whether this check becomes the snapshot applies read (a member's report for another
         // machine never does).
         record: bool,
+        role: FleetRole,
     ) -> FleetUpdateCheckResult {
         let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
-        let discovered = match self.discover_shared(filter_slice).await {
+        let child = matches!(role, FleetRole::Child { .. });
+        let discovered = match self
+            .discover_shared(if child { None } else { filter_slice })
+            .await
+        {
             Ok(found) => found,
             Err(error) => {
                 return FleetUpdateCheckResult {
@@ -91,7 +112,31 @@ impl FleetUpdater {
                 };
             }
         };
-        let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
+        let discovered = deduplicate_targets(discovered);
+        let (targets, linked) = match role {
+            FleetRole::Child {
+                hub_device_id,
+                hub_node_id,
+            } => (
+                fleet_hub::child_targets(
+                    discovered,
+                    hub_device_id.as_deref(),
+                    &hub_node_id,
+                    filter_slice,
+                ),
+                Some(hub_device_id.is_some()),
+            ),
+            _ => (filter_targets(discovered, filter_slice), None),
+        };
+        // Local probes are always shared. A member report and a fleet report are distinct.
+        let key_for = |t: &FleetTarget| {
+            (
+                t.clone(),
+                include_runtimes,
+                if t.is_local { None } else { linked },
+            )
+        };
+        let projection = filter_slice.filter(|_| child && targets.iter().any(|t| !t.is_local));
 
         let checked_at = crate::util::now_rfc3339();
         let soft_deadline = tokio::time::Instant::now() + soft_budget;
@@ -100,16 +145,16 @@ impl FleetUpdater {
         // both in-flight probes and recent results; a targeted retry replaces a timed-out probe.
         {
             let mut probes = self.probes.lock().unwrap_or_else(|e| e.into_inner());
-            let checking = probes.iter().any(|((_, runtimes), probe)| {
+            let checking = probes.iter().any(|((_, runtimes, _), probe)| {
                 *runtimes == include_runtimes && probe.outcome.is_none()
             });
-            probes.retain(|(_, runtimes), probe| {
+            probes.retain(|(_, runtimes, _), probe| {
                 (checking && *runtimes == include_runtimes)
                     || probe.outcome.is_none()
                     || probe.last_access.elapsed() < PROBE_CACHE_TTL
             });
             for target in &targets {
-                let key = (target.clone(), include_runtimes);
+                let key = key_for(target);
                 if let Some(probe) = probes.get_mut(&key) {
                     probe.last_access = tokio::time::Instant::now();
                 }
@@ -134,6 +179,7 @@ impl FleetUpdater {
                         last_access: tokio::time::Instant::now(),
                     },
                 );
+                let hub = key.2;
                 let backend = Arc::clone(&self.backend);
                 let reader = self.member_reader.get().cloned();
                 let timing = super::super::fleet_member::MemberTiming::of(&self.config);
@@ -154,11 +200,26 @@ impl FleetUpdater {
                                     &target,
                                     include_runtimes,
                                     timing,
+                                    hub,
+                                    force,
                                 ),
                             )
                             .await
                             {
                                 Ok(outcome) => outcome,
+                                Err(_) if hub.is_some() => TargetProbeOutcome::Slow {
+                                    error: FleetHostError {
+                                        host: target.host.clone(),
+                                        error: format!(
+                                            "The Hub {} did not answer. Check again.",
+                                            target.machine_label
+                                        ),
+                                        reason: Some(
+                                            FleetHostErrorReasonKnown::HubUnreachable.into(),
+                                        ),
+                                    },
+                                    target,
+                                },
                                 Err(_) => TargetProbeOutcome::TimedOut { target },
                             },
                             Err(_) => TargetProbeOutcome::error(
@@ -205,7 +266,7 @@ impl FleetUpdater {
                     .iter()
                     .map(|target| {
                         probes
-                            .get(&(target.clone(), include_runtimes))
+                            .get(&key_for(target))
                             .and_then(|probe| probe.outcome.clone())
                     })
                     .collect()
@@ -231,7 +292,7 @@ impl FleetUpdater {
                 .map(|(outcome, target)| {
                     outcome.or_else(|| {
                         probes
-                            .get(&(target.clone(), include_runtimes))
+                            .get(&key_for(target))
                             .and_then(|probe| probe.stale.clone())
                     })
                 })
@@ -386,6 +447,9 @@ impl FleetUpdater {
             self.write_cache(snapshot);
         }
 
-        result
+        match projection {
+            Some(names) => fleet_hub::project_hosts(result, names),
+            None => result,
+        }
     }
 }

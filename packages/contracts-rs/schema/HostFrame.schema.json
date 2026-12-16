@@ -9728,6 +9728,13 @@
             "null"
           ]
         },
+        "needsPerson": {
+          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`Cursor: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "nextAttemptAt": {
           "description": "When the next attempt may run (RFC 3339), while waiting or backing off.",
           "type": [
@@ -9965,7 +9972,9 @@
             "no_answer",
             "still_checking",
             "unreachable",
-            "update_on_machine"
+            "update_on_machine",
+            "hub_unreachable",
+            "hub_too_old"
           ],
           "type": "string"
         },
@@ -10469,6 +10478,10 @@
         },
         "id": {
           "type": "string"
+        },
+        "isHome": {
+          "description": "This row is the fleet's Pen Hub (GOAT 1's Home server), shown on a machine that reads the fleet through it.",
+          "type": "boolean"
         },
         "isLocal": {
           "type": "boolean"

@@ -98,6 +98,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
             machine_label: "This machine".into(),
             platform: "linux-x64".into(),
             is_local: true,
+            is_home: false,
             kind: FleetServerKind::HostServer,
             current_version: Some("0.1.0".into()),
             available_version: Some("0.2.0".into()),
@@ -147,6 +148,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
                 detail: Some("Codex 0.42.0 → 0.43.1".into()),
                 at: Some("2026-12-04T13:00:00Z".into()),
                 next_attempt_at: None,
+                needs_person: None,
             },
         }],
     };

@@ -31,12 +31,13 @@ impl ApplyMode {
 
 /// One Pen member's selected rows.
 pub(super) struct MemberBatch {
-    target: FleetTarget,
+    pub(super) target: FleetTarget,
+    pub(super) via_hub: bool,
     /// (request index, row).
-    servers: Vec<(usize, FleetServerUpdateEntry)>,
-    runtimes: Vec<FleetRuntimeUpdateEntry>,
+    pub(super) servers: Vec<(usize, FleetServerUpdateEntry)>,
+    pub(super) runtimes: Vec<FleetRuntimeUpdateEntry>,
     /// Results already settled here (skipped by the fleet's order).
-    settled: BatchResults,
+    pub(super) settled: BatchResults,
     /// A person's "Force update now" (#4750): the member runs these rows even while threads work there.
     force: bool,
 }
@@ -83,6 +84,7 @@ impl MemberBatches {
             .entry(target.id.clone())
             .or_insert_with(|| MemberBatch {
                 target: target.clone(),
+                via_hub: false,
                 servers: Vec::new(),
                 runtimes: Vec::new(),
                 settled: BatchResults::default(),
@@ -103,6 +105,9 @@ impl MemberBatches {
         self.batch(target).runtimes.push(entry);
     }
 
+    pub(super) fn into_batches(self) -> impl Iterator<Item = MemberBatch> {
+        self.0.into_values()
+    }
     /// Splits the batches by phase; `hub_hosts` as [FleetUpdater::apply] reads them.
     pub(super) fn phase(self, hub_hosts: &HashSet<String>) -> Phased {
         let mut phased = Phased::default();
@@ -260,12 +265,16 @@ pub(super) async fn run_member_batches(
     results
 }
 
-/// The id a member gives its own server row of `kind`.
-fn own_server_id(kind: FleetServerKind) -> String {
-    format!("local:{}", server_kind_target_name(kind))
+// Only rows on the receiving machine itself have local wire ids.
+fn wire_id(target: &FleetTarget, host: &str, id: &str, name: &str) -> String {
+    if target.host == host {
+        format!("local:{name}")
+    } else {
+        id.to_owned()
+    }
 }
 
-async fn run_member_batch(
+pub(super) async fn run_member_batch(
     reader: Option<&dyn MemberReader>,
     batch: MemberBatch,
     wait: Duration,
@@ -275,6 +284,7 @@ async fn run_member_batch(
         servers,
         runtimes,
         settled: mut results,
+        via_hub,
         force,
     } = batch;
     let mut send_runtimes = Vec::new();
@@ -289,13 +299,25 @@ async fn run_member_batch(
     }
     let server_ids = servers
         .iter()
-        .map(|(_, entry)| own_server_id(entry.kind))
+        .map(|(_, entry)| {
+            wire_id(
+                &target,
+                &entry.host,
+                &entry.id,
+                server_kind_target_name(entry.kind),
+            )
+        })
         .collect();
     let runtime_ids = send_runtimes
         .iter()
-        .map(|entry| format!("local:{}", entry.runtime))
+        .map(|entry| wire_id(&target, &entry.host, &entry.id, &entry.runtime))
         .collect();
     let answer = match reader {
+        Some(reader) if via_hub => {
+            reader
+                .hub_apply(&target, server_ids, runtime_ids, wait, force)
+                .await
+        }
         Some(reader) => {
             reader
                 .apply(&target, server_ids, runtime_ids, wait, force)
@@ -344,7 +366,12 @@ async fn run_member_batch(
         )
     };
     for (idx, entry) in servers {
-        let own = own_server_id(entry.kind);
+        let own = wire_id(
+            &target,
+            &entry.host,
+            &entry.id,
+            server_kind_target_name(entry.kind),
+        );
         let result = match (&failure, &applied) {
             (Some(why), _) => failed_server_result(&entry, why.clone()),
             (None, Some(applied)) => applied
@@ -358,7 +385,7 @@ async fn run_member_batch(
         results.servers.push((idx, result));
     }
     for entry in send_runtimes {
-        let own = format!("local:{}", entry.runtime);
+        let own = wire_id(&target, &entry.host, &entry.id, &entry.runtime);
         let result = match (&failure, &applied) {
             (Some(why), _) => failed_runtime_result(&entry, why.clone()),
             (None, Some(applied)) => applied

@@ -102,6 +102,8 @@ export interface FleetAutoUpdateState {
   readonly detail?: string;
   readonly at?: string;
   readonly nextAttemptAt?: string;
+  /** Updates left to the person (a sign-in there, a folder this user cannot write), with what to do; not failures. */
+  readonly needsPerson?: string;
 }
 
 export interface FleetMachineAutoUpdate {
@@ -396,6 +398,7 @@ function parseMachineAutoUpdate(value: unknown): FleetMachineAutoUpdate | null {
   const detail = nonEmptyString(state["detail"]);
   const at = nonEmptyString(state["at"]);
   const nextAttemptAt = nonEmptyString(state["nextAttemptAt"]);
+  const needsPerson = nonEmptyString(state["needsPerson"]);
   return {
     host,
     state: {
@@ -406,6 +409,7 @@ function parseMachineAutoUpdate(value: unknown): FleetMachineAutoUpdate | null {
       ...(detail !== undefined ? { detail } : {}),
       ...(at !== undefined ? { at } : {}),
       ...(nextAttemptAt !== undefined ? { nextAttemptAt } : {}),
+      ...(needsPerson !== undefined ? { needsPerson } : {}),
     },
   };
 }

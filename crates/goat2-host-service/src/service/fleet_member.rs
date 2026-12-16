@@ -66,9 +66,43 @@ pub enum MemberApply {
     Waiting(String),
 }
 
+/// This machine's relationship to the Pen Hub. A pending binding cannot be dialed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FleetRole {
+    Standalone,
+    Hub,
+    Child {
+        hub_device_id: Option<String>,
+        hub_node_id: String,
+    },
+}
+
 /// Reaches Pen members' own hosts (implemented by the host; tests fake it).
 #[async_trait]
 pub trait MemberReader: Send + Sync + 'static {
+    fn fleet_role(&self) -> FleetRole {
+        FleetRole::Standalone
+    }
+    async fn hub_report(
+        &self,
+        _hub: &FleetTarget,
+        _include_runtimes: bool,
+        _force: bool,
+        _wait: Duration,
+    ) -> MemberReport {
+        MemberReport::Unreachable("this machine cannot ask the Hub".into())
+    }
+    async fn hub_apply(
+        &self,
+        _hub: &FleetTarget,
+        _server_ids: Vec<String>,
+        _runtime_ids: Vec<String>,
+        _wait: Duration,
+        _force: bool,
+    ) -> MemberApply {
+        MemberApply::NotRun("this machine cannot ask the Hub to update".into())
+    }
+
     /// The member's OS as its host last published it over Pen, when known.
     fn platform(&self, target: &FleetTarget) -> Option<String>;
     /// Whether the member's host said, when last asked, that it applies its own updates over Pen:
@@ -128,6 +162,7 @@ pub fn is_windows(platform: &str) -> bool {
 enum NotFromHere {
     Windows,
     NoSsh(String),
+    NoSshRoute,
 }
 
 pub(super) async fn probe_member(
@@ -156,6 +191,19 @@ pub(super) async fn probe_member(
             return from_report(target, report, &NotFromHere::Windows, timing);
         }
         _ => {}
+    }
+    if !backend.ssh_route_configured(&target.host).await {
+        let report = match first {
+            Some(report) => report,
+            None => ask.await,
+        };
+        return match report {
+            MemberReport::NotMember => probe_single_target(backend, target, include_runtimes).await,
+            MemberReport::Answered(result) if reports_windows(&result) => {
+                answered(target, result, Some(&NotFromHere::Windows), None)
+            }
+            other => from_report(target, other, &NotFromHere::NoSshRoute, timing),
+        };
     }
     let ssh_deadline = tokio::time::Instant::now() + timing.ssh_budget;
     let ssh = probe_single_target(backend, target, include_runtimes);
@@ -240,7 +288,7 @@ fn from_report(
 ) -> TargetProbeOutcome {
     let name = &target.machine_label;
     let ssh = match why {
-        NotFromHere::Windows => String::new(),
+        NotFromHere::Windows | NotFromHere::NoSshRoute => String::new(),
         NotFromHere::NoSsh(detail) => format!(" SSH did not reach it either: {detail}."),
     };
     match report {
@@ -368,6 +416,9 @@ fn answered(
             NotFromHere::Windows => format!(
                 "{name} runs Windows, so GOAT updates it on that machine: open GOAT 2 on {name} and choose Update there, or keep automatic updates on."
             ),
+            NotFromHere::NoSshRoute => format!(
+                "GOAT cannot update {name} from here because this machine has no SSH route to it. Open GOAT 2 on {name} and choose Update there."
+            ),
             NotFromHere::NoSsh(detail) => format!(
                 "GOAT cannot update {name} from here because SSH did not reach it ({detail}). Open GOAT 2 on {name} and choose Update there."
             ),
@@ -413,6 +464,58 @@ fn secs(duration: Duration) -> String {
         format!("{secs:.0}")
     } else {
         format!("{secs:.1}")
+    }
+}
+
+/// Last known apply capability per member. A missing answer does not undo an earlier report.
+#[derive(Default)]
+pub struct SelfApplying(std::sync::Mutex<std::collections::HashSet<String>>);
+impl SelfApplying {
+    pub fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+    pub fn observe(&self, id: &str, answer: &MemberReport) {
+        let mut known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match answer {
+            MemberReport::AppliesItself(_) => {
+                known.insert(id.to_owned());
+            }
+            MemberReport::NotMember | MemberReport::Answered(_) | MemberReport::TooOld => {
+                known.remove(id);
+            }
+            MemberReport::NoAnswer { .. } | MemberReport::Unreachable(_) => {}
+        }
+    }
+}
+
+type FleetAnswer = Result<Option<serde_json::Value>, String>;
+fn refusal(reason: String) -> String {
+    super::opencodex_child_sync::one_line(&format!("it refused: {reason}"))
+}
+impl MemberReport {
+    pub fn from_response(answer: FleetAnswer, applies_itself: bool) -> Self {
+        match answer {
+            Err(why) => Self::Unreachable(refusal(why)),
+            Ok(value) => match value.and_then(|v| serde_json::from_value(v).ok()) {
+                Some(report) if applies_itself => Self::AppliesItself(report),
+                Some(report) => Self::Answered(report),
+                None => Self::Unreachable("it answered something this machine cannot read".into()),
+            },
+        }
+    }
+}
+impl MemberApply {
+    pub fn from_response(answer: FleetAnswer) -> Self {
+        match answer {
+            Err(why) => Self::NotRun(refusal(why)),
+            Ok(value) => match value.and_then(|v| serde_json::from_value(v).ok()) {
+                Some(result) => Self::Applied(result),
+                None => Self::Unknown("it answered something this machine cannot read".into()),
+            },
+        }
     }
 }
 

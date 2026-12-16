@@ -200,6 +200,8 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-fleet-report",
                 PeerRpcBody::FleetUpdateReport {
+                    fleet: false,
+                    force: false,
                     include_runtimes: true,
                 },
             ),
@@ -258,6 +260,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-fleet-apply",
                 PeerRpcBody::FleetUpdateApply {
+                    fleet: false,
                     server_ids: vec!["local:server".into()],
                     runtime_ids: vec!["local:codex".into()],
                     force: false,
@@ -1389,6 +1392,7 @@ async fn fleet_update_apply_updates_only_this_machine_and_only_for_a_full_peer()
         PeerRpcRequest::new(
             "req-apply",
             PeerRpcBody::FleetUpdateApply {
+                fleet: false,
                 server_ids: vec!["local:server".into(), "other-box:server".into()],
                 runtime_ids: vec!["local:codex".into(), "other-box:codex".into()],
                 force: false,
@@ -1437,4 +1441,50 @@ async fn fleet_update_apply_updates_only_this_machine_and_only_for_a_full_peer()
         vec!["server@local", "codex@local", "restart"]
     );
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn fleet_proxy_requires_remote_update_and_a_local_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "worker".into(),
+    };
+    let full = Peer {
+        node_id: "full-peer".into(),
+        name: "full".into(),
+    };
+    let access = build_access(&worker.node_id, &full.node_id);
+    for body in [
+        PeerRpcBody::FleetUpdateReport {
+            fleet: true,
+            force: true,
+            include_runtimes: true,
+        },
+        PeerRpcBody::FleetUpdateApply {
+            fleet: true,
+            force: true,
+            server_ids: vec!["local:server".into()],
+            runtime_ids: vec![],
+        },
+    ] {
+        for peer in [&worker, &full] {
+            let response = handle_peer_rpc_with_access(
+                &host,
+                peer,
+                PeerRpcRequest::new("req-fleet", body.clone()),
+                Some(&access),
+            )
+            .await;
+            assert!(!response.ok);
+            let error = response.error.unwrap();
+            assert_eq!(error.reason, "not_allowed");
+            assert_eq!(
+                error.message.contains("not the fleet's Pen Hub"),
+                peer.node_id == full.node_id,
+                "{error:?}"
+            );
+        }
+    }
 }

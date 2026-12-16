@@ -28,4 +28,10 @@ at?: string,
 /**
  * When the next attempt may run (RFC 3339), while waiting or backing off.
  */
-nextAttemptAt?: string, };
+nextAttemptAt?: string,
+/**
+ * Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,
+ * a folder this user cannot write), with what to do (`Cursor: sign in there first`). They are
+ * not failures of the round: [Self::outcome] comes from the other updates.
+ */
+needsPerson?: string, };

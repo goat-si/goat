@@ -1010,3 +1010,16 @@ pub(super) fn runs_ocx(install: &RuntimeInstall) -> bool {
 pub(super) fn same_version(a: &str, b: &str) -> bool {
     a.trim().trim_start_matches('v') == b.trim().trim_start_matches('v')
 }
+
+pub(super) fn ssh_has_route(host: &str, config: &str) -> bool {
+    config.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some("proxycommand" | "proxyjump"), Some(value)) => {
+                !value.eq_ignore_ascii_case("none")
+            }
+            (Some("hostname"), Some(value)) => !value.eq_ignore_ascii_case(host),
+            _ => false,
+        }
+    })
+}

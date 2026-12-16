@@ -531,6 +531,27 @@ pub struct PeerRpcResponse {
 }
 
 impl PeerRpcResponse {
+    /// A refusal means no update ran. An unreadable success can still mean the server restarted.
+    pub fn fleet_answer(self) -> Result<Option<Value>, String> {
+        if self.ok {
+            Ok(self.value)
+        } else {
+            Err(self.error.map_or_else(|| "no reason".into(), |e| e.message))
+        }
+    }
+
+    pub fn fleet_result<T: Serialize>(result: Result<T, String>) -> SurfaceResult {
+        match result {
+            Ok(answer) => match serde_json::to_value(answer) {
+                Ok(value) => SurfaceResult::ok(value),
+                Err(err) => {
+                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+                }
+            },
+            Err(why) => SurfaceResult::err(ErrorCode::PermissionDenied, "not_allowed", why, false),
+        }
+    }
+
     pub fn ok(req_id: String, value: Value) -> Self {
         Self {
             req_id,

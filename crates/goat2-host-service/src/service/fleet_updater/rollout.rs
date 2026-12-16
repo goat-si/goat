@@ -172,6 +172,7 @@ impl FleetUpdater {
                 true,
                 self.config.per_host_timeout,
                 true,
+                self.fleet_role(),
             )
             .await;
         let local = self.read_cache().and_then(|snapshot| {

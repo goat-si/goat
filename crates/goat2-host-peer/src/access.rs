@@ -601,6 +601,8 @@ mod tests {
         // #4264: another machine reads this machine's updates only as a full peer.
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateReport {
+                fleet: false,
+                force: false,
                 include_runtimes: true,
             }),
             PeerCapability::RemoteUpdate
@@ -644,6 +646,7 @@ mod tests {
         // Another machine applies this machine's updates only as a full peer.
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateApply {
+                fleet: false,
                 server_ids: vec!["local:server".into()],
                 runtime_ids: Vec::new(),
                 force: false,

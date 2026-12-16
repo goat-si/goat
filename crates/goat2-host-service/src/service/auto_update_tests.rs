@@ -630,9 +630,9 @@ async fn a_failure_no_retry_can_fix_is_tried_once_and_names_what_to_do() {
 
         let first = runner(&fleet, &host, Some(path.clone()));
         let failed = first.run_round().await;
-        assert_eq!(failed.outcome, FleetAutoUpdateOutcome::Failed, "{name}");
+        assert_eq!(failed.outcome, FleetAutoUpdateOutcome::UpToDate, "{name}");
         assert!(
-            failed.detail.as_deref().unwrap().contains(action),
+            failed.needs_person.as_deref().unwrap().contains(action),
             "{failed:?}"
         );
         drop(first);
@@ -641,8 +641,8 @@ async fn a_failure_no_retry_can_fix_is_tried_once_and_names_what_to_do() {
         tokio::time::advance(Duration::from_secs(600)).await;
         host.later(policy::MAX_BACKOFF_MS);
         let held = second.run_round().await;
-        assert_eq!(held.outcome, FleetAutoUpdateOutcome::Failed, "{name}");
-        let detail = held.detail.as_deref().unwrap();
+        assert_eq!(held.outcome, FleetAutoUpdateOutcome::UpToDate, "{name}");
+        let detail = held.needs_person.as_deref().unwrap();
         assert!(detail.contains(action), "{held:?}");
         assert!(!detail.contains("failed"), "{held:?}");
         assert_eq!(fleet.applied(), vec![format!("local:{name}")], "{name}");
@@ -1636,4 +1636,82 @@ fn only_an_answered_systemd_run_confirms_the_updater_unit() {
         hung.try_wait().unwrap().is_some(),
         "the hung client was killed and reaped"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn needs_person_does_not_hide_an_antigravity_update() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime("agy", None, "1.5.22", "1.5.24"),
+            runtime("cursor", None, "0.1.0", "0.2.0"),
+        ],
+    );
+    fleet.fail.lock().unwrap().push("local:cursor".into());
+    *fleet.failure_detail.lock().unwrap() = Some(
+        "agent update on this machine exited with code 1: Error: Update failed: [unauthenticated] Error".into(),
+    );
+    let host = Arc::new(FakeHost::new(false));
+    let result = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(
+        result.outcome,
+        FleetAutoUpdateOutcome::Updated,
+        "{result:?}"
+    );
+    let detail = result.detail.unwrap();
+    assert!(detail.contains("Antigravity") && !detail.contains("Cursor"));
+    let needs = result.needs_person.unwrap();
+    assert!(needs.contains("Cursor") && needs.contains("agent login"));
+}
+
+#[test]
+fn gave_up_without_a_person_action_is_a_failure() {
+    let candidate = Candidate {
+        id: "local:server".into(),
+        kind: ItemKind::Server,
+        label: "GOAT".into(),
+        from_version: None,
+        to_version: "2".into(),
+    };
+    let held = held_state(
+        Switches {
+            runtimes: true,
+            servers: true,
+        },
+        None,
+        &[(candidate, Held::GaveUp { attempts: 3 })],
+        &BTreeMap::new(),
+        0,
+    );
+    assert_eq!(held.outcome, FleetAutoUpdateOutcome::Failed);
+    assert!(held.needs_person.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_server_keeps_the_cursor_action_out_of_its_summary() {
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes("local", vec![runtime("cursor", None, "0.1.0", "0.2.0")]);
+    fleet.fail.lock().unwrap().push("local:cursor".into());
+    *fleet.failure_detail.lock().unwrap() = Some("agent update: [unauthenticated] Error".into());
+    fleet
+        .servers
+        .lock()
+        .unwrap()
+        .insert("local".into(), server("0.4.0", "0.5.0"));
+    let host = Arc::new(FakeHost::new(true));
+    let runner = runner(&fleet, &host, None);
+    let result = runner.run_round().await;
+    assert_eq!(result.outcome, FleetAutoUpdateOutcome::Updating);
+    assert!(!result.detail.unwrap().contains("Cursor"));
+    assert!(result.needs_person.unwrap().contains("agent login"));
+    let record = runner.lock();
+    assert!(record.pending_server.is_some());
+    assert!(record.last_failure.is_none());
 }

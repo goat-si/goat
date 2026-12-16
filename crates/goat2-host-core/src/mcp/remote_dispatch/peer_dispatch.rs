@@ -252,27 +252,28 @@ pub async fn handle_peer_rpc_body(
                 }
             }
         }
-        PeerRpcBody::FleetUpdateReport { include_runtimes } => {
-            // Another machine's Update dialog reads this machine's updates (#4264): full peers only (checked again
-            // here for callers without the stream gate).
+        PeerRpcBody::FleetUpdateReport {
+            include_runtimes,
+            force,
+            fleet,
+        } => {
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
-                return PeerRpcResponse::from_surface(
+                return PeerRpcResponse::err(
                     req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Only a full peer may read this machine's updates",
-                        false,
-                    ),
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Only a full peer may read this machine's updates",
+                    false,
                 );
             }
-            let report = host.fleet_updater().member_report(include_runtimes).await;
-            match serde_json::to_value(&report) {
-                Ok(value) => SurfaceResult::ok(value),
-                Err(err) => {
-                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-                }
-            }
+            let updater = host.fleet_updater();
+            PeerRpcResponse::fleet_result(if fleet {
+                updater
+                    .hub_report(include_runtimes, force, &peer.node_id)
+                    .await
+            } else {
+                Ok(updater.member_report(include_runtimes).await)
+            })
         }
         PeerRpcBody::MachineDrain { action, if_fence } => {
             // Another machine sets this machine's own drain state (#4438): full peers only, the same trust as
@@ -334,31 +335,25 @@ pub async fn handle_peer_rpc_body(
             server_ids,
             runtime_ids,
             force,
+            fleet,
         } => {
-            // Another machine's Update dialog applies this machine's own updates: full peers only (checked again
-            // here for callers without the stream gate). The answer is returned before a server update here
-            // restarts this host (FleetBackend::start_staged_server_update).
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteUpdate)) {
-                return PeerRpcResponse::from_surface(
+                return PeerRpcResponse::err(
                     req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Only a full peer may update this machine",
-                        false,
-                    ),
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Only a full peer may update this machine",
+                    false,
                 );
             }
-            let result = host
-                .fleet_updater()
-                .member_apply(server_ids, runtime_ids, force)
-                .await;
-            match serde_json::to_value(&result) {
-                Ok(value) => SurfaceResult::ok(value),
-                Err(err) => {
-                    SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
-                }
-            }
+            let updater = host.fleet_updater();
+            PeerRpcResponse::fleet_result(if fleet {
+                updater
+                    .hub_apply(server_ids, runtime_ids, force, &peer.node_id)
+                    .await
+            } else {
+                Ok(updater.member_apply(server_ids, runtime_ids, force).await)
+            })
         }
         PeerRpcBody::UiAttachmentOffer {
             thread_id,

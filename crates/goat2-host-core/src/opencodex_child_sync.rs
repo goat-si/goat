@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{OpenCodexChildSyncOutcome, OpenCodexSyncDeferralKnown};
-use goat2_host_service::service::fleet_member::{MemberApply, MemberReader, MemberReport};
+use goat2_host_service::service::fleet_member::{
+    FleetRole, MemberApply, MemberReader, MemberReport, SelfApplying,
+};
 use goat2_host_service::service::fleet_updater::FleetTarget;
 use goat2_host_service::service::opencodex_child_sync::{ChildSyncAnswer, ChildSyncer};
 
@@ -75,14 +77,14 @@ impl ChildSyncer for PeerChildSyncer {
 pub struct PeerMemberReader {
     inner: Weak<Inner>,
     /// Members (by device id) whose last report said they apply their own updates over Pen.
-    applies_itself: std::sync::Mutex<std::collections::HashSet<String>>,
+    applies_itself: SelfApplying,
 }
 
 impl PeerMemberReader {
     pub fn new(host: &Host) -> Arc<Self> {
         Arc::new(Self {
             inner: Arc::downgrade(&host.inner),
-            applies_itself: std::sync::Mutex::default(),
+            applies_itself: SelfApplying::default(),
         })
     }
 
@@ -128,83 +130,105 @@ impl MemberReader for PeerMemberReader {
     }
 
     fn applies_itself(&self, target: &FleetTarget) -> bool {
-        self.applies_itself
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains(&target.id)
+        self.applies_itself.contains(&target.id)
     }
-
-    async fn report(
+    fn fleet_role(&self) -> FleetRole {
+        use crate::pen_links::PenHubState::*;
+        match self
+            .host()
+            .and_then(|host| host.inner.mesh.pen_links())
+            .map(|links| links.pen_hub_state())
+        {
+            Some(LocalHub) => FleetRole::Hub,
+            Some(RemoteHubBound {
+                pen_node_id,
+                device_id,
+            }) => FleetRole::Child {
+                hub_device_id: Some(device_id),
+                hub_node_id: pen_node_id,
+            },
+            Some(RemoteHubPendingBinding { pen_node_id }) => FleetRole::Child {
+                hub_device_id: None,
+                hub_node_id: pen_node_id,
+            },
+            Some(Unknown) | None => FleetRole::Standalone,
+        }
+    }
+    async fn report(&self, t: &FleetTarget, runtimes: bool, wait: Duration) -> MemberReport {
+        let answer = self.ask(t, runtimes, wait, None).await;
+        self.applies_itself.observe(&t.id, &answer);
+        answer
+    }
+    async fn hub_report(
         &self,
-        target: &FleetTarget,
-        include_runtimes: bool,
+        t: &FleetTarget,
+        runtimes: bool,
+        force: bool,
         wait: Duration,
     ) -> MemberReport {
-        let Some(host) = self.host() else {
-            return MemberReport::Unreachable("this host is shutting down".to_owned());
-        };
-        let (member, relayed) = Self::membership(&host, target);
-        if !member {
-            self.forget(target);
-            return MemberReport::NotMember;
-        }
-        let report = crate::mcp::remote_dispatch::fleet_update_report_rpc(
-            &host,
-            &target.id,
-            include_runtimes,
-            wait,
-            relayed,
-        )
-        .await;
-        // What it said about itself (an older GOAT 2 after a downgrade included); no answer says nothing.
-        match &report {
-            MemberReport::AppliesItself(_) => {
-                self.applies_itself
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(target.id.clone());
-            }
-            MemberReport::Answered(_) | MemberReport::TooOld => self.forget(target),
-            MemberReport::NotMember
-            | MemberReport::NoAnswer { .. }
-            | MemberReport::Unreachable(_) => {}
-        }
-        report
+        self.ask(t, runtimes, wait, Some(force)).await
     }
-
     async fn apply(
         &self,
-        target: &FleetTarget,
-        server_ids: Vec<String>,
-        runtime_ids: Vec<String>,
+        t: &FleetTarget,
+        servers: Vec<String>,
+        runtimes: Vec<String>,
         wait: Duration,
         force: bool,
     ) -> MemberApply {
+        self.send_apply(t, servers, runtimes, wait, force, false)
+            .await
+    }
+    async fn hub_apply(
+        &self,
+        t: &FleetTarget,
+        servers: Vec<String>,
+        runtimes: Vec<String>,
+        wait: Duration,
+        force: bool,
+    ) -> MemberApply {
+        self.send_apply(t, servers, runtimes, wait, force, true)
+            .await
+    }
+}
+impl PeerMemberReader {
+    async fn ask(
+        &self,
+        t: &FleetTarget,
+        runtimes: bool,
+        wait: Duration,
+        hub: Option<bool>,
+    ) -> MemberReport {
         let Some(host) = self.host() else {
-            return MemberApply::NotRun("this host is shutting down".to_owned());
+            return MemberReport::Unreachable("this host is shutting down".into());
         };
-        if !Self::membership(&host, target).0 {
-            return MemberApply::NotRun(
-                "it is no longer linked to this machine over Pen".to_owned(),
-            );
+        let (member, relayed) = Self::membership(&host, t);
+        if !member {
+            return MemberReport::NotMember;
         }
-        crate::mcp::remote_dispatch::fleet_update_apply_rpc(
-            &host,
-            &target.id,
-            server_ids,
-            runtime_ids,
-            wait,
-            force,
+        crate::mcp::remote_dispatch::fleet_update_report_rpc(
+            &host, &t.id, runtimes, wait, relayed, hub,
         )
         .await
     }
-}
-
-impl PeerMemberReader {
-    fn forget(&self, target: &FleetTarget) {
-        self.applies_itself
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&target.id);
+    async fn send_apply(
+        &self,
+        t: &FleetTarget,
+        servers: Vec<String>,
+        runtimes: Vec<String>,
+        wait: Duration,
+        force: bool,
+        hub: bool,
+    ) -> MemberApply {
+        let Some(host) = self.host() else {
+            return MemberApply::NotRun("this host is shutting down".into());
+        };
+        if !Self::membership(&host, t).0 {
+            return MemberApply::NotRun("it is no longer linked to this machine over Pen".into());
+        }
+        crate::mcp::remote_dispatch::fleet_update_apply_rpc(
+            &host, &t.id, servers, runtimes, wait, force, hub,
+        )
+        .await
     }
 }

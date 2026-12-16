@@ -166,6 +166,7 @@ fn state(
         detail,
         at: Some(goat2_host_kit::util::rfc3339_from_ms(at_ms)),
         next_attempt_at: next_ms.map(goat2_host_kit::util::rfc3339_from_ms),
+        needs_person: None,
     }
 }
 
@@ -251,6 +252,22 @@ fn find_home(check: &FleetUpdateCheckResult) -> Option<(String, String, HomeView
     ))
 }
 
+fn held_needs(held: &[(Candidate, Held)], reasons: &BTreeMap<String, String>) -> Vec<String> {
+    held.iter()
+        .filter(|(_, h)| matches!(h, Held::GaveUp { .. }))
+        .filter_map(|(c, _)| {
+            reasons
+                .get(&policy::target_key(c))
+                .map(|action| format!("{}: {action}", c.label))
+        })
+        .collect()
+}
+
+fn with_needs(mut result: FleetAutoUpdateState, needs: &[String]) -> FleetAutoUpdateState {
+    result.needs_person = (!needs.is_empty()).then(|| needs.join("; "));
+    result
+}
+
 fn held_state(
     switches: Switches,
     follows_home: Option<String>,
@@ -292,13 +309,12 @@ fn held_state(
     let given_up: Vec<String> = held
         .iter()
         .filter_map(|(c, h)| match h {
-            Held::GaveUp { attempts } => Some(match reasons.get(&policy::target_key(c)) {
-                Some(reason) => format!("{}: {reason}", delta(c)),
-                None => format!(
+            Held::GaveUp { attempts } if !reasons.contains_key(&policy::target_key(c)) => {
+                Some(format!(
                     "{} failed {attempts} times; update it from the Update dialog",
                     delta(c)
-                ),
-            }),
+                ))
+            }
             _ => None,
         })
         .collect();

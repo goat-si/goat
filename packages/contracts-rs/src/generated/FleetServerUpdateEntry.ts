@@ -4,4 +4,8 @@ import type { FleetServerKind } from "./FleetServerKind.ts";
 /**
  * One row in `fleet_update_check.appAndServers`.
  */
-export type FleetServerUpdateEntry = { id: string, host: string, machineLabel: string, platform: string, isLocal: boolean, kind: FleetServerKind, currentVersion?: string, availableVersion?: string, updateAvailable: boolean, selectable: boolean, reason?: string, };
+export type FleetServerUpdateEntry = { id: string, host: string, machineLabel: string, platform: string, isLocal: boolean,
+/**
+ * This row is the fleet's Pen Hub (GOAT 1's Home server), shown on a machine that reads the fleet through it.
+ */
+isHome?: boolean, kind: FleetServerKind, currentVersion?: string, availableVersion?: string, updateAvailable: boolean, selectable: boolean, reason?: string, };

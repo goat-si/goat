@@ -80,6 +80,11 @@ pub enum PeerRpcBody {
     /// [goat2_contracts::FleetUpdateCheckResult] of this machine (rows keyed `local`), `checkingMore` while its
     /// runtime probe still runs.
     FleetUpdateReport {
+        /// Only sent to a peer advertising MESH_CAP_FLEET_UPDATE_HUB. Older peers reject unknown fields.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fleet: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
         include_runtimes: bool,
     },
     /// Another machine of the fleet sets this machine's own cordon/drain state
@@ -117,6 +122,9 @@ pub enum PeerRpcBody {
     /// only). The answer is a [goat2_contracts::FleetUpdateApplyResult] keyed the same way, written before a server
     /// update restarts this machine's host.
     FleetUpdateApply {
+        /// Only sent to a peer advertising MESH_CAP_FLEET_UPDATE_HUB. Older peers reject unknown fields.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fleet: bool,
         #[serde(default)]
         server_ids: Vec<String>,
         #[serde(default)]
@@ -588,4 +596,23 @@ pub enum PeerRpcBody {
     BoardPushWake {
         wake: BoardPushWake,
     },
+}
+
+#[cfg(test)]
+mod fleet_tests {
+    use super::*;
+    #[test]
+    fn fleet_flags_round_trip_and_false_is_omitted_for_old_peers() {
+        for mut old in [
+            serde_json::json!({"op":"fleet_update_report","includeRuntimes":true}),
+            serde_json::json!({"op":"fleet_update_apply","serverIds":[],"runtimeIds":[]}),
+        ] {
+            let body: PeerRpcBody = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(serde_json::to_value(body).unwrap(), old);
+            old["fleet"] = true.into();
+            old["force"] = true.into();
+            let body: PeerRpcBody = serde_json::from_value(old.clone()).unwrap();
+            assert_eq!(serde_json::to_value(body).unwrap(), old);
+        }
+    }
 }

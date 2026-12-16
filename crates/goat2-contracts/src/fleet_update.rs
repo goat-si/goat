@@ -100,6 +100,10 @@ pub struct FleetServerUpdateEntry {
     pub machine_label: String,
     pub platform: String,
     pub is_local: bool,
+    /// This row is the fleet's Pen Hub (GOAT 1's Home server), shown on a machine that reads the fleet through it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_home: bool,
     pub kind: FleetServerKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -189,6 +193,12 @@ crate::open_enum! {
         /// The machine has updates that cannot be applied from this machine (a Windows machine, or one this
         /// machine cannot reach over SSH): update them on that machine.
         UpdateOnMachine => "update_on_machine",
+        /// This machine reads the rest of the fleet through its Pen Hub, and the Hub could not be reached or did not
+        /// answer in time: only this machine is shown. Checking again usually works.
+        HubUnreachable => "hub_unreachable",
+        /// This machine reads the rest of the fleet through its Pen Hub, and the Hub runs an older GOAT 2 that cannot
+        /// share it: only this machine is shown until GOAT 2 on the Hub is updated.
+        HubTooOld => "hub_too_old",
     }
 }
 
@@ -252,6 +262,12 @@ pub struct FleetAutoUpdateState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next_attempt_at: Option<String>,
+    /// Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,
+    /// a folder this user cannot write), with what to do (`Cursor: sign in there first`). They are
+    /// not failures of the round: [Self::outcome] comes from the other updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub needs_person: Option<String>,
 }
 
 /// [FleetAutoUpdateState] of one fleet machine, keyed like the check's rows (`host`).

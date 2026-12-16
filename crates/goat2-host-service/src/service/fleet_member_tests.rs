@@ -21,6 +21,7 @@ use crate::service::fleet_updater::{
 enum Ssh {
     /// Never answers (a Windows machine, a hung connection).
     Hangs,
+    NoRoute,
     Fails,
     Works,
     /// Reads the server; its runtime check fails.
@@ -44,7 +45,9 @@ impl Backend {
         self.ssh_probes.fetch_add(1, Ordering::SeqCst);
         match self.ssh {
             Ssh::Hangs => std::future::pending().await,
-            Ssh::Fails => Err("ssh: connect to host pen2-box port 22: Connection refused".into()),
+            Ssh::Fails | Ssh::NoRoute => {
+                Err("ssh: connect to host pen2-box port 22: Connection refused".into())
+            }
             Ssh::Works | Ssh::ServerOnly => Ok(()),
         }
     }
@@ -52,6 +55,9 @@ impl Backend {
 
 #[async_trait]
 impl FleetBackend for Backend {
+    async fn ssh_route_configured(&self, _: &str) -> bool {
+        !matches!(self.ssh, Ssh::NoRoute)
+    }
     async fn discover_targets(&self, _: Option<&[String]>) -> Vec<FleetTarget> {
         vec![member()]
     }
@@ -182,6 +188,7 @@ fn report(platform: &str, still_checking: bool) -> MemberReport {
             machine_label: "This machine".into(),
             platform: platform.into(),
             is_local: true,
+            is_home: false,
             kind: FleetServerKind::HostServer,
             current_version: Some("0.1.0-nightly.20261207.3".into()),
             available_version: Some("0.1.0-nightly.20261207.4".into()),
@@ -461,4 +468,17 @@ async fn a_report_for_another_machine_leaves_the_checked_rows_applies_read() {
     let report = updater.member_report(true).await;
     assert_eq!(report.runtimes.len(), 1, "{report:?}");
     assert_eq!(updater.last_check(), Some(checked));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_route_never_starts_an_ssh_probe() {
+    let backend = Backend::new(Ssh::NoRoute);
+    let reader = Reader::new(None, vec![report("linux", false)]);
+    let check = updater(backend.clone(), reader).check(true, None).await;
+    assert_eq!(backend.ssh_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        check.errors[0].reason,
+        reason(FleetHostErrorReasonKnown::UpdateOnMachine)
+    );
+    assert!(check.errors[0].error.contains("no SSH route"));
 }

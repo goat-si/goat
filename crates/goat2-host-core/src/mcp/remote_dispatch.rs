@@ -274,6 +274,7 @@ pub struct PeerRpcClient {
     pub supports_opencodex_child_sync: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT].
     pub supports_fleet_update_report: bool,
+    pub supports_fleet_update_hub: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY].
     pub supports_fleet_update_apply: bool,
     /// Peer advertises [goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE].

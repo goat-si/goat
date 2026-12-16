@@ -464,7 +464,7 @@ export function RuntimeMachineSection({
   const autoFailed = group.autoUpdate?.outcome === "failed";
   const innerAutoUpdate = autoFailed ? null : group.autoUpdate;
   const hasBody = hasRows || group.serverUpdate !== null || innerAutoUpdate !== null;
-  const unreachable = group.offline || (group.status !== null && group.items.length === 0);
+  const unreachable = group.hubNotice !== true && (group.offline || (group.status !== null && group.items.length === 0));
   // Any check failure on the machine, even beside rows that did answer, can be retried here.
   const retryable = group.offline || group.status !== null;
   const count = selectableIds.length;

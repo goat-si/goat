@@ -30,9 +30,21 @@ impl FleetUpdater {
         let _flight = self.apply_flight.lock().await;
         let server_ids = dedup_preserve_order(server_ids);
         let runtime_ids = dedup_preserve_order(runtime_ids);
+        let role = self.fleet_role();
         let snapshot = self
-            .ensure_snapshot_for_ids(&server_ids, &runtime_ids)
+            .ensure_snapshot_for_ids(&server_ids, &runtime_ids, role.clone())
             .await;
+        if let FleetRole::Child { hub_device_id, .. } = role {
+            return self
+                .apply_via_hub(
+                    snapshot,
+                    server_ids,
+                    runtime_ids,
+                    force,
+                    hub_device_id.as_deref(),
+                )
+                .await;
+        }
         self.apply_on(
             snapshot,
             server_ids,
@@ -58,7 +70,7 @@ impl FleetUpdater {
         let runtime_ids = dedup_preserve_order(runtime_ids);
 
         let snapshot = self
-            .ensure_snapshot_for_ids(&server_ids, &runtime_ids)
+            .ensure_snapshot_for_ids(&server_ids, &runtime_ids, self.fleet_role())
             .await;
         self.apply_on(
             snapshot,
@@ -101,6 +113,7 @@ impl FleetUpdater {
                 false,
                 self.config.per_host_timeout,
                 true,
+                self.fleet_role(),
             )
             .await;
         let snapshot = self.read_cache().unwrap_or_else(empty_snapshot);
@@ -321,10 +334,7 @@ impl FleetUpdater {
                 return None;
             }
             if let Some(hub) = &restarting_hub {
-                return Some(format!(
-                    "Hub `{hub}` restarts onto its new server after this update; update `{}` again once it is back",
-                    entry.host
-                ));
+                return Some(restarting_hub_reason(hub, &entry.host));
             }
             child_server_hub_block_reason(
                 entry,
@@ -545,23 +555,6 @@ impl FleetUpdater {
             ));
         }
 
-        let mut succeeded: u32 = 0;
-        let mut failed: u32 = 0;
-        let mut skipped: u32 = 0;
-        for item in servers.iter().chain(runtimes.iter()) {
-            match item.status {
-                FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent => {
-                    succeeded = succeeded.saturating_add(1);
-                }
-                FleetApplyItemStatus::Failed => {
-                    failed = failed.saturating_add(1);
-                }
-                FleetApplyItemStatus::Skipped => {
-                    skipped = skipped.saturating_add(1);
-                }
-            }
-        }
-
         // Finished probes describe the fleet before this apply: drop them so the next check (the dialog,
         // the badge) probes again instead of showing an update that was just installed. Running probes stay.
         self.probes
@@ -569,14 +562,37 @@ impl FleetUpdater {
             .unwrap_or_else(|p| p.into_inner())
             .retain(|_, probe| probe.outcome.is_none());
 
-        FleetUpdateApplyResult {
-            // Policy invariant: the coordinator always enforces Home-before-Children ordering.
-            open_codex_order_enforced: true,
-            servers,
-            runtimes,
-            succeeded,
-            failed,
-            skipped,
+        tally(servers, runtimes)
+    }
+}
+pub(super) fn tally(
+    servers: Vec<FleetApplyItemResult>,
+    runtimes: Vec<FleetApplyItemResult>,
+) -> FleetUpdateApplyResult {
+    let mut succeeded: u32 = 0;
+    let mut failed: u32 = 0;
+    let mut skipped: u32 = 0;
+    for item in servers.iter().chain(runtimes.iter()) {
+        match item.status {
+            FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent => {
+                succeeded = succeeded.saturating_add(1);
+            }
+            FleetApplyItemStatus::Failed => {
+                failed = failed.saturating_add(1);
+            }
+            FleetApplyItemStatus::Skipped => {
+                skipped = skipped.saturating_add(1);
+            }
         }
+    }
+
+    FleetUpdateApplyResult {
+        // Policy invariant: the coordinator always enforces Home-before-Children ordering.
+        open_codex_order_enforced: true,
+        servers,
+        runtimes,
+        succeeded,
+        failed,
+        skipped,
     }
 }

@@ -13,10 +13,12 @@ const REASON_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   still_checking: "fleetUpdates.machine.stillChecking",
   unreachable: "fleetUpdates.machine.unreachable",
   update_on_machine: "fleetUpdates.machine.updateOnMachine",
+  hub_unreachable: "fleetUpdates.machine.hubUnreachable",
+  hub_too_old: "fleetUpdates.machine.hubTooOld",
 };
 
 /** Reasons a person can act on by checking that machine again. */
-const RETRY_REASONS = new Set(["host_too_old", "relay_slow", "no_answer", "unreachable"]);
+const RETRY_REASONS = new Set(["host_too_old", "relay_slow", "no_answer", "unreachable", "hub_unreachable", "hub_too_old"]);
 
 /** Words one machine's check problem: by its reason when this client knows it, else the host's text. */
 export function useFleetHostNotice(): (entry: FleetHostError, machine: string) => string {

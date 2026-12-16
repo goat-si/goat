@@ -36,9 +36,22 @@ pub(super) async fn probe_target(
     target: &FleetTarget,
     include_runtimes: bool,
     timing: crate::service::fleet_member::MemberTiming,
+    hub: Option<bool>,
+    force: bool,
 ) -> TargetProbeOutcome {
     match reader {
         Some(reader) if !target.is_local => {
+            if let Some(linked) = hub {
+                return fleet_hub::probe_hub(
+                    reader,
+                    target,
+                    linked,
+                    include_runtimes,
+                    force,
+                    timing.wait,
+                )
+                .await;
+            }
             crate::service::fleet_member::probe_member(
                 backend,
                 reader,
@@ -72,6 +85,7 @@ pub(super) fn build_server_entry(
         machine_label: target.machine_label.clone(),
         platform,
         is_local: target.is_local,
+        is_home: false,
         kind: snap.kind,
         current_version: snap.current_version,
         available_version: snap.available_version,
@@ -523,4 +537,10 @@ pub(super) fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
         }
     }
     out
+}
+
+pub(super) fn restarting_hub_reason(hub: &str, child: &str) -> String {
+    format!(
+        "Hub `{hub}` restarts onto its new server after this update; update `{child}` again once it is back"
+    )
 }

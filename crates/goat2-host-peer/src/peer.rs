@@ -290,6 +290,8 @@ pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
 /// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
 /// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
 pub const MESH_CAP_FLEET_UPDATE_REPORT: &str = "fleet.update_report/1";
+/// The Pen Hub can report and apply the fleet on a Child's behalf.
+pub const MESH_CAP_FLEET_UPDATE_HUB: &str = "fleet.update_hub/1";
 /// Peer takes the Pool main bot's replica (`pool_replica_push` on `/mesh/rpc`, W2-Pool Step 4): the
 /// conversation, notes and profile the machine holding the Pool's brain sends, checked against the
 /// receiver's own Pool record (`GOAT2_POOL=1`) before it is kept. Older peers decode `PeerRpcBody`
@@ -464,6 +466,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,
+    MESH_CAP_FLEET_UPDATE_HUB,
     MESH_CAP_POOL_REPLICA,
     MESH_CAP_FLEET_UPDATE_APPLY,
     MESH_CAP_FLEET_UPDATE_IDLE_GATE,

@@ -299,6 +299,7 @@ fn older_report() -> serde_json::Value {
             machine_label: "This machine".into(),
             platform: "windows-x64".into(),
             is_local: true,
+            is_home: false,
             kind: FleetServerKind::HostServer,
             current_version: Some("goat2-v0.1.0-nightly.20261207.5".into()),
             available_version: Some("goat2-v0.1.0-nightly.20261208.1".into()),
