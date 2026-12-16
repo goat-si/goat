@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "Fork & edit from here",
+  "editFromHere.edit": "Edit",
+  "editFromHere.editorLabel": "Edit message",
+  "editFromHere.fork": "Fork",
+  "editFromHere.forkTooltip": "Fork into a new thread with this prompt",
   "editFromHere.forkUnavailableFirstMessage": "Not available on the first message",
   "editFromHere.forking": "Forking…",
-  "editFromHere.menuLabel": "Edit from here",
-  "editFromHere.restoreAndEdit": "Load this prompt for editing",
-  "editFromHere.restoreFiles": "Restore files in this thread",
-  "editFromHere.restoreFilesSubtitle": "Rewrites files only; keeps conversation",
-  "editFromHere.revert": "Revert to here"
+  "editFromHere.resend": "Resend",
+  "editFromHere.restoreAndResend": "Restore files & resend",
+  "editFromHere.restoreFilesOnly": "Restore files only",
+  "editFromHere.restoreFilesToggle": "Also restore changed files to this point"
 }
