@@ -1677,5 +1677,17 @@ fn broken_path_shim_uses_later_working_runtime() {
     let rows = installs(&facts);
     let row = rows.iter().find(|r| r.runtime == "pi").unwrap();
     assert_eq!(row.command, second.join("pi").display().to_string());
-    assert!(row.shadowed.iter().any(|p| p == &first.join("pi").display().to_string()));
+    assert!(
+        row.shadowed
+            .iter()
+            .any(|p| p == &first.join("pi").display().to_string())
+    );
+}
+
+#[test]
+fn root_owned_npm_prefix_is_refused_even_with_own_npm() {
+    let facts = parse_probe("CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n");
+    let row = installs(&facts).into_iter().find(|r| r.runtime == "codex").unwrap();
+    let why = row.refusal().expect("root owned prefix must be refused");
+    assert!(why.contains("/usr") && why.contains("EACCES") && why.contains("sudo"), "{why}");
 }
