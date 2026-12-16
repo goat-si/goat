@@ -296,9 +296,9 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     options?: { readonly deadlineAt?: number; readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly format?: "png" | "jpeg"; readonly quality?: number },
   ): Promise<CapturePngResult | AutomationRefusal>;
   /**
-   * In-memory redacted JPEG live-view frame through CaptureRedaction (`live_frame` op).
-   * Fail-closed on any redaction error, DevTools attachment, or secret-fill fence; refuses
-   * `user_in_control` while the local desktop user holds the tab unless `allowHumanOwner` is true.
+   * The paired person's own live-view JPEG frame (`live_frame` op, host-only): the page as the person sees it,
+   * without the screenshot's CaptureRedaction or secret fence (LiveFrameCapture.ts). Refuses `user_in_control`
+   * while a person holds the tab unless `allowHumanOwner` is true and the hold is the remote person's takeover.
    */
   captureLiveFrame?(
     ref: AgentTabRef,

@@ -178,14 +178,17 @@ describe("Preview managed popup screenshots and redaction diagnostics", () => {
     assert.equal(hiddenMethods.filter((method) => method === "verify").length, 3, "collect+pre+post verify must run");
     assert.equal(hiddenMethods.at(-1), "cleanup");
 
-    // 2. Hidden popup live_frame produces redacted JPEG output without capturePage.
+    // 2. Hidden popup live_frame (the person's own view) takes the CDP fast path without capturePage and without
+    // CaptureRedaction (LiveFrameCapture.ts).
     assert.ok(autoPort.captureLiveFrame, "captureLiveFrame must be wired on automation port");
+    const helperCallsBeforeLive = popupCdp.helperCalls.length;
     const liveFrame = await autoPort.captureLiveFrame(adopted.tabRef, { quality: 75 });
     assert.ok(!("kind" in liveFrame), `hidden popup live_frame must succeed, got ${JSON.stringify(liveFrame)}`);
     assert.equal(liveFrame.mimeType, "image/jpeg");
     assert.equal(liveFrame.png[0], 0xff);
     assert.equal(liveFrame.png[1], 0xd8);
     assert.equal(popupGuest.wc.capturePage.mock.callCount(), 0);
+    assert.equal(popupCdp.helperCalls.length, helperCallsBeforeLive, "live_frame runs no CaptureRedaction script");
 
     // 3. After reveal (hidden=false), visible popup captures via capturePage with CaptureRedaction verify+cleanup.
     popupRecord.reveal();

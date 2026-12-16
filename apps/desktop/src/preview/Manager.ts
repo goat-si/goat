@@ -50,6 +50,7 @@ import type {
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast, IDLE_POSTER_DEADLINE_MS } from "./Screencast.ts";
+import { createLiveFrameCapture } from "./LiveFrameCapture.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
 
 /** Preserve observe's empty-cookie fallback while telling metadata consumers when it is incomplete. */
@@ -203,6 +204,13 @@ export const createPreviewManager = (
     isClosing: (tabId) => tabs.isClosing(tabId),
     resolvePopup: (tabId) => tabs.getPopup(tabId),
     mustStayAwake,
+  });
+  const liveFrames = createLiveFrameCapture({
+    port,
+    screencast,
+    control,
+    requireWebContents: (tabId) => tabs.requireWebContents(tabId),
+    resolvePopup: (tabId) => tabs.getPopup(tabId),
   });
   const oopifRouter = createOopifRouter();
   const MAX_RECENT_POPUP_DOWNLOAD_OWNERS = 32;
@@ -555,6 +563,21 @@ export const createPreviewManager = (
           if (error instanceof PreviewMainWindowClosedError || error instanceof PreviewOperationError) {
             return "capture_surface_unavailable";
           }
+          return "unavailable";
+        }
+      },
+      // The paired person's own live frame: no control session needed, nothing masked, so never "private".
+      captureLiveJpeg: async (tabId, options) => {
+        try {
+          return (await liveFrames.captureLiveJpeg(tabId, options)) ?? "image_too_large";
+        } catch (error) {
+          if (error instanceof PreviewTabNotFoundError || error instanceof PreviewWebContentsNotFoundError || error instanceof PreviewWebviewNotInitializedError) {
+            return null;
+          }
+          const timeout = error instanceof CapturePageTimeoutError || (error instanceof PreviewOperationError && error.cause instanceof CapturePageTimeoutError);
+          port.log(`Preview live frame capture failed. tabId=${tabId} error=${error instanceof Error ? error.name : "Error"} timeout=${timeout}`);
+          if (timeout) return "capture_timeout";
+          if (error instanceof PreviewMainWindowClosedError || error instanceof PreviewOperationError) return "capture_surface_unavailable";
           return "unavailable";
         }
       },

@@ -119,7 +119,7 @@ function readPngDimensions(png: Uint8Array): { readonly width: number; readonly 
 }
 
 /** Reads width/height from a JPEG SOF marker, or null. */
-function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; readonly height: number } | null {
+export function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; readonly height: number } | null {
   if (jpeg.byteLength < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return null;
   const view = new DataView(jpeg.buffer, jpeg.byteOffset, jpeg.byteLength);
   let offset = 2;
@@ -147,7 +147,6 @@ function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; readonl
   }
   return null;
 }
-
 export type Screencast = ReturnType<typeof createScreencast>;
 
 export const createScreencast = (deps: {
@@ -983,6 +982,7 @@ export const createScreencast = (deps: {
     /** v1 frameCaptureWindowOpen. */
     isWindowOpen: (): boolean => frameCaptureWindowOpen,
     withCaptureLock,
+    capturePageWithRetry, // LiveFrameCapture: the person's own live frame, without CaptureRedaction.
     windowOpened,
     windowClosed,
     /** Test access: whether a tab's frame capture serves a recording. */
