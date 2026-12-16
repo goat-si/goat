@@ -153,6 +153,7 @@ import {
   fetchPenToSink,
   isPenHttpTunnelEnabled,
   isPenHttpUrl,
+  isPenSpeechPath,
   isPenTarget,
   isRetirablePenOwner,
   MAX_PEN_HTTP_CONCURRENCY,
@@ -1167,6 +1168,101 @@ it("keeps paired speech on its own socket and refuses other routes", async () =>
   expect(mocks.sendSpeech).toHaveBeenCalledWith("voice", "AQACAA==");
   await socket.close();
   expect(mocks.closeSocket).toHaveBeenCalledWith("voice", 1000, "");
+});
+
+it("opens the Live v2 socket route of the paired computer", async () => {
+  const signal = new AbortController().signal;
+  mocks.openSocket.mockResolvedValue("live-v2");
+  const path = "/ws/speech/live/v2/live-0123456789abcdef0123456789abcdef";
+  const socket = await openPenSpeech(penTarget, path, signal);
+  expect(mocks.openSocket).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ path, nodeId: penTarget.nodeId, service: "goat2" }),
+  );
+  await socket.close();
+  expect(mocks.closeSocket).toHaveBeenCalledWith("live-v2", 1000, "");
+});
+
+it("accepts the three speech socket routes and nothing else", async () => {
+  const id = "a".repeat(128);
+  for (const path of [
+    "/ws/speech/session-1",
+    "/ws/speech/live/live-1",
+    "/ws/speech/live/v2/live-1",
+    "/ws/speech/live/v2/" + id,
+    "/ws/speech/A_b.c-9",
+  ])
+    expect(isPenSpeechPath(path), path).toBe(true);
+  const refused = [
+    "/ws/speech/live/v2/",
+    "/ws/speech/live/v2/a/b",
+    "/ws/speech/live/v2/..",
+    "/ws/speech/live/v2/.",
+    "/ws/speech/live/..",
+    "/ws/speech/..",
+    "/ws/speech/.",
+    "/ws/speech/live/v2/a?x=1",
+    "/ws/speech/live/v2/a#b",
+    "/ws/speech/live/v2/%2e%2e",
+    "/ws/speech/live/v2/a%2Fb",
+    "/ws/speech/live/v3/a",
+    "/ws/speech/live/v2/v2/a",
+    "/ws/speech/../ws",
+    "/ws/speech/live/v2/a b",
+    "/ws/speech/live/v2/a\nb",
+    "/ws/speech/live/v2/a\\b",
+    "/ws/speech/live/v2/" + id + "a",
+    "/ws/speech/live/v2/live-1/",
+    "//ws/speech/live/v2/a",
+    "/ws/speechx/a",
+    "/ws",
+    "/ws/",
+    "/api/speech/live/v2/sessions",
+    "ws/speech/live/v2/a",
+    "https://pen.invalid/ws/speech/live/v2/a",
+    "",
+  ];
+  const signal = new AbortController().signal;
+  for (const path of refused) {
+    expect(isPenSpeechPath(path), path).toBe(false);
+    await expect(openPenSpeech(penTarget, path, signal)).rejects.toThrow("Invalid speech path");
+  }
+  expect(mocks.openSocket).not.toHaveBeenCalled();
+});
+
+it("carries the Live v2 discovery and start requests over the tunnel unchanged", async () => {
+  mocks.fetchToSink.mockImplementation(async (options: { sinkPath: string }) => {
+    mocks.files.set(options.sinkPath, new TextEncoder().encode("{}"));
+    return {
+      status: 200,
+      headers: { "content-type": "application/json" },
+      contentType: "application/json",
+      bytesWritten: 2,
+    };
+  });
+  const reply = await penAwareFetch(
+    "http://pen.invalid/api/speech/live/v2/capabilities",
+    undefined,
+    async () => {
+      throw new Error("Paired connection required");
+    },
+    { target: penTarget, timeoutMs: 10_000 },
+  );
+  expect(reply.status).toBe(200);
+  expect(mocks.fetchToSink).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ method: "GET", path: "/api/speech/live/v2/capabilities" }),
+  );
+  mocks.upload.mockResolvedValue({ status: 201, headers: {}, contentType: "", body: "{}" });
+  await uploadPenBody({
+    target: penTarget,
+    path: "/api/speech/live/v2/sessions",
+    bodyText: "{}",
+    headers: { "Content-Type": "application/json" },
+  });
+  expect(mocks.upload).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ method: "POST", path: "/api/speech/live/v2/sessions" }),
+  );
+  for (const bad of ["//evil.example/api/speech/live/v2/sessions", "/api/speech\r\nHost: x"])
+    expect(() => extractPenRequestPath(bad)).toThrow("Invalid request path.");
 });
 
 it("cancels a paired dial and closes a socket that opens after hangup", async () => {

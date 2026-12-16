@@ -23,7 +23,12 @@ import {
   type LiveErrorCause,
   type LiveTarget,
 } from "../../state/liveCall";
-import { beginLiveEpoch, liveNow, liveTimelineState } from "../../state/liveTimeline";
+import {
+  beginLiveEpoch,
+  liveNow,
+  liveTimelineState,
+  subscribeLiveTimeline,
+} from "../../state/liveTimeline";
 import { advertisesRtc, runRtc, type RtcBridge } from "./liveRtc";
 import { liveThread, recentContext, sendUtterance } from "./liveReply";
 import {
@@ -290,33 +295,52 @@ export function runLiveConversation(
         }
       }
     };
+    // A phone without WebRTC said so before any offer: only then is the next route tried.
+    let noWebRtc = false;
     if (liveV2Enabled()) {
-      // The host answers v2 on its own route. A host without it (404) keeps the v1 routes.
+      // The host answers v2 on its own route. Only a 200 that reads as a usable descriptor
+      // selects v2. Anything else (no such route on an older host, a refusal for this pairing,
+      // an unreadable body) keeps the v1 routes, whose own request below is checked by the host
+      // and reports its own refusal. Nothing was offered or started, so this is not a reroute.
       let offered = null;
+      let reply;
       try {
-        const reply = await ask(LIVE_V2_CAPABILITIES);
-        if (!active) return;
-        if (reply.ok) offered = readLiveV2(await reply.json());
-        else if (reply.status !== 404) return fail(refusalCause(reply.status));
+        reply = await ask(LIVE_V2_CAPABILITIES);
       } catch {
         return active ? fail("host_offline") : undefined;
       }
       if (!active) return;
+      if (reply.status === 200) {
+        try {
+          offered = readLiveV2(await reply.json());
+        } catch {
+          offered = null;
+        }
+        if (!active) return;
+      }
+      if (!live()) return verify();
       if (liveV2Usable(offered)) {
         // The host consumes every utterance of a v2 session. The thread turn below is skipped.
-        const result = await realtime(() =>
-          runLiveV2(session, {
+        let attempts = 0;
+        const result = await realtime(() => {
+          attempts++;
+          return runLiveV2(session, {
             mount: mountPeer,
             controls,
             begin: beginLiveEpoch,
             timeline: liveTimelineState,
+            watch: subscribeLiveTimeline,
             session: (next) => {
               v2 = next;
             },
-          }),
-        );
+          });
+        });
         if (result === "ended" && active && !signal.aborted) endLiveCall(true);
-        return;
+        if (result !== "unsupported") return;
+        // A session that was already established is never continued on another route.
+        if (attempts > 1) return fail("disconnected");
+        if (!active) return;
+        noWebRtc = true;
       }
     }
     let capabilities;
@@ -329,7 +353,7 @@ export function runLiveConversation(
     if (!capabilities.ok && capabilities.status !== 404)
       return fail(refusalCause(capabilities.status));
     const snapshot: unknown = capabilities.ok ? await capabilities.json() : null;
-    if (snapshot !== null && advertisesRtc(snapshot)) {
+    if (snapshot !== null && !noWebRtc && advertisesRtc(snapshot)) {
       const result = await realtime(() => runRtc(session, mountPeer, controls));
       if (result !== "unsupported") return;
     }

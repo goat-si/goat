@@ -1,5 +1,5 @@
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 import { openLiveCall, changeLiveCall, endLiveCall, viewLiveThread } from "../../state/liveCall";
 import type { SpeechFrame } from "./liveSpeech";
 
@@ -56,11 +56,16 @@ const mock = vi.hoisted(() => {
       },
     },
     granted: true,
-    v2: false,
     capabilities: null as object | null,
+    // The reply of the v1 capabilities route when it is not a 200 with mock.capabilities.
+    v1Status: 404,
     v2Capabilities: null as object | null,
+    // A scripted reply of the v2 discovery route; null: 200 with v2Capabilities, else 404.
+    v2Reply: null as null | { status?: number; body?: unknown; unreadable?: boolean; throws?: boolean },
+    onAsk: null as null | ((url: string) => Promise<void> | void),
     asked: [] as string[],
     posts: [] as string[],
+    bodies: [] as string[],
     onPost: null as null | (() => void),
     activate: null as null | (() => Promise<boolean>),
     start: { status: 404, body: "" },
@@ -106,20 +111,36 @@ vi.mock("../../connection/penHttpTunnel", () => ({
   openPenSpeech: mock.open,
   penAwareFetch: async (url: string) => {
     mock.asked.push(url);
+    await mock.onAsk?.(url);
+    if (url.includes("/v2/") && mock.v2Reply) {
+      const scripted = mock.v2Reply;
+      if (scripted.throws) throw new Error("Pen link is down");
+      const status = scripted.status ?? 200;
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => {
+          if (scripted.unreadable) throw new SyntaxError("Unexpected token < in JSON");
+          return scripted.body;
+        },
+      };
+    }
     const body = url.includes("/v2/") ? mock.v2Capabilities : mock.capabilities;
-    return body ? { ok: true, status: 200, json: async () => body } : { ok: false, status: 404 };
+    if (body) return { ok: true, status: 200, json: async () => body };
+    return { ok: false, status: url.includes("/v2/") ? 404 : mock.v1Status };
   },
-  uploadPenBody: async ({ path }: { path: string }) => {
+  uploadPenBody: async ({ path, bodyText }: { path: string; bodyText: string }) => {
     mock.posts.push(path);
+    mock.bodies.push(bodyText);
     mock.onPost?.();
     return path.endsWith("prewarm") ? { status: 200, body: '{"ready":true}' } : mock.start;
   },
 }));
-vi.mock("./liveV2", async (actual) => ({
-  ...(await actual<typeof import("./liveV2")>()),
-  liveV2Enabled: () => mock.v2,
-}));
 import { runLiveConversation } from "./liveConversation";
+
+// The real build switch: unset (v2 on) unless a test sets it. Restored after every test.
+const builtSwitch = process.env.EXPO_PUBLIC_LIVE_V2;
+delete process.env.EXPO_PUBLIC_LIVE_V2;
 
 const target = {
   environmentId: EnvironmentId.make("paired"),
@@ -199,15 +220,23 @@ afterEach(() => {
   mock.permitted = true;
   mock.appState.currentState = "active";
   mock.granted = true;
-  mock.v2 = false;
   mock.capabilities = null;
+  mock.v1Status = 404;
   mock.v2Capabilities = null;
+  mock.v2Reply = null;
+  mock.onAsk = null;
   mock.asked.length = 0;
   mock.posts.length = 0;
+  mock.bodies.length = 0;
   mock.onPost = null;
   mock.activate = null;
   mock.start = { status: 404, body: "" };
+  delete process.env.EXPO_PUBLIC_LIVE_V2;
   vi.resetAllMocks();
+});
+afterAll(() => {
+  if (builtSwitch === undefined) delete process.env.EXPO_PUBLIC_LIVE_V2;
+  else process.env.EXPO_PUBLIC_LIVE_V2 = builtSwitch;
 });
 
 it.each([false, true])(
@@ -444,104 +473,295 @@ it("reports a reconnect that does not come back as a dropped call, once", async 
   mock.open.mockImplementation(open!);
 });
 
-it("lets the host be the only consumer of speech in a v2 session", async () => {
-  mock.v2 = true;
-  const offered = {
-    transports: ["codex_webrtc"],
-    providers: ["codex"],
-    canType: false,
-    canSaveSummary: false,
-    workScopes: ["thread"],
-    playbackFeedback: false,
-    observations: [],
-  };
-  mock.v2Capabilities = offered;
-  mock.start = {
-    status: 201,
-    body: JSON.stringify({
-      sessionId: "v2-1",
-      epoch: "e1",
-      scopeRevision: 0,
-      acceptedFeatures: offered,
-      media: { kind: "codex_webrtc", answer: "answer-sdp" },
-      expiresAt: 1,
-    }),
+const v2Offer = {
+  transports: ["codex_webrtc"],
+  providers: ["codex"],
+  canType: false,
+  canSaveSummary: false,
+  workScopes: ["thread"],
+  playbackFeedback: false,
+  observations: [],
+};
+const v2Frame = (seq: number, payload: object, sessionId = "v2-1") => ({
+  v: 2,
+  sessionId,
+  epoch: "e1",
+  seq,
+  scopeRevision: 0,
+  payload,
+});
+/** A v2 call up to the attached socket. Each start gets the next session id. */
+function callV2(address: typeof target & { botId?: string } = target) {
+  mock.v2Capabilities = v2Offer;
+  let started = 0;
+  mock.onPost = () => {
+    started++;
+    mock.start = {
+      status: 201,
+      body: JSON.stringify({
+        sessionId: "v2-" + started,
+        epoch: "e1",
+        scopeRevision: 0,
+        acceptedFeatures: v2Offer,
+        media: { kind: "codex_webrtc", answer: "answer-sdp" },
+        expiresAt: 1,
+      }),
+    };
   };
   let receive: (raw: string) => void = () => {};
-  const opened = Promise.withResolvers<void>();
+  let drop: () => void = () => {};
+  let attached = Promise.withResolvers<void>();
+  const controls: { kind: string; args: object }[] = [];
+  const close = vi.fn(async () => {});
   mock.open.mockImplementation(async () => ({
-    close: vi.fn(async () => {}),
+    close,
     send: async () => {},
-    control: vi.fn(async () => {}),
-    closed: () => ({ remove: vi.fn() }),
+    control: vi.fn(async (raw: string) => {
+      controls.push(JSON.parse(raw));
+    }),
+    closed: (fn: () => void) => {
+      drop = fn;
+      return { remove: vi.fn() };
+    },
     messages: (fn: typeof receive) => {
       receive = fn;
-      opened.resolve();
+      attached.resolve();
       return { remove: vi.fn() };
     },
   }));
   mock.uuid.mockImplementation(() => "id");
-  openLiveCall(target);
+  openLiveCall(address);
   changeLiveCall({ confirmed: true });
   const feedback = { phase: vi.fn(), transcript: vi.fn(), level: vi.fn(), failed: vi.fn() };
   const mount = vi.fn();
-  const conversation = runLiveConversation(target, feedback, mount);
-  await vi.waitFor(() => expect(mount).toHaveBeenCalled());
-  mount.mock.calls[0]![0].receive(JSON.stringify({ offer: "offer-sdp" }));
-  await opened.promise;
+  const conversation = runLiveConversation(address, feedback, mount);
+  // The media document of the latest attempt.
+  const media = (event: object) => mount.mock.calls.findLast(([peer]) => peer)![0].receive(JSON.stringify(event));
+  return {
+    feedback,
+    mount,
+    conversation,
+    controls,
+    close,
+    media,
+    drop: () => drop(),
+    frame: (seq: number, payload: object, sessionId?: string) =>
+      receive(JSON.stringify(v2Frame(seq, payload, sessionId))),
+    mounted: () => vi.waitFor(() => expect(mount.mock.calls.filter(([peer]) => peer).length).toBeGreaterThan(0)),
+    async attach() {
+      await vi.waitFor(() => expect(mount).toHaveBeenCalled());
+      media({ offer: "offer-sdp" });
+      await attached.promise;
+      attached = Promise.withResolvers<void>();
+    },
+    nextAttach: () => attached.promise,
+  };
+}
+
+it("lets the host be the only consumer of speech in a v2 session, with no build switch set", async () => {
+  expect(process.env.EXPO_PUBLIC_LIVE_V2).toBeUndefined();
+  const h = callV2();
+  await h.attach();
+  expect(mock.asked).toEqual(["http://pen.invalid/api/speech/live/v2/capabilities"]);
   expect(mock.open).toHaveBeenCalledWith(expect.anything(), "/ws/speech/live/v2/v2-1", expect.anything());
-  receive(
-    JSON.stringify({
-      v: 2,
-      sessionId: "v2-1",
-      epoch: "e1",
-      seq: 1,
-      scopeRevision: 0,
-      payload: {
-        kind: "caption",
-        turnId: "t1",
-        role: "user",
-        segmentId: "s1",
-        utteranceId: "u1",
-        rev: 1,
-        op: "final",
-        text: "테스트 스레드 하나 열어줘",
-      },
-    }),
-  );
-  expect(feedback.transcript).toHaveBeenCalledWith(expect.objectContaining({ kind: "frame" }));
+  expect(JSON.parse(mock.bodies[0]!)).toMatchObject({ targetRef: "thread:thread" });
+  h.frame(1, {
+    kind: "caption",
+    turnId: "t1",
+    role: "user",
+    segmentId: "s1",
+    utteranceId: "u1",
+    rev: 1,
+    op: "final",
+    text: "테스트 스레드 하나 열어줘",
+  });
+  expect(h.feedback.transcript).toHaveBeenCalledWith(expect.objectContaining({ kind: "frame" }));
   // No legacy session and no thread turn: the same words are never consumed twice.
   expect(mock.posts).toEqual(["/api/speech/live/v2/sessions"]);
   expect(mock.send).not.toHaveBeenCalled();
   expect(mock.audio.capture).not.toHaveBeenCalled();
-  conversation.dispose();
+  h.conversation.dispose();
 });
 
-it("never asks for v2 while the switch is off, even when the computer offers it", async () => {
-  mock.v2Capabilities = {
-    transports: ["codex_webrtc"],
-    providers: ["codex"],
-    canType: true,
-    canSaveSummary: false,
-    workScopes: [],
-    playbackFeedback: false,
-    observations: [],
-  };
+it("addresses a bot call by the bot tab on screen", async () => {
+  const h = callV2({ ...target, botId: "openbot" });
+  await h.attach();
+  expect(JSON.parse(mock.bodies[0]!)).toMatchObject({ targetRef: "bot:openbot:thread:thread" });
+  h.conversation.dispose();
+});
+
+it("never asks for v2 with EXPO_PUBLIC_LIVE_V2=0, even when the computer offers it", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "0";
+  mock.v2Capabilities = { ...v2Offer, canType: true, workScopes: [] };
   const h = connect();
   await h.first.promise;
-  expect(mock.asked.some((url) => url.includes("/v2/"))).toBe(false);
+  expect(mock.asked).toEqual(["http://pen.invalid/api/speech/live/capabilities"]);
   expect(mock.posts.some((path) => path.includes("/v2/"))).toBe(false);
   h.dispose();
 });
 
-it("keeps the v1 routes when the switch is on and the computer has no v2", async () => {
-  mock.v2 = true;
+it.each([
+  ["an older computer without the route", { status: 404 }],
+  ["a route that takes another method", { status: 405 }],
+  ["an unimplemented route", { status: 501 }],
+  ["a pairing the computer does not offer v2 to", { status: 403 }],
+  ["a failing route", { status: 500 }],
+  ["a body that is not JSON", { status: 200, unreadable: true }],
+  ["a body that is not a descriptor", { status: 200, body: { liveV2: v2Offer } }],
+  ["a descriptor without this phone's transport", { status: 200, body: { ...v2Offer, transports: ["gemini_pcm"] } }],
+  [
+    "a descriptor that says v2 is unavailable",
+    { status: 200, body: { ...v2Offer, unavailableReason: "transport_unavailable" } },
+  ],
+])("keeps the v1 routes for %s", async (_name, reply) => {
+  mock.v2Reply = reply;
   const h = connect();
   await h.first.promise;
-  expect(mock.asked[0]).toContain("/api/speech/live/v2/capabilities");
+  expect(mock.asked).toEqual([
+    "http://pen.invalid/api/speech/live/v2/capabilities",
+    "http://pen.invalid/api/speech/live/capabilities",
+  ]);
   expect(mock.posts.some((path) => path.includes("/v2/"))).toBe(false);
   expect(h.feedback.failed).not.toHaveBeenCalled();
   h.dispose();
+});
+
+it("still reports the v1 route's own refusal after v2 discovery was refused", async () => {
+  mock.v2Reply = { status: 403 };
+  mock.v1Status = 403;
+  const h = connect();
+  await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("not_allowed"));
+  expect(h.feedback.failed).toHaveBeenCalledOnce();
+  expect(mock.posts).toEqual([]);
+  expect(mock.audio.capture).not.toHaveBeenCalled();
+});
+
+it("ends as unreachable when v2 discovery cannot be sent, without trying another route", async () => {
+  mock.v2Reply = { throws: true };
+  const h = connect();
+  await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("host_offline"));
+  expect(mock.asked).toEqual(["http://pen.invalid/api/speech/live/v2/capabilities"]);
+  expect(mock.posts).toEqual([]);
+});
+
+it("checks the call again before it falls back from v2 discovery", async () => {
+  const asked = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  mock.onAsk = () => {
+    asked.resolve();
+    return answer.promise;
+  };
+  const h = connect();
+  await asked.promise;
+  mock.permitted = false;
+  answer.resolve();
+  await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("not_allowed"));
+  expect(mock.asked).toEqual(["http://pen.invalid/api/speech/live/v2/capabilities"]);
+  expect(mock.audio.capture).not.toHaveBeenCalled();
+});
+
+it("ends a v2 call the computer closed for a moved scope as a drop, and does not restart it", async () => {
+  const h = callV2();
+  await h.attach();
+  h.media({ connected: true });
+  expect(h.feedback.phase).toHaveBeenLastCalledWith("listening");
+  h.frame(1, { kind: "closed", code: "scope_changed", recoverable: false });
+  await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("disconnected"));
+  expect(h.feedback.failed).toHaveBeenCalledOnce();
+  expect(h.feedback.phase).not.toHaveBeenCalledWith("reconnecting");
+  expect(mock.posts).toEqual(["/api/speech/live/v2/sessions"]);
+  expect(mock.asked.some((url) => !url.includes("/v2/"))).toBe(false);
+});
+
+it("starts one fresh v2 session after an established one silently drops", async () => {
+  const h = callV2();
+  await h.attach();
+  h.media({ connected: true });
+  h.drop();
+  await vi.waitFor(() => expect(h.feedback.phase).toHaveBeenCalledWith("reconnecting"));
+  await vi.waitFor(() => expect(h.mount.mock.calls.filter(([peer]) => peer)).toHaveLength(2));
+  h.media({ offer: "offer-sdp-2" });
+  await h.nextAttach();
+  expect(mock.posts).toEqual(["/api/speech/live/v2/sessions", "/api/speech/live/v2/sessions"]);
+  expect(mock.open).toHaveBeenLastCalledWith(expect.anything(), "/ws/speech/live/v2/v2-2", expect.anything());
+  expect(h.controls.some((control) => control.kind === "select_scope")).toBe(false);
+  expect(h.feedback.failed).not.toHaveBeenCalled();
+  h.conversation.dispose();
+});
+
+it("uses composable speech on a phone without WebRTC, decided before any offer", async () => {
+  mock.v2Capabilities = v2Offer;
+  // The v1 realtime route is offered too; the same media document would answer the same.
+  mock.capabilities = {
+    consumerOauthProxyingAllowed: false,
+    transports: [
+      { transport: "codex_webrtc_v3_byos", authPolicy: "official_app_server_only", available: true },
+    ],
+  };
+  const h = connect();
+  await vi.waitFor(() => expect(h.mount.mock.calls.some(([peer]) => peer)).toBe(true));
+  h.mount.mock.calls.find(([peer]) => peer)![0].receive(JSON.stringify({ unsupported: true }));
+  await h.first.promise;
+  expect(mock.asked).toEqual([
+    "http://pen.invalid/api/speech/live/v2/capabilities",
+    "http://pen.invalid/api/speech/live/capabilities",
+  ]);
+  expect(h.mount.mock.calls.filter(([peer]) => peer)).toHaveLength(1);
+  expect(mock.posts.some((path) => path.includes("/v2/"))).toBe(false);
+  expect(h.feedback.failed).not.toHaveBeenCalled();
+  h.dispose();
+});
+
+it("never moves an established v2 call to another route", async () => {
+  const h = callV2();
+  await h.attach();
+  h.media({ connected: true });
+  h.drop();
+  await vi.waitFor(() => expect(h.mount.mock.calls.filter(([peer]) => peer)).toHaveLength(2));
+  h.media({ unsupported: true });
+  await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("disconnected"));
+  expect(h.feedback.failed).toHaveBeenCalledOnce();
+  expect(mock.asked.some((url) => !url.includes("/v2/"))).toBe(false);
+  expect(mock.audio.capture).not.toHaveBeenCalled();
+});
+
+it("does not reroute a refused v2 start", async () => {
+  mock.v2Capabilities = v2Offer;
+  mock.start = { status: 403, body: JSON.stringify({ code: "not_allowed", recoverable: false }) };
+  openLiveCall(target);
+  changeLiveCall({ confirmed: true });
+  const feedback = { phase: vi.fn(), transcript: vi.fn(), level: vi.fn(), failed: vi.fn() };
+  const mount = vi.fn();
+  runLiveConversation(target, feedback, mount);
+  await vi.waitFor(() => expect(mount).toHaveBeenCalled());
+  mount.mock.calls[0]![0].receive(JSON.stringify({ offer: "offer-sdp" }));
+  await vi.waitFor(() => expect(feedback.failed).toHaveBeenCalledWith("not_allowed"));
+  expect(mock.posts).toEqual(["/api/speech/live/v2/sessions"]);
+  expect(mock.asked.some((url) => !url.includes("/v2/"))).toBe(false);
+  expect(mock.open).not.toHaveBeenCalled();
+});
+
+it("starts a fresh v2 session for another thread instead of moving the running one", async () => {
+  const h = callV2();
+  await h.attach();
+  h.media({ connected: true });
+  const other = { ...target, threadId: ThreadId.make("other"), title: "Other" };
+  viewLiveThread(other);
+  // The switch ends the old session with its own stop; nothing asks the host to rebind it.
+  await vi.waitFor(() => expect(h.close).toHaveBeenCalledOnce());
+  expect(h.controls.map((control) => control.kind)).toEqual(["stop"]);
+  changeLiveCall({ confirmed: true });
+  const feedback = { phase: vi.fn(), transcript: vi.fn(), level: vi.fn(), failed: vi.fn() };
+  const mount = vi.fn();
+  const next = runLiveConversation(other, feedback, mount);
+  await vi.waitFor(() => expect(mount).toHaveBeenCalled());
+  mount.mock.calls[0]![0].receive(JSON.stringify({ offer: "offer-sdp" }));
+  await h.nextAttach();
+  expect(mock.bodies.map((body) => JSON.parse(body).targetRef)).toEqual(["thread:thread", "thread:other"]);
+  expect(mock.open).toHaveBeenLastCalledWith(expect.anything(), "/ws/speech/live/v2/v2-2", expect.anything());
+  expect(h.controls.some((control) => control.kind === "select_scope")).toBe(false);
+  expect(h.feedback.failed).not.toHaveBeenCalled();
+  next.dispose();
 });
 
 it("pauses capture when the app leaves the foreground and resumes it on return, without an error", async () => {

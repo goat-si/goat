@@ -668,13 +668,27 @@ async function runOwnedPenRequest<T>(
   }
 }
 
+// The paired host's speech socket routes, each ending in one session id: dictation
+// (/ws/speech/<id>), Live (/ws/speech/live/<id>) and Live v2 (/ws/speech/live/v2/<id>).
+const PEN_SPEECH_ROUTE = /^\/ws\/speech\/(?:live\/(?:v2\/)?)?([a-zA-Z0-9_.-]{1,128})$/;
+
+/**
+ * True for a speech socket path and nothing else. The id is one segment in the host's own session
+ * id alphabet, so no query, encoded byte or further segment passes, and a dot segment, which
+ * would name another route, is refused.
+ */
+export function isPenSpeechPath(path: string): boolean {
+  const id = PEN_SPEECH_ROUTE.exec(path)?.[1];
+  return id !== undefined && id !== "." && id !== "..";
+}
+
 /** Speech has its own socket. Never expose dialing material to a UI component. */
 export async function openPenSpeech(
   target: Goat2PenConnectionTarget,
   path: string,
   signal: AbortSignal,
 ) {
-  if (!/^\/ws\/speech\/(live\/)?[a-zA-Z0-9_.-]{1,128}$/.test(path)) throw new Error("Invalid speech path");
+  if (!isPenSpeechPath(path)) throw new Error("Invalid speech path");
   const { Pen, node } = await loadPenNodeOptions(target, 15_000, signal);
   const cancel = () => { void Pen.cancelOpen(node.requestId).catch(() => undefined); };
   signal.addEventListener("abort", cancel, { once: true });
