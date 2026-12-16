@@ -1,0 +1,20 @@
+{
+  "sessionId": "session_1",
+  "epoch": "epoch_1",
+  "scopeRevision": 1,
+  "acceptedFeatures": {
+    "canType": true,
+    "canSaveSummary": false,
+    "workScopes": [
+      "thread"
+    ],
+    "playbackFeedback": false,
+    "observations": []
+  },
+  "media": {
+    "kind": "local_stt",
+    "format": "pcm16",
+    "sampleRateHz": 16000
+  },
+  "expiresAt": 1800000000000
+}

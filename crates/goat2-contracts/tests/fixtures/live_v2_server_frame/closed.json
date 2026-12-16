@@ -1,0 +1,12 @@
+{
+  "v": 2,
+  "sessionId": "session_1",
+  "epoch": "epoch_1",
+  "scopeRevision": 1,
+  "seq": 1,
+  "payload": {
+    "kind": "closed",
+    "code": "user_end",
+    "recoverable": false
+  }
+}

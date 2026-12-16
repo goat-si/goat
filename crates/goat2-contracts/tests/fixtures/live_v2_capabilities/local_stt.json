@@ -1,0 +1,15 @@
+{
+  "canType": true,
+  "canSaveSummary": false,
+  "workScopes": [
+    "thread"
+  ],
+  "playbackFeedback": false,
+  "observations": [],
+  "transports": [
+    "local_stt"
+  ],
+  "providers": [
+    "local"
+  ]
+}

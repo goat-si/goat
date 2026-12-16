@@ -1,0 +1,9 @@
+{
+  "targetRef": "thread_1",
+  "media": {
+    "kind": "local_stt",
+    "format": "pcm16",
+    "sampleRateHz": 16000
+  },
+  "locale": "en-US"
+}

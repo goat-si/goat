@@ -1,0 +1,10 @@
+{
+  "kind": "typed_input",
+  "sessionId": "session_1",
+  "epoch": "epoch_1",
+  "scopeRevision": 1,
+  "clientEventId": "event_1",
+  "args": {
+    "text": "Check the build status."
+  }
+}
