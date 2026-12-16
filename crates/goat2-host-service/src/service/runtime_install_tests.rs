@@ -553,7 +553,7 @@ fn an_npm_cli_updates_with_the_npm_and_prefix_that_installed_it() {
     assert_eq!(
         m.log(),
         format!(
-            "nvm-v26-npm install -g --prefix {p} --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
+            "nvm-v26-npm install -g --prefix {p} --include=optional --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
             p = prefix.display()
         )
     );
@@ -581,7 +581,7 @@ fn an_npm_prefix_whose_npm_reports_another_prefix_updates_in_place_with_explicit
     assert_eq!(
         m.log(),
         format!(
-            "node-npm install -g --prefix {p} --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
+            "node-npm install -g --prefix {p} --include=optional --allow-scripts=@openai/codex @openai/codex@0.168.0 PATH1={p}/bin\n",
             p = prefix.display()
         )
     );
@@ -614,7 +614,7 @@ fn a_prefix_without_its_own_npm_updates_with_the_path_npm_when_writable() {
     assert_eq!(
         m.log(),
         format!(
-            "path-npm install -g --prefix {} --allow-scripts=@openai/codex @openai/codex@0.168.0\n",
+            "path-npm install -g --prefix {} --include=optional --allow-scripts=@openai/codex @openai/codex@0.168.0\n",
             prefix.display()
         )
     );
@@ -1177,8 +1177,8 @@ fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
                 m.log(),
                 format!(
                     "npm uninstall -g --prefix {p} @mariozechner/pi-coding-agent\n\
-                     npm install -g --prefix {p} --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0\n\
-                     npm install -g --prefix {p} @mariozechner/pi-coding-agent@0.73.1\n"
+                     npm install -g --prefix {p} --include=optional --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0\n\
+                     npm install -g --prefix {p} --include=optional @mariozechner/pi-coding-agent@0.73.1\n"
                 )
             );
         } else {
@@ -1187,7 +1187,7 @@ fn pi_updates_in_its_maintained_package_and_names_the_deprecated_one() {
                 m.log(),
                 format!(
                     "nvm-v22-npm uninstall -g --prefix {p} @mariozechner/pi-coding-agent PATH1={p}/bin\n\
-                     nvm-v22-npm install -g --prefix {p} --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0 PATH1={p}/bin\n"
+                     nvm-v22-npm install -g --prefix {p} --include=optional --allow-scripts=@earendil-works/pi-coding-agent @earendil-works/pi-coding-agent@1.8.0 PATH1={p}/bin\n"
                 )
             );
         }
@@ -1230,7 +1230,9 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
 #[track_caller]
 fn refused_by(kind: InstallKind, word: &str) {
     match kind {
-        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
+        InstallKind::Refused(why) | InstallKind::OtherProgram(why) => {
+            assert!(why.contains(word), "{why}")
+        }
         other => panic!("refused naming {word}: {other:?}"),
     }
 }
@@ -1686,8 +1688,31 @@ fn broken_path_shim_uses_later_working_runtime() {
 
 #[test]
 fn root_owned_npm_prefix_is_refused_even_with_own_npm() {
-    let facts = parse_probe("CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n");
-    let row = installs(&facts).into_iter().find(|r| r.runtime == "codex").unwrap();
+    let facts = parse_probe(
+        "CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n",
+    );
+    let row = installs(&facts)
+        .into_iter()
+        .find(|r| r.runtime == "codex")
+        .unwrap();
     let why = row.refusal().expect("root owned prefix must be refused");
-    assert!(why.contains("/usr") && why.contains("EACCES") && why.contains("sudo"), "{why}");
+    assert!(
+        why.contains("/usr") && why.contains("EACCES") && why.contains("sudo"),
+        "{why}"
+    );
+}
+
+#[test]
+fn parsed_next_candidate_keeps_installer_facts_and_shadows_broken_path() {
+    let facts = parse_probe(
+        "CAND\tcodex\tpath\t/a/codex\t/a/codex\t\nALSO\tcodex\t/b/codex\t/b/lib/node_modules/@openai/codex/bin/codex.js\nCAND\tcodex\tnext\t/b/codex\t/b/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/b/codex\t/b\t1\t/b\t/b/bin/npm\t1\n",
+    );
+    let row = installs(&facts)
+        .into_iter()
+        .find(|r| r.runtime == "codex")
+        .unwrap();
+    assert_eq!(row.command, "/b/codex");
+    assert_eq!(row.version_text, "0.177.0");
+    assert_eq!(row.shadowed, ["/a/codex"]);
+    assert!(matches!(row.kind, InstallKind::NpmGlobal { .. }));
 }
