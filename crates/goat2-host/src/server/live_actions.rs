@@ -1,0 +1,180 @@
+//! The transport authenticates a principal. Only a reviewed message can enter
+//! the normal UI command path. Live itself never owns an engine or tool grant.
+mod dispatch;
+mod notices;
+mod reads;
+mod receipts;
+mod scope;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::api::WsHost;
+use crate::core::Host;
+use crate::speech::live_action::*;
+use goat2_contracts::{
+    ClientFrame, ExpectedPoolOwner, InputMode, LiveV2Action as Action, LiveV2Activity as Activity,
+    LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input as Input, LiveV2Link,
+    LiveV2LinkKind, LiveV2Observation, LiveV2Scope as Kind, LiveV2Text, LiveV2Work as Work,
+    LiveV2WorkState as State, ThreadCard, ThreadId, ThreadKind,
+};
+use goat2_host_mesh::caller_authority::{self, CallerAuthority};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+fn fresh() -> Id {
+    Id::new(Uuid::new_v4().to_string()).expect("uuid fits")
+}
+fn input(s: &str) -> Input {
+    Input::new(s).expect("static label")
+}
+fn short(s: &str) -> Option<LiveV2Text> {
+    LiveV2Text::new(
+        goat2_secret_redaction::redact_text(s)
+            .lines()
+            .take(5)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .chars()
+            .take(240)
+            .collect::<String>(),
+    )
+}
+
+#[derive(Clone)]
+pub(super) struct Bridge {
+    host: Host,
+    calls: Arc<Mutex<HashMap<Id, Call>>>,
+    reads: Arc<tokio::sync::Semaphore>,
+}
+
+struct Call {
+    scope: LiveScope,
+    binding: scope::Binding,
+    authority: Option<CallerAuthority>,
+    jobs: HashMap<Id, Job>,
+    events: HashMap<Id, (String, Id)>,
+    updates: Option<mpsc::Sender<LiveUpdate>>,
+    observing: bool,
+    changes: watch::Sender<u64>,
+    stop: watch::Sender<()>,
+}
+
+struct Job {
+    work: Work,
+    pending: Option<dispatch::Proposal>,
+    receipt: Option<receipts::Receipt>,
+    announced: u32,
+}
+
+impl Job {
+    fn new(scope: &LiveScope, title: &str, activity: Activity) -> Self {
+        Self {
+            work: Work {
+                job_id: fresh(),
+                revision: 1,
+                state: State::Proposed,
+                target_ref: scope.target.clone(),
+                title: input(title),
+                activity: Some(activity),
+                summary: None,
+                links: vec![],
+                request_id: None,
+                actions: vec![],
+                notice_id: None,
+                result_code: None,
+            },
+            pending: None,
+            receipt: None,
+            announced: 0,
+        }
+    }
+    fn transition(&mut self, state: State, summary: &str) {
+        self.work.revision = self.work.revision.saturating_add(1);
+        self.work.state = state;
+        self.work.summary = short(summary);
+        self.work.actions.clear();
+        self.work.request_id = None;
+        self.work.notice_id = None;
+    }
+}
+impl Call {
+    fn insert(&mut self, job: Job) -> LiveResult<Work> {
+        if self.jobs.len() >= 128 {
+            return Err(Code::Limit);
+        }
+        let work = job.work.clone();
+        self.jobs.insert(work.job_id.clone(), job);
+        self.notify();
+        Ok(work)
+    }
+    fn notify(&self) {
+        self.changes.send_modify(|n| *n += 1);
+    }
+}
+
+impl Bridge {
+    pub(super) fn new(host: Host) -> Self {
+        Self {
+            host,
+            calls: Default::default(),
+            reads: Arc::new(tokio::sync::Semaphore::new(8)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LiveActionPort for Bridge {
+    async fn resolve(
+        &self,
+        p: &LivePrincipal,
+        revision: u32,
+        target: &Id,
+    ) -> LiveResult<LiveScope> {
+        self.bind(p, revision, target)
+    }
+    async fn authorize(&self, s: &LiveScope, op: LivePermission) -> LiveResult<()> {
+        self.with_call(s, |_| match op {
+            LivePermission::SaveSummary => Err(Code::NotAllowed),
+            _ => Ok(()),
+        })
+    }
+    async fn capabilities(&self, s: &LiveScope) -> LiveResult<LiveV2Features> {
+        self.with_call(s, |_| {
+            Ok(LiveV2Features {
+                can_type: true,
+                can_save_summary: false,
+                playback_feedback: false,
+                work_scopes: vec![s.kind],
+                observations: vec![LiveV2Observation::Thread],
+            })
+        })
+    }
+    async fn read(&self, s: &LiveScope, r: LiveRead) -> LiveResult<Work> {
+        self.project(s, r).await
+    }
+    async fn propose(&self, s: &LiveScope, event: &Id, goal: &Input) -> LiveResult<Work> {
+        self.prepare(s, event, goal).await
+    }
+    async fn decide(
+        &self,
+        s: &LiveScope,
+        event: &Id,
+        request: &Id,
+        approve: bool,
+    ) -> LiveResult<Work> {
+        self.confirm(s, event, request, approve).await
+    }
+    async fn cancel(&self, s: &LiveScope, event: &Id, job: &Id) -> LiveResult<Work> {
+        self.cancel_job(s, event, job).await
+    }
+    async fn subscribe(&self, s: &LiveScope) -> LiveResult<LiveSubscription> {
+        self.listen(s)
+    }
+    async fn disconnect(&self, p: &LivePrincipal) {
+        self.release(p)
+    }
+}

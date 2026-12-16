@@ -1,0 +1,295 @@
+use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+use goat2_host_testkit as _;
+use std::sync::Arc;
+fn test_config(dir: &std::path::Path) -> HostConfig {
+    HostConfig {
+        data_dir: dir.to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    }
+}
+
+#[tokio::test]
+async fn server_installs_live_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = goat2_host::server::start_with_engine(
+        test_config(dir.path()),
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    assert!(running.speech.live_action_port().is_some());
+    running.shutdown().await;
+}
+
+use goat2_contracts::{
+    ClientFrame, LiveV2Code, LiveV2Id as Id, LiveV2Input as Input, LiveV2WorkState as State,
+    RequestKind, RequestOutcome, ThreadId,
+};
+use goat2_host::api::WsHost;
+use goat2_host::engine::EngineEvent;
+use goat2_host::speech::live_action::*;
+use tokio::time::{Duration, timeout};
+
+fn id(s: &str) -> Id {
+    Id::new(s).unwrap()
+}
+fn principal(session: &str) -> LivePrincipal {
+    LivePrincipal {
+        session: id(session),
+        epoch: id("epoch"),
+        connection: id(session),
+        subject: id("loopback"),
+    }
+}
+async fn create(r: &goat2_host::server::Running, cwd: &std::path::Path, key: &str) -> Id {
+    let cmd = serde_json::from_value(serde_json::json!({
+        "type":"start_thread","reqId":key,"clientRequestId":key,"kind":"user","title":key,
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":cwd
+    }))
+    .unwrap();
+    id(r.host
+        .command(cmd)
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap()
+        .as_str())
+}
+
+async fn wait_for(sub: &mut LiveSubscription, job: &Id, state: State) -> u32 {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if let LiveUpdate::Work(w) = sub.recv().await.unwrap()
+                && w.job_id == *job
+                && w.state == state
+            {
+                return w.revision;
+            }
+        }
+    })
+    .await
+    .expect("timed out awaiting job state")
+}
+
+#[tokio::test]
+async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    }));
+    let running =
+        goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+            .await
+            .unwrap();
+    let port = running.speech.live_action_port().unwrap();
+    let target = create(&running, cwd.path(), "one").await;
+    let other = create(&running, cwd.path(), "two").await;
+    let tid = ThreadId::new(target.as_str());
+    let p = principal("call");
+    let scope = port.resolve(&p, 1, &target).await.unwrap();
+    let mut forged = scope.clone();
+    forged.target = other.clone();
+    assert!(port.authorize(&forged, LivePermission::Read).await.is_err());
+    let mut impostor = p.clone();
+    impostor.connection = id("different");
+    assert!(port.resolve(&impostor, 1, &target).await.is_err());
+    assert!(!port.capabilities(&scope).await.unwrap().can_save_summary);
+    let mut sub = port.subscribe(&scope).await.unwrap();
+    let goal = Input::new("thread.send:queue synthetic question").unwrap();
+    let event = id("send");
+    let w = port.propose(&scope, &event, &goal).await.unwrap();
+    assert_eq!(w.state, State::NeedsConfirmation);
+    assert_eq!(w.summary.unwrap().as_str(), "synthetic question");
+    assert_eq!(
+        port.propose(&scope, &event, &goal).await.unwrap().job_id,
+        w.job_id
+    );
+    assert!(
+        port.propose(&scope, &event, &Input::new("different").unwrap())
+            .await
+            .is_err()
+    );
+    assert!(fake.turn_attempts().is_empty());
+    let request = w.request_id.unwrap();
+    let accepted = port
+        .decide(&scope, &id("approval"), &request, true)
+        .await
+        .unwrap();
+    assert_eq!(accepted.state, State::Accepted);
+    assert!(
+        port.decide(&scope, &id("duplicate"), &request, true)
+            .await
+            .is_err()
+    );
+    let rev = wait_for(&mut sub, &w.job_id, State::Running).await;
+    timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&tid).is_none() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    let queued = port
+        .propose(
+            &scope,
+            &id("queued"),
+            &Input::new("thread.send:queue another").unwrap(),
+        )
+        .await
+        .unwrap();
+    let queued = port
+        .decide(&scope, &id("queue-ok"), &queued.request_id.unwrap(), true)
+        .await
+        .unwrap();
+    assert_eq!(queued.state, State::Accepted);
+    let cancelled = port
+        .cancel(&scope, &id("queue-cancel"), &queued.job_id)
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, State::Cancelled);
+    assert!(fake.active_turn(&tid).is_some());
+    assert!(fake.emit(
+        &tid,
+        EngineEvent::RequestOpened {
+            turn_id: fake.active_turn(&tid).unwrap(),
+            key: "question".into(),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Which?".into(),
+            item: None
+        }
+    ));
+    let ask = wait_for(&mut sub, &w.job_id, State::NeedsInput).await;
+    assert!(ask > rev);
+    let request_id = running.host.store().fold(&tid).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    running
+        .host
+        .command(ClientFrame::ResolveRequest {
+            machine: None,
+            req_id: "answer".into(),
+            client_request_id: "answer".into(),
+            thread_id: tid.clone(),
+            request_id,
+            outcome: RequestOutcome::Answered,
+            text: Some("A".into()),
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    assert!(wait_for(&mut sub, &w.job_id, State::Running).await > ask);
+    port.disconnect(&p).await;
+    assert!(sub.recv().await.is_none());
+    assert!(fake.finish_turn(&tid, "Done"));
+    let next = port
+        .resolve(&principal("reconnect"), 1, &target)
+        .await
+        .unwrap();
+    let mut sub = port.subscribe(&next).await.unwrap();
+    let replay = port.propose(&next, &event, &goal).await.unwrap();
+    assert_eq!(replay.job_id, w.job_id);
+    wait_for(&mut sub, &w.job_id, State::Succeeded).await;
+    assert_eq!(fake.turn_attempts().len(), 1);
+    assert_eq!(
+        port.read(&next, LiveRead::CheckWork(w.job_id.clone()))
+            .await
+            .unwrap()
+            .state,
+        State::Succeeded
+    );
+    let pending = port.propose(&next, &id("new"), &goal).await.unwrap();
+    let changed = port.resolve(&next.principal, 2, &other).await.unwrap();
+    assert!(sub.recv().await.is_none());
+    assert_eq!(
+        port.authorize(&next, LivePermission::Decide).await,
+        Err(LiveV2Code::ScopeChanged)
+    );
+    assert!(
+        port.decide(&changed, &id("late"), &pending.request_id.unwrap(), true)
+            .await
+            .is_err()
+    );
+    assert!(
+        port.read(&changed, LiveRead::CheckWork(w.job_id))
+            .await
+            .is_err()
+    );
+    port.disconnect(&changed.principal).await;
+    drop(port);
+    running.shutdown().await;
+}
+
+#[tokio::test]
+async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    std::fs::write(cwd.path().join("example.rs"), "fn synthetic() {}").unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+        .await
+        .unwrap();
+    let port = r.speech.live_action_port().unwrap();
+    let target = create(&r, cwd.path(), "projection").await;
+    let s = port.resolve(&principal("read"), 1, &target).await.unwrap();
+    for q in [
+        "thread.list",
+        "thread.search projection",
+        "thread.read",
+        "thread.status",
+        "host.status",
+        "pull_request.list",
+        "pull_request.checks",
+        "pull_request.read",
+        "mcp_server.list",
+        "mcp_server.status absent",
+        "workspace.list",
+        "workspace.read example.rs",
+        "workspace.search example",
+        "repo.map",
+        "memory.search synthetic",
+    ] {
+        let mut w = port
+            .read(&s, LiveRead::Find(Input::new(q).unwrap()))
+            .await
+            .unwrap_or_else(|e| panic!("{q}: {e:?}"));
+        if w.state == State::Running {
+            let mut sub = port.subscribe(&s).await.unwrap();
+            wait_for(&mut sub, &w.job_id, State::Succeeded).await;
+            w = port.read(&s, LiveRead::CheckWork(w.job_id)).await.unwrap();
+        }
+        assert_eq!(w.state, State::Succeeded, "{q}");
+        assert!(w.summary.as_ref().unwrap().as_str().chars().count() <= 240);
+        if q.starts_with("workspace.read") {
+            assert!(w.summary.unwrap().as_str().contains("synthetic"))
+        }
+    }
+    for q in [
+        "workspace.read ../example.rs",
+        "workspace.read .git/config",
+        "workspace.read /etc/passwd",
+    ] {
+        assert!(
+            port.read(&s, LiveRead::Find(Input::new(q).unwrap()))
+                .await
+                .is_err()
+        )
+    }
+    assert!(fake.turn_attempts().is_empty());
+    port.disconnect(&s.principal).await;
+    r.shutdown().await;
+}

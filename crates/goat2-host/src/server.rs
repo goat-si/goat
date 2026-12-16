@@ -5,6 +5,8 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+mod live_actions;
+
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::path::Path;
@@ -621,6 +623,9 @@ async fn start_inner(
     // Host-managed speech service (wired into both the loopback HTTP router and the paired-phone
     // Pen router so paired phones can reach `/ws/speech/{session_id}` and `/api/voice/*`).
     let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());
+    speech
+        .attach_live_action_port(Arc::new(live_actions::Bridge::new(host.clone())))
+        .map_err(|_| "Live action port already installed".to_string())?;
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.scheduler().clone();
     let _ = host.set_pen_service(crate::pen_service::spawn_managed(

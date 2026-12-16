@@ -1,0 +1,279 @@
+use super::*;
+use crate::core::HostOptions;
+use crate::engine::fake::{FakeEngine, FakeScript};
+use crate::stall::StallRecorder;
+use crate::store::LaneAStore;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+async fn bridge(dir: &std::path::Path) -> (Bridge, LivePrincipal, Id) {
+    let (store, _) = LaneAStore::open(dir).unwrap();
+    let options = HostOptions::new(dir.into(), 1, "test".into(), dir.display().to_string());
+    let host = Host::open(
+        options,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let cmd = serde_json::from_value(serde_json::json!({
+        "type":"start_thread","reqId":"r","clientRequestId":"c","kind":"user","title":"Example",
+        "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":dir
+    }))
+    .unwrap();
+    let thread = host.command(cmd).await.unwrap().thread_id.unwrap();
+    let p = LivePrincipal {
+        subject: Id::new("loopback").unwrap(),
+        session: fresh(),
+        connection: fresh(),
+        epoch: fresh(),
+    };
+    (Bridge::new(host), p, Id::new(thread.as_str()).unwrap())
+}
+
+#[test]
+fn urgency_and_digest_boundaries() {
+    use notices::priority;
+    assert!(priority(State::NeedsInput) < priority(State::Failed));
+    assert!(priority(State::Failed) < priority(State::Succeeded));
+    assert!(priority(State::Succeeded) < priority(State::Running));
+    assert_ne!(
+        receipts::digest(&["a", "bc"]),
+        receipts::digest(&["ab", "c"])
+    );
+}
+
+#[tokio::test]
+async fn live_authority_revokes_queued_work_and_proposals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, mut p, t) = bridge(dir.path()).await;
+    p.subject = Id::new("phone:example").unwrap();
+    assert_eq!(b.resolve(&p, 1, &t).await, Err(Code::NotAllowed));
+    let alive = Arc::new(AtomicBool::new(true));
+    let flag = alive.clone();
+    let authority = CallerAuthority::new(move || flag.load(Ordering::Acquire));
+    let s = authority.scope(b.resolve(&p, 1, &t)).await.unwrap();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    let w = b
+        .propose(&s, &fresh(), &input("thread.launch synthetic"))
+        .await
+        .unwrap();
+    assert_eq!(w.activity, Some(Activity::ThreadDispatch));
+    alive.store(false, Ordering::Release);
+    assert!(
+        b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+            .await
+            .is_err()
+    );
+    assert!(sub.recv().await.is_none());
+    assert!(b.authorize(&s, LivePermission::Read).await.is_err());
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn expire_decline_and_cancel_are_single_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let w = b
+        .propose(&s, &fresh(), &input("screen.tab observe"))
+        .await
+        .unwrap();
+    let request = w.request_id.unwrap();
+    assert_eq!(w.activity, Some(Activity::Browser));
+    b.with_call(&s, |c| {
+        c.jobs
+            .get_mut(&w.job_id)
+            .unwrap()
+            .pending
+            .as_mut()
+            .unwrap()
+            .deadline = Instant::now();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        b.decide(&s, &fresh(), &request, true).await.unwrap().state,
+        State::Expired
+    );
+    assert!(b.decide(&s, &fresh(), &request, true).await.is_err());
+    let w = b
+        .propose(&s, &fresh(), &input("screen.phone observe"))
+        .await
+        .unwrap();
+    let key = fresh();
+    let req = w.request_id.unwrap();
+    assert_eq!(
+        b.decide(&s, &key, &req, false).await.unwrap().state,
+        State::Declined
+    );
+    assert!(b.decide(&s, &key, &req, true).await.is_err());
+    let w = b
+        .propose(&s, &fresh(), &input("task.create inspect"))
+        .await
+        .unwrap();
+    assert_eq!(
+        b.cancel(&s, &fresh(), &w.job_id).await.unwrap().state,
+        State::Cancelled
+    );
+    assert!(
+        b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+            .await
+            .is_err()
+    );
+    assert!(
+        b.propose(&s, &fresh(), &input("mcp.call unconfigured tool"))
+            .await
+            .is_err()
+    );
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_delegation_cannot_claim_success_from_the_turn_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    let w = b
+        .propose(&s, &fresh(), &input("goat_describe task.create"))
+        .await
+        .unwrap();
+    b.decide(&s, &fresh(), &w.request_id.unwrap(), true)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            if let LiveUpdate::Work(update) = sub.recv().await.unwrap() {
+                assert_ne!(update.state, State::Succeeded);
+                if update.state == State::Unknown {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    b.disconnect(&p).await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn slow_read_returns_job_and_continues_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let mut job = Job::new(&s, "thread.read", Activity::ThreadRead);
+    job.transition(State::Running, "Reading");
+    let w = b.with_call(&s, |c| c.insert(job)).unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let bridge = b.clone();
+    let scope = s.clone();
+    let key = w.job_id.clone();
+    let worker = tokio::spawn(async move {
+        rx.await.unwrap();
+        bridge.with_call(&scope, |c| {
+            let j = c.jobs.get_mut(&key).unwrap();
+            j.transition(State::Succeeded, "Read complete");
+            let result = j.work.clone();
+            c.notify();
+            Ok(result)
+        })
+    });
+    let promoted = b.fast_or_job(&s, w.clone(), worker).await.unwrap();
+    assert_eq!(promoted.state, State::Running);
+    assert_eq!(promoted.job_id, w.job_id);
+    let mut sub = b.subscribe(&s).await.unwrap();
+    tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LiveUpdate::Work(j) = sub.recv().await.unwrap()
+                && j.state == State::Succeeded
+            {
+                assert_eq!(j.job_id, w.job_id);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    b.disconnect(&p).await;
+    b.host.shutdown().await;
+}
+
+#[test]
+fn private_inference_disallows_external_mcp_delegation() {
+    let mut provider = crate::providers::ProviderInstance::default_slot("grok");
+    provider.config.insert(
+        crate::providers::settings::GROK_PRIVATE_INFERENCE.into(),
+        "true".into(),
+    );
+    assert!(dispatch::private_provider(&provider));
+    let mut provider = crate::providers::ProviderInstance::default_slot("claude");
+    provider.environment.push("CLAUDE_CODE_USE_BEDROCK".into());
+    assert!(dispatch::private_provider(&provider));
+}
+
+#[tokio::test]
+async fn confirmation_is_not_transferable_or_reusable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let mut other = p.clone();
+    other.connection = fresh();
+    other.session = fresh();
+    let other_scope = b.resolve(&other, 1, &t).await.unwrap();
+    let proposal = b
+        .propose(&s, &fresh(), &input("thread.send:queue first"))
+        .await
+        .unwrap();
+    let request = proposal.request_id.unwrap();
+    assert!(
+        b.decide(&other_scope, &fresh(), &request, true)
+            .await
+            .is_err()
+    );
+    let (a_key, c_key) = (fresh(), fresh());
+    let (a, c) = tokio::join!(
+        b.decide(&s, &a_key, &request, true),
+        b.decide(&s, &c_key, &request, true)
+    );
+    assert_ne!(a.is_ok(), c.is_ok());
+    assert_eq!(
+        b.host
+            .store()
+            .read_after(&ThreadId::new(t.as_str()), 0)
+            .unwrap()
+            .iter()
+            .filter(|l| matches!(l.event, goat2_contracts::LogEvent::InputAccepted(_)))
+            .count(),
+        1
+    );
+    b.disconnect(&p).await;
+    b.disconnect(&other).await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn disconnect_releases_board_listener_and_allows_no_stale_operations() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let hub = b.host.board().effects().clone();
+    let before = hub.listener_count();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    assert_eq!(hub.listener_count(), before + 1);
+    b.read(&s, LiveRead::Observe(t.clone())).await.unwrap();
+    assert!(b.read(&s, LiveRead::Open(fresh())).await.is_err());
+    b.disconnect(&p).await;
+    assert!(sub.recv().await.is_none());
+    assert!(b.subscribe(&s).await.is_err());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while hub.listener_count() != before {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    b.host.shutdown().await;
+}
