@@ -745,6 +745,9 @@ for (const theme of ["light", "dark"] as const) {
     const log = scroller();
     await expect.poll(() => log.scrollHeight - log.clientHeight - log.scrollTop).toBeLessThanOrEqual(24);
     act(() => {
+      // A person's scroll arrives with input (wheel, key, pointer). A bare scrollTop write in the frame after an
+      // automatic pin reads as that pin's own scroll (stickToBottom.ts) and would be ignored on a slow frame.
+      log.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
       log.scrollTop = 0;
       log.dispatchEvent(new Event("scroll"));
     });
