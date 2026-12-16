@@ -14,20 +14,6 @@ const FAST: Duration = Duration::from_millis(650);
 impl Bridge {
     pub(super) async fn project(&self, s: &LiveScope, request: LiveRead) -> LiveResult<Work> {
         let mut stop = self.with_call(s, |c| Ok(c.stop.subscribe()))?;
-        if let LiveRead::CheckWork(id) = request {
-            if !self.with_call(s, |c| Ok(c.jobs.contains_key(&id)))? {
-                let r = self
-                    .journal(id.as_str().into(), true, None)
-                    .await?
-                    .ok_or(Code::NotAllowed)?;
-                return self.recover(s, r).await;
-            }
-            self.refresh(s).await?;
-            return self.with_call(s, |c| {
-                c.expire(Instant::now());
-                Ok(c.jobs[&id].work.clone())
-            });
-        }
         let permit = self
             .reads
             .clone()
@@ -35,7 +21,39 @@ impl Bridge {
             .map_err(|_| Code::Overloaded)?;
         let bridge = self.clone();
         let scope = s.clone();
-        let mut job = Job::new(s, "thread.read", Activity::ThreadRead);
+        if let LiveRead::CheckWork(id) = request {
+            let key = id.clone();
+            let mut worker = tokio::spawn(async move {
+                let _permit = permit;
+                if !bridge.with_call(&scope, |c| Ok(c.jobs.contains_key(&key)))? {
+                    let record = bridge
+                        .journal(key.as_str().into(), true, None)
+                        .await?
+                        .ok_or(Code::NotAllowed)?;
+                    return bridge.recover(&scope, record).await;
+                }
+                bridge.refresh(&scope).await?;
+                bridge.with_call(&scope, |c| {
+                    c.expire(Instant::now());
+                    c.jobs
+                        .get(&key)
+                        .map(|j| j.work.clone())
+                        .ok_or(Code::NotAllowed)
+                })
+            });
+            return match tokio::time::timeout(FAST, &mut worker).await {
+                Ok(result) => result.map_err(|_| Code::HostOffline)?,
+                // Only expose a card after this scope acquired it. A journal
+                // lookup in progress cannot authorize an arbitrary job id.
+                Err(_) => self.with_call(s, |c| {
+                    c.jobs
+                        .get(&id)
+                        .map(|j| j.work.clone())
+                        .ok_or(Code::Overloaded)
+                }),
+            };
+        }
+        let mut job = Job::new(s, "thread.read", Activity::ThreadRead)?;
         job.transition(State::Running, "Reading");
         let id = job.work.job_id.clone();
         let initial = self.with_call(s, |c| c.insert(job))?;
@@ -50,7 +68,7 @@ impl Bridge {
                 let j = c.jobs.get_mut(&id).ok_or(Code::Revoked)?;
                 match result {
                     Ok((title, summary, links)) => {
-                        j.work.title = input(title);
+                        j.work.title = input(title)?;
                         j.work.activity = Some(match title {
                             "thread.search" | "thread.list" => Activity::ThreadSearch,
                             "thread.read" | "thread.status" => Activity::ThreadRead,
@@ -287,10 +305,7 @@ impl Bridge {
         path: &str,
         arg: &str,
     ) -> LiveResult<(&'static str, String)> {
-        let cwd = card
-            .effective_cwd
-            .clone()
-            .unwrap_or_else(|| card.engine.cwd.clone());
+        let cwd = card.resolved_cwd_option().ok_or(Code::NotAllowed)?;
         let data = self.host.options().data_dir.clone();
         let files = self.host.files();
         let (root, private) = tokio::task::spawn_blocking(move || {
@@ -414,6 +429,8 @@ pub(super) fn link(card: &ThreadCard) -> LiveResult<LiveV2Link> {
     Ok(LiveV2Link {
         kind: LiveV2LinkKind::Thread,
         target_ref: Id::new(card.id.as_str()).ok_or(Code::Limit)?,
-        label: Input::new(label).unwrap_or_else(|| input("Thread")),
+        label: Input::new(label)
+            .or_else(|| Input::new("Thread"))
+            .ok_or(Code::InvalidFrame)?,
     })
 }

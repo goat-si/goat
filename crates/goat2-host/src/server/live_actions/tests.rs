@@ -5,6 +5,13 @@ use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+fn fresh() -> Id {
+    super::fresh().unwrap()
+}
+fn input(text: &str) -> Input {
+    super::input(text).unwrap()
+}
+
 async fn bridge(dir: &std::path::Path) -> (Bridge, LivePrincipal, Id) {
     let (store, _) = LaneAStore::open(dir).unwrap();
     let options = HostOptions::new(dir.into(), 1, "test".into(), dir.display().to_string());
@@ -49,6 +56,7 @@ async fn live_authority_revokes_queued_work_and_proposals() {
     let (b, mut p, t) = bridge(dir.path()).await;
     p.subject = Id::new("phone:example").unwrap();
     assert_eq!(b.resolve(&p, 1, &t).await, Err(Code::NotAllowed));
+    p.subject = Id::new("loopback").unwrap();
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
     let authority = CallerAuthority::new(move || flag.load(Ordering::Acquire));
@@ -163,7 +171,7 @@ async fn slow_read_returns_job_and_continues_once() {
     let dir = tempfile::tempdir().unwrap();
     let (b, p, t) = bridge(dir.path()).await;
     let s = b.resolve(&p, 1, &t).await.unwrap();
-    let mut job = Job::new(&s, "thread.read", Activity::ThreadRead);
+    let mut job = Job::new(&s, "thread.read", Activity::ThreadRead).unwrap();
     job.transition(State::Running, "Reading");
     let w = b.with_call(&s, |c| c.insert(job)).unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -274,6 +282,114 @@ async fn disconnect_releases_board_listener_and_allows_no_stale_operations() {
         }
     })
     .await
+    .unwrap();
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_revocable_caller_cannot_enter_an_unfenced_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, mut p, t) = bridge(dir.path()).await;
+    p.subject = Id::new("phone:device").unwrap();
+    let s = CallerAuthority::new(|| true)
+        .scope(b.resolve(&p, 1, &t))
+        .await
+        .unwrap();
+    assert!(b.capabilities(&s).await.unwrap().work_scopes.is_empty());
+    assert!(
+        b.propose(&s, &fresh(), &input("not admitted"))
+            .await
+            .is_err()
+    );
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_followup_cannot_silently_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, _) = bridge(dir.path()).await;
+    let bot = b
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.archived_at.is_none())
+        .unwrap();
+    let s = b
+        .resolve(&p, 1, &Id::new(bot.bot_id.as_str()).unwrap())
+        .await
+        .unwrap();
+    let card = b.host.store().card(&bot.session_thread_id).unwrap();
+    assert!(goat2_host_core::bot::engine_steers(&b.host, &card));
+    assert_eq!(
+        b.propose(&s, &fresh(), &input("thread.send:queue example"))
+            .await,
+        Err(Code::NotAllowed)
+    );
+    let w = b.propose(&s, &fresh(), &input("example")).await.unwrap();
+    assert_eq!(w.title.as_str(), "thread.send:steer");
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn uncertain_receipts_and_overflow_are_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let make = |seq| {
+        let j = Job::new(&s, "thread.send", Activity::ThreadSend).unwrap();
+        let r = receipts::Record {
+            job: j.work.job_id.clone(),
+            key: format!("key-{seq}"),
+            args: receipts::digest(&["task"]),
+            delivery: receipts::digest(&["followup", "task"]),
+            target: t.as_str().into(),
+            delegated: false,
+            after: seq,
+        };
+        (j, r)
+    };
+    let (mut old, r) = make(1);
+    old.acknowledge(
+        r,
+        Err(crate::api::command_error(
+            crate::api::Reason::UnknownOutcome,
+            "lost reply",
+        )),
+    );
+    assert_eq!(old.work.state, State::Unknown);
+    let (mut recent, r) = make(8);
+    recent.acknowledge(
+        r,
+        Ok(goat2_contracts::CommandValue {
+            input_id: Some(goat2_contracts::InputId::new("later")),
+            ..Default::default()
+        }),
+    );
+    b.with_call(&s, |call| {
+        let a = call.insert(old)?;
+        let b = call.insert(recent)?;
+        call.isolate(1);
+        assert!(
+            call.jobs[&a.job_id]
+                .work
+                .summary
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .contains("limit")
+        );
+        assert_eq!(call.jobs[&b.job_id].work.state, State::Accepted);
+        let line = goat2_contracts::LogLine::new(
+            9,
+            "2026-12-17T00:00:00Z",
+            serde_json::from_value(
+                serde_json::json!({"type":"run.finished","runId":"other","outcome":"completed"}),
+            )
+            .unwrap(),
+        );
+        assert!(!call.missed(&line));
+        Ok(())
+    })
     .unwrap();
     b.host.shutdown().await;
 }

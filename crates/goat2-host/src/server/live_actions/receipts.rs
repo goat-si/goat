@@ -20,6 +20,7 @@ pub(super) struct Record {
     pub job: Id,
     pub key: String,
     pub args: String,
+    pub delivery: String,
     pub target: String,
     pub delegated: bool,
     pub after: u64,
@@ -54,27 +55,28 @@ impl Bridge {
                 "CREATE TABLE IF NOT EXISTS sends (
                     event TEXT PRIMARY KEY, job TEXT UNIQUE NOT NULL,
                     args TEXT NOT NULL, target TEXT NOT NULL,
-                    delegated INTEGER NOT NULL, start_seq INTEGER NOT NULL
+                    delegated INTEGER NOT NULL, start_seq INTEGER NOT NULL, delivery TEXT NOT NULL
                 )",
             )?;
             if let Some(r) = insert {
                 let start = i64::try_from(r.after).map_err(|_| rusqlite::Error::InvalidQuery)?;
                 db.execute(
-                    "INSERT INTO sends (event, job, args, target, delegated, start_seq)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![r.key, r.job.as_str(), r.args, r.target, r.delegated, start],
+                    "INSERT INTO sends (event, job, args, target, delegated, start_seq, delivery)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![r.key, r.job.as_str(), r.args, r.target, r.delegated, start,r.delivery],
                 )?;
             }
             let query = if by_job {
-                "SELECT event, job, args, target, delegated, start_seq FROM sends WHERE job=?1"
+                "SELECT event, job, args, target, delegated, start_seq, delivery FROM sends WHERE job=?1"
             } else {
-                "SELECT event, job, args, target, delegated, start_seq FROM sends WHERE event=?1"
+                "SELECT event, job, args, target, delegated, start_seq, delivery FROM sends WHERE event=?1"
             };
             db.query_row(query, [key], |row| {
                 Ok(Record {
                     key: row.get(0)?,
                     job: Id::new(row.get::<_, String>(1)?).ok_or(rusqlite::Error::InvalidQuery)?,
                     args: row.get(2)?,
+                    delivery: row.get(6)?,
                     target: row.get(3)?,
                     delegated: row.get(4)?,
                     after: u64::try_from(row.get::<_, i64>(5)?)
@@ -96,7 +98,7 @@ impl Bridge {
             if let Some(j) = c.jobs.get(&r.job) {
                 return Ok(j.work.clone());
             }
-            let mut job = Job::new(s, "thread.send", Activity::ThreadSend);
+            let mut job = Job::new(s, "thread.send", Activity::ThreadSend)?;
             job.work.job_id = r.job.clone();
             job.transition(State::Unknown, "Checking delivery");
             job.receipt = Some(Receipt::new(r.clone()));
@@ -112,34 +114,47 @@ impl Bridge {
     }
 
     pub(super) async fn refresh(&self, s: &LiveScope) -> LiveResult<()> {
-        let start = self.with_call(s, |c| {
-            Ok(c.jobs
-                .values()
-                .filter_map(|j| j.receipt.as_ref())
-                .filter(|r| !r.done)
-                .map(|r| r.cursor)
-                .min())
-        })?;
-        let Some(start) = start else { return Ok(()) };
-        let store = self.host.store().clone();
-        let id = ThreadId::new(s.target.as_str());
-        // Bound catch-up by bytes as well as event count. Never fold a partial
-        // tail as if it proved delivery.
-        let lines = tokio::task::spawn_blocking(move || {
-            store.read_after_bounded(&id, start, 4096, 8 * 1024 * 1024)
-        })
-        .await
-        .map_err(|_| Code::HostOffline)?
-        .map_err(|_| Code::HostOffline)?;
-        let crate::store::ReadAfterBounded::Lines(lines) = lines else {
-            return Err(Code::Limit);
-        };
-        self.with_call(s, |c| {
-            for line in &lines {
-                c.line(line);
+        loop {
+            let start = self.with_call(s, |c| {
+                Ok(c.jobs
+                    .values()
+                    .filter_map(|j| j.receipt.as_ref())
+                    .filter(|r| !r.done)
+                    .map(|r| r.cursor)
+                    .min())
+            })?;
+            let Some(start) = start else { return Ok(()) };
+            let store = self.host.store().clone();
+            let id = ThreadId::new(s.target.as_str());
+            let (lines, fold) = tokio::task::spawn_blocking(move || {
+                let lines = store.read_after_bounded(&id, start, 4096, 8 * 1024 * 1024)?;
+                store.fold_checked(&id).map(|fold| (lines, fold))
+            })
+            .await
+            .map_err(|_| Code::HostOffline)?
+            .map_err(|_| Code::HostOffline)?;
+            match lines {
+                crate::store::ReadAfterBounded::Exceeded => {
+                    // Isolate only the cursors that exceeded the budget. A
+                    // large backlog must not stall newer sends on this call.
+                    self.with_call(s, |c| {
+                        c.isolate(start);
+                        Ok(())
+                    })?;
+                }
+                crate::store::ReadAfterBounded::Lines(lines) => {
+                    return self.with_call(s, |c| {
+                        for line in &lines {
+                            c.line(line)?;
+                        }
+                        if let Some(fold) = fold {
+                            c.blocked_queue(&fold);
+                        }
+                        Ok(())
+                    });
+                }
             }
-            Ok(())
-        })
+        }
     }
 }
 
@@ -162,6 +177,15 @@ impl Receipt {
         }
     }
 
+    pub fn matches_queue(&self, row: &goat2_contracts::QueuedInput) -> bool {
+        !self.done
+            && Some(&row.input_id) == self.input.as_ref()
+            && digest(&[row.mode.as_str(), &row.text]) == self.record.delivery
+            && row.attachments.is_empty()
+            && row.context_records.is_empty()
+            && row.model_override.is_none()
+    }
+
     fn feed(&mut self, id: &ThreadId, line: &LogLine) -> Option<(State, &'static str)> {
         if self.done || line.seq <= self.cursor {
             return None;
@@ -170,7 +194,7 @@ impl Receipt {
         if let LogEvent::InputAccepted(a) = &line.event
             && a.client_request_id == self.record.command()
         {
-            if digest(&[a.mode.as_str(), &a.text]) != self.record.args
+            if digest(&[a.mode.as_str(), &a.text]) != self.record.delivery
                 || self.input.as_ref().is_some_and(|i| i != &a.input_id)
             {
                 self.done = true;
@@ -233,13 +257,57 @@ impl Receipt {
     }
 }
 impl Call {
+    pub(super) fn isolate(&mut self, start: u64) {
+        let mut changed = false;
+        for j in self.jobs.values_mut() {
+            if let Some(r) = &mut j.receipt
+                && !r.done
+                && r.cursor == start
+            {
+                r.done = true;
+                j.transition(
+                    State::Unknown,
+                    "History exceeds the Live replay limit. Check the thread.",
+                );
+                j.work.actions.push(Action::Open);
+                changed = true;
+            }
+        }
+        if changed {
+            self.notify()
+        }
+    }
+
+    // The accepted input can be behind a question opened before our log
+    // cursor. Query the current fold, never copy the question into Live.
+    fn blocked_queue(&mut self, fold: &goat2_contracts::Fold) {
+        if fold.open_requests.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for j in self.jobs.values_mut() {
+            if j.work.state == State::Accepted
+                && j.receipt
+                    .as_ref()
+                    .is_some_and(|r| fold.queued_inputs.iter().any(|q| r.matches_queue(q)))
+            {
+                j.transition(State::NeedsInput, "Answer in thread");
+                j.work.actions = vec![Action::Open, Action::Cancel];
+                changed = true;
+            }
+        }
+        if changed {
+            self.notify()
+        }
+    }
+
     pub(super) fn missed(&self, line: &LogLine) -> bool {
         self.jobs
             .values()
             .filter_map(|j| j.receipt.as_ref())
             .any(|r| !r.done && line.seq > r.cursor + 1)
     }
-    pub(super) fn line(&mut self, line: &LogLine) {
+    pub(super) fn line(&mut self, line: &LogLine) -> LiveResult<()> {
         let id = ThreadId::new(self.scope.target.as_str());
         let mut changed = false;
         for j in self.jobs.values_mut() {
@@ -264,7 +332,7 @@ impl Call {
                 j.work.links = vec![LiveV2Link {
                     kind: LiveV2LinkKind::Thread,
                     target_ref: self.scope.target.clone(),
-                    label: input("Thread"),
+                    label: input("Thread")?,
                 }];
                 changed = true;
             }
@@ -272,5 +340,6 @@ impl Call {
         if changed {
             self.notify()
         }
+        Ok(())
     }
 }

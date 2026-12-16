@@ -25,11 +25,11 @@ use goat2_host_mesh::caller_authority::{self, CallerAuthority};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
-fn fresh() -> Id {
-    Id::new(Uuid::new_v4().to_string()).expect("uuid fits")
+fn fresh() -> LiveResult<Id> {
+    Id::new(Uuid::new_v4().to_string()).ok_or(Code::Limit)
 }
-fn input(s: &str) -> Input {
-    Input::new(s).expect("static label")
+fn input(s: &str) -> LiveResult<Input> {
+    Input::new(s).ok_or(Code::InvalidFrame)
 }
 fn short(s: &str) -> Option<LiveV2Text> {
     LiveV2Text::new(
@@ -71,14 +71,14 @@ struct Job {
 }
 
 impl Job {
-    fn new(scope: &LiveScope, title: &str, activity: Activity) -> Self {
-        Self {
+    fn new(scope: &LiveScope, title: &str, activity: Activity) -> LiveResult<Self> {
+        Ok(Self {
             work: Work {
-                job_id: fresh(),
+                job_id: fresh()?,
                 revision: 1,
                 state: State::Proposed,
                 target_ref: scope.target.clone(),
-                title: input(title),
+                title: input(title)?,
                 activity: Some(activity),
                 summary: None,
                 links: vec![],
@@ -90,7 +90,7 @@ impl Job {
             pending: None,
             receipt: None,
             announced: 0,
-        }
+        })
     }
     fn transition(&mut self, state: State, summary: &str) {
         self.work.revision = self.work.revision.saturating_add(1);
@@ -139,6 +139,12 @@ impl LiveActionPort for Bridge {
     async fn authorize(&self, s: &LiveScope, op: LivePermission) -> LiveResult<()> {
         self.with_call(s, |_| match op {
             LivePermission::SaveSummary => Err(Code::NotAllowed),
+            // UI SendInput cannot recheck a phone grant at mailbox append.
+            LivePermission::Propose | LivePermission::Decide | LivePermission::Cancel
+                if s.principal.subject.as_str() != "loopback" =>
+            {
+                Err(Code::NotAllowed)
+            }
             _ => Ok(()),
         })
     }
@@ -148,7 +154,11 @@ impl LiveActionPort for Bridge {
                 can_type: true,
                 can_save_summary: false,
                 playback_feedback: false,
-                work_scopes: vec![s.kind],
+                work_scopes: if s.principal.subject.as_str() == "loopback" {
+                    vec![s.kind]
+                } else {
+                    vec![]
+                },
                 observations: vec![LiveV2Observation::Thread],
             })
         })
@@ -157,6 +167,7 @@ impl LiveActionPort for Bridge {
         self.project(s, r).await
     }
     async fn propose(&self, s: &LiveScope, event: &Id, goal: &Input) -> LiveResult<Work> {
+        self.authorize(s, LivePermission::Propose).await?;
         self.prepare(s, event, goal).await
     }
     async fn decide(
@@ -166,9 +177,11 @@ impl LiveActionPort for Bridge {
         request: &Id,
         approve: bool,
     ) -> LiveResult<Work> {
+        self.authorize(s, LivePermission::Decide).await?;
         self.confirm(s, event, request, approve).await
     }
     async fn cancel(&self, s: &LiveScope, event: &Id, job: &Id) -> LiveResult<Work> {
+        self.authorize(s, LivePermission::Cancel).await?;
         self.cancel_job(s, event, job).await
     }
     async fn subscribe(&self, s: &LiveScope) -> LiveResult<LiveSubscription> {

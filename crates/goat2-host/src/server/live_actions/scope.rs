@@ -78,7 +78,7 @@ impl Bridge {
         let binding = Binding {
             epoch: card.epoch.clone(),
             owner,
-            cwd: card.effective_cwd.clone().unwrap_or_default(),
+            cwd: card.resolved_cwd().to_owned(),
             engine: card.engine.clone(),
         };
         Ok((card, kind, binding))

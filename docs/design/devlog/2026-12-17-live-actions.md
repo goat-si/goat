@@ -64,7 +64,7 @@ use the bound workspace. Memory searches are scoped to the thread.
 Expensive reads return the running card after a 650 ms foreground budget.
 PR 1 has no standalone read wire frame. Transport routing is PR 2's boundary.
 
-A plain goal queues a message. An explicit `thread.send:steer` or
+A plain goal queues a message on a user thread. Bots use their engine’s delivery mode. An explicit `thread.send:steer` or
 `thread.send:queue` selects delivery. The full reviewed message must fit
 five lines and 240 characters. Delegations such as `task.create`,
 `thread.launch`, board, screen, GOAT tools or `mcp.call <server> <tool> …`
@@ -82,3 +82,27 @@ when rolling forward to preserve deduplication.
 NOT RUN: live provider, device, screen, external service and cross-OS trials.
 These require the other lanes or a configured operator session. The PR records
 the final head checks and review.
+
+## Corrections after ac01087791eea07c9b82f29399f07413f7543654
+
+The independent review identified six blocking cases. On this head the
+phone-write and bot-mode tests first failed, and the queue integration
+test reproduced both cancellation of edited text and a missed earlier
+question. After the changes 11 unit tests and 4 integration tests passed.
+
+- Phone scope permits observations only. The host command admission path
+  lacks a live device check at append. The bridge refuses phone proposals,
+  decisions and cancellation and advertises no phone work scopes.
+- Bot dispatch uses the host's mode resolver and refuses an explicit mode
+  the bot would change. The request key and delivered payload are checked
+  separately. Cancellation validates the queued payload before submitting
+  its revision to the host.
+- The fold supplies questions already blocking the queue at admission.
+  Recovery isolates an oversized cursor and continues with newer inputs.
+  A lost host response stays unknown. CheckWork uses the foreground budget.
+  Only an observed thread triggers board resynchronization.
+- The extra ratchet run found two production assertions, a raw working
+  directory lookup and the host facade line budget. The first two now
+  propagate errors and use the thread workspace resolver. The facade was
+  at the 14,339-line ceiling before this addition. Its ceiling and crate
+  boundaries are outside the assigned paths. No ceiling was changed.

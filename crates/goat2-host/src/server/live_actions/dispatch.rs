@@ -56,6 +56,13 @@ impl Call {
 }
 
 impl Bridge {
+    fn bot_mode(&self, s: &LiveScope) -> LiveResult<InputMode> {
+        let card = self.target(&s.selected)?.0;
+        let steers = goat2_host_core::bot::engine_steers(&self.host, &card);
+        goat2_host_core::bot::input_mode(steers, &card, &goat2_contracts::InputSource::User, None)
+            .ok_or(Code::NotAllowed)
+    }
+
     fn check_worker(&self, s: &LiveScope, goal: &str) -> LiveResult<()> {
         let (path, activity, _, delegated) = route(goal);
         if !delegated {
@@ -114,9 +121,20 @@ impl Bridge {
         {
             return Err(Code::InvalidFrame);
         }
-        let (title, activity, mode, delegated) = route(goal);
-        if title == "thread.send:steer" && s.kind == Kind::Bot {
-            return Err(Code::NotAllowed);
+        let (mut title, activity, mut mode, delegated) = route(goal);
+        let requested = mode.clone();
+        if s.kind == Kind::Bot {
+            mode = self.bot_mode(s)?;
+            if matches!(
+                goal.split_whitespace().next(),
+                Some("thread.send:queue" | "thread.send:steer")
+            ) && mode != requested
+            {
+                return Err(Code::NotAllowed);
+            }
+            if !delegated && mode == InputMode::Steer {
+                title = "thread.send:steer";
+            }
         }
         let text = if matches!(
             goal.split_whitespace().next(),
@@ -130,7 +148,8 @@ impl Bridge {
             return Err(Code::InvalidFrame);
         }
         let key = digest(&[s.principal.subject.as_str(), event.as_str()]);
-        let args = digest(&[mode.as_str(), text]);
+        let args = digest(&[goal]);
+        let delivery = digest(&[mode.as_str(), text]);
         let target = self.with_call(s, |c| Ok(Record::target(s, &c.binding.epoch)))?;
         if let Some(old) = self.journal(key.clone(), false, None).await? {
             if old.args != args || old.target != target || old.delegated != delegated {
@@ -146,10 +165,10 @@ impl Bridge {
             if let Some(old) = c.prior(event, &fingerprint)? {
                 return Ok(old);
             }
-            let mut j = Job::new(s, title, activity);
+            let mut j = Job::new(s, title, activity)?;
             let job = j.work.job_id.clone();
             j.transition(State::NeedsConfirmation, text);
-            j.work.request_id = Some(fresh());
+            j.work.request_id = Some(fresh()?);
             j.work.actions = vec![Action::Approve, Action::Decline];
             j.work.links.push(label);
             j.pending = Some(Proposal {
@@ -159,6 +178,7 @@ impl Bridge {
                 record: Record {
                     key,
                     args,
+                    delivery,
                     job: job.clone(),
                     target,
                     delegated,
@@ -254,10 +274,13 @@ impl Bridge {
             }
             Ok((c.binding.owner.clone(), c.authority.clone()))
         })?;
+        if s.kind == Kind::Bot && self.bot_mode(s)? != p.mode {
+            return Err(Code::NotAllowed);
+        }
         let command = ClientFrame::SendInput {
             machine: None,
             context_records: None,
-            req_id: fresh().as_str().to_owned(),
+            req_id: Uuid::new_v4().to_string(),
             client_request_id: r.command(),
             thread_id: ThreadId::new(s.target.as_str()),
             text: p.text,
@@ -273,17 +296,7 @@ impl Bridge {
         };
         self.with_call(s, |c| {
             let j = c.jobs.get_mut(&r.job).ok_or(Code::Revoked)?;
-            let mut receipt = Receipt::new(r);
-            match reply {
-                Ok(v) if v.input_id.is_some() => {
-                    receipt.input = v.input_id;
-                    j.transition(State::Accepted, "Message accepted");
-                    j.work.actions = vec![Action::Open, Action::Cancel];
-                }
-                Ok(_) => j.transition(State::Unknown, "Checking delivery"),
-                Err(_) => j.transition(State::Failed, "Host refused the message"),
-            }
-            j.receipt = Some(receipt);
+            j.acknowledge(r, reply);
             let work = j.work.clone();
             c.notify();
             Ok(work)
@@ -300,7 +313,7 @@ impl Bridge {
             let queued = if j.pending.take().is_some() {
                 j.transition(State::Cancelled, "Proposal cancelled");
                 None
-            } else if j.work.state == State::Accepted {
+            } else if matches!(j.work.state, State::Accepted | State::NeedsInput) {
                 Some(
                     j.receipt
                         .as_ref()
@@ -323,17 +336,29 @@ impl Bridge {
             .host
             .queue_snapshot(&thread_id)
             .ok_or(Code::NotAllowed)?;
-        if !queue.queued_inputs.iter().any(|q| q.input_id == input_id) {
-            return Err(Code::NotAllowed);
-        }
-        let authority = self.with_call(s, |c| Ok(c.authority.clone()))?;
+        let row = queue
+            .queued_inputs
+            .iter()
+            .find(|q| q.input_id == input_id)
+            .ok_or(Code::NotAllowed)?;
+        let authority = self.with_call(s, |c| {
+            let receipt = c
+                .jobs
+                .get(job)
+                .and_then(|j| j.receipt.as_ref())
+                .ok_or(Code::NotAllowed)?;
+            if !receipt.matches_queue(row) {
+                return Err(Code::NotAllowed);
+            }
+            Ok(c.authority.clone())
+        })?;
         let command = ClientFrame::CancelQueued {
             thread_id,
             machine: None,
             input_id,
             expected_queue_revision: Some(queue.queue_revision),
             client_request_id: format!("live-cancel-{}", job.as_str()),
-            req_id: fresh().as_str().into(),
+            req_id: Uuid::new_v4().to_string(),
         };
         match authority {
             Some(a) => a.scope(self.host.command(command)).await,
@@ -353,4 +378,23 @@ pub(super) fn private_provider(p: &crate::providers::ProviderInstance) -> bool {
             .iter()
             .chain(&p.sign_in_environment)
             .any(|k| k == "CLAUDE_CODE_USE_BEDROCK")
+}
+
+impl Job {
+    pub(super) fn acknowledge(&mut self, r: Record, reply: crate::api::CommandReply) {
+        let mut receipt = Receipt::new(r);
+        match reply {
+            Ok(v) if v.input_id.is_some() => {
+                receipt.input = v.input_id;
+                self.transition(State::Accepted, "Message accepted");
+                self.work.actions = vec![Action::Open, Action::Cancel];
+            }
+            Ok(_) => self.transition(State::Unknown, "Checking delivery"),
+            Err(e) if e.code == goat2_contracts::AgentSurfaceErrorCode::UnknownOutcome => {
+                self.transition(State::Unknown, "Checking delivery")
+            }
+            Err(_) => self.transition(State::Failed, "Host refused the message"),
+        }
+        self.receipt = Some(receipt);
+    }
 }

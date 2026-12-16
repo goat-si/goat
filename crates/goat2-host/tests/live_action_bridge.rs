@@ -293,3 +293,93 @@ async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
     port.disconnect(&s.principal).await;
     r.shutdown().await;
 }
+
+#[tokio::test]
+async fn queued_send_sees_prior_question_and_rejects_edited_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    }));
+    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+        .await
+        .unwrap();
+    let port = r.speech.live_action_port().unwrap();
+    let target = create(&r, cwd.path(), "blocked").await;
+    let tid = ThreadId::new(target.as_str());
+    let scope = port
+        .resolve(&principal("blocked"), 1, &target)
+        .await
+        .unwrap();
+    let send = async |key: &str| {
+        let w = port
+            .propose(&scope, &id(key), &Input::new(key).unwrap())
+            .await
+            .unwrap();
+        port.decide(
+            &scope,
+            &id(&format!("ok-{key}")),
+            &w.request_id.unwrap(),
+            true,
+        )
+        .await
+        .unwrap()
+    };
+    send("first").await;
+    timeout(Duration::from_secs(10), async {
+        while fake.active_turn(&tid).is_none() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    assert!(fake.emit(
+        &tid,
+        EngineEvent::RequestOpened {
+            turn_id: fake.active_turn(&tid).unwrap(),
+            key: "blocking".into(),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Which?".into(),
+            item: None
+        }
+    ));
+    timeout(Duration::from_secs(10), async {
+        while r.host.store().fold(&tid).unwrap().open_requests.is_empty() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    let queued = send("second").await;
+    let blocked = port
+        .read(&scope, LiveRead::CheckWork(queued.job_id.clone()))
+        .await
+        .unwrap();
+    let row = r.host.queue_snapshot(&tid).unwrap().queued_inputs.remove(0);
+    r.host
+        .command(ClientFrame::EditQueued {
+            machine: None,
+            thread_id: tid.clone(),
+            req_id: "edit".into(),
+            client_request_id: "edit".into(),
+            input_id: row.input_id,
+            text: "edited".into(),
+            expected_queue_revision: None,
+        })
+        .await
+        .unwrap();
+    assert!(
+        port.cancel(&scope, &id("cancel"), &queued.job_id)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        r.host.queue_snapshot(&tid).unwrap().queued_inputs[0].text,
+        "edited"
+    );
+    assert_eq!(blocked.state, State::NeedsInput);
+    port.disconnect(&scope.principal).await;
+    r.shutdown().await;
+}

@@ -43,8 +43,10 @@ pub(super) fn priority(state: State) -> u8 {
 }
 
 impl Call {
-    fn flush(&mut self) {
-        let Some(tx) = &self.updates else { return };
+    fn flush(&mut self) -> LiveResult<()> {
+        let Some(tx) = &self.updates else {
+            return Ok(());
+        };
         let mut pending = self
             .jobs
             .values_mut()
@@ -60,24 +62,27 @@ impl Call {
             };
             let count = if notice.is_some() { 2 } else { 1 };
             if tx.capacity() < count {
-                return;
+                return Ok(());
             }
-            j.work.notice_id = notice.map(|_| fresh());
+            if notice.is_some() && j.work.notice_id.is_none() {
+                j.work.notice_id = Some(fresh()?);
+            }
             if tx.try_send(LiveUpdate::Work(j.work.clone())).is_err() {
-                return;
+                return Ok(());
             }
             if let (Some(text), Some(id)) = (notice, &j.work.notice_id) {
                 let notice = LiveV2Notice {
                     job_id: j.work.job_id.clone(),
                     notice_id: id.clone(),
-                    text: input(text),
+                    text: input(text)?,
                 };
                 if tx.try_send(LiveUpdate::Notice(notice)).is_err() {
-                    return;
+                    return Ok(());
                 }
             }
             j.announced = j.work.revision;
         }
+        Ok(())
     }
 }
 impl Bridge {
@@ -119,8 +124,7 @@ impl Bridge {
                             return Err(Code::Disconnected);
                         }
                         c.expire(Instant::now());
-                        c.flush();
-                        Ok(())
+                        c.flush()
                     })
                     .is_err()
                 {
@@ -135,15 +139,24 @@ impl Bridge {
                         refresh = true;
                     },
                     result = posts.changed() => {
-                        if result.is_err() || bridge.resync(&s).is_err() { break }
+                        if result.is_err() { break }
+                        match bridge.with_call(&s,|c|Ok(c.observing)) {
+                            Ok(true) => if bridge.resync(&s).is_err() { break },
+                            Ok(false) => {},
+                            Err(_) => break,
+                        }
                     },
                     line = lines.recv() => match line {
                         Ok(ThreadLive::Line(line)) => {
                             let result = bridge.with_call(&s, |c| {
-                                if c.missed(&line) {
+                                // A question can belong to the earlier turn blocking a
+                                // queued input, outside the receipt's replay window.
+                                if c.missed(&line) || matches!(line.event,
+                                    goat2_contracts::LogEvent::RequestOpened(_) |
+                                    goat2_contracts::LogEvent::RequestResolved(_)) {
                                     refresh = true;
                                 } else {
-                                    c.line(&line);
+                                    c.line(&line)?;
                                 }
                                 Ok(c.observing && observation_changed(&line.event))
                             });
