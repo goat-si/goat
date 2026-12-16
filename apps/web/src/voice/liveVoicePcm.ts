@@ -17,7 +17,7 @@ export function decodePcm16(buffer: ArrayBuffer): Float32Array<ArrayBuffer> {
 export interface LivePcmPlayer {
   /** Queues one chunk of the given output generation. Chunks of a cut generation are dropped. */
   enqueue(buffer: ArrayBuffer, generation: string): void;
-  /** Stops everything queued and refuses the rest of that generation. */
+  /** Stops what is queued of that generation and refuses the rest of it. Other generations keep playing. */
   cut(generation: string): void;
   /** Milliseconds of that generation that reached the speaker. */
   heardMs(generation: string): number;
@@ -41,7 +41,7 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
   }
   const gainNode = ctx.createGain();
   gainNode.connect(ctx.destination);
-  const active = new Set<AudioBufferSourceNode>();
+  const active = new Map<AudioBufferSourceNode, string>();
   const clocks = new Map<string, GenerationClock>();
   const cutGenerations = new Set<string>();
   let nextTime = 0;
@@ -67,7 +67,7 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
         const oldest = clocks.keys().next().value;
         if (oldest !== undefined && oldest !== generation) clocks.delete(oldest);
       }
-      active.add(source);
+      active.set(source, generation);
       source.onended = () => active.delete(source);
       source.start(startAt);
     },
@@ -79,15 +79,16 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
         const oldest = cutGenerations.values().next().value;
         if (oldest !== undefined) cutGenerations.delete(oldest);
       }
-      for (const source of active) {
+      for (const [source, owner] of active) {
+        if (owner !== generation) continue;
+        active.delete(source);
         try {
           source.stop();
         } catch {
           // Already ended.
         }
       }
-      active.clear();
-      nextTime = 0;
+      if (active.size === 0) nextTime = 0;
     },
     heardMs(generation) {
       const clock = clocks.get(generation);
@@ -100,7 +101,7 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
       gainNode.gain.linearRampToValueAtTime(gain, now + Math.max(0, rampSeconds));
     },
     close() {
-      for (const source of active) {
+      for (const source of active.keys()) {
         try {
           source.stop();
         } catch {

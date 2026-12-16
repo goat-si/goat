@@ -332,11 +332,10 @@ describe("Live captions, barge-in audio and a dropped socket", () => {
   }
   const emit = async (socket: FakeSocket, event: object) => {
     act(() => socket.emit({ sessionId: "live-byos-1", ...event }));
-    // The transcript commits to React at most every 50 ms.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
+    await tick();
   };
+  // The transcript commits to React at most every 50 ms: wait for the text, never for a fixed time.
+  const shows = (text: string) => vi.waitFor(() => expect(captions()).toContain(text));
   const captions = () => host.querySelector("[data-live-voice-captions]")?.textContent ?? "";
 
   it("appends Codex deltas into one caption and keeps every word", async () => {
@@ -344,9 +343,9 @@ describe("Live captions, barge-in audio and a dropped socket", () => {
     for (const delta of ["one", " two", " three."]) {
       await emit(socket, { type: "transcript_delta", turnId: 1, role: "assistant", delta });
     }
-    expect(captions()).toContain("one two three.");
+    await shows("one two three.");
     await emit(socket, { type: "transcript_done", turnId: 1, role: "assistant", text: "one two three." });
-    expect(captions()).toContain("one two three.");
+    await shows("one two three.");
   });
 
   it("plays the next reply at full volume after a barge-in cut", async () => {
@@ -366,16 +365,14 @@ describe("Live captions, barge-in audio and a dropped socket", () => {
   it("keeps the conversation on screen when the event socket drops", async () => {
     const socket = await startByos();
     await emit(socket, { type: "transcript_done", turnId: 1, role: "user", text: "What failed in CI?" });
+    await shows("What failed in CI?");
     act(() => socket.onclose?.());
     await tick();
     expect(captions()).toContain("What failed in CI?");
     // One automatic reconnect on the same target; the call was never idle in between.
     expect(getLiveVoiceSnapshot().state).not.toBe("idle");
     expect(FakeSocket.instances.length).toBe(2);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-    });
-    expect(host.querySelector("[data-live-marker='reconnected']")).not.toBeNull();
+    await vi.waitFor(() => expect(host.querySelector("[data-live-marker='reconnected']")).not.toBeNull());
   });
 });
 

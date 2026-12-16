@@ -29,6 +29,7 @@
   "settings.voice.live.transportByos": "Codex WebRTC V3 (BYOS)",
   "settings.voice.live.transportComposable": "组合管线（本地免手动转写）",
   "settings.voice.live.transportDescription": "线程实时与 Bot 实时会话的首选传输管线。",
+  "settings.voice.live.transportGemini": "Gemini Live（Google API 密钥，计费）",
   "settings.voice.live.transportLabel": "实时语音传输",
   "settings.voice.live.voiceDescription": "实时会话默认请求的输出音色。",
   "settings.voice.live.voiceLabel": "实时输出音色",

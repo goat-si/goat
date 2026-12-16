@@ -18,6 +18,7 @@
   "liveVoiceOrb.close": "Schließen",
   "liveVoiceOrb.collapse": "Verkleinern",
   "liveVoiceOrb.connectionApiKey": "Verbindung: API-Schlüssel. Die Nutzung wird über den Schlüssel abgerechnet.",
+  "liveVoiceOrb.connectionGemini": "Verbindung: Gemini-API-Schlüssel. Die Nutzung wird über den Schlüssel abgerechnet.",
   "liveVoiceOrb.connectionLocal": "Verbindung: dieser Computer",
   "liveVoiceOrb.connectionSignIn": "Verbindung: ChatGPT-Anmeldung",
   "liveVoiceOrb.cutMarker": "unterbrochen",

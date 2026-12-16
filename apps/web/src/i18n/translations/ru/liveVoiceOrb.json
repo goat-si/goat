@@ -18,6 +18,7 @@
   "liveVoiceOrb.close": "Закрыть",
   "liveVoiceOrb.collapse": "Свернуть",
   "liveVoiceOrb.connectionApiKey": "Подключение: ключ API. Использование оплачивается по ключу.",
+  "liveVoiceOrb.connectionGemini": "Подключение: ключ API Gemini. Использование оплачивается по ключу.",
   "liveVoiceOrb.connectionLocal": "Подключение: этот компьютер",
   "liveVoiceOrb.connectionSignIn": "Подключение: вход через ChatGPT",
   "liveVoiceOrb.cutMarker": "прервано",

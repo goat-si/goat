@@ -6,6 +6,7 @@ import { observeResize } from "../lib/observeResize.ts";
 export const STICK_THRESHOLD_PX = 24;
 export const RETURN_ON_SPEECH_IDLE_MS = 3_000;
 const OWN_ACTION_MS = 400;
+const MAX_SMOOTH_FRAMES = 40;
 
 /** Whether a scroll position counts as "at the end". */
 export function isAtEnd(scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
@@ -42,10 +43,13 @@ export function createStickToBottom(
       scroller.scrollTop = scroller.scrollHeight;
     }
     if (clearFlag !== null) cancelAnimationFrame(clearFlag);
-    // A smooth pin fires scroll events for a few frames; they must not read as the person scrolling.
+    // A smooth pin fires scroll events for a few frames; they must not read as the person scrolling. The wait
+    // is bounded, and any input of the person ends it at once (onAction).
+    let frames = 0;
     const release = () => {
       clearFlag = null;
-      if (smooth && !isAtEnd(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight) && following) {
+      frames += 1;
+      if (smooth && programmatic && frames < MAX_SMOOTH_FRAMES && !isAtEnd(scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight) && following) {
         clearFlag = requestAnimationFrame(release);
         return;
       }
@@ -68,9 +72,13 @@ export function createStickToBottom(
   let lastActionMs = Number.NEGATIVE_INFINITY;
   const onAction = () => {
     lastActionMs = performance.now();
+    // The person took over: a smooth pin still on its way no longer hides their scrolling.
+    programmatic = false;
   };
   scroller.addEventListener("pointerdown", onAction, { passive: true });
   scroller.addEventListener("keydown", onAction, { passive: true });
+  scroller.addEventListener("wheel", onAction, { passive: true });
+  scroller.addEventListener("touchstart", onAction, { passive: true });
 
   const stopObserving = observeResize(content, () => {
     const height = content.scrollHeight;
@@ -111,6 +119,8 @@ export function createStickToBottom(
       scroller.removeEventListener("scroll", onScroll);
     scroller.removeEventListener("pointerdown", onAction);
     scroller.removeEventListener("keydown", onAction);
+    scroller.removeEventListener("wheel", onAction);
+    scroller.removeEventListener("touchstart", onAction);
       stopObserving();
       if (clearFlag !== null) cancelAnimationFrame(clearFlag);
     },

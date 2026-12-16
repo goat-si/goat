@@ -327,6 +327,104 @@ function DemoThreadHarness({
   );
 }
 
+it("the production composer keeps its morph, its place and its draft while a call runs in the pill", async () => {
+  await page.viewport(1080, 700);
+  setWebLocaleForTest("en");
+  writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+  FakeSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeSocket);
+  installFakeMicrophone();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
+    if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "live-morph-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
+    if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t-morph" });
+    return json({ ok: true });
+  }));
+  const fakeHost = new FakeHost(demoWorld());
+  activeFakeHost = fakeHost;
+  const client = new HostClient(fakeHost, { outbox: { load: () => [], save: () => {} }, cache: null, demo: null });
+  activeClient = client;
+  const port = makeProvidersPort();
+  host = document.createElement("div");
+  host.style.width = "1080px";
+  host.style.minHeight = "100vh";
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() =>
+    root?.render(
+      <V1I18n>
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <ProvidersProvider port={port}>
+            <DemoThreadHarness initialDraft="" />
+          </ProvidersProvider>
+        </HostProvider>
+      </V1I18n>,
+    ),
+  );
+  await waitFrames();
+  const setDraft = (value: string) =>
+    act(() => {
+      const field = host!.querySelector<HTMLTextAreaElement>('[data-testid="visual-composer-input"]')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  const primary = () => host!.querySelector<HTMLButtonElement>("[data-composer-primary-action]")!;
+
+  // Empty composer: two controls on the right ([Dictate] and [Live]), never three.
+  expect([...(host.querySelector('[data-chat-composer-actions="right"]')?.querySelectorAll("button") ?? [])].length).toBe(2);
+  expect(primary().getAttribute("data-action-state")).toBe("live");
+  const emptyRect = primary().getBoundingClientRect();
+  // Typed composer: the same slot morphs to Send with no horizontal shift.
+  setDraft("Check the failing mobile build and summarize the diff.");
+  await waitFrames();
+  expect(primary().getAttribute("data-action-state")).toBe("send-ready");
+  const typedRect = primary().getBoundingClientRect();
+  expect(Math.abs(typedRect.left - emptyRect.left)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(typedRect.width - 28)).toBeLessThanOrEqual(0.5);
+  setDraft("");
+  await waitFrames();
+
+  await act(async () => {
+    await startLiveVoiceSession({ scopeKey: "thr-visual", mode: "thread_live", threadId: "thr-visual", contextLabel: "Live Voice Orb Redesign" });
+  });
+  act(() => setLiveVoicePresentation("docked"));
+  await expect.poll(() => host?.querySelector("[data-live-voice-orb-dock]") !== null).toBe(true);
+  // The person types a draft, and only then speech arrives: spoken words go to the pill, never into the draft.
+  setDraft("Great, send a quick note to the release checklist once CI turns green.");
+  act(() => {
+    FakeSocket.instances[0]?.emit({ type: "transcript_done", sessionId: "live-morph-1", turnId: 1, role: "user", text: "What is happening in the other thread right now?" });
+  });
+  await expect.poll(() => host?.querySelector("[data-live-voice-preview]")?.textContent ?? "").toContain("thread right now?");
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="visual-composer-input"]')?.value).toBe("Great, send a quick note to the release checklist once CI turns green.");
+  expect(primary().getAttribute("data-action-state")).toBe("send-ready");
+  expect(Math.abs(primary().getBoundingClientRect().left - emptyRect.left)).toBeLessThanOrEqual(0.5);
+});
+
+it("Settings lists Gemini Live only on a host whose v2 descriptor offers it", async () => {
+  await page.viewport(900, 1400);
+  setWebLocaleForTest("en");
+  (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+  const liveV2 = { transports: ["gemini_pcm", "local_stt"], providers: ["gemini", "local"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: true, observations: [] };
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/speech/live/capabilities")) return json({ ...liveVoice, liveV2 });
+    if (url.endsWith("/api/speech/status")) return json({ backendAttached: true, state: "ready", accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 }, activeSessions: 0, models: [], liveVoice: { ...liveVoice, liveV2 } });
+    return json({});
+  }));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  act(() => root?.render(createElement(VoiceSettingsMain)));
+  // Ask the host again: the descriptor rides on the capabilities answer.
+  await expect.poll(() => host?.querySelector("[data-voice-live-refresh]") !== null).toBe(true);
+  act(() => host?.querySelector<HTMLButtonElement>("[data-voice-live-refresh]")?.click());
+  await expect.poll(() => host?.querySelector("[data-voice-live-gemini]")?.textContent ?? "").toContain("Gemini Live (Google API key, billed)");
+  // "Auto" stays the default: a paid provider is the person's explicit choice.
+  expect(host.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]")?.value).toBe("auto");
+});
+
 // ---------------------------------------------------------------------------
 // Live panel, cards, approval, pill and the state contract, in a workspace-like frame
 // ---------------------------------------------------------------------------
@@ -460,7 +558,6 @@ function WorkspaceHarness({ client, threads, onOpened }: { readonly client: Host
   );
 }
 
-const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const blocks = () => [...document.querySelectorAll<HTMLElement>("[data-live-utterance]")];
 const scroller = () => document.querySelector<HTMLElement>("[data-live-voice-captions]")!;
 
@@ -659,11 +756,8 @@ for (const theme of ["light", "dark"] as const) {
     await page.screenshot({ path: SHOT_DIR + "/11-panel-transcript-cards-approval-" + theme + ".png" });
 
     // Approving sends exactly the shown text to the thread the card names, once, and the same card records it.
-    await act(async () => {
-      document.querySelector<HTMLElement>("[data-live-voice-confirm-approve]")?.click();
-      await wait(20);
-    });
-    expect(commandSpy).toHaveBeenCalledTimes(1);
+    act(() => document.querySelector<HTMLElement>("[data-live-voice-confirm-approve]")?.click());
+    await expect.poll(() => commandSpy.mock.calls.length).toBe(1);
     expect(commandSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "send_input", threadId: second.id, text: "번들 점검 결과를 PR 설명에 붙여줘" }));
     await expect.poll(() => document.querySelector('[data-live-activity="thread_send"]')?.getAttribute("data-live-activity-state")).toBe("done");
     await expect.poll(() => document.querySelector('[data-live-activity="thread_send"]')?.textContent ?? "").toContain("Sent to " + second.title);
@@ -731,10 +825,7 @@ for (const theme of ["light", "dark"] as const) {
     await settleAnimations();
     await page.screenshot({ path: SHOT_DIR + "/14-panel-reconnecting-" + theme + ".png" });
     holdNextStart = null;
-    await act(async () => {
-      release();
-      await wait(60);
-    });
+    act(() => release());
     await expect.poll(() => document.querySelector("[data-live-marker='reconnected']") !== null).toBe(true);
     expect(document.querySelector("[data-live-voice-reconnecting]")).toBeNull();
 

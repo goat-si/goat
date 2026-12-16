@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LiveV2ProviderEvent } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline, type LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
+import { getLiveActivity, resetLiveTimeline } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 
 function harness(options: { readonly forward?: boolean } = {}) {
@@ -45,7 +46,7 @@ function harness(options: { readonly forward?: boolean } = {}) {
     },
     onReplyStarted: (id) => started.push(id),
     onEndCallRequested: () => {},
-    ...(options.forward ? { forward: (event: LiveV2ProviderEvent) => forwarded.push(event), targetRefFor: (threadId: string) => "thread:" + threadId } : {}),
+    ...(options.forward ? { forward: (event: LiveV2ProviderEvent) => forwarded.push(event) > 0, targetRefFor: (threadId: string) => "thread:" + threadId } : {}),
   };
   const handle = wireByokDataChannel(channel, "thread_live", [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
@@ -163,5 +164,98 @@ describe("OpenAI Realtime events channel", () => {
     expect(h.cards).toEqual([]);
     const output = h.sent.find((ev) => ev["type"] === "conversation.item.create") as { item: { output: string } };
     expect(output.item.output).toContain("waiting_for_on_screen_approval");
+  });
+});
+
+
+describe("on-screen approval of client tools", () => {
+  const card = (thread: string): LiveVoiceToolCard => ({
+    activity: "thread_send",
+    state: "needs_approval",
+    title: { key: "liveVoiceOrb.approveSendTitle", params: { thread } },
+    target: { threadId: "thr-1", title: thread },
+  });
+  const pendingFor = (callId: string, text: string) => ({ callId, toolName: "steer_current_thread" as const, threadId: "thr-1", threadTitle: "Bundle check", machineName: null, text });
+  function setup(dispatch: (threadId: string, text: string) => Promise<{ ok: boolean }>) {
+    resetLiveTimeline();
+    const sent: string[] = [];
+    const channel = { readyState: "open", send: (raw: string) => sent.push(raw) } as unknown as RTCDataChannel;
+    const state = { generation: "1:0" };
+    const approvals = createLiveToolApprovals({
+      generation: () => state.generation,
+      channel: () => channel,
+      binding: () => ({ mode: "thread_live", activeThreadId: "thr-1" }),
+      dispatchMessage: dispatch,
+    });
+    return { approvals, sent, state };
+  }
+
+  it("never replaces the text on a card with a second proposal of the same call id, and a click counts only for the card it saw", async () => {
+    const dispatch = vi.fn(async () => ({ ok: true }));
+    const { approvals } = setup(dispatch);
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Attach the results to the PR"), null);
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Delete the release branch"), null);
+    const shown = getLiveActivity("call:c1");
+    expect(shown?.approval?.text).toBe("Attach the results to the PR");
+    // A click that was aimed at another revision of the card sends nothing.
+    await approvals.approve("call:c1", (shown?.revision ?? 0) + 1);
+    expect(dispatch).not.toHaveBeenCalled();
+    await approvals.approve("call:c1", shown?.revision ?? 0);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith("thr-1", "Attach the results to the PR");
+  });
+
+  it("records the outcome on the card but starts no reply when the bound thread changed while the message was sent", async () => {
+    let finish: (value: { ok: boolean }) => void = () => {};
+    const { approvals, sent, state } = setup(() => new Promise((resolve) => (finish = resolve)));
+    approvals.show("c2", card("Bundle check"), pendingFor("c2", "Run the tests"), null);
+    const approving = approvals.approve("call:c2", getLiveActivity("call:c2")?.revision ?? 0);
+    expect(getLiveActivity("call:c2")?.state).toBe("running");
+    // The person opens another thread in follow mode while send_input is still on its way.
+    state.generation = "1:1";
+    finish({ ok: true });
+    await approving;
+    expect(getLiveActivity("call:c2")?.state).toBe("done");
+    expect(sent.filter((raw) => raw.includes("c2"))).toEqual([]);
+  });
+});
+
+describe("microphone at the start of a WebRTC call", () => {
+  it("reads the mute choice when the track is attached, so muting while the microphone opens sends no audio", async () => {
+    const attached: boolean[] = [];
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return {};
+        }
+        addTrack(track: { enabled: boolean }) {
+          attached.push(track.enabled);
+        }
+        async createOffer() {
+          return { type: "offer", sdp: "v=0" };
+        }
+        async setLocalDescription() {}
+        close() {}
+      },
+    );
+    try {
+      let muted = false;
+      let open: () => void = () => {};
+      const track = { enabled: true, stop: () => {} };
+      const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
+      const offer = createLiveWebRtcOffer({
+        isMuted: () => muted,
+        openMicrophone: () => new Promise((resolve) => (open = () => resolve(stream))),
+        onRemoteStream: () => {},
+      });
+      muted = true;
+      open();
+      expect((await offer)?.sdpOffer).toBe("v=0");
+      expect(attached).toEqual([false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

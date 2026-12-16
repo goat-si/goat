@@ -226,7 +226,7 @@ export const LiveActivityCard = memo(function LiveActivityCard({ id, spin, onPre
                 disabled={busy}
                 onClick={() => {
                   setBusy(true);
-                  void approveLiveVoiceActivity(item.id).finally(() => setBusy(false));
+                  void approveLiveVoiceActivity(item.id, item.revision).finally(() => setBusy(false));
                 }}
               >
                 {t("liveVoiceOrb.approveSend")}

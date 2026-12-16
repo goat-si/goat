@@ -29,6 +29,7 @@
   "settings.voice.live.transportByos": "Codex WebRTC V3 (BYOS)",
   "settings.voice.live.transportComposable": "Composable (transcription locale mains libres)",
   "settings.voice.live.transportDescription": "Transport privilégié pour les sessions Fil en direct et Bot en direct.",
+  "settings.voice.live.transportGemini": "Gemini Live (clé API Google, facturé)",
   "settings.voice.live.transportLabel": "Transport vocal en direct",
   "settings.voice.live.voiceDescription": "Voix de sortie par défaut demandée pour les sessions en temps réel.",
   "settings.voice.live.voiceLabel": "Voix de sortie temps réel",

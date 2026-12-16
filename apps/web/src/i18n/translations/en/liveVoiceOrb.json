@@ -18,6 +18,7 @@
   "liveVoiceOrb.close": "Close",
   "liveVoiceOrb.collapse": "Make smaller",
   "liveVoiceOrb.connectionApiKey": "Connection: API key. Usage is billed to the key.",
+  "liveVoiceOrb.connectionGemini": "Connection: Gemini API key. Usage is billed to the key.",
   "liveVoiceOrb.connectionLocal": "Connection: this computer",
   "liveVoiceOrb.connectionSignIn": "Connection: ChatGPT sign-in",
   "liveVoiceOrb.cutMarker": "interrupted",

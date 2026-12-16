@@ -29,6 +29,7 @@
   "settings.voice.live.transportByos": "Codex WebRTC V3 (BYOS)",
   "settings.voice.live.transportComposable": "조합형 (로컬 핸즈프리 받아쓰기)",
   "settings.voice.live.transportDescription": "스레드 라이브 및 봇 라이브 세션의 기본 전송 파이프라인이에요.",
+  "settings.voice.live.transportGemini": "Gemini Live (Google API 키, 사용량 청구)",
   "settings.voice.live.transportLabel": "라이브 음성 전송",
   "settings.voice.live.voiceDescription": "실시간 세션에 요청할 기본 출력 음성이에요.",
   "settings.voice.live.voiceLabel": "실시간 출력 음성",

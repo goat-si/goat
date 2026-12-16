@@ -5,6 +5,7 @@ import type { LiveV2Capabilities, LiveVoiceBargeInResponse, LiveVoiceCapabilitie
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
 import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
@@ -162,7 +163,8 @@ export function resolvePreferredLiveTransport(
   preference: LiveVoiceTransportPreference,
   capabilities: LiveVoiceCapabilitiesSnapshot | null,
 ): LiveVoiceTransportKind {
-  if (preference !== "auto") return preference;
+  // Gemini has no v1 route; the caller refuses it before asking for a v1 transport.
+  if (preference !== "auto" && preference !== "gemini_live") return preference;
   const order: readonly LiveVoiceTransportKind[] = [
     "codex_webrtc_v3_byos",
     "byok_realtime",
@@ -281,4 +283,40 @@ export async function postLiveVoiceBargeIn(base: string, sessionId: string, expe
   } catch {
     return null; // Local playback is already cut.
   }
+}
+
+/**
+ * Opens a Live event socket and resolves once it is open. A call is connected only then: a socket that closes,
+ * errors or stays connecting past the deadline is a failed attempt, and is closed.
+ */
+export function openLiveVoiceSocket(base: string, path: string, authQuery: string, timeoutMs = 10_000): Promise<WebSocket> {
+  const wsUrl = new URL(base);
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+  wsUrl.pathname = path;
+  const socket = new WebSocket(`${wsUrl.toString().replace(/\?$/, "")}?${authQuery}`);
+  socket.binaryType = "arraybuffer";
+  return new Promise<WebSocket>((resolve, reject) => {
+    const fail = () => {
+      clearTimeout(timer);
+      socket.onopen = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      try {
+        socket.close();
+      } catch {
+        // Closing anyway.
+      }
+      reject(new LiveVoiceStartError("disconnected", "The live event socket did not open."));
+    };
+    const timer = setTimeout(fail, timeoutMs);
+    socket.onclose = fail;
+    socket.onerror = fail;
+    socket.onopen = () => {
+      clearTimeout(timer);
+      socket.onopen = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      resolve(socket);
+    };
+  });
 }

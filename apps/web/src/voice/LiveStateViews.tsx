@@ -166,6 +166,8 @@ export function LiveTerminalView({
               type="button"
               className={index === list.length - 1 ? "goat2-live-btn goat2-live-btn-primary" : "goat2-live-btn"}
               data-live-voice-recovery={action}
+              // The host asked to wait before another attempt; closing and settings stay available.
+              disabled={snap.retryAtMs !== null && action !== "close" && action !== "open_settings"}
               onClick={() => run(action)}
             >
               {t(ACTION_LABEL[action])}

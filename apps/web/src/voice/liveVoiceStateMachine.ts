@@ -171,6 +171,49 @@ export class LiveVoiceHeldWorkQueue {
 /** The in-call shortcuts as shown in tooltips. Key names are not translated. */
 export const LIVE_VOICE_SHORTCUTS = Object.freeze({ mute: "Alt+M", stopSpeaking: "Alt+.", type: "Alt+T", collapse: "Esc" });
 
+export interface HeldWorkNotifier {
+  readonly enqueue: (id: string, summary: string) => void;
+  /** Announces the next held notice when the line is quiet. */
+  readonly flushIfQuiet: () => void;
+  /** The reply that carried a notice finished. */
+  readonly settle: () => void;
+  /** The person interrupted: a notice that was not heard goes back to the head of the queue. */
+  readonly interrupt: () => void;
+  readonly clear: () => void;
+}
+
+/** Background-work notices of a call: held until nobody speaks, announced one at a time. */
+export function createHeldWorkNotifier(deps: {
+  readonly lineQuiet: () => boolean;
+  readonly micQuietMs: () => number;
+  readonly announce: (summary: string) => void;
+}): HeldWorkNotifier {
+  const queue = new LiveVoiceHeldWorkQueue();
+  let startedAtMs = 0;
+  const flushIfQuiet = () => {
+    if (!deps.lineQuiet()) return;
+    const next = queue.takeWhenLineIdle(deps.micQuietMs(), true);
+    if (!next) return;
+    startedAtMs = Date.now();
+    deps.announce(next.summary);
+  };
+  return {
+    enqueue(id, summary) {
+      queue.enqueue({ id, summary, createdAtMs: Date.now() });
+      flushIfQuiet();
+    },
+    flushIfQuiet,
+    settle() {
+      if (queue.inFlight !== null) queue.settleInFlight(Math.max(1, Date.now() - startedAtMs));
+      flushIfQuiet();
+    },
+    interrupt() {
+      if (queue.inFlight !== null) queue.settleInFlight(Math.max(0, Date.now() - startedAtMs));
+    },
+    clear: () => queue.clear(),
+  };
+}
+
 /** What a key press means during a call; the session carries it out. Bare Escape never ends a call. */
 export type LiveVoiceKeyAction = "mute" | "stop_speaking" | "type" | "close" | "exit_typing" | "collapse";
 
@@ -224,6 +267,8 @@ export const LIVE_VOICE_IDLE_SNAPSHOT: LiveVoiceUiSnapshot = Object.freeze({
   phase: null,
   noticeCause: null,
   typing: false,
+  v2Transport: null,
+  retryAtMs: null,
 });
 
 /** A text field outside the Live panel: Alt shortcuts must not swallow what the person types there. */

@@ -114,9 +114,14 @@ export function causeFromV2Status(status: LiveV2Status): LiveVoiceErrorCause {
   }
 }
 
-/** Whether a v2 error frame ends the session for good. A closed frame always does. */
+const TERMINAL_V2_CODES: ReadonlySet<LiveV2Status["code"]> = new Set(["revoked", "not_allowed", "scope_changed", "host_outdated", "limit", "user_end"]);
+
+/**
+ * Whether a v2 error frame ends the session for good. A closed frame always does. Losing permission or scope is
+ * terminal whatever the frame's recoverable flag says: the client must never reconnect its way around a revocation.
+ */
 export function isTerminalV2Status(status: LiveV2Status): boolean {
-  return !status.recoverable;
+  return !status.recoverable || TERMINAL_V2_CODES.has(status.code);
 }
 
 export const LIVE_RECONNECT_WINDOW_MS = 8_000;

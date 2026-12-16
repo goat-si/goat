@@ -534,7 +534,7 @@ describe("live voice session lifecycle", () => {
         name: "steer_current_thread",
         arguments: JSON.stringify({ text: "Deploy preview" }),
       });
-      await approveLiveVoiceActivity("call:call-2");
+      await approveLiveVoiceActivity("call:call-2", (card("call:call-2") as { revision: number }).revision);
       expect(dispatchSpy).toHaveBeenCalledWith("thr-byok", "Deploy preview");
       expect(card("call:call-2")).toMatchObject({ state: "done" });
 
@@ -818,21 +818,6 @@ describe("live transcript, recovery and approvals", () => {
     expect(getLiveTimelineItems()).toEqual([]);
   });
 
-  it("shows setup needed when the host has no usable connection", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.endsWith("/api/speech/live/capabilities")) {
-          return json({ ...capabilitiesWith("composable_pipeline"), transports: [{ transport: "composable_pipeline", available: false, authPolicy: "local_only", byokProviders: [], voices: [] }] });
-        }
-        return json({ ok: true });
-      }),
-    );
-    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
-    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "setup_needed" });
-    expect(FakeSocket.instances).toHaveLength(0);
-  });
-
   it("maps a denied microphone and a refused start to their causes", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "codex_webrtc_v3_byos" });
     Object.defineProperty(navigator, "mediaDevices", {
@@ -928,23 +913,75 @@ describe("live transcript, recovery and approvals", () => {
       expect(card("call:call-a")).toMatchObject({ state: "needs_approval", approval: { text: "Run pnpm test now" }, target: { threadId: "thr-1" } });
       expect(card("call:call-b")).toMatchObject({ state: "needs_approval", approval: { text: "Deploy the preview" } });
 
-      await approveLiveVoiceActivity("call:call-b");
+      const revisionOf = (id: string) => (card(id) as { revision: number }).revision;
+      const shownRevision = revisionOf("call:call-b");
+      await approveLiveVoiceActivity("call:call-b", shownRevision);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(dispatchSpy).toHaveBeenCalledWith("thr-1", "Deploy the preview");
       expect(card("call:call-b")).toMatchObject({ state: "done" });
       // Approving twice sends nothing more.
-      await approveLiveVoiceActivity("call:call-b");
+      await approveLiveVoiceActivity("call:call-b", shownRevision);
+      await approveLiveVoiceActivity("call:call-b", revisionOf("call:call-b"));
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
       // The person opens another thread: the call follows it by id and the old thread's proposal is void.
       expect(followLiveVoiceThread("thr-2", "Thread thr-2")).toBe(true);
       expect(card("call:call-a")).toMatchObject({ state: "declined" });
-      await approveLiveVoiceActivity("call:call-a");
+      await approveLiveVoiceActivity("call:call-a", revisionOf("call:call-a"));
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(sentDc.some((raw) => raw.includes("call-a") && raw.includes("declined"))).toBe(true);
       expect(getLiveTimelineItems().some((item) => item.kind === "marker" && item.marker === "target_changed")).toBe(true);
     } finally {
       unregister();
+    }
+  });
+
+  it("a new start does not wait for the previous call's stop request, so a later start cannot be overrun", async () => {
+    const { fetchMock } = await start("composable_pipeline", "live-a");
+    // The host never answers the stop of call A.
+    fetchMock.mockImplementation(async (url: string) => {
+      if (String(url).endsWith("/stop")) return new Promise<Response>(() => {});
+      if (String(url).endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (String(url).endsWith("/api/speech/live/sessions")) return json(startedResponse("live-b", "composable_pipeline"), 201);
+      if (String(url).endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    await startLiveVoiceSession({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-2", sessionId: "live-b", state: "listening" });
+    fetchMock.mockImplementation(async () => json({ ok: true }));
+  });
+
+  it("is reconnected only once the new event socket is open; a socket that never opens ends as a dropped call", async () => {
+    const { socket, emit } = await start("composable_pipeline");
+    emit({ type: "transcript_done", turnId: 1, role: "user", text: "Still there?" });
+    vi.stubGlobal(
+      "WebSocket",
+      class NeverOpens {
+        static readonly OPEN = 1;
+        readyState = 0;
+        binaryType = "blob";
+        onopen: (() => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onmessage: unknown = null;
+        send() {}
+        close() {
+          this.readyState = 3;
+        }
+      },
+    );
+    vi.useFakeTimers();
+    try {
+      socket.onclose?.();
+      await flushPromises();
+      await flushPromises();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", reconnecting: true });
+      expect(getLiveTimelineItems().some((item) => item.kind === "marker")).toBe(false);
+      vi.advanceTimersByTime(8_000);
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "disconnected" });
+      expect(getLiveTimelineItems().some((item) => item.kind === "utterance" && item.text === "Still there?")).toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

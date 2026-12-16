@@ -43,6 +43,7 @@ import {
   fetchLiveVoiceWsAuthQuery,
   liveVoiceAuthHeaders,
   liveVoiceSessionsPath,
+  openLiveVoiceSocket,
   postLiveVoiceBargeIn,
   postLiveVoiceStop,
   LiveVoiceTurnGuard,
@@ -81,7 +82,7 @@ import {
   isOutsideLiveTextField,
   LIVE_VOICE_IDLE_SNAPSHOT,
   liveVoiceCallIdentity,
-  LiveVoiceHeldWorkQueue,
+  createHeldWorkNotifier,
   liveVoiceInputOf,
   resolveLiveVoiceKey,
 } from "./liveVoiceStateMachine.ts";
@@ -112,6 +113,7 @@ import {
 import {
   applyLiveV2Effect,
   connectLiveV2,
+  LiveV2ProviderQueue,
   liveV1KindForV2,
   liveV2TargetRef,
   pickLiveV2Transport,
@@ -133,11 +135,7 @@ export function getLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
 }
 
 export function useLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
-  return useSyncExternalStore(
-    subscribeLiveVoiceSnapshot,
-    getLiveVoiceSnapshot,
-    () => IDLE_SNAPSHOT,
-  );
+  return useSyncExternalStore(subscribeLiveVoiceSnapshot, getLiveVoiceSnapshot, () => IDLE_SNAPSHOT);
 }
 
 function patchLiveVoiceSnapshot(patch: Partial<LiveVoiceUiSnapshot>): void {
@@ -166,13 +164,16 @@ let micMuted = false;
 /** A closed or error event already ended this session: the socket closing after it is not a drop to recover. */
 let terminalLatched = false;
 let reconnectAttempts = 0;
+/** Counts moves of the bound thread inside one session (follow mode). */
+let bindingSerial = 0;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+const providerQueue = new LiveV2ProviderQueue();
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
   const state = getLiveVoiceSnapshot().state;
-  if (state !== "error" && state !== "closed") return;
-  void stopLiveVoiceSession();
+  if (state === "error" || state === "closed") void stopLiveVoiceSession();
 }
 
 /** The bound thread was renamed: the header shows its current title. */
@@ -190,10 +191,16 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   if (!isLiveVoiceSessionActive(snap) || snap.mode !== "thread_live" || snap.targetMode !== "follow") return false;
   if (snap.activeThreadId === threadId) return false;
   approvals.declineAll();
+  bindingSerial += 1;
+  const targetRef = liveV2TargetRef("thread_live", threadId, null);
+  if (snap.protocol === 2 && !(activeV2 && targetRef && activeV2.control("select_scope", { targetRef }))) {
+    // The host could not be told (still connecting, or the socket is gone): the screen must not name a target
+    // the host is not bound to, so the session restarts on the new thread.
+    void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
+    return true;
+  }
   patchLiveVoiceSnapshot({ activeThreadId: threadId, contextLabel: label ?? snap.contextLabel });
   addLiveMarker("target_changed", label ?? undefined);
-  const targetRef = liveV2TargetRef("thread_live", threadId, null);
-  if (activeV2 && targetRef) activeV2.control("select_scope", { targetRef });
   return true;
 }
 
@@ -234,10 +241,10 @@ function removeLifecycleListeners(): void {
 
 /** Releases everything one session holds. The call's own choices (mute, speaker mute, transcript) are not here. */
 function detachSessionMedia(): void {
-  if (reconnectTimer !== null) {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-  }
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  if (retryTimer !== null) clearTimeout(retryTimer);
+  reconnectTimer = retryTimer = null;
+  providerQueue.clear();
   stopMediaStream(activeMicStream);
   activeMicStream = null;
   resetAllLiveVoiceMeters();
@@ -340,24 +347,17 @@ function installLifecycleListeners(): void {
   }
 }
 
-const heldWorkQueue = new LiveVoiceHeldWorkQueue();
-let activeAnnouncementStartedAtMs = 0;
-
-function flushHeldWorkNoticesIfQuiet(): void {
-  if (!isLiveVoiceSessionActive() || getLiveVoiceSnapshot().state === "speaking" || getLiveVoiceSnapshot().vadActive) {
-    return;
-  }
-  const levels = sampleLiveVoiceAudioLevels(getLiveVoiceSnapshot().muted);
-  const next = heldWorkQueue.takeWhenLineIdle(levels.localMicQuietMs, true);
-  if (!next) return;
-  activeAnnouncementStartedAtMs = Date.now();
-  pushLiveVoiceContextUpdate(`Background update: ${next.summary}`);
-}
+const heldWork = createHeldWorkNotifier({
+  lineQuiet: () => {
+    const snap = getLiveVoiceSnapshot();
+    return isLiveVoiceSessionActive(snap) && snap.state !== "speaking" && !snap.vadActive;
+  },
+  micQuietMs: () => sampleLiveVoiceAudioLevels(getLiveVoiceSnapshot().muted).localMicQuietMs,
+  announce: (summary) => void pushLiveVoiceContextUpdate(`Background update: ${summary}`),
+});
 
 export function enqueueLiveVoiceWorkNotice(id: string, summary: string): void {
-  if (!isLiveVoiceSessionActive()) return;
-  heldWorkQueue.enqueue({ id, summary, createdAtMs: Date.now() });
-  flushHeldWorkNoticesIfQuiet();
+  if (isLiveVoiceSessionActive()) heldWork.enqueue(id, summary);
 }
 
 /** A sibling thread finished: one card in the transcript, and a spoken notice when the line is quiet. */
@@ -373,15 +373,15 @@ export function noteLiveVoiceThreadFinished(thread: { readonly id: string; reado
 }
 
 const approvals = createLiveToolApprovals({
-  generation: () => activeGeneration,
+  generation: () => activeGeneration + ":" + bindingSerial,
   channel: () => activeDataChannel,
   binding: () => (isLiveVoiceSessionActive() ? getLiveVoiceSnapshot() : null),
   dispatchMessage: dispatchConfirmedLiveVoiceMessage,
 });
 
-/** The person pressed an approval card's primary button (client tools only; v2 jobs cannot be approved here yet). */
-export function approveLiveVoiceActivity(id: string): Promise<void> {
-  return approvals.approve(id);
+/** The person pressed the primary button of the approval card at this revision (client tools only; v2 jobs cannot be approved here yet). */
+export function approveLiveVoiceActivity(id: string, revision: number): Promise<void> {
+  return approvals.approve(id, revision);
 }
 
 /**
@@ -485,7 +485,7 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
         updateLiveVoiceAudioLevels(0, 0);
       }
       patchLiveVoiceSnapshot({ state: event.state, turnId: event.turnId });
-      if (event.state === "listening") flushHeldWorkNoticesIfQuiet();
+      if (event.state === "listening") heldWork.flushIfQuiet();
       break;
     }
     case "vad": {
@@ -502,7 +502,7 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
       }
       feed();
       patchLiveVoiceSnapshot({ vadActive: speaking });
-      if (!speaking) flushHeldWorkNoticesIfQuiet();
+      if (!speaking) heldWork.flushIfQuiet();
       break;
     }
     case "transcript_delta":
@@ -549,27 +549,30 @@ function handleV2Effect(effect: LiveV2Effect): void {
     pcm: () => activePcm,
     channel: () => activeV2,
     generation: pcmGeneration,
-    onIdle: flushHeldWorkNoticesIfQuiet,
+    onIdle: heldWork.flushIfQuiet,
     onTerminal: (status, closed) => {
       terminalLatched = true;
       if (closed && status.code === "user_end") void endLiveVoiceCall();
-      else failLiveVoiceCall(causeFromV2Status(status), null);
+      else failLiveVoiceCall(causeFromV2Status(status), null, status.retryAfterMs);
     },
   });
 }
 
 /** The call cannot go on. The panel stays, with the cause, the way forward, and what was said so far. */
-function failLiveVoiceCall(cause: LiveVoiceErrorCause, detail: string | null): void {
+function failLiveVoiceCall(cause: LiveVoiceErrorCause, detail: string | null, retryAfterMs?: number): void {
   const snap = getLiveVoiceSnapshot();
   const base = hostHttpBase();
   activeGeneration += 1;
   approvals.declineAll();
   detachSessionMedia();
-  heldWorkQueue.clear();
+  heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
   if (base && snap.sessionId) void postLiveVoiceStop(base, snap.sessionId, snap.protocol);
   endLiveTimeline();
-  setLiveVoiceSnapshot({ ...IDLE_SNAPSHOT, ...liveVoiceCallIdentity(snap), state: "error", errorCause: cause, error: detail });
+  // The host may ask to wait before the next attempt; the retry actions stay off until then.
+  const wait = retryAfterMs !== undefined && retryAfterMs > 0;
+  setLiveVoiceSnapshot({ ...IDLE_SNAPSHOT, ...liveVoiceCallIdentity(snap), state: "error", errorCause: cause, error: detail, retryAtMs: wait ? Date.now() + retryAfterMs : null });
+  if (wait) retryTimer = setTimeout(() => getLiveVoiceSnapshot().retryAtMs !== null && patchLiveVoiceSnapshot({ retryAtMs: null }), retryAfterMs);
   installLifecycleListeners();
 }
 
@@ -613,17 +616,10 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
     onEndCallRequested: () => {
       void endLiveVoiceCall();
     },
-    onResponseDone: () => {
-      if (heldWorkQueue.inFlight !== null) {
-        heldWorkQueue.settleInFlight(Math.max(1, Date.now() - activeAnnouncementStartedAtMs));
-      }
-      flushHeldWorkNoticesIfQuiet();
-    },
+    onResponseDone: heldWork.settle,
     ...(v2
       ? {
-          forward: (event) => {
-            activeV2?.control("provider_event", event);
-          },
+          forward: (event) => providerQueue.send(activeV2, event),
           targetRefFor: (threadId: string) => "thread:" + threadId,
         }
       : {}),
@@ -633,7 +629,7 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
 async function openWebRtc(gen: number): Promise<string | undefined> {
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
-    muted: micMuted,
+    isMuted: () => micMuted,
     openMicrophone: async () => (devices?.getUserMedia ? devices.getUserMedia({ audio: true }) : null),
     // The new output starts at the gain the call asks for: a muted speaker stays muted across a reconnect.
     onRemoteStream: (stream) => {
@@ -647,6 +643,8 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   }
   if (!created) return undefined;
   activeMicStream = created.media;
+  // The person may have muted while the microphone was opening: the tracks follow the current choice at once.
+  applyMicMute();
   activePeer = created.peer;
   activeDataChannel = created.dataChannel;
   return created.sdpOffer;
@@ -701,17 +699,16 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
       await activePeer.setRemoteDescription({ type: "answer", sdp: started.sdpAnswer });
       if (gen !== activeGeneration) return abandonStarted();
     }
-    patchLiveVoiceSnapshot({ sessionId: started.sessionId, mode: started.mode, transport: started.transport, state: started.state, turnId: started.turnId, canType: started.transport === "byok_realtime" });
+    patchLiveVoiceSnapshot({ sessionId: started.sessionId, mode: started.mode, transport: started.transport, turnId: started.turnId, canType: started.transport === "byok_realtime" });
     const authQuery = await fetchLiveVoiceWsAuthQuery(base);
     if (gen !== activeGeneration) return abandonStarted();
     startedSessionId = null;
     if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
-    const wsUrl = new URL(base);
-    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-    wsUrl.pathname = `/ws/speech/live/${started.sessionId}`;
-    const socket = new WebSocket(`${wsUrl.toString().replace(/\?$/, "")}?${authQuery}`);
-    socket.binaryType = "arraybuffer";
+    // Connected means the event socket is open: a socket that never opens is a failed attempt.
+    const socket = await openLiveVoiceSocket(base, `/ws/speech/live/${started.sessionId}`, authQuery);
+    if (gen !== activeGeneration) return socket.close();
     activeSocket = socket;
+    patchLiveVoiceSnapshot({ state: started.state });
     socket.onmessage = (msg: MessageEvent) => {
       if (gen !== activeGeneration || typeof msg.data !== "string") return;
       try {
@@ -753,7 +750,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     onStarted: (started) => {
       // A fresh reducer bound to this session and epoch: a frame of any other session is refused from the first one.
       rolloverLiveTimeline({ sessionId: started.sessionId, epoch: started.epoch, scopeRevision: started.scopeRevision });
-      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2, state: "listening", canType: started.acceptedFeatures.canType });
+      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2, canType: started.acceptedFeatures.canType });
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
@@ -762,6 +759,8 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     adopt: (session, pcm) => {
       activeSocket = session.socket;
       activeV2 = session.channel;
+      patchLiveVoiceSnapshot({ state: "listening" });
+      providerQueue.flush(session.channel);
       activePcm = pcm;
       if (pcm) livePlayout.addSink((gain, ramp) => pcm.setGain(gain, ramp));
     },
@@ -784,12 +783,14 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     if (gen !== activeGeneration) return;
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
     const v2Transport = pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? (latest.liveV2 ?? null) : null);
+    // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
+    if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {
       return failLiveVoiceCall("setup_needed", null);
     }
     transport = v2Transport ? liveV1KindForV2(v2Transport) : resolvePreferredLiveTransport(prefs.liveTransport, caps);
     turnGuard.reset(1);
-    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1 });
+    patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport });
     if (v2Transport) await connectV2(gen, base, input, v2Transport, prefs.liveVoice);
     else await connectV1(gen, base, input, transport, prefs.liveVoice, prefs.liveBargeInEnabled);
     if (gen !== activeGeneration) return;
@@ -813,7 +814,9 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
   // Mutual exclusion with Dictation: cancel any active dictation capture before claiming the mic.
   cancelActiveDictation();
   if (getLiveVoiceSnapshot().state !== "idle" || activeMicStream !== null || activePeer !== null) {
-    await stopLiveVoiceSession();
+    // The previous call is torn down synchronously; its stop request to the host is not awaited, so no other
+    // start can slip in between and be overrun when that request returns.
+    void stopLiveVoiceSession();
   }
   // A call the person starts is a new call: unmuted, speaker on, empty transcript.
   callSerial += 1;
@@ -872,27 +875,27 @@ function handleSocketClosed(gen: number): void {
     return;
   }
   reconnectAttempts += 1;
-  const attempt = renewSession(input, "reconnect", { reconnecting: true });
+  void renewSession(input, "reconnect", { reconnecting: true });
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     if (getLiveVoiceSnapshot().reconnecting) failLiveVoiceCall("disconnected", null);
   }, LIVE_RECONNECT_WINDOW_MS);
-  void attempt;
 }
 
 /** The person asked to reconnect (after a drop, or when a reply stayed paused). Keeps the transcript. */
 export async function reconnectLiveVoiceSession(): Promise<void> {
   const snap = getLiveVoiceSnapshot();
   const input = liveVoiceInputOf(snap) ?? lastInput;
-  if (!input || snap.state === "idle") return;
+  if (!input || snap.state === "idle" || snap.retryAtMs !== null) return;
   cancelActiveDictation();
   await renewSession(input, "reconnect", { reconnecting: true });
 }
 
 /** "Try again" and "Call again": a new call on the same target. */
 export async function restartLiveVoiceCall(): Promise<void> {
-  const input = liveVoiceInputOf(getLiveVoiceSnapshot()) ?? lastInput;
-  if (input) await startLiveVoiceSession({ ...input, initialPresentation: "expanded" });
+  const snap = getLiveVoiceSnapshot();
+  const input = liveVoiceInputOf(snap) ?? lastInput;
+  if (input && snap.retryAtMs === null) await startLiveVoiceSession({ ...input, initialPresentation: "expanded" });
 }
 
 /** The person picked another target in the panel. The voice session restarts on it; the transcript stays. */
@@ -915,9 +918,7 @@ export async function switchLiveVoiceTarget(target: Pick<StartLiveVoiceInput, "s
 export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promise<void> {
   const current = getLiveVoiceSnapshot();
   if (!current.sessionId || !isLiveVoiceSessionActive(current)) return;
-  if (heldWorkQueue.inFlight !== null) {
-    heldWorkQueue.settleInFlight(Math.max(0, Date.now() - activeAnnouncementStartedAtMs));
-  }
+  heldWork.interrupt();
   if (activeV2) {
     const generation = getLiveTimeline().phase?.outputGeneration;
     cutAssistantOutputWithRamp(activeAudioElement, generation);
@@ -969,7 +970,7 @@ export async function endLiveVoiceCall(): Promise<void> {
   terminalLatched = true;
   approvals.declineAll();
   detachSessionMedia();
-  heldWorkQueue.clear();
+  heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
   endLiveTimeline();
   setLiveVoiceSnapshot({ ...IDLE_SNAPSHOT, ...liveVoiceCallIdentity(snap), state: "closed", endedAtMs: Date.now() });
@@ -985,7 +986,7 @@ export async function stopLiveVoiceSession(): Promise<void> {
   approvals.declineAll();
   detachSessionMedia();
   removeLifecycleListeners();
-  heldWorkQueue.clear();
+  heldWork.clear();
   updateLiveVoiceAudioLevels(0, 0);
   turnGuard.reset(1);
   micMuted = false;

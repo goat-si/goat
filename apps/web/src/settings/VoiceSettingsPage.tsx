@@ -25,6 +25,7 @@ import {
   resetLiveVoiceCapabilitiesForTest,
   useLiveVoiceCapabilities,
 } from "../voice/liveVoiceCapabilities.ts";
+import { parseLiveV2Capabilities } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -311,6 +312,9 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
     liveCaps !== null && liveCaps.transports.some((entry) => entry.available);
   const liveTransportAvailable = (transport: LiveVoiceTransportKind) =>
     liveCaps?.transports.some((entry) => entry.transport === transport && entry.available) === true;
+  // The host's optional Live v2 descriptor rides beside the v1 capabilities, whichever request delivered them.
+  const geminiLiveOffered =
+    parseLiveV2Capabilities((liveCaps as { readonly liveV2?: unknown } | null)?.liveV2)?.transports.includes("gemini_pcm") === true;
   const canCopyDictation = canCopyDictationHiddenFromHistory();
   const availableVoices =
     liveCaps?.transports.find((entry) => entry.voices.length > 0)?.voices ?? LIVE_VOICE_CHOICES;
@@ -683,6 +687,12 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
                   <option value="composable_pipeline" disabled={!liveTransportAvailable("composable_pipeline")}>
                     {webT("settings.voice.live.transportComposable")}
                   </option>
+                  {/* A paid provider is never picked by "Auto": it is listed only where the host offers it. */}
+                  {geminiLiveOffered ? (
+                    <option value="gemini_live" data-voice-live-gemini="">
+                      {webT("settings.voice.live.transportGemini")}
+                    </option>
+                  ) : null}
                 </select>
               </SettingRow>
 

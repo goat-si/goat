@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 import type {
   LiveV2InputPhase,
   LiveV2OutputPhase,
+  LiveV2Transport,
   LiveVoiceMode,
   LiveVoiceSessionState,
   LiveVoiceTransportKind,
@@ -57,6 +58,10 @@ export interface LiveVoiceUiSnapshot {
   readonly noticeCause: LiveVoiceErrorCause | null;
   /** The dock shows the typed-input field instead of the controls. */
   readonly typing: boolean;
+  /** The negotiated v2 transport, so the connection is named for what it really is; null on the v1 wire. */
+  readonly v2Transport: LiveV2Transport | null;
+  /** The host asked to wait until this wall-clock time before trying again; null when there is nothing to wait for. */
+  readonly retryAtMs: number | null;
 }
 
 export interface StartLiveVoiceInput {

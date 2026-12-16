@@ -29,6 +29,7 @@
   "settings.voice.live.transportByos": "Codex WebRTC V3 (BYOS)",
   "settings.voice.live.transportComposable": "コンポーザブル（ローカルのハンズフリー文字起こし）",
   "settings.voice.live.transportDescription": "スレッドライブおよびボットライブセッションの優先トランスポート。",
+  "settings.voice.live.transportGemini": "Gemini Live（Google API キー、課金あり）",
   "settings.voice.live.transportLabel": "ライブ音声トランスポート",
   "settings.voice.live.voiceDescription": "リアルタイムセッションで使用するデフォルトの出力音声。",
   "settings.voice.live.voiceLabel": "リアルタイム出力音声",

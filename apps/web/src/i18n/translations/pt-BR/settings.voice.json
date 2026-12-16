@@ -29,6 +29,7 @@
   "settings.voice.live.transportByos": "Codex WebRTC V3 (BYOS)",
   "settings.voice.live.transportComposable": "Componível (transcrição local mãos livres)",
   "settings.voice.live.transportDescription": "Pipeline de transporte preferido para sessões Tópico ao vivo e Bot ao vivo.",
+  "settings.voice.live.transportGemini": "Gemini Live (chave de API do Google, cobrado)",
   "settings.voice.live.transportLabel": "Transporte de voz ao vivo",
   "settings.voice.live.voiceDescription": "Voz de saída padrão solicitada para sessões em tempo real.",
   "settings.voice.live.voiceLabel": "Voz de saída em tempo real",

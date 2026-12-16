@@ -71,7 +71,7 @@ export function LiveVoicePanel({ snap, visualState, summary, onOpenVoiceSettings
     : undefined;
   const writeInThread = () => {
     setLiveVoicePresentation("docked");
-    document.querySelector<HTMLElement>("[data-chat-composer-form] [data-composer-editor], [data-chat-composer-form] textarea")?.focus();
+    document.querySelector<HTMLElement>("[data-chat-composer-form] [data-goat2-composer-editor], [data-chat-composer-form] textarea")?.focus();
   };
   const target = snap.contextLabel || snap.botName || t("liveVoiceOrb.speakerAssistant");
 
