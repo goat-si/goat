@@ -140,19 +140,18 @@ impl Writes {
                     }
                 }
                 if matches!(msg, Msg::IdleCheck(g) if g == actor.idle_gen)
-                    && !actor.held
-                    && actor.session_requests.is_empty()
                     && matches!(actor.phase, Phase::Idle)
                 {
                     let now = std::time::Instant::now();
-                    let fold = actor.host.store().fold(&actor.id);
-                    if fold.as_ref().is_some_and(|f| f.open_requests.is_empty()) {
-                        if actor.stranded.due(fold, now) {
-                            actor.stranded.attempted(actor.id.as_str(), now);
-                        }
-                        if let Some(delay) = actor.stranded.retry_in(now) {
-                            actor.arm_idle_in(delay.max(std::time::Duration::from_secs(1)));
-                        }
+                    let held = actor.held || !actor.session_requests.is_empty();
+                    if actor
+                        .stranded
+                        .due(actor.host.store().fold(&actor.id), held, now)
+                    {
+                        actor.stranded.attempted(actor.id.as_str(), now);
+                    }
+                    if let Some(delay) = actor.stranded.retry_in(now) {
+                        actor.arm_idle_in(delay);
                     }
                 }
                 let why = if matches!(msg, Msg::UiInput(..)) {
@@ -565,7 +564,7 @@ mod tests {
         // Set the three attempts in the past to exercise the next deadline without sleeping.
         actor.stranded = Default::default();
         let past = std::time::Instant::now() - Duration::from_secs(61);
-        assert!(actor.stranded.due(host.store().fold(&thread), past));
+        assert!(actor.stranded.due(host.store().fold(&thread), false, past));
         for _ in 0..3 {
             actor.stranded.attempted(thread.as_str(), past);
         }

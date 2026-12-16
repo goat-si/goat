@@ -343,13 +343,13 @@ impl Actor {
                     if gen_ != self.idle_gen || !matches!(self.phase, Phase::Idle) {
                         return;
                     }
-                    // Open requests and explicit holds must never spend recovery attempts.
+                    // #6113: retry a stranded head; holds and open requests spend no attempts.
                     let now = std::time::Instant::now();
-                    let fold = self.host.store().fold(&self.id);
-                    let eligible = !self.held
-                        && self.session_requests.is_empty()
-                        && fold.as_ref().is_some_and(|f| f.open_requests.is_empty());
-                    if eligible && self.stranded.due(fold, now) {
+                    let held = self.held || !self.session_requests.is_empty();
+                    if self
+                        .stranded
+                        .due(self.host.store().fold(&self.id), held, now)
+                    {
                         self.maybe_start();
                         if matches!(self.phase, Phase::WaitingPermit) {
                             self.stranded.attempted(self.id.as_str(), now);
@@ -368,17 +368,12 @@ impl Actor {
                             self.arm_idle();
                         }
                     }
-                    if matches!(self.phase, Phase::Idle) && self.idle_gen == gen_ {
-                        let fold = self.host.store().fold(&self.id);
-                        if !self.held
-                            && self.session_requests.is_empty()
-                            && fold.as_ref().is_some_and(|f| f.open_requests.is_empty())
-                        {
-                            self.stranded.due(fold, now);
-                            if let Some(delay) = self.stranded.retry_in(now) {
-                                self.arm_idle_in(delay.max(std::time::Duration::from_secs(1)));
-                            }
-                        }
+                    // A stranded head keeps a timer even when reclaim armed none (Keep).
+                    if matches!(self.phase, Phase::Idle)
+                        && self.idle_gen == gen_
+                        && let Some(delay) = self.stranded.retry_in(now)
+                    {
+                        self.arm_idle_in(delay);
                     }
                 }
                 _ => unreachable!(

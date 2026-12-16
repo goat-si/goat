@@ -357,20 +357,4 @@ pub(crate) fn inject_engine_workspace_env(
         .or_insert_with(|| scratch_dir.to_string_lossy().into_owned());
 }
 
-/// Queued inputs no run carries yet.
-pub(super) fn pending_in(fold: &goat2_contracts::Fold) -> Vec<QueuedInput> {
-    fold.queued_inputs
-        .iter()
-        .filter(|q| !fold.active_run_input_ids.contains(&q.input_id))
-        .cloned()
-        .collect()
-}
-
-/// Ambiguous deliveries wait for a person (a resend request or held inputs).
-pub(super) fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
-    !fold.held_inputs.is_empty()
-        || fold
-            .open_requests
-            .iter()
-            .any(|r| r.kind == RequestKind::Resend)
-}
+pub(super) use goat2_host_kit::stranded_queue::{pending_in, resend_blocked_in};
