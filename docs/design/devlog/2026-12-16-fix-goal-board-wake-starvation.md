@@ -64,10 +64,27 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
 | goat2_fix_goal_board_wake_starvation | board wake lane | board wake steering, retry, coalescing, tests | (filled at PR) |
 
 ## Verification Proofs
-- Red on base: the 7 new board_actor_wake tests fail with the production files of b53ae30317 (timeouts
-  waiting for the steer or the single row); the other 16 pass.
-- Green: cargo test -p goat2-host --test board_actor_wake: 23 passed, 3 runs in a row.
-(further gates filled at Check)
+On 891a7db629 (branch head, origin/goat2 56bd48cd95 merged in), observed 2026-12-16:
+- Red on base: with the production files of b53ae30317 and the new tests, cargo test -p goat2-host
+  --test board_actor_wake fails 7 (every_board_wake_steers_into_a_running_member,
+  a_board_wake_steers_into_a_running_goal_run, an_open_request_holds_a_board_wake_until_an_item_after_it_closes,
+  a_stop_hold_keeps_board_wakes_held_in_one_row_per_board, a_declined_board_wake_stays_queued_and_is_steered_at_the_next_usage_report,
+  a_board_wake_the_engine_refuses_as_unowned_stays_queued, an_engine_that_cannot_steer_keeps_one_queued_board_wake). 16 pass.
+- cargo test -p goat2-host --test board_actor_wake: 23 passed (and 3 runs in a row before the last fix).
+- cargo test -p goat2-host --test core_behaviour 360 passed, bot_runtime 113, board_bot_collab 11,
+  board_mcp 9, board_cycle08 4 (4 ignored), prd_part2_queue_goals_precompact 3.
+- cargo test -p goat2-engine-codex: every target passed (tests/engine.rs 171, including the goal suite and
+  steer_between_goal_turns_waits_for_the_continuation).
+- cargo test -p goat2-host-core --lib 633 passed, -p goat2-host-ports 371+1, -p goat2-board all passed.
+- cargo test -p goat2-host --test board_mesh_hub 11 passed (on 0de829e782).
+- cargo fmt --all --check: exit 0. cargo clippy -p goat2-board -p goat2-host-ports -p goat2-host-core
+  -p goat2-host -p goat2-engine-codex --all-targets -- -D warnings: exit 0.
+- node scripts/check-discipline.ts origin/goat2 HEAD: 0 findings. node scripts/check-ratchets.ts:
+  exit 0, host-core-src-lines 91437 / 91495.
+- NOT RUN: cargo test --workspace and the opt-in CI suites (the owner asked for fast CI only on this PR
+  and batch-verifies opt-in suites later).
+- NOT RUN: a live Antigravity or Codex /goal session. The behavior is proven on the fake engine and
+  the Codex transcript engine tests.
 
 ## Open Gaps
 - A steer the engine accepts but the turn ends before reading follows the existing steer rules
