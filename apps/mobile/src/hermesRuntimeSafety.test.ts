@@ -45,6 +45,8 @@ const GLOBAL_OBJECTS = new Set(["globalThis", "global", "window", "self"]);
 const CHECKED_SAFE: Readonly<Record<string, string>> = {
   "apps/mobile/src/features/goat-bot/goatBotAvatarPicture.ts Intl.Segmenter":
     "read through a cast and constructed only when present (Constructor ? new Constructor(...) : null)",
+  "packages/goat2-client/src/liveTranscript/normalize.ts Intl.Segmenter":
+    "graphemePrefix returns its word-boundary fallback first when Intl or Intl.Segmenter is missing (typeof Intl === \"undefined\" || !Intl.Segmenter)",
   "packages/client-runtime/src/goat2/wire.ts crypto":
     "the fallback id generator; the phone always passes expo-crypto's randomUUID as newId (Goat2MachineIdentity, apps/mobile/src/connection/goat2Session.ts)",
 };

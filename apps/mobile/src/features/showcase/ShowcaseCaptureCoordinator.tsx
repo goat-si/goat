@@ -14,6 +14,7 @@ import { holdEditingQueuedMessage } from "../../state/use-thread-outbox";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   applyNativeShowcaseOrientation,
+  getNativeShowcaseLiveScene,
   getNativeShowcaseOrientation,
   getNativeShowcasePairingUrls,
   getNativeShowcaseScene,
@@ -34,6 +35,7 @@ import {
   subscribeToShowcaseRenderSignal,
 } from "./showcaseRenderSignal";
 import { stageShowcaseAgentActivity } from "./stageShowcaseAgentActivity";
+import { parseShowcaseLiveStage, stageShowcaseLiveCall } from "./showcaseLiveCall";
 import { openSettings } from "../settings/settings-navigation";
 import { selectWorkspaceDetail } from "../workspace/workspace-detail-selection";
 
@@ -54,7 +56,39 @@ function sceneFromPathname(pathname: string): ShowcaseScene | null {
 
 export function ShowcaseCaptureCoordinator(props: { readonly pathname: string }) {
   if (!SHOWCASE_ENABLED) return null;
-  return <EnabledShowcaseCaptureCoordinator pathname={props.pathname} />;
+  return (
+    <>
+      <ShowcaseLiveCallStage />
+      <EnabledShowcaseCaptureCoordinator pathname={props.pathname} />
+    </>
+  );
+}
+
+// The staged Live call needs one paired thread to address and nothing else from the fixture
+// server, so it is independent of the scene machine below.
+function ShowcaseLiveCallStage() {
+  const appActive = useAppActive();
+  const threads = useThreadShells();
+  const { isReady, setThemeMode } = useAppearancePreferences();
+  const [request, setRequest] = useState<string | null>(null);
+  useEffect(() => {
+    if (!appActive) return;
+    const read = () => setRequest(getNativeShowcaseLiveScene());
+    read();
+    const interval = setInterval(read, 250);
+    return () => clearInterval(interval);
+  }, [appActive]);
+  const first = threads[0];
+  const environmentId = first?.environmentId;
+  const threadId = first?.id;
+  const title = first?.title;
+  useEffect(() => {
+    const stage = parseShowcaseLiveStage(request);
+    if (!stage || !isReady || environmentId === undefined || threadId === undefined) return;
+    if (stage.appearance) setThemeMode(stage.appearance);
+    stageShowcaseLiveCall({ environmentId, threadId, title: title || "Live" }, stage);
+  }, [environmentId, isReady, request, setThemeMode, threadId, title]);
+  return null;
 }
 
 function EnabledShowcaseCaptureCoordinator(props: { readonly pathname: string }) {

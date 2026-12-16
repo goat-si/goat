@@ -188,6 +188,12 @@ export interface Preferences {
   readonly onboardingChecklistDismissed?: boolean;
   /** Serialized non-secret onboarding checkpoint for crash/backgrounding resume. */
   readonly onboardingCheckpointJson?: string | null;
+  /**
+   * Paired computers whose Live voice disclosure this device already showed, as
+   * "environmentId|penNodeId". It only skips the disclosure text on a fresh call; grants, scopes
+   * and pairing are still checked on every start, and a re-paired computer has a new key.
+   */
+  readonly liveVoiceConsent?: readonly string[];
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -280,6 +286,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     onboardingChecklistDismissed?: boolean;
     onboardingCheckpointJson?: string | null;
+    liveVoiceConsent?: readonly string[];
   } = {};
 
   if (parsed.homeMode === "thread" || parsed.homeMode === "bot") {
@@ -484,6 +491,14 @@ function sanitizePreferences(parsed: Preferences): Preferences {
       parsed.onboardingCheckpointJson.length <= 4_096)
   ) {
     preferences.onboardingCheckpointJson = parsed.onboardingCheckpointJson;
+  }
+  if (Array.isArray(parsed.liveVoiceConsent)) {
+    preferences.liveVoiceConsent = parsed.liveVoiceConsent
+      .filter(
+        (value): value is string =>
+          typeof value === "string" && value.length > 0 && value.length <= 256,
+      )
+      .slice(-32);
   }
   return preferences;
 }

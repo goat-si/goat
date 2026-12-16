@@ -64,6 +64,16 @@ export function getNativeShowcaseScene(): ShowcaseScene | null {
   }
 }
 
+/** The raw scene request when it asks for the staged Live call ("live", "live-pill-dark", ...). */
+export function getNativeShowcaseLiveScene(): string | null {
+  try {
+    const scene = nativeShowcaseControls()?.getShowcaseScene?.()?.trim();
+    return scene?.startsWith("live") ? scene : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getNativeShowcaseTheme(): MobileThemeId | null {
   try {
     const theme = nativeShowcaseControls()?.getShowcaseTheme?.()?.trim();

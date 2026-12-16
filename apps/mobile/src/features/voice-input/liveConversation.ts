@@ -16,24 +16,76 @@ import {
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry as registry } from "../../state/atom-registry";
 import { environmentSession, readEnvironmentScope } from "../../state/session";
-import { currentLiveCall, subscribeLiveCall, type LiveTarget } from "../../state/liveCall";
+import {
+  currentLiveCall,
+  endLiveCall,
+  subscribeLiveCall,
+  type LiveErrorCause,
+  type LiveTarget,
+} from "../../state/liveCall";
+import { beginLiveEpoch, liveNow, liveTimelineState } from "../../state/liveTimeline";
 import { advertisesRtc, runRtc, type RtcBridge } from "./liveRtc";
 import { liveThread, recentContext, sendUtterance } from "./liveReply";
 import {
-  checkCall,
+  LiveFailure,
   listenOnce,
+  refusalCause,
+  type CallPhase,
   type LiveAudio,
   type LiveFeedback,
   type SpeechIO,
 } from "./liveSpeech";
+import {
+  LIVE_V2_CAPABILITIES,
+  liveV2Enabled,
+  liveV2Usable,
+  readLiveV2,
+  runLiveV2,
+  type LiveV2Session,
+} from "./liveV2";
 import { voiceRequestContextsAtom } from "./voiceEnvironment";
 import { voiceGrantAtom } from "./voiceGrant";
 
+export type LiveCallFeedback = LiveFeedback & {
+  /** The call stopped for a reason the person can act on. Nothing is retried after this. */
+  failed(cause: LiveErrorCause): void;
+};
+export interface LiveConversation {
+  dispose(): void;
+  /** Stops the reply that is being spoken; the call keeps listening. */
+  stopSpeaking(): void;
+  decide(requestId: string, approve: boolean): void;
+  cancelJob(jobId: string): void;
+}
+
+const RECONNECT_MS = 8_000;
+
+/**
+ * The paired computer a disclosure was accepted for: the environment and its Pen node. A
+ * re-paired or replaced computer has another node and shows the disclosure again.
+ */
+export function liveConsentKey(target: LiveTarget): string | null {
+  const paired = registry.get(voiceRequestContextsAtom).get(target.environmentId)?.prepared.target;
+  const grant = registry.get(voiceGrantAtom);
+  // An unread voice grant is unknown: no key, so the disclosure is shown. A changed or revoked
+  // grant changes the key, so an earlier acceptance does not carry over.
+  if (grant === undefined || !paired || !isPenTarget(paired)) return null;
+  return target.environmentId + "|" + paired.nodeId + "|" + (grant?.id ?? "-");
+}
+/** Subscribing to this re-reads the consent key and the computer name when pairing changes. */
+export const livePairingAtom = voiceRequestContextsAtom;
+export const liveGrantAtom = voiceGrantAtom;
+/** The paired computer's own name, for the line under the call title. */
+export function liveComputerName(target: LiveTarget): string | null {
+  const paired = registry.get(voiceRequestContextsAtom).get(target.environmentId)?.prepared.target;
+  return paired && isPenTarget(paired) && paired.label ? paired.label : null;
+}
+
 export function runLiveConversation(
   target: LiveTarget,
-  feedback: LiveFeedback,
+  feedback: LiveCallFeedback,
   mount: (peer: RtcBridge | null) => void,
-) {
+): LiveConversation {
   const { environmentId, threadId } = target;
   const controller = new AbortController();
   const { signal } = controller;
@@ -42,15 +94,15 @@ export function runLiveConversation(
   const paired = connection();
   const grant = registry.get(voiceGrantAtom);
   const locale = Intl.DateTimeFormat().resolvedOptions().locale;
-  const ownsCall = () => {
+  const owns = () => {
     const call = currentLiveCall();
-    return call?.confirmed && call.target === target && !call.muted;
+    return call?.confirmed === true && call.target === target;
   };
-  const valid = () =>
+  // The call: ownership, pairing, grant and scope. Mute is not part of it.
+  const live = () =>
     Boolean(
-      ownsCall() &&
+      owns() &&
       !signal.aborted &&
-      AppState.currentState === "active" &&
       paired &&
       isPenTarget(paired) &&
       connection() === paired &&
@@ -58,25 +110,84 @@ export function runLiveConversation(
       registry.get(voiceGrantAtom)?.id === grant?.id &&
       readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
     );
+  // The microphone: only an unmuted call in the foreground may capture or send speech.
+  const capturing = () =>
+    live() && currentLiveCall()?.muted === false && AppState.currentState === "active";
+  const lost = (): LiveErrorCause =>
+    !paired || connection() !== paired ? "host_offline" : "not_allowed";
   let rtc: RtcBridge | null = null;
+  let v2: LiveV2Session | null = null;
   let playback: string | undefined;
   let audio: LiveAudio | undefined;
   let active = true;
+  // One capture generation per listening attempt. Mute aborts it; the call goes on.
+  let capture: AbortController | undefined;
+  let wake: (() => void) | undefined;
+  let muted = currentLiveCall()?.muted !== false;
+  let speaker = currentLiveCall()?.speaker === true;
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  let retried = false;
   const stop = () => {
     if (!active) return;
     active = false;
+    clearTimeout(reconnect);
     controller.abort();
+    capture?.abort();
+    wake?.();
     for (const release of releases) release();
     if (playback)
       void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
   };
-  const fail = () => {
+  const fail = (cause: LiveErrorCause) => {
     if (!active) return;
     stop();
-    feedback.phase("error");
+    feedback.failed(cause);
   };
+  // A call that is no longer this one ends quietly. A live call that lost access says why.
   const verify = () => {
-    if (!valid()) fail();
+    if (!active || live()) return;
+    if (owns() && !signal.aborted) fail(lost());
+    else stop();
+  };
+  const failure = (error: unknown) =>
+    error instanceof LiveFailure ? error : new LiveFailure("start_failed");
+  // A reconnect that does not come back is the same drop, not a new kind of failure.
+  const report = (reason: LiveFailure) =>
+    fail(
+      reconnect !== undefined &&
+        (reason.code === "start_failed" || reason.code === "host_offline")
+        ? "disconnected"
+        : reason.code,
+    );
+  const phase = (next: CallPhase) => {
+    if (!active) return;
+    if (reconnect !== undefined && next === "listening") {
+      clearTimeout(reconnect);
+      reconnect = undefined;
+      retried = false;
+      feedback.transcript({
+        kind: "marker",
+        marker: { kind: "marker", id: "reconnected-" + liveNow(), marker: "reconnected", atMs: liveNow() },
+      });
+    } else if (next === "listening") retried = false;
+    feedback.phase(next);
+  };
+  // One reconnect on the same route after an established session dropped, and only while the
+  // call is still allowed. Nothing the person said is sent again.
+  const mayReconnect = (error: LiveFailure) => {
+    if (!error.transient || retried || !live()) return false;
+    retried = true;
+    feedback.phase("reconnecting");
+    reconnect = setTimeout(() => fail("disconnected"), RECONNECT_MS);
+    return true;
+  };
+  // The person paused capture (mute, or the app left the foreground). The current attempt ends
+  // now, and a pending reconnect is no longer a drop: its deadline is cancelled with it.
+  const pause = () => {
+    capture?.abort();
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    retried = false;
   };
   const releases = [
     registry.mount(liveThread(target)),
@@ -84,25 +195,58 @@ export function runLiveConversation(
     registry.subscribe(environmentSession.sessionStateAtom(environmentId), verify),
     registry.subscribe(voiceGrantAtom, verify),
     subscribeLiveCall(() => {
-      if (!ownsCall()) stop();
-      else if (rtc) rtc.send(JSON.stringify({ speaker: currentLiveCall()?.speaker }));
-      else if (playback && !currentLiveCall()?.speaker) void audio?.stop(playback).catch(fail);
+      if (!owns()) return stop();
+      const call = currentLiveCall();
+      if (!call) return;
+      if (call.muted !== muted) {
+        muted = call.muted;
+        // Synchronous: no frame or final of the old generation is accepted after this line.
+        if (muted) pause();
+        else wake?.();
+        rtc?.send({ mute: muted || AppState.currentState !== "active" });
+        if (muted) feedback.level(0);
+      }
+      if (call.speaker !== speaker) {
+        speaker = call.speaker;
+        if (rtc) rtc.send({ speaker });
+        else if (playback && !speaker)
+          void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
+      }
     }),
   ];
+  // Leaving the foreground ends the current capture at once, before any mute flag arrives.
+  // Coming back resumes an unmuted call; a muted one waits for the person.
+  const foreground = AppState.addEventListener("change", (state) => {
+    if (state === "active") wake?.();
+    else if (!rtc) pause();
+    // A realtime session keeps its peer, but its microphone is live only in the foreground.
+    rtc?.send({ mute: muted || state !== "active" });
+  });
+  releases.push(() => foreground.remove());
+  const controls = () => ({ speaker, muted: muted || AppState.currentState !== "active" });
+  const mountPeer = (bridge: RtcBridge | null) => {
+    rtc = bridge;
+    mount(bridge);
+  };
   async function start() {
-    if (!paired || !isPenTarget(paired) || !valid()) return fail();
+    if (!paired || !isPenTarget(paired)) return fail("host_offline");
+    if (!live()) return fail(lost());
     feedback.phase("connecting");
-    if (!(await requestRecordingPermissionsAsync()).granted || !valid()) return fail();
-    audio = requireNativeModule<LiveAudio>("GoatLiveAudio");
-    const io: SpeechIO = {
-      ...feedback,
-      audio,
-      signal,
+    const permission = await requestRecordingPermissionsAsync();
+    if (!active) return;
+    if (!permission.granted) return fail("mic_denied");
+    if (!live()) return verify();
+    const device = requireNativeModule<LiveAudio>("GoatLiveAudio");
+    audio = device;
+    const base = {
+      phase,
+      transcript: feedback.transcript,
+      level: feedback.level,
+      audio: device,
       target,
       locale,
-      valid,
       context: () => recentContext(target),
-      post: (path, body) =>
+      post: (path: string, body: object) =>
         uploadPenBody({
           target: paired,
           path,
@@ -110,67 +254,195 @@ export function runLiveConversation(
           headers: { "Content-Type": "application/json" },
           timeoutMs: 15_000,
         }),
+    };
+    const session: SpeechIO = {
+      ...base,
+      signal,
+      valid: live,
       open: (path) => openPenSpeech(paired, path, signal),
     };
-    const capabilities = await penAwareFetch(
-      "http://pen.invalid/api/speech/live/capabilities",
-      { signal },
-      async () => {
-        throw new Error("Paired connection required");
-      },
-      { target: paired, timeoutMs: 10_000 },
-    );
-    if (!capabilities.ok && capabilities.status !== 404) return fail();
-    if (capabilities.ok && advertisesRtc(await capabilities.json())) {
-      checkCall(io);
-      const owner = acquireAudioSession("recording", fail);
-      try {
-        if (!(await activateAudioSession(owner))) return fail();
-        const result = await runRtc(
-          io,
-          (bridge) => {
-            rtc = bridge;
-            mount(bridge);
-          },
-          () => currentLiveCall()?.speaker === true,
-        );
-        if (result !== "unsupported") return;
-      } finally {
-        await releaseAudioSession(owner);
+    const ask = (path: string) =>
+      penAwareFetch(
+        "http://pen.invalid" + path,
+        { signal },
+        async () => {
+          throw new Error("Paired connection required");
+        },
+        { target: paired, timeoutMs: 10_000 },
+      );
+    // Media sessions own the microphone for their whole life; mute is a message to them.
+    const realtime = async (run: () => Promise<"unsupported" | "ended">) => {
+      for (;;) {
+        if (!live()) return verify();
+        const owner = acquireAudioSession("recording", () => fail("mic_busy"));
+        try {
+          if (!(await activateAudioSession(owner))) return fail("mic_busy");
+          return await run();
+        } catch (error) {
+          if (!active) return;
+          if (!live()) return verify();
+          const reason = failure(error);
+          if (!mayReconnect(reason)) return report(reason);
+        } finally {
+          rtc = null;
+          v2 = null;
+          await releaseAudioSession(owner);
+        }
       }
+    };
+    if (liveV2Enabled()) {
+      // The host answers v2 on its own route. A host without it (404) keeps the v1 routes.
+      let offered = null;
+      try {
+        const reply = await ask(LIVE_V2_CAPABILITIES);
+        if (!active) return;
+        if (reply.ok) offered = readLiveV2(await reply.json());
+        else if (reply.status !== 404) return fail(refusalCause(reply.status));
+      } catch {
+        return active ? fail("host_offline") : undefined;
+      }
+      if (!active) return;
+      if (liveV2Usable(offered)) {
+        // The host consumes every utterance of a v2 session. The thread turn below is skipped.
+        const result = await realtime(() =>
+          runLiveV2(session, {
+            mount: mountPeer,
+            controls,
+            begin: beginLiveEpoch,
+            timeline: liveTimelineState,
+            session: (next) => {
+              v2 = next;
+            },
+          }),
+        );
+        if (result === "ended" && active && !signal.aborted) endLiveCall(true);
+        return;
+      }
+    }
+    let capabilities;
+    try {
+      capabilities = await ask("/api/speech/live/capabilities");
+    } catch {
+      return active ? fail("host_offline") : undefined;
+    }
+    if (!active) return;
+    if (!capabilities.ok && capabilities.status !== 404)
+      return fail(refusalCause(capabilities.status));
+    const snapshot: unknown = capabilities.ok ? await capabilities.json() : null;
+    if (snapshot !== null && advertisesRtc(snapshot)) {
+      const result = await realtime(() => runRtc(session, mountPeer, controls));
+      if (result !== "unsupported") return;
     }
     let legacy = false;
     while (active) {
-      checkCall(io);
-      feedback.phase("connecting");
-      const token = acquireAudioSession("recording", fail);
-      const release = () => {
-        void releaseAudioSession(token).catch(fail);
+      if (!live()) return verify();
+      if (!capturing()) {
+        // Muted or in the background: the call, its transcript and its listeners stay.
+        feedback.level(0);
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+        wake = undefined;
+        continue;
+      }
+      const generation = new AbortController();
+      capture = generation;
+      const io: SpeechIO = {
+        ...base,
+        signal: generation.signal,
+        valid: () => capture === generation && capturing(),
+        open: (path) => openPenSpeech(paired, path, generation.signal),
       };
-      signal.addEventListener("abort", release, { once: true });
+      const token = acquireAudioSession("recording", () => fail("mic_busy"));
+      const release = () => {
+        void releaseAudioSession(token).catch(() => fail("mic_busy"));
+      };
+      generation.signal.addEventListener("abort", release, { once: true });
       let utterance;
       try {
-        if (!(await activateAudioSession(token))) throw new Error("Microphone unavailable");
+        // A pause releases the token, and activating a released token answers false. That is
+        // this side's own cancellation, not a busy microphone.
+        if (!(await activateAudioSession(token)))
+          throw new LiveFailure("mic_busy", false, generation.signal.aborted);
         utterance = await listenOnce(io, uuidv4(), legacy);
+      } catch (error) {
+        if (!active) return;
+        if (!live()) return verify();
+        const paused = generation.signal.aborted || !capturing();
+        // An error without a cause of its own that arrives with a pause is that pause.
+        const reason =
+          error instanceof LiveFailure ? error : new LiveFailure("start_failed", false, paused);
+        // What the computer said explicitly (a refusal, a revocation, a shutdown) is final even
+        // when mute or leaving the foreground lands with it. A microphone the system takes away
+        // at that same moment is part of the pause.
+        if (!reason.cancelled && !reason.transient && !(paused && reason.code === "mic_busy"))
+          return report(reason);
+        // Mute or leaving the foreground cancelled this attempt. That is not a failure of the call.
+        if (paused) continue;
+        if (mayReconnect(reason)) continue;
+        return report(reason);
       } finally {
-        signal.removeEventListener("abort", release);
+        generation.signal.removeEventListener("abort", release);
         if (!token.released) await releaseAudioSession(token);
+        if (capture === generation) capture = undefined;
       }
-      checkCall(io);
       legacy = utterance.legacy;
       if (!utterance.text) continue;
-      feedback.caption(utterance.text.slice(-500));
-      feedback.phase("thinking");
-      const answer = await sendUtterance(io, utterance.text, paired.nodeId);
-      checkCall(io);
-      if (currentLiveCall()?.speaker) {
-        feedback.phase("speaking");
-        playback = uuidv4();
-        await audio.speak(playback, answer.slice(0, 3500), locale);
-        playback = undefined;
+      // The final arrived, but mute or leaving the foreground may have landed while the
+      // session was closing. Such an utterance is neither shown nor sent.
+      if (!live() || generation.signal.aborted || !capturing()) {
+        utterance.drop();
+        if (!live()) return verify();
+        continue;
+      }
+      utterance.show();
+      phase("thinking");
+      // The single consumer of this utterance on the composable route: one thread turn.
+      let answer;
+      try {
+        answer = await sendUtterance(session, utterance.text, paired.nodeId);
+      } catch (error) {
+        if (!active) return;
+        if (!live()) return verify();
+        return fail(failure(error).code);
+      }
+      if (!active) return;
+      if (!live()) return verify();
+      if (answer && speaker) {
+        phase("speaking");
+        const id = uuidv4();
+        playback = id;
+        try {
+          await device.speak(id, answer.slice(0, 3500), locale);
+        } catch {
+          // The answer is on screen. A speech synthesis error does not end the call.
+          console.warn("Could not speak the voice reply");
+        } finally {
+          playback = undefined;
+        }
       }
     }
   }
-  void start().catch(fail);
-  return stop;
+  void start().catch((error: unknown) => {
+    if (!active) return;
+    if (!live()) verify();
+    else fail(failure(error).code);
+  });
+  return {
+    dispose: stop,
+    stopSpeaking() {
+      if (!active) return;
+      if (rtc) rtc.interrupt();
+      else if (playback) {
+        void audio?.stop(playback).catch(() => console.warn("Could not stop voice playback"));
+        phase("interrupted");
+      }
+    },
+    decide(requestId, approve) {
+      v2?.decide(requestId, approve);
+    },
+    cancelJob(jobId) {
+      v2?.cancelJob(jobId);
+    },
+  };
 }
