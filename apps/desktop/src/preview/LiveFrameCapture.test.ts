@@ -117,6 +117,8 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     const frame = await autoPort.captureLiveFrame!(ref, { maxWidth: 960, quality: 70 });
     assert.ok(!("kind" in frame), `live frame must be drawn, got ${JSON.stringify(frame)}`);
     assert.deepEqual([frame.width, frame.height], [960, 600]);
+    // No control session reads the CSS viewport: the frame names none rather than guessing from device pixels.
+    assert.equal(frame.cssWidth, undefined);
     assert.equal(guest.wc.capturePage.mock.callCount(), 1);
     const shot = await autoPort.capturePng(ref);
     assert.equal("kind" in shot && shot.kind === "refused" ? shot.reason : "captured", "devtools_open");
@@ -130,7 +132,6 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     assert.ok(frame !== null);
     assert.ok(frame.jpeg.byteLength <= 128 * 1024, `${frame.jpeg.byteLength}`);
     assert.ok(frame.width < 960 && frame.width >= 16, `${frame.width}`);
-    assert.equal(frame.cssWidth, 1440);
     assert.equal(encodeLiveJpeg(busy, { width: 1440, height: 900 }, { maxWidth: 960, quality: 80, maxBytes: 1024 }), null);
   });
 });

@@ -28,8 +28,9 @@ export interface LiveJpeg {
   readonly jpeg: Uint8Array;
   readonly width: number;
   readonly height: number;
-  readonly cssWidth: number;
-  readonly cssHeight: number;
+  /** The CSS layout viewport, only when the tab's control session could read it (the person's input maps onto it). */
+  readonly cssWidth?: number;
+  readonly cssHeight?: number;
 }
 
 interface LiveImage {
@@ -40,22 +41,25 @@ interface LiveImage {
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): LiveImage;
 }
 
-/** Bounded JPEG of a captured image: at most maxWidth CSS px wide, quality then scale lowered until it fits maxBytes. */
+/**
+ * Bounded JPEG of a captured image whose page is `size` wide and high (CSS px, else the image's DIP size): at most
+ * maxWidth wide, quality then scale lowered until it fits maxBytes.
+ */
 export function encodeLiveJpeg(
   image: LiveImage,
-  css: { readonly width: number; readonly height: number },
+  size: { readonly width: number; readonly height: number },
   options: LiveJpegOptions,
 ): LiveJpeg | null {
-  if (!image.resize || css.width <= 0 || css.height <= 0) return null;
+  if (!image.resize || size.width <= 0 || size.height <= 0) return null;
   const encodeAt = (width: number, quality: number): LiveJpeg | null => {
-    const height = Math.max(1, Math.round(css.height * (width / css.width)));
+    const height = Math.max(1, Math.round(size.height * (width / size.width)));
     const scaled = image.resize?.({ width, height, quality: "good" });
     const jpeg = scaled?.toJPEG?.(quality);
     if (!jpeg || jpeg.byteLength === 0) return null;
-    const size = readJpegDimensions(jpeg);
-    return size ? { jpeg, width: size.width, height: size.height, cssWidth: css.width, cssHeight: css.height } : null;
+    const encoded = readJpegDimensions(jpeg);
+    return encoded ? { jpeg, width: encoded.width, height: encoded.height } : null;
   };
-  let width = Math.max(1, Math.min(Math.round(css.width), options.maxWidth));
+  let width = Math.max(1, Math.min(Math.round(size.width), options.maxWidth));
   let quality = options.quality;
   let frame = encodeAt(width, quality);
   for (const lower of LIVE_FALLBACK_QUALITIES) {
@@ -149,7 +153,9 @@ export const createLiveFrameCapture = (deps: {
         const dip = image.getSize?.();
         if (!image.resize || !image.toJPEG || dip === undefined) throw new Error("The live frame image cannot be scaled or encoded");
         const css = await cssViewport(cdp);
-        return encodeLiveJpeg(image, { width: css.width ?? dip.width, height: css.height ?? dip.height }, options);
+        const known = css.width !== undefined && css.height !== undefined ? { width: css.width, height: css.height } : undefined;
+        const frame = encodeLiveJpeg(image, known ?? dip, options);
+        return frame === null || known === undefined ? frame : { ...frame, cssWidth: known.width, cssHeight: known.height };
       } finally {
         await deps.screencast.stopFrameCapture(tabId, consumer);
       }

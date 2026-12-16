@@ -276,7 +276,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
     if (captured.jpeg.byteLength === 0 || captured.jpeg.byteLength > maxBytes) {
       return refusal("image_too_large", "The live frame exceeded the byte budget.");
     }
-    return { png: captured.jpeg, width: captured.width, height: captured.height, cssWidth: captured.cssWidth, cssHeight: captured.cssHeight, mimeType: "image/jpeg" };
+    return {
+      png: captured.jpeg,
+      width: captured.width,
+      height: captured.height,
+      ...(captured.cssWidth !== undefined ? { cssWidth: captured.cssWidth } : {}),
+      ...(captured.cssHeight !== undefined ? { cssHeight: captured.cssHeight } : {}),
+      mimeType: "image/jpeg",
+    };
   };
 
   return {
