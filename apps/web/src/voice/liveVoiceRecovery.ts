@@ -116,11 +116,15 @@ export function causeFromV2Status(status: LiveV2Status): LiveVoiceErrorCause {
   }
 }
 
-const TERMINAL_V2_CODES: ReadonlySet<LiveV2Status["code"]> = new Set(["revoked", "not_allowed", "scope_changed", "host_outdated", "limit", "user_end"]);
+const TERMINAL_V2_CODES: ReadonlySet<LiveV2Status["code"]> = new Set(["revoked", "host_outdated", "limit", "user_end"]);
 
 /**
- * Whether a v2 error frame ends the session for good. A closed frame always does. Losing permission or scope is
- * terminal whatever the frame's recoverable flag says: the client must never reconnect its way around a revocation.
+ * Whether a v2 error frame ends the session for good. A closed frame always does, and that is how the host ends
+ * a session. An error frame is the host's answer to one refused control (crates/goat2-host-speech
+ * realtime/v2.rs drive, events.rs error): not_allowed for a control this session may not use, scope_changed for
+ * one stamped with an old scope, both recoverable, and the session goes on. Those follow the frame's flag. A
+ * revocation, an outdated host, a limit and an end are terminal whatever the flag says: the client must never
+ * reconnect its way around them.
  */
 export function isTerminalV2Status(status: LiveV2Status): boolean {
   return !status.recoverable || TERMINAL_V2_CODES.has(status.code);

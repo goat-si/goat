@@ -33,6 +33,23 @@ export interface LiveVoicePreferences {
 export const LIVE_VOICE_PREFERENCES_STORAGE_KEY = "goat2:live-voice-preferences:v1";
 export const LIVE_VOICE_PREFERENCES_CHANGED_EVENT = "goat2:live-voice-preferences-changed";
 
+/**
+ * The rollout switch of the Live v2 wire on web, off by default. The v2 channel is complete against the
+ * contract and its tests, but the web client has not made a real call against a v2 host yet, and a review of
+ * the landed host's source found gaps that only matter on that wire (docs/design/devlog/2026-12-17-live-web.md,
+ * "Before the v2 switch flips"). Until then every call runs on the v1 wire, which every host serves. Setting
+ * this key to "1" lets this browser negotiate v2 with a host that offers it.
+ */
+export const LIVE_V2_SWITCH_STORAGE_KEY = "goat2:live-v2";
+
+export function isLiveV2Enabled(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(LIVE_V2_SWITCH_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export const DEFAULT_LIVE_VOICE_PREFERENCES: LiveVoicePreferences = {
   liveTransport: "auto",
   liveVoice: "marin",

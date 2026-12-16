@@ -126,10 +126,16 @@ export function pickLiveV2Transport(
   return AUTO_ORDER.find((transport) => descriptor.transports.includes(transport)) ?? null;
 }
 
-/** Opaque target reference of a v2 start. One place, so the host's resolver format can change in one edit. */
+/** A name the host's target resolver takes (http.rs target_kind): not empty, no surrounding space, no colon. */
+const isTargetName = (id: string) => id.length > 0 && id.trim() === id && !id.includes(":");
+
+/**
+ * The target reference of a v2 start, or null when this target cannot be named on the v2 wire (the unsaved
+ * "new" thread of an empty composer, a machine-scoped id): such a call stays on v1.
+ */
 export function liveV2TargetRef(mode: LiveVoiceMode, threadId: string | null, botId: string | null): string | null {
-  if (mode === "bot_live") return botId ? "bot:" + botId : null;
-  return threadId ? "thread:" + threadId : null;
+  if (mode === "bot_live") return botId && isTargetName(botId) ? "bot:" + botId : null;
+  return threadId && isTargetName(threadId) ? "thread:" + threadId : null;
 }
 
 export function buildLiveV2Start(input: {
@@ -317,8 +323,8 @@ export type LiveV2Effect =
   | { readonly kind: "cut"; readonly generation: string | undefined; readonly current: boolean }
   /** A reply is playing; a cut that belongs to another generation ends. */
   | { readonly kind: "playing"; readonly generation: string | undefined }
-  /** A snapshot replaced the timeline; these generations are cut. */
-  | { readonly kind: "snapshot"; readonly cuts: readonly string[]; readonly phase: LiveV2Phase | undefined }
+  /** A snapshot replaced the timeline; these generations are cut. playing: its newest generation, when not cut. */
+  | { readonly kind: "snapshot"; readonly cuts: readonly string[]; readonly phase: LiveV2Phase | undefined; readonly playing: string | undefined }
   /** A recoverable error: the call continues. */
   | { readonly kind: "soft_error"; readonly status: LiveV2Status }
   /** The session is over for good; never reconnect by itself. */
@@ -352,6 +358,8 @@ function remember(map: Map<string, string>, key: string, value: string): void {
 export class LiveV2Channel {
   readonly sessionId: string;
   readonly epoch: string;
+  /** The session accepted playback feedback. The host refuses a control of a feature it did not accept. */
+  readonly playbackFeedback: boolean;
   readonly #deps: LiveV2ChannelDeps;
   #scopeRevision: number;
   #terminal = false;
@@ -366,9 +374,10 @@ export class LiveV2Channel {
   /** The generation a segment belongs to: the one its caption named, or the one its turn had when it appeared. */
   readonly #segmentGeneration = new Map<string, string>();
 
-  constructor(started: Pick<LiveV2Started, "sessionId" | "epoch" | "scopeRevision">, deps: LiveV2ChannelDeps) {
+  constructor(started: Pick<LiveV2Started, "sessionId" | "epoch" | "scopeRevision"> & Partial<Pick<LiveV2Started, "acceptedFeatures">>, deps: LiveV2ChannelDeps) {
     this.sessionId = started.sessionId;
     this.epoch = started.epoch;
+    this.playbackFeedback = started.acceptedFeatures?.playbackFeedback === true;
     this.#scopeRevision = started.scopeRevision;
     this.#deps = deps;
   }
@@ -402,14 +411,20 @@ export class LiveV2Channel {
     if (!accepted) return false;
     this.#scopeRevision = after.scopeRevision;
     switch (payload.kind) {
-      case "snapshot":
+      case "snapshot": {
         this.#lastResyncAtMs = null;
         for (const g of payload.generations) remember(this.#turnGeneration, g.turnId, g.outputGeneration);
         for (const { caption } of [...payload.recentFinals, ...payload.activeSegments]) {
           if (caption.role === "assistant" && caption.outputGeneration) remember(this.#segmentGeneration, caption.segmentId, caption.outputGeneration);
         }
-        this.#deps.onEffect({ kind: "snapshot", cuts: after.cuts, phase: after.phase });
+        // The host sends audio right after a snapshot, for its newest generation when that one is not cut
+        // (ws.rs): the phase frame that announced it may be the very frame that was lost.
+        const newest = payload.generations.at(-1);
+        const playing = newest && !newest.cut ? newest : undefined;
+        if (playing) this.#playingTurn = playing.turnId;
+        this.#deps.onEffect({ kind: "snapshot", cuts: after.cuts, phase: after.phase, playing: playing?.outputGeneration });
         break;
+      }
       case "phase": {
         if (payload.outputGeneration) remember(this.#turnGeneration, payload.turnId, payload.outputGeneration);
         if (payload.output === "playing") this.#playingTurn = payload.turnId;
@@ -571,6 +586,8 @@ export interface LiveV2SessionDeps {
   readonly onSocketClosed: () => void;
   /** A session of this call was released a moment ago: the host may still hold its microphone for it. */
   readonly retryBusy: boolean;
+  /** Aborted when the attempt is replaced, so the host drops a start that is still on its way. */
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface LiveV2Session {
@@ -696,8 +713,9 @@ export function applyLiveV2Effect(effect: LiveV2Effect, deps: LiveV2EffectDeps):
       const pcm = deps.pcm();
       cutAssistantOutputWithRamp(deps.audio(), generation);
       pcm?.cut(generation);
-      // Report what was really heard only when the output path can measure it.
-      if (pcm && effect.generation) deps.channel()?.control("playback", { outputGeneration: effect.generation, heardMs: pcm.heardMs(effect.generation) });
+      // Report what was really heard only when the output path can measure it and the session accepted the report.
+      const channel = deps.channel();
+      if (pcm && effect.generation && channel?.playbackFeedback) channel.control("playback", { outputGeneration: effect.generation, heardMs: pcm.heardMs(effect.generation) });
       deps.patch({ interruptedAtMs: Date.now() });
       break;
     }
@@ -710,6 +728,11 @@ export function applyLiveV2Effect(effect: LiveV2Effect, deps: LiveV2EffectDeps):
       // snapshot lists it, whether or not the cut frame itself was lost.
       if (effect.phase) deps.patch(phasePatch(effect.phase));
       for (const generation of effect.cuts) deps.pcm()?.cut(generation);
+      if (effect.playing !== undefined && effect.playing !== deps.generation.current) {
+        // Audio that follows belongs to this generation: without this it would be filed under the old, cut one.
+        deps.generation.current = effect.playing;
+        resumeAssistantOutput(deps.audio(), effect.playing);
+      }
       if (effect.cuts.includes(deps.generation.current) || effect.phase?.output === "cut") {
         cutAssistantOutputWithRamp(deps.audio(), deps.generation.current);
         deps.patch({ interruptedAtMs: Date.now() });
@@ -717,7 +740,9 @@ export function applyLiveV2Effect(effect: LiveV2Effect, deps: LiveV2EffectDeps):
       break;
     }
     case "soft_error":
-      deps.patch({ noticeCause: causeFromV2Status(effect.status) });
+      // invalid_frame answers a control that no longer applied (an interrupt of output that already ended):
+      // nothing the person did or can act on, so it raises no notice.
+      if (effect.status.code !== "invalid_frame") deps.patch({ noticeCause: causeFromV2Status(effect.status) });
       break;
     case "terminal":
       deps.onTerminal(effect.status, effect.closed);

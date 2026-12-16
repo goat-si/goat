@@ -81,28 +81,12 @@ import {
 } from "./liveVoiceByokChannel.ts";
 import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
-  causeFromHttpStatus,
-  causeFromV1ClosedReason,
-  causeFromV1ErrorCode,
-  causeFromV2Status,
-  failureFromStartError,
-  LIVE_CAPTURE_LIMIT_SECONDS,
-  LIVE_RECONNECT_WINDOW_MS,
-  LiveVoiceStartError,
-  mayAutoReconnect,
-  type LiveVoiceErrorCause,
+  causeFromHttpStatus, causeFromV1ClosedReason, causeFromV1ErrorCode, causeFromV2Status, failureFromStartError,
+  LIVE_CAPTURE_LIMIT_SECONDS, LIVE_RECONNECT_WINDOW_MS, LiveVoiceStartError, mayAutoReconnect, type LiveVoiceErrorCause,
 } from "./liveVoiceRecovery.ts";
 import {
-  addLiveMarker,
-  dispatchLiveTimeline,
-  endLiveTimeline,
-  getLiveActivity,
-  getLiveTimeline,
-  getLiveTimelineItems,
-  liveTimelineNow,
-  resetLiveTimeline,
-  rolloverLiveTimeline,
-  upsertLiveActivity,
+  addLiveMarker, dispatchLiveTimeline, endLiveTimeline, getLiveActivity, getLiveTimeline,
+  getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity,
 } from "./liveVoiceTimeline.ts";
 import {
   applyLiveV2Effect,
@@ -166,6 +150,8 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 /** When a host session was last let go; the host may hold its microphone for a moment longer. */
 let releasedAtMs = 0;
 const justReleased = () => Date.now() - releasedAtMs < 3_000;
+/** Cancels the start request of the attempt that is being replaced. */
+let startAbort: AbortController | null = null;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
@@ -250,8 +236,9 @@ function detachSessionMedia(): void {
   activeCapture?.cancel();
   activeCapture = null;
   activeByok = null;
+  startAbort?.abort();
+  releasedAtMs = Date.now();
   if (activeSocket) {
-    releasedAtMs = Date.now();
     try {
       if (activeSocket.readyState === WebSocket.OPEN) {
         if (activeV2) activeV2.control("stop", {});
@@ -616,7 +603,10 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
     ...(v2
       ? {
           forward: (event, settled) => providerQueue.send(activeV2, event, settled),
-          targetRefFor: (threadId: string) => "thread:" + threadId,
+          targetRefFor: (threadId: string) => {
+            const snap = getLiveVoiceSnapshot();
+            return snap.mode === "thread_live" && snap.activeThreadId === threadId ? liveV2TargetRef("thread_live", threadId, null) : null;
+          },
         }
       : {}),
   });
@@ -674,7 +664,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
       ...(initialItems.length > 0 ? { initialItems } : {}),
     };
-    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration });
+    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration, signal: startAbort?.signal });
     if (gen !== activeGeneration) {
       if (response.ok) {
         const late = (await response.json().catch(() => null)) as { sessionId?: unknown } | null;
@@ -732,7 +722,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     wsAuthQuery: () => fetchLiveVoiceWsAuthQuery(base),
     isCurrent: () => gen === activeGeneration,
     transport,
-    targetRef: liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, input.botId ?? input.scopeKey),
+    targetRef: v2TargetOf(input),
     voice,
     locale: voiceLocale(readVoicePreferences()),
     openWebRtc: () => openWebRtc(gen),
@@ -751,6 +741,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
     retryBusy: justReleased(),
+    signal: startAbort?.signal,
     startCapture: (send, maxSeconds, limited) => startPcmCapture(gen, send, maxSeconds, limited),
     adopt: (session, pcm) => {
       activeSocket = session.socket;
@@ -764,6 +755,8 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
   });
 }
 
+const v2TargetOf = (input: StartLiveVoiceInput) => liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, input.botId ?? input.scopeKey);
+
 /** Connects one session of the call. The snapshot already says what the person sees (connecting, reconnecting, switching). */
 async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect" | "switch"): Promise<void> {
   const gen = ++activeGeneration;
@@ -773,12 +766,14 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
   const base = hostHttpBase();
   if (!base) return failLiveVoiceCall("host_offline", null);
   let transport: LiveVoiceTransportKind = "composable_pipeline";
+  startAbort = new AbortController();
   try {
     const prefs = readLiveVoicePreferences();
     const latest = await awaitLiveVoiceCapabilities();
     if (gen !== activeGeneration) return;
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
-    const v2Transport = pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? (latest.liveV2 ?? null) : null);
+    // A target the v2 wire cannot name stays on v1.
+    const v2Transport = v2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? (latest.liveV2 ?? null) : null);
     // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
     if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {
@@ -917,6 +912,7 @@ export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promis
   heldWork.interrupt();
   if (activeV2) {
     const generation = getLiveTimeline().phase?.outputGeneration;
+    activeByok?.cancelCurrentReply(); // OpenAI route: the reply lives in the provider's channel and is cancelled there too
     cutAssistantOutputWithRamp(activeAudioElement, generation);
     if (generation) {
       activePcm?.cut(generation);

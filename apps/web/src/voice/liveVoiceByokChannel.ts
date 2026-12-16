@@ -102,8 +102,8 @@ export interface ByokDataChannelCallbacks {
    * True may mean "kept until the host's socket opens": settled says, once, whether the host really took it.
    */
   readonly forward?: ((event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void) => boolean) | undefined;
-  /** v2 wire: the target a write proposal names. */
-  readonly targetRefFor?: ((threadId: string) => string) | undefined;
+  /** v2 wire: the target a write proposal names, or null when the host would refuse a proposal for that thread. */
+  readonly targetRefFor?: ((threadId: string) => string | null) | undefined;
 }
 
 export interface ByokChannelHandle {
@@ -259,11 +259,18 @@ export function wireByokDataChannel(
     const outcome = evaluateLiveVoiceToolCall(callId, name, rawArgs, source);
     if (outcome.kind === "confirm") {
       if (callbacks.forward && callbacks.targetRefFor) {
+        // The host takes a proposal only for the target the session is bound to (v2.rs Request::check). Any
+        // other one is answered here instead of being sent to be refused.
+        const targetRef = callbacks.targetRefFor(outcome.pending.threadId);
+        if (targetRef === null) {
+          sendByokToolOutput(dataChannel, callId, JSON.stringify({ ok: false, error: "not_available_in_this_call" }));
+          return;
+        }
         // v2: the host owns approval; nothing is sent here. The model hears "waiting for approval" only once the
         // host's socket took the proposal. A proposal that merely waits for that socket is not acknowledged: if
         // the socket never opens, the model is told the request did not arrive (or nothing, when the call is over).
         callbacks.forward(
-          { type: "tool_proposal", callId, targetRef: callbacks.targetRefFor(outcome.pending.threadId), goal: outcome.pending.text },
+          { type: "tool_proposal", callId, targetRef, goal: outcome.pending.text },
           (delivered) => {
             if (!callbacks.isCurrent()) return;
             sendByokToolOutput(dataChannel, callId, JSON.stringify(delivered ? { ok: true, status: "waiting_for_on_screen_approval" } : { ok: false, error: "not_connected" }));

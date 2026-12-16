@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import type { LiveV2Capabilities, LiveVoiceBargeInResponse, LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
-import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
 import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
@@ -100,7 +100,8 @@ export async function fetchLiveVoiceCapabilities(
   if (token) headers["Authorization"] = `Bearer ${token}`;
   const [response, liveV2] = await Promise.all([
     fetchImpl(`${base}/api/speech/live/capabilities`, { method: "GET", headers }),
-    fetchLiveV2Descriptor(base, headers, fetchImpl),
+    // With the rollout switch off the v2 route is not even asked: the host is a v1 host to this browser.
+    isLiveV2Enabled() ? fetchLiveV2Descriptor(base, headers, fetchImpl) : null,
   ]);
   if (!response.ok) {
     throw new Error(`Live voice capabilities request failed (${response.status})`);
@@ -289,18 +290,21 @@ const LIVE_START_BUSY_RETRIES = 4;
 const LIVE_START_BUSY_RETRY_MS = 250;
 
 /**
- * POSTs a session start. The host keeps one microphone lock: a session this call released a moment ago may
- * still hold it when the next start arrives (409). Only then, and only while the attempt is still wanted, the
- * same start is asked again a few times, a second in all. Any other answer is returned as it is.
+ * POSTs a session start. The host keeps one microphone lock and takes it when a start arrives. Two things keep
+ * a replaced start from blocking its successor. The request carries the attempt's abort signal: an attempt that
+ * is replaced cancels its request, and the host drops a start whose request went away, with its lock. And a
+ * start that follows a teardown of this page (retryBusy) asks again on 409 a few times, a second in all, while
+ * it is still wanted: the host lets go of the lock a moment after the old session ends. Any other answer is
+ * returned as it is.
  */
 export async function postLiveVoiceStart(
   url: string,
   headers: Readonly<Record<string, string>>,
   body: string,
-  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean },
+  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean; readonly signal?: AbortSignal | undefined },
 ): Promise<Response> {
   for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(url, { method: "POST", headers, body });
+    const response = await fetch(url, { method: "POST", headers, body, ...(options.signal ? { signal: options.signal } : {}) });
     if (response.status !== 409 || !options.retryBusy || attempt >= LIVE_START_BUSY_RETRIES || !options.isCurrent()) return response;
     await new Promise((resolve) => setTimeout(resolve, LIVE_START_BUSY_RETRY_MS));
     if (!options.isCurrent()) return response;
