@@ -11,7 +11,7 @@ import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
 export type LiveVoiceCapabilitiesStoreState =
   | { readonly phase: "idle" }
-  | { readonly phase: "loading"; readonly previous: LiveVoiceCapabilitiesSnapshot | null }
+  | { readonly phase: "loading"; readonly previous: LiveVoiceCapabilitiesSnapshot | null; readonly previousLiveV2?: LiveV2Capabilities | null | undefined }
   | { readonly phase: "offline" }
   | {
       readonly phase: "loaded";
@@ -19,7 +19,12 @@ export type LiveVoiceCapabilitiesStoreState =
       /** The host's validated Live v2 descriptor, or null on a host that speaks only v1. */
       readonly liveV2?: LiveV2Capabilities | null | undefined;
     }
-  | { readonly phase: "error"; readonly message: string; readonly previous: LiveVoiceCapabilitiesSnapshot | null };
+  | {
+      readonly phase: "error";
+      readonly message: string;
+      readonly previous: LiveVoiceCapabilitiesSnapshot | null;
+      readonly previousLiveV2?: LiveV2Capabilities | null | undefined;
+    };
 
 let capSnapshot: LiveVoiceCapabilitiesStoreState = { phase: "idle" };
 let capRefreshInFlight: Promise<void> | null = null;
@@ -63,6 +68,25 @@ export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreSt
   return capSnapshot;
 }
 
+/** The v2 descriptor the store knows right now: the loaded one, or the last one while a refresh runs. */
+export function liveV2DescriptorOf(state: LiveVoiceCapabilitiesStoreState): LiveV2Capabilities | null {
+  if (state.phase === "loaded") return state.liveV2 ?? null;
+  return state.phase === "loading" || state.phase === "error" ? (state.previousLiveV2 ?? null) : null;
+}
+
+/**
+ * Live v2 is negotiated on its own route, GET /api/speech/live/v2/capabilities. A host without that route
+ * (404), a refusal, a network error or a malformed answer all mean the same thing: this host speaks v1 only.
+ */
+async function fetchLiveV2Descriptor(base: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<LiveV2Capabilities | null> {
+  try {
+    const response = await fetchImpl(`${base}/api/speech/live/v2/capabilities`, { method: "GET", headers });
+    return response.ok ? parseLiveV2Capabilities(await response.json()) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchLiveVoiceCapabilities(
   fetchImpl: typeof fetch = fetch,
 ): Promise<
@@ -74,10 +98,10 @@ export async function fetchLiveVoiceCapabilities(
   const token = hostAuthToken();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const response = await fetchImpl(`${base}/api/speech/live/capabilities`, {
-    method: "GET",
-    headers,
-  });
+  const [response, liveV2] = await Promise.all([
+    fetchImpl(`${base}/api/speech/live/capabilities`, { method: "GET", headers }),
+    fetchLiveV2Descriptor(base, headers, fetchImpl),
+  ]);
   if (!response.ok) {
     throw new Error(`Live voice capabilities request failed (${response.status})`);
   }
@@ -85,19 +109,19 @@ export async function fetchLiveVoiceCapabilities(
   if (!isLiveCapabilitiesPayload(json)) {
     throw new Error("Invalid live voice capabilities payload");
   }
-  // Live v2 is negotiated separately: an optional descriptor beside the v1 fields. Malformed means "v1 only".
-  return { kind: "ok", capabilities: json, liveV2: parseLiveV2Capabilities((json as unknown as Record<string, unknown>)["liveV2"]) };
+  return { kind: "ok", capabilities: json, liveV2 };
 }
 
 export function refreshLiveVoiceCapabilities(fetchImpl: typeof fetch = fetch): Promise<void> {
   if (capRefreshInFlight !== null) return capRefreshInFlight;
+  const previousLiveV2 = liveV2DescriptorOf(capSnapshot);
   const previous =
     capSnapshot.phase === "loaded"
       ? capSnapshot.capabilities
       : capSnapshot.phase === "loading" || capSnapshot.phase === "error"
         ? capSnapshot.previous
         : null;
-  capSnapshot = { phase: "loading", previous };
+  capSnapshot = { phase: "loading", previous, previousLiveV2 };
   notifyCapListeners();
 
   capRefreshInFlight = fetchLiveVoiceCapabilities(fetchImpl)
@@ -112,6 +136,7 @@ export function refreshLiveVoiceCapabilities(fetchImpl: typeof fetch = fetch): P
         phase: "error",
         message: err instanceof Error ? err.message : String(err),
         previous,
+        previousLiveV2,
       };
     })
     .finally(() => {
@@ -260,8 +285,34 @@ export function liveVoiceSessionsPath(protocol: 1 | 2): string {
   return protocol === 2 ? "/api/speech/live/v2/sessions" : "/api/speech/live/sessions";
 }
 
-/** Asks the host to stop a session. Resolves when the host answered or could not be reached. */
+const LIVE_START_BUSY_RETRIES = 4;
+const LIVE_START_BUSY_RETRY_MS = 250;
+
+/**
+ * POSTs a session start. The host keeps one microphone lock: a session this call released a moment ago may
+ * still hold it when the next start arrives (409). Only then, and only while the attempt is still wanted, the
+ * same start is asked again a few times, a second in all. Any other answer is returned as it is.
+ */
+export async function postLiveVoiceStart(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean },
+): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(url, { method: "POST", headers, body });
+    if (response.status !== 409 || !options.retryBusy || attempt >= LIVE_START_BUSY_RETRIES || !options.isCurrent()) return response;
+    await new Promise((resolve) => setTimeout(resolve, LIVE_START_BUSY_RETRY_MS));
+    if (!options.isCurrent()) return response;
+  }
+}
+
+/**
+ * Asks the host to stop a session. Resolves when the host answered or could not be reached. The v2 wire has no
+ * stop route: a v2 session ends with its event socket, which the caller closes.
+ */
 export function postLiveVoiceStop(base: string, sessionId: string, protocol: 1 | 2): Promise<void> {
+  if (protocol === 2) return Promise.resolve();
   return fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
     method: "POST",
     headers: liveVoiceAuthHeaders(),

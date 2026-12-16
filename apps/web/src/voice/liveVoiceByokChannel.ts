@@ -418,15 +418,14 @@ export interface LiveToolApprovals {
   readonly declineAll: () => void;
 }
 
-const MAX_SEEN_CALLS = 1_024;
-
 export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApprovals {
   const pending = new Map<string, LiveVoicePendingToolConfirmation>();
   // Every proposal gets an id of its own. The provider's call id is reusable (after a reconnect, or by a
   // provider that repeats itself), so it never names a card: a later call can then neither replace what an
   // earlier card shows nor be mistaken for it when an earlier send finishes.
   let proposalSerial = 0;
-  // The call ids this session already showed. It does not depend on what the transcript still holds.
+  // Every call id this session showed, kept for the whole session and independent of what the transcript
+  // still holds: a repeat is never a new proposal, however long ago the first one was.
   const seenCalls = new Set<string>();
   let seenSession = deps.session();
   const settle = (id: string, entry: LiveVoicePendingToolConfirmation, state: "running" | "done" | "failed" | "declined", key: string) =>
@@ -449,10 +448,6 @@ export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApp
       // A proposal is immutable: a second call with the same id is not a new proposal and changes no card.
       if (seenCalls.has(callId)) return null;
       seenCalls.add(callId);
-      if (seenCalls.size > MAX_SEEN_CALLS) {
-        const oldest = seenCalls.values().next().value;
-        if (oldest !== undefined) seenCalls.delete(oldest);
-      }
       // A request whose card left the transcript can no longer be read, so it can no longer be approved.
       for (const waiting of [...pending.keys()]) {
         if (!getLiveActivity(waiting)) decline(waiting, "The request left the screen before the user confirmed.", false);

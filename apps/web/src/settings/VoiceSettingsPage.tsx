@@ -21,11 +21,13 @@ import {
   type LiveVoicePreferences,
 } from "../voice/liveVoicePreferences.ts";
 import {
+  getLiveVoiceCapabilitiesSnapshot,
+  liveV2DescriptorOf,
   refreshLiveVoiceCapabilities,
   resetLiveVoiceCapabilitiesForTest,
   useLiveVoiceCapabilities,
 } from "../voice/liveVoiceCapabilities.ts";
-import { parseLiveV2Capabilities, pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
+import { pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -145,6 +147,11 @@ export function refreshSpeechStatus(fetchImpl: typeof fetch = fetch): Promise<vo
         result.kind === "offline"
           ? { phase: "offline" }
           : { phase: "loaded", status: result.status };
+      // The status names only the v1 connections. On a host that has Live at all, the capabilities store is
+      // asked once for the rest (the v2 descriptor has its own route), so the Live card shows what can be used.
+      if (result.kind === "ok" && result.status.liveVoice && getLiveVoiceCapabilitiesSnapshot().phase === "idle") {
+        void refreshLiveVoiceCapabilities(fetchImpl);
+      }
     })
     .catch((err: unknown) => {
       statusSnapshot = {
@@ -308,8 +315,8 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
         ? statusState.previous
         : null;
   const liveCaps = explicitLiveCaps ?? payload?.liveVoice ?? null;
-  // The host's optional Live v2 descriptor rides beside the v1 capabilities, whichever request delivered them.
-  const liveV2 = parseLiveV2Capabilities((liveCaps as { readonly liveV2?: unknown } | null)?.liveV2);
+  // The host's Live v2 descriptor comes from its own route; the capabilities store loads it with the v1 answer.
+  const liveV2 = liveV2DescriptorOf(liveCapsState);
   // A connection can be used on either wire: its v1 entry is available, or the v2 descriptor offers its twin.
   // A host that offers Live only on v2 (Gemini alone, for one) still gets its connection and voice controls.
   const liveTransportAvailable = (transport: LiveVoiceTransportKind) =>

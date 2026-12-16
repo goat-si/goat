@@ -19,7 +19,7 @@ import type {
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
 import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
-import { openLiveVoiceSocket } from "./liveVoiceCapabilities.ts";
+import { openLiveVoiceSocket, postLiveVoiceStart } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
 import { causeFromHttpStatus, causeFromV2Status, isTerminalV2Status, LIVE_CAPTURE_LIMIT_SECONDS, LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import type { LiveVoiceUiSnapshot } from "./liveVoiceStore.ts";
@@ -72,7 +72,7 @@ const listOf = (value: unknown, check: (v: unknown) => boolean) => Array.isArray
 const FEATURE_KEYS = ["canType", "canSaveSummary", "workScopes", "playbackFeedback", "observations"];
 const DESCRIPTOR_KEYS = [...FEATURE_KEYS, "transports", "providers", "unavailableReason"];
 
-/** The optional liveV2 descriptor of GET /api/speech/live/capabilities. Anything malformed means "no v2". */
+/** The descriptor of GET /api/speech/live/v2/capabilities. Anything malformed means "no v2". */
 export function parseLiveV2Capabilities(value: unknown): LiveV2Capabilities | null {
   if (!isRec(value) || !only(value, DESCRIPTOR_KEYS)) return null;
   if (
@@ -252,6 +252,11 @@ function isStatus(p: Rec): boolean {
   return only(p, STATUS_KEYS) && oneOf(CODES)(p["code"]) && typeof p["recoverable"] === "boolean" && optional(p["retryAfterMs"], isCount);
 }
 
+/** The body of a refused v2 start: a status without a payload tag. Null when the host answered anything else. */
+export function parseLiveV2Refusal(value: unknown): LiveV2Status | null {
+  return isRec(value) && value["kind"] === undefined && isStatus(value) ? (value as unknown as LiveV2Status) : null;
+}
+
 function isSnapshot(p: Rec): boolean {
   const segment = (value: unknown) =>
     isRec(value) && only(value, ["firstSeq", "caption"]) && isCount(value["firstSeq"]) && isRec(value["caption"]) && isCaption(value["caption"], true);
@@ -333,6 +338,16 @@ type ControlArgs<K extends ControlKind> = Extract<LiveV2ClientFrame, { kind: K }
 /** What happened to one control: the socket took it, the socket is not open, or no socket could ever carry it. */
 export type LiveV2Delivery = "sent" | "closed" | "too_large";
 
+const MAX_TRACKED_OUTPUTS = 256;
+
+/** Sets the newest value of a bounded map; the oldest entry leaves when it is full. */
+function remember(map: Map<string, string>, key: string, value: string): void {
+  map.delete(key);
+  map.set(key, value);
+  const oldest = map.size > MAX_TRACKED_OUTPUTS ? map.keys().next().value : undefined;
+  if (oldest !== undefined) map.delete(oldest);
+}
+
 /** One v2 session's control and event channel, bound to the session and epoch the start answer named. */
 export class LiveV2Channel {
   readonly sessionId: string;
@@ -342,6 +357,14 @@ export class LiveV2Channel {
   #terminal = false;
   #lastResyncAtMs: number | null = null;
   #eventSerial = 0;
+  // What is audible is a matter of turns and generations, never of captions: a reply can play before its
+  // first caption and long after its last one. These follow the accepted phase and caption frames.
+  /** The turn of the newest "playing" phase: the output that can be heard now. */
+  #playingTurn: string | undefined;
+  /** The newest generation the host named for a turn. */
+  readonly #turnGeneration = new Map<string, string>();
+  /** The generation a segment belongs to: the one its caption named, or the one its turn had when it appeared. */
+  readonly #segmentGeneration = new Map<string, string>();
 
   constructor(started: Pick<LiveV2Started, "sessionId" | "epoch" | "scopeRevision">, deps: LiveV2ChannelDeps) {
     this.sessionId = started.sessionId;
@@ -381,27 +404,51 @@ export class LiveV2Channel {
     switch (payload.kind) {
       case "snapshot":
         this.#lastResyncAtMs = null;
+        for (const g of payload.generations) remember(this.#turnGeneration, g.turnId, g.outputGeneration);
+        for (const { caption } of [...payload.recentFinals, ...payload.activeSegments]) {
+          if (caption.role === "assistant" && caption.outputGeneration) remember(this.#segmentGeneration, caption.segmentId, caption.outputGeneration);
+        }
         this.#deps.onEffect({ kind: "snapshot", cuts: after.cuts, phase: after.phase });
         break;
-      case "phase":
+      case "phase": {
+        if (payload.outputGeneration) remember(this.#turnGeneration, payload.turnId, payload.outputGeneration);
+        if (payload.output === "playing") this.#playingTurn = payload.turnId;
         this.#deps.onEffect({ kind: "phase", phase: payload });
-        // A phase is about the output of now: a cut that names no generation means the reply that is playing.
-        if (payload.output === "cut") this.#deps.onEffect({ kind: "cut", generation: payload.outputGeneration, current: payload.outputGeneration === undefined });
-        else if (payload.output === "playing") this.#deps.onEffect({ kind: "playing", generation: payload.outputGeneration });
+        if (payload.output === "cut") {
+          // A cut that names no generation takes the one its turn has. When the host never named one, the cut
+          // is about the output of now unless another turn is known to be the one playing.
+          const generation = payload.outputGeneration ?? this.#turnGeneration.get(payload.turnId);
+          const current = generation === undefined && (this.#playingTurn === undefined || this.#playingTurn === payload.turnId);
+          this.#deps.onEffect({ kind: "cut", generation, current });
+        } else if (payload.output === "playing") this.#deps.onEffect({ kind: "playing", generation: payload.outputGeneration });
         break;
+      }
       case "caption": {
-        if (payload.op !== "interrupt") break;
+        if (payload.role !== "assistant") break;
+        if (payload.op !== "interrupt") {
+          if (payload.outputGeneration) {
+            remember(this.#turnGeneration, payload.turnId, payload.outputGeneration);
+            remember(this.#segmentGeneration, payload.segmentId, payload.outputGeneration);
+          } else if (!this.#segmentGeneration.has(payload.segmentId)) {
+            const generation = this.#turnGeneration.get(payload.turnId);
+            if (generation !== undefined) remember(this.#segmentGeneration, payload.segmentId, generation);
+          }
+          break;
+        }
         // The sequence can advance past an interrupt the reducer refused (an older revision of the segment),
         // and a later revision may only realign a segment that was cut long ago. The playout is touched only
-        // when this frame is what cut the segment, and only for the generation of the segment it names: an
-        // interrupt of an earlier reply must never silence the reply that is playing now.
+        // when this frame is what cut the segment, and only for the output that segment belongs to: an
+        // interrupt of an earlier reply must never silence the reply that is playing now, and the interrupt of
+        // the reply that is playing must cut it even when its text was already final.
         const addressed = (timeline: LiveTimeline) => timeline.segments.find((s) => s.role === "assistant" && s.itemId === payload.segmentId);
         const was = addressed(before);
         const newlyCut = after.cuts !== before.cuts || (was !== undefined && was.status !== "interrupted" && addressed(after)?.status === "interrupted");
         if (!newlyCut) break;
-        const generation = payload.outputGeneration ?? was?.generation;
-        const playing = before.segments.findLast((s) => s.role === "assistant" && s.status === "open");
-        this.#deps.onEffect({ kind: "cut", generation, current: generation === undefined && was !== undefined && was === playing });
+        const turn = was?.turn ?? payload.turnId;
+        const generation = payload.outputGeneration ?? was?.generation ?? this.#segmentGeneration.get(payload.segmentId) ?? this.#turnGeneration.get(turn);
+        // No generation was ever named for this segment or its turn: it is the audible output only when its
+        // turn is the one playing. Whether its text is still open says nothing about what is heard.
+        this.#deps.onEffect({ kind: "cut", generation, current: generation === undefined && turn === this.#playingTurn });
         break;
       }
       case "error":
@@ -522,8 +569,8 @@ export interface LiveV2SessionDeps {
   /** One binary message: PCM16 LE mono at the rate the start answer named. */
   readonly onAudio: (pcm: ArrayBuffer) => void;
   readonly onSocketClosed: () => void;
-  /** Stops a session the host created for an attempt that is no longer current. */
-  readonly abandon: (sessionId: string) => void;
+  /** A session of this call was released a moment ago: the host may still hold its microphone for it. */
+  readonly retryBusy: boolean;
 }
 
 export interface LiveV2Session {
@@ -532,30 +579,46 @@ export interface LiveV2Session {
   readonly channel: LiveV2Channel;
 }
 
+const liveV2SocketPath = (sessionId: string) => "/ws/speech/live/v2/" + encodeURIComponent(sessionId);
+
+/**
+ * Ends a session nobody will use. The v2 wire has no stop route: a session ends with its event socket, so the
+ * socket is attached and closed at once. Left alone, the host would hold its microphone until the attach
+ * window passes, and the next start would be refused as busy.
+ */
+async function releaseLiveV2Session(deps: Pick<LiveV2SessionDeps, "base" | "wsAuthQuery">, sessionId: string): Promise<void> {
+  try {
+    const authQuery = await deps.wsAuthQuery();
+    if (authQuery) (await openLiveVoiceSocket(deps.base, liveV2SocketPath(sessionId), authQuery, 5_000)).close();
+  } catch {
+    // The host's attach window ends the session.
+  }
+}
+
 /**
  * Starts one v2 session: POST /api/speech/live/v2/sessions, then the event socket /ws/speech/live/v2/{id}.
  * Returns null when the attempt was superseded. A refusal is a LiveVoiceStartError with a cause; the caller
  * shows it and never restarts on another wire by itself.
  */
 export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2Session | null> {
-  const response = await fetch(deps.base + "/api/speech/live/v2/sessions", {
-    method: "POST",
-    headers: deps.headers,
-    body: JSON.stringify(deps.start),
-  });
+  const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), deps);
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+    const body: unknown = await response.json().catch(() => null);
     if (!deps.isCurrent()) return null;
-    throw new LiveVoiceStartError(causeFromHttpStatus(response.status), typeof body?.message === "string" ? body.message : "HTTP " + response.status);
+    // The host refuses with a status (code, recoverable); anything else is read from the HTTP status alone.
+    const refusal = parseLiveV2Refusal(body);
+    const message = isRec(body) && typeof body["message"] === "string" ? body["message"] : "HTTP " + response.status + (refusal ? " " + refusal.code : "");
+    throw new LiveVoiceStartError(refusal ? causeFromV2Status(refusal) : causeFromHttpStatus(response.status), message);
   }
   const raw: unknown = await response.json().catch(() => null);
   const started = parseLiveV2Started(raw, deps.transport);
   if (!deps.isCurrent()) {
-    if (started) deps.abandon(started.sessionId);
+    if (started) void releaseLiveV2Session(deps, started.sessionId);
     return null;
   }
   if (!started) throw new LiveVoiceStartError("start_failed", "The host's Live v2 start answer is not valid.");
-  let handedOver = false;
+  // Once its socket is attached a session ends when that socket closes. Before that it has to be released.
+  let attached = false;
   try {
     if (started.media.kind === "codex_webrtc" || started.media.kind === "openai_webrtc") {
       await deps.applyAnswer(started.media.answer);
@@ -565,7 +628,8 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
     deps.onStarted(started);
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
-    const socket = await openLiveVoiceSocket(deps.base, "/ws/speech/live/v2/" + encodeURIComponent(started.sessionId), authQuery);
+    const socket = await openLiveVoiceSocket(deps.base, liveV2SocketPath(started.sessionId), authQuery);
+    attached = true;
     if (!deps.isCurrent()) {
       socket.close();
       return null;
@@ -590,10 +654,9 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     socket.onclose = () => {
       if (deps.isCurrent()) deps.onSocketClosed();
     };
-    handedOver = true;
     return { started, socket, channel };
   } finally {
-    if (!handedOver) deps.abandon(started.sessionId);
+    if (!attached) void releaseLiveV2Session(deps, started.sessionId);
   }
 }
 

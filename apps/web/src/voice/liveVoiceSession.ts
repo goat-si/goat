@@ -45,6 +45,7 @@ import {
   liveVoiceSessionsPath,
   openLiveVoiceSocket,
   postLiveVoiceBargeIn,
+  postLiveVoiceStart,
   postLiveVoiceStop,
   LiveVoiceTurnGuard,
   registerLiveVoiceEndpointResetHook,
@@ -78,14 +79,7 @@ import {
   wireByokDataChannel,
   type ByokChannelHandle,
 } from "./liveVoiceByokChannel.ts";
-import {
-  isOutsideLiveTextField,
-  LIVE_VOICE_IDLE_SNAPSHOT,
-  liveVoiceCallIdentity,
-  createHeldWorkNotifier,
-  liveVoiceInputOf,
-  resolveLiveVoiceKey,
-} from "./liveVoiceStateMachine.ts";
+import { createHeldWorkNotifier, isOutsideLiveTextField, LIVE_VOICE_IDLE_SNAPSHOT, liveVoiceCallIdentity, liveVoiceInputOf, resolveLiveVoiceKey } from "./liveVoiceStateMachine.ts";
 import {
   causeFromHttpStatus,
   causeFromV1ClosedReason,
@@ -169,6 +163,9 @@ let bindingSerial = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 const providerQueue = new LiveV2ProviderQueue();
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+/** When a host session was last let go; the host may hold its microphone for a moment longer. */
+let releasedAtMs = 0;
+const justReleased = () => Date.now() - releasedAtMs < 3_000;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
@@ -192,9 +189,10 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   approvals.declineAll();
   bindingSerial += 1;
   const targetRef = liveV2TargetRef("thread_live", threadId, null);
-  // The screen must not name a target the host is not bound to. Until a session is established its start names
-  // the old thread (and the wire may not be chosen yet); after that a v2 host must be told. Otherwise: restart.
-  const told = snap.state !== "connecting" && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.control("select_scope", { targetRef })));
+  // The screen must not name a target the host is not bound to: a session that is still connecting (its start
+  // names the old thread), a v2 host that cannot be told, and Gemini (the host ends it on a move) all restart.
+  const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
+  const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.control("select_scope", { targetRef })));
   if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
     return true;
@@ -253,6 +251,7 @@ function detachSessionMedia(): void {
   activeCapture = null;
   activeByok = null;
   if (activeSocket) {
+    releasedAtMs = Date.now();
     try {
       if (activeSocket.readyState === WebSocket.OPEN) {
         if (activeV2) activeV2.control("stop", {});
@@ -675,7 +674,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
       ...(initialItems.length > 0 ? { initialItems } : {}),
     };
-    const response = await fetch(base + liveVoiceSessionsPath(1), { method: "POST", headers: liveVoiceAuthHeaders(), body: JSON.stringify(startBody) });
+    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration });
     if (gen !== activeGeneration) {
       if (response.ok) {
         const late = (await response.json().catch(() => null)) as { sessionId?: unknown } | null;
@@ -751,7 +750,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
-    abandon: (sessionId) => void postLiveVoiceStop(base, sessionId, 2),
+    retryBusy: justReleased(),
     startCapture: (send, maxSeconds, limited) => startPcmCapture(gen, send, maxSeconds, limited),
     adopt: (session, pcm) => {
       activeSocket = session.socket;

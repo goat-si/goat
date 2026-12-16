@@ -62,7 +62,9 @@ export function causeFromHttpStatus(status: number): LiveVoiceErrorCause {
   if (status === 401 || status === 403) return "not_allowed";
   if (status === 404 || status === 405 || status === 501) return "host_outdated";
   if (status === 429 || status === 503) return "overloaded";
-  if (status === 409 || status === 412 || status === 424) return "transport_unavailable";
+  // 409 is the host's one microphone lock held by another capture, on both wires.
+  if (status === 409) return "mic_busy";
+  if (status === 412 || status === 424) return "transport_unavailable";
   return "start_failed";
 }
 
