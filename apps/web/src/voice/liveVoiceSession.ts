@@ -4,6 +4,8 @@
 // One call can span several host sessions: a reconnect or a target change starts a new session and keeps what
 // was said on screen. A call never vanishes by itself: it ends in the ended view or in an error with a cause.
 import { useSyncExternalStore } from "react";
+// The session names liveVoiceOrb keys in the cards and notices it produces, so their strings load with it.
+import "../i18n/groups/liveVoiceOrb.ts";
 import type {
   LiveV2Transport,
   LiveVoiceMode,
