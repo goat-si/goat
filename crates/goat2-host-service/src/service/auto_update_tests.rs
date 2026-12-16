@@ -102,6 +102,8 @@ struct FakeFleet {
     /// Every update the runner asked for, in order.
     applied: Mutex<Vec<String>>,
     fail: Mutex<Vec<String>>,
+    /// What a failing update says (default: a network error).
+    failure_detail: Mutex<Option<String>>,
     hang: Mutex<Vec<String>>,
     started: tokio::sync::Notify,
     /// Runtime probes run (each reads the release feeds).
@@ -207,7 +209,12 @@ impl FleetBackend for FakeFleet {
             std::future::pending::<()>().await;
         }
         if self.fail.lock().unwrap().contains(&entry.id) {
-            return Err("npm ERR! network".to_owned());
+            return Err(self
+                .failure_detail
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "npm ERR! network".to_owned()));
         }
         Ok(ApplyStepOutcome {
             status: FleetApplyItemStatus::Updated,
@@ -253,6 +260,8 @@ struct FakeHost {
     /// Each start's blocking scheduler command, run the way the Windows one-shot task start runs
     /// schtasks and PowerShell.
     start_contexts: Mutex<Vec<Result<(), String>>>,
+    /// This machine's provider instances (None: unreadable).
+    providers: Mutex<Option<Vec<crate::service::runtime_providers::ProviderUse>>>,
 }
 
 struct HoldGuard(Arc<AtomicU64>);
@@ -282,6 +291,7 @@ impl FakeHost {
             updater_done: Arc::new(Mutex::new(None)),
             stopping: Mutex::new(false),
             start_contexts: Mutex::new(Vec::new()),
+            providers: Mutex::new(None),
         }
     }
     fn later(&self, ms: u64) {
@@ -293,6 +303,9 @@ impl FakeHost {
 impl AutoUpdateHost for FakeHost {
     fn busy_threads(&self) -> Option<u32> {
         *self.busy.lock().unwrap()
+    }
+    fn providers(&self) -> Option<Vec<crate::service::runtime_providers::ProviderUse>> {
+        self.providers.lock().unwrap().clone()
     }
     fn switches(&self) -> Switches {
         *self.switches.lock().unwrap()
@@ -585,6 +598,89 @@ async fn a_failed_update_backs_off_and_its_record_survives_a_restart() {
     assert_eq!(fleet.applied().len(), 2);
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["failures"], serde_json::json!({}));
+}
+
+/// macmini-cf and lidge, 2026-12-16: a signed-out Cursor Agent and a root-owned npm prefix failed
+/// the same way three times ("failed 3 times") although no retry could fix either. One attempt,
+/// then the round names what the person must do, also after a restart and a long wait.
+#[tokio::test(start_paused = true)]
+async fn a_failure_no_retry_can_fix_is_tried_once_and_names_what_to_do() {
+    for (name, error, action) in [
+        (
+            "cursor",
+            "agent update on this machine exited with code 1: Checking for updates...\nError: Update failed: [unauthenticated] Error",
+            "agent login",
+        ),
+        (
+            "codex",
+            "npm install -g --prefix /usr @openai/codex@0.178.0 (the npm in /usr) on this machine exited with code 243: npm error code EACCES\nnpm error syscall rename\nnpm error path /usr/lib/node_modules/@openai/codex\nnpm error Error: EACCES: permission denied, rename '/usr/lib/node_modules/@openai/codex' -> '/usr/lib/node_modules/@openai/.codex-XCNbUSl9'",
+            "cannot write /usr/lib/node_modules/@openai/codex",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auto-update.json");
+        let fleet = Arc::new(FakeFleet {
+            targets: vec![target("local", true)],
+            ..FakeFleet::default()
+        });
+        fleet.set_runtimes("local", vec![runtime(name, None, "0.1.0", "0.2.0")]);
+        fleet.fail.lock().unwrap().push(format!("local:{name}"));
+        *fleet.failure_detail.lock().unwrap() = Some(error.to_owned());
+        let host = Arc::new(FakeHost::new(false));
+
+        let first = runner(&fleet, &host, Some(path.clone()));
+        let failed = first.run_round().await;
+        assert_eq!(failed.outcome, FleetAutoUpdateOutcome::Failed, "{name}");
+        assert!(
+            failed.detail.as_deref().unwrap().contains(action),
+            "{failed:?}"
+        );
+        drop(first);
+
+        let second = runner(&fleet, &host, Some(path));
+        tokio::time::advance(Duration::from_secs(600)).await;
+        host.later(policy::MAX_BACKOFF_MS);
+        let held = second.run_round().await;
+        assert_eq!(held.outcome, FleetAutoUpdateOutcome::Failed, "{name}");
+        let detail = held.detail.as_deref().unwrap();
+        assert!(detail.contains(action), "{held:?}");
+        assert!(!detail.contains("failed"), "{held:?}");
+        assert_eq!(fleet.applied(), vec![format!("local:{name}")], "{name}");
+    }
+}
+
+/// clisu-oracle, macmini-cf, workout-box: a Cursor Agent nobody signed in to was updated
+/// automatically (and failed). A runtime whose GOAT providers are all turned off or signed out is
+/// left to the Update dialog; a provider whose sign-in is unknown still counts as in use.
+#[tokio::test(start_paused = true)]
+async fn runtimes_no_signed_in_provider_runs_are_not_updated_automatically() {
+    use crate::service::runtime_providers::ProviderUse;
+    let fleet = Arc::new(FakeFleet {
+        targets: vec![target("local", true)],
+        ..FakeFleet::default()
+    });
+    fleet.set_runtimes(
+        "local",
+        vec![
+            runtime("cursor", None, "2026.09.18-9a7762b", "2026.12.15-99da7c2"),
+            runtime("codex", None, "0.177.3", "0.178.0"),
+            runtime("claude", None, "2.1.0", "2.2.0"),
+        ],
+    );
+    let host = Arc::new(FakeHost::new(false));
+    let usage = |driver: &str, enabled: bool, signed_out: bool| ProviderUse {
+        driver: driver.to_owned(),
+        enabled,
+        signed_out,
+    };
+    *host.providers.lock().unwrap() = Some(vec![
+        usage("cursor", true, true),
+        usage("codex", false, false),
+        usage("claudeAgent", true, false),
+    ]);
+    let done = runner(&fleet, &host, None).run_round().await;
+    assert_eq!(done.outcome, FleetAutoUpdateOutcome::Updated, "{done:?}");
+    assert_eq!(fleet.applied(), vec!["local:claude".to_owned()]);
 }
 
 #[tokio::test(start_paused = true)]

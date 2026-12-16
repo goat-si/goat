@@ -54,6 +54,11 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Threads working on another fleet machine (by target id), from its host status read live
     /// over Pen; None when it cannot be read now.
     async fn machine_busy(&self, target_id: &str) -> Option<u32>;
+    /// This machine's provider instances; None when they cannot be read now. Runtimes no turned-on,
+    /// signed-in provider runs are left out of automatic updates.
+    fn providers(&self) -> Option<Vec<super::runtime_providers::ProviderUse>> {
+        None
+    }
 }
 
 /// A detached server updater this host started.

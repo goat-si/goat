@@ -1499,6 +1499,77 @@ async fn the_cursor_agent_cli_is_checked_against_its_installer_and_updates_itsel
     assert_eq!(m.changes(), "agent update\n");
 }
 
+/// macmini-cf 2026-12-16: `agent update` on a Cursor Agent nobody signed in to fails
+/// "[unauthenticated]"; the failure says to sign in, and keeps what the agent printed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_signed_out_cursor_agent_update_says_to_sign_in() {
+    let m = Machine::new();
+    let agent = m
+        .home
+        .join(".local/share/cursor-agent/versions/2026.09.18-9a7762b/cursor-agent");
+    m.runtime(
+        &agent,
+        "agent",
+        "2026.09.18-9a7762b",
+        OnUpdate::Outcome(
+            1,
+            "Checking for updates...",
+            "Error: Update failed: [unauthenticated] Error",
+        ),
+    );
+    let local_bin = m.home.join(".local/bin");
+    link(&agent, &local_bin.join("agent"));
+    m.record(&[&local_bin]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let result = super::entries::execute_runtime_apply_with_timeout(
+        &live,
+        &local(),
+        entry(&rows, "cursor"),
+        Duration::from_secs(60),
+    )
+    .await;
+    let error = result.error.unwrap_or_default();
+    assert!(error.contains("[unauthenticated]"), "{error}");
+    assert!(error.contains("agent login"), "{error}");
+}
+
+/// An npm update can leave Codex without its platform package (`omit=optional` in a user npm
+/// config): the update exits 0 but `codex --version` fails. That is never an update, and the
+/// failure carries Codex's own message and what to do.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_update_after_which_the_runtime_cannot_start_is_a_failure_with_its_message() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    let broken = agy.with_extension("broken");
+    exe(
+        &agy,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then\n  if [ -e '{b}' ]; then echo 'Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest' >&2; exit 1; fi\n  echo 1.5.22; exit 0\nfi\n[ \"$1\" = update ] || exit 1\n: > '{b}'\n",
+            b = broken.display()
+        ),
+    );
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let result = super::entries::execute_runtime_apply_with_timeout(
+        &live,
+        &local(),
+        entry(&rows, "agy"),
+        Duration::from_secs(60),
+    )
+    .await;
+    assert_eq!(result.status, FleetApplyItemStatus::Failed, "{result:?}");
+    let error = result.error.unwrap_or_default();
+    assert!(
+        error.contains("Missing optional dependency @openai/codex-darwin-arm64"),
+        "{error}"
+    );
+    assert!(error.contains("--include=optional"), "{error}");
+}
+
 /// #4769: a Node warning on stderr is never a version: the probe and the check after the update
 /// read the version from stdout.
 #[cfg(unix)]
