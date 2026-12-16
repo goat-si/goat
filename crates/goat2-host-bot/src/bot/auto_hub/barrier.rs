@@ -19,6 +19,21 @@ pub(crate) async fn begin(host: &Host) -> Result<BotWrite, String> {
     Ok(write)
 }
 
+pub(crate) async fn claim_timers(
+    host: &Host,
+    claim: &mut (dyn FnMut() + Send),
+) -> Result<(), String> {
+    let _ticket = BotWrite::admit(host)?;
+    if !super::pool::automatic(host) {
+        claim();
+        return Ok(());
+    }
+    if !super::pool::switch(host) {
+        return Err("Hub bot writes require the Pool to be enabled".into());
+    }
+    transfer::claim_timers(host, claim).await
+}
+
 pub(crate) async fn flush(host: &Host) -> Result<(), String> {
     transfer::flush(host).await?;
     // Board journals are durable at commit and are what a move captures; their derived snapshots

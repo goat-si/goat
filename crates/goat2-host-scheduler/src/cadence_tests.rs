@@ -1268,6 +1268,130 @@ async fn hub_connector_freeze_leaves_bot_due_and_allows_unrelated_timers() {
     host.shutdown().await;
 }
 
+fn due_bot_timer(host: &Host) -> (Arc<ScheduledTaskService>, ThreadId, String, i64) {
+    let thread = host
+        .bot(&goat2_contracts::BotId::new("goat"))
+        .unwrap()
+        .session_thread_id;
+    let t0 = utc(2026, 12, 1, 0, 0);
+    let (now, clock) = clock_at(t0);
+    let svc = ScheduledTaskService::in_memory(Some(clock)).unwrap();
+    let id = svc
+        .create_task(request(
+            StoredSchedule::Interval {
+                every_ms: HOUR as u64,
+            },
+            Some(thread.as_str()),
+        ))
+        .unwrap()
+        .scheduled_task_id;
+    let due = t0 + HOUR;
+    now.store(due, Ordering::SeqCst);
+    (svc, thread, id, due)
+}
+
+#[tokio::test]
+async fn bot_timer_contention_preserves_the_occurrence_until_one_dispatch() {
+    let (_dir, host, fake) = open_host(true).await;
+    let (svc, thread, id, due) = due_bot_timer(&host);
+    let before = svc.task_record_for_test(&id);
+    assert_eq!(before.next_run_at_ms, Some(due));
+
+    // NoBots has no transfer service. Model an active writer holding the shared
+    // gate while the ticker needs exclusive access to claim and seal.
+    let gate = tokio::sync::RwLock::new(());
+    let writer = gate.read().await;
+    let mut attempts = 0;
+    let mut try_claim = async || {
+        svc.runner()
+            .claim_due_with(&host, due, async |claim| {
+                attempts += 1;
+                let _exclusive = gate.try_write().map_err(|_| "Hub writes still active")?;
+                host.bot_runtime().claim_bot_timers(&host, claim).await
+            })
+            .await
+            .unwrap()
+    };
+    for _ in 0..2 {
+        assert!(try_claim().await.is_empty());
+        assert_eq!(svc.task_record_for_test(&id), before);
+    }
+    assert!(fake.turn_inputs(&thread).is_empty());
+    drop(writer);
+
+    let mut claimed = try_claim().await;
+    assert_eq!(attempts, 3);
+    assert_eq!(claimed.len(), 1);
+    svc.dispatch_claimed_for_test(&host, claimed.pop().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_settled(&svc, &id).await.last_run_status,
+        LastRunStatus::Succeeded
+    );
+    assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
+    assert_eq!(svc.fire_due_for_test(&host, due + 2 * MIN).await, 0);
+    let task = svc.task_record_for_test(&id);
+    assert_eq!(task.next_run_at_ms, Some(due + HOUR));
+    assert_eq!(task.run_count, 1);
+    assert_eq!(fake.turn_inputs(&thread).len(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_timer_rechecks_a_freeze_that_races_admission() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let (svc, _thread, id, due) = due_bot_timer(&host);
+    let before = svc.task_record_for_test(&id);
+    let claimed = svc
+        .runner()
+        .claim_due_with(&host, due, async |claim| {
+            let mut freeze_then_claim = || {
+                // Freeze closes admission before reporting the live ticket.
+                assert!(
+                    host.bot_admission()
+                        .freeze(&host.options().data_dir)
+                        .is_err()
+                );
+                claim();
+            };
+            host.bot_runtime()
+                .claim_bot_timers(&host, &mut freeze_then_claim)
+                .await
+        })
+        .await
+        .unwrap();
+    assert!(host.bot_runtime().bot_writes_frozen(&host));
+    assert!(claimed.is_empty());
+    assert_eq!(svc.task_record_for_test(&id), before);
+    host.bot_admission().thaw(&host.options().data_dir).unwrap();
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn uncertain_bot_timer_seal_never_dispatches_or_schedules_a_retry() {
+    let (_dir, host, fake) = open_host(true).await;
+    let (svc, thread, id, due) = due_bot_timer(&host);
+    let claimed = svc
+        .runner()
+        .claim_due_with(&host, due, async |claim| {
+            host.bot_runtime().claim_bot_timers(&host, claim).await?;
+            assert!(svc.store().try_lock().is_ok(), "store locked during seal");
+            Err("Hub acknowledgment lost".into())
+        })
+        .await
+        .unwrap();
+    assert!(claimed.is_empty());
+    let task = svc.task_record_for_test(&id);
+    assert_eq!(task.next_run_at_ms, Some(due + HOUR));
+    assert_eq!(task.last_run_status, LastRunStatus::Never);
+    assert!(task.recent_runs.is_empty());
+    assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
+    assert_eq!(svc.fire_due_for_test(&host, due + 2 * MIN).await, 0);
+    assert!(fake.turn_inputs(&thread).is_empty());
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn team_partial_failure_does_not_retry_the_successful_step() {
     let (_dir, host, fake) = open_host(true).await;

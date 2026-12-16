@@ -218,7 +218,9 @@ impl BotRuntime for BotService {
         peer_device_id: &str,
         request: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        super::auto_hub::receive(host, peer_device_id, request).await
+        super::auto_hub::receive(host, peer_device_id, request)
+            .await
+            .inspect_err(|reason| tracing::debug!(%reason, "Hub request declined"))
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -667,7 +669,18 @@ impl BotRuntime for BotService {
         super::auto_hub::barrier::begin(host).await
     }
 
-    async fn flush_bot_write(&self, host: &Host) -> Result<(), String> {
-        super::auto_hub::barrier::flush(host).await
+    async fn claim_bot_timers(
+        &self,
+        host: &Host,
+        claim: &mut (dyn FnMut() + Send),
+    ) -> Result<(), String> {
+        super::auto_hub::barrier::claim_timers(host, claim).await
+    }
+
+    async fn finish_bot_write(&self, host: &Host, seal: bool) -> Result<(), String> {
+        if seal {
+            super::auto_hub::barrier::flush(host).await?;
+        }
+        Ok(())
     }
 }

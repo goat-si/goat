@@ -56,7 +56,7 @@ fn view(host: &Host) -> Result<View> {
     {
         return Err(OFFLINE.into());
     }
-    n.try_read(|s| {
+    n.read_applied(|s| {
         let h = s.hub.as_ref()?;
         let lease = s.pool.brain_lease.as_ref()?;
         if !h.ready()
@@ -81,7 +81,6 @@ fn view(host: &Host) -> Result<View> {
             },
         })
     })
-    .flatten()
     .ok_or_else(|| OFFLINE.into())
 }
 
@@ -312,7 +311,7 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
     crate::bot::output_still_valid(&host, &id)?;
     match existing {
         Some(true) => {
-            host.bot_runtime().flush_bot_write(&host).await?;
+            host.bot_runtime().finish_bot_write(&host, true).await?;
             return confirm_input(&host, &fence);
         }
         Some(false) => return Err("Conflicting channel receipt".into()),
@@ -340,6 +339,7 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
     })
     .await
     .map_err(|_| OFFLINE)?;
+    host.bot_runtime().finish_bot_write(&host, true).await?;
     confirm_input(&host, &fence)
 }
 

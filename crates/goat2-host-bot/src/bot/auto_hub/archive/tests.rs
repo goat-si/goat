@@ -374,10 +374,7 @@ async fn partial_activation_resumes_without_overwriting_a_local_file() {
     b.shutdown().await;
 }
 
-#[tokio::test]
-async fn channel_receipts_stay_scoped_and_inert_across_moves() {
-    let (src, a) = desk().await;
-    let (_dst, b) = desk().await;
+fn channel_source(a: &Host) -> (BotProfile, Box<goat2_contracts::ThreadCreated>) {
     a.set_machine(goat2_contracts::MachineRef {
         node_id: "source".into(),
         name: "Source".into(),
@@ -392,6 +389,14 @@ async fn channel_receipts_stay_scoped_and_inert_across_moves() {
     else {
         panic!("missing main header")
     };
+    (main, created)
+}
+
+#[tokio::test]
+async fn channel_receipts_stay_scoped_and_inert_across_moves() {
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let (_, created) = channel_source(&a);
     let thread = ThreadId::new("thr_telegram_bound");
     a.store().create(&thread, *created).unwrap();
     let folder = src.path().join("channels/telegram");
@@ -649,20 +654,7 @@ async fn intermediate_archive_can_replicate_but_cannot_install_as_a_live_roster(
 async fn auto_hub_orphan_channels_do_not_poison_replication() {
     let (src, a) = desk().await;
     let (_dst, b) = desk().await;
-    a.set_machine(goat2_contracts::MachineRef {
-        node_id: "source".into(),
-        name: "Source".into(),
-    });
-    let main = a.bot(&BotId::new("goat")).unwrap();
-    let LogEvent::ThreadCreated(created) = a
-        .store()
-        .read_after(&main.session_thread_id, 0)
-        .unwrap()
-        .remove(0)
-        .event
-    else {
-        panic!("missing main header")
-    };
+    let (main, created) = channel_source(&a);
     let slack = ThreadId::new("thr_slack_orphan");
     a.store().create(&slack, *created.clone()).unwrap();
     let folder = src.path().join("channels/slack");
@@ -719,6 +711,255 @@ async fn auto_hub_orphan_channels_do_not_poison_replication() {
     assert_eq!(
         export(&a, &roster()).await.unwrap_err(),
         "cannot read channel mapping"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_hub_idle_provider_switch_roundtrips_after_restart_without_replay() {
+    use serde_json::json;
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let bot = a.bot(&BotId::new("goat")).unwrap();
+    let id = bot.session_thread_id;
+    let old = a.store().card(&id).unwrap().engine;
+    let target: goat2_contracts::ModelSelection = serde_json::from_value(json!({
+        "instanceId":"other-provider", "model":"chosen",
+        "options":[{"id":"reasoningEffort","value":"high"},{"id":"persistenceMode","value":true}]
+    }))
+    .unwrap();
+    let events: Vec<LogEvent> = serde_json::from_value(json!([
+        {"type":"input.accepted","inputId":"one","clientRequestId":"one","from":{"kind":"user"},
+         "mode":"followup","text":"earlier message","attachments":[]},
+        {"type":"run.started","runId":"r1","inputIds":["one"],"generation":1,
+         "engineRef":{"driver":"codex","id":"source-native-session"}},
+        {"type":"run.accepted","runId":"r1"},
+        {"type":"input.delivered","inputId":"one","runId":"r1","as":"turn","outcome":"accepted"},
+        {"type":"run.finished","runId":"r1","outcome":"completed"},
+        {"type":"provider.switched","contextHandoffId":"source-only-handoff",
+         "providerInstanceId":target.instance_id,"modelSelection":target,
+         "fromProviderInstanceId":old.provider_instance_id,"fromModelSelection":old.model_selection,
+         "strategy":"full_thread_summary"}
+    ]))
+    .unwrap();
+    a.store().append(&id, events).unwrap();
+    registry::update_bot(&a, &bot.bot_id, |p| {
+        p.default_model_selection = target.clone()
+    })
+    .unwrap()
+    .unwrap();
+    let pending = a.store().fold(&id).unwrap().pending_handoff.unwrap();
+    let live_export = export(&a, &roster()).await;
+    a.shutdown().await;
+    drop(a);
+    let a = open(&src).await;
+    let before = a.store().read_after(&id, 0).unwrap();
+    assert_eq!(
+        a.store().fold(&id).unwrap().pending_handoff.as_ref(),
+        Some(&pending)
+    );
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert_eq!(live_export.unwrap(), bytes);
+    assert_eq!(a.store().read_after(&id, 0).unwrap(), before);
+    assert_eq!(a.store().fold(&id).unwrap().pending_handoff, Some(pending));
+    assert_eq!(a.store().card(&id).unwrap().engine.model_selection, target);
+    let wire = std::str::from_utf8(&bytes).unwrap();
+    for local in [
+        "provider.switched",
+        "source-native-session",
+        "source-only-handoff",
+        "persistenceMode",
+    ] {
+        assert!(!wire.contains(local), "{local}");
+    }
+    let op = "idle-switch";
+    let map = verify_replica(&b, op, &bytes).await.unwrap();
+    assert_eq!(verify_candidate(&b, op, &bytes).await.unwrap(), map);
+    assert_eq!(stage(&b, op, &bytes).await.unwrap(), map);
+    assert!(b.bot(&BotId::new(&map["A/goat"])).is_none());
+    activate(&b, op).await.unwrap();
+    let moved = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    let (card, fold) = b.store().card_and_fold(&moved.session_thread_id).unwrap();
+    assert_eq!(card.engine.model_selection, target.without_persistence());
+    assert_eq!(card.engine.provider_instance_id, target.instance_id);
+    assert!(card.engine_ref.is_none() && fold.pending_handoff.is_none());
+    assert!(fold.queued_inputs.is_empty() && fold.active_run_id.is_none());
+    assert_eq!(fold.counters.runs, 1);
+    assert!(b.store().read_after(&card.id, 0).unwrap().iter().any(|l| {
+        matches!(&l.event, LogEvent::InputAccepted(i) if i.text == "earlier message")
+    }));
+    let mut forged: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut restored_options = forged.clone();
+    restored_options["bots"]["A/goat"]["chats"][0]["model"] = json!(target);
+    assert_eq!(
+        verify_replica(&b, "persistence", &canonical(&restored_options).unwrap())
+            .await
+            .unwrap_err(),
+        "nonportable Hub model selection"
+    );
+    let lines = forged["bots"]["A/goat"]["chats"][0]["lines"]
+        .as_array_mut()
+        .unwrap();
+    let switch = before
+        .iter()
+        .find(|l| matches!(l.event, LogEvent::ProviderSwitched(_)))
+        .unwrap();
+    lines.push(json!(switch));
+    assert_eq!(
+        verify_replica(&b, "forged", &canonical(&forged).unwrap())
+            .await
+            .unwrap_err(),
+        "invalid Hub conversation record"
+    );
+
+    // A handoff remains pending while admission and then a run are in flight.
+    for (index, event) in [
+        json!({"type":"input.accepted","inputId":"two","clientRequestId":"two","from":{"kind":"user"},
+               "mode":"followup","startsRun":true,"text":"next","attachments":[]}),
+        json!({"type":"run.started","runId":"r2","inputIds":["two"],"generation":2}),
+    ].into_iter().enumerate() {
+        a.store()
+            .append(&id, vec![serde_json::from_value(event).unwrap()])
+            .unwrap();
+        let fold = a.store().fold(&id).unwrap();
+        assert!(fold.pending_handoff.is_some());
+        assert_eq!(fold.active_run_id.is_some(), index == 1);
+        assert_eq!(fold.starting_input_ids.len(), 1 - index);
+        assert_eq!(
+            export(&a, &roster()).await.unwrap_err(),
+            "Hub conversation still active"
+        );
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_hub_orphan_slack_allows_absent_managed_table_but_rejects_bad_schema() {
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let (_, created) = channel_source(&a);
+    let id = ThreadId::new("thr_slack_disconnected");
+    a.store().create(&id, *created).unwrap();
+    let folder = src.path().join("channels/slack");
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("state.sqlite");
+    drop(goat2_host_channels::slack::conversations::SlackConversationStore::open(&path).unwrap());
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert_eq!(bytes, export(&a, &roster()).await.unwrap());
+    assert!(!std::str::from_utf8(&bytes).unwrap().contains(id.as_str()));
+    verify_replica(&b, "no-managed-table", &bytes)
+        .await
+        .unwrap();
+    assert!(a.store().card(&id).is_some());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE slack_managed_conversations(thread_id TEXT PRIMARY KEY)")
+        .unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "cannot read managed channel mapping"
+    );
+    drop(goat2_host_channels::slack::outbox::SlackOutboxLedger::open(&path).unwrap());
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        r#"DROP TABLE slack_managed_conversations;
+        CREATE TABLE slack_managed_conversations(thread_id TEXT PRIMARY KEY,
+            connection_id TEXT NOT NULL, notified_seq INTEGER NOT NULL, reply_address_json TEXT NOT NULL);
+        INSERT INTO slack_managed_conversations VALUES
+            ('thr_slack_disconnected', 'managed', 1, '{"channelId":"channel"}')"#
+    ).unwrap();
+    let managed = decode(&export(&a, &roster()).await.unwrap()).unwrap();
+    assert_eq!(managed.bots["A/goat"].channels[&id].connection, "managed");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            r#"INSERT INTO slack_conversations VALUES
+            ('other', 'key', 'thr_slack_disconnected', '{"channelId":"other"}', 1, 1)"#,
+        )
+        .unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "ambiguous channel mapping"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_hub_orphan_imports_preserve_one_live_route_and_leave_dangling_refs_at_source() {
+    let (src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let (main, mut created) = channel_source(&a);
+    let id = ThreadId::new("thr_telegram_imported");
+    created.parent = Some(goat2_contracts::ParentRef::escalation_only(
+        main.session_thread_id.clone(),
+        goat2_contracts::ItemId::new("channel"),
+    ));
+    a.store().create(&id, *created.clone()).unwrap();
+    let binding = channels::Binding {
+        machine: "original".into(),
+        source_thread: ThreadId::new("thr_telegram_source"),
+        connection: "account".into(),
+        conversation: "one".into(),
+        notified_seq: 4,
+        slack_address: None,
+        receipts: Vec::new(),
+    };
+    let folder = registry::bot_dir(src.path(), &main.bot_id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("hub-channels.json");
+    let routes = BTreeMap::from([
+        (ThreadId::new("thr_missing"), binding.clone()),
+        (id.clone(), binding.clone()),
+    ]);
+    let saved = canonical(&routes).unwrap();
+    std::fs::write(&path, &saved).unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    let manifest = decode(&bytes).unwrap();
+    let m = &manifest.bots["A/goat"];
+    assert_eq!(m.chats.len(), 2);
+    assert_eq!(m.channels.len(), 1);
+    assert!(m.channels[&id] == binding);
+    let map = stage(&b, "import", &bytes).await.unwrap();
+    activate(&b, "import").await.unwrap();
+    let mapped = channels::references(&b, &BotId::new(&map["A/goat"])).unwrap();
+    assert_eq!(mapped.len(), 1);
+    assert!(mapped.values().next().unwrap() == &binding);
+    let installed = mapped.first_key_value().unwrap().0.clone();
+    b.board()
+        .create_board(
+            installed,
+            goat2_contracts::BoardTrustPartition::Personal,
+            goat2_host_ports::board::BoardEffectiveWakePolicy::Always,
+        )
+        .await
+        .unwrap();
+    assert!(boards::required(&b, &map).await.unwrap());
+    verify_replica(&a, "return", &export(&b, &map).await.unwrap())
+        .await
+        .unwrap();
+    let missing = src.path().join("threads/thr_missing");
+    std::fs::create_dir(&missing).unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "cannot read imported channel"
+    );
+    std::fs::remove_dir(missing).unwrap();
+    // An unreadable local database isn't evidence of a disconnected conversation.
+    let telegram = src.path().join("channels/telegram");
+    std::fs::create_dir_all(&telegram).unwrap();
+    std::fs::write(telegram.join("state.sqlite"), b"broken database").unwrap();
+    assert!(export(&a, &roster()).await.is_err());
+    std::fs::remove_file(telegram.join("state.sqlite")).unwrap();
+    // Two different live histories must never both post to the same route.
+    a.store()
+        .create(&ThreadId::new("thr_missing"), *created)
+        .unwrap();
+    assert_eq!(
+        export(&a, &roster()).await.unwrap_err(),
+        "duplicate channel binding"
     );
     a.shutdown().await;
     b.shutdown().await;

@@ -24,31 +24,46 @@ pub(crate) fn applied_main(state: &ControlState) -> Option<MainRef> {
     })
 }
 
-/// The physical profile on the current owner. Missing or busy state cannot authorize a fallback.
+/// The physical main on the current owner. An entry being applied must never hide the
+/// mapping. Look up the local profile only after releasing the record's read lock.
 pub fn mapped_main(host: &Host) -> Option<BotProfile> {
     if !automatic(host) {
         return host.bot(&BotId::from("goat"));
     }
     let cp = host.control_plane();
-    if !cp.is_active() || !pool_brain::auto_enabled(host) {
+    if !cp.is_auto() || !pool_brain::auto_enabled(host) {
         return None;
     }
     let node = cp.node()?;
     if !node.pool_enabled() || node.superseded().borrow().is_some() {
         return None;
     }
-    let main = node.try_read(|s| {
+    let main = node.read_applied(|s| {
         let main = applied_main(s)?;
         (s.lineage == *node.lineage()
             && !s.pool_is_worker(&main.machine)
             && s.hub.as_ref()?.reservations.get(&main.machine) == Some(&node.id()))
         .then_some(main)
-    })??;
-    host.bot(&BotId::from(main.bot_id)).filter(|b| {
-        b.role == BotRole::Main
-            && b.archived_at.is_none()
-            && !crate::bot::pool_sync::is_standin(&b.bot_id)
-    })
+    })?;
+    let profile = installed_main(host, &main).ok()?;
+    (cp.node()
+        .is_some_and(|current| Arc::ptr_eq(&current, &node))
+        && node.superseded().borrow().is_none()
+        && pool_brain::auto_enabled(host))
+    .then_some(profile)
+}
+
+pub(crate) fn installed_main(host: &Host, main: &MainRef) -> Result<BotProfile, &'static str> {
+    let profile = host
+        .bot(&BotId::from(main.bot_id.as_str()))
+        .ok_or("mapped main is not installed")?;
+    if profile.role != BotRole::Main
+        || profile.archived_at.is_some()
+        || crate::bot::pool_sync::is_standin(&profile.bot_id)
+    {
+        return Err("mapped main is inactive");
+    }
+    Ok(profile)
 }
 
 /// Explicit wake after applying membership, promotion or a change in ownership. Node selection
@@ -178,15 +193,7 @@ pub(super) fn apply_main(
     j.main = Some(main.clone());
     let local_owner = machine == main.machine;
     if local_owner {
-        let profile = host
-            .bot(&BotId::from(main.bot_id.as_str()))
-            .ok_or("mapped main is not installed")?;
-        if profile.role != BotRole::Main
-            || profile.archived_at.is_some()
-            || crate::bot::pool_sync::is_standin(&profile.bot_id)
-        {
-            return Err("mapped main is inactive".into());
-        }
+        installed_main(host, &main)?;
     }
     // An install can publish a new physical main alongside the former solo profile.
     // Never let that profile, or a leftover v1 stand-in, shadow the committed owner.

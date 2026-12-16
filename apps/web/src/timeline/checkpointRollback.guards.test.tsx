@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeferredCheckpointRollbackDialog, DeferredEditFromHereMenu } from "./deferredRewindBranchDialog.ts";
 import { ThreadId } from "@goat2/contracts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 
@@ -168,6 +169,10 @@ function threeTurnLines(threadId: string): LogLine[] {
 }
 
 describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved, load errors)", () => {
+  beforeAll(async () => {
+    await Promise.all([DeferredEditFromHereMenu.preload(), DeferredCheckpointRollbackDialog.preload()]);
+  });
+
   let container: HTMLDivElement;
   let root: Root;
 

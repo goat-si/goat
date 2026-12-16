@@ -491,7 +491,7 @@ export function loadEarlierGoat2ThreadHistory(
         }
         const page = pageForThread(frame, input.threadId);
         if (!page) return { _tag: "error", message: "Page belongs to another thread or machine." };
-        const isInternalBranchGap = state.oldestSeq === 1 && before > 1;
+        const isInternalBranchGap = state.oldestSeq !== null && before > state.oldestSeq;
         if (
           !isInternalBranchGap &&
           frame.hasMore &&

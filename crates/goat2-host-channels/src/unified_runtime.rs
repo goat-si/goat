@@ -1988,20 +1988,30 @@ async fn process_telegram_inbound(
     }
     match outcome {
         TelegramIngestOutcome::Accepted(acc) => {
-            let existing = deps
+            // The Hub snapshots the conversation during delivery. Reserve the
+            // route first, so even a lost seal reply retries on the same thread.
+            let candidate = format!(
+                "{}{}",
+                acc.suggested_thread_id_prefix,
+                uuid::Uuid::new_v4().simple()
+            );
+            let mapped = deps
                 .telegram
                 .store()
-                .get_conversation_by_key(&cid, &acc.conversation_key)
-                .ok()
-                .flatten();
-            let existing_thread_id = existing.map(|c| c.thread_id);
-            let suggested_thread_id = existing_thread_id.clone().unwrap_or_else(|| {
-                format!(
-                    "{}{}",
-                    acc.suggested_thread_id_prefix,
-                    uuid::Uuid::new_v4().simple()
-                )
-            });
+                .insert_or_get_conversation(&TelegramConversation {
+                    connection_id: cid.clone(),
+                    conversation_key: acc.conversation_key.clone(),
+                    thread_id: candidate.clone(),
+                    pinned_bot_id: acc.bound_bot_id.clone(),
+                    chat_id: chat_id.clone(),
+                    message_thread_id: acc.normalized_message_thread_id,
+                    notified_seq: 0,
+                    created_at_ms: now,
+                })
+                .map_err(|e| e.to_string())?;
+            let existing_thread_id =
+                (mapped.thread_id != candidate).then(|| mapped.thread_id.clone());
+            let suggested_thread_id = mapped.thread_id.clone();
             let (attachments, text) = resolve_telegram_attachments(deps, &cid, &acc).await;
             let config = deps.telegram.store().get_connection(&cid).ok().flatten();
             let title = chat_title.as_deref().or_else(|| {
@@ -2052,23 +2062,13 @@ async fn process_telegram_inbound(
                     sink.deliver_inbound(msg).await?
                 }
             };
-            let conv = TelegramConversation {
-                connection_id: cid,
-                conversation_key: acc.conversation_key.clone(),
-                thread_id: tid.as_str().to_owned(),
-                pinned_bot_id: acc.bound_bot_id.clone(),
-                chat_id,
-                message_thread_id: acc.normalized_message_thread_id,
-                notified_seq: 0,
-                created_at_ms: now,
-            };
-            let mapped = deps.telegram.store().insert_or_get_conversation(&conv);
+            if tid.as_str() != mapped.thread_id {
+                return Err("Telegram conversation changed during delivery".into());
+            }
             deps.telegram
                 .commit_admitted(&acc.dedup_keys, now_ms())
                 .map_err(|e| e.to_string())?;
-            if mapped.is_ok_and(|row| row.thread_id == conv.thread_id) {
-                deps.telegram.record_tool_input(&acc);
-            }
+            deps.telegram.record_tool_input(&acc);
         }
         TelegramIngestOutcome::AccountLinked {
             reply_chat_id,

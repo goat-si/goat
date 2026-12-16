@@ -29,6 +29,18 @@ impl Runner {
         host: &Host,
         now: i64,
     ) -> Result<Vec<TaskRecord>, ScheduleError> {
+        self.claim_due_with(host, now, async |claim: &mut (dyn FnMut() + Send + '_)| {
+            host.bot_runtime().claim_bot_timers(host, claim).await
+        })
+        .await
+    }
+
+    pub(crate) async fn claim_due_with(
+        &self,
+        host: &Host,
+        now: i64,
+        claim_bot_timers: impl AsyncFnOnce(&mut (dyn FnMut() + Send + '_)) -> Result<(), String>,
+    ) -> Result<Vec<TaskRecord>, ScheduleError> {
         let pending = std::cell::RefCell::new(std::collections::BTreeMap::new());
         let mut claimed = self
             .store()
@@ -44,34 +56,46 @@ impl Runner {
             })?;
         let mut allowed = std::collections::BTreeMap::new();
         for (key, id) in pending.into_inner() {
-            if check_target(host, &id).await.is_ok() {
-                allowed.insert(key, id);
+            match check_target(host, &id).await {
+                Ok(()) => {
+                    allowed.insert(key, id);
+                }
+                Err(err) => tracing::debug!(task_id = %key, %err, "Hub timer target unavailable"),
             }
         }
         if allowed.is_empty() {
             return Ok(claimed);
         }
-        let Ok(write) = host.bot_runtime().begin_bot_write(host).await else {
-            return Ok(claimed);
+        // Only the runtime knows when it can seal a timer claim. Until it calls
+        // us the occurrence must remain due, even if another writer is active.
+        let mut bots = None;
+        let mut claim = || {
+            bots = Some(
+                self.store()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .claim_due_tasks_if(now, |task| {
+                        allowed.get(&task.id).is_some_and(|id| {
+                            task.bound_thread_id.as_deref() == Some(id.as_str())
+                                && !host.bot_runtime().bot_writes_frozen(host)
+                                && crate::bot::output_still_valid(host, id).is_ok()
+                        })
+                    }),
+            );
         };
-        let bots = self
-            .store()
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .claim_due_tasks_if(now, |task| {
-                allowed.get(&task.id).is_some_and(|id| {
-                    task.bound_thread_id.as_deref() == Some(id.as_str())
-                        && !host.bot_runtime().bot_writes_frozen(host)
-                        && crate::bot::output_still_valid(host, id).is_ok()
-                })
-            });
-        // Replicate the advanced watermark before a turn can have effects.
+        let sealed = claim_bot_timers(&mut claim).await;
+        if let Err(err) = &sealed {
+            let phase = if bots.is_some() { "seal" } else { "admission" };
+            tracing::warn!(phase, %err, "Hub timer claim failed");
+        }
         // An uncertain seal must never be compensated by firing the old copy.
-        let sealed = write.finish(host).await;
-        match (bots, sealed) {
-            (Ok(tasks), Ok(())) => claimed.extend(tasks),
-            (Err(err), _) => tracing::warn!(%err,"Hub timer claim failed"),
-            (_, Err(_)) => tracing::warn!("Hub timer claim could not be sealed"),
+        match bots {
+            Some(Ok(tasks)) if sealed.is_ok() => claimed.extend(tasks),
+            Some(Err(err)) => tracing::warn!(%err, "Hub timer store claim failed"),
+            None if sealed.is_ok() => {
+                tracing::error!("Hub returned success without claiming timers")
+            }
+            _ => {}
         }
         Ok(claimed)
     }

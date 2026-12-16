@@ -94,6 +94,8 @@ pub fn permit_of(answer: &BrainFence, sent: Instant, sent_wall_ms: u64) -> Optio
     let left = lease
         .expires_at_ms
         .saturating_sub(answer.checked_at_ms)
+        // A shorter renewal can retain a later expiry, but takeover waits just one TTL.
+        .min(lease.ttl_ms)
         .checked_sub(BRAIN_CHECK_MARGIN_MS)?;
     Some(BrainPermit {
         until: sent + Duration::from_millis(left),
@@ -102,9 +104,12 @@ pub fn permit_of(answer: &BrainFence, sent: Instant, sent_wall_ms: u64) -> Optio
     })
 }
 
-/// How long a brain lease lasts without renewal (PRD home.md "봇 넘겨받기 15초").
+/// How long a manual brain lease lasts without renewal (PRD home.md "봇 넘겨받기 15초").
 pub const BRAIN_TTL_MS: u64 = 15_000;
-/// How often the keeper renews (three tries per ttl).
+/// Cover the observed 100s renewal gap with room for a fresh confirmation.
+/// Explicit moves still wait out this lease and the takeover interval.
+pub(crate) const AUTO_BRAIN_TTL_MS: u64 = 120_000;
+/// How often the keeper renews.
 pub const BRAIN_RENEW_EVERY: Duration = Duration::from_secs(5);
 /// Lease time a reply needs left when its fence is checked: a stand-in can be granted the brain
 /// only after the lease ran out, so a reply sent within this margin of a "live" answer is never
@@ -340,7 +345,8 @@ impl BrainRecord for NodeBrain {
         ttl_ms: u64,
         waited_ms: u64,
     ) -> Result<Response, String> {
-        self.0
+        let (index, response) = self
+            .0
             .propose_or_forward(Command::PoolBrainAcquire {
                 machine: machine.to_owned(),
                 node,
@@ -349,8 +355,20 @@ impl BrainRecord for NodeBrain {
                 waited_ms,
             })
             .await
-            .map(|(_, r)| r)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        // A forwarded grant can reach a follower before its replica. Do not publish
+        // a fence locally until the corresponding entry has actually been applied.
+        if self.0.lineage().is_auto()
+            && matches!(response, Response::PoolBrain { granted: true, .. })
+        {
+            self.0
+                .raft()
+                .wait(Some(BRAIN_RENEW_EVERY))
+                .applied_index_at_least(Some(index), "automatic brain grant")
+                .await
+                .map_err(|_| "the Hub lease grant has not been applied locally".to_owned())?;
+        }
+        Ok(response)
     }
 
     async fn check(
@@ -415,6 +433,7 @@ pub async fn keep_once(
     now_ms: u64,
     mono: &(dyn Fn() -> Instant + Sync),
 ) -> Result<MainRoute, String> {
+    let epoch = automatic(host).then(|| auto::cache(host).epoch);
     let view = record.view().await;
     let route = route_main_request(&view, &me.machine, me.role, now_ms);
     match &route {
@@ -439,9 +458,15 @@ pub async fn keep_once(
         }
         _ => 0,
     };
-    let answer = record
-        .acquire(&me.machine, me.node, BRAIN_TTL_MS, waited_ms)
-        .await?;
+    let ttl = epoch.map_or(BRAIN_TTL_MS, |_| AUTO_BRAIN_TTL_MS);
+    let answer = record.acquire(&me.machine, me.node, ttl, waited_ms).await?;
+    // Publish a grant and its takeover timer under the same lock as revocation.
+    let _grant = epoch
+        .map(|epoch| auto::grant_guard(host, epoch))
+        .transpose()?;
+    if epoch.is_some() && !matches!(answer, Response::PoolBrain { .. }) {
+        set_held(host, None);
+    }
     let mine_pending = |lease: &PoolBrainLease| {
         lease
             .pending_takeover
@@ -605,19 +630,25 @@ fn never_enrolled(host: &Host) -> bool {
 /// write through. With none recorded (no gated tool ran on the thread since start), a
 /// [`standalone`] machine is not gated, as the gate itself would decide; anywhere else the write
 /// still needs a check first.
-fn recorded_permit(host: &Host, thread: &ThreadId) -> Option<Option<BrainPermit>> {
-    let recorded = auto::cache(host).recorded.get(thread).copied();
+fn recorded_permit(
+    host: &Host,
+    thread: &ThreadId,
+    bot: &BotProfile,
+) -> Result<Option<BrainPermit>, BrainRefusal> {
     if automatic(host) {
-        return recorded
-            .flatten()
-            .filter(|permit| auto::valid(host, thread, permit))
-            .map(Some);
+        return auto::recorded(host, thread, bot).map(Some);
     }
-    match recorded {
+    let recorded = auto::cache(host).recorded.get(thread).copied();
+    let permit = match recorded {
         Some(Some(permit)) => Some(Some(permit)),
         Some(None) => never_enrolled(host).then_some(None),
         None => standalone(host).then_some(None),
     }
+    .ok_or_else(|| BrainRefusal::Unconfirmed("no brain check preceded this write".into()))?;
+    if permit.is_some_and(|p| !p.valid_at(Instant::now(), now_ms())) {
+        return Err(BrainRefusal::Expired);
+    }
+    Ok(permit)
 }
 
 /// Whether the last [`output_allowed`] of `thread` gated it: it recorded a brain permit, so the
@@ -676,9 +707,14 @@ fn write_bot(host: &Host, thread: &ThreadId) -> Result<Option<BotProfile>, Brain
                 .is_some_and(|c| c.kind == ThreadKind::Bot))
         && (bot.is_none() || !auto_enabled(host))
     {
-        return Err(BrainRefusal::Unconfirmed(
-            "automatic Hub bot is unavailable or frozen".into(),
-        ));
+        let why = if bot.is_none() {
+            "the automatic Hub bot profile is missing"
+        } else if !host.control_plane().is_active() {
+            "the automatic Hub control record is unavailable"
+        } else {
+            "Hub bot writes are frozen during transfer or reconciliation"
+        };
+        return Err(BrainRefusal::Unconfirmed(why.into()));
     }
     Ok(bot)
 }
@@ -696,10 +732,11 @@ fn ungated_unless_standin(host: &Host, thread: &ThreadId) -> Result<(), BrainRef
 /// machine still holds on `machine`: by the permit's construction no other machine can be granted
 /// the brain before it ends, so a second write in that window needs no new quorum answer.
 pub fn reusable_permit(host: &Host, thread: &ThreadId, machine: &str) -> Option<BrainPermit> {
-    let permit = auto::cache(host).recorded.get(thread).copied().flatten()?;
-    if automatic(host) && !auto::valid(host, thread, &permit) {
-        return None;
-    }
+    let permit = if automatic(host) {
+        auto::recorded(host, thread, &main_bot_of(host, thread)?).ok()?
+    } else {
+        auto::cache(host).recorded.get(thread).copied().flatten()?
+    };
     let held = held(host)?;
     (held.machine == machine
         && held.fence == permit.fence
@@ -719,7 +756,8 @@ pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainR
     };
     if automatic(host) {
         let checked = auto::check(host, thread, &bot).await;
-        if checked.is_err() {
+        if let Err(reason) = &checked {
+            tracing::debug!(%thread, %reason, "automatic Hub brain check refused");
             set_permit(host, thread, None);
         }
         return checked;
@@ -764,48 +802,23 @@ pub async fn output_allowed(host: &Host, thread: &ThreadId) -> Result<(), BrainR
 /// Hook (right before a gated write lands, under the same thread fence as [`output_allowed`]):
 /// the permit it got is still good now. Writes [`output_allowed`] did not gate pass.
 pub fn output_still_valid(host: &Host, thread: &ThreadId) -> Result<(), BrainRefusal> {
-    if !host.bot_services().pool_on.load(Ordering::Relaxed) {
-        return ungated_unless_standin(host, thread);
-    }
-    if write_bot(host, thread)?.is_none() {
-        return Ok(());
-    }
-    match recorded_permit(host, thread) {
-        // Not gated (outside a Pool).
-        Some(None) => Ok(()),
-        Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(()),
-        Some(Some(_)) => Err(BrainRefusal::Expired),
-        None => Err(BrainRefusal::Unconfirmed(
-            "no brain check preceded this write".into(),
-        )),
-    }
+    output_permit(host, thread).map(drop)
 }
 
-/// Hook (right after a gated check of a bot run: the MCP router before a handler, a screen cell
-/// after its write fence): the permit that check confirmed, whose deadline bounds the writes that
-/// follow (`goat2_host_ports::brain_deadline`). None when the write is not gated; refused when
-/// the permit is gone.
+/// The permit confirmed at the write fence bounds subsequent tool and screen
+/// writes. Ungated calls have no deadline. A lost permit refuses the write.
 pub fn output_permit(host: &Host, thread: &ThreadId) -> Result<Option<BrainPermit>, BrainRefusal> {
     if !host.bot_services().pool_on.load(Ordering::Relaxed) {
         return ungated_unless_standin(host, thread).map(|()| None);
     }
-    if write_bot(host, thread)?.is_none() {
+    let Some(bot) = write_bot(host, thread)? else {
         return Ok(None);
-    }
-    match recorded_permit(host, thread) {
-        Some(None) => Ok(None),
-        Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => Ok(Some(p)),
-        Some(Some(_)) => Err(BrainRefusal::Expired),
-        None => Err(BrainRefusal::Unconfirmed(
-            "no brain check preceded this write".into(),
-        )),
-    }
+    };
+    recorded_permit(host, thread, &bot)
 }
 
-/// Hook (an agent-origin write to another machine, right after the caller's write fence): the
-/// brain fence the request carries. None when the write is not gated (the Pool off, not the
-/// Pool's main bot, outside a Pool); this machine's held lease while the permit the fence
-/// recorded for `thread` is still good under it; refused otherwise (nothing is sent).
+/// Attach the current, confirmed fence to a gated agent write to a peer.
+/// An ungated write carries no fence. Missing or invalid authority refuses dispatch.
 pub fn dispatch_fence(
     host: &Host,
     thread: &ThreadId,
@@ -816,16 +829,8 @@ pub fn dispatch_fence(
     let Some(bot) = write_bot(host, thread)? else {
         return Ok(None);
     };
-    let permit = match recorded_permit(host, thread) {
-        // Not gated (outside a Pool).
-        Some(None) => return Ok(None),
-        Some(Some(p)) if p.valid_at(Instant::now(), now_ms()) => p,
-        Some(Some(_)) => return Err(BrainRefusal::Expired),
-        None => {
-            return Err(BrainRefusal::Unconfirmed(
-                "no brain check preceded this dispatch".into(),
-            ));
-        }
+    let Some(permit) = recorded_permit(host, thread, &bot)? else {
+        return Ok(None);
     };
     match held(host) {
         Some(h) if h.fence == permit.fence => Ok(Some(PeerBrainFence {
@@ -834,14 +839,15 @@ pub fn dispatch_fence(
             fence: h.fence,
         })),
         // The keeper or another gate learned the fence is gone since this permit.
+        _ if automatic(host) => Err(BrainRefusal::Unconfirmed(
+            "the Hub lease changed before dispatch".into(),
+        )),
         _ => Err(BrainRefusal::Stale { holder: None }),
     }
 }
 
-/// The receiver's check of a brain fence against a record (pure apart from the record): `fence`
-/// must name `peer` (the Pen-proved sender) and be its live lease with [`BRAIN_CHECK_MARGIN_MS`]
-/// to spare, as a quorum confirms it now. Returns the permit that confirmation gives (from before
-/// the check was sent), which bounds the writes the request then makes.
+/// Quorum-confirm the proved peer's lease with [`BRAIN_CHECK_MARGIN_MS`] left.
+/// The returned permit accounts for the elapsed check time.
 pub async fn verify_fence_with(
     record: Option<&impl BrainRecord>,
     pool_on: bool,
@@ -884,11 +890,8 @@ pub async fn verify_fence_with(
     }
 }
 
-/// Hook (the `/mesh/rpc` handler, before an agent-origin write runs): a request without a brain
-/// fence passes as before (not from the Pool's main bot, no deadline); one with a fence runs only
-/// when this machine's Pool record confirms it is the live lease of `peer`, the Pen-proved
-/// sender, and then inside the deadline of that confirmation (its writes check it right before
-/// they land, across waits and the tasks they spawn).
+/// Verify the Pen-proved sender's live lease before applying a fenced RPC.
+/// Its permit deadline bounds every write, including after waits and across tasks.
 pub async fn verify_peer_fence(
     host: &Host,
     peer: &str,
@@ -904,13 +907,14 @@ pub async fn verify_peer_fence(
     } else {
         None
     };
+    let authority = || auto::accepts_peer(host, &record.as_ref()?.0, fence);
     let stamp = if automatic(host) {
-        Some(auto::accepts_peer(host, fence).ok_or(PeerFenceRefusal::Fenced { holder: None })?)
+        Some(authority().ok_or(PeerFenceRefusal::Fenced { holder: None })?)
     } else {
         None
     };
     let verdict = verify_fence_with(record.as_ref(), pool_on, peer, fence).await;
-    if stamp.is_some() && auto::accepts_peer(host, fence) != stamp {
+    if stamp.is_some() && authority() != stamp {
         return Err(PeerFenceRefusal::Fenced { holder: None });
     }
     match &verdict {

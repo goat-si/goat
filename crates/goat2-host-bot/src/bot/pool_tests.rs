@@ -1106,6 +1106,9 @@ async fn with_the_switch_off_an_active_control_plane_changes_nothing() {
 #[path = "pool_view_tests.rs"]
 mod view;
 
+#[path = "pool_6135_tests.rs"]
+mod issue_6135;
+
 #[tokio::test]
 async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main() {
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
@@ -1185,9 +1188,13 @@ async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main(
     assert_eq!(second.fleet_home_device_id().as_deref(), Some("first"));
     // The new owner must wait at least one full lease TTL on its own
     // monotonic clock after observing a lapsed lease, then a keeper tick.
+    let prior_ttl = first
+        .node()
+        .unwrap()
+        .read(|s| s.pool.brain_lease.as_ref().unwrap().ttl_ms)
+        .await;
     tokio::time::timeout(
-        Duration::from_millis(crate::bot::pool_brain::BRAIN_TTL_MS)
-            + 4 * crate::bot::pool_brain::BRAIN_RENEW_EVERY,
+        Duration::from_millis(prior_ttl) + 4 * crate::bot::pool_brain::BRAIN_RENEW_EVERY,
         async {
             let mut updates = secondary.watch_host_status();
             while !(secondary
@@ -1444,11 +1451,35 @@ async fn auto_hub_oversized_attachment_cannot_poison_future_writes() {
 async fn three_voters(move_leader: bool) {
     let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
     let owner = &hosts["first"];
+    let member = create_member(owner, "Planner").await;
     crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, move_leader, async |text| {
         talk_to_main(owner, text).await;
         assert!(said(&log(owner, &main_of(owner).unwrap()), text));
+        if !move_leader && !said(&log(owner, &member), "member while disconnected") {
+            talk_to(owner, &member, "member while disconnected").await;
+            assert!(said(&log(owner, &member), "member while disconnected"));
+        }
     })
     .await;
+    // The third voter is already down. A cached permit must stop working as soon as
+    // the remaining owner loses contact with the second voter.
+    if !move_leader {
+        use crate::bot::pool_brain as brain;
+        let thread = &member.session_thread_id;
+        brain::output_allowed(owner, thread).await.unwrap();
+        let node = owner.control_plane().node().unwrap();
+        hosts["second"].control_plane().shutdown().await;
+        eventually("owner loses quorum", || {
+            let view = node.metrics_view();
+            view.leader.is_none() || (view.leading && !view.quorum_fresh)
+        })
+        .await;
+        assert!(brain::output_still_valid(owner, thread).is_err());
+        issue_6135::assert_reason(
+            brain::output_allowed(owner, thread).await.unwrap_err(),
+            "quorum",
+        );
+    }
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;
@@ -1480,4 +1511,24 @@ async fn auto_hub_expired_permit_during_seal_reconfirms_the_same_lease() {
     .await;
     host.shutdown().await;
     cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn issue_6135_slow_replica_does_not_block_finishing_or_new_writes() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::slow_replica(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn issue_6135_multivoter_timer_claim_must_have_a_free_seal() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::tests::timer_admission(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
 }

@@ -36,9 +36,14 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) struct Coordinator {
     transitions: tokio::sync::Mutex<()>,
     assignment: std::sync::Mutex<()>,
+    // A cancelled seal or learner replacement may still be writing on another task.
+    // Only startup can recover a marker left by an older process.
+    join_started: std::sync::OnceLock<()>,
     pub(crate) wake: tokio::sync::Notify,
     #[cfg(test)]
     test_mesh: std::sync::OnceLock<tests::TestMesh>,
+    #[cfg(test)]
+    before_describe: std::sync::OnceLock<fn(&Host)>,
     #[cfg(test)]
     lose_reply: std::sync::Mutex<Option<&'static str>>,
     #[cfg(test)]
@@ -151,6 +156,11 @@ impl Mesh {
         let req = serde_json::to_value(msg).map_err(|e| e.to_string())?;
         #[cfg(test)]
         if let Some(peers) = &self.fixtures {
+            if req.get("kind").and_then(Value::as_str) == Some("describe")
+                && let Some(check) = host.bot_services().auto_hub.before_describe.get()
+            {
+                check(host);
+            }
             let destination = peers.get(device).ok_or("test peer unavailable")?;
             let other = Self {
                 me: device.to_owned(),
@@ -165,9 +175,17 @@ impl Mesh {
             };
             let kind = req
                 .pointer("/data/request/type")
+                .or_else(|| req.get("kind"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let response = Box::pin(dispatch(destination, &other, &self.me, req)).await?;
+            let response = tokio::spawn(tests::serve(
+                destination.clone(),
+                other,
+                self.me.clone(),
+                req,
+            ))
+            .await
+            .expect("in-process Hub peer stopped")?;
             let mut loss = host.bot_services().auto_hub.lose_reply.lock().unwrap();
             if loss.is_some() && *loss == kind.as_deref() {
                 *loss = None;
@@ -540,7 +558,57 @@ async fn init(host: &Host) -> Result<()> {
     Ok(())
 }
 
-async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>) -> Result<()> {
+type OwnerKey = (String, u64, u64, bool, bool);
+
+async fn refresh_owner(
+    host: &Host,
+    n: &Arc<ControlNode>,
+    hub: &HubState,
+    leader_ok: bool,
+    previous: &mut Option<OwnerKey>,
+) -> Result<()> {
+    let key = (
+        n.lineage().id.clone(),
+        hub.generation,
+        hub.roster_revision,
+        hub.ready(),
+        leader_ok,
+    );
+    let missing_view = hub.ready()
+        && leader_ok
+        && hub.reservations.get(&hub.owner) == Some(&n.id())
+        && crate::bot::pool_view::brain_for_clients(host).is_none()
+        && pool_brain::auto_enabled(host);
+    if previous.as_ref() != Some(&key) || missing_view {
+        host.notify_host_status();
+        if hub.ready() && leader_ok {
+            pool::reconcile_auto(host).await?;
+            // Withdraw local authority only when ownership itself may have moved: another
+            // record, another generation, or a Hub that was not installed and led. A roster
+            // edit on the same pinned owner already invalidates stale permits through their
+            // roster stamp, so it must not drop a live Hub to Preparing (#6135).
+            let reowned = previous
+                .as_ref()
+                .is_some_and(|(cluster, generation, _, ready, led)| {
+                    *cluster != key.0 || *generation != key.1 || !*ready || !*led
+                });
+            if reowned {
+                pool_brain::revoke_auto(host);
+            }
+            if host.bot_runtime().bot_writes_frozen(host) {
+                formation::recover_admission(host, n, hub).await?;
+            }
+            pool_brain::resume_auto(host);
+            // Publish an answering owner as soon as the journal is installed.
+            // The keeper still enforces the takeover wait for a prior owner.
+            pool_brain::keep_auto(host, n.clone()).await;
+        }
+        *previous = Some(key);
+    }
+    Ok(())
+}
+
+async fn tick(host: &Host, previous: &mut Option<OwnerKey>) -> Result<()> {
     let cp = host.control_plane();
     let n = node(host)?;
     if n.read(|s| s.hub.is_none()).await && n.metrics_view().leading {
@@ -568,50 +636,31 @@ async fn tick(host: &Host, previous: &mut Option<(String, u64, u64, bool, bool)>
     {
         host.remember_hub_archives(&n, &hub)?;
     }
-    let mesh = Mesh::current(host);
-    if let Ok(mesh) = &mesh
-        && !mesh.peers.is_empty()
+    // Discovery can wait on an offline peer or fail before there is an assignment.
+    // The applied owner can serve immediately. A blank learner still needs sync first.
+    if let Ok(hub) = state(host).await
+        && hub.ready()
+        && hub.reservations.get(&hub.owner) == Some(&n.id())
     {
-        // An unready peer must not hold up a previously established record.
-        if let Err(error) = formation::sync(host, mesh).await
-            && n.read(|s| s.hub.as_ref().is_none_or(|h| h.assignment.is_none()))
-                .await
-        {
-            return Err(error);
-        }
+        let view = n.metrics_view();
+        let leader_ok = view.leader.is_some() && (!view.leading || view.quorum_fresh);
+        refresh_owner(host, &n, &hub, leader_ok, previous).await?;
     }
+    let mesh = Mesh::current(host);
+    let formation = match &mesh {
+        Ok(mesh) if !mesh.peers.is_empty() => formation::sync(host, mesh).await,
+        _ => Ok(()),
+    };
+    // Even a failed handshake can have replaced the local node or changed the roster.
     let n = node(host)?;
     let hub = state(host).await?;
     let view = n.metrics_view();
     let leader_ok = view.leader.is_some() && (!view.leading || view.quorum_fresh);
-    let key = (
-        n.lineage().id.clone(),
-        hub.generation,
-        hub.roster_revision,
-        hub.ready(),
-        leader_ok,
-    );
-    if previous.as_ref() != Some(&key) {
-        host.notify_host_status();
-        if hub.ready() && leader_ok {
-            pool::reconcile_auto(host).await?;
-            if previous.is_some() {
-                pool_brain::revoke_auto(host);
-            }
-            if hub.assignment.is_some()
-                && hub.grant.as_ref().is_none_or(|g| g.node != n.id())
-                && hub.reservations.values().any(|id| *id == n.id())
-            {
-                barrier::thaw(host);
-            }
-            pool_brain::resume_auto(host);
-            // Publish an answering owner as soon as the journal is installed.
-            // The keeper still enforces the takeover wait for a prior owner.
-            pool_brain::keep_auto(host, n.clone()).await;
-        }
-        *previous = Some(key);
+    refresh_owner(host, &n, &hub, leader_ok, previous).await?;
+    if hub.assignment.is_none() {
+        return formation;
     }
-    if !leader_ok || hub.assignment.is_none() {
+    if !leader_ok {
         return Ok(());
     }
     if view.leading {
