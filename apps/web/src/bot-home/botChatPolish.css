@@ -567,7 +567,8 @@
 }
 /* On v1's meta line the receipt stands in for the time (same moment): one line, "Read · 8:52 PM" then the copy
    button. The line stays visible for the receipt; its buttons still appear on hover or focus, as v1 shows them. */
-[data-bot-polish] [data-bot-read-meta] {
+[data-bot-polish] [data-bot-read-meta],
+[data-bot-polish] [data-bot-read-meta] > :has([data-bot-slot="read-receipt"]) {
   opacity: 1;
 }
 [data-bot-polish] [data-bot-read-meta] [data-bot-slot="read-receipt"] {
@@ -582,16 +583,16 @@
 [data-bot-polish] [data-bot-read-meta] .bot-read-receipt {
   padding-inline-end: 0;
 }
-[data-bot-polish] [data-bot-read-meta] > * > :not([data-bot-slot]) {
+[data-bot-polish] [data-bot-read-meta] > :has([data-bot-slot="read-receipt"]) > :not([data-bot-slot]) {
   opacity: 0;
   transition: opacity 200ms;
 }
-[data-bot-polish] .group:hover [data-bot-read-meta] > * > *,
-[data-bot-polish] [data-bot-read-meta]:focus-within > * > * {
+[data-bot-polish] .group:hover [data-bot-read-meta] > :has([data-bot-slot="read-receipt"]) > *,
+[data-bot-polish] [data-bot-read-meta]:focus-within > :has([data-bot-slot="read-receipt"]) > * {
   opacity: 1;
 }
 @media (pointer: coarse) {
-  [data-bot-polish] [data-bot-read-meta] > * > * {
+  [data-bot-polish] [data-bot-read-meta] > :has([data-bot-slot="read-receipt"]) > * {
     opacity: 1;
   }
 }
