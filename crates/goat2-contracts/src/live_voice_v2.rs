@@ -267,6 +267,10 @@ pub enum LiveV2OutputPhase {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("allOf" = [{
+    "if": {"properties": {"op": {"enum": ["append", "replace"]}}},
+    "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}
+}]))]
 pub struct LiveV2Caption {
     pub turn_id: LiveV2Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -411,6 +415,10 @@ pub struct LiveV2Notice {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// Snapshots contain complete segment text. For an interrupted segment send
+/// the raw text with an aligned heardChars offset, or the frozen visible prefix
+/// when alignment is absent. An already cut generation cannot become final.
+#[schemars(extend("allOf" = [{"properties":{"caption":{"required":["text"],"properties":{"text":{"type":"string"}}}}}]))]
 pub struct LiveV2Segment {
     pub first_seq: u32,
     pub caption: LiveV2Caption,
@@ -464,6 +472,7 @@ pub struct LiveV2ServerFrame {
     pub epoch: LiveV2Id,
     pub seq: u32,
     pub scope_revision: u32,
+    #[serde(deserialize_with = "read_payload")]
     pub payload: LiveV2Payload,
 }
 
@@ -612,4 +621,23 @@ impl LiveV2ServerFrame {
     pub fn decode(bytes: &[u8]) -> Result<Self, LiveV2Code> {
         decode_frame(bytes, LIVE_V2_SERVER_MAX_BYTES)
     }
+}
+
+fn read_payload<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LiveV2Payload, D::Error> {
+    let payload = LiveV2Payload::deserialize(d)?;
+    let missing_text = match &payload {
+        LiveV2Payload::Caption(c) => {
+            matches!(c.op, LiveV2Op::Append | LiveV2Op::Replace) && c.text.is_none()
+        }
+        LiveV2Payload::Snapshot(s) => s
+            .recent_finals
+            .iter()
+            .chain(&s.active_segments)
+            .any(|seg| seg.caption.text.is_none()),
+        _ => false,
+    };
+    if missing_text {
+        return Err(D::Error::custom("missing Live segment text"));
+    }
+    Ok(payload)
 }

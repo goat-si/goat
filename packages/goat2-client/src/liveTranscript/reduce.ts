@@ -66,18 +66,20 @@ function commit(
 }
 
 function rowFor(parts: readonly LiveSegment[]): LiveUtterance | undefined {
-  const first = parts[0],
-    last = parts.at(-1);
-  if (!first || !last) return;
-  let source = "",
-    shown = "",
-    held = "";
+  const first = parts[0];
+  if (!first) return;
+  const source: string[] = [];
+  const shown: string[] = [];
+  const held: string[] = [];
   for (const part of parts) {
-    source += part.raw;
-    shown = part.boundary ? joinSegments(shown, part.visible) : shown + part.visible;
-    if (part.status === "open") held += part.raw.slice(part.visible.length);
+    source.push(part.raw);
+    if (part.visible) {
+      const previous = part.boundary ? shown.pop() : undefined;
+      shown.push(previous ? joinSegments(previous, part.visible) : part.visible);
+    }
+    if (part.status === "open") held.push(part.raw.slice(part.visible.length));
   }
-  const full = normalizeDisplay(shown);
+  const full = normalizeDisplay(shown.join(""));
   const text = foldText(full);
   const open = parts.some((p) => p.status === "open");
   const interrupted = parts.some((p) => p.status === "interrupted");
@@ -86,9 +88,9 @@ function rowFor(parts: readonly LiveSegment[]): LiveUtterance | undefined {
     kind: "utterance",
     id: first.row,
     role: first.role,
-    source,
+    source: source.join(""),
     text,
-    held,
+    held: held.join(""),
     folded: full !== text,
     startedAtMs: first.started,
     lang: detectLang(text),
@@ -159,13 +161,19 @@ function interrupt(
   generation?: string,
   segmentId?: string,
   turn?: string,
+  revision?: number,
 ) {
   const prior = state.segments.findLast(
     (s) => s.role === "assistant" && s.status === "open" && (turn === undefined || turn === s.turn),
   );
   const cut = generation ?? (segmentId ? undefined : prior?.generation);
   const next = change(state, (s) => {
-    if (s.role !== "assistant" || s.status === "discarded" || s.status === "interrupted") return s;
+    if (s.role !== "assistant" || s.status === "discarded") return s;
+    // A phase cut stops output immediately. Subsequent alignment belongs to
+    // the addressed segment only, even when several parts share a generation.
+    const addressed = segmentId !== undefined && s.itemId === segmentId;
+    if (s.status === "interrupted" && (!addressed || revision === undefined || revision < s.rev))
+      return s;
     if (
       cut !== undefined
         ? s.generation !== cut
@@ -178,9 +186,17 @@ function interrupt(
       heard !== undefined && (!segmentId || segmentId === s.itemId)
         ? heardPrefix(s.raw, heard)
         : s.visible;
-    return { ...s, status: "interrupted", visible, flush: undefined };
+    return {
+      ...s,
+      rev: addressed ? (revision ?? s.rev) : s.rev,
+      status: "interrupted",
+      visible,
+      flush: undefined,
+    };
   });
-  return cut === undefined ? next : { ...next, cuts: [...next.cuts, cut].slice(-200) };
+  return cut === undefined || next.cuts.includes(cut)
+    ? next
+    : { ...next, cuts: [...next.cuts, cut].slice(-200) };
 }
 
 type Update = LiveTranscriptInput & { rev?: number; reserve?: boolean; discard?: boolean };
@@ -228,8 +244,14 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
     if (
       event.reserve ||
       prior.scope !== state.scopeRevision ||
-      prior.status === "discarded" ||
+      (prior.status === "discarded" && !prior.reserved) ||
       prior.status === "interrupted"
+    )
+      return state;
+    if (
+      event.previewRevision !== undefined &&
+      prior.previewRevision !== undefined &&
+      event.previewRevision <= prior.previewRevision
     )
       return state;
     if (!prior.reserved && event.rev !== undefined && event.rev <= prior.rev) return state;
@@ -277,7 +299,15 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
   let text = event.text;
   if (event.flatCodex && mode === "final" && prior && prior.raw && !text.startsWith(prior.raw)) {
     const sealed = state.segments
-      .filter((s) => s.row === row && s.status === "final" && s !== prior)
+      .filter(
+        (s) =>
+          s.role === role &&
+          s.turn === turnId &&
+          s.scope === state.scopeRevision &&
+          s.status === "final" &&
+          s !== prior &&
+          !s.itemId,
+      )
       .map((s) => s.raw)
       .join("");
     if (sealed && text.startsWith(sealed) && text.slice(sealed.length).startsWith(prior.raw))
@@ -320,6 +350,7 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
     boundary: prior?.boundary ?? !!merge,
     scope: state.scopeRevision,
     reserved: event.reserve ?? false,
+    previewRevision: event.previewRevision,
   };
   const segments = prior
     ? state.segments.map((s) => (s === prior ? segment : s))
@@ -343,8 +374,10 @@ function caption(state: LiveTimeline, c: CaptionInput, atMs: number) {
   if (c.op === "interrupt") {
     const old = state.segments.find((s) => s.itemId === c.segmentId && s.role === c.role);
     if (c.role !== "assistant" || (old && old.rev >= c.rev)) return state;
-    return interrupt(state, c.heardChars, c.outputGeneration, c.segmentId, c.turnId);
+    return interrupt(state, c.heardChars, c.outputGeneration, c.segmentId, c.turnId, c.rev);
   }
+  if ((c.op === "append" || c.op === "replace") && c.text == null)
+    return { ...state, needsResync: true };
   return transcript(state, {
     role: c.role,
     itemId: c.segmentId,
@@ -397,16 +430,29 @@ function frame(state: LiveTimeline, f: LiveV2ServerFrame, atMs: number): LiveTim
       seq: p.throughSeq,
       serial: state.serial,
     };
-    for (const { caption: c } of [...p.recentFinals, ...p.activeSegments].sort(
-      (a, b) => a.firstSeq - b.firstSeq,
-    ))
-      restored = caption(restored, c, atMs);
+    // Snapshot entries carry complete raw text, not deltas. Seed every part
+    // before cutting any generation, so sibling parts cannot suppress each other.
+    const parts = [...p.recentFinals, ...p.activeSegments].sort((a, b) => a.firstSeq - b.firstSeq);
+    if (parts.some(({ caption: c }) => c.text == null)) return { ...state, needsResync: true };
+    for (const { caption: c } of parts) {
+      restored = caption(restored, c.op === "interrupt" ? { ...c, op: "final" } : c, atMs);
+    }
+    for (const { caption: c } of parts) {
+      if (c.op === "interrupt")
+        restored = interrupt(
+          restored,
+          c.heardChars,
+          c.outputGeneration,
+          c.segmentId,
+          c.turnId,
+          c.rev,
+        );
+    }
+    for (const g of p.generations) {
+      if (g.cut) restored = interrupt(restored, undefined, g.outputGeneration, undefined, g.turnId);
+    }
     for (const job of p.jobs) restored = work(restored, job, atMs);
-    return {
-      ...restored,
-      cuts: p.generations.filter((g) => g.cut).map((g) => g.outputGeneration),
-      notices: p.notices,
-    };
+    return { ...restored, notices: p.notices };
   }
   if (seq <= state.seq) return state;
   // A dropped delta must never suppress revocation or keep a closed session alive.

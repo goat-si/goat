@@ -123,3 +123,42 @@ it("quarantines ambiguous flat output after cancellation while accepting the pre
     ]),
   ).toEqual(["old", "U", "new"]);
 });
+it("accepts BYOK completion after an empty reservation times out", () => {
+  const start = adaptLegacyLiveEvent(
+    "byok_realtime",
+    { type: "input_audio_buffer.speech_started", item_id: "u" },
+    0,
+  )!;
+  const end = adaptLegacyLiveEvent(
+    "byok_realtime",
+    {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "u",
+      transcript: "long speech",
+    },
+    9200,
+  )!;
+  const state = reduceLiveTimeline(reduceLiveTimeline(createLiveTimeline(), start), {
+    kind: "tick",
+    nowMs: 8000,
+  });
+  expect(state.items).toHaveLength(0);
+  expect(reduceLiveTimeline(state, end).items[0]).toMatchObject({
+    text: "long speech",
+    providerFinal: true,
+  });
+});
+it("handles cumulative Codex finals even across a sentence break", () => {
+  expect(play([delta("A."), done("A."), delta(" B"), done("A. B")])).toEqual(["A.", "B"]);
+});
+it("keeps the latest v1 committed plus tentative preview", () => {
+  expect(
+    play(
+      [
+        { type: "partial", revision: 2, committed: "GOAT ", tentative: "Live" },
+        { type: "partial", revision: 1, committed: "old", tentative: "" },
+      ],
+      "composable_pipeline",
+    ),
+  ).toEqual(["GOAT Live"]);
+});

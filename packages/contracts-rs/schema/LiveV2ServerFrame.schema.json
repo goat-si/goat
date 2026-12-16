@@ -28,6 +28,30 @@
     },
     "LiveV2Caption": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "append",
+                  "replace"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ]
+          }
+        }
+      ],
       "properties": {
         "clientEventId": {
           "anyOf": [
@@ -248,6 +272,30 @@
       "oneOf": [
         {
           "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "op": {
+                    "enum": [
+                      "append",
+                      "replace"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          ],
           "properties": {
             "clientEventId": {
               "anyOf": [
@@ -615,6 +663,23 @@
     },
     "LiveV2Segment": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "properties": {
+            "caption": {
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        }
+      ],
+      "description": "Snapshots contain complete segment text. For an interrupted segment send\nthe raw text with an aligned heardChars offset, or the frozen visible prefix\nwhen alignment is absent. An already cut generation cannot become final.",
       "properties": {
         "caption": {
           "$ref": "#/$defs/LiveV2Caption"

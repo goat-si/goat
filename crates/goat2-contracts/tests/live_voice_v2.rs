@@ -127,3 +127,20 @@ fn bounded_decoders_and_snapshot_round_trip() {
     frame["payload"] = json!({"kind":"phase","input":"speech","output":"playing","turnId":"t"});
     round::<LiveV2ServerFrame>(frame);
 }
+
+#[test]
+fn missing_replacement_and_incomplete_snapshot_are_invalid() {
+    let mut frame = json!({"sessionId":"s","epoch":"e","seq":1,"scopeRevision":0,"v":2,
+    "payload":{"kind":"caption","segmentId":"a","utteranceId":"u","turnId":"t","role":"assistant","rev":2,"op":"replace"}});
+    let schema = codegen::schema_value::<LiveV2ServerFrame>();
+    assert!(jsonschema::validate(&schema, &frame).is_err());
+    assert!(serde_json::from_value::<LiveV2ServerFrame>(frame.clone()).is_err());
+    let mut c = frame["payload"].take();
+    c.as_object_mut().unwrap().remove("kind");
+    c["op"] = json!("interrupt");
+    frame["payload"] = json!({"kind":"snapshot","throughSeq":1,"activeSegments":[],"recentFinals":[{"firstSeq":1,"caption":c}],"generations":[],"jobs":[],"notices":[]});
+    assert!(jsonschema::validate(&schema, &frame).is_err());
+    assert!(serde_json::from_value::<LiveV2ServerFrame>(frame.clone()).is_err());
+    frame["payload"]["recentFinals"][0]["caption"]["text"] = json!("heard");
+    round::<LiveV2ServerFrame>(frame);
+}

@@ -18,6 +18,7 @@ type Byok = {
 };
 export type LegacyLiveEvent =
   | LiveVoiceServerEvent
+  | { type: "partial"; committed: string; tentative: string; revision: number }
   | Byok
   | { type: "partial" | "final"; text: string };
 export function adaptLegacyLiveEvent(
@@ -32,7 +33,9 @@ export function adaptLegacyLiveEvent(
         kind: "transcript",
         role: "user",
         mode: event.type === "partial" ? "replace" : "final",
-        text: event.text,
+        ...("revision" in event
+          ? { text: event.committed + event.tentative, previewRevision: event.revision }
+          : { text: event.text }),
         atMs,
       };
     case "transcript_delta":

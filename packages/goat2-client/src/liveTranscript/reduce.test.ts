@@ -270,3 +270,79 @@ it("keeps all words on long single-token inputs behind an explicit fold", () => 
   expect(item.source).toBe(text);
   expect(item.text.length).toBeLessThanOrEqual(4000);
 });
+
+it("applies delayed alignment after phase cut exactly once per revision", () => {
+  const state = play([
+    caption(1, { text: "a    b c d" }),
+    frame(2, { kind: "phase", turnId: "t", outputGeneration: "g", input: "speech", output: "cut" }),
+    caption(3, { op: "interrupt", heardChars: 5 }),
+    caption(4, { rev: 2, op: "interrupt", heardChars: 8 }),
+  ]);
+  const [row] = rows(state);
+  expect(row?.text).toBe("a");
+  expect(row?.state).toBe("interrupted");
+  expect(state.segments[0]?.rev).toBe(3);
+  expect(row?.providerFinal).toBe(false);
+});
+
+it("recovers a self-contained interrupt and honors snapshot cuts even on a final", () => {
+  for (const op of ["interrupt", "final"] as const) {
+    const text = "a    b c d";
+    const c = { ...cap, op, text, ...(op === "interrupt" ? { heardChars: 5 } : {}) };
+    const snapshot = frame(4, {
+      kind: "snapshot",
+      throughSeq: 4,
+      activeSegments: [],
+      recentFinals: [{ firstSeq: 1, caption: c }],
+      generations: [{ turnId: "t", outputGeneration: "g", cut: true }],
+      jobs: [],
+      notices: [],
+    });
+    const state = play([snapshot, caption(5, { op: "final", text: "late" })]);
+    expect(rows(state)).toHaveLength(1);
+    expect(rows(state)[0]).toMatchObject({
+      text: op === "interrupt" ? "a" : "a b c d",
+      state: "interrupted",
+      held: "",
+      providerFinal: false,
+    });
+  }
+});
+it("handles multiple cut parts and preserves standalone interrupt text without an offset", () => {
+  const snapshot = frame(3, {
+    kind: "snapshot",
+    throughSeq: 3,
+    activeSegments: [],
+    recentFinals: ["Hi", " there"].map((text, i) => ({
+      firstSeq: i + 1,
+      caption: { ...cap, op: "interrupt", segmentId: String(i), text },
+    })),
+    generations: [],
+    jobs: [],
+    notices: [],
+  });
+  expect(rows(play([snapshot]))[0]).toMatchObject({
+    text: "Hi there",
+    state: "interrupted",
+    providerFinal: false,
+  });
+});
+it("applies alignment independently to each snapshot segment in a cut generation", () => {
+  const snapshot = frame(3, {
+    kind: "snapshot",
+    throughSeq: 3,
+    activeSegments: [],
+    recentFinals: ["one", " two unheard"].map((text, i) => ({
+      firstSeq: i + 1,
+      caption: { ...cap, op: "interrupt", segmentId: String(i), text, heardChars: i === 0 ? 3 : 4 },
+    })),
+    generations: [{ turnId: "t", outputGeneration: "g", cut: true }],
+    jobs: [],
+    notices: [],
+  });
+  expect(rows(play([snapshot]))[0]).toMatchObject({
+    text: "one two",
+    state: "interrupted",
+    providerFinal: false,
+  });
+});

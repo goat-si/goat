@@ -86,6 +86,7 @@ export interface LiveTranscriptInput {
   readonly atMs: number;
   readonly sourceKind?: "audio" | "text";
   readonly flatCodex?: boolean;
+  readonly previewRevision?: number;
 }
 
 export type LiveTimelineEvent =
@@ -124,6 +125,7 @@ export interface LiveSegment {
   readonly boundary: boolean;
   readonly scope: number;
   readonly reserved: boolean;
+  readonly previewRevision: number | undefined;
 }
 
 export interface LiveTimeline {

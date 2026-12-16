@@ -50,3 +50,20 @@ Final commit checks and independent review are recorded on the PR.
 NOT RUN: real calls, app UI, device playback, host execution, release and full CI.
 Those require downstream integrations or coordinator verification. Before adoption,
 rollback consists of reverting this additive slice.
+
+## Review corrections after 4c7f3247d3f
+
+The first independent source review identified three blocking cases. A timed-out
+BYOK reservation lost the subsequent completion, a phase cut blocked later playback
+alignment, and a snapshot could lose an interrupted part or report it as final.
+New synthetic tests reproduced all three. The reducer now distinguishes expired
+reservations from explicit discard, applies newer interrupt revisions to the
+addressed segment, and restores complete parts before applying cuts. A separate
+multi-part test caught alignment being ignored on the second part.
+
+The same review prompted handling committed and tentative v1 partials by revision,
+checking cumulative Codex finals across sentence boundaries, and rejecting missing
+replacement or snapshot text at the server frame decoder and schema. A quality
+gate found repeated string concatenation in row assembly. The reducer now collects
+parts before joining them. Reruns of the live contract and client suites passed
+5 and 41 tests respectively. The generated schema and TypeScript were regenerated.
