@@ -918,3 +918,48 @@ it("keeps the member composer mounted while polling the same Hub, then drops it 
     vi.useRealTimers();
   }
 });
+
+it("shows the same Pool owner's last verified bots after remount while its read is pending", async () => {
+  const env = EnvironmentId.make("env");
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.poolRoute = { environmentId: env, sourceId: env, owner: {
+    clusterId: "fleet", nodeId: env, generation: "1", rosterRevision: "1", roster: { root: "main" },
+  } };
+  state.bots = [{ botId: "main", name: "Main", role: "main", environmentId: env,
+    state: "active", sessionThreadId: "main-chat" }];
+  const registry = AtomRegistry.make();
+  const view = () => <RegistryContext.Provider value={registry}><Probe /></RegistryContext.Provider>;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  await act(async () => root?.unmount());
+  state.refreshed = true;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.isRosterCurrent()).toBe(false);
+  const original = state.poolRoute as { environmentId: string; sourceId: string; owner: Record<string, unknown> };
+  state.poolRoute = { ...original, owner: { ...original.owner, clusterId: "other" } };
+  await act(async () => root?.render(view()));
+  expect(value.bots).toEqual([]);
+  state.poolRoute = { ...original, owner: { ...original.owner, nodeId: "other" } };
+  await act(async () => root?.render(view()));
+  expect(value.bots).toEqual([]);
+  state.poolRoute = original;
+  state.refreshed = false;
+  state.failed = true;
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  expect(value.displayOnlyRefresh).toBe(true);
+});
+
+it("shows an honest roster failure instead of a channel delivery failure", async () => {
+  state.capabilities = { goatBotProfiles: true };
+  state.failed = true;
+  state.cause = { reason: "delivery_failed", rosterProblem: "timeout" };
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Probe />));
+  expect(value.error).toBe("Bots did not answer in time.");
+  expect(value.error).not.toBe("Could not deliver the channel message.");
+});

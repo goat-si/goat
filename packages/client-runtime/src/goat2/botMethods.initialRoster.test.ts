@@ -12,7 +12,6 @@ import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import { goatBotIngestInput } from "../state/channels.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-
 const expected = { nodeId: "machine", clusterId: "cluster", generation: "2", rosterRevision: "7" };
 const owner = { ...expected, v: 1, phase: "ready", roster: { "a/goat": "mapped", "b/ops": "ops" } };
 const main = {
@@ -22,7 +21,6 @@ const main = {
 };
 const member = { ...main, botId: "ops", sessionThreadId: "desk", role: "member", name: "Ops" };
 const flush = TestClock.adjust("1 millis");
-
 const sessionSetup = Effect.gen(function* () {
   const cards = yield* Queue.unbounded<string>();
   const local = yield* Queue.unbounded<string>();
@@ -78,7 +76,9 @@ const expectUnavailable = (read: Fiber.Fiber<unknown, unknown>) =>
     expect(read.pollUnsafe()).toBeUndefined();
     yield* TestClock.adjust("10 millis");
     expect(read.pollUnsafe()?._tag).toBe("Failure");
-    expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
+    const failure = yield* Effect.flip(Fiber.join(read));
+    expect(failure).toMatchObject({ reason: "delivery_failed", rosterProblem: "timeout" });
+    expect((failure as Error).message).not.toBe("Could not deliver the channel message.");
   });
 
 const setup = Effect.gen(function* () {
@@ -988,3 +988,13 @@ it.effect("shell takeover and an invalidated wake share the original direct read
     expect(yield* Effect.flip(Fiber.join(read))).toMatchObject({ reason: "delivery_failed" });
     expect(cardsFor(host)).toHaveLength(2);
   }));
+it.effect("does not starve a complete owner roster behind an unrelated card row", () => Effect.scoped(Effect.gen(function* () {
+  const { status, list, bot, caught, changed } = yield* setup;
+  status(owner); const read = yield* list();
+  bot({ ...member, botId: "unrelated", sessionThreadId: "unrelated-chat" }); yield* changed;
+  bot(main); yield* changed;
+  bot(member); yield* changed;
+  caught(); yield* flush;
+  expect(read.pollUnsafe()?._tag).toBe("Success");
+  expect((yield* Fiber.join(read)).bots.map(item => item.botId)).toEqual(["mapped", "ops"]);
+})));

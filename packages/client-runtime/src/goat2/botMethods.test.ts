@@ -118,7 +118,7 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
       const wire = yield* makeGoat2Wire(host.socket);
       applyGoat2BotsSnapshot(wire, [{ ...MAIN_BOT, name: "Local" }]);
       const expectedPoolOwner = { nodeId: "hub", clusterId: "cluster", generation: "1", rosterRevision: "2" };
-      expect(yield* Effect.flip(listGoat2Bots(wire, { expectedPoolOwner }))).toMatchObject({ reason: "delivery_failed" });
+      expect(yield* Effect.flip(listGoat2Bots(wire, { expectedPoolOwner }))).toMatchObject({ reason: "delivery_failed", rosterProblem: "unavailable" });
       expect((yield* listGoat2Bots(wire, {})).bots.map(b => b.name)).toEqual(["Local"]);
       expect(host.sent.filter(f => f.type === "list_bots")).toEqual([
         expect.objectContaining({ machine: { nodeId: "hub", name: "hub" } }),

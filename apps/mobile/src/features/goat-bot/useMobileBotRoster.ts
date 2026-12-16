@@ -5,6 +5,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { queryDenied } from "../../persistence/queryDenied";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
 import { KEPT_SUMMARY_TTL, summarize } from "./keptSummaryStore";
@@ -18,6 +19,7 @@ import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
 import { isComputerReadable, useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
+import { useKeptPoolRoster } from "./useKeptPoolRoster";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
 function summaryEntries(rows: readonly SummaryRow[]) {
@@ -145,7 +147,10 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   } else if (accepted?.session && !(mapped && !incomplete)) {
     setAccepted({ ...accepted, session: null });
   }
-  const retained = refreshing && !remote && !incomplete ? mapped : undefined;
+  const warm = useKeptPoolRoster(poolRoute, selection, settled && !incomplete ? mapped : undefined,
+    settled ? result.timestamp : undefined, isHomeCurrent);
+  const retained = refreshing && !remote && !incomplete ? mapped
+    : (profiles.error !== null || (profiles.isPending && accepted === null)) ? warm : undefined;
   const bots = supportsProfiles === false || poolRoute === null ? undefined
     : !poolRoute ? listed?.bots
     : incomplete || retained ? undefined : mapped;
@@ -235,6 +240,7 @@ export function useMobileBotRoster(options?: {
   /** The Home grid disables actions on retained rows. Management never opts in. */
   readonly retainForDisplay?: boolean;
 }) {
+  const gt = useSafeGT();
   const includeSlack = options?.includeSlack !== false;
   const {
     homeBotRef,
@@ -291,7 +297,15 @@ export function useMobileBotRoster(options?: {
   const supportsProfilesFlag = capabilities?.goatBotProfiles !== false;
   const displayOnlyRefresh = options?.retainForDisplay === true && retained !== undefined;
   const displayBots = displayOnlyRefresh ? retained : bots;
-  const error = profiles.isPending ? null : profiles.error;
+  const problem = typeof profiles.cause === "object" && profiles.cause !== null ? profiles.cause as {
+    reason?: unknown; rosterProblem?: unknown;
+  } : null;
+  const rosterFailure = typeof problem?.rosterProblem === "string" || problem?.reason === "delivery_failed" ||
+    profiles.error === "Could not deliver the channel message.";
+  const error = profiles.isPending ? null : !rosterFailure ? profiles.error
+    : problem?.rosterProblem === "timeout" ? gt("Bots did not answer in time.")
+    : problem?.rosterProblem === "unreachable" ? gt("Could not reach the computer.")
+    : gt("Could not load bots. Try again.");
   const restoring = summary === undefined || loadingHome;
   const rosterPending = !denied && !error && !summary?.bots && displayBots === undefined &&
     (restoring || selectingHome || poolRoute === null || incomplete || staleResult ||

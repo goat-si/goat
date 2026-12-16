@@ -1,9 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { Pressable, View, useWindowDimensions } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
+
+/** Bound an empty screen even if owner discovery never completes. */
+export function useRosterDeadline(waiting: boolean) {
+  const [expired, setExpired] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- One timer for the active empty roster.
+  useEffect(() => {
+    if (!waiting) { setExpired(false); return; }
+    const timer = setTimeout(() => setExpired(true), 3_000);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return waiting && expired;
+}
 
 /** A single deadline owned by the visible waiting state. Never delays data or user actions. */
 export function RosterWait({ delay, children }: { delay: number; children: ReactNode }) {
@@ -29,6 +41,17 @@ export function RosterSyncStatus() {
     <Text accessibilityLiveRegion="polite" className="px-5 py-2 text-center text-[13px] text-foreground-muted">
       {gt("Syncing your bots and recent activity.")}
     </Text>
+  );
+}
+
+export function RosterFailureNotice({ message, retry }: { message: string; retry: (() => void) | null }) {
+  const gt = useSafeGT();
+  return (
+    <View testID="bots-roster-notice" accessibilityLiveRegion="polite" className="mx-5 flex-row items-center gap-2">
+      <Text className="flex-1 text-[13px] text-foreground-muted">{message}</Text>
+      {retry ? <Pressable accessibilityRole="button" accessibilityLabel={gt("Try again")} onPress={retry}
+        className="min-h-12 justify-center px-2"><Text className="text-foreground">{gt("Try again")}</Text></Pressable> : null}
+    </View>
   );
 }
 
