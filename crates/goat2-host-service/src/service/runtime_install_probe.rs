@@ -165,14 +165,21 @@ for pair in {programs}; do\n\
     case \"$p\" in /*) prog=$a; break ;; esac\n\
     p=\n\
   done\n\
+  path_prog=$prog\n\
   emit \"$rt\" path \"$p\" \"$progs\"\n\
+  prog=$path_prog\n\
+  path_v=$v; tries=0; seen=0\n\
   if [ -n \"$p\" ]; then\n\
     set -f; old_ifs=$IFS; IFS=:\n\
     for d in $PATH; do\n\
       c=\"$d/$prog\"\n\
+      if [ \"$c\" = \"$p\" ]; then seen=1; continue; fi\n\
       if [ -n \"$d\" ] && [ \"$c\" != \"$p\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then\n\
         cr=$(resolve \"$c\") || cr=\n\
         printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
+        if [ \"$seen\" = 1 ] && [ -z \"$path_v\" ] && [ \"$tries\" -lt 4 ]; then\n\
+          emit \"$rt\" next \"$c\" \"$progs\"; prog=$path_prog; tries=$((tries + 1)); path_v=$v\n\
+        fi\n\
       fi\n\
     done\n\
     IFS=$old_ifs; set +f\n\
