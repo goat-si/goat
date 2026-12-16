@@ -226,3 +226,22 @@ approval card and Open thread stay. Test `keeps the plain approval card when a h
 both open (ambiguous)` is red on the round-1 logic. The repository allows at most two review rounds, so this fix was
 not re-reviewed.
 
+
+## CI on the PR (first head `3876ace511`) and fixes
+
+- `Fast TypeScript checks` -> `check-entry-bundle`: first-frame JS (threads with a terminal drawer) 2,960,342 B gzip,
+  342 B over 2,960,000. The Inbox panel was already off the first frame; the cost sat in the entry's English catalog
+  and the banner code in `surfaces`. Fixed without touching the budget: five new keys were replaced by existing strings
+  (Retry -> "Reload", load-failure title -> "Could not load Codex hooks.", Approve all -> "Trust all (N)", the panel
+  warning -> "Hooks run outside of the sandbox and may be unsafe.", the all-approved line -> "Trusted"), the dock
+  shows the notice under its existing "App permission approval" label (its prompt names the hooks), and the banner
+  signal/Retry code was compacted. Local measurement after merging `origin/goat2`: 2,959,971 B (the CI build matched
+  the local figure exactly before). Lazy-loading the panel was tried and measured worse (+410 B, an extra shared chunk).
+- `PR Rust tests (opt-in) (engines)`: `goal_resume_starts_a_configured_turn_before_activation` exited with the fake's
+  status 3 at `tests/engine.rs:251`. The test sends no hook frames and the new select branch is idle without an open
+  notice. It passed 10 times alone and in 4 full runs of the 170-test binary on the merged head; treated as a timing
+  flake for the owner's batch run.
+- `PR Web & Desktop (opt-in) (unit-3-of-3)`: base race in `remoteCheckpointControls.test.tsx`, fixed on `goat2` by
+  #6146; resolved by merging `origin/goat2`.
+- Owner directive: Fast CI only on this PR; the opt-in labels were removed by the coordinator.
+

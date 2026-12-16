@@ -234,17 +234,16 @@ export function dismissCodexHooksBannerForScope(
   emitRecord(record, { dismissedSignature: signature });
 }
 
+/** A new hook refusal in the thread (the signal changed after the first render): list the scope again once. */
 export function signalCodexHooksRefresh(client: HostClient, scope: CodexHooksCommandScope, signal: string): void {
   const record = getOrCreateRecord(client, scope);
-  if (record.refreshSignal === signal) return;
   const previous = record.refreshSignal;
   record.refreshSignal = signal;
-  if (previous === null) return;
-  queueMicrotask(() => {
-    if (record.refreshSignal === signal && record.listeners.size > 0) {
-      void refreshCodexHooksScope(client, scope, true);
-    }
-  });
+  if (previous !== null && previous !== signal) {
+    queueMicrotask(() => {
+      if (record.refreshSignal === signal && record.listeners.size > 0) void refreshCodexHooksScope(client, scope, true);
+    });
+  }
 }
 
 export interface UseCodexHooksHandle {

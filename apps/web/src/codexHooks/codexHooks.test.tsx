@@ -252,7 +252,7 @@ describe("Codex hooks approval flow (Web UI)", () => {
     const card = makeCodexCard();
     await renderStack(fake, client, card, [approvalNotice(1)]);
     const retry = await waitForSelector<HTMLButtonElement>(hostEl, "[data-codex-hooks-banner-retry]");
-    expect(hostEl.textContent).toContain("Codex hooks need approval, but GOAT could not load them");
+    expect(hostEl.textContent).toContain("Could not load Codex hooks.");
     expect(hostEl.textContent).toContain("Could not initialize Codex app-server.");
     failLists = false;
     await act(async () => retry.click());

@@ -8,7 +8,6 @@ import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
-import { webT } from "../../i18n/index.ts";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -21,31 +20,28 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   pendingCount,
   className,
 }: ComposerPendingApprovalPanelProps) {
-  // GOAT 2: the Codex engine's hook trust notice (prose summary, approved through codex_hooks update).
-  const codexHooks = String(approval.requestKind) === "codex-hooks";
-  const Detail = approval.requestKind === "mcp-elicitation" || codexHooks ? "span" : "code";
+  // GOAT 2: the Codex engine's hook trust notice reads as an app permission; its prompt names the hooks.
+  const hooks = String(approval.requestKind) === "codex-hooks";
+  const permission = hooks || approval.requestKind === "permission";
+  const Detail = hooks || approval.requestKind === "mcp-elicitation" ? "span" : "code";
   const fallbackLabel =
-    codexHooks
-      ? webT("inbox.approval.codexHooks")
-      : approval.requestKind === "mcp-elicitation"
+    approval.requestKind === "mcp-elicitation"
       ? "App access approval"
       : approval.requestKind === "command"
         ? "Command approval"
         : approval.requestKind === "file-read"
           ? "File read approval"
-          : approval.requestKind === "permission"
+          : permission
             ? "App permission approval"
             : "File change approval";
   const detailAriaLabel =
-    codexHooks
-      ? webT("inbox.kind.codexHooks")
-      : approval.requestKind === "mcp-elicitation"
+    approval.requestKind === "mcp-elicitation"
       ? "App access request"
       : approval.requestKind === "command"
         ? "Command"
         : approval.requestKind === "file-read"
           ? "File to read"
-          : approval.requestKind === "permission"
+          : permission
             ? "Permission request"
             : "File change";
 

@@ -89,15 +89,13 @@ export function decisionAge(createdAt: string, t: WebTranslate, nowMs: number = 
 }
 
 export function itemKindLabel(item: DecisionItem, t: WebTranslate): string {
-  // The Codex engine's hook trust notice (its summary is the approval's detail here and on another machine).
-  // A label only (the detail checks the request kind before it offers hook actions); other kinds keep their own.
-  const rawKind: string = item.kind === "approval" ? item.request.requestKind : "";
-  if (
-    item.kind === "approval" &&
-    (rawKind === "codex-hooks" ||
-      (rawKind === "permission" && item.request.detail?.startsWith(CODEX_HOOKS_REQUEST_SUMMARY_PREFIX) === true))
-  ) {
-    return t("inbox.kind.codexHooks");
+  // The Codex engine's hook trust notice: its own kind, or its summary on a plain permission (another machine's item).
+  // A label only: the detail checks the request kind before it offers hook actions.
+  if (item.kind === "approval") {
+    const kind: string = item.request.requestKind;
+    if (kind === "codex-hooks" || (kind === "permission" && item.request.detail?.startsWith(CODEX_HOOKS_REQUEST_SUMMARY_PREFIX))) {
+      return t("inbox.kind.codexHooks");
+    }
   }
   if (item.kind === "user_input" && item.request.questions.length === 1) {
     const firstQuestion = item.request.questions[0];

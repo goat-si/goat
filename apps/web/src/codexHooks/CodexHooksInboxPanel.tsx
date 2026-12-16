@@ -140,7 +140,7 @@ export function CodexHooksInboxPanel({
         </time>
       </div>
 
-      <p className="m-0 text-xs leading-relaxed text-muted-foreground">{t("codexHooks.inbox.description")}</p>
+      <p className="m-0 text-xs leading-relaxed text-muted-foreground">{t("codexHooks.settings.warning")}</p>
 
       {loading ? (
         <div role="status" aria-busy="true" className="flex flex-col gap-2">
@@ -151,15 +151,15 @@ export function CodexHooksInboxPanel({
         <div role="alert" data-codex-hooks-inbox-error="" className="flex flex-wrap items-center gap-2 text-xs text-destructive">
           <span>{snapshot.error ?? t("codexHooks.notice.loadFailed")}</span>
           <Button type="button" size="sm" variant="outline" onClick={() => void hooks.reload()}>
-            {t("codexHooks.banner.retry")}
+            {t("codexHooks.settings.reload")}
           </Button>
         </div>
       ) : pendingReviewHooks.length === 0 ? (
         <p data-codex-hooks-inbox-clear="" className="m-0 text-sm text-foreground/85">
-          {t("codexHooks.inbox.allTrusted")}
+          {t("codexHooks.status.trusted")}
         </p>
       ) : (
-        <ul aria-label={t("codexHooks.inbox.listAria")} className="goat2-inbox-hook-list">
+        <ul aria-label={t("inbox.approval.codexHooks")} className="goat2-inbox-hook-list">
           {pendingReviewHooks.map((hook) => (
             <HookRow key={hook.hookId} hook={hook} />
           ))}
@@ -213,7 +213,7 @@ export function CodexHooksInboxPanel({
           >
             {snapshot.busyAction === "trust-all"
               ? t("codexHooks.banner.trusting")
-              : t("codexHooks.inbox.approveAll", { count: String(pendingReviewHooks.length) })}
+              : t("codexHooks.banner.trustAll", { count: String(pendingReviewHooks.length) })}
           </Button>
         </div>
       </div>
