@@ -1,5 +1,6 @@
 //! Gemini Live v1beta. The host owns the key and the socket. Provider tool
 //! calls are proposals only, scoped by the host and never by model arguments.
+use super::{ConversationTextRole, ThreadRealtimeInitialItem};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -99,12 +100,7 @@ pub(super) fn available() -> bool {
     configuration().is_some()
 }
 
-fn setup(
-    req: &LiveV2Start,
-    model: &str,
-    tools: bool,
-    instructions: Option<String>,
-) -> Result<Value> {
+fn setup(req: &LiveV2Start, model: &str, tools: bool, with_history: bool) -> Result<Value> {
     if !matches!(&req.media, LiveV2Offer::GeminiPcm {sample_rate_hz, ..} if sample_rate_hz.get() == 16000)
     {
         return Err(Code::InvalidFrame);
@@ -121,8 +117,11 @@ fn setup(
         "generationConfig": {"responseModalities":["AUDIO"]},
         "inputAudioTranscription": {}, "outputAudioTranscription": {}
     });
-    if let Some(text) = instructions {
-        setup["systemInstruction"] = json!({"parts":[{"text":text}]});
+    if with_history {
+        setup["systemInstruction"] = json!({"parts":[{"text":super::COORDINATOR_CONTEXT_PROMPT}]});
+        if model.starts_with("gemini-3.1-") || model.starts_with("gemini-3.8-") {
+            setup["historyConfig"] = json!({"initialHistoryInClientContent":true});
+        }
     }
     if let Some(voice) = &req.voice {
         let voice = voice.as_str();
@@ -178,7 +177,11 @@ fn upgrade_request(client: &Client, key: HeaderValue, nonce: &str) -> Result<req
         .map_err(|_| Code::StartFailed)
 }
 
-fn valid_upgrade(status: StatusCode, headers: &reqwest::header::HeaderMap, nonce: &str) -> bool {
+pub(super) fn valid_upgrade(
+    status: StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    nonce: &str,
+) -> bool {
     let matches = |name: &str, value: &str| {
         headers
             .get(name)
@@ -197,10 +200,10 @@ fn valid_upgrade(status: StatusCode, headers: &reqwest::header::HeaderMap, nonce
 pub(super) async fn connect(
     req: &LiveV2Start,
     tools: bool,
-    instructions: Option<String>,
+    items: &[ThreadRealtimeInitialItem],
 ) -> Result<Gemini> {
     let (key, model) = configuration().ok_or(Code::TransportUnavailable)?;
-    let setup = setup(req, &model, tools, instructions)?;
+    let setup = setup(req, &model, tools, !items.is_empty())?;
     timeout(SETUP_TIMEOUT, async {
         let client = Client::builder()
             .https_only(true)
@@ -224,10 +227,36 @@ pub(super) async fn connect(
             .max_frame_size(Some(LIVE_V2_SERVER_MAX_BYTES))
             .max_write_buffer_size(2 * LIVE_V2_SERVER_MAX_BYTES);
         let socket = WebSocketStream::from_raw_socket(io, SocketRole::Client, Some(config)).await;
-        Gemini::start(socket, setup, tools).await
+        let mut live = Gemini::start(socket, setup, tools).await?;
+        if !items.is_empty() {
+            live.socket
+                .send(Message::text(history(&model, items).to_string()))
+                .await
+                .map_err(|_| Code::StartFailed)?;
+        }
+        Ok(live)
     })
     .await
     .map_err(|_| Code::StartFailed)?
+}
+
+// BidiGenerateContent accepts history after setupComplete. A partial turn
+// seeds context without asking the model to speak before the user does.
+fn history(model: &str, items: &[ThreadRealtimeInitialItem]) -> Value {
+    let turns: Vec<_> = items
+        .iter()
+        .map(|item| {
+            let assistant = item.role == ConversationTextRole::Assistant;
+            // gemini-live-1 accepts user turns only on this endpoint.
+            let role = if assistant && !model.starts_with("gemini-live-1") {
+                "model"
+            } else {
+                "user"
+            };
+            json!({"role":role,"parts":[{"text":item.text}]})
+        })
+        .collect();
+    json!({"clientContent":{"turns":turns,"turnComplete":false}})
 }
 
 fn command(cmd: Command, tools: bool) -> Result<Value> {

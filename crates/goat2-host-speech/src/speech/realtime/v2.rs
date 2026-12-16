@@ -40,7 +40,7 @@ use crate::speech::{
 };
 
 mod startup;
-use startup::{instructions, text, transport};
+use startup::{text, transport};
 
 pub const CAPABILITIES_PATH: &str = "/api/speech/live/v2/capabilities";
 pub const SESSIONS_PATH: &str = "/api/speech/live/v2/sessions";
@@ -185,7 +185,7 @@ impl Media {
                 let LiveVoiceByokHandshake::WebrtcSdp { sdp_answer } = broker
                     .negotiate(ByokSessionRequest {
                         provider: LiveVoiceByokProvider::Openai,
-                        instructions: instructions(&initial_items),
+                        initial_items,
                         model: text(&req.model),
                         voice: text(&req.voice),
                         sdp_offer: Some(offer.as_str().to_owned()),
@@ -198,12 +198,8 @@ impl Media {
                 })
             }
             LiveV2Offer::GeminiPcm { .. } => {
-                let live = gemini::connect(
-                    req,
-                    !features.work_scopes.is_empty(),
-                    instructions(&initial_items),
-                )
-                .await?;
+                let live =
+                    gemini::connect(req, !features.work_scopes.is_empty(), &initial_items).await?;
                 let (tx, rx) = mpsc::channel(MEDIA_QUEUE);
                 let (commands, cmd_rx) = mpsc::channel(16);
                 let (events, ev_rx) = mpsc::channel(MEDIA_QUEUE);

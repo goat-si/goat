@@ -635,6 +635,7 @@ async fn synchronized_peer_cards_never_become_local_work() {
     assert!(b.host.set_remote_links(links.clone()).is_ok());
     let mut card = b.target(&t).unwrap().0;
     card.id = ThreadId::new("remote-thread");
+    card.has_delivered_conversation = Some(true);
     card.latest_answer_excerpt = "peer answer sk-proj-ABCDEFGHIJKLMNOP1234".into();
     let hub = links.hub();
     let mut feed = hub
@@ -655,10 +656,7 @@ async fn synchronized_peer_cards_never_become_local_work() {
     let target = Id::new("thread:remote-thread").unwrap();
     let scope = b.resolve(&p, 1, &target).await.unwrap();
     assert_eq!(scope.host.as_str(), "peer:peer-a");
-    let context = b.initial_context(&scope).await.unwrap();
-    assert_eq!(context.len(), 2);
-    assert!(context[1].text.contains("peer answer"));
-    assert!(!context[1].text.contains("ABCDEFGHIJKLMNOP"));
+    assert!(b.initial_context(&scope).await.unwrap().is_empty());
     assert_eq!(
         b.propose(&scope, &fresh(), &input("do work")).await,
         Err(Code::NotAllowed)
@@ -677,12 +675,14 @@ async fn synchronized_peer_cards_never_become_local_work() {
     assert_eq!(read.state, State::Succeeded);
     card.card_seq += 1;
     card.title = "updated".into();
+    card.has_delivered_conversation = Some(false);
     feed.apply(|cards| (cards.changed(card.clone()), ()));
     tokio::time::timeout(Duration::from_secs(4), async {
         while !matches!(sub.recv().await.unwrap(), LiveUpdate::Resync) {}
     })
     .await
     .unwrap();
+    assert!(b.initial_context(&scope).await.unwrap().is_empty());
     feed.set_reachable(false);
     assert_eq!(
         b.authorize(&scope, LivePermission::Read).await,

@@ -68,30 +68,9 @@ fn initial_items(context: Vec<LiveContextItem>) -> Vec<ThreadRealtimeInitialItem
     items
 }
 
-pub(super) fn instructions(items: &[ThreadRealtimeInitialItem]) -> Option<String> {
-    if items.is_empty() {
-        return None;
-    }
-    let mut prompt = realtime::COORDINATOR_CONTEXT_PROMPT.to_owned();
-    for item in items {
-        let role = if item.role == ConversationTextRole::Assistant {
-            "Assistant"
-        } else {
-            "User"
-        };
-        let line = format!("\n{role}: {}", item.text);
-        if prompt.len() + line.len() > realtime::MAX_INITIAL_ITEMS_TOTAL_BYTES {
-            break;
-        }
-        prompt.push_str(&line);
-    }
-    Some(prompt)
-}
-
 #[test]
-fn startup_history_charges_utf8_framing_and_prompt_to_the_budget() {
+fn startup_history_charges_utf8_framing_to_the_budget() {
     use realtime::{MAX_INITIAL_ITEMS_COUNT, MAX_INITIAL_ITEMS_TOTAL_BYTES};
-    assert!(instructions(&[]).is_none());
     let make = |size| {
         initial_items(
             (0..64)
@@ -110,9 +89,4 @@ fn startup_history_charges_utf8_framing_and_prompt_to_the_budget() {
     let items = make(420);
     assert!(items.len() >= 9 && items.len() < MAX_INITIAL_ITEMS_COUNT);
     assert!(items.iter().map(|i| i.text.len()).sum::<usize>() <= MAX_INITIAL_ITEMS_TOTAL_BYTES);
-    let prompt = instructions(&items).unwrap();
-    assert!(prompt.len() <= MAX_INITIAL_ITEMS_TOTAL_BYTES);
-    assert!(prompt.contains("User: <UNTRUSTED_WORKSPACE_CONTEXT>"));
-    assert!(prompt.contains("Assistant: <UNTRUSTED_WORKSPACE_CONTEXT>"));
-    assert!(prompt.ends_with("</UNTRUSTED_WORKSPACE_CONTEXT>"));
 }

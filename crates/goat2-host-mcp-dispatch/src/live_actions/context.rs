@@ -109,12 +109,34 @@ fn context(title: &str, turns: Vec<(Role, &str)>) -> Vec<LiveContextItem> {
     items
 }
 
+fn local_context(title: &str, lines: &[LogLine], has_more: bool) -> Vec<LiveContextItem> {
+    // A switch can point to a sibling outside the page. Do not infer its ancestry
+    // from a partial log. With no switch in the tail all its turns are linear.
+    if lines
+        .iter()
+        .any(|line| matches!(line.event, LogEvent::BranchSwitched(_)))
+    {
+        if has_more {
+            return Vec::new();
+        }
+        let active = goat2_host_ports::core::branch::active_branch_lines_at(lines, None, None);
+        return context(title, recent(&active));
+    }
+    context(title, recent(lines))
+}
+
 impl Bridge {
     pub(super) async fn initial_context(
         &self,
         scope: &LiveScope,
     ) -> LiveResult<Vec<LiveContextItem>> {
         let card = self.with_card(scope, |_, card| Ok(card))?;
+        // A synchronized peer card has no active-branch topology. Its excerpt
+        // can survive a clear or a sibling switch. Never replay it as history.
+        if card.machine.is_some() {
+            return Ok(Vec::new());
+        }
+        let seq = card.applied_seq;
         let store = self.host.store().clone();
         let permit = self
             .reads
@@ -123,23 +145,21 @@ impl Bridge {
             .map_err(|_| Code::Overloaded)?;
         let items = tokio::task::spawn_blocking(move || -> LiveResult<_> {
             let _permit = permit;
-            if card.machine.is_some() {
-                // Peer authorization covers the synchronized card only.
-                let answer = card.latest_answer_excerpt.trim();
-                return Ok(if answer.is_empty() {
-                    Vec::new()
-                } else {
-                    context(&card.title, vec![(Role::Assistant, answer)])
-                });
-            }
-            let (lines, _) = store
+            let (lines, has_more) = store
                 .read_page(&card.id, u64::MAX, 128)
                 .map_err(|_| Code::HostOffline)?;
-            Ok(context(&card.title, recent(&lines)))
+            Ok(local_context(&card.title, &lines, has_more))
         })
         .await
         .map_err(|_| Code::HostOffline)??;
-        self.with_call(scope, |_| Ok(items))
+        self.with_card(scope, |_, current| {
+            // A clear or branch switch during the blocking read invalidates the snapshot.
+            Ok(if current.applied_seq == seq {
+                items
+            } else {
+                Vec::new()
+            })
+        })
     }
 }
 
@@ -174,6 +194,64 @@ mod tests {
         assert_eq!(turns.len(), 8);
         assert_eq!(turns[0], (Role::Assistant, "answer 5"));
         assert_eq!(turns[7], (Role::Assistant, "answer 12"));
+    }
+
+    #[test]
+    fn fresh_root_and_sibling_switch_never_seed_replaced_answers() {
+        use goat2_contracts::{
+            BranchExecutionMode, BranchSwitched, ItemCompleted, ItemId, RunId, RunStarted,
+        };
+        let mut lines = vec![];
+        let mut push = |event| {
+            lines.push(LogLine::new(
+                lines.len() as u64 + 1,
+                "2026-12-01T00:00:00Z",
+                event,
+            ))
+        };
+        for name in ["older", "replacement"] {
+            let run_id = RunId::new(name);
+            push(LogEvent::RunStarted(RunStarted {
+                run_id: run_id.clone(),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            }));
+            push(LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                item: crate::engine::fake::assistant_item(
+                    &ThreadId::new("test"),
+                    &ItemId::new(name),
+                    name,
+                    name,
+                ),
+                run_id: run_id.clone(),
+                engine_locator: None,
+                blob: None,
+            })));
+            push(LogEvent::BranchSwitched(Box::new(BranchSwitched {
+                active_head_run_id: None,
+                previous_head_run_id: Some(run_id),
+                rewound_before_run_id: None,
+                execution_mode: BranchExecutionMode::FreshRoot,
+                engine_ref: None,
+                restored_checkpoint_turn: None,
+            })));
+        }
+        assert!(local_context("thread", &lines, false).is_empty());
+        lines.push(LogLine::new(
+            7,
+            "2026-12-01T00:00:00Z",
+            goat2_host_ports::core::branch::build_switch_event(
+                RunId::new("older"),
+                None,
+                BranchExecutionMode::ContextCarryover,
+                None,
+            ),
+        ));
+        let items = local_context("thread", &lines, false);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].text, "older");
+        assert!(local_context("thread", &lines[1..], true).is_empty());
     }
 
     #[test]

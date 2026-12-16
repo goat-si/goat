@@ -24,10 +24,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, timeout};
 use tokio_tungstenite::{WebSocketStream, client_async, tungstenite::Message};
 
-#[derive(Default)]
-struct Media(std::sync::Mutex<Option<String>>);
 #[async_trait::async_trait]
-impl ByokRealtimeBroker for Media {
+impl ByokRealtimeBroker for Capture {
     fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
         vec![LiveVoiceByokProvider::Openai]
     }
@@ -35,7 +33,7 @@ impl ByokRealtimeBroker for Media {
         &self,
         request: ByokSessionRequest,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
-        *self.0.lock().unwrap() = request.instructions;
+        self.0.lock().unwrap().push(request.initial_items);
         Ok(LiveVoiceByokHandshake::WebrtcSdp {
             sdp_answer: "v=0".into(),
         })
@@ -49,7 +47,7 @@ async fn start(dir: &tempfile::TempDir) -> (Running, Arc<FakeEngine>) {
         .unwrap();
     host.speech
         .live_voice()
-        .set_byok_broker(Arc::new(Media::default()));
+        .set_byok_broker(Arc::new(Capture::default()));
     (host, engine)
 }
 
@@ -149,8 +147,7 @@ async fn phone_session(read: bool, codex: bool) {
     let (host, engine) = start(&dir).await;
     let target = create(&host, cwd.path(), "phone").await;
     let capture = seed(&host, &target).await;
-    let broker = Arc::new(Media::default());
-    host.speech.live_voice().set_byok_broker(broker.clone());
+    host.speech.live_voice().set_byok_broker(capture.clone());
     let phones = host
         .host
         .phones_or_init(|| panic!("Running must initialize phones"));
@@ -219,14 +216,7 @@ async fn phone_session(read: bool, codex: bool) {
     }
     assert!(status.starts_with("HTTP/1.1 201 "), "{response}");
     let session: LiveV2Started = serde_json::from_str(body).unwrap();
-    if codex {
-        check_context(&capture, "phone");
-    } else {
-        let prompt = broker.0.lock().unwrap().take().unwrap();
-        assert!(prompt.contains("Active thread: phone"));
-        assert!(prompt.contains("fake reply: previous question"));
-        assert!(!prompt.contains("ABCDEFGHIJKLMNOP"));
-    }
+    check_context(&capture, "phone");
     assert!(!phones.rows()[0].connected);
     assert!(session.accepted_features.work_scopes.is_empty());
     assert!(
