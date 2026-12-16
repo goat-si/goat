@@ -924,7 +924,11 @@ async fn stranded_input_does_not_get_queued_fallback() {
     queued_guard(&host, &thread, &input);
     assert!(matches!(check(&host, &input).await, Checked::Later));
     assert!(host_lines(&host, &thread).is_empty());
-    fixed(&host, &input).await;
+    tokio::select! {
+        biased;
+        () = fixed(&host, &input) => panic!("guard stopped before the input bound"),
+        () = std::future::ready(()) => {}
+    }
     assert!(host_lines(&host, &thread).is_empty());
     // A stale runtime row must not win over the durable run end.
     host.runtime_update(&thread, |rt| rt.active_run = Some(RunId::new("other-run")));

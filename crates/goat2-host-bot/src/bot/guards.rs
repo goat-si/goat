@@ -826,7 +826,8 @@ async fn fixed(host: &Host, input: &InputId) {
             let fence = host.fence_lock(&p.thread);
             let _fenced = fence.lock().await;
             match pending_of(host, input) {
-                Some(p) if p.receipt.is_none() && p.run.is_some() => {
+                Some(p) if p.receipt.is_none() && p.run.is_none() => {}
+                Some(p) if p.receipt.is_none() => {
                     match commit(
                         host,
                         &p,

@@ -146,8 +146,11 @@ impl Writes {
                     }
                 }
                 if matches!(msg, Msg::IdleCheck(g) if g == actor.idle_gen)
-                    && !actor.pending().is_empty()
+                    && !actor.held
+                    && matches!(actor.phase, Phase::Idle)
+                    && actor.stranded.due(actor.host.store().fold(&actor.id))
                 {
+                    actor.stranded.attempted(actor.id.as_str());
                     actor.arm_idle();
                 }
                 let why = if matches!(msg, Msg::UiInput(..)) {
@@ -377,7 +380,15 @@ mod tests {
 
     #[tokio::test]
     async fn idle_check_starts_stranded_queue_and_respects_holds() {
-        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        use tokio::time::{Duration, timeout};
+        let (host, dir, fake) = make_host_with(
+            |opts| opts.actor_idle_retention = Some(Duration::from_millis(100)),
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
         let thread = host
             .bot(&goat2_contracts::BotId::new("goat"))
             .unwrap()
@@ -426,7 +437,32 @@ mod tests {
         actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
         assert!(matches!(actor.phase, Phase::Idle));
         assert!(rx.try_recv().is_err());
+        // Admission can reject the timer itself, before handle runs.
+        host.bot_admission().freeze(dir.path()).unwrap();
+        actor.stranded = Default::default();
+        let mut writes = Writes::default();
+        for n in 0..4 {
+            let generation = actor.idle_gen;
+            assert!(
+                writes
+                    .enter(&mut actor, Msg::IdleCheck(generation), false)
+                    .await
+                    .is_none()
+            );
+            assert_eq!(actor.idle_gen != generation, n < 3);
+        }
+        host.bot_admission().thaw(dir.path()).unwrap();
         drop(actor);
+        // A fresh mailbox with only its real idle timer starts the same durable input.
+        let _mailbox = host.actor(&thread).unwrap();
+        timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&thread).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(fake.finish_turn(&thread, "done"));
         host.shutdown().await;
     }
 

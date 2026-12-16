@@ -26,7 +26,7 @@ impl StrandedQueue {
         tracing::warn!(
             thread,
             attempt = self.attempts,
-            "idle check requested a queued start"
+            "idle queue recovery attempt"
         );
     }
 }
