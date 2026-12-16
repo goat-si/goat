@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ProviderEvent } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline, type LiveTimelineEvent } from "@goat2/client/live-transcript";
 import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
 import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
+import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { getLiveVoiceSnapshot, registerLiveVoiceWorkspaceBridge, sendLiveVoiceTypedInput, startLiveVoiceSession, stopLiveVoiceSession } from "./liveVoiceSession.ts";
 
 function harness(options: { readonly forward?: boolean | "held" } = {}) {
   const sent: Array<Record<string, unknown>> = [];
@@ -344,6 +347,187 @@ describe("microphone at the start of a WebRTC call", () => {
       expect(attached).toEqual([false]);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const flushPromises = async () => {
+  for (let i = 0; i < 20; i += 1) await Promise.resolve();
+};
+const capabilitiesWith = (transport: string) => ({
+  consumerOauthProxyingAllowed: false,
+  modes: ["thread_live", "bot_live"],
+  transports: [{ transport, available: true, authPolicy: "local_only", byokProviders: [], voices: ["marin"] }],
+  activeSessionCount: 0,
+  maxConcurrentSessions: 4,
+});
+
+describe("a v2 OpenAI call before the host's event socket is open", () => {
+  let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
+  let sentDc: string[] = [];
+  const fireDc = (payload: Record<string, unknown>) => dcOnMessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetLiveVoiceCapabilitiesForTest();
+    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+    sentDc = [];
+    dcOnMessage = null;
+    // The provider's events channel opens at once, as it does when the peer connects before the host's socket.
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return {
+            readyState: "open",
+            close: vi.fn(),
+            send: (data: string) => sentDc.push(data),
+            set onopen(fn: (() => void) | null) {
+              if (fn) fn();
+            },
+            set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+              dcOnMessage = fn;
+            },
+          };
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => {
+          const track = { stop: vi.fn(), enabled: true };
+          return { getAudioTracks: () => [track], getTracks: () => [track] };
+        }),
+      },
+    });
+  });
+  afterEach(async () => {
+    await stopLiveVoiceSession();
+    vi.unstubAllGlobals();
+    delete (window as { goat2Host?: unknown }).goat2Host;
+    delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    localStorage.clear();
+  });
+
+  /** A socket that opens (or fails) only when the test says so. */
+  class HeldSocket {
+    static readonly OPEN = 1;
+    static instances: HeldSocket[] = [];
+    readyState = 0;
+    binaryType = "blob";
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessage: unknown = null;
+    readonly url: string;
+    constructor(url: string) {
+      this.url = url;
+      HeldSocket.instances.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    controls() {
+      return this.sent.map((raw) => JSON.parse(raw) as { kind: string; args: Record<string, unknown> });
+    }
+  }
+  const liveV2 = { transports: ["openai_webrtc"], providers: ["openai"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
+  const v2Started = {
+    sessionId: "v2-1",
+    epoch: "e1",
+    scopeRevision: 0,
+    acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
+    media: { kind: "openai_webrtc", answer: "v=0\r\na=answer\r\n" },
+    expiresAt: 4_000_000_000,
+  };
+  const typed = "이 말은 호스트를 거쳐야 해";
+  let unregister: () => void = () => {};
+
+  /** Starts the call and stops where the provider's channel is open and the host's event socket is not. */
+  async function startUntilSocket() {
+    HeldSocket.instances = [];
+    vi.stubGlobal("WebSocket", HeldSocket);
+    const cards = { "thr-1": { id: "thr-1", kind: "coding", title: "Thread thr-1", status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" } };
+    unregister = registerLiveVoiceWorkspaceBridge({
+      getContextSource: (input) => ({ mode: input.mode, activeThreadId: input.threadId, activeBotId: null, activeBotName: null, client: { getSnapshot: () => ({ state: { cards, threads: {} } }) } as never }),
+      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true })),
+    });
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("byok_realtime"));
+        if (url.endsWith("/api/speech/live/v2/sessions")) return json(v2Started, 201);
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    for (let i = 0; i < 4 && HeldSocket.instances.length === 0; i += 1) await flushPromises();
+    const socket = HeldSocket.instances.at(-1);
+    if (!socket) throw new Error("the v2 event socket was never created");
+    return { starting, socket, sentBefore: sentDc.length };
+  }
+  const propose = (callId: string) =>
+    fireDc({ type: "response.function_call_arguments.done", call_id: callId, name: "steer_current_thread", arguments: JSON.stringify({ text: "Run pnpm test now" }) });
+
+  it("offers no typing and acknowledges no proposal until the socket is open, then sends both through the host", async () => {
+    try {
+      const { starting, socket, sentBefore } = await startUntilSocket();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, sessionId: "v2-1", state: "connecting", canType: false });
+      // Typed text must not fall through to the provider's own channel, which is already open.
+      expect(sendLiveVoiceTypedInput(typed)).toBe(false);
+      // The model proposes a send: it waits for the host's socket, and the model is told nothing yet.
+      propose("call-early");
+      expect(sentDc.slice(sentBefore)).toEqual([]);
+
+      socket.open();
+      await starting;
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", canType: true });
+      expect(socket.controls()).toContainEqual(
+        expect.objectContaining({ kind: "provider_event", args: { type: "tool_proposal", callId: "call-early", targetRef: "thread:thr-1", goal: "Run pnpm test now" } }),
+      );
+      const outputs = sentDc.slice(sentBefore).filter((raw) => raw.includes("function_call_output"));
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]).toContain("call-early");
+      expect(outputs[0]).toContain("waiting_for_on_screen_approval");
+
+      expect(sendLiveVoiceTypedInput(typed)).toBe(true);
+      expect(socket.controls().at(-1)).toMatchObject({ kind: "typed_input", args: { text: typed } });
+      expect(sentDc.some((raw) => raw.includes(typed))).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("never tells the model a proposal waits for approval when the socket fails to open", async () => {
+    try {
+      const { starting, socket, sentBefore } = await startUntilSocket();
+      propose("call-lost");
+      socket.onerror?.();
+      await starting;
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error" });
+      expect(socket.sent).toEqual([]);
+      expect(sentDc.slice(sentBefore).filter((raw) => raw.includes("waiting_for_on_screen_approval"))).toEqual([]);
+    } finally {
+      unregister();
     }
   });
 });

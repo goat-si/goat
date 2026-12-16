@@ -409,15 +409,16 @@ it("Settings lists Gemini Live only on a host whose v2 descriptor offers it", as
   const liveV2 = { transports: ["gemini_pcm", "local_stt"], providers: ["gemini", "local"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: true, observations: [] };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/speech/live/capabilities")) return json({ ...liveVoice, liveV2 });
-    if (url.endsWith("/api/speech/status")) return json({ backendAttached: true, state: "ready", accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 }, activeSessions: 0, models: [], liveVoice: { ...liveVoice, liveV2 } });
+    if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+    if (url.endsWith("/api/speech/live/capabilities")) return json(liveVoice);
+    if (url.endsWith("/api/speech/status")) return json({ backendAttached: true, state: "ready", accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 }, activeSessions: 0, models: [], liveVoice });
     return json({});
   }));
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
   act(() => root?.render(createElement(VoiceSettingsMain)));
-  // Ask the host again: the descriptor rides on the capabilities answer.
+  // Ask the host again: the descriptor comes from the host's v2 capabilities route.
   await expect.poll(() => host?.querySelector("[data-voice-live-refresh]") !== null).toBe(true);
   act(() => host?.querySelector<HTMLButtonElement>("[data-voice-live-refresh]")?.click());
   await expect.poll(() => host?.querySelector("[data-voice-live-gemini]")?.textContent ?? "").toContain("Gemini Live (Google API key, billed)");

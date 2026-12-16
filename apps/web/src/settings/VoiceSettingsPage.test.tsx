@@ -328,26 +328,30 @@ describe("VoiceSettingsMain", () => {
   it("offers the connection and voice controls on a host whose only usable Live connection is on the v2 wire", async () => {
     window.goat2Host = { wsUrl: "ws://127.0.0.1:3873/ws", token: "tok-voice" };
     const unavailable = (transport: string) => ({ transport, available: false, authPolicy: "local_only", byokProviders: [], voices: [] });
-    const status = (liveV2: unknown) => ({
+    const liveVoice = {
+      consumerOauthProxyingAllowed: false,
+      modes: ["thread_live", "bot_live"],
+      // No v1 connection can be used on this host.
+      transports: ["codex_webrtc_v3_byos", "byok_realtime", "composable_pipeline"].map(unavailable),
+      activeSessionCount: 0,
+      maxConcurrentSessions: 4,
+    };
+    const status = {
       backendAttached: true,
       state: "ready",
       accelerator: { gpuAvailable: false, activeBackend: { kind: "cpu" }, fallbackActive: false, recentCrashCount: 0 },
       activeSessions: 0,
       models: [],
-      liveVoice: {
-        consumerOauthProxyingAllowed: false,
-        modes: ["thread_live", "bot_live"],
-        // No v1 connection can be used on this host.
-        transports: ["codex_webrtc_v3_byos", "byok_realtime", "composable_pipeline"].map(unavailable),
-        activeSessionCount: 0,
-        maxConcurrentSessions: 4,
-        liveV2,
-      },
-    });
+      liveVoice,
+    };
+    // The host as it answers: the v2 descriptor on its own route, beside the v1 capabilities and the status.
+    const hostWith = (liveV2: unknown) => async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.endsWith("/api/speech/live/v2/capabilities") ? liveV2 : url.endsWith("/api/speech/live/capabilities") ? liveVoice : status;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
     const descriptor = { transports: ["gemini_pcm"], providers: ["gemini"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
-      async () => new Response(JSON.stringify(status(descriptor)), { status: 200, headers: { "Content-Type": "application/json" } }),
-    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(hostWith(descriptor));
     const host = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
 
@@ -373,9 +377,7 @@ describe("VoiceSettingsMain", () => {
     // descriptor the host marked unavailable offers nothing.
     resetSpeechStatusForTest();
     localStorage.clear();
-    fetchSpy.mockImplementation(
-      async () => new Response(JSON.stringify(status({ ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] })), { status: 200, headers: { "Content-Type": "application/json" } }),
-    );
+    fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: ["openai_webrtc"], providers: ["openai"] }));
     const second = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     const secondSelect = second.querySelector<HTMLSelectElement>("[data-voice-live-transport-select]");
@@ -384,9 +386,7 @@ describe("VoiceSettingsMain", () => {
     unmountRendered();
 
     resetSpeechStatusForTest();
-    fetchSpy.mockImplementation(
-      async () => new Response(JSON.stringify(status({ ...descriptor, unavailableReason: "overloaded" })), { status: 200, headers: { "Content-Type": "application/json" } }),
-    );
+    fetchSpy.mockImplementation(hostWith({ ...descriptor, transports: [], providers: [], unavailableReason: "transport_unavailable" }));
     const third = render(createElement(VoiceSettingsMain));
     await flushMicrotasks();
     expect(third.querySelector("[data-voice-live-transport-select]")).toBeNull();

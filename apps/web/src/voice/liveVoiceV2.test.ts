@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ClientFrame, LiveV2Status } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
-import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { fetchLiveVoiceCapabilities, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { livePlayout } from "./liveVoicePlayback.ts";
 import {
@@ -10,11 +10,11 @@ import {
   declineLiveVoiceActivity,
   followLiveVoiceThread,
   getLiveVoiceSnapshot,
-  registerLiveVoiceWorkspaceBridge,
   restartLiveVoiceCall,
   sendLiveVoiceTypedInput,
   startLiveVoiceSession,
   stopLiveVoiceSession,
+  switchLiveVoiceTarget,
 } from "./liveVoiceSession.ts";
 import { getLiveTimelineItems } from "./liveVoiceTimeline.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
@@ -349,6 +349,76 @@ describe("Live v2 review regressions", () => {
     livePlayout.reset({ clearSpeakerMute: true });
   });
 
+  describe("an interrupt whose caption never named a generation", () => {
+    const phase = (seq: number, turnId: string, output: string, generation?: string) =>
+      frame(seq, { kind: "phase", turnId, input: "listening", output, ...(generation ? { outputGeneration: generation } : {}) });
+    const bare = (rev: number, op: string, text: string | undefined, extra: object = {}) => caption(rev, op, text, { outputGeneration: undefined, ...extra });
+    function playout() {
+      livePlayout.reset({ clearSpeakerMute: true });
+      const effects: LiveV2Effect[] = [];
+      const { ch } = channelWith(effects);
+      const audio = { volume: 1 } as HTMLAudioElement;
+      const generation = { current: "g0" };
+      const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+      const receive = (raw: string) => {
+        const accepted = ch.receive(raw);
+        for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);
+        return accepted;
+      };
+      return { receive, audio, generation };
+    }
+    afterEach(() => livePlayout.reset({ clearSpeakerMute: true }));
+
+    it("does not silence a newer turn that plays before its first caption while the old segment is still open", () => {
+      const p = playout();
+      p.receive(frame(1, bare(1, "append", "first reply ")));
+      p.receive(phase(2, "t1", "playing", "g1"));
+      // The next turn's audio starts before any caption of it: seg1 is still the last open text.
+      p.receive(phase(3, "t2", "playing", "g2"));
+      expect(p.generation.current).toBe("g2");
+      expect(p.receive(frame(4, bare(2, "interrupt", undefined)))).toBe(true);
+      expect(p.audio.volume).toBe(1);
+      expect(livePlayout.state).toBe("normal");
+    });
+
+    it("cuts the reply that is still playing when its text was already final", () => {
+      const p = playout();
+      p.receive(phase(1, "t1", "playing", "g1"));
+      p.receive(frame(2, bare(1, "final", "A short answer.")));
+      // The words are complete, the audio is not: the person interrupts it.
+      expect(p.receive(frame(3, bare(2, "interrupt", undefined, { heardChars: 7 })))).toBe(true);
+      expect(p.audio.volume).toBe(0);
+      expect(livePlayout.state).toBe("cut");
+    });
+
+    it("follows the playing turn when the host names no generation anywhere", () => {
+      const p = playout();
+      p.receive(frame(1, bare(1, "append", "first reply ")));
+      p.receive(phase(2, "t1", "playing"));
+      p.receive(phase(3, "t2", "playing"));
+      // An interrupt of the earlier turn's segment: another turn is the one playing.
+      p.receive(frame(4, bare(2, "interrupt", undefined)));
+      expect(p.audio.volume).toBe(1);
+      // A final of the playing turn, then its interrupt: that is the audible output.
+      p.receive(frame(5, bare(1, "final", "second reply.", { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
+      p.receive(frame(6, bare(2, "interrupt", undefined, { segmentId: "seg2", utteranceId: "u2", turnId: "t2" })));
+      expect(p.audio.volume).toBe(0);
+    });
+
+    it("keeps a segment with the generation its turn had when it appeared, when the turn later gets another", () => {
+      const p = playout();
+      p.receive(phase(1, "t1", "playing", "g1"));
+      p.receive(frame(2, bare(1, "final", "Part one.")));
+      // The same turn continues with a new generation (a later part of the response).
+      p.receive(phase(3, "t1", "playing", "g2"));
+      p.receive(frame(4, bare(2, "interrupt", undefined)));
+      expect(p.audio.volume).toBe(1);
+      // A phase cut that names no generation takes the turn's newest one.
+      p.receive(phase(5, "t1", "cut"));
+      expect(p.audio.volume).toBe(0);
+    });
+  });
+
   it("leaves the playout alone for a cut that names neither a generation nor the reply that is playing", () => {
     livePlayout.reset({ clearSpeakerMute: true });
     const audio = { volume: 1 } as HTMLAudioElement;
@@ -514,10 +584,11 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
   const started = { sessionId: "v2-1", epoch: "e1", scopeRevision: 0, acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] }, media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 }, expiresAt: 1 };
   const hostFrame = (seq: number, payload: object, extra: object = {}) => ({ v: 2, sessionId: "v2-1", epoch: "e1", seq, scopeRevision: 0, payload, ...extra });
 
-  it("negotiates v2 from the liveV2 descriptor, binds the transcript to the session and sends typed input as a control", async () => {
+  it("negotiates v2 from the host's v2 capabilities route, binds the transcript to the session and sends typed input as a control", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-      if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("composable_pipeline"), liveV2 });
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/v2/sessions")) return json(started, 201);
       if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
       return json({ ok: true });
@@ -559,12 +630,144 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     await flushPromises();
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "revoked" });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/v2/sessions"))).toHaveLength(1);
+    // The v2 wire has no stop route: the session ended with its socket, and nothing is posted under it.
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
+  });
+
+  it("treats a missing, refused, unreachable or malformed v2 capabilities answer as a v1-only host", async () => {
+    const probe = async (v2: () => Promise<Response>) => {
+      const result = await fetchLiveVoiceCapabilities((async (input: RequestInfo | URL) =>
+        String(input).endsWith("/api/speech/live/v2/capabilities") ? v2() : json(capabilitiesWith("composable_pipeline"))) as typeof fetch);
+      return result.kind === "ok" ? result.liveV2 : "offline";
+    };
+    expect(await probe(async () => json(liveV2))).toEqual(liveV2);
+    expect(await probe(async () => json({ error: "not_found" }, 404))).toBeNull();
+    expect(await probe(async () => new Response(null, { status: 401 }))).toBeNull();
+    expect(await probe(async () => Promise.reject(new TypeError("network")))).toBeNull();
+    expect(await probe(async () => new Response("<html>", { status: 200 }))).toBeNull();
+    expect(await probe(async () => json({ ...liveV2, transports: ["carrier_pigeon"] }))).toBeNull();
+    // The host says so itself when no connection is ready: the descriptor is kept, and nothing is picked from it.
+    const unavailable = await probe(async () => json({ ...liveV2, transports: [], providers: [], unavailableReason: "transport_unavailable" }));
+    expect(unavailable).toMatchObject({ unavailableReason: "transport_unavailable" });
+    expect(pickLiveV2Transport("auto", unavailable as never)).toBeNull();
+  });
+
+  it("reads the cause of a refused v2 start from the host's status, and asks again only when this call just released the microphone", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const answers: Array<() => Response> = [];
+    let posts = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/v2/sessions")) {
+        posts += 1;
+        return (answers.shift() ?? (() => json(started, 201)))();
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const busy = () => json({ code: "mic_busy", recoverable: true }, 409);
+    // A fresh call, long after this page last released a session: another capture really holds the microphone.
+    // No second attempt, and the cause is the host's.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_000);
+    try {
+      answers.push(busy);
+      await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "mic_busy" });
+      expect(posts).toBe(1);
+      answers.push(() => json({ code: "not_allowed", recoverable: false }, 403));
+      await restartLiveVoiceCall();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "not_allowed" });
+      answers.push(() => json({ code: "provider_error", recoverable: false }, 502));
+      await restartLiveVoiceCall();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "provider_error" });
+      expect(posts).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // A running call moves to another target: its old session may hold the host's microphone for a moment.
+    await restartLiveVoiceCall();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1" });
+    posts = 0;
+    answers.push(busy, busy);
+    vi.useFakeTimers();
+    try {
+      const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await switching;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(posts).toBe(3);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", activeThreadId: "thr-2", errorCause: null });
+  });
+
+  it("restarts a Gemini call on the opened thread instead of asking the host to move it", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "gemini_live" });
+    const starts: string[] = [];
+    const gemini = { ...liveV2, transports: ["gemini_pcm"], providers: ["gemini"] };
+    const geminiStarted = { ...started, media: { kind: "gemini_pcm", format: "pcm16", sampleRateHz: 24_000 } };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json(gemini);
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+        if (url.endsWith("/api/speech/live/v2/sessions")) {
+          starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
+          return json(geminiStarted, 201);
+        }
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", v2Transport: "gemini_pcm" });
+    const first = FakeSocket.instances.at(-1)!;
+    expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    // The host would end a Gemini session with scope_changed on a move: the old session is stopped and a new one starts.
+    expect(first.controls().some((control) => (control as unknown as { kind: string }).kind === "select_scope")).toBe(false);
+    expect(first.controls().at(-1)).toMatchObject({ kind: "stop" });
+    expect(starts).toEqual(["thread:thr-1", "thread:thr-2"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", activeThreadId: "thr-2", errorCause: null });
+  });
+
+  it("releases a session the host created for a start that was superseded, through its socket", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const waiting: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/v2/sessions")) return new Promise<Response>((resolve) => waiting.push(resolve));
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    void startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await flushPromises();
+    expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    await flushPromises();
+    expect(waiting).toHaveLength(2);
+    // The host answers the superseded start after all: it created a session nobody attached to.
+    waiting[0]?.(json({ ...started, sessionId: "v2-orphan" }, 201));
+    waiting[1]?.(json(started, 201));
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    const orphan = FakeSocket.instances.find((socket) => socket.url.includes("/ws/speech/live/v2/v2-orphan"));
+    expect(orphan?.readyState).toBe(3);
+    expect(orphan?.sent).toEqual([]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-1", activeThreadId: "thr-2" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
   });
 
   it("stays on v1 when the host advertises no usable v2 descriptor, and shows a v2 refusal as an error without falling back", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const v1Only = vi.fn(async (url: string) => {
-      if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("composable_pipeline"), liveV2: { transports: ["local_stt"] } });
+      // An older host has no v2 route at all.
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json({ error: "not_found" }, 404);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/sessions")) return json(startedResponse("v1-1", "composable_pipeline"), 201);
       if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
       return json({ ok: true });
@@ -572,12 +775,13 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     vi.stubGlobal("fetch", v1Only);
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1" });
-    expect(v1Only.mock.calls.some(([url]) => String(url).includes("/v2/"))).toBe(false);
+    expect(v1Only.mock.calls.some(([url]) => String(url).includes("/v2/sessions"))).toBe(false);
     await stopLiveVoiceSession();
 
     resetLiveVoiceCapabilitiesForTest();
     const refused = vi.fn(async (url: string) => {
-      if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("composable_pipeline"), liveV2 });
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/v2/sessions")) return json({ message: "Live v2 is paused on this host" }, 503);
       return json({ ok: true });
     });
@@ -608,9 +812,10 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     let releaseCapabilities: () => void = () => {};
     const capabilitiesHeld = new Promise<void>((resolve) => (releaseCapabilities = resolve));
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
       if (url.endsWith("/api/speech/live/capabilities")) {
         await capabilitiesHeld;
-        return json({ ...capabilitiesWith("composable_pipeline"), liveV2 });
+        return json(capabilitiesWith("composable_pipeline"));
       }
       if (url.endsWith("/api/speech/live/v2/sessions")) {
         starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
@@ -641,7 +846,8 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     const starts: string[] = [];
     let holdFirst: Promise<void> | null = new Promise<void>(() => {});
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("composable_pipeline"), liveV2 });
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/v2/sessions")) {
         starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
         if (holdFirst) await holdFirst;
@@ -677,173 +883,5 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
     expect(starts).toHaveLength(2);
-  });
-});
-
-describe("a v2 OpenAI call before the host's event socket is open", () => {
-  let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
-  let sentDc: string[] = [];
-  const fireDc = (payload: Record<string, unknown>) => dcOnMessage?.({ data: JSON.stringify(payload) } as MessageEvent);
-
-  beforeEach(() => {
-    localStorage.clear();
-    resetLiveVoiceCapabilitiesForTest();
-    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-    sentDc = [];
-    dcOnMessage = null;
-    // The provider's events channel opens at once, as it does when the peer connects before the host's socket.
-    vi.stubGlobal(
-      "RTCPeerConnection",
-      class {
-        ontrack: unknown = null;
-        createDataChannel() {
-          return {
-            readyState: "open",
-            close: vi.fn(),
-            send: (data: string) => sentDc.push(data),
-            set onopen(fn: (() => void) | null) {
-              if (fn) fn();
-            },
-            set onmessage(fn: ((ev: MessageEvent) => void) | null) {
-              dcOnMessage = fn;
-            },
-          };
-        }
-        addTrack = vi.fn();
-        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
-        setLocalDescription = vi.fn(async () => {});
-        setRemoteDescription = vi.fn(async () => {});
-        close = vi.fn();
-      },
-    );
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable: true,
-      value: {
-        getUserMedia: vi.fn(async () => {
-          const track = { stop: vi.fn(), enabled: true };
-          return { getAudioTracks: () => [track], getTracks: () => [track] };
-        }),
-      },
-    });
-  });
-  afterEach(async () => {
-    await stopLiveVoiceSession();
-    vi.unstubAllGlobals();
-    delete (window as { goat2Host?: unknown }).goat2Host;
-    delete (navigator as { mediaDevices?: unknown }).mediaDevices;
-    localStorage.clear();
-  });
-
-  /** A socket that opens (or fails) only when the test says so. */
-  class HeldSocket {
-    static readonly OPEN = 1;
-    static instances: HeldSocket[] = [];
-    readyState = 0;
-    binaryType = "blob";
-    sent: string[] = [];
-    onopen: (() => void) | null = null;
-    onclose: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    onmessage: unknown = null;
-    readonly url: string;
-    constructor(url: string) {
-      this.url = url;
-      HeldSocket.instances.push(this);
-    }
-    send(data: string) {
-      this.sent.push(data);
-    }
-    close() {
-      this.readyState = 3;
-    }
-    open() {
-      this.readyState = 1;
-      this.onopen?.();
-    }
-    controls() {
-      return this.sent.map((raw) => JSON.parse(raw) as { kind: string; args: Record<string, unknown> });
-    }
-  }
-  const liveV2 = { transports: ["openai_webrtc"], providers: ["openai"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
-  const v2Started = {
-    sessionId: "v2-1",
-    epoch: "e1",
-    scopeRevision: 0,
-    acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
-    media: { kind: "openai_webrtc", answer: "v=0\r\na=answer\r\n" },
-    expiresAt: 4_000_000_000,
-  };
-  const typed = "이 말은 호스트를 거쳐야 해";
-  let unregister: () => void = () => {};
-
-  /** Starts the call and stops where the provider's channel is open and the host's event socket is not. */
-  async function startUntilSocket() {
-    HeldSocket.instances = [];
-    vi.stubGlobal("WebSocket", HeldSocket);
-    const cards = { "thr-1": { id: "thr-1", kind: "coding", title: "Thread thr-1", status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" } };
-    unregister = registerLiveVoiceWorkspaceBridge({
-      getContextSource: (input) => ({ mode: input.mode, activeThreadId: input.threadId, activeBotId: null, activeBotName: null, client: { getSnapshot: () => ({ state: { cards, threads: {} } }) } as never }),
-      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true })),
-    });
-    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("byok_realtime"), liveV2 });
-        if (url.endsWith("/api/speech/live/v2/sessions")) return json(v2Started, 201);
-        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
-        return json({ ok: true });
-      }),
-    );
-    const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
-    for (let i = 0; i < 4 && HeldSocket.instances.length === 0; i += 1) await flushPromises();
-    const socket = HeldSocket.instances.at(-1);
-    if (!socket) throw new Error("the v2 event socket was never created");
-    return { starting, socket, sentBefore: sentDc.length };
-  }
-  const propose = (callId: string) =>
-    fireDc({ type: "response.function_call_arguments.done", call_id: callId, name: "steer_current_thread", arguments: JSON.stringify({ text: "Run pnpm test now" }) });
-
-  it("offers no typing and acknowledges no proposal until the socket is open, then sends both through the host", async () => {
-    try {
-      const { starting, socket, sentBefore } = await startUntilSocket();
-      expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, sessionId: "v2-1", state: "connecting", canType: false });
-      // Typed text must not fall through to the provider's own channel, which is already open.
-      expect(sendLiveVoiceTypedInput(typed)).toBe(false);
-      // The model proposes a send: it waits for the host's socket, and the model is told nothing yet.
-      propose("call-early");
-      expect(sentDc.slice(sentBefore)).toEqual([]);
-
-      socket.open();
-      await starting;
-      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", canType: true });
-      expect(socket.controls()).toContainEqual(
-        expect.objectContaining({ kind: "provider_event", args: { type: "tool_proposal", callId: "call-early", targetRef: "thread:thr-1", goal: "Run pnpm test now" } }),
-      );
-      const outputs = sentDc.slice(sentBefore).filter((raw) => raw.includes("function_call_output"));
-      expect(outputs).toHaveLength(1);
-      expect(outputs[0]).toContain("call-early");
-      expect(outputs[0]).toContain("waiting_for_on_screen_approval");
-
-      expect(sendLiveVoiceTypedInput(typed)).toBe(true);
-      expect(socket.controls().at(-1)).toMatchObject({ kind: "typed_input", args: { text: typed } });
-      expect(sentDc.some((raw) => raw.includes(typed))).toBe(false);
-    } finally {
-      unregister();
-    }
-  });
-
-  it("never tells the model a proposal waits for approval when the socket fails to open", async () => {
-    try {
-      const { starting, socket, sentBefore } = await startUntilSocket();
-      propose("call-lost");
-      socket.onerror?.();
-      await starting;
-      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error" });
-      expect(socket.sent).toEqual([]);
-      expect(sentDc.slice(sentBefore).filter((raw) => raw.includes("waiting_for_on_screen_approval"))).toEqual([]);
-    } finally {
-      unregister();
-    }
   });
 });
