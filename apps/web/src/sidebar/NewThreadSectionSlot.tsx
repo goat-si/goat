@@ -1,16 +1,13 @@
-import { useSyncExternalStore } from "react";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
 import { ListPlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { readPendingTopSection, setPendingTopSection, usePendingTopSectionInComposer } from "./newThreadSection.ts";
-import { readTopSections, subscribeTopSections } from "./topSections.ts";
 
-/** The new-thread composer's note that the thread it starts joins a top section (#6109), with a way out. */
-export function NewThreadSectionBanner() {
+/** The new-thread composer's note that the thread it starts joins a top section (#6109), with a way out. While mounted
+ * it holds the pick: leaving the composer forgets it. */
+export function NewThreadSectionSlot() {
   const t = useWebT();
-  const pending = usePendingTopSectionInComposer();
-  const state = useSyncExternalStore(subscribeTopSections, readTopSections, readTopSections);
-  const section = pending === null ? undefined : state.sections.find(item => item.id === pending);
+  const section = usePendingTopSectionInComposer();
   if (!section) return null;
   return (
     <ComposerBanner.Root data-new-thread-section={section.id}>

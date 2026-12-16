@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { newId } from "../host/client.ts";
 import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
+import { setTopSectionJoin } from "./newThreadSection.ts";
 
 // Device-local shortcuts. Members use HostClient thread keys, including the machine for remote cards.
 export interface TopSection {
@@ -132,6 +133,9 @@ export function changeTopSections(action: Action) {
   }
   notify();
 }
+
+// #6109: a thread started from a section's + joins that section.
+setTopSectionJoin((id, member) => changeTopSections({ type: "add", id, member }));
 
 // A new synchronized subscription (including reconnect) restores shortcuts beyond the first
 // project page. HostClient skips loaded cards and groups the rest by owning machine.

@@ -17,6 +17,9 @@ import { useRightPanelStore } from "./rightPanelStore";
 import { normalizeWireProject } from "./wireProject";
 import { folderNameOf } from "./remoteProject";
 import { isStartableProviderEntry } from "./providers/defaultSelection.ts";
+// #6109: a new thread can also join a top section (its + opened this draft); that pick lives beside the draft, which
+// the entry holds, so the thread view reading it adds no chunk.
+export { joinStartedThread, pendingTopSectionForStart } from "./sidebar/newThreadSection.ts";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** Last-used project key persisted across reloads (matches GOAT 1 useHandleNewThread.ts:65). */

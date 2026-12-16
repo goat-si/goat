@@ -67,8 +67,8 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
-import { joinStartedThread, pendingTopSectionForStart } from "../../sidebar/newThreadSection.ts";
-import { NewThreadSectionBanner } from "../../sidebar/NewThreadSectionBanner.tsx";
+import { joinStartedThread, pendingTopSectionForStart } from "../../newThreadDraft.ts";
+import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -788,7 +788,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     : primaryActionButton;
   // Persistence status joins the composer's attached banners beside the queued messages: the stack's attached slot is always
   // drawn, so its Pause, Resume and Stop never fold behind the peek when Goal or another notice is in front.
-  const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionBanner /> : null;
+  const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionSlot /> : null;
   const attachedBanners = persistence.status || queuedBanner || sectionBanner ? <>{sectionBanner}{persistence.status}{queuedBanner}</> : null;
   return (
     <div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>

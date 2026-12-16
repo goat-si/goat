@@ -8,6 +8,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { makeCard } from "./testing/projectViewFixtures.ts";
 import { TopSectionList, type ShortcutActions } from "./TopSectionList.tsx";
+import { ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { changeTopSections, readTopSections } from "./topSections.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -31,7 +32,7 @@ function mount(node: React.ReactElement) {
   return { host, rerender: (next: React.ReactElement) => act(() => root.render(next)), unmount };
 }
 
-function setup(cards: Goat2SidebarCard[], actions: Partial<ShortcutActions> = {}, extra: { onNewThread?: (sectionId: string) => void } = {}) {
+function setup(cards: Goat2SidebarCard[], actions: Partial<ShortcutActions> = {}, extra: { onNewThread?: (section: { id: string; title: string }) => void } = {}) {
   setWebLocaleForTest("en");
   const byId = Object.fromEntries(cards.map(card => [card.id, card]));
   const threads = cards.map(card => cardShell(card, byId)!);
@@ -94,7 +95,7 @@ it("opens the row menu from a section row with rename available and renames inli
   act(() => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 4, clientY: 5 })); });
   expect(menu).toHaveBeenCalledWith(keyOf(threads[0]!), { x: 4, y: 5 }, "section");
   const change = vi.fn();
-  rerender(createElement(TopSectionList, { ...props, actions: { ...props.actions, renaming: { key: keyOf(threads[0]!), title: "New title" }, rename: { change, commit, cancel: vi.fn() } } }));
+  rerender(createElement(TopSectionList, { ...props, actions: { ...props.actions, renaming: { key: keyOf(threads[0]!), title: "New title" }, rename: { change, commit, cancel: vi.fn(), Input: ThreadRenameInput } } }));
   const input = host.querySelector<HTMLInputElement>('[data-top-section] input[aria-label]')!;
   expect(input.value).toBe("New title");
   act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
@@ -105,5 +106,5 @@ it("+ on a section header starts a new thread for that section", () => {
   const onNewThread = vi.fn();
   const { host } = setup([makeCard("a")], {}, { onNewThread });
   act(() => host.querySelector<HTMLButtonElement>('[data-top-section="rel"] [data-top-new-thread]')!.click());
-  expect(onNewThread).toHaveBeenCalledExactlyOnceWith("rel");
+  expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "rel", title: "Release" }));
 });

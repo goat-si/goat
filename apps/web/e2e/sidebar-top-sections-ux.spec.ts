@@ -22,6 +22,9 @@ async function open(page: Page, scheme: "light" | "dark") {
     await expect(page.locator('[data-organize-section="group-by"]')).toBeHidden();
   }
   await expect(page.locator('[data-sidebar-view="projects"]')).toBeVisible();
+  // Escape hands focus back to the Organize button, whose tooltip would cover the sections in the screenshots.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(900, 800);
 }
 const member = (page: Page, id: string) => page.locator('[data-top-member="' + id + '"]');
 const sidebar = { x: 0, y: 0, width: 340, height: 560 };

@@ -1,11 +1,10 @@
 import { cardProjectLabel } from "@goat2/contracts-rs";
-import { useRef, useState, type MouseEvent } from "react";
+import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
-import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow.tsx";
+import type { SidebarProviderEntry, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
-import { ThreadRenameInput } from "./ThreadRenameInput.tsx";
 import { ChevronRightIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon, Rows3Icon } from "../components/solar/index.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogAction, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
@@ -71,6 +70,8 @@ export interface ShortcutActions {
     change: (title: string) => void;
     commit: (thread: EnvironmentThreadShell, title: string) => void;
     cancel: () => void;
+    /** The project rows' rename field, handed in so this deferred list adds no chunk split. */
+    Input: (props: ComponentProps<typeof ThreadRenameInput>) => ReactNode;
   };
 }
 
@@ -82,7 +83,7 @@ interface Props {
   actions: ShortcutActions | undefined;
   active: string | null;
   /** + on a section header: a new thread that joins this section once it starts (#6109). */
-  onNewThread?: ((sectionId: string) => void) | undefined;
+  onNewThread?: ((section: TopSection) => void) | undefined;
 }
 const iconButton = "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -161,7 +162,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
               </button>
               {onNewThread ? <Tooltip>
                 <TooltipTrigger render={<button type="button" data-top-new-thread="" className={iconButton}
-                  aria-label={t("sidebar.sections.newThread", { title: section.title })} onClick={() => onNewThread(section.id)}>
+                  aria-label={t("sidebar.sections.newThread", { title: section.title })} onClick={() => onNewThread(section)}>
                   <PlusIcon className="size-3.5" />
                 </button>} />
                 <TooltipPopup side="right">{t("sidebar.sections.newThread", { title: section.title })}</TooltipPopup>
@@ -210,7 +211,7 @@ function SectionRow({ id, thread, card, keyOf, actions, active, compact }: Secti
   if (renaming) {
     return (
       <li data-top-renaming={id} className="mx-0.5 flex min-w-0 list-none items-center rounded-md bg-sidebar-accent px-2.5 py-1">
-        <ThreadRenameInput title={actions?.renaming?.title ?? ""} onTitleChange={renaming.change}
+        <renaming.Input title={actions?.renaming?.title ?? ""} onTitleChange={renaming.change}
           onCommit={() => renaming.commit(thread, actions?.renaming?.title ?? "")} onCancel={renaming.cancel} />
       </li>
     );

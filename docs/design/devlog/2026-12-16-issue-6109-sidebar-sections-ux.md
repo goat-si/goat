@@ -47,24 +47,51 @@ so new tests go in a new file. No native title tooltips. New strings in sidebar.
   failed for the behaviour gap: no `compact` flag, no project-line marker, no status mark, the row menu opened with
   `true` (search, Rename disabled) and no `+` on a section header.
 - Store: `compact` in the top-sections record, written only when on, so #6054 records and its exact-JSON test read
-  unchanged. Pending section: `apps/web/src/sidebar/newThreadSection.ts` (in memory). The composer banner
-  (`NewThreadSectionBanner.tsx`) reads it through a store subscription whose last unsubscribe (leaving the
-  new-thread composer) forgets it, so no effect hook is added (`react-effect-hooks` and its justified twin are
-  frozen). `ThreadColumn.tsx` reads the pending section before `start_thread` and adds the started key (local id, or
-  the machine-scoped key from `waitForRemoteThread`) on success, for the send and the Cmd+J terminal start.
+  unchanged. Section pick: `apps/web/src/sidebar/newThreadSection.ts` (in memory, re-exported by
+  `newThreadDraft.ts` so it sits in the entry beside the draft). Each pick is its own object holding the section id and
+  title. The composer banner (`NewThreadSectionSlot.tsx`) reads it through a store subscription whose last unsubscribe
+  (leaving the new-thread composer) forgets it, so no effect hook is added (`react-effect-hooks` and its justified
+  twin are frozen). `ThreadColumn.tsx` takes the pick before `start_thread` and, on success, joins the started thread
+  by its card key (`threadKey(id, machine)`, machine-scoped for a remote start) without waiting for the card. This
+  applies to the send and to the Cmd+J terminal start. The sections store registers the join when it loads, so the
+  thread view never imports it.
 - `+` opens the composer through the existing `onNewThreadInProject` with the draft's current project, so the
   sidebar overlay still closes and the chosen project is untouched; a project's own New thread clears the pending
   section.
 - Status: `TopSectionRowStatus.tsx` resolves like `SidebarThreadRow` (`resolveSidebarRowStatus`,
   `hasUnseenCompletion`, the local visit watermark) and draws the same marks. A failure the person has already seen
   reads as ready there too, so it shows no mark.
-- Rename: rename state carries `section: true` when started from a section row; that row shows the editor and the
-  project row does not. `ThreadRenameInput` moved to `apps/web/src/sidebar/ThreadRenameInput.tsx` unchanged
-  (a new file under `components/` would break the `web-components-dir-files` countdown).
+- Rename: rename state carries `section: true` when started from a section row. That row shows the editor and the
+  project row does not. `ThreadRenameInput` is exported from `SidebarThreadRow.tsx`, and `ThreadSidebarList` hands
+  it to the deferred list through `ShortcutActions.rename.Input`. A direct import from the deferred list split
+  `SidebarThreadRow` and four of its dependencies into new first-frame chunks.
+- Child attention: section rows take `childAttentionOf` like the project rows, so a delegated child's approval or
+  question shows on its owner's section row.
 - Verification scene `?fake=sidebar-sections` (`demoWorld.ts` `withUnreadCompletion`) gives `t-copy` an unread
   completion; `apps/web/e2e/sidebar-top-sections-ux.spec.ts` drives status, compact rows with the tooltip, `+` then
   Don't add then send (the new thread lands in Release only) and rename from a section row while its project row
   is hidden, in Light and Dark. Screenshots were inspected before publishing.
 - GOAT 1 (`916b5ccc1b2`) has fixed built-in sections only; nothing to lift for these four behaviours.
-- The Terra implementation worker stopped after one test; the lane lead implemented the rest. Review by
-  `gpt-6.1-terra` follows below.
+- The Terra implementation worker stopped after one test; the lane lead implemented the rest.
+
+## Review and bundle follow-up
+
+- `gpt-6.1-terra` (high) reviewed `be8df01f01` and passed it with zero P0/P1. It noted three P2 findings, all fixed before
+  publication. The remote start lost its join when the view unmounted or the card took over 8 s; it now joins on
+  success by key. An older in-flight start could clear a newer pick of the same section; a per-pick object now
+  prevents that. Section status ignored child attention; it now uses the same lift as the project rows. Tests cover
+  all three.
+- Entry bundle (`apps/web/scripts/check-entry-bundle.mjs`, part of Fast CI): the base `ab65a85801` already measures
+  2,960,013 B gzip for "threads with a terminal drawer" against its 2,960,000 B budget, so the check is red before this
+  change, as in the Fast CI run of #6152. This change first added 2,362 B with the banner and the store imported by the
+  thread view. Moving the pick into the entry, keeping the store out of the thread view and handing the rename field in
+  reduced the growth to 1,784 B (2,961,797 B). The remainder is the new strings in the entry, the composer banner and
+  start wiring in `ThreadColumn`, and a 643 B `sidebarSpinner` chunk shared with the deferred section list.
+  The budget itself is unchanged; raising or recovering it is the owner's call.
+- Gates on the final head: web unit (`pnpm --filter @goat2/web test`) 1334 files, 8937 passed, 1 skipped;
+  `pnpm --filter @goat2/web typecheck`, `pnpm lint:oxlint`, `pnpm check:i18n` (9 locales, 0 missing),
+  `pnpm check:ratchets`, `pnpm check:parity` (0 findings) and `node scripts/check-discipline.ts` (0) pass.
+  Playwright `sidebar-top-sections-ux` and `sidebar-top-sections` pass 6 of 6 in Chromium.
+  `node apps/web/scripts/check-web-flat.mjs` reports only the existing `RewindBranchDialog.tsx` baseline.
+- NOT RUN: packaged Electron app, Windows, `ci:web` and the other opt-in CI lanes (owner directive: Fast CI only), and
+  mobile (out of scope; `apps/mobile` untouched).

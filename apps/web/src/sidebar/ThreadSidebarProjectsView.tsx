@@ -329,8 +329,8 @@ export function ThreadSidebarProjectsView({
   const top = useTopSections();
   // + on a top section (#6109): the new-thread composer keeps the project the draft already targets (its picker stays
   // below the composer), and the thread it starts joins the section.
-  const startNewThreadInSection = (sectionId: string) => {
-    setPendingTopSection(sectionId);
+  const startNewThreadInSection = (section: { id: string; title: string }) => {
+    setPendingTopSection(section);
     if (!onNewThreadInProject) return currentPalettePort()?.openNewThread();
     const draft = newThreadDraftSession();
     onNewThreadInProject(draft.projectId, draft.logicalProjectKey);

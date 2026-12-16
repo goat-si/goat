@@ -24,7 +24,7 @@ import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client-runtime/state/launch-fold";
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client-runtime/state/thread-list-priority";
-import { SidebarSearchResultRow, SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
+import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
 import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
 import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
@@ -821,7 +821,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
               open: props.onOpenThread,
               menu: openMenu,
               renaming: renaming?.section ? renaming : null, childAttention: childAttentionOf,
-              rename: { change: handleRenameTitleChange, cancel: handleCancelRename, commit: (thread, title) => handleCommitRename(scopeThreadRef(thread.environmentId, thread.id), title) },
+              rename: { Input: ThreadRenameInput, change: handleRenameTitleChange, cancel: handleCancelRename, commit: (thread, title) => handleCommitRename(scopeThreadRef(thread.environmentId, thread.id), title) },
             }}
             pager={pager} pages={pages} budgets={budgets}
             roots={fold.roots}

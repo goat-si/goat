@@ -25,7 +25,8 @@ vi.mock("../contextMenuFallback.ts", () => ({
   showContextMenuFallback: mocks.showContextMenuFallback,
 }));
 
-vi.mock("../newThreadDraft.ts", () => ({
+vi.mock("../newThreadDraft.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../newThreadDraft.ts")>(),
   targetNewThread: mocks.targetNewThread,
   setNewThreadWorkspace: vi.fn(),
 }));
