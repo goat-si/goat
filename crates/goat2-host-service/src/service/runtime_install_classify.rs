@@ -283,8 +283,19 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         );
     }
     let basename = real.rsplit('/').next().unwrap_or("");
-    if runtime == "cursor" && (real.contains("/.grok/") || real.split('/').collect::<Vec<_>>().windows(2).any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok")) || basename.starts_with("grok")) {
-        return InstallKind::OtherProgram(format!("agent at {} is Grok's CLI, not Cursor Agent.", cand.command));
+    if runtime == "cursor"
+        && (real.contains("/.grok/")
+            || real
+                .split('/')
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok"))
+            || basename.starts_with("grok"))
+    {
+        return InstallKind::OtherProgram(format!(
+            "agent at {} is Grok's CLI, not Cursor Agent.",
+            cand.command
+        ));
     }
     if let Some(reason) = foreign_manager(name, &cand.command, real) {
         return InstallKind::Refused(reason);
