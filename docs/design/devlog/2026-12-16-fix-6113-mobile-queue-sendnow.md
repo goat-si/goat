@@ -83,3 +83,11 @@ on the pushed draft head. Capture both queue actions, the failed caption and the
 Bots tab, then upload the screenshots to the draft. The replay seed does not itself
 induce a Pool lease failure. Cold display requires an identified owner and applied
 profiles. A secondary-only connection must obtain the remote Hub's answer first.
+
+## Integration check
+
+On `cef8005429`, observed 5,028 runtime and 11,373 mobile tests pass with the optional
+fleet measurement skipped. Recursive types, lint, i18n, surface parity and discipline passed.
+The final ratchet caught `goatBotScreenTestHarness.tsx` at 1,005 lines after adding
+line-limit and ellipsis assertions. Reusing React Native's TextProps keeps the assertions
+and reduces the file to 997 lines. The draft records the repeat gates on the corrected head.
