@@ -25,7 +25,7 @@ import {
   resetLiveVoiceCapabilitiesForTest,
   useLiveVoiceCapabilities,
 } from "../voice/liveVoiceCapabilities.ts";
-import { parseLiveV2Capabilities } from "../voice/liveVoiceV2.ts";
+import { parseLiveV2Capabilities, pickLiveV2Transport } from "../voice/liveVoiceV2.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
@@ -308,13 +308,18 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
         ? statusState.previous
         : null;
   const liveCaps = explicitLiveCaps ?? payload?.liveVoice ?? null;
-  const hasLiveTransportAvailable =
-    liveCaps !== null && liveCaps.transports.some((entry) => entry.available);
-  const liveTransportAvailable = (transport: LiveVoiceTransportKind) =>
-    liveCaps?.transports.some((entry) => entry.transport === transport && entry.available) === true;
   // The host's optional Live v2 descriptor rides beside the v1 capabilities, whichever request delivered them.
-  const geminiLiveOffered =
-    parseLiveV2Capabilities((liveCaps as { readonly liveV2?: unknown } | null)?.liveV2)?.transports.includes("gemini_pcm") === true;
+  const liveV2 = parseLiveV2Capabilities((liveCaps as { readonly liveV2?: unknown } | null)?.liveV2);
+  // A connection can be used on either wire: its v1 entry is available, or the v2 descriptor offers its twin.
+  // A host that offers Live only on v2 (Gemini alone, for one) still gets its connection and voice controls.
+  const liveTransportAvailable = (transport: LiveVoiceTransportKind) =>
+    liveCaps?.transports.some((entry) => entry.transport === transport && entry.available) === true ||
+    pickLiveV2Transport(transport, liveV2) !== null;
+  const geminiLiveOffered = pickLiveV2Transport("gemini_live", liveV2) === "gemini_pcm";
+  const hasLiveTransportAvailable =
+    liveCaps !== null &&
+    (liveCaps.transports.some((entry) => entry.available) ||
+      (liveV2 !== null && liveV2.unavailableReason === undefined && liveV2.transports.length > 0));
   const canCopyDictation = canCopyDictationHiddenFromHistory();
   const availableVoices =
     liveCaps?.transports.find((entry) => entry.voices.length > 0)?.voices ?? LIVE_VOICE_CHOICES;

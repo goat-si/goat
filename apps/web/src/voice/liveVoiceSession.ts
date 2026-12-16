@@ -172,8 +172,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
-  const state = getLiveVoiceSnapshot().state;
-  if (state === "error" || state === "closed") void stopLiveVoiceSession();
+  if (["error", "closed"].includes(getLiveVoiceSnapshot().state)) void stopLiveVoiceSession();
 }
 
 /** The bound thread was renamed: the header shows its current title. */
@@ -193,9 +192,10 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   approvals.declineAll();
   bindingSerial += 1;
   const targetRef = liveV2TargetRef("thread_live", threadId, null);
-  if (snap.protocol === 2 && !(activeV2 && targetRef && activeV2.control("select_scope", { targetRef }))) {
-    // The host could not be told (still connecting, or the socket is gone): the screen must not name a target
-    // the host is not bound to, so the session restarts on the new thread.
+  // The screen must not name a target the host is not bound to. Until a session is established its start names
+  // the old thread (and the wire may not be chosen yet); after that a v2 host must be told. Otherwise: restart.
+  const told = snap.state !== "connecting" && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.control("select_scope", { targetRef })));
+  if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
     return true;
   }
@@ -374,20 +374,16 @@ export function noteLiveVoiceThreadFinished(thread: { readonly id: string; reado
 
 const approvals = createLiveToolApprovals({
   generation: () => activeGeneration + ":" + bindingSerial,
+  session: () => activeGeneration,
   channel: () => activeDataChannel,
   binding: () => (isLiveVoiceSessionActive() ? getLiveVoiceSnapshot() : null),
   dispatchMessage: dispatchConfirmedLiveVoiceMessage,
 });
 
 /** The person pressed the primary button of the approval card at this revision (client tools only; v2 jobs cannot be approved here yet). */
-export function approveLiveVoiceActivity(id: string, revision: number): Promise<void> {
-  return approvals.approve(id, revision);
-}
+export const approveLiveVoiceActivity = (id: string, revision: number): Promise<void> => approvals.approve(id, revision);
 
-/**
- * The person declined on screen. A client tool is answered directly. A v2 job's request is declined at the host,
- * and only when the card on screen is still the current request (same revision, still waiting, decline offered).
- */
+/** The person declined on screen. A client tool is answered directly; a v2 job only while its card is still the current request. */
 export function declineLiveVoiceActivity(id: string, expectedRevision?: number): void {
   if (approvals.decline(id)) return;
   const item = getLiveActivity(id);
@@ -435,7 +431,8 @@ export function sendLiveVoiceTypedInput(raw: string): boolean {
   const text = raw.trim().slice(0, 4_000);
   const snap = getLiveVoiceSnapshot();
   if (!text || !isLiveVoiceSessionActive(snap) || !snap.canType) return false;
-  if (activeV2) return activeV2.control("typed_input", { text });
+  // v2: the host records every message, so typed text never falls through to the provider's own open channel.
+  if (snap.protocol === 2) return activeV2 !== null && activeV2.control("typed_input", { text });
   if (!activeByok?.sendTypedInput(text)) return false;
   typedSerial += 1;
   dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "typed-" + typedSerial, mode: "final", sourceKind: "text", text, atMs: liveTimelineNow() });
@@ -619,7 +616,7 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
     onResponseDone: heldWork.settle,
     ...(v2
       ? {
-          forward: (event) => providerQueue.send(activeV2, event),
+          forward: (event, settled) => providerQueue.send(activeV2, event, settled),
           targetRefFor: (threadId: string) => "thread:" + threadId,
         }
       : {}),
@@ -750,7 +747,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     onStarted: (started) => {
       // A fresh reducer bound to this session and epoch: a frame of any other session is refused from the first one.
       rolloverLiveTimeline({ sessionId: started.sessionId, epoch: started.epoch, scopeRevision: started.scopeRevision });
-      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2, canType: started.acceptedFeatures.canType });
+      patchLiveVoiceSnapshot({ sessionId: started.sessionId, protocol: 2 });
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
@@ -759,7 +756,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     adopt: (session, pcm) => {
       activeSocket = session.socket;
       activeV2 = session.channel;
-      patchLiveVoiceSnapshot({ state: "listening" });
+      patchLiveVoiceSnapshot({ state: "listening", canType: session.started.acceptedFeatures.canType }); // typing needs this channel
       providerQueue.flush(session.channel);
       activePcm = pcm;
       if (pcm) livePlayout.addSink((gain, ramp) => pcm.setGain(gain, ramp));

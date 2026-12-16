@@ -63,13 +63,18 @@ const isInput = (value: unknown): value is string =>
 const isText = (value: unknown): value is string => typeof value === "string" && value.length <= 16_384 && [...value].length <= 8_192;
 /** A Rust u32 counter. */
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= U32_MAX;
+/** A Rust u64 the contract caps at the largest integer a JSON number carries exactly (a time in milliseconds). */
+const isSafeCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const optional = (value: unknown, check: (v: unknown) => boolean) => value === undefined || check(value);
 const oneOf = (list: readonly string[]) => (value: unknown) => typeof value === "string" && list.includes(value);
 const listOf = (value: unknown, check: (v: unknown) => boolean) => Array.isArray(value) && value.every(check);
 
+const FEATURE_KEYS = ["canType", "canSaveSummary", "workScopes", "playbackFeedback", "observations"];
+const DESCRIPTOR_KEYS = [...FEATURE_KEYS, "transports", "providers", "unavailableReason"];
+
 /** The optional liveV2 descriptor of GET /api/speech/live/capabilities. Anything malformed means "no v2". */
 export function parseLiveV2Capabilities(value: unknown): LiveV2Capabilities | null {
-  if (!isRec(value)) return null;
+  if (!isRec(value) || !only(value, DESCRIPTOR_KEYS)) return null;
   if (
     !listOf(value["transports"], oneOf(TRANSPORTS)) ||
     !listOf(value["providers"], oneOf(PROVIDERS)) ||
@@ -144,21 +149,32 @@ export function buildLiveV2Start(input: {
 function isMedia(value: unknown): value is LiveV2Media {
   if (!isRec(value)) return false;
   if (value["kind"] === "codex_webrtc" || value["kind"] === "openai_webrtc") {
-    return typeof value["answer"] === "string" && value["answer"].length >= 1 && value["answer"].length <= 65_536;
+    return only(value, ["kind", "answer"]) && typeof value["answer"] === "string" && value["answer"].length >= 1 && value["answer"].length <= 65_536;
   }
   if (value["kind"] === "gemini_pcm" || value["kind"] === "local_stt") {
-    return value["format"] === "pcm16" && isCount(value["sampleRateHz"]) && value["sampleRateHz"] >= 8_000 && value["sampleRateHz"] <= 96_000;
+    return (
+      only(value, ["kind", "format", "sampleRateHz"]) &&
+      value["format"] === "pcm16" &&
+      isCount(value["sampleRateHz"]) &&
+      value["sampleRateHz"] >= 8_000 &&
+      value["sampleRateHz"] <= 96_000
+    );
   }
   return false;
 }
 
+const STARTED_KEYS = ["sessionId", "epoch", "scopeRevision", "acceptedFeatures", "media", "expiresAt"];
+
 /** The start answer, checked against the transport that was offered. */
 export function parseLiveV2Started(value: unknown, offered: LiveV2Transport): LiveV2Started | null {
-  if (!isRec(value) || !isId(value["sessionId"]) || !isId(value["epoch"]) || !isCount(value["scopeRevision"])) return null;
-  if (!isCount(value["expiresAt"]) || !isMedia(value["media"]) || value["media"].kind !== offered) return null;
+  if (!isRec(value) || !only(value, STARTED_KEYS)) return null;
+  if (!isId(value["sessionId"]) || !isId(value["epoch"]) || !isCount(value["scopeRevision"])) return null;
+  // expiresAt is a wall-clock time in milliseconds (a u64 up to 2^53 - 1), far beyond a u32 counter.
+  if (!isSafeCount(value["expiresAt"]) || !isMedia(value["media"]) || value["media"].kind !== offered) return null;
   const features = value["acceptedFeatures"];
   if (
     !isRec(features) ||
+    !only(features, FEATURE_KEYS) ||
     typeof features["canType"] !== "boolean" ||
     typeof features["canSaveSummary"] !== "boolean" ||
     typeof features["playbackFeedback"] !== "boolean" ||
@@ -170,19 +186,23 @@ export function parseLiveV2Started(value: unknown, offered: LiveV2Transport): Li
   return value as unknown as LiveV2Started;
 }
 
-const CAPTION_KEYS = ["kind", "turnId", "outputGeneration", "role", "segmentId", "utteranceId", "rev", "op", "text", "reason", "heardMs", "heardChars", "clientEventId"];
+// A payload carries its "kind" tag. The same struct nested in a snapshot does not, and the host's decoder
+// (deny_unknown_fields) refuses a tag there like any other unknown field.
+const CAPTION_FIELDS = ["turnId", "outputGeneration", "role", "segmentId", "utteranceId", "rev", "op", "text", "reason", "heardMs", "heardChars", "clientEventId"];
+const CAPTION_KEYS = ["kind", ...CAPTION_FIELDS];
 const PHASE_KEYS = ["kind", "turnId", "outputGeneration", "input", "output", "reason"];
-const WORK_KEYS = ["kind", "jobId", "revision", "state", "targetRef", "title", "activity", "summary", "links", "requestId", "actions", "noticeId", "resultCode"];
+const WORK_FIELDS = ["jobId", "revision", "state", "targetRef", "title", "activity", "summary", "links", "requestId", "actions", "noticeId", "resultCode"];
+const WORK_KEYS = ["kind", ...WORK_FIELDS];
 const STATUS_KEYS = ["kind", "code", "recoverable", "retryAfterMs"];
 const SNAPSHOT_KEYS = ["kind", "throughSeq", "activeSegments", "recentFinals", "generations", "jobs", "notices"];
 
-/** One caption. inSnapshot: snapshot segments carry complete text, whatever their op. */
+/** One caption. inSnapshot: a snapshot segment carries complete text, whatever its op, and no payload tag. */
 function isCaption(p: Rec, inSnapshot = false): boolean {
   // Only assistant output can be interrupted; append and replace always carry text (validate_payload in the contract).
   if (p["op"] === "interrupt" && p["role"] !== "assistant") return false;
   if ((inSnapshot || p["op"] === "append" || p["op"] === "replace") && p["text"] === undefined) return false;
   return (
-    only(p, CAPTION_KEYS) &&
+    only(p, inSnapshot ? CAPTION_FIELDS : CAPTION_KEYS) &&
     isId(p["turnId"]) &&
     optional(p["outputGeneration"], isId) &&
     (p["role"] === "user" || p["role"] === "assistant") &&
@@ -209,9 +229,10 @@ function isPhase(p: Rec): boolean {
   );
 }
 
-function isWork(p: Rec): boolean {
+/** One job. inSnapshot: the job of a snapshot carries no payload tag. */
+function isWork(p: Rec, inSnapshot = false): boolean {
   return (
-    only(p, WORK_KEYS) &&
+    only(p, inSnapshot ? WORK_FIELDS : WORK_KEYS) &&
     isId(p["jobId"]) &&
     isCount(p["revision"]) &&
     oneOf(WORK_STATES)(p["state"]) &&
@@ -240,7 +261,7 @@ function isSnapshot(p: Rec): boolean {
     listOf(p["activeSegments"], segment) &&
     listOf(p["recentFinals"], segment) &&
     listOf(p["generations"], (g) => isRec(g) && only(g, ["turnId", "outputGeneration", "cut"]) && isId(g["turnId"]) && isId(g["outputGeneration"]) && typeof g["cut"] === "boolean") &&
-    listOf(p["jobs"], (job) => isRec(job) && isWork(job)) &&
+    listOf(p["jobs"], (job) => isRec(job) && isWork(job, true)) &&
     listOf(p["notices"], (n) => isRec(n) && only(n, ["noticeId", "jobId", "text"]) && isId(n["noticeId"]) && isId(n["jobId"]) && isInput(n["text"]))
   );
 }
@@ -284,8 +305,11 @@ export function encodeLiveV2ClientFrame(frame: LiveV2ClientFrame): string | null
 
 export type LiveV2Effect =
   | { readonly kind: "phase"; readonly phase: LiveV2Phase }
-  /** Output of this generation stops now (phase cut or an interrupt caption). */
-  | { readonly kind: "cut"; readonly generation: string | undefined }
+  /**
+   * Output of this generation stops now (phase cut or an interrupt caption). current: the frame named no
+   * generation and is about the reply that is playing. With neither, no output is touched.
+   */
+  | { readonly kind: "cut"; readonly generation: string | undefined; readonly current: boolean }
   /** A reply is playing; a cut that belongs to another generation ends. */
   | { readonly kind: "playing"; readonly generation: string | undefined }
   /** A snapshot replaced the timeline; these generations are cut. */
@@ -306,6 +330,8 @@ export interface LiveV2ChannelDeps {
 
 type ControlKind = LiveV2ClientFrame["kind"];
 type ControlArgs<K extends ControlKind> = Extract<LiveV2ClientFrame, { kind: K }>["args"];
+/** What happened to one control: the socket took it, the socket is not open, or no socket could ever carry it. */
+export type LiveV2Delivery = "sent" | "closed" | "too_large";
 
 /** One v2 session's control and event channel, bound to the session and epoch the start answer named. */
 export class LiveV2Channel {
@@ -359,16 +385,25 @@ export class LiveV2Channel {
         break;
       case "phase":
         this.#deps.onEffect({ kind: "phase", phase: payload });
-        if (payload.output === "cut") this.#deps.onEffect({ kind: "cut", generation: payload.outputGeneration });
+        // A phase is about the output of now: a cut that names no generation means the reply that is playing.
+        if (payload.output === "cut") this.#deps.onEffect({ kind: "cut", generation: payload.outputGeneration, current: payload.outputGeneration === undefined });
         else if (payload.output === "playing") this.#deps.onEffect({ kind: "playing", generation: payload.outputGeneration });
         break;
-      case "caption":
-        // The sequence can advance past an interrupt the reducer refused (an older revision of the segment).
-        // Only an interrupt that changed the transcript may touch the playout.
-        if (payload.op === "interrupt" && (after.items !== before.items || after.cuts !== before.cuts)) {
-          this.#deps.onEffect({ kind: "cut", generation: payload.outputGeneration });
-        }
+      case "caption": {
+        if (payload.op !== "interrupt") break;
+        // The sequence can advance past an interrupt the reducer refused (an older revision of the segment),
+        // and a later revision may only realign a segment that was cut long ago. The playout is touched only
+        // when this frame is what cut the segment, and only for the generation of the segment it names: an
+        // interrupt of an earlier reply must never silence the reply that is playing now.
+        const addressed = (timeline: LiveTimeline) => timeline.segments.find((s) => s.role === "assistant" && s.itemId === payload.segmentId);
+        const was = addressed(before);
+        const newlyCut = after.cuts !== before.cuts || (was !== undefined && was.status !== "interrupted" && addressed(after)?.status === "interrupted");
+        if (!newlyCut) break;
+        const generation = payload.outputGeneration ?? was?.generation;
+        const playing = before.segments.findLast((s) => s.role === "assistant" && s.status === "open");
+        this.#deps.onEffect({ kind: "cut", generation, current: generation === undefined && was !== undefined && was === playing });
         break;
+      }
       case "error":
         if (!isTerminalV2Status(payload)) this.#deps.onEffect({ kind: "soft_error", status: payload });
         break;
@@ -385,8 +420,8 @@ export class LiveV2Channel {
     this.control("resync", { afterSeq });
   }
 
-  /** Sends one client control. Returns false when the socket is closed or the frame is over the size limit. */
-  control<K extends ControlKind>(kind: K, args: ControlArgs<K>): boolean {
+  /** Sends one client control and says what became of it. */
+  deliver<K extends ControlKind>(kind: K, args: ControlArgs<K>): LiveV2Delivery {
     this.#eventSerial += 1;
     const random =
       typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Math.random()).slice(2);
@@ -399,37 +434,75 @@ export class LiveV2Channel {
       args,
     } as LiveV2ClientFrame;
     const text = encodeLiveV2ClientFrame(frame);
-    return text !== null && this.#deps.send(text);
+    if (text === null) return "too_large";
+    return this.#deps.send(text) ? "sent" : "closed";
+  }
+
+  /** Sends one client control. Returns false when the socket is closed or the frame is over the size limit. */
+  control<K extends ControlKind>(kind: K, args: ControlArgs<K>): boolean {
+    return this.deliver(kind, args) === "sent";
   }
 }
 
 const MAX_QUEUED_PROVIDER_EVENTS = 64;
 
+interface QueuedProviderEvent {
+  readonly event: LiveV2ProviderEvent;
+  readonly settled: ((delivered: boolean) => void) | undefined;
+}
+
+/** Whether any session's frame could carry this event: its size with the smallest possible envelope. */
+function fitsLiveV2ClientFrame(event: LiveV2ProviderEvent): boolean {
+  return encodeLiveV2ClientFrame({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: event }) !== null;
+}
+
 /**
  * Provider events of the OpenAI route on their way to the host. The provider's channel can open before the
  * host's event socket does; events wait here (bounded) instead of being lost, and go out in order once it opens.
+ * Waiting is not delivery: settled reports, exactly once, whether the host's socket took the event (true) or the
+ * event was lost (false: too large, the queue is full, or the session ended first).
  */
 export class LiveV2ProviderQueue {
-  readonly #waiting: LiveV2ProviderEvent[] = [];
+  readonly #waiting: QueuedProviderEvent[] = [];
 
-  /** Sends now, or keeps the event for the socket. False only when it could be neither sent nor kept. */
-  send(channel: LiveV2Channel | null, event: LiveV2ProviderEvent): boolean {
-    if (channel && this.#waiting.length === 0 && channel.control("provider_event", event)) return true;
-    if (channel?.terminal || this.#waiting.length >= MAX_QUEUED_PROVIDER_EVENTS) return false;
-    this.#waiting.push(event);
+  /** Sends now, or keeps the event for the socket. False when it could be neither sent nor kept. */
+  send(channel: LiveV2Channel | null, event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void): boolean {
+    if (channel) {
+      // Order is the host's record: nothing overtakes an event that still waits.
+      this.flush(channel);
+      if (this.#waiting.length === 0) {
+        const result = channel.deliver("provider_event", event);
+        if (result !== "closed") {
+          settled?.(result === "sent");
+          return result === "sent";
+        }
+      }
+    }
+    // An event no socket can carry is refused here; kept, it would hold back every event behind it.
+    if (channel?.terminal || this.#waiting.length >= MAX_QUEUED_PROVIDER_EVENTS || !fitsLiveV2ClientFrame(event)) {
+      settled?.(false);
+      return false;
+    }
+    this.#waiting.push({ event, settled });
     return true;
   }
 
+  /** Sends what waits, in order. An event this session cannot carry is dropped (and reported), never retried. */
   flush(channel: LiveV2Channel): void {
     while (this.#waiting.length > 0) {
       const next = this.#waiting[0];
-      if (next === undefined || !channel.control("provider_event", next)) return;
+      if (next === undefined) return;
+      const result = channel.deliver("provider_event", next.event);
+      // The socket is not open: the events keep waiting until it is, or until the session ends (clear).
+      if (result === "closed") return;
       this.#waiting.shift();
+      next.settled?.(result === "sent");
     }
   }
 
+  /** The session ended: whatever still waits was never delivered. */
   clear(): void {
-    this.#waiting.length = 0;
+    for (const lost of this.#waiting.splice(0)) lost.settled?.(false);
   }
 }
 
@@ -549,7 +622,9 @@ export function applyLiveV2Effect(effect: LiveV2Effect, deps: LiveV2EffectDeps):
       if (effect.phase.output === "idle") deps.onIdle();
       break;
     case "cut": {
-      const generation = effect.generation ?? deps.generation.current;
+      // A cut that names no generation applies to the playing reply only when its frame was about that reply.
+      const generation = effect.generation ?? (effect.current ? deps.generation.current : undefined);
+      if (generation === undefined) break;
       // A cut of a generation that is not the one playing (an older reply) must not silence the current reply.
       if (generation !== deps.generation.current) {
         deps.pcm()?.cut(generation);

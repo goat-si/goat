@@ -14,6 +14,8 @@ import {
 
 const MAX_ITEMS = 200;
 const COMMIT_INTERVAL_MS = 50;
+/** History ids carry the serial of the session they were archived from. */
+const ARCHIVE_PREFIX = /^h\d+:/;
 
 export interface LiveTimelineBinding {
   readonly sessionId: string;
@@ -241,6 +243,24 @@ export function upsertLiveActivity(
   };
   dispatchLiveTimeline({ kind: "activity", activity });
   return activity;
+}
+
+/**
+ * Records the outcome of work that may have outlived its session (a message that was still being sent when the
+ * call reconnected). The card is updated where it is now: in the live session, or in the history a finished
+ * session left on screen. It never creates a card, and it needs an id no other card can have. False: no such card.
+ */
+export function settleLiveActivity(id: string, patch: Pick<LiveActivity, "activity" | "state" | "title">): boolean {
+  if (findActivity(id)) {
+    upsertLiveActivity(id, patch);
+    return true;
+  }
+  const index = history.findIndex((item) => item.kind === "activity" && item.id.replace(ARCHIVE_PREFIX, "") === id);
+  const archivedItem = history[index];
+  if (archivedItem?.kind !== "activity") return false;
+  history = history.with(index, { ...archivedItem, ...patch, revision: archivedItem.revision + 1, endedAtMs: liveTimelineNow() });
+  publish();
+  return true;
 }
 
 export function addLiveMarker(marker: LiveMarker["marker"], label?: string): void {

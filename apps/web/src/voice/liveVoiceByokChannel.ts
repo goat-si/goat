@@ -4,7 +4,7 @@
 import type { LiveV2ProviderEvent, LiveVoiceInitialItem, LiveVoiceMode, LiveVoiceSessionState } from "@goat2/contracts-rs";
 import { adaptLegacyLiveEvent, type LegacyLiveEvent, type LiveTimelineEvent } from "@goat2/client/live-transcript";
 import { attachLocalStreamMeter, duckAssistantOutput, restoreAssistantOutput } from "./liveVoiceAudioMeter.ts";
-import { getLiveActivity, upsertLiveActivity } from "./liveVoiceTimeline.ts";
+import { getLiveActivity, settleLiveActivity, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import {
   buildByokSessionInstructions,
   evaluateLiveVoiceToolCall,
@@ -97,8 +97,11 @@ export interface ByokDataChannelCallbacks {
   readonly onReplyStarted: (responseId: string) => void;
   readonly onEndCallRequested: () => void;
   readonly onResponseDone?: () => void;
-  /** v2 wire: provider events go to the host, which is the single recorder of order. False: the event was lost. */
-  readonly forward?: ((event: LiveV2ProviderEvent) => boolean) | undefined;
+  /**
+   * v2 wire: provider events go to the host, which is the single recorder of order. False: the event was lost.
+   * True may mean "kept until the host's socket opens": settled says, once, whether the host really took it.
+   */
+  readonly forward?: ((event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void) => boolean) | undefined;
   /** v2 wire: the target a write proposal names. */
   readonly targetRefFor?: ((threadId: string) => string) | undefined;
 }
@@ -256,15 +259,16 @@ export function wireByokDataChannel(
     const outcome = evaluateLiveVoiceToolCall(callId, name, rawArgs, source);
     if (outcome.kind === "confirm") {
       if (callbacks.forward && callbacks.targetRefFor) {
-        // v2: the host owns approval. The model is told the request waits on screen; nothing is sent here.
-        const forwarded = callbacks.forward({
-          type: "tool_proposal",
-          callId,
-          targetRef: callbacks.targetRefFor(outcome.pending.threadId),
-          goal: outcome.pending.text,
-        });
-        // The model hears "waiting for approval" only when the proposal really reached the host.
-        sendByokToolOutput(dataChannel, callId, JSON.stringify(forwarded ? { ok: true, status: "waiting_for_on_screen_approval" } : { ok: false, error: "not_connected" }));
+        // v2: the host owns approval; nothing is sent here. The model hears "waiting for approval" only once the
+        // host's socket took the proposal. A proposal that merely waits for that socket is not acknowledged: if
+        // the socket never opens, the model is told the request did not arrive (or nothing, when the call is over).
+        callbacks.forward(
+          { type: "tool_proposal", callId, targetRef: callbacks.targetRefFor(outcome.pending.threadId), goal: outcome.pending.text },
+          (delivered) => {
+            if (!callbacks.isCurrent()) return;
+            sendByokToolOutput(dataChannel, callId, JSON.stringify(delivered ? { ok: true, status: "waiting_for_on_screen_approval" } : { ok: false, error: "not_connected" }));
+          },
+        );
         return;
       }
       callbacks.toolCard(callId, outcome.card, outcome.pending, currentReplyId);
@@ -386,6 +390,8 @@ export function wireByokDataChannel(
 export interface LiveToolApprovalDeps {
   /** Changes whenever the session behind the call or the thread it is bound to changes. */
   readonly generation: () => string;
+  /** Changes with every session of the call. A provider's call ids are unique within one session only. */
+  readonly session: () => number;
   readonly channel: () => RTCDataChannel | null;
   /** The call's current binding, or null when no call is running. */
   readonly binding: () => { readonly mode: LiveVoiceMode | null; readonly activeThreadId: string | null } | null;
@@ -396,8 +402,11 @@ export interface LiveToolApprovalDeps {
 }
 
 export interface LiveToolApprovals {
-  /** Shows a tool call as a card; pending is set when it waits for the person. Several can wait at once. */
-  readonly show: (callId: string, card: LiveVoiceToolCard, pending: LiveVoicePendingToolConfirmation | null, replyId: string | null) => void;
+  /**
+   * Shows a tool call as a card; pending is set when it waits for the person. Several can wait at once.
+   * Returns the card's id, or null when the provider repeated a call id of this session (the first card stands).
+   */
+  readonly show: (callId: string, card: LiveVoiceToolCard, pending: LiveVoicePendingToolConfirmation | null, replyId: string | null) => string | null;
   /**
    * The person pressed the card's primary button. revision is the card revision that was on screen: the click
    * counts only for exactly that card, and the text sent is exactly the text it showed.
@@ -409,12 +418,19 @@ export interface LiveToolApprovals {
   readonly declineAll: () => void;
 }
 
+const MAX_SEEN_CALLS = 1_024;
+
 export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApprovals {
   const pending = new Map<string, LiveVoicePendingToolConfirmation>();
-  const settle = (id: string, entry: LiveVoicePendingToolConfirmation, state: "running" | "done" | "failed" | "declined", key: string) => {
-    if (!getLiveActivity(id)) return;
-    upsertLiveActivity(id, { activity: "thread_send", state, title: { key, params: { thread: entry.threadTitle } } });
-  };
+  // Every proposal gets an id of its own. The provider's call id is reusable (after a reconnect, or by a
+  // provider that repeats itself), so it never names a card: a later call can then neither replace what an
+  // earlier card shows nor be mistaken for it when an earlier send finishes.
+  let proposalSerial = 0;
+  // The call ids this session already showed. It does not depend on what the transcript still holds.
+  const seenCalls = new Set<string>();
+  let seenSession = deps.session();
+  const settle = (id: string, entry: LiveVoicePendingToolConfirmation, state: "running" | "done" | "failed" | "declined", key: string) =>
+    settleLiveActivity(id, { activity: "thread_send", state, title: { key, params: { thread: entry.threadTitle } } });
   const decline = (id: string, reason: string, reply: boolean): boolean => {
     const entry = pending.get(id);
     if (!entry) return false;
@@ -425,9 +441,24 @@ export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApp
   };
   return {
     show(callId, card, entry, replyId) {
-      const id = "call:" + callId;
-      // A proposal is immutable: a second call with the same id never replaces what a card already shows.
-      if (getLiveActivity(id)) return;
+      const session = deps.session();
+      if (session !== seenSession) {
+        seenSession = session;
+        seenCalls.clear();
+      }
+      // A proposal is immutable: a second call with the same id is not a new proposal and changes no card.
+      if (seenCalls.has(callId)) return null;
+      seenCalls.add(callId);
+      if (seenCalls.size > MAX_SEEN_CALLS) {
+        const oldest = seenCalls.values().next().value;
+        if (oldest !== undefined) seenCalls.delete(oldest);
+      }
+      // A request whose card left the transcript can no longer be read, so it can no longer be approved.
+      for (const waiting of [...pending.keys()]) {
+        if (!getLiveActivity(waiting)) decline(waiting, "The request left the screen before the user confirmed.", false);
+      }
+      proposalSerial += 1;
+      const id = "call:" + proposalSerial + ":" + callId;
       upsertLiveActivity(id, {
         activity: card.activity,
         state: card.state,
@@ -439,6 +470,7 @@ export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApp
         ...(replyId && !entry ? { groupId: replyId } : {}),
       });
       if (entry) pending.set(id, entry);
+      return id;
     },
     async approve(id, revision) {
       const entry = pending.get(id);
@@ -455,7 +487,8 @@ export function createLiveToolApprovals(deps: LiveToolApprovalDeps): LiveToolApp
       const channel = deps.channel();
       settle(id, entry, "running", "liveVoiceOrb.sendingTo");
       const result = await deps.dispatchMessage(entry.threadId, entry.text);
-      // The card records what happened to the message while it is still on screen (a new session archived it).
+      // The card records what happened to the message wherever it is now: still live, or archived by a new
+      // session. Its id belongs to this proposal alone, so a later card can never be settled in its place.
       if (result.ok) settle(id, entry, "done", "liveVoiceOrb.sentTo");
       else settle(id, entry, "failed", result.code === "thread_not_found" ? "liveVoiceOrb.cardThreadNotFound" : "liveVoiceOrb.sendFailed");
       // The session or the bound thread may have changed while the message was sent: the tool result must not
