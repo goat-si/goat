@@ -779,13 +779,8 @@ async fn a_parked_board_wait_wakes_on_a_matching_post_and_after_a_restart() {
         );
     }
     let t = open_at(&path, None, 2).await;
-    // Handed over at start: a new input, or joined to the first wake when that one is still queued
-    // for the same board (it had not started its run before the crash). Either way one row waits.
     eventually("owed wake handed over at start", || {
-        let fold = t.host.store().fold(&member).unwrap();
-        let waiting = (fold.queued_inputs.iter()).filter(|q| q.text.starts_with("[board wake]"));
-        let logged = accepted(&t, &member, "board-wake:").len();
-        logged == 2 || (logged == 1 && waiting.count() == 1)
+        accepted(&t, &member, "board-wake:").len() == 2
     })
     .await;
     eventually("and confirmed", || {

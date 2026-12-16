@@ -40,11 +40,17 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
 - (lead) A board wake steer runs with steering_watch_wake, as PR watch wakes do. An engine
   RefusedUnowned becomes Declined, and the wake goes back to the queue instead of being dropped
   after the board confirmed it.
-- (lead) Coalescing: on a non-bot thread, a board wake that would be queued while a wake for the same
-  board still waits joins it: no new row, the existing input's ack is returned and the board
-  confirms the new wake. One board.read reads every new event of the board. The board is read from
-  the wake text (goat2_board::wake::wake_text_board), the only board reference a queued entry keeps
-  across a restart.
+- (lead) Coalescing: on a non-bot thread, a delivery wake (a board event addressed to the thread)
+  that arrives while a delivery wake for the same board is still queued joins that row: no new row,
+  the existing input's ack is returned, the board confirms the new wake, and the row is tried as a
+  steer at once. One board.read reads every new event of the board. The wake of a parked board.wait
+  (matched or timed out) keeps its own row, because its text tells that wait's own outcome. The board
+  is read from the wake text, the only board reference a queued entry keeps across a restart.
+- Code review (Codex gpt-6.1-terra, two rounds). Round 1 P1: a wait timeout could disappear into a
+  queued delivery row. Fixed, wait wakes never join. Round 1 P2: a declined steer plus a new wake made
+  two rows. Fixed, a waiting row is joined first. Round 2 P1: a matched wait could join a delivery row.
+  Fixed, only deliveries join. The note that a joined row names only its first event is accepted.
+  board.read returns every new event, which is the reason a board keeps one row.
 - (lead) Msg::BoardWake no longer carries the urgent flag, because steering no longer depends on it.
   The board still records urgency on its events and deliveries.
 - (lead) Ratchet: crates/goat2-host-core stays under its line budget by moving the pure
@@ -66,5 +72,6 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
 ## Open Gaps
 - A steer the engine accepts but the turn ends before reading follows the existing steer rules
   (Codex cancels unread steers and the host requeues them; other engines as for a person's steer).
-- A person who cancels a queued board wake row also drops the later wakes that joined it. The events
-  stay on the board and the next board.read returns them.
+- A person who cancels a queued board wake row also drops the later deliveries that joined it. The
+  events stay on the board and the next board.read returns them.
+- A joined row's text names its first event only. The agent reads the rest with board.read.

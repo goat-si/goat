@@ -447,10 +447,12 @@ mod board_wake_tests {
             .unwrap()
         };
         let a1 = "[board wake] Board brd_thr_a has event bev_1 for you. Read it with board.read.";
-        let a2 = "[board wake] Your board.wait on board brd_thr_a has a matching event after seq 3. Read it with board.read.";
+        let a2 = "[board wake] Board brd_thr_a has event bev_3 for you. Read it with board.read.";
+        let wait = "[board wake] Your board.wait on board brd_thr_a has a matching event after seq 3. Read it with board.read.";
         let b1 = "[board wake] Board brd_thr_b has event bev_2 for you. Read it with board.read.";
         assert!(same_board_wake(&queued(a1, InputSource::System), a2));
         assert!(!same_board_wake(&queued(a1, InputSource::System), b1));
+        assert!(!same_board_wake(&queued(a1, InputSource::System), wait));
         // A person's message that only looks like a wake is never joined.
         assert!(!same_board_wake(&queued(a1, InputSource::User), a2));
         assert!(!same_board_wake(&queued("hello", InputSource::System), a2));

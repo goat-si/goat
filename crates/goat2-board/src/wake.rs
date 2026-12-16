@@ -17,24 +17,24 @@ use crate::delivery::DeliveryIntent;
 pub const BOARD_WAKE_TEXT_PREFIX: &str = "[board wake] ";
 /// Starts the request id of every board wake input.
 pub const BOARD_WAKE_REQUEST_PREFIX: &str = "board-wake:";
-/// In the text of a wait's timeout wake ([BoardWake::timeout]) only.
-const WAIT_TIMED_OUT: &str = "timed out after seq";
+/// Starts a delivery wake's text after [BOARD_WAKE_TEXT_PREFIX] ([BoardWake::delivery]); the wake
+/// of a wait ([BoardWake::waiter], [BoardWake::timeout]) starts otherwise.
+const DELIVERY_TEXT: &str = "Board ";
 
-/// The board a board wake's text names (every wake text above names its board), so a wake still
-/// queued for a board is found from the queued entry alone, also after a restart.
-pub fn wake_text_board(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix(BOARD_WAKE_TEXT_PREFIX)?;
-    rest.split_whitespace()
-        .find(|word| word.starts_with(goat2_contracts::BOARD_ID_PREFIX))
+/// The board a delivery wake's text names, read from the queued entry alone (also after a restart).
+fn delivery_board(text: &str) -> Option<&str> {
+    let rest = (text.strip_prefix(BOARD_WAKE_TEXT_PREFIX)?).strip_prefix(DELIVERY_TEXT)?;
+    let board = rest.split_whitespace().next()?;
+    board
+        .starts_with(goat2_contracts::BOARD_ID_PREFIX)
+        .then_some(board)
 }
 
-/// Whether a wake with `text` may join `queued`, a wake still waiting for the same board: one
-/// `board.read` reads every new event of it. A timeout says no event came, so it never joins
-/// another wake and none joins it.
+/// Whether a delivery wake with this text may join a delivery wake still queued for the same board:
+/// one board.read reads every new event of the board, so the board keeps one such row. The wake of a
+/// wait (matched or timed out) tells that wait's own outcome, so it keeps its own row.
 pub fn wake_joins(queued: &str, text: &str) -> bool {
-    let timeout = |t: &str| t.contains(WAIT_TIMED_OUT);
-    let board = wake_text_board(queued);
-    !timeout(queued) && !timeout(text) && board.is_some() && board == wake_text_board(text)
+    delivery_board(queued).is_some_and(|board| delivery_board(text) == Some(board))
 }
 
 /// Internal policy; the parent policy wire format is unchanged.
@@ -216,7 +216,7 @@ impl BoardWake {
                 delivery.event_id, delivery.member_id
             ),
             text: format!(
-                "{BOARD_WAKE_TEXT_PREFIX}Board {board_id} has event {} for you. Read it with board.read.",
+                "{BOARD_WAKE_TEXT_PREFIX}{DELIVERY_TEXT}{board_id} has event {} for you. Read it with board.read.",
                 delivery.event_id
             ),
             urgent: delivery.urgent,
@@ -254,7 +254,7 @@ impl BoardWake {
     pub(crate) fn timeout(board: &BoardId, waiter: &BoardWaiterView, thread: &ThreadId) -> Self {
         Self {
             text: format!(
-                "{BOARD_WAKE_TEXT_PREFIX}Your board.wait on board {board} {WAIT_TIMED_OUT} {}. Read it with board.read.",
+                "{BOARD_WAKE_TEXT_PREFIX}Your board.wait on board {board} timed out after seq {}. Read it with board.read.",
                 waiter.after_seq
             ),
             confirm: WakeConfirm::Timeout(waiter.clone()),
@@ -319,7 +319,7 @@ mod wake_text_tests {
     use super::*;
 
     #[test]
-    fn every_wake_text_names_its_board() {
+    fn only_delivery_wakes_of_one_board_join() {
         let board = BoardId::for_owner(&ThreadId::new("thr_owner"));
         let thread = ThreadId::new("thr_member");
         let waiter: BoardWaiterView = serde_json::from_value(serde_json::json!({
@@ -333,32 +333,30 @@ mod wake_text_tests {
             thread_key: thread.clone(),
             urgent: false,
         };
-        let delivery = BoardWake::delivery(&board, &delivery);
+        let first = BoardWake::delivery(&board, &delivery);
+        let later = DeliveryIntent {
+            event_id: serde_json::from_value(serde_json::json!("bev_2")).unwrap(),
+            ..delivery.clone()
+        };
+        let later = BoardWake::delivery(&board, &later);
         let matched = BoardWake::waiter(&board, &waiter, &thread, None);
         let timeout = BoardWake::timeout(&board, &waiter, &thread);
-        for wake in [&delivery, &matched, &timeout] {
-            assert_eq!(
-                wake_text_board(&wake.text),
-                Some(board.as_str()),
-                "{}",
-                wake.text
-            );
+        assert_eq!(delivery_board(&first.text), Some(board.as_str()));
+        assert!(wake_joins(&first.text, &later.text));
+        // A wait's wake keeps its own row: it tells that the wait matched or timed out.
+        for wait in [&matched, &timeout] {
+            assert_eq!(delivery_board(&wait.text), None, "{}", wait.text);
+            assert!(!wake_joins(&first.text, &wait.text));
+            assert!(!wake_joins(&wait.text, &first.text));
+            assert!(!wake_joins(&wait.text, &wait.text));
         }
-        assert!(
-            timeout.text.contains("timed out after seq 4."),
-            "{}",
-            timeout.text
-        );
-        assert!(wake_joins(&delivery.text, &matched.text));
-        assert!(wake_joins(&matched.text, &delivery.text));
-        // A timeout keeps its own row: it says no event came.
-        assert!(!wake_joins(&delivery.text, &timeout.text));
-        assert!(!wake_joins(&timeout.text, &delivery.text));
         let other = BoardId::for_owner(&ThreadId::new("thr_other"));
-        let elsewhere = BoardWake::waiter(&other, &waiter, &thread, None);
-        assert!(!wake_joins(&delivery.text, &elsewhere.text));
-        assert!(!wake_joins("[board wake] nothing", "[board wake] nothing"));
-        assert_eq!(wake_text_board("Board brd_thr_owner has event"), None);
-        assert_eq!(wake_text_board("[board wake] no board named"), None);
+        let elsewhere = BoardWake::delivery(&other, &delivery);
+        assert!(!wake_joins(&first.text, &elsewhere.text));
+        assert!(!wake_joins("[board wake] Board x", "[board wake] Board x"));
+        assert!(!wake_joins(
+            "Board brd_a has event",
+            "Board brd_a has event"
+        ));
     }
 }
