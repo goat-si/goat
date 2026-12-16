@@ -152,6 +152,8 @@ export interface GoatBotPendingInput {
   readonly requestKey: string | null;
   /** A final rejection cannot be retried with this input's key. */
   readonly rejectionReason?: string;
+  /** Why the last retryable attempt failed, as one user-safe line. */
+  readonly failureReason?: string;
   /** Held while the bot could not take it: it sends by itself once the computer can take it again. */
   readonly waitingForConnection?: true;
 }
@@ -163,6 +165,8 @@ export type GoatBotDelivery =
       readonly state: "failed";
       readonly clientKey: string;
       readonly rejectionReason?: string;
+      /** Why the last retryable attempt failed, as one user-safe line. */
+      readonly failureReason?: string;
       /** Never sent (or retried): it goes by itself once the computer can take it again. */
       readonly waitingForConnection?: true;
     }
@@ -866,6 +870,7 @@ export function buildGoatBotTimeline(input: {
             ? {
                 state: "failed",
                 clientKey: entry.clientKey,
+                ...(entry.failureReason === undefined ? {} : { failureReason: entry.failureReason }),
                 ...(entry.rejectionReason === undefined
                   ? {}
                   : { rejectionReason: entry.rejectionReason }),

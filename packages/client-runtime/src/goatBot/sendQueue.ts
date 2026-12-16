@@ -3,6 +3,7 @@ import * as DateTime from "effect/DateTime";
 
 import type { GoatBotRef } from "./availability.ts";
 import { GOAT_BOT_NOT_ACCEPTED } from "./labels.ts";
+import { goatBotSendFailureReason } from "./sendFailure.ts";
 import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
 
 type EntryState = "queued" | "sending" | "accepted" | "failed";
@@ -34,6 +35,7 @@ interface Entry<A> {
   queuedOrder: number;
   requestKey: string | null;
   rejectionReason: string | null;
+  failureReason: string | null;
 }
 
 /**
@@ -224,6 +226,9 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       state: entry.state,
       requestKey: entry.requestKey,
       ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
+      ...(entry.state === "failed" && entry.rejectionReason === null && entry.failureReason !== null
+        ? { failureReason: entry.failureReason }
+        : {}),
       ...(entry.state === "failed" && entry.waiting ? { waitingForConnection: true as const } : {}),
     }));
     save();
@@ -306,6 +311,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             (result) => {
               next.state = result.rejected === undefined ? "accepted" : "failed";
               next.rejectionReason = result.rejected ?? null;
+              next.failureReason = null;
               next.requestKey = result.requestKey;
               if (result.rejected === undefined) rememberAccepted(next.clientKey);
               if (projectedKeys.has(result.requestKey) || projectedKeys.has(next.clientKey)) {
@@ -326,6 +332,8 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
                   next.rejectionReason = error.deliverableProblem.trim();
                 }
               }
+              next.failureReason =
+                next.rejectionReason === null ? goatBotSendFailureReason(error) : null;
             },
           )
           .finally(() => {
@@ -365,6 +373,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           queuedOrder: queuedOrder++,
           requestKey: null,
           rejectionReason: null,
+          failureReason: null,
         },
       ];
       options.onSubmit?.(clientKey, attachments);
@@ -376,6 +385,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       const entry = entries.find((candidate) => candidate.clientKey === clientKey);
       if (entry?.state !== "failed" || entry.rejectionReason !== null) return;
       entry.state = "queued";
+      entry.failureReason = null;
       entry.waiting = false;
       entry.queuedOrder = queuedOrder++;
       changed();
@@ -387,6 +397,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       for (const entry of [...entries].sort((a, b) => a.queuedOrder - b.queuedOrder)) {
         if (entry.state !== "failed" || !entry.waiting || entry.rejectionReason !== null) continue;
         entry.state = "queued";
+        entry.failureReason = null;
         entry.waiting = false;
         entry.queuedOrder = queuedOrder++;
         resumed = true;
@@ -426,6 +437,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           stored: record.status,
           queuedOrder: queuedOrder++,
           requestKey: null,
+          failureReason: null,
           rejectionReason:
             record.status === "rejected" ? (record.rejectionReason ?? GOAT_BOT_NOT_ACCEPTED) : null,
         });

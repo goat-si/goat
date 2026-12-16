@@ -60,3 +60,5 @@ export * from "./templateDraft.ts";
 export * from "./templateSetup.ts";
 
 export { chooseThreadFollow, threadFollowSupported } from "./threadFollow.ts";
+
+export * from "./sendFailure.ts";
