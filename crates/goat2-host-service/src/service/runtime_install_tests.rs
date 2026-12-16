@@ -1716,3 +1716,45 @@ fn parsed_next_candidate_keeps_installer_facts_and_shadows_broken_path() {
     assert_eq!(row.shadowed, ["/a/codex"]);
     assert!(matches!(row.kind, InstallKind::NpmGlobal { .. }));
 }
+
+/// macmini-cf 2026-12-16: Vite+ keeps its tools under the XDG data folder
+/// (`~/.local/share/vite-plus/`), its globals in its own Node's npm-shaped `js_runtime` prefix
+/// (tracked in `vite-plus/bins/<tool>.json`). That is Vite+'s install, never a plain npm global.
+#[test]
+fn vite_plus_under_the_xdg_data_folder_is_managed_by_vite_plus() {
+    let prefix = "/u/.local/share/vite-plus/js_runtime/node/26.14.0";
+    refused_by(
+        posix(
+            "codex",
+            &format!("{prefix}/lib/node_modules/@openai/codex/bin/codex.js"),
+            Some(prefix),
+        ),
+        "Vite+",
+    );
+    refused_by(
+        posix(
+            "pi",
+            &format!("{prefix}/lib/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"),
+            Some(prefix),
+        ),
+        "Vite+",
+    );
+    refused_by(
+        posix("codex", "/u/.local/share/vite-plus/bin/codex", None),
+        "Vite+",
+    );
+}
+
+/// lidge: the refusal says who cannot write the prefix (this user), not the runtime.
+#[test]
+fn an_unwritable_prefix_refusal_names_this_user() {
+    let facts = parse_probe(
+        "CAND\tcodex\tpath\t/usr/bin/codex\t/usr/lib/node_modules/@openai/codex/bin/codex.js\t0.177.0\nNPM\t/usr/bin/codex\t/usr\t1\t/usr\t/usr/bin/npm\t0\n",
+    );
+    let row = installs(&facts)
+        .into_iter()
+        .find(|r| r.runtime == "codex")
+        .unwrap();
+    let why = row.refusal().unwrap();
+    assert!(why.contains("this user cannot write /usr"), "{why}");
+}

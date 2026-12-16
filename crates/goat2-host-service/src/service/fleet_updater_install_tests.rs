@@ -1753,3 +1753,30 @@ async fn a_server_updater_claimed_by_another_test_does_not_refuse_fixture_update
     drop(claim);
     applied.unwrap();
 }
+
+/// jun's MacBook Pro 2026-12-16: the Vite+ `pi` (deprecated @mariozechner/pi-coding-agent 0.73.1)
+/// exits 0 and prints its version on stderr only. Its version is read there when stdout is empty,
+/// before and after an update; a warning beside a version on stdout still never counts (#4769).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_version_printed_only_on_stderr_is_read_before_and_after_an_update() {
+    let m = Machine::new();
+    let agy = m.home.join(".local/bin/agy");
+    let state = agy.with_extension("version");
+    std::fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    std::fs::write(&state, "1.5.22\n").unwrap();
+    exe(
+        &agy,
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{s}' >&2; exit 0; fi\n[ \"$1\" = update ] || exit 1\nprintf '%s\\n' 1.5.24 > '{s}'\n",
+            s = state.display()
+        ),
+    );
+    m.record(&[agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
+    let outcome = live.apply_runtime_update(&local(), row).await.unwrap();
+    assert_eq!(outcome.to_version.as_deref(), Some("1.5.24"));
+}
