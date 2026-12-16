@@ -67,6 +67,22 @@ New and updated tests:
 
 Gate results on the final head are listed in the PR.
 
+## Review
+
+Codex `gpt-6.1-terra` (high) reviewed `db68da6558` locally in one round with no P0 or P1 findings.
+It confirmed that `admits_start` matches the base boolean, that reasons are allowlisted, and that no
+test uses a fixed sleep for a fake child.
+
+Its P2, left for a follow-up as the review rules allow: the retry timer is armed only when the
+message armed no other timer. A sessionless actor's `evict` (`spawn.rs`) then replaces it with
+`actor_idle_retention` while the queue keeps the actor busy, and `reclaim_idle_engine` can choose a
+later deadline. So the effective retry cadence is the actor's idle cadence (60 s by default,
+at most the reclaim delay), and the backoff spacing works as a minimum rather than an exact
+schedule. The queue still drains on the next tick in every case. Keeping the earliest of the
+retry, reclaim and eviction deadlines under one generation, with a test through the full mailbox
+loop, is the follow-up. The reviewer also noted that GOAT 1 sweeps every queued thread from the
+store (`resumeQueuedRuns`), while this slice keeps a timer per actor.
+
 NOT RUN: an actor-level red run of the timer re-arm on the base tree (only the kit test was run red),
 Windows smoke, live reproduction on the reporter's host, and the opt-in CI suites (the owner asked
 for fast CI only during the `20261216.2` freeze).
