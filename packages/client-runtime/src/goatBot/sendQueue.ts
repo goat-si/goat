@@ -3,8 +3,19 @@ import * as DateTime from "effect/DateTime";
 
 import type { GoatBotRef } from "./availability.ts";
 import { GOAT_BOT_NOT_ACCEPTED } from "./labels.ts";
-import { goatBotSendFailureReason } from "./sendFailure.ts";
 import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
+
+export type GoatBotSendFailureCategory = "connection" | "preparing" | "provider" | "rejected" | "unknown_delivery";
+
+/** Only locally assigned, closed categories can become visible text. */
+export function goatBotSendFailureReason(error: unknown): GoatBotSendFailureCategory | null {
+  if (typeof error !== "object" || error === null || !("sendFailureCategory" in error)) return null;
+  switch (error.sendFailureCategory) {
+    case "connection": case "preparing": case "provider": case "rejected": case "unknown_delivery":
+      return error.sendFailureCategory;
+    default: return null;
+  }
+}
 
 type EntryState = "queued" | "sending" | "accepted" | "failed";
 
@@ -35,7 +46,7 @@ interface Entry<A> {
   queuedOrder: number;
   requestKey: string | null;
   rejectionReason: string | null;
-  failureReason: string | null;
+  failureReason: GoatBotSendFailureCategory | null;
 }
 
 /**

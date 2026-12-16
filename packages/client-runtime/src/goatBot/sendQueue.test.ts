@@ -44,7 +44,7 @@ describe("createGoatBotSendQueue", () => {
     let attempt = 0;
     const queue = createGoatBotSendQueue({
       send: async () => {
-        if (attempt++ === 0) throw new Error("Pool is preparing");
+        if (attempt++ === 0) throw { sendFailureCategory: "preparing" };
         throw { attachmentProblem: "expired", message: "private detail" };
       },
       canDispatch: () => true,
@@ -53,7 +53,7 @@ describe("createGoatBotSendQueue", () => {
       persist: async (records) => { saves.push(records as unknown as ReadonlyArray<Record<string, unknown>>); },
     });
     const key = queue.submit("hello", bot);
-    await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ failureReason: "Pool is preparing" }));
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ failureReason: "preparing" }));
     expect(saves.flat().every((record) => !("failureReason" in record))).toBe(true);
     queue.retry(key);
     await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ rejectionReason: "Attachment expired. Please re-attach the file." }));
@@ -64,8 +64,8 @@ describe("createGoatBotSendQueue", () => {
   it("retains a retryable reason until retry starts", async () => {
     const { queue, calls } = setup();
     const key = queue.submit("hello", bot);
-    calls[0]!.reply.reject(new Error("Pool is preparing"));
-    await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ state: "failed", failureReason: "Pool is preparing" }));
+    calls[0]!.reply.reject({ sendFailureCategory: "preparing" });
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ state: "failed", failureReason: "preparing" }));
     queue.retry(key);
     expect(queue.pendingInputs()[0]).not.toHaveProperty("failureReason");
   });

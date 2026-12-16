@@ -11,6 +11,7 @@ import type {
 import { couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder } from "@goat2/client";
 import * as DateTime from "effect/DateTime";
 
+import type { GoatBotSendFailureCategory } from "./sendQueue.ts";
 import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@goat2/shared/toolOutput";
 import { goatBotArtifactOfItem, type GoatBotArtifactReference } from "./artifactCalls.ts";
@@ -152,8 +153,8 @@ export interface GoatBotPendingInput {
   readonly requestKey: string | null;
   /** A final rejection cannot be retried with this input's key. */
   readonly rejectionReason?: string;
-  /** Why the last retryable attempt failed, as one user-safe line. */
-  readonly failureReason?: string;
+  /** Safe category of the last retryable attempt failure. */
+  readonly failureReason?: GoatBotSendFailureCategory;
   /** Held while the bot could not take it: it sends by itself once the computer can take it again. */
   readonly waitingForConnection?: true;
 }
@@ -165,8 +166,8 @@ export type GoatBotDelivery =
       readonly state: "failed";
       readonly clientKey: string;
       readonly rejectionReason?: string;
-      /** Why the last retryable attempt failed, as one user-safe line. */
-      readonly failureReason?: string;
+      /** Safe category of the last retryable attempt failure. */
+      readonly failureReason?: GoatBotSendFailureCategory;
       /** Never sent (or retried): it goes by itself once the computer can take it again. */
       readonly waitingForConnection?: true;
     }

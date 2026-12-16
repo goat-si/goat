@@ -1,5 +1,4 @@
 import {
-  GOAT_BOT_CONNECTION_LOST,
   GOAT_BOT_NOT_ACCEPTED,
   goatBotChoiceLetter,
   goatBotReceiptLabel,
@@ -270,10 +269,17 @@ export function GoatBotPersonCaption(props: {
       delivery.waitingForConnection === true &&
       delivery.rejectionReason === undefined &&
       !props.canSend;
-    const reason = !waiting && delivery.rejectionReason === undefined && delivery.failureReason
-      ? delivery.failureReason === GOAT_BOT_CONNECTION_LOST
-        ? gt("Lost connection to the computer.")
-        : delivery.failureReason
+    const reason = !waiting && delivery.rejectionReason === undefined
+      ? (() => {
+          switch (delivery.failureReason) {
+            case "connection": return gt("Lost connection to the computer.");
+            case "preparing": return gt("The bot is still getting ready.");
+            case "provider": return gt("The provider is unavailable.");
+            case "rejected": return gt("The computer rejected the message.");
+            case "unknown_delivery": return gt("Could not confirm delivery.");
+            default: return null;
+          }
+        })()
       : null;
     return (
       <View className="items-end gap-y-0.5">

@@ -1,47 +1,29 @@
 // @vitest-environment jsdom
 import "./goatBotScreenTestHarness";
-import { GOAT_BOT_CONNECTION_LOST, goatBotSendFailureReason } from "@goat2/client-runtime/goatBot";
 import { expect, it } from "vite-plus/test";
 import { SafeGTContext, fallbackTranslate } from "../../i18n/safeGT";
 import { render } from "./goatBotScreenTestHarness";
 import { GoatBotPersonCaption } from "./GoatBotMessageParts";
 
-it("shows a safe failure reason under the actions, and omits absent or unsafe reasons", async () => {
-  for (const [input, expected] of [
-    ["Pool is preparing", "Pool is preparing"],
-    ["Token sk-123", "Token [redacted]"],
-    ["at run (file:1:2)", null],
-    ["", null],
+it("localizes each closed category in one line and omits unknown reasons", async () => {
+  for (const [reason, source] of [
+    ["connection", "Lost connection to the computer."],
+    ["preparing", "The bot is still getting ready."],
+    ["provider", "The provider is unavailable."],
+    ["rejected", "The computer rejected the message."],
+    ["unknown_delivery", "Could not confirm delivery."],
+    ["private secret", null],
+    [undefined, null],
   ] as const) {
-    const reason = goatBotSendFailureReason(input);
-    const row = {
-      text: "hello",
-      delivery: { state: "failed", clientKey: "k", ...(reason ? { failureReason: reason } : {}) },
-    } as never;
+    const row = { text: "hello", delivery: { state: "failed", clientKey: "k", failureReason: reason } } as never;
     const view = await render(
-      <GoatBotPersonCaption row={row} botName="Scout" canSend onRetry={() => {}} />,
+      <SafeGTContext value={(text, options) => text === source ? `translated: ${text}` : fallbackTranslate(text, options)}>
+        <GoatBotPersonCaption row={row} botName="Scout" canSend onRetry={() => {}} />
+      </SafeGTContext>,
     );
     const caption = view.container.querySelector('[aria-label^="Reason:"]');
-    expect(caption?.textContent ?? null).toBe(expected);
-    expect(view.container.textContent).not.toContain("sk-123");
+    expect(caption?.textContent ?? null).toBe(source ? `translated: ${source}` : null);
+    expect(view.container.textContent).not.toContain("private secret");
     await view.unmount();
   }
-});
-
-it("localizes connection loss", async () => {
-  const row = {
-    text: "hello",
-    delivery: { state: "failed", clientKey: "k", failureReason: GOAT_BOT_CONNECTION_LOST },
-  } as never;
-  const view = await render(
-    <SafeGTContext
-      value={(source, options) =>
-        source === GOAT_BOT_CONNECTION_LOST ? "연결이 끊겼어요" : fallbackTranslate(source, options)
-      }
-    >
-      <GoatBotPersonCaption row={row} botName="Scout" canSend onRetry={() => {}} />
-    </SafeGTContext>,
-  );
-  expect(view.container.textContent).toContain("연결이 끊겼어요");
-  await view.unmount();
 });
