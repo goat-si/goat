@@ -1,5 +1,6 @@
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import type { TextProps } from "react-native";
 import type { GoatBotActivity, GoatBotRow } from "@goat2/client-runtime/goatBot";
 import { vi } from "vite-plus/test";
 
@@ -514,19 +515,15 @@ vi.mock("react-native", () => ({
       </div>
     );
   },
-  Text: ({
-    children,
-    style,
-    className,
-    accessibilityLabel,
-  }: {
-    children?: ReactNode;
-    style?: unknown;
-    className?: string;
-    accessibilityLabel?: string;
-  }) => (
-    <span data-style={JSON.stringify(style)} data-class={className} aria-label={accessibilityLabel}>
-      {children}
+  Text: (props: TextProps & { className?: string }) => (
+    <span
+      data-style={JSON.stringify(props.style)}
+      data-class={props.className}
+      aria-label={props.accessibilityLabel}
+      data-lines={props.numberOfLines}
+      data-ellipsis={props.ellipsizeMode}
+    >
+      {props.children}
     </span>
   ),
   Pressable: ({

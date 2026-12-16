@@ -608,14 +608,16 @@ it("retains only a verified direct answer for display and never prunes from pend
   expect(chat.listedBots).toEqual([]);
   state.bots = [...full];
   await draw();
-  expect(value.bots).toEqual([]);
-  expect(value.rosterPending).toBe(true);
+  expect(value.bots.map((row) => row.profile)).toEqual(full);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.isRosterCurrent()).toBe(false);
   state.refreshed = false;
   state.bots = full.slice(0, 1);
   await draw();
-  expect(value.bots).toEqual([]);
+  expect(value.bots.map((row) => row.profile)).toEqual(full);
   expect(value.listedBots).toBeNull();
-  expect(value.rosterPending).toBe(true);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.isRosterCurrent()).toBe(false);
   expect(chat.main).toBeNull();
   expect(mobileGoatBotMemberActive(env, "scout-chat")).toBe(true);
   state.poolRoute = { ...route, owner: { ...owner, rosterRevision: "2", roster: { "origin/goat": "main" } } };
@@ -917,4 +919,73 @@ it("keeps the member composer mounted while polling the same Hub, then drops it 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("shows the same Pool owner's last verified bots after remount while its read is pending", async () => {
+  const env = EnvironmentId.make("env");
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.poolRoute = { environmentId: env, sourceId: env, owner: {
+    clusterId: "fleet", nodeId: env, generation: "1", rosterRevision: "1", roster: { root: "main" },
+  } };
+  state.bots = [{ botId: "main", name: "Main", role: "main", environmentId: env,
+    state: "active", sessionThreadId: "main-chat" }];
+  const registry = AtomRegistry.make();
+  const view = () => <RegistryContext.Provider value={registry}><Probe /></RegistryContext.Provider>;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  await act(async () => root?.unmount());
+  state.refreshed = true;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.isRosterCurrent()).toBe(false);
+  const original = state.poolRoute as { environmentId: string; sourceId: string; owner: Record<string, unknown> };
+  state.poolRoute = { ...original, owner: { ...original.owner, clusterId: "other" } };
+  await act(async () => root?.render(view()));
+  expect(value.bots).toEqual([]);
+  state.poolRoute = { ...original, owner: { ...original.owner, nodeId: "other" } };
+  await act(async () => root?.render(view()));
+  expect(value.bots).toEqual([]);
+  state.poolRoute = original;
+  state.refreshed = false;
+  state.failed = true;
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["Main"]);
+  expect(value.displayOnlyRefresh).toBe(true);
+});
+
+it("shows an honest roster failure instead of a channel delivery failure", async () => {
+  state.capabilities = { goatBotProfiles: true };
+  state.failed = true;
+  state.cause = { reason: "delivery_failed", rosterProblem: "timeout" };
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(<Probe />));
+  expect(value.error).toBe("Bots did not answer in time.");
+  expect(value.error).not.toBe("Could not deliver the channel message.");
+});
+
+it("keeps the verified Pool roster through a partial answer and its retry", async () => {
+  const env = EnvironmentId.make("env");
+  state.capabilities = { goatBotProfiles: true, goatBotMembers: true };
+  state.poolRoute = { environmentId: env, sourceId: env, owner: {
+    clusterId: "fleet", nodeId: env, generation: "1", rosterRevision: "1",
+    roster: { root: "main", reviewer: "member" },
+  } };
+  state.bots = ["main", "member"].map((role) => ({ botId: role, name: role, role,
+    environmentId: env, state: "active", sessionThreadId: role + "-chat" }));
+  const registry = AtomRegistry.make();
+  const view = () => <RegistryContext.Provider value={registry}><Probe /></RegistryContext.Provider>;
+  root = createRoot(document.createElement("div"));
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["main", "member"]);
+  state.bots = state.bots.slice(0, 1);
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["main", "member"]);
+  expect(value.displayOnlyRefresh).toBe(true);
+  expect(value.isRosterCurrent()).toBe(false);
+  state.refreshed = true;
+  await act(async () => root?.render(view()));
+  expect(value.bots.map(row => row.profile?.name)).toEqual(["main", "member"]);
 });

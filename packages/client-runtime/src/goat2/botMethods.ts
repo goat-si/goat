@@ -60,6 +60,22 @@ import {
   Goat2WireError,
 } from "./wire.ts";
 
+export class BotRosterError extends ChannelGatewayError {
+  readonly rosterProblem: "timeout" | "syncing" | "unreachable" | "unavailable";
+  constructor(rosterProblem: "timeout" | "syncing" | "unreachable" | "unavailable") {
+    super({ reason: rosterProblem === "unreachable" ? "adapter_unavailable" : "delivery_failed" });
+    this.rosterProblem = rosterProblem;
+  }
+  override get message(): string {
+    switch (this.rosterProblem) {
+      case "timeout": return "The bot roster did not answer in time.";
+      case "syncing": return "The bot roster is still syncing.";
+      case "unreachable": return "Could not reach the bot roster.";
+      case "unavailable": return "Could not load the bot roster.";
+    }
+  }
+}
+
 const DEFAULT_FACE_COLOR = "#64748B";
 const HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
 const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
@@ -115,6 +131,7 @@ class HubRoster {
   observeRefusal(frame: HostFrame | null) {
     if (frame?.type !== "error" || !denied(frame.code)) return;
     Deferred.doneUnsafe(this.refusal, Effect.void);
+    this.invalidatePreview();
     this.invalidateRetry();
     for (const wake of this.waiters) wake();
   }
@@ -223,9 +240,49 @@ class HubRoster {
     return { answer, cards };
   }
 
+  // A display snapshot never settles a list request. Compute only while a reader
+  // needs it, after ingress and the shell have both applied a profile.
+  private readonly previewListeners = new Set<() => void>();
+  private previewValue: { owner: PoolOwner; bots: readonly V1BotProfile[] } | null = null;
+
+  private invalidatePreview() {
+    this.previewValue = null;
+    for (const listener of this.previewListeners) listener();
+  }
+
+  preview(environmentId: string, bots: ReadonlyMap<string, Goat2BotProfile>) {
+    return {
+      subscribe: (listener: () => void) => {
+        this.previewListeners.add(listener);
+        return () => { this.previewListeners.delete(listener); };
+      },
+      getSnapshot: () => {
+        const { current, owner } = this;
+        if (!owner || owner.nodeId !== environmentId || this.refused || !current ||
+            current.closed || current.retired?.() || current.pending) return null;
+        if (this.previewValue) return this.previewValue;
+        const rows: V1BotProfile[] = [];
+        for (const id of this.ids) {
+          const bot = current.rows.get(id);
+          if (!bot || bots.get(id) !== bot || (!current.live && !current.early.has(bot)) ||
+            bot.archivedAt !== undefined || !localThread(bot.sessionThreadId) ||
+            (bot.role !== "main" && bot.role !== "member")) continue;
+          try {
+            rows.push(toV1BotProfile(bot, environmentId));
+          } catch {
+            // A malformed profile cannot be shown or establish membership.
+          }
+        }
+        this.previewValue = { owner, bots: rows };
+        return this.previewValue;
+      },
+    };
+  }
+
   private notify() {
+    this.invalidatePreview();
     const current = this.current;
-    if (!current || (!current.pending && (current.live || current.rows.size === this.ids.length))) {
+    if (!current || (!current.pending && (current.live || this.ids.every(id => current.rows.has(id))))) {
       for (const wake of this.waiters) wake();
     }
   }
@@ -236,7 +293,7 @@ class HubRoster {
     // advertised a pool, a missing owner is status loss, never a legacy fallback.
     const legacy = answer.live && this.legacy;
     if (!legacy && (!this.owner || !sameOwner(this.owner, expected) ||
-      answer.rows.size !== this.ids.length)) return;
+      !this.ids.every(id => answer.rows.has(id)))) return;
     const result: Goat2BotProfile[] = [];
     const sessions = new Set<string>();
     let mains = 0;
@@ -311,6 +368,11 @@ function notifyBotListeners(store: BotStoreState, rosterChanged = true): void {
 }
 
 export const goat2HubRoster = (wire: Goat2Wire) => botStoreFor(wire).hub;
+
+export function goat2BotPreview(wire: Goat2Wire, environmentId: string) {
+  const { hub, bots } = botStoreFor(wire);
+  return hub.preview(environmentId, bots);
+}
 
 export function beginGoat2BotsSync(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
@@ -695,13 +757,26 @@ export function readGoat2BotRoster(
     if (!owner || owner.nodeId === hello.environmentId) {
       yield* ensureGoat2BotsSnapshot(wire, snapshotWaitMs);
       const current = owner && currentRefreshedRoster(wire, owner);
-      if (current === null) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+      if (current === null) return yield* Effect.fail(new BotRosterError("syncing"));
       return current ?? getGoat2CachedBots(wire);
     }
     const { nodeId } = owner;
-    const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } });
+    // Other traffic can keep the relay alive after the Hub has stopped responding.
+    // Interrupt this read on expiry so a late reply cannot settle a subsequent request.
+    const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } }).pipe(
+      // Closing during this read cannot make the outcome of a later send ambiguous.
+      Effect.mapError(error => {
+        if (error instanceof Goat2ResultUnknownError || error instanceof Goat2WireClosedError ||
+            error instanceof Goat2WireError) return new BotRosterError("unreachable");
+        return denied(error.code) ? new ChannelGatewayError({ reason: "forbidden" }) : new BotRosterError("unavailable");
+      }),
+      Effect.timeoutOrElse({
+        duration: snapshotWaitMs ?? DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+        orElse: () => Effect.fail(new BotRosterError("timeout")),
+      }),
+    );
     if (!Array.isArray(value?.bots)) {
-      return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+      return yield* Effect.fail(new BotRosterError("unavailable"));
     }
     // Use the runtime's existing machine-scoped identity for history, live streams and input.
     return value.bots.map((bot): Goat2BotProfile => ({
@@ -835,7 +910,9 @@ function directHubList(
       if (!store.shellSubscribers) {
         if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
         const result = answer?.live && read(answer);
-        if (!result) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+        if (!result) return yield* Effect.fail(new BotRosterError(
+          (yield* Clock.currentTimeMillis) >= deadline ? "timeout" : "syncing",
+        ));
         return { bots: sortBotsMainFirst(result) };
       }
     }
@@ -863,7 +940,9 @@ function directHubList(
         ));
         if (hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
         if (!attempt.early && hub.retryFor(wire, owner) === attempt) {
-          return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+          return yield* Effect.fail(new BotRosterError(
+            (yield* Clock.currentTimeMillis) >= deadline ? "timeout" : "syncing",
+          ));
         }
         // A live change or the replacement invalidated this attempt, or an early attempt
         // failed. Wait only on the original shell's application path, within the same deadline.
@@ -885,7 +964,7 @@ function directHubList(
       if (left?.early && !left.readers) hub.invalidateRetry();
       hub.retryFor(wire, owner, "after-timeout");
     }
-    return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    return yield* Effect.fail(new BotRosterError("timeout"));
   });
 }
 
@@ -915,14 +994,19 @@ export function listGoat2Bots(
     }
     if (store.hub.refused) return yield* Effect.fail(new ChannelGatewayError({ reason: "forbidden" }));
     if (!input.expectedPoolOwner && !store.snapshotReady) {
-      return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+      return yield* Effect.fail(new BotRosterError("timeout"));
     }
     const projected = yield* Effect.try({
       try: () => bots.map(bot => toV1BotProfile(bot, hello.environmentId)),
       catch: mapBotError,
     });
     return { bots: sortBotsMainFirst(projected) };
-  }).pipe(Effect.mapError(mapBotError));
+  }).pipe(Effect.mapError(error => {
+    if (error instanceof Goat2WireClosedError || error instanceof Goat2WireError) return new BotRosterError("unreachable");
+    const mapped = mapBotError(error);
+    return mapped.reason === "delivery_failed" && !(mapped instanceof BotRosterError)
+      ? new BotRosterError("unavailable") : mapped;
+  }));
 }
 
 export function createGoat2Bot(

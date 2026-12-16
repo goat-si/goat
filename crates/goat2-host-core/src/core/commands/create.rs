@@ -71,19 +71,16 @@ where
     F: FnOnce(oneshot::Sender<Result<T, Refusal>>) -> Msg,
 {
     let (tx, rx) = oneshot::channel();
-    // Inside an MCP call of the Pool's main bot (GOAT2_POOL=1) the message carries the call's
-    // brain deadline to the actor, which checks it when it takes the message and right before
-    // its effect.
+    // The actor rechecks the MCP brain deadline at dequeue and before the effect.
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
-    let (msg, receipt) = if host.is_bot_conversation(id) {
+    // A UI send acknowledges the actor's durable acceptance, not the end of its turn.
+    let msg = make(tx);
+    let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && host.is_bot_conversation(id) {
         let (done, receipt) = oneshot::channel();
         let outer = crate::bot::runtime::BotWrite::current(host);
-        (
-            Msg::BotReceipt(done, outer, Box::new(make(tx))),
-            Some(receipt),
-        )
+        (Msg::BotReceipt(done, outer, Box::new(msg)), Some(receipt))
     } else {
-        (make(tx), None)
+        (msg, None)
     };
     let msg = with_call_deadline(msg);
     if !host.enqueue_actor(id, msg) {
@@ -93,13 +90,10 @@ where
         ));
     }
     Ok(async move {
-        let answer = rx.await.unwrap_or_else(|_| {
-            Err(match deadline {
-                // Dropped unanswered: the actor took it after the deadline.
-                Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
-                _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
-            })
-        })?;
+        let answer = rx.await.map_err(|_| match deadline {
+            Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
+            _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
+        })??;
         if let Some(receipt) = receipt {
             receipt
                 .await

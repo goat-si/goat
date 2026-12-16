@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import { queuedRunEditBlockedReason } from "@goat2/client/queued-run-edit";
 import { makeQueuedRunsAtom } from "@goat2/client-runtime/queued-run-edit";
@@ -115,6 +116,7 @@ export function useThreadQueuedCount(target: QueueTarget | null) {
 }
 
 export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
+  const gt = useSafeGT();
   const { layout } = useAdaptiveWorkspaceLayout();
   const target = route.params;
   const navigation = useNavigation();
@@ -128,6 +130,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     openQuestionCount: pendingRequests?.userInputs.length ?? 0,
   });
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun, "reorder queued message");
+  const reorderForSend = useAtomCommand(threadEnvironment.reorderQueuedRun, { reportFailure: false });
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, { reportFailure: false });
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, "remove queued message");
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, { reportFailure: false });
@@ -195,6 +198,20 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     setBusyRunId(null);
   };
 
+  // GOAT 2 resume_queue starts the held queue from its head and takes no run (a runId becomes
+  // queued-run.start, which GOAT 2 hosts refuse), so a later message moves to the head first.
+  const sendQueuedNow = async (runId: RunId, index: number) => {
+    const head = queuedRuns[0]?.run.id;
+    if (index > 0 && head !== undefined) {
+      const moved = await reorderForSend({
+        ...target,
+        input: { threadId: target.threadId, runId, beforeRunId: head },
+      });
+      if (moved._tag === "Failure") return moved;
+    }
+    return resume({ ...target, input: { threadId: target.threadId } });
+  };
+
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current) return;
     const index = queuedRuns.findIndex(({ run }) => run.id === runId);
@@ -240,7 +257,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       action === "remove"
         ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
         : workflow?.canSendNow
-          ? await resume({ ...target, input: { threadId: target.threadId, runId } })
+          ? await sendQueuedNow(runId, index)
           : workflow?.activeRun && workflow.canPromoteToSteer
             ? await promote({
                 ...target,
@@ -254,11 +271,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     busyRef.current = false;
     setBusyRunId(null);
     if (action === "steer" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        "Could not send queued message",
-        error instanceof Error ? error.message : "Try again.",
-      );
+      Dialog.alert(gt("Could not send the queued message"), gt("Try again."));
     }
   };
 
@@ -455,7 +468,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                         ? [
                             {
                               id: "steer",
-                              title: workflow?.canSendNow ? "Send now" : "Steer now",
+                              title: workflow?.canSendNow ? gt("Send now") : gt("Steer now"),
                               attributes: { disabled: !controls.canSend },
                               image: Platform.OS === "ios" ? "arrow.turn.left.up" : "arrow_upward",
                             },
@@ -526,8 +539,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                       accessibilityRole="button"
                       accessibilityLabel={
                         workflow?.canSendNow
-                          ? `Send message ${index + 1} now`
-                          : `Steer with message ${index + 1} now`
+                          ? gt("Send message {position} now", { position: index + 1 })
+                          : gt("Steer with message {position} now", { position: index + 1 })
                       }
                       disabled={!controls.canSend}
                       onPress={() => void act(run.id, "steer")}
@@ -540,7 +553,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           tintColorClassName="accent-primary-foreground"
                         />
                         <Text className="font-goat-medium text-sm text-primary-foreground">
-                          {workflow?.canSendNow ? "Send now" : "Steer"}
+                          {workflow?.canSendNow ? gt("Send now") : gt("Steer")}
                         </Text>
                       </View>
                     </Pressable>

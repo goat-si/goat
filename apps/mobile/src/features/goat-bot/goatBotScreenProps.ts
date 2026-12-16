@@ -33,6 +33,7 @@ export interface GoatBotScreenProps {
   readonly rosterBots?: ReadonlyArray<BotProfile> | undefined;
   readonly templateRetry?: ReactNode;
   /** Stops the bot's running turn, for Switch now on a provider switch that waits for it. */
+  readonly onSendQueuedNow?: import("./GoatBotQueuedSendNow").SendQueuedBotMessage;
   readonly onStopBotTurn?: import("./GoatBotDeferredSwitch").StopBotTurn;
   /** Restores a deleted member, or why not now; absent when this person may not manage bots. */
   readonly onRestoreMember?: MobileRestoreMember | undefined;

@@ -692,6 +692,7 @@ struct Actor {
     permit_generation: u64,
     pgen: u64,
     held: bool,
+    stranded: goat2_host_kit::stranded_queue::StrandedQueue,
     auth_held: bool,
     fork_holds: std::collections::HashSet<String>,
     /// Wait-mode children with live waiters stopped when this parent's run stopped: maps child

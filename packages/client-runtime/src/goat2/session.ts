@@ -70,7 +70,7 @@ import {
   ConnectionTransientError,
   type PreparedConnection,
 } from "../connection/model.ts";
-import { goat2HubRoster, registerGoat2BotMethods } from "./botMethods.ts";
+import { goat2BotPreview, goat2HubRoster, registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2BotChannelMethods } from "./botChannelMethods.ts";
 import { registerGoat2BotModelPolicyMethods } from "./botModelPolicyMethods.ts";
 import { registerGoat2PoolBrainMethods } from "./poolBrainMethods.ts";
@@ -960,6 +960,7 @@ export const goat2Methods: Record<
 /** A socket can finish authentication and receive status while it is still a candidate.
  * Only the supervisor publishes a session. Probes never have an observer. */
 export interface PenSessionObserver {
+  botPreview?(preview: ReturnType<typeof goat2BotPreview>): void;
   identified(environmentId: string, scopes: readonly string[] | undefined): void;
   status(frame: Extract<HostFrame, { type: "host_status" }> | null): void;
   apply(): void;
@@ -1080,7 +1081,10 @@ export const makeGoat2RpcSession = (
             )
           : Effect.succeed(h),
       ),
-      Effect.tap((hello) => Effect.sync(() => observer?.identified(hello.environmentId, hello.scopes))),
+      Effect.tap((hello) => Effect.sync(() => {
+        observer?.identified(hello.environmentId, hello.scopes);
+        observer?.botPreview?.(goat2BotPreview(wire, hello.environmentId));
+      })),
       Effect.cached,
     );
     const sessionScope = yield* Scope.Scope;

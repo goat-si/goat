@@ -115,6 +115,7 @@
 //! - `GOAT_ACP_SET_CONFIG_BARE=1` (GOAT 2): `session/set_config_option` applies the value and
 //!   answers `{}` without the options, as a switch that landed without the client seeing it.
 //! - `GOAT_ACP_THOUGHT_LEVEL=1`: a `thought_level` option whose levels depend on the current model.
+//! - `GOAT_ACP_OMP_THINKING=1`: OMP-style thinking choices that change with the model.
 //! - `GOAT_ACP_PROTOCOL_VERSION=<n>` (GOAT 2): the ACP version the mock speaks (default 1);
 //!   `initialize` answers the lower of it and the client's offer.
 //! - `GOAT_ACP_FORCE_PROTOCOL_VERSION=<n>` (GOAT 2): answer `initialize` with this exact
@@ -340,6 +341,18 @@ impl Agent {
                 "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
                 "currentValue": levels[0],
                 "options": levels.iter().map(|l| json!({"value": l, "name": l.to_uppercase()})).collect::<Vec<_>>()
+            }));
+        }
+        if flag("GOAT_ACP_OMP_THINKING") {
+            let levels: &[&str] = if model == "gpt" {
+                &["low", "high", "xhigh"]
+            } else {
+                &["low", "high", "claude-only"]
+            };
+            options.push(json!({
+                "id": "thinking", "name": "Thinking", "category": "thought_level", "type": "select",
+                "currentValue": "low",
+                "options": levels.iter().map(|l| json!({"value": l, "name": l})).collect::<Vec<_>>()
             }));
         }
         Value::Array(options)

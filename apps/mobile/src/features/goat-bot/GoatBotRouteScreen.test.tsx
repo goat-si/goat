@@ -11,6 +11,8 @@ const route = vi.hoisted(() => ({
   shell: null as null | { lastVisitedAt?: string | null },
   preview: null as null | { unread: boolean; at: string },
   visit: vi.fn(),
+  resume: vi.fn(),
+  sendQueued: null as null | ((target: { environmentId: string; threadId: string }) => unknown),
   snapshot: undefined as GoatBotVisitSnapshot | null | undefined,
   threadId: "bot-thread",
   member: null as null | {
@@ -87,7 +89,7 @@ vi.mock("../../state/entities", () => ({ useThreadShell: () => route.shell }));
 vi.mock("../../state/threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
-    threadEnvironment: { visit: "visit" },
+    threadEnvironment: { visit: "visit", resumeThreadQueue: "resume" },
     environmentThreadDetails: {
       statusAtom: (ref: { threadId: string }) => {
         route.historyReads.push(`status:${ref.threadId}`);
@@ -100,7 +102,7 @@ vi.mock("../../state/threads", async () => {
     },
   };
 });
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => route.visit }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (command: string) => command === "resume" ? route.resume : route.visit }));
 vi.mock("./useMobileGoatBotHomeMode", () => ({
   useMobileGoatBotHomeMode: () => ({
     botRef: { environmentId: "env", threadId: route.threadId },
@@ -132,8 +134,10 @@ vi.mock("./GoatBotScreen", () => ({
     taskId?: string;
     member?: { botId: string } | null;
     ownSheet?: { routeKey: string; coveringOwner: string | null };
+    onSendQueuedNow?: (target: { environmentId: string; threadId: string }) => unknown;
   }) => {
     route.snapshot = props.readSnapshot;
+    route.sendQueued = props.onSendQueuedNow ?? null;
     route.screenForeground = props.foreground;
     route.screenSeen = props.seen;
     // The route hands the session the owner of a sheet over it that it may keep the chat drawn for.
@@ -164,6 +168,14 @@ async function mount() {
   await show();
   return { show, unmount: () => act(async () => root.unmount()) };
 }
+
+it("dispatches queued messages to the selected environment and thread", async () => {
+  route.resume.mockClear();
+  const view = await mount();
+  await act(async () => route.sendQueued?.({ environmentId: "other-env", threadId: "other-thread" }));
+  expect(route.resume).toHaveBeenCalledWith({ environmentId: "other-env", input: { threadId: "other-thread" } });
+  await view.unmount();
+});
 
 it("does not count a reply that arrived while the app was in the background as read, and marks it on return", async () => {
   Object.assign(route, { focused: true, foreground: true, active: true, threadId: "bg-thread" });

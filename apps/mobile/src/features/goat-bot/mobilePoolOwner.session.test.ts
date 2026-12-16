@@ -279,3 +279,33 @@ it("requires the replacement's own grant even for the same owner and counters", 
     expect(routeStillLive(route()!, id)).toBe(true);
   })).pipe(Effect.provide(TestClock.layer())));
 });
+
+it("previews only the current Hub's applied cards before the complete roster arrives", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { host, session, subId, deny } = yield* connect("relay");
+    const poolOwner = { ...owner("1"), roster: { "a/goat": "mapped", "a/second": "second" } };
+    host.push({ type: "host_status", subId, poolOwner });
+    const preview = route()?.preview;
+    expect(preview).toBeDefined();
+    const applied = Promise.withResolvers<void>();
+    const stop = preview!.subscribe(() => {
+      if (preview!.getSnapshot()?.bots.length) applied.resolve();
+    });
+    try {
+      const { client } = session;
+      yield* client[orchestration.subscribeShell]({}).pipe(Stream.runDrain, Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      const read = yield* client[channels.listBots]({ expectedPoolOwner: expectedOwner(route()!.owner) })
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      expect(read.pollUnsafe()).toBeUndefined();
+      yield* Effect.promise(() => applied.promise);
+      expect(preview!.getSnapshot()?.bots.map(row => row.name)).toEqual(["Hub"]);
+      expect(preview!.getSnapshot()).toBe(preview!.getSnapshot());
+      deny();
+      expect(preview!.getSnapshot()).toBeNull();
+    } finally {
+      stop();
+    }
+  })).pipe(Effect.provide(TestClock.layer())));
+});

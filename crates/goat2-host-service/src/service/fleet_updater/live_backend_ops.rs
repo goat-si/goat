@@ -603,9 +603,18 @@ impl FleetBackend for LiveFleetBackend {
                 )
                 .await
             {
-                Ok(out) if out.code == Some(0) => extract_version_token(&out.stdout)
-                    .filter(|_| !out.stdout.trim().is_empty())
-                    .ok_or_else(|| "it printed no version".to_owned()),
+                Ok(out) if out.code == Some(0) => {
+                    // A CLI that prints its version on stderr only (Vite+'s pi) is read there, as the
+                    // probe does; with anything on stdout, stdout alone counts (#4769).
+                    let text = if out.stdout.trim().is_empty() {
+                        &out.stderr
+                    } else {
+                        &out.stdout
+                    };
+                    extract_version_token(text)
+                        .filter(|_| !text.trim().is_empty())
+                        .ok_or_else(|| "it printed no version".to_owned())
+                }
                 Ok(out) => Err(out.failure()),
                 Err(e) => Err(e),
             }

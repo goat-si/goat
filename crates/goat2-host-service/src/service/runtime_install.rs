@@ -123,6 +123,8 @@ pub enum Source {
     Provider,
     /// The first match on the recorded login-shell PATH.
     Path,
+    /// A later working executable on the login PATH.
+    Next,
     /// OpenCodex Desktop's terminal command (`~/.opencodex-desktop/bin/ocx`).
     Desktop,
     /// OpenCodex in the global packages of the npm on the login PATH.
@@ -284,6 +286,8 @@ pub enum InstallKind {
     /// OpenCodex Remote Link's lightweight agent (`ocx-child`): the Home that linked this machine
     /// planted it and replaces it, so GOAT only shows it.
     OpenCodexLinkChild(LinkChildStatus),
+    /// Another product owns this executable name.
+    OtherProgram(String),
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -302,7 +306,7 @@ impl InstallKind {
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {
         match self {
-            Self::Refused(reason) => Some(reason),
+            Self::Refused(reason) | Self::OtherProgram(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
             Self::OpenCodexLinkChild(_) => Some(LINK_CHILD_MANAGED),
             _ => None,
@@ -463,7 +467,8 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
             })
         };
         if *runtime != OPENCODEX {
-            if let Some(cand) = of(Source::Provider).or_else(|| of(Source::Path)) {
+            if let Some(chosen) = of(Source::Provider).or_else(|| of(Source::Path)) {
+                let cand = working_candidate(chosen, facts, runtime);
                 let mut install = install_of(runtime, cand);
                 with_other_copies(&mut install, facts, of(Source::Path));
                 out.push(install);
@@ -476,16 +481,21 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
             .or_else(|| of(Source::Desktop));
         let cli = path
             .filter(|c| !is_desktop_path(c))
-            .or_else(|| of(Source::Npm).filter(|c| !is_desktop_path(c)));
+            .or_else(|| of(Source::Npm).filter(|c| !is_desktop_path(c)))
+            .map(|chosen| working_candidate(chosen, facts, runtime));
         match (cli, desktop) {
             (Some(cli), Some(desktop)) => {
-                out.push(install_of(OPENCODEX, cli));
+                let mut install = install_of(OPENCODEX, cli);
+                with_other_copies(&mut install, facts, path);
+                out.push(install);
                 if desktop.real.is_empty() || desktop.real != cli.real {
                     out.push(install_of(OPENCODEX_DESKTOP, desktop));
                 }
             }
             (Some(cli), None) => {
-                out.push(install_of(OPENCODEX, cli));
+                let mut install = install_of(OPENCODEX, cli);
+                with_other_copies(&mut install, facts, path);
+                out.push(install);
                 if let Some(app) = facts.apps.first() {
                     out.push(app_install(OPENCODEX_DESKTOP, app));
                 }
@@ -503,6 +513,26 @@ pub fn installs(facts: &ProbeFacts) -> Vec<RuntimeInstall> {
         }
     }
     out
+}
+
+fn working_candidate<'a>(
+    chosen: &'a Candidate,
+    facts: &'a ProbeFacts,
+    runtime: &str,
+) -> &'a Candidate {
+    if !chosen.version_text.is_empty() {
+        return chosen;
+    }
+    facts
+        .candidates
+        .iter()
+        .find(|c| c.runtime == runtime && c.source == Source::Path && !c.version_text.is_empty())
+        .or_else(|| {
+            facts.candidates.iter().find(|c| {
+                c.runtime == runtime && c.source == Source::Next && !c.version_text.is_empty()
+            })
+        })
+        .unwrap_or(chosen)
 }
 
 /// Records the other copies of `install`'s program on the login PATH (the PATH's first match when

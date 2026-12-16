@@ -42,7 +42,14 @@ impl SendTrace {
             .push((stage, elapsed));
     }
 
-    pub fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
+    fn finish(
+        &self,
+        diagnostics: Option<&HostDiagnostics>,
+        error: Option<&goat2_contracts::CommandError>,
+    ) {
+        if error.is_some() {
+            self.mark("command_rejected");
+        }
         self.mark("command_done");
         if let Some(diagnostics) = diagnostics {
             let elapsed = self.0.started.elapsed();
@@ -51,19 +58,53 @@ impl SendTrace {
             } else {
                 HostLogLevel::Debug
             };
-            diagnostics.host_log().record(
-                level,
-                "send_path",
-                "send_input timing",
-                Some(serde_json::json!({
-                    "requestDigest": &self.0.request_digest,
-                    "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
-                    "stages": *self.0.stages.lock().expect("send trace"),
-                    "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
-                    "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
-                })),
-            );
+            let mut fields = serde_json::json!({
+                "requestDigest": &self.0.request_digest,
+                "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
+                "stages": *self.0.stages.lock().expect("send trace"),
+                "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
+                "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
+            });
+            if let Some(error) = error {
+                fields["rejectCode"] = serde_json::json!(error.code);
+                // Peers may return free-form reasons. Keep only known send failures.
+                fields["rejectReason"] = match error.reason.as_str() {
+                    "brain_fenced"
+                    | "not_available"
+                    | "unknown_outcome"
+                    | "not_allowed"
+                    | "not_queued"
+                    | "steer_refused"
+                    | "invalid_request"
+                    | "invalid_params"
+                    | "payload_too_large"
+                    | "idempotency_conflict"
+                    | "thread_not_found"
+                    | "bot_not_found"
+                    | "thread_running"
+                    | "resend_held"
+                    | "internal"
+                    | "attachment_not_uploaded"
+                    | "model_unavailable"
+                    | "provider_not_found"
+                    | "driver_unavailable"
+                    | "runtime_mode_escalation_denied"
+                    | "capability_denied"
+                    | "workspace_not_responding" => error.reason.as_str(),
+                    _ => "unknown",
+                }
+                .into();
+            }
+            diagnostics
+                .host_log()
+                .record(level, "send_path", "send_input timing", Some(fields));
         }
+    }
+}
+
+pub fn finish_command(diagnostics: Option<&HostDiagnostics>, reply: &goat2_host_api::CommandReply) {
+    if let Some(trace) = current() {
+        trace.finish(diagnostics, reply.as_ref().err());
     }
 }
 
@@ -105,7 +146,7 @@ mod tests {
         let fast = SendTrace::new("abcdefgh-1-abc123".into()).unwrap();
         fast.mark("frame_decoded");
         fast.mark("mailbox_enqueue_attempt");
-        fast.finish(Some(&diagnostics));
+        fast.finish(Some(&diagnostics), None);
         let slow = SendTrace(Arc::new(Trace {
             request_digest: "digest".into(),
             started: Instant::now() - Duration::from_millis(600),
@@ -114,7 +155,7 @@ mod tests {
             slow_lock_holder: Mutex::new(None),
         }));
         slow.mark("frame_decoded");
-        slow.finish(Some(&diagnostics));
+        slow.finish(Some(&diagnostics), None);
         let entries = diagnostics.host_log().recent(10, None, Some("send_path"));
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].level, HostLogLevel::Debug);
@@ -133,6 +174,42 @@ mod tests {
         assert_eq!(fields["stages"][1][0], "mailbox_enqueue_attempt");
         assert_eq!(fields["stages"][2][0], "command_done");
         assert_eq!(fields.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn rejected_trace_records_sanitized_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("request".into()).unwrap();
+        let error =
+            goat2_host_api::command_error(goat2_host_api::Reason::BrainFenced, "private reason");
+        trace.finish(Some(&diagnostics), Some(&error));
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["rejectCode"], "failed_precondition");
+        assert_eq!(fields["rejectReason"], "brain_fenced");
+        assert_eq!(fields["stages"][0][0], "command_rejected");
+    }
+
+    #[test]
+    fn command_rejection_uses_wire_code_and_never_logs_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("request".into()).unwrap();
+        let error = goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::UnknownOutcome,
+            reason: "private_key_123".into(),
+            message: "private-message".into(),
+            retryable: false,
+            details: None,
+        };
+        trace.finish(Some(&diagnostics), Some(&error));
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["rejectCode"], "unknown_outcome");
+        assert_eq!(fields["rejectReason"], "unknown");
+        assert!(!fields.to_string().contains("private_key_123"));
+        assert!(!fields.to_string().contains("private-message"));
     }
 
     #[tokio::test]
@@ -162,7 +239,7 @@ mod tests {
                 slow_lock_holder(Some(("StopThread", 650)));
             })
             .await;
-        trace.finish(Some(&diagnostics));
+        trace.finish(Some(&diagnostics), None);
         let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
         let fields = entries[0].fields.as_ref().unwrap();
         assert_eq!(fields["commandLockHolderAtWait"], "StopThread");

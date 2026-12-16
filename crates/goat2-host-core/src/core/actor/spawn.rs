@@ -124,6 +124,7 @@ pub(super) fn new_actor(
         permit_generation: 0,
         pgen,
         held,
+        stranded: Default::default(),
         auth_held: false,
         fork_holds: std::collections::HashSet::new(),
         stopped_wait_children: std::collections::HashMap::new(),
@@ -241,9 +242,6 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 }
                 _ => None,
             };
-            if let Some(trace) = &trace {
-                trace.mark("mailbox_dequeue");
-            }
             // `Actor::handle` is a `#[inline(never)]` dispatcher returning a boxed per-partition
             // future, so neither this loop task nor `tokio::spawn`'s caller stack ever holds the
             // combined debug state machine of every `Msg` arm.

@@ -245,14 +245,15 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
 
 /// Rewrite `goat.jsonl` as its header (`[0, header_end)`) plus everything from `cut` (the start of
 /// the checkpoint line the compaction ends at), read from `src`: the handle the caller checked (its
-/// identity), never a new open of the path. Durable on return. Returns the new length.
+/// identity), never a new open of the path. Consume that handle so Windows can replace the
+/// destination once the copy is complete. Durable on return. Returns the new length.
 ///
 /// `check_new` runs on the new partial's handle before anything is written to it, and
 /// `before_rename` immediately before the partial replaces `goat.jsonl` (the store's last identity
 /// check of the destination). An error from either leaves `goat.jsonl` untouched.
 pub fn rewrite_hot(
     dir: &Path,
-    src: &File,
+    mut src: File,
     header_end: u64,
     cut: u64,
     fsync: bool,
@@ -273,11 +274,11 @@ pub fn rewrite_hot(
             .create_new(true)
             .open(&partial)?;
         check_new(&out, &partial)?;
-        let mut reader = src.try_clone()?;
-        reader.seek(SeekFrom::Start(0))?;
-        io::copy(&mut (&mut reader).take(header_end), &mut out)?;
-        reader.seek(SeekFrom::Start(cut))?;
-        io::copy(&mut reader.take(len - cut), &mut out)?;
+        src.seek(SeekFrom::Start(0))?;
+        io::copy(&mut (&mut src).take(header_end), &mut out)?;
+        src.seek(SeekFrom::Start(cut))?;
+        io::copy(&mut (&mut src).take(len - cut), &mut out)?;
+        drop(src);
         out.flush()?;
         if fsync {
             out.sync_all()?;

@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
+  BotRosterError,
   currentRefreshedRoster,
   ensureGoat2BotsSnapshot,
   getGoat2CachedBots,
@@ -25,6 +26,8 @@ import {
   mapBotError,
   readGoat2BotRoster,
 } from "./botMethods.ts";
+import type { GoatBotSendFailureCategory } from "../goatBot/sendQueue.ts";
+import { Goat2CommandError, Goat2ResultUnknownError, Goat2WireClosedError, Goat2WireError } from "./wire.ts";
 import { mapChatAttachments } from "./commandMethod.ts";
 import { isTaskScopedChannelInput } from "./phonePolicy.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
@@ -422,7 +425,20 @@ export function ingestGoat2BotMessage(
       acceptedAt: new Date().toISOString(),
       taskIds: [],
     });
-  }).pipe(Effect.mapError(mapBotError));
+  }).pipe(Effect.mapError((error) => {
+    const mapped = mapBotError(error);
+    let category: GoatBotSendFailureCategory | undefined;
+    if (error instanceof BotRosterError) {
+      category = error.rosterProblem === "unreachable" ? "connection" : "preparing";
+    } else if (error instanceof Goat2CommandError) {
+      if (error.reason === "brain_fenced" || error.reason === "pool_brain_unavailable") category = "preparing";
+      else if (error.reason === "provider_unavailable" || error.reason === "provider_not_available") category = "provider";
+      else if (mapped.reason === "delivery_failed" && mapped.deliverableProblem === undefined) category = "rejected";
+    } else if (error instanceof Goat2ResultUnknownError) category = "unknown_delivery";
+    else if (error instanceof Goat2WireClosedError || error instanceof Goat2WireError) category = "connection";
+    else if (error instanceof ChannelGatewayError && error.deliveryOutcome === "unknown") category = "unknown_delivery";
+    return category === undefined ? mapped : Object.assign(mapped, { sendFailureCategory: category });
+  }));
 }
 
 export const registerGoat2BotChannelMethods = () => ({

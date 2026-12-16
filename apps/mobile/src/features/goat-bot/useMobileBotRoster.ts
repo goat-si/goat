@@ -1,10 +1,11 @@
-import { expectedOwner, logicalBot, poolProfiles } from "./mobilePoolOwner";
+import { expectedOwner, logicalBot, poolProfiles, sameRoster } from "./mobilePoolOwner";
 import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
 import type { BotProfile } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { queryDenied } from "../../persistence/queryDenied";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
 import { KEPT_SUMMARY_TTL, summarize } from "./keptSummaryStore";
@@ -18,6 +19,7 @@ import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
 import { isComputerReadable, useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
+import { useKeptPoolRoster } from "./useKeptPoolRoster";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
 function summaryEntries(rows: readonly SummaryRow[]) {
@@ -145,10 +147,14 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   } else if (accepted?.session && !(mapped && !incomplete)) {
     setAccepted({ ...accepted, session: null });
   }
-  const retained = refreshing && !remote && !incomplete ? mapped : undefined;
+  const warm = useKeptPoolRoster(poolRoute, selection, settled && !incomplete ? mapped : undefined,
+    settled ? result.timestamp : undefined, isHomeCurrent);
+  const retainedChat = refreshing && !remote && !incomplete ? mapped : undefined;
+  const retained = retainedChat ?? (!queryDenied(profiles.cause) && !refreshing &&
+    (profiles.error !== null || profiles.isPending || incomplete || staleResult) ? warm : undefined);
   const bots = supportsProfiles === false || poolRoute === null ? undefined
     : !poolRoute ? listed?.bots
-    : incomplete || retained ? undefined : mapped;
+    : incomplete || retainedChat ? undefined : mapped;
   const isReadCurrent = useCallback(() => {
     if (environmentId === null || poolRoute === null || !isHomeCurrent() ||
         !isComputerReadable(registry, environmentId, false, owner)) return false;
@@ -217,6 +223,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     kept,
     bots,
     retained,
+    retainedChat,
     rosterSession,
     isRosterCurrent,
     staleResult,
@@ -235,6 +242,7 @@ export function useMobileBotRoster(options?: {
   /** The Home grid disables actions on retained rows. Management never opts in. */
   readonly retainForDisplay?: boolean;
 }) {
+  const gt = useSafeGT();
   const includeSlack = options?.includeSlack !== false;
   const {
     homeBotRef,
@@ -289,9 +297,26 @@ export function useMobileBotRoster(options?: {
     [poolRoute, kept, environmentId, capabilities?.goatBotProfiles, restored],
   );
   const supportsProfilesFlag = capabilities?.goatBotProfiles !== false;
-  const displayOnlyRefresh = options?.retainForDisplay === true && retained !== undefined;
-  const displayBots = displayOnlyRefresh ? retained : bots;
-  const error = profiles.isPending ? null : profiles.error;
+  // Applied cards can populate a cold grid before the Hub has proved every
+  // member. Never use this preview for chat, management or member removal.
+  const readable = useComputerReadable(environmentId, false, owner);
+  const canPreview = options?.retainForDisplay === true && !denied && readable && supportsProfilesFlag && !bots;
+  const preview = canPreview && !retained ? poolRoute?.preview : undefined;
+  const snapshot = useSyncExternalStore(preview?.subscribe ?? noSubscription, preview?.getSnapshot ?? noPreview);
+  const liveRows = useMemo(() => poolRoute && snapshot && sameRoster(snapshot.owner, poolRoute.owner)
+    ? poolProfiles(poolRoute, snapshot.bots) : undefined, [poolRoute, snapshot]);
+  const displayBots = canPreview ? retained ?? (liveRows?.length ? liveRows : undefined) : bots;
+  const displayOnlyRefresh = displayBots !== undefined && displayBots !== bots;
+  const problem = typeof profiles.cause === "object" && profiles.cause !== null ? profiles.cause as {
+    reason?: unknown; rosterProblem?: unknown;
+  } : null;
+  const rosterFailure = typeof problem?.rosterProblem === "string" || problem?.reason === "delivery_failed" ||
+    profiles.error === "Could not deliver the channel message.";
+  const error = profiles.isPending ? null : !rosterFailure ? profiles.error
+    : problem?.rosterProblem === "timeout" ? gt("Bots did not answer in time.")
+    : problem?.rosterProblem === "unreachable" ? gt("Could not reach the computer.")
+    : problem?.rosterProblem === "syncing" ? gt("Syncing your bots and recent activity.")
+    : gt("Could not load bots. Try again.");
   const restoring = summary === undefined || loadingHome;
   const rosterPending = !denied && !error && !summary?.bots && displayBots === undefined &&
     (restoring || selectingHome || poolRoute === null || incomplete || staleResult ||
@@ -308,7 +333,6 @@ export function useMobileBotRoster(options?: {
         : { summary: null, bots: restoring || rosterPending || denied || (poolRoute && !displayBots) ? [] : full },
     [summary, restoring, rosterPending, denied, poolRoute, displayBots, full],
   );
-  const readable = useComputerReadable(environmentId, false, owner);
   const restarting = useComputerStartingOver(
     profiles.error != null ? environmentId : null,
     owner,
@@ -358,7 +382,7 @@ export function useMobileBotRoster(options?: {
   return {
     ...display,
     rosterSession,
-    isRosterCurrent,
+    isRosterCurrent: () => !displayOnlyRefresh && isRosterCurrent(),
     displayOnlyRefresh,
     rosterPending,
     refusedBy: refusal ? refusal.label ?? refusal.environmentId
@@ -394,6 +418,8 @@ export function useMobileBotRoster(options?: {
   };
 }
 
+const noSubscription = () => () => {};
+const noPreview = () => null;
 const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
 
 /**
@@ -409,7 +435,7 @@ export function useMobileGoatBotMember(
 ) {
   const {
     selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal,
-    incomplete, staleResult, retained, isRosterCurrent,
+    incomplete, staleResult, retainedChat, isRosterCurrent,
   } = useMobileBotProfiles(botId, rosterEnvironmentId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
@@ -434,8 +460,8 @@ export function useMobileGoatBotMember(
   // Keep only the already-open conversation. The model menu also reads main,
   // but it never opts in. A new bot request has no prior settlement.
   const keepChat = botId === undefined ? options?.keepMainChat === true : !unsupported;
-  const conversation = !moved && keepChat && retained
-    ? retained : listedBots;
+  const conversation = !moved && keepChat && retainedChat
+    ? retainedChat : listedBots;
   const member =
     botId === undefined || unsupported
       ? null
@@ -443,7 +469,7 @@ export function useMobileGoatBotMember(
   return {
     member,
     directRoster: poolRoute?.owner.nodeId === environmentId
-      ? { refreshing: retained !== undefined, isCurrent: isRosterCurrent }
+      ? { refreshing: retainedChat !== undefined, isCurrent: isRosterCurrent }
       : undefined,
     retryMember: connected && !moved && !refused && !refusal && !unsupported &&
       !profiles.isPending && (incomplete || staleResult || profiles.error != null) ? profiles.refresh : null,

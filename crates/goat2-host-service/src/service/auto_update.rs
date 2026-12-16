@@ -54,6 +54,11 @@ pub trait AutoUpdateHost: Send + Sync + 'static {
     /// Threads working on another fleet machine (by target id), from its host status read live
     /// over Pen; None when it cannot be read now.
     async fn machine_busy(&self, target_id: &str) -> Option<u32>;
+    /// This machine's provider instances; None when they cannot be read now. Runtimes no turned-on,
+    /// signed-in provider runs are left out of automatic updates.
+    fn providers(&self) -> Option<Vec<super::runtime_providers::ProviderUse>> {
+        None
+    }
 }
 
 /// A detached server updater this host started.
@@ -116,6 +121,10 @@ struct Record {
     /// Since when this Child's server has waited for its Home's server to take a release (#4768).
     #[serde(default)]
     home_server_wait: Option<HomeServerWait>,
+    /// Why a target was left to a person at once (`<id>@<to version>` -> what to do): a failure no
+    /// retry can fix (runtime_update_failure). Kept while that target stays given up.
+    #[serde(default)]
+    gave_up_reasons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +255,7 @@ fn held_state(
     switches: Switches,
     follows_home: Option<String>,
     held: &[(Candidate, Held)],
+    reasons: &BTreeMap<String, String>,
     now: u64,
 ) -> FleetAutoUpdateState {
     let waiting: Vec<String> = held
@@ -282,10 +292,13 @@ fn held_state(
     let given_up: Vec<String> = held
         .iter()
         .filter_map(|(c, h)| match h {
-            Held::GaveUp { attempts } => Some(format!(
-                "{} failed {attempts} times; update it from the Update dialog",
-                delta(c)
-            )),
+            Held::GaveUp { attempts } => Some(match reasons.get(&policy::target_key(c)) {
+                Some(reason) => format!("{}: {reason}", delta(c)),
+                None => format!(
+                    "{} failed {attempts} times; update it from the Update dialog",
+                    delta(c)
+                ),
+            }),
             _ => None,
         })
         .collect();

@@ -15,6 +15,8 @@ pub mod launchd;
 pub mod opencodex_child_sync;
 pub mod runtime_install;
 pub mod runtime_install_windows;
+pub mod runtime_providers;
+pub mod runtime_update_failure;
 #[cfg(unix)]
 pub mod stable_install;
 pub mod systemd;

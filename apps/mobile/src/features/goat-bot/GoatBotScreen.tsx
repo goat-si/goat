@@ -111,6 +111,7 @@ import { GoatBotChipFace, GoatBotFaceAvatar, GoatBotHeaderFace } from "./GoatBot
 import { GoatBotHeroFace } from "./GoatBotHeroFace";
 import { GoatBotActivityLine } from "./GoatBotMessageParts";
 import type { GoatBotAnswerTarget } from "./GoatBotAnsweringChip";
+import { GoatBotQueuedSendNow } from "./GoatBotQueuedSendNow";
 import { GoatBotDeferredSwitch } from "./GoatBotDeferredSwitch";
 import { useGoatBotTurnStop } from "./useGoatBotTurnStop";
 import { goatBotModelPillMenu } from "./goatBotModelPillMenu";
@@ -1378,6 +1379,13 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
             onStopTurn={turnStop.stopTarget}
             stopping={turnStop.stopping}
             mayStop={session.canSend}
+          />
+          <GoatBotQueuedSendNow
+            environmentId={session.historyEnvironmentId}
+            threadId={session.threadId}
+            shell={session.chatShell ?? null}
+            onSendNow={props.onSendQueuedNow ?? null}
+            maySend={session.canSend}
           />
         </GoatBotComposerPane>
         {mediaPreview !== null ? (

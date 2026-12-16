@@ -37,8 +37,7 @@ impl Store {
     /// Move the hot file's lines before the plan's checkpoint into a sealed segment, then rewrite
     /// goat.jsonl from that checkpoint. Compression runs without the thread lock (the hot file only
     /// grows past `cut`); the swap happens under it. A failure before the swap leaves everything
-    /// as it was (a renamed segment is reconciled at the next start); a failed swap poisons the
-    /// thread like a failed sync.
+    /// as it was. An uncertain swap poisons the thread like a failed sync.
     pub(super) fn compact(&self, entry: &Arc<Mutex<Slot>>, plan: CompactionPlan) {
         let done = |slot: &mut Slot| slot.compacting = false;
         let id = lock(entry).id.clone();
@@ -47,7 +46,7 @@ impl Store {
         // One source handle for the whole compaction: checked against the plan's identity before
         // anything is read from it, then used for the segment and the swap (no other open of the
         // path drives either).
-        let prepared = (|| -> Result<Option<File>> {
+        let prepared = (|| -> Result<Option<(File, segment::Segment)>> {
             let src = self.open_log_read(&log_path)?;
             match self.handle_identity(&src, &log_path) {
                 Some(now) if now == plan.log_id => {}
@@ -78,7 +77,7 @@ impl Store {
             }
             let last = plan.cut_seq - 1;
             let refused: std::cell::RefCell<Option<StoreError>> = std::cell::RefCell::new(None);
-            if let Err(e) = segment::write(
+            let sealed = segment::write(
                 &plan.dir,
                 hot_first,
                 last,
@@ -93,15 +92,16 @@ impl Store {
                         Err(std::io::Error::other("write gate refused the segment"))
                     }
                 },
-            ) {
+            )
+            .map_err(|e| {
                 renamed = plan.dir.join(segment::file_name(hot_first, last)).exists();
-                return Err(refused.into_inner().unwrap_or_else(|| e.into()));
-            }
-            Ok(Some(src))
+                refused.into_inner().unwrap_or_else(|| e.into())
+            })?;
+            Ok(Some((src, sealed)))
         })();
         let mut slot = lock(entry);
-        let src = match prepared {
-            Ok(Some(src)) => src,
+        let (src, sealed) = match prepared {
+            Ok(Some(prepared)) => prepared,
             Ok(None) => return done(&mut slot),
             // The hot log is not the file the plan checked: quarantined like a read that found it
             // replaced; nothing was written.
@@ -126,13 +126,16 @@ impl Store {
             // Failed meanwhile: the segment is reconciled when the thread is next opened.
             return done(&mut slot);
         }
-        match self.rewrite_hot_checked(&id, &plan.dir, &src, plan.log_id, plan.header_end, plan.cut)
+        // The slot lock prevents reopening the cached append handle until the swap and
+        // identity update finish. The next write checks whichever file survived.
+        #[cfg(windows)]
+        slot.wait_for_log_snapshots();
+        self.drop_writer(&mut slot);
+        match self.rewrite_hot_checked(&id, &plan.dir, src, plan.log_id, plan.header_end, plan.cut)
         {
             Ok((len, new_id)) => {
                 slot.len = len;
                 slot.synced_len = len;
-                // The hot file is a new file now: the next handle is opened on it.
-                self.drop_writer(&mut slot);
                 // Its identity was read on the new file's own handle before it was written; it
                 // never goes back to None in this run.
                 slot.log_file_id = Some(new_id);
@@ -149,10 +152,17 @@ impl Store {
                 // The destination was found replaced right before the rename: not swapped.
                 let _ = quarantine(&mut slot, e);
             }
-            Err(e) => {
-                slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
-                self.drop_writer(&mut slot);
+            // Another Windows reader can still deny replacement. Only roll back the
+            // redundant segment if the original file, length and epoch are intact.
+            // If unlink is blocked too, startup reconciles the overlapping segment.
+            Err(StoreError::Io(e))
+                if cfg!(windows)
+                    && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+                    && self.check_recovery_head(&slot).is_ok() =>
+            {
+                let _ = fs::remove_file(sealed.path);
             }
+            Err(e) => slot.health = Health::Poisoned(format!("compaction swap failed: {e}")),
         }
         done(&mut slot);
     }

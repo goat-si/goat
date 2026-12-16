@@ -931,7 +931,13 @@ pub(super) fn install_snapshot(
     login_path_known: bool,
     role: &RoleRead,
 ) -> RuntimeProbeSnapshot {
-    let available = latest.as_ref().ok().cloned();
+    let other_program = matches!(install.kind, runtime_install::InstallKind::OtherProgram(_));
+    let current = if other_program { None } else { current };
+    let available = if other_program {
+        None
+    } else {
+        latest.as_ref().ok().cloned()
+    };
     let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
     // A machine whose OpenCodex role is unknown may be a Child: no update outside Home-first order.
     let unknown_role = match role {

@@ -1459,6 +1459,11 @@ async fn three_voters(move_leader: bool) {
             talk_to(owner, &member, "member while disconnected").await;
             assert!(said(&log(owner, &member), "member while disconnected"));
         }
+        // A send confirms local acceptance. The test takes an exclusive seal after this turn.
+        eventually("turn released its Hub write", || {
+            owner.bot_admission().drained_for_tests()
+        })
+        .await;
     })
     .await;
     // The third voter is already down. A cached permit must stop working as soon as

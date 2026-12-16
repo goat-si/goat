@@ -1,7 +1,11 @@
 //! [RegistryAgentEngine]: one registry agent as a provider driver (resolve, probe, sign-in,
 //! session list and sessions).
 
+use goat2_engine_acp::probe::registry::ModelDiscovery;
+
 use super::*;
+
+type BoundDiscovery = (String, Arc<ModelDiscovery>);
 
 /// One registry agent as a provider driver (v1 `acpRegistry` driver with `agentId`). Its launch
 /// is resolved through the catalog when it is first needed: a probe never installs (v1
@@ -38,6 +42,8 @@ pub struct RegistryAgentEngine {
     session_pages: Mutex<HashMap<String, BoundSessionPages>>,
     /// Per-instance Plan mode support observed during the latest probe session.
     plan_mode_supported: Mutex<HashMap<String, bool>>,
+    /// Per-instance options scoped to the exact launch settings and environment.
+    model_discovery: Mutex<HashMap<String, BoundDiscovery>>,
 }
 
 /// An instance's launch binding and the session pages listed under it.
@@ -66,6 +72,7 @@ impl RegistryAgentEngine {
             probing: Mutex::new(HashMap::new()),
             session_pages: Mutex::new(HashMap::new()),
             plan_mode_supported: Mutex::new(HashMap::new()),
+            model_discovery: Mutex::new(HashMap::new()),
         })
     }
 
@@ -115,10 +122,57 @@ impl RegistryAgentEngine {
         self.resolved.lock().await.clear();
         // Another version may advertise other sign-in methods.
         lock(&self.methods).clear();
+        lock(&self.model_discovery).clear();
     }
 
     pub(super) fn clear_instance_methods(&self, instance_id: &str) {
         lock(&self.methods).remove(instance_id);
+        lock(&self.model_discovery).remove(instance_id);
+    }
+
+    // Register before the first await so a settings or credential change can
+    // invalidate even a probe that is still resolving its launch.
+    fn probe_settings(
+        &self,
+        source: &SourceInner,
+        target: &ProviderTarget,
+    ) -> (RegistrySettings, Option<Arc<ModelDiscovery>>) {
+        let id = target.instance_id.as_str();
+        let settings_by_instance = lock(&source.instance_settings);
+        let settings = settings_by_instance
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| registry_agent_settings(&self.agent_id));
+        if settings.source != Source::Local {
+            return (settings, None);
+        }
+        let key = self.binding(source, &settings, &instance_env(target));
+        let mut states = lock(&self.model_discovery);
+        let entry = states
+            .entry(id.to_owned())
+            .or_insert_with(|| (key.clone(), Arc::default()));
+        if entry.0 != key {
+            *entry = (key, Arc::default());
+        }
+        (settings, Some(Arc::clone(&entry.1)))
+    }
+
+    fn follow_up_discovery(
+        &self,
+        source: &SourceInner,
+        instance: &str,
+        discovery: &Arc<ModelDiscovery>,
+        status: &RegistryStatus,
+    ) {
+        let states = lock(&self.model_discovery);
+        if status.probe.is_some()
+            && states
+                .get(instance)
+                .is_some_and(|(_, active)| Arc::ptr_eq(active, discovery))
+            && discovery.take_follow_up()
+        {
+            let _ = source.probe_done.send(instance.to_owned());
+        }
     }
 
     /// v1 `bindingFor` for this agent: its settings, the instance environment and the host's.
@@ -213,6 +267,7 @@ impl RegistryAgentEngine {
     pub fn clear_instance_setup(&self, instance_id: &str) {
         lock(&self.setup).per_instance.remove(instance_id);
         lock(&self.plan_mode_supported).remove(instance_id);
+        lock(&self.model_discovery).remove(instance_id);
     }
 
     /// Forget all cached per-instance setup, advertised methods, active flows, and detached probes.
@@ -350,18 +405,18 @@ impl EngineFactory for RegistryAgentEngine {
 
     /// A model refresh (`refresh_models`) first reloads the registry index
     /// ([SourceInner::reload_index], v1 `invalidateCaches`); otherwise as [Self::probe_instance].
-    /// v1's other per-instance caches cleared there (learned models, the last accepted catalog,
-    /// the enrichment cache, the coordinator's live configuration) have no GOAT 2 counterpart
-    /// on this probe path yet.
+    /// An explicit refresh also forgets learned options for this instance.
     async fn probe_instance_with(
         &self,
         target: &ProviderTarget,
         options: &goat2_engine_api::ProbeOptions,
     ) -> Result<ProviderProbeResult, EngineError> {
+        let host_deadline = tokio::time::Instant::now() + crate::providers::PROBE_DEADLINE;
         if options.refresh_models {
+            lock(&self.model_discovery).remove(target.instance_id.as_str());
             self.source()?.reload_index(options.refresh()).await;
         }
-        self.probe_instance(target).await
+        self.probe_instance_within(target, host_deadline).await
     }
 
     /// v1 `checkAcpRegistryProviderStatus` (driverSnapshots.ts:207-277): inspect without
@@ -373,183 +428,8 @@ impl EngineFactory for RegistryAgentEngine {
         &self,
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
-        let source = self.source()?;
-        let settings = self.settings_for(&source, target.instance_id.as_str());
-        let snapshot = |inspection: &ProbeInspection| {
-            checked_registry_snapshot(
-                true,
-                &settings,
-                crate::util::now_rfc3339(),
-                inspection,
-                None,
-                None,
-                None,
-            )
-        };
-        let not_ready = |row: ProviderProbeResult| {
-            self.note_setup(target.instance_id.as_str(), false, None);
-            Ok(row)
-        };
-        let documentation_url = match source.catalog.inspect(&settings, None).await {
-            Err(error) => {
-                return not_ready(snapshot(&ProbeInspection::Failed {
-                    message: format!("Could not inspect ACP Registry agent: {}", error.detail),
-                }));
-            }
-            Ok(Inspection::Ready {
-                documentation_url, ..
-            }) => documentation_url,
-            Ok(inspection) => {
-                let inspection = probe_inspection(inspection).expect("not ready");
-                return not_ready(snapshot(&inspection));
-            }
-        };
-        let launch = match self.resolve(&source, &settings, false).await {
-            Ok(launch) => launch,
-            Err(error) => {
-                return not_ready(snapshot(&ProbeInspection::Failed {
-                    message: format!("Could not inspect ACP Registry agent: {}", error.detail),
-                }));
-            }
-        };
-        let factory = launch.factory.clone();
-        let instance_id = target.instance_id.as_str().to_owned();
-        let turn = lock(&self.probing)
-            .entry(instance_id.clone())
-            .or_default()
-            .clone();
-        let _turn = turn.lock().await;
-        // A probe that went on waiting for consent: its result once it ended, else the row it
-        // showed (one probe per instance at a time).
-        {
-            let mut detached = lock(&self.detached);
-            match detached.remove(&instance_id) {
-                Some(Detached::Done {
-                    status,
-                    usage_epoch,
-                }) => {
-                    drop(detached);
-                    return Ok(self.checked_row(
-                        &source,
-                        &settings,
-                        target,
-                        (*status)?,
-                        documentation_url,
-                        usage_epoch,
-                    ));
-                }
-                Some(Detached::Running { abort, row }) => {
-                    let shown = (*row).clone();
-                    detached.insert(instance_id, Detached::Running { abort, row });
-                    return Ok(shown);
-                }
-                None => {}
-            }
-        }
-        // Capture usage_epoch BEFORE launching the probe so a probe that races a credential
-        // change, disable, or delete cannot publish stale quota into the new account.
-        let usage_epoch = source
-            .usage_sink
-            .get()
-            .map_or(0, |sink| sink.usage_epoch(instance_id.as_str()));
-        let version = factory.probe_config().registry_version.clone();
-        // v1 probe.ts:466-487: the agent's URL sign-in waits for consent through the coordinator,
-        // open as long as the probe itself runs (its deadline from now), unless a provider
-        // sign-in of the instance runs (v1 background probes yield to it).
-        let timeout =
-            resolve_provider_probe_timeout("acp_registry", PROBE_TIMEOUT_MS, &instance_env(target));
-        let ends = tokio::time::Instant::now() + timeout;
-        let (asked_tx, asked_rx) = tokio::sync::oneshot::channel::<()>();
-        let factory = if self.flows.current(&instance_id).is_some() {
-            factory
-        } else {
-            let waiting = Arc::downgrade(&source);
-            let instance_id = instance_id.clone();
-            let asked = Arc::new(Mutex::new(Some(asked_tx)));
-            factory.with_url_auth(Arc::new(move |action| {
-                let waiting = waiting.clone();
-                let instance_id = instance_id.clone();
-                let ttl = ends.saturating_duration_since(tokio::time::Instant::now());
-                if let Some(asked) = lock(&asked).take() {
-                    let _ = asked.send(());
-                }
-                Box::pin(async move {
-                    match waiting.upgrade() {
-                        Some(source) => {
-                            source
-                                .coordinator
-                                .request_url_authentication_within(&instance_id, action, ttl)
-                                .await
-                        }
-                        None => false,
-                    }
-                })
-            }))
-        };
-        let quota_reader = if settings.read_mini_max_code_quota {
-            source.quota_http.as_ref().map(|http| {
-                lock(&source.quota_readers)
-                    .entry(instance_id.clone())
-                    .or_insert_with(|| Arc::new(MiniMaxCodeQuotaReader::new(Arc::clone(http))))
-                    .clone()
-            })
-        } else {
-            None
-        };
-        let probing = target.clone();
-        let mut task = tokio::spawn(async move {
-            let _launch = launch;
-            goat2_engine_acp::probe::probe_registry_instance_with_quota(
-                &factory,
-                &probing,
-                quota_reader.as_deref(),
-            )
-            .await
-        });
-        // Dropped with this future (the host's probe deadline): the probe ends with it.
-        let mut abort = AbortOnDrop(Some(task.abort_handle()));
-        let asked = async {
-            if asked_rx.await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
-        tokio::select! {
-            joined = &mut task => {
-                let status = joined.map_err(|_| stopped())??;
-                Ok(self.checked_row(&source, &settings, target, status, documentation_url, usage_epoch))
-            }
-            () = asked => {
-                // Consent requested: the list shows the sign-in now (v1 publishes it on its first
-                // snapshot, driverSnapshots.ts:108-120, probe.ts:478-487) and the probe goes on
-                // detached; when it ends the host refreshes the instance and gets its result here.
-                let row = waiting_row(&settings, version);
-                let handle = abort.0.take().expect("armed");
-                lock(&self.detached).insert(
-                    instance_id.clone(),
-                    Detached::Running { abort: handle, row: Box::new(row.clone()) },
-                );
-                let detached = Arc::clone(&self.detached);
-                let done = Arc::downgrade(&source);
-                tokio::spawn(async move {
-                    let status = task.await.unwrap_or_else(|_| Err(stopped()));
-                    let mut entries = lock(&detached);
-                    if matches!(entries.get(&instance_id), Some(Detached::Running { .. })) {
-                        entries.insert(
-                            instance_id.clone(),
-                            Detached::Done {
-                                status: Box::new(status),
-                                usage_epoch,
-                            },
-                        );
-                        drop(entries);
-                        if let Some(source) = done.upgrade() {
-                            let _ = source.probe_done.send(instance_id);
-                        }
-                    }
-                });
-                Ok(row)
-            }
-        }
+        let host_deadline = tokio::time::Instant::now() + crate::providers::PROBE_DEADLINE;
+        self.probe_instance_within(target, host_deadline).await
     }
 
     /// Without an instance: the flags of the instance probed last (the host asks per instance,
@@ -589,6 +469,7 @@ impl EngineFactory for RegistryAgentEngine {
             .me
             .upgrade()
             .ok_or_else(|| EngineError::Unavailable("the ACP registry has stopped".into()))?;
+        lock(&self.model_discovery).remove(target.instance_id.as_str());
         // A probe waiting for this instance's URL consent ends: the sign-in replaces it (v1
         // interrupts background probes for a foreground start, AcpRegistryRuntimeCoordinator.ts);
         // the host checks the instance again when the flow ends.
@@ -686,6 +567,7 @@ impl EngineFactory for RegistryAgentEngine {
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let source = self.source()?;
         let instance = target.instance_id.as_str();
+        lock(&self.model_discovery).remove(instance);
         self.flows.end(instance);
         // A probe waiting for URL consent runs on the agent as it was before the sign-out (with
         // the key being removed): it ends, as for a sign-in start, and the next check is fresh.
@@ -729,6 +611,219 @@ impl EngineFactory for RegistryAgentEngine {
 }
 
 impl RegistryAgentEngine {
+    pub(super) async fn probe_instance_within(
+        &self,
+        target: &ProviderTarget,
+        host_deadline: tokio::time::Instant,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let source = self.source()?;
+        let instance_id = target.instance_id.as_str().to_owned();
+        let (settings, discovery) = self.probe_settings(&source, target);
+        let snapshot = |inspection: &ProbeInspection| {
+            checked_registry_snapshot(
+                true,
+                &settings,
+                crate::util::now_rfc3339(),
+                inspection,
+                None,
+                None,
+                None,
+            )
+        };
+        let not_ready = |row: ProviderProbeResult| {
+            self.note_setup(target.instance_id.as_str(), false, None);
+            Ok(row)
+        };
+        let documentation_url = match source.catalog.inspect(&settings, None).await {
+            Err(error) => {
+                return not_ready(snapshot(&ProbeInspection::Failed {
+                    message: format!("Could not inspect ACP Registry agent: {}", error.detail),
+                }));
+            }
+            Ok(Inspection::Ready {
+                documentation_url, ..
+            }) => documentation_url,
+            Ok(inspection) => {
+                let inspection = probe_inspection(inspection).expect("not ready");
+                return not_ready(snapshot(&inspection));
+            }
+        };
+        let launch = match self.resolve(&source, &settings, false).await {
+            Ok(launch) => launch,
+            Err(error) => {
+                return not_ready(snapshot(&ProbeInspection::Failed {
+                    message: format!("Could not inspect ACP Registry agent: {}", error.detail),
+                }));
+            }
+        };
+        let mut factory = launch.factory.clone();
+        let turn = lock(&self.probing)
+            .entry(instance_id.clone())
+            .or_default()
+            .clone();
+        let turn_guard = turn.lock_owned().await;
+        let discovery = discovery.filter(|_| factory.probe_config().discover_all_model_options);
+        if let Some(state) = &discovery {
+            state.wait_for_restore().await;
+            let mut config = factory.probe_config().clone();
+            config.model_discovery = Some(Arc::clone(state));
+            config.discovery_deadline = Some(host_deadline);
+            factory = factory.with_probe_config(config);
+        }
+        // A probe that went on waiting for consent: its result once it ended, else the row it
+        // showed (one probe per instance at a time).
+        {
+            let mut detached = lock(&self.detached);
+            match detached.remove(&instance_id) {
+                Some(Detached::Done {
+                    status,
+                    usage_epoch,
+                }) => {
+                    drop(detached);
+                    let status = (*status)?;
+                    if let Some(discovery) = &discovery {
+                        self.follow_up_discovery(&source, &instance_id, discovery, &status);
+                    }
+                    return Ok(self.checked_row(
+                        &source,
+                        &settings,
+                        target,
+                        status,
+                        documentation_url,
+                        usage_epoch,
+                    ));
+                }
+                Some(Detached::Running { abort, row }) => {
+                    let shown = (*row).clone();
+                    detached.insert(instance_id, Detached::Running { abort, row });
+                    return Ok(shown);
+                }
+                None => {}
+            }
+        }
+        // Capture usage_epoch BEFORE launching the probe so a probe that races a credential
+        // change, disable, or delete cannot publish stale quota into the new account.
+        let usage_epoch = source
+            .usage_sink
+            .get()
+            .map_or(0, |sink| sink.usage_epoch(instance_id.as_str()));
+        let version = factory.probe_config().registry_version.clone();
+        // v1 probe.ts:466-487: the agent's URL sign-in waits for consent through the coordinator,
+        // open as long as the probe itself runs (its deadline from now), unless a provider
+        // sign-in of the instance runs (v1 background probes yield to it).
+        let timeout =
+            resolve_provider_probe_timeout("acp_registry", PROBE_TIMEOUT_MS, &instance_env(target));
+        let ends = tokio::time::Instant::now() + timeout;
+        let (asked_tx, asked_rx) = tokio::sync::oneshot::channel::<()>();
+        let factory = if self.flows.current(&instance_id).is_some() {
+            factory
+        } else {
+            let waiting = Arc::downgrade(&source);
+            let instance_id = instance_id.clone();
+            let asked = Arc::new(Mutex::new(Some(asked_tx)));
+            factory.with_url_auth(Arc::new(move |action| {
+                let waiting = waiting.clone();
+                let instance_id = instance_id.clone();
+                let ttl = ends.saturating_duration_since(tokio::time::Instant::now());
+                if let Some(asked) = lock(&asked).take() {
+                    let _ = asked.send(());
+                }
+                Box::pin(async move {
+                    match waiting.upgrade() {
+                        Some(source) => {
+                            source
+                                .coordinator
+                                .request_url_authentication_within(&instance_id, action, ttl)
+                                .await
+                        }
+                        None => false,
+                    }
+                })
+            }))
+        };
+        let quota_reader = if settings.read_mini_max_code_quota {
+            source.quota_http.as_ref().map(|http| {
+                lock(&source.quota_readers)
+                    .entry(instance_id.clone())
+                    .or_insert_with(|| Arc::new(MiniMaxCodeQuotaReader::new(Arc::clone(http))))
+                    .clone()
+            })
+        } else {
+            None
+        };
+        let probing = target.clone();
+        let task = tokio::spawn(async move {
+            let _launch = launch;
+            goat2_engine_acp::probe::probe_registry_instance_with_quota(
+                &factory,
+                &probing,
+                quota_reader.as_deref(),
+            )
+            .await
+        });
+        // Dropped with this future (the host's probe deadline): aborts the probe while keeping the
+        // per-instance turn lock held until any cancellation-triggered model restoration finishes.
+        let mut guard = ProbeCancelGuard {
+            task: Some(task),
+            turn: Some(turn_guard),
+            discovery: discovery.clone(),
+        };
+        let asked = async {
+            if asked_rx.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            joined = async {
+                match guard.task.as_mut() {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                guard.task = None;
+                let status = joined.map_err(|_| stopped())??;
+                if let Some(discovery) = &discovery {
+                    self.follow_up_discovery(&source, &instance_id, discovery, &status);
+                }
+                Ok(self.checked_row(&source, &settings, target, status, documentation_url, usage_epoch))
+            }
+            () = asked => {
+                // Consent requested: the list shows the sign-in now (v1 publishes it on its first
+                // snapshot, driverSnapshots.ts:108-120, probe.ts:478-487) and the probe goes on
+                // detached; when it ends the host refreshes the instance and gets its result here.
+                let row = waiting_row(&settings, version);
+                let Some(task) = guard.task.take() else {
+                    return Ok(row);
+                };
+                let handle = task.abort_handle();
+                lock(&self.detached).insert(
+                    instance_id.clone(),
+                    Detached::Running { abort: handle, row: Box::new(row.clone()) },
+                );
+                let detached = Arc::clone(&self.detached);
+                let done = Arc::downgrade(&source);
+                tokio::spawn(async move {
+                    let status = task.await.unwrap_or_else(|_| Err(stopped()));
+                    let mut entries = lock(&detached);
+                    if matches!(entries.get(&instance_id), Some(Detached::Running { .. })) {
+                        entries.insert(
+                            instance_id.clone(),
+                            Detached::Done {
+                                status: Box::new(status),
+                                usage_epoch,
+                            },
+                        );
+                        drop(entries);
+                        if let Some(source) = done.upgrade() {
+                            let _ = source.probe_done.send(instance_id);
+                        }
+                    }
+                });
+                Ok(row)
+            }
+        }
+    }
+
     /// v1's driver over a finished check (driver.ts:257-269, driverSnapshots.ts:69-79): the
     /// advertised sign-in methods kept, the setup flags, and the sign-in GOAT confirmed.
     pub(super) fn checked_row(
@@ -825,6 +920,31 @@ impl RegistryAgentEngine {
             .per_instance
             .insert(instance_id.to_owned(), flags.clone());
         setup.last = Some(flags);
+    }
+}
+
+struct ProbeCancelGuard {
+    task: Option<tokio::task::JoinHandle<Result<RegistryStatus, EngineError>>>,
+    turn: Option<tokio::sync::OwnedMutexGuard<()>>,
+    discovery: Option<Arc<ModelDiscovery>>,
+}
+
+impl Drop for ProbeCancelGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let turn = self.turn.take();
+            let discovery = self.discovery.take();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = task.await;
+                    if let Some(discovery) = discovery {
+                        discovery.wait_for_restore().await;
+                    }
+                    drop(turn);
+                });
+            }
+        }
     }
 }
 

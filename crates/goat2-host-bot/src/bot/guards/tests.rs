@@ -914,3 +914,73 @@ async fn a_cancel_published_while_the_line_waits_ends_the_guard() {
     );
     assert!(host_lines(&host, &thread).is_empty());
 }
+
+#[tokio::test]
+async fn stranded_input_does_not_get_queued_fallback() {
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
+    let input = InputId::new("stranded-guard");
+    host.append(&thread, vec![queued(&input)]).unwrap();
+    queued_guard(&host, &thread, &input);
+    assert!(matches!(check(&host, &input).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    tokio::select! {
+        biased;
+        () = fixed(&host, &input) => panic!("guard stopped before the input bound"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(host_lines(&host, &thread).is_empty());
+    // A stale runtime row must not win over the durable run end.
+    host.runtime_update(&thread, |rt| rt.active_run = Some(RunId::new("other-run")));
+    assert!(matches!(check(&host, &input).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    let first = InputId::new("first");
+    host.append(
+        &thread,
+        vec![
+            queued(&first),
+            LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: RunId::new("other-run"),
+                input_ids: vec![first.clone()],
+                generation: 1,
+                engine_ref: None,
+            }),
+        ],
+    )
+    .unwrap();
+    queued_guard(&host, &thread, &first);
+    assert!(matches!(check(&host, &first).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    // A steer overtakes the queued snapshot before the guard publishes its line.
+    let steer = InputId::new("steering");
+    host.append(&thread, vec![queued(&steer)]).unwrap();
+    let pending = queued_guard(&host, &thread, &steer);
+    let at = queued_at(&host, &thread, &steer).unwrap();
+    host.append(
+        &thread,
+        vec![LogEvent::InputSteering(goat2_contracts::InputSteering {
+            run_id: RunId::new("other-run"),
+            input_id: steer.clone(),
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        commit_at(
+            &host,
+            &pending,
+            &steer,
+            Source::Fallback,
+            "stale".into(),
+            Some(at)
+        ),
+        Committed::Stale
+    );
+    assert!(matches!(check(&host, &steer).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    assert!(matches!(check(&host, &input).await, Checked::Done));
+    assert!(
+        host_lines(&host, &thread)
+            .iter()
+            .any(|line| line.contains("before it"))
+    );
+}

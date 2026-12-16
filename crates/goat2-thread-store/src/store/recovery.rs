@@ -130,7 +130,7 @@ impl Store {
                     return Err(self.identity_refusal(id, dir));
                 };
                 let (_, new_id) =
-                    self.rewrite_hot_checked(id, dir, &file, src_id, header_end, cut)?;
+                    self.rewrite_hot_checked(id, dir, file, src_id, header_end, cut)?;
                 Ok((Some(new_id), None))
             }
         }

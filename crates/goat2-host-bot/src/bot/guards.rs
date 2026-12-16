@@ -722,6 +722,38 @@ enum Committed {
 /// (unbind) and a run's end take, so a line never goes out for a run the message already left:
 /// it is written either before the unbind (true then) or not at all.
 fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: String) -> Committed {
+    let queued = if p.run.is_none() {
+        queued_at(host, &p.thread, input)
+    } else {
+        None
+    };
+    commit_at(host, p, input, source, text, queued)
+}
+
+// RunStarted precedes bind. The run must belong to another input.
+fn queued_at(
+    host: &Host,
+    thread: &ThreadId,
+    input: &InputId,
+) -> Option<goat2_contracts::ThreadCursor> {
+    let (card, fold) = host.store().card_and_fold(thread)?;
+    (fold.active_run_id.is_some()
+        && !fold.active_run_input_ids.contains(input)
+        && fold.queued_inputs.iter().any(|q| &q.input_id == input))
+    .then_some(goat2_contracts::ThreadCursor {
+        epoch: card.epoch,
+        seq: card.applied_seq,
+    })
+}
+
+fn commit_at(
+    host: &Host,
+    p: &Pending,
+    input: &InputId,
+    source: Source,
+    text: String,
+    queued: Option<goat2_contracts::ThreadCursor>,
+) -> Committed {
     let mut guards = host
         .bot_services()
         .guards
@@ -744,9 +776,15 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
     // Decided under the thread's publication order: a cancel appended first has been published
     // (and noted) by then, so the line never follows the cancel in the log.
     let mut cancelled = false;
-    let appended = host.append_decided(&p.thread, |_| {
+    let mut stale = false;
+    let appended = host.append_decided(&p.thread, |card| {
         cancelled = is_cancelled(host, input);
-        if cancelled {
+        // A steer can remove the input from the queue without changing the active run.
+        stale = p.run.is_none()
+            && queued
+                .as_ref()
+                .is_none_or(|at| at.epoch != card.epoch || at.seq != card.applied_seq);
+        if cancelled || stale {
             Vec::new()
         } else {
             vec![event.clone()]
@@ -757,6 +795,7 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         return Committed::Cancelled;
     }
     match appended {
+        Ok(None) if stale => return Committed::Stale,
         Ok(Some(_)) => {}
         Ok(None) => {
             tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, "bot receipt not written: thread missing");
@@ -822,6 +861,7 @@ async fn fixed(host: &Host, input: &InputId) {
             let fence = host.fence_lock(&p.thread);
             let _fenced = fence.lock().await;
             match pending_of(host, input) {
+                Some(p) if p.receipt.is_none() && p.run.is_none() => {}
                 Some(p) if p.receipt.is_none() => {
                     match commit(
                         host,

@@ -295,7 +295,9 @@ fn path_hits_survive_an_unmatched_quote() {
 #[track_caller]
 fn refused_by(kind: InstallKind, word: &str) {
     match kind {
-        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
+        InstallKind::Refused(why) | InstallKind::OtherProgram(why) => {
+            assert!(why.contains(word), "{why}")
+        }
         other => panic!("refused naming {word}: {other:?}"),
     }
 }

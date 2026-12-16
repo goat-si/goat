@@ -21,9 +21,8 @@ use serde_json::{Value, json};
 
 use super::minimax::{MiniMaxCodeQuotaReader, QuotaReading};
 use super::models::{
-    LiveConfiguration, MAX_ID_LENGTH, MAX_NAME_LENGTH, ProbeModes, current_model_options,
-    flatten_select_choices, models_from_discovery, normalize_live_configuration, parse_probe_modes,
-    with_learned_model_options,
+    LiveConfiguration, MAX_ID_LENGTH, MAX_NAME_LENGTH, ProbeModes, models_from_discovery,
+    normalize_live_configuration, parse_probe_modes, with_learned_model_options,
 };
 use super::support::{
     CommandResult, auth_status, bounded_opaque_value, bounded_text, command_environments,
@@ -32,9 +31,11 @@ use super::support::{
 };
 use super::{AcpProbeFailure, ProbeConfig, checked_at_now, effective_command, probe_spec};
 use crate::engine::{AcpEngineFactory, AcpSession};
-use crate::flavor::ConfigWrite;
 use crate::registry::index::{RegistrySettings, Source};
-use crate::wire::{config_option_id, find_model_config_option};
+
+#[path = "probe_discovery.rs"]
+mod discovery;
+pub use discovery::{ModelDiscovery, discover_model_options};
 
 /// v1 probe.ts:66,70-72; probeHelpers.ts:10.
 const MAX_AUTH_METHODS: usize = 32;
@@ -42,14 +43,7 @@ const MAX_COMMANDS: usize = 1_024;
 const MAX_COMMAND_LINE_LENGTH: usize = 2_048;
 const PROBE_TIMEOUT_MS: u64 = 60_000;
 const MAX_DESCRIPTION_LENGTH: usize = 1_024;
-/// v1 modelDiscovery.ts:13-16.
-const MODEL_DISCOVERY_RESTORE_TIMEOUT: Duration = Duration::from_secs(5);
-const MODEL_DISCOVERY_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
-const MODEL_DISCOVERY_BATCH_SIZE: usize = 24;
-/// Tighter bounds for automatic discovery of all non-default models during a registry probe so a
-/// slow or hung model switch never trips the host's 30 s probe deadline.
-const AUTO_MODEL_DISCOVERY_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
-const AUTO_MODEL_DISCOVERY_STEP_TIMEOUT: Duration = Duration::from_secs(3);
+// Leave time in the host's 30-second envelope for restoration and session deletion.
 const AUTO_MODEL_DISCOVERY_HOST_ENVELOPE: Duration = Duration::from_secs(30);
 
 /// v1 `AcpRegistryInspection` as GOAT 2 can tell it: the command the flavor resolved, found or not.
@@ -649,104 +643,6 @@ pub fn isolate_deepseek_probe_history(
     Ok(Some((next, directory)))
 }
 
-/// v1 `discoverAcpRegistryModelOptions` (modelDiscovery.ts:33-91): open each requested model once
-/// in the probe session to read the options the agent reports only for its current model, then
-/// select the original model again. As in v1, the model option is written directly with the
-/// agent's own values (`runtime.setConfigOption(modelOption.id, modelId)`), with none of the
-/// model-selection rules that leave `default` alone, and the original is always resent
-/// (`resendCurrentValue: true`): a switch that timed out may still land (round 7 part 8a.1).
-pub async fn discover_model_options(
-    session: &AcpSession,
-    original: Option<&str>,
-    requested: &[String],
-) -> BTreeMap<String, Vec<ProviderOptionDescriptor>> {
-    discover_model_options_bounded(
-        session,
-        original,
-        requested,
-        MODEL_DISCOVERY_BATCH_TIMEOUT,
-        None,
-    )
-    .await
-}
-
-async fn discover_model_options_bounded(
-    session: &AcpSession,
-    original: Option<&str>,
-    requested: &[String],
-    batch_timeout: Duration,
-    step_timeout: Option<Duration>,
-) -> BTreeMap<String, Vec<ProviderOptionDescriptor>> {
-    let mut learned = BTreeMap::new();
-    let setup = session.session_setup();
-    let (Some(model_option), Some(original)) =
-        (find_model_config_option(&setup.config_options), original)
-    else {
-        return learned;
-    };
-    let offered: HashSet<String> = flatten_select_choices(model_option)
-        .into_iter()
-        .map(|c| c.value)
-        .collect();
-    let Some(config_id) = config_option_id(model_option).map(str::to_owned) else {
-        return learned;
-    };
-    let mut attempted: HashSet<String> = HashSet::from([original.to_owned()]);
-    loop {
-        let batch: Vec<String> = requested
-            .iter()
-            .filter(|m| !attempted.contains(*m) && offered.contains(*m))
-            .take(MODEL_DISCOVERY_BATCH_SIZE)
-            .cloned()
-            .collect();
-        if batch.is_empty() {
-            break;
-        }
-        attempted.extend(batch.iter().cloned());
-        let finished = tokio::time::timeout(batch_timeout, async {
-            for model in &batch {
-                // A model the agent refuses keeps no options; the rest still count.
-                let write = ConfigWrite::new(config_id.clone(), model.clone());
-                let applied = match step_timeout {
-                    Some(limit) => tokio::time::timeout(limit, session.set_config_option(&write))
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .is_some(),
-                    None => session.set_config_option(&write).await.is_ok(),
-                };
-                if !applied {
-                    continue;
-                }
-                let setup = session.session_setup();
-                let modes = live_modes(&setup);
-                let configuration =
-                    normalize_live_configuration(&setup.config_options, modes.as_ref(), None, true);
-                if configuration.current_model_id.as_deref() == Some(model.as_str())
-                    && let Some((id, options)) = current_model_options(&configuration)
-                {
-                    learned.entry(id).or_insert(options);
-                }
-            }
-        })
-        .await;
-        // An agent too slow for one batch is left for a later probe.
-        if finished.is_err() {
-            break;
-        }
-    }
-    // Some agents save the selected model as the user's default: always select the original.
-    if attempted.len() > 1 {
-        let _ = tokio::time::timeout(
-            MODEL_DISCOVERY_RESTORE_TIMEOUT,
-            session
-                .set_config_option(&ConfigWrite::new(config_id.clone(), original).resend_current()),
-        )
-        .await;
-    }
-    learned
-}
-
 /// The session's modes with descriptions from setup and the current mode it holds now.
 fn live_modes(setup: &crate::wire::SessionSetup) -> Option<ProbeModes> {
     let mut modes = parse_probe_modes(&setup.raw)?;
@@ -764,8 +660,7 @@ fn present(value: Option<&Value>) -> bool {
 async fn read_probe_session(
     session: &AcpSession,
     spawn: (&str, &[String]),
-    discover: &[String],
-    discover_all: bool,
+    config: &ProbeConfig,
     deadline: tokio::time::Instant,
 ) -> RegistryProbe {
     let init = session.initialize_info();
@@ -794,40 +689,21 @@ async fn read_probe_session(
         crate::registry::modes::full_access_note(&mode_choices, current_mode.as_deref());
     let supports_plan_mode = crate::registry::modes::plan_mode(&mode_choices).is_some();
     // Runs in the probe session before it is deleted, outside the setup deadline.
-    let learned_model_options = if !discover.is_empty() {
-        discover_model_options(session, live.current_model_id.as_deref(), discover).await
-    } else if discover_all {
-        let reserve = MODEL_DISCOVERY_RESTORE_TIMEOUT + super::PROBE_SESSION_DELETE_TIMEOUT;
-        let available = deadline
-            .saturating_duration_since(tokio::time::Instant::now())
-            .saturating_sub(reserve);
-        let candidates: Vec<String> = live
-            .models
-            .iter()
-            .filter(|m| {
-                m.reasoning_effort.is_none()
-                    && Some(m.id.as_str()) != live.current_model_id.as_deref()
-            })
-            .take(MODEL_DISCOVERY_BATCH_SIZE)
-            .map(|m| m.id.clone())
-            .collect();
-        if candidates.is_empty() || available < Duration::from_secs(1) {
-            BTreeMap::new()
-        } else {
-            discover_model_options_bounded(
-                session,
-                live.current_model_id.as_deref(),
-                &candidates,
-                available.min(AUTO_MODEL_DISCOVERY_TOTAL_TIMEOUT),
-                Some(AUTO_MODEL_DISCOVERY_STEP_TIMEOUT),
-            )
-            .await
-        }
+    let agent_version = bounded_agent_version(init.agent_version.as_deref());
+    let learned_model_options = if !config.discover_models.is_empty() {
+        discovery::discover_model_options_for_probe(
+            session,
+            live.current_model_id.as_deref(),
+            &config.discover_models,
+        )
+        .await
+    } else if config.discover_all_model_options {
+        discovery::automatic(session, &live, agent_version.clone(), config, deadline).await
     } else {
         BTreeMap::new()
     };
     RegistryProbe {
-        agent_version: bounded_agent_version(init.agent_version.as_deref()),
+        agent_version,
         auth_methods: normalize_auth_methods(Some(&init.raw), Some(spawn)),
         session_management: SessionManagement {
             can_list: present(session_caps.get("list")),
@@ -1026,6 +902,9 @@ pub async fn check_registry_provider_status(
     let enabled = config.enabled && settings.enabled;
     let checked_at = checked_at_now();
     if !enabled {
+        if let Some(discovery) = &config.model_discovery {
+            discovery.clear();
+        }
         return RegistryStatus {
             provider: initial_registry_snapshot(false, &settings),
             inspection: Inspection::Unconfigured,
@@ -1049,6 +928,11 @@ pub async fn check_registry_provider_status(
                   error: Option<RegistryProbeError>,
                   binary: Option<String>,
                   usage: Option<QuotaReading>| {
+        if probe.is_none()
+            && let Some(discovery) = &config.model_discovery
+        {
+            discovery.clear();
+        }
         RegistryStatus {
             provider: checked_registry_snapshot(
                 enabled,
@@ -1174,8 +1058,11 @@ pub async fn check_registry_provider_status(
         }),
     );
     let timeout = resolve_provider_probe_timeout("acp_registry", PROBE_TIMEOUT_MS, &instance_env);
-    let discovery_deadline =
+    let local_deadline =
         tokio::time::Instant::now() + timeout.min(AUTO_MODEL_DISCOVERY_HOST_ENVELOPE);
+    let discovery_deadline = config
+        .discovery_deadline
+        .map_or(local_deadline, |outer| outer.min(local_deadline));
     let probe_factory = factory.clone().for_probe();
     let opened = probe_factory.open_probe_within(spec, timeout).await;
     match opened {
@@ -1183,8 +1070,7 @@ pub async fn check_registry_provider_status(
             let probe = read_probe_session(
                 &session.session,
                 (&program, &command.args),
-                &config.discover_models,
-                config.discover_all_model_options,
+                config,
                 discovery_deadline,
             )
             .await;

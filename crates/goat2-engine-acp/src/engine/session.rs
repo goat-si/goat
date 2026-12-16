@@ -12,6 +12,13 @@ impl AcpSession {
         }
     }
 
+    /// Share the underlying session handle (used to restore probe state on cancellation).
+    pub(crate) fn clone_session(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// What `initialize` reported.
     pub fn initialize_info(&self) -> InitializeInfo {
         self.shared.init.get().cloned().unwrap_or_default()

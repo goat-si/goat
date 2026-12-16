@@ -62,7 +62,9 @@ fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
             "{name} at {command} is a nodenv shim; GOAT cannot tell which Node's install it runs."
         ));
     }
-    if real.contains("/.vite-plus/") {
+    // Vite+'s home: `~/.vite-plus`, or the XDG data folder (`~/.local/share/vite-plus`) where its
+    // `js_runtime` Node keeps the globals `vp install -g` tracks.
+    if real.contains("/.vite-plus/") || real.contains("/.local/share/vite-plus/") {
         return Some(format!(
             "{name} at {command} is managed by Vite+; update it with vp."
         ));
@@ -144,6 +146,11 @@ fn npm_for_prefix(
             "{name} is an npm package under {prefix}, but GOAT could not check that prefix's npm."
         ));
     };
+    if !npm.writable {
+        return Err(format!(
+            "{name} is an npm package under {prefix}, but this user cannot write {prefix}, so npm would fail with EACCES (its folders belong to another user, often root). Update it as that owner, for example with sudo and that npm, or reinstall it under a prefix this user owns."
+        ));
+    }
     // OpenCodex (strict, no PATH npm) runs `npm` itself without GOAT's `--prefix`, so its prefix's
     // npm must also report that prefix.
     if npm.npm_present && !path_npm_ok && npm.reported_prefix != prefix {
@@ -277,6 +284,21 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
+    let basename = real.rsplit('/').next().unwrap_or("");
+    if runtime == "cursor"
+        && (real.contains("/.grok/")
+            || real
+                .split('/')
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok"))
+            || basename.starts_with("grok"))
+    {
+        return InstallKind::OtherProgram(format!(
+            "agent at {} is Grok's CLI, not Cursor Agent.",
+            cand.command
+        ));
+    }
     if let Some(reason) = foreign_manager(name, &cand.command, real) {
         return InstallKind::Refused(reason);
     }
@@ -337,11 +359,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
         // `agent update` installs the latest release the same way (#4749).
         "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
-        // xAI's installer links grok and agent to its download in ~/.grok.
-        "cursor" if real.contains("/.grok/") => InstallKind::Refused(format!(
-            "agent at {} is Grok's CLI (xAI's installer links grok and agent to it), not Cursor Agent.",
-            cand.command
-        )),
         "grok" if real.contains("/.grok/") => InstallKind::Refused(format!(
             "grok at {} was installed with xAI's installer (x.ai/cli/install.sh); run that installer again to update it.",
             cand.command

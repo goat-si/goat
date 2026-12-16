@@ -35,8 +35,7 @@ pub struct InitializeCapabilities {
 }
 
 impl InitializeParams {
-    /// v1 `buildCodexInitializeParams` (apps/server/src/provider/CodexClientIdentity.ts:4-24): the
-    /// client is named "T3 Code" because Codex picks its model catalog by originator name.
+    /// Identify GOAT in Codex's client info; catalog routing uses the separate originator.
     pub fn goat(version: &str) -> Self {
         Self {
             client_info: ClientInfo {
@@ -52,9 +51,12 @@ impl InitializeParams {
     }
 }
 
-/// v1 `CODEX_CLIENT_NAME` (CodexClientIdentity.ts:4), also sent as
-/// `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` when the process starts.
-pub const CODEX_CLIENT_NAME: &str = "T3 Code";
+/// v1 `CodexClientIdentity.ts:4` identity, sent as `CODEX_INTERNAL_ORIGINATOR_OVERRIDE`
+/// to preserve Codex model catalog routing.
+pub const CODEX_ORIGINATOR: &str = "T3 Code";
+
+/// Initialize client name and title; Codex appends `(<name>; <version>)` to its User-Agent.
+pub const CODEX_CLIENT_NAME: &str = "GOAT";
 
 /// `initialize` result (fields GOAT reads).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -682,6 +684,14 @@ pub fn turn_steer_params(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn initialize_identifies_goat() {
+        let params = serde_json::to_value(InitializeParams::goat("1.2.3")).unwrap();
+        assert_eq!(params["clientInfo"]["name"], "GOAT");
+        assert_eq!(params["clientInfo"]["title"], "GOAT");
+        assert_eq!(params["clientInfo"]["version"], "1.2.3");
+    }
 
     #[test]
     fn start_and_resume_inject_shell_env_thread_id_and_omit_tools_override() {

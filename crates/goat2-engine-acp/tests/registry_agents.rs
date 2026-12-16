@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
-    EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadId, TurnItem,
-    TurnItemBody, TurnItemStatus,
+    EngineConfig, ModelSelection, ProviderInstanceId, ProviderOptionSelection,
+    ProviderOptionSelectionValue, RuntimeMode, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 #[cfg(unix)]
 use goat2_contracts::{RequestKind, RequestOutcome};
@@ -48,6 +48,109 @@ fn selection(model: &str) -> ModelSelection {
         model: model.into(),
         options: None,
     }
+}
+
+#[test]
+fn omp_thinking_ignores_other_options_and_non_omp_agents() {
+    use goat2_engine_acp::flavor::ModelWrite;
+    use goat2_engine_acp::wire::SessionSetup;
+
+    let setup = SessionSetup::default();
+    let generic = RegistryAgentFlavor::new("omp", command(&[]), false);
+    let mut omp_command = command(&[]);
+    omp_command.program = "omp".into();
+    let omp = RegistryAgentFlavor::new("local", omp_command, true);
+    let mut selected = selection("default");
+    selected.options = Some(vec![
+        ProviderOptionSelection {
+            id: "thinking".into(),
+            value: ProviderOptionSelectionValue::Flag(true),
+        },
+        ProviderOptionSelection {
+            id: "permission_mode".into(),
+            value: ProviderOptionSelectionValue::Text("code".into()),
+        },
+    ]);
+    assert_eq!(omp.model_write(&selected, &setup), ModelWrite::Keep);
+    selected.options.as_mut().unwrap()[0].value = ProviderOptionSelectionValue::Text("high".into());
+    assert_eq!(generic.model_write(&selected, &setup), ModelWrite::Keep);
+}
+
+#[tokio::test]
+async fn omp_thinking_follows_live_model_switches() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir
+        .path()
+        .join(format!("omp{}", std::env::consts::EXE_SUFFIX));
+    #[cfg(not(unix))]
+    std::fs::copy(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-acp-mock-agent"), &bin).unwrap();
+    let log = dir.path().join("requests.jsonl");
+    let mut cmd = command(&[
+        ("GOAT_ACP_MODEL_VALUES", "claude,gpt"),
+        ("GOAT_ACP_OMP_THINKING", "1"),
+        ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        ("GOAT_ACP_MODE_OPTION", "1"),
+    ]);
+    cmd.program = bin;
+    let flavor = RegistryAgentFlavor::new("local", cmd, true);
+    let mut handle = factory(flavor)
+        .start(spec_with(
+            dir.path(),
+            RuntimeMode::ApprovalRequired,
+            "claude",
+        ))
+        .await
+        .expect("start");
+    for (model, thinking) in [
+        ("gpt", "xhigh"),
+        ("claude", "claude-only"),
+        ("gpt", "claude-only"),
+        ("gpt", "high"),
+        ("claude", "claude-only"),
+    ] {
+        let mut selected = selection(model);
+        selected.options = Some(vec![
+            ProviderOptionSelection {
+                id: "thinking".into(),
+                value: ProviderOptionSelectionValue::Text(thinking.into()),
+            },
+            ProviderOptionSelection {
+                id: "permission_mode".into(),
+                value: ProviderOptionSelectionValue::Text("code".into()),
+            },
+        ]);
+        assert_eq!(
+            turn_with_selection(&mut handle, RuntimeMode::ApprovalRequired, selected)
+                .await
+                .1,
+            TurnOutcome::Done
+        );
+    }
+    handle.session.shutdown().await;
+    let writes: Vec<(String, String)> = logged(&read_log(&log), "session/set_config_option")
+        .iter()
+        .map(|r| {
+            (
+                r["params"]["configId"].as_str().unwrap().to_owned(),
+                r["params"]["value"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [
+            ("model".into(), "gpt".into()),
+            ("thinking".into(), "xhigh".into()),
+            ("model".into(), "claude".into()),
+            ("thinking".into(), "claude-only".into()),
+            ("model".into(), "gpt".into()),
+            ("thinking".into(), "high".into()),
+            ("model".into(), "claude".into()),
+            ("thinking".into(), "claude-only".into())
+        ]
+    );
 }
 
 fn spec_with(cwd: &Path, mode: RuntimeMode, model: &str) -> SessionSpec {
@@ -106,6 +209,14 @@ async fn until_finished(handle: &mut EngineHandle) -> (Vec<EngineEvent>, TurnOut
 }
 
 async fn turn(handle: &mut EngineHandle, mode: RuntimeMode) -> (Vec<EngineEvent>, TurnOutcome) {
+    turn_with_selection(handle, mode, selection("mock-default")).await
+}
+
+async fn turn_with_selection(
+    handle: &mut EngineHandle,
+    mode: RuntimeMode,
+    selected: ModelSelection,
+) -> (Vec<EngineEvent>, TurnOutcome) {
     handle
         .session
         .start_turn(
@@ -119,7 +230,7 @@ async fn turn(handle: &mut EngineHandle, mode: RuntimeMode) -> (Vec<EngineEvent>
                 text: "go".into(),
                 attachments: vec![],
             }],
-            &TurnSettings::new(selection("mock-default"), mode),
+            &TurnSettings::new(selected, mode),
         )
         .await;
     until_finished(handle).await
