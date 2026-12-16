@@ -376,7 +376,11 @@ async fn run(
                     McpList::StartFailed(detail) => redact.diagnostic(&detail),
                     _ => "MCP discovery failed on fallback Codex".to_string(),
                 };
-                attempts.failed("could not start MCP discovery");
+                if crate::program_fallback::dependency_error(&cause).is_some() {
+                    attempts.closed(Some(&cause));
+                } else {
+                    attempts.failed("could not start MCP discovery");
+                }
                 if attempts.has_more() {
                     continue;
                 }

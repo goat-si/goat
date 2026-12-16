@@ -330,8 +330,7 @@ fn path_pair(first: &str, second: &str) -> (CodexEngineFactory, PathBuf) {
     std::fs::create_dir_all(&b).unwrap();
     test_script::write_script(&a.join("codex"), first);
     test_script::write_script(&b.join("codex"), second);
-    let path =
-        std::env::join_paths([a, b, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+    let path = std::env::join_paths([a, b]).unwrap();
     let options = CodexEngineOptions {
         program: "codex".into(),
         env_set: vec![
@@ -357,7 +356,7 @@ for arg in "$@"; do
   if [ "$arg" = list ]; then printf '[{"name":"fallback-server","enabled":true}]'; exit 0; fi
 done
 printf '%s\n' "$@" > "$FAKE_DIR/fallback-args"
-cat > "$FAKE_DIR/fallback-prompt"
+/bin/cat > "$FAKE_DIR/fallback-prompt"
 prev=""
 for arg in "$@"; do
   if [ "$prev" = --output-last-message ]; then printf '{"title":"ok","needsRefinement":false}' > "$arg"; fi
@@ -387,6 +386,7 @@ done
     let args = std::fs::read_to_string(dir.join("fallback-args")).unwrap();
     assert!(args.contains("mcp_servers.fallback-server.enabled=false"));
     assert!(dir.join("fallback-prompt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -396,7 +396,7 @@ async fn generation_failure_never_replays_the_prompt_on_another_candidate() {
 for arg in "$@"; do
   if [ "$arg" = list ]; then printf '[]'; exit 0; fi
 done
-cat > "$FAKE_DIR/first-prompt"
+/bin/cat > "$FAKE_DIR/first-prompt"
 echo 'Error: Cannot find module secret' >&2
 exit 3
 "##,
@@ -414,6 +414,7 @@ exit 1
     );
     assert!(dir.join("first-prompt").exists());
     assert!(!dir.join("second-called").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -436,6 +437,7 @@ exit 1
             .is_err()
     );
     assert!(!dir.join("second-called").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]
@@ -458,4 +460,25 @@ async fn real_codex_generates_a_structured_title() {
         "{title:?}"
     );
     assert!(answer["needsRefinement"].is_boolean());
+}
+
+#[tokio::test]
+async fn all_broken_shims_keep_only_the_known_launcher_cause() {
+    let (factory, dir) = path_pair(
+        r#"#!/bin/sh
+echo 'Error: Missing optional dependency @openai/codex-linux-x64. private-input' >&2
+echo 'Node.js v26.12.1' >&2
+exit 1
+"#,
+        "#!/missing/interpreter\n",
+    );
+    let error = factory
+        .generate_text(&target(), request(&dir, Duration::from_secs(20)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Missing optional dependency @openai/codex-linux-x64"));
+    assert!(error.contains("candidate #1") && error.contains("candidate #2"));
+    assert!(!error.contains("private-input"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
