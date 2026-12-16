@@ -811,6 +811,7 @@ async fn probe_grok_binary_drift(
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(name);
         if !matches!(name, "grok" | "cursor-agent" | "agent") {
             return None;
         }
@@ -843,7 +844,7 @@ async fn probe_grok_binary_drift(
             continue;
         }
         let ver = match spawn_and_collect(
-            &canon,
+            &candidate.path,
             &["--version".to_owned()],
             probe_env,
             None,

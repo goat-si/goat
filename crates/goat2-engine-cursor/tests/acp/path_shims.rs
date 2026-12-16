@@ -75,6 +75,10 @@ async fn probe_skips_bad_interpreter_and_nonzero_even_with_a_cursor_banner() {
         .unwrap();
     assert_eq!(probe.status, ServerProviderState::Ready);
     assert_eq!(probe.version.as_deref(), Some("2026.12.01"));
+    assert_eq!(
+        probe.binary_path.as_deref(),
+        dir.path().join("last/cursor-agent").to_str()
+    );
     assert_eq!(probe.models.len(), 2);
 }
 

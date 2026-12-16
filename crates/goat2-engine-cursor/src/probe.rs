@@ -172,6 +172,7 @@ fn auth(status: ServerProviderAuthStatus) -> ServerProviderAuth {
 struct Outcome {
     installed: bool,
     version: Option<String>,
+    binary_path: Option<String>,
     status: ServerProviderState,
     auth: ServerProviderAuth,
     models: Vec<ServerProviderModel>,
@@ -183,6 +184,7 @@ impl Outcome {
         Self {
             installed,
             version,
+            binary_path: None,
             status: ServerProviderState::Error,
             auth: auth(ServerProviderAuthStatus::Unknown),
             models: Vec::new(),
@@ -196,7 +198,7 @@ impl Outcome {
             version: self.version,
             installed_version: None,
             cli: None,
-            binary_path: None,
+            binary_path: self.binary_path,
             status: self.status,
             auth: self.auth,
             models: self.models,
@@ -307,6 +309,12 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
             return Outcome::failed(true, version, message);
         }
     };
+    let binary_path = target
+        .launch
+        .as_ref()
+        .and_then(|launch| launch.binary.as_ref())
+        .and_then(|path| path.to_str())
+        .map(str::to_owned);
     let scope = crate::stored_sign_in::Scope::from_env(&target, data_dir);
     let command = |name: &str| instance_command(&target, name).map(|launch| scoped(launch, &scope));
     let (Ok(status_launch), Ok(models_launch)) = (command("status"), command("--list-models"))
@@ -336,6 +344,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
             SIGN_IN_MESSAGE
         };
         return Outcome {
+            binary_path,
             auth: account,
             ..Outcome::failed(true, version, message)
         };
@@ -376,6 +385,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         (ServerProviderState::Ready, None)
     };
     Outcome {
+        binary_path,
         installed: true,
         version,
         status,
