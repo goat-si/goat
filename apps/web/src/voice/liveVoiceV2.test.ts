@@ -627,16 +627,68 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     vi.stubGlobal("fetch", fetchMock);
     // With the switch on the descriptor is loaded and a call runs on v2.
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
-    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2 });
-    await stopLiveVoiceSession();
-    // The switch is turned off without a reload: the loaded descriptor is still in the store.
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, canType: true });
+    const v2Socket = FakeSocket.instances.at(-1)!;
+    // The switch is turned off without a reload, in the middle of that call: nothing more travels on the v2
+    // wire, in either direction, and the call ends with a cause instead of going on half alive.
     localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    const sentBefore = v2Socket.sent.length;
+    expect(sendLiveVoiceTypedInput("이건 보내지면 안 돼")).toBe(false);
+    expect(v2Socket.sent).toHaveLength(sentBefore);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
+    v2Socket.emit(hostFrame(1, { kind: "caption", turnId: "t1", role: "user", segmentId: "s1", utteranceId: "u1", rev: 1, op: "final", text: "late" }));
+    expect(getLiveTimelineItems()).toEqual([]);
+    // The loaded descriptor is still in the store; the next call does not use it.
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1", v2Transport: null });
     expect(starts).toEqual(["v2", "v1"]);
     expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toBeNull();
     localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toEqual(liveV2);
+  });
+
+  it("posts no v2 start when the switch is turned off while the call is still being set up", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
+    let openMicrophone: () => void = () => {};
+    const track = { stop: vi.fn(), enabled: true };
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return { readyState: "connecting", close: vi.fn(), send: vi.fn(), onopen: null, onmessage: null };
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      // The permission prompt is open: the start waits here, after the wire was chosen.
+      value: { getUserMedia: vi.fn(() => new Promise((resolve) => (openMicrophone = () => resolve({ getAudioTracks: () => [track], getTracks: () => [track] })))) },
+    });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json({ ...liveV2, transports: ["openai_webrtc"], providers: ["openai"] });
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("byok_realtime"));
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+      for (let i = 0; i < 3; i += 1) await flushPromises();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", protocol: 2 });
+      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+      openMicrophone();
+      await starting;
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions"))).toBe(false);
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
+      expect(track.stop).toHaveBeenCalled();
+    } finally {
+      delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    }
   });
 
   it("stays on the v1 wire while the rollout switch is off, without asking the host's v2 route", async () => {

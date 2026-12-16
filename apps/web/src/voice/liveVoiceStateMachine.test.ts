@@ -230,6 +230,12 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
       const stop = /\/api\/speech\/live\/sessions\/([^/]+)\/stop$/.exec(url);
       if (stop) {
         const id = stop[1] ?? "";
+        // A stop sent over the socket removed the session first: the HTTP stop finds nothing, while the
+        // session's teardown, and with it the microphone lock, is still running.
+        if (host.stopFindsNothing) {
+          stops.push({ id, answer: () => {} });
+          return json({ code: "session_not_found" }, 404);
+        }
         // The host answers a stop only when the session is really gone (a provider bridge shuts down first).
         if (host.holdStops) await new Promise<void>((resolve) => stops.push({ id, answer: resolve }));
         else stops.push({ id, answer: () => {} });
@@ -238,7 +244,7 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
       }
       return json({ ok: true });
     });
-    const host = { fetchMock, posts, answers, stops, holdAnswers: false, holdStops: false, holder: () => holder };
+    const host = { fetchMock, posts, answers, stops, holdAnswers: false, holdStops: false, stopFindsNothing: false, holder: () => holder, free: () => (holder = null) };
     vi.stubGlobal("fetch", fetchMock);
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     return host;
@@ -296,6 +302,39 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     await settle(600);
     await switching;
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "live-2", activeThreadId: "thr-2", errorCause: null });
+  });
+
+  it("keeps asking through a teardown that no answer marks the end of", async () => {
+    const host = lockingHost();
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    host.stopFindsNothing = true;
+    vi.useFakeTimers();
+    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    await settle(0);
+    // The HTTP stop answered "not found" at once; the microphone is still held.
+    expect(host.stops.map((stop) => stop.id)).toEqual(["live-1"]);
+    expect(host.holder()).toBe("live-1");
+    await settle(6_000);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", switching: true, errorCause: null });
+    // The provider bridge finally shut down: the lock is free, and the next ask is admitted.
+    host.free();
+    await settle(1_000);
+    await switching;
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "live-2", activeThreadId: "thr-2", errorCause: null });
+  });
+
+  it("gives up with the microphone busy when the host never lets go, within its bound", async () => {
+    const host = lockingHost();
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    host.stopFindsNothing = true;
+    vi.useFakeTimers();
+    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    await settle(12_000);
+    await switching;
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "mic_busy" });
+    const asked = host.posts.length;
+    await settle(30_000);
+    expect(host.posts).toHaveLength(asked);
   });
 
   it("reports a microphone another capture holds at once", async () => {
