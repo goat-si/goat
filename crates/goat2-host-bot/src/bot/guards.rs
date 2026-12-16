@@ -722,17 +722,38 @@ enum Committed {
 /// (unbind) and a run's end take, so a line never goes out for a run the message already left:
 /// it is written either before the unbind (true then) or not at all.
 fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: String) -> Committed {
-    // RunStarted precedes bind. During that window the active run may be this input's own.
-    let blocker = if p.run.is_none() {
-        host.store().fold(&p.thread).and_then(|fold| {
-            fold.active_run_id.filter(|_| {
-                !fold.active_run_input_ids.contains(input)
-                    && fold.queued_inputs.iter().any(|q| &q.input_id == input)
-            })
-        })
+    let queued = if p.run.is_none() {
+        queued_at(host, &p.thread, input)
     } else {
         None
     };
+    commit_at(host, p, input, source, text, queued)
+}
+
+// RunStarted precedes bind. The run must belong to another input.
+fn queued_at(
+    host: &Host,
+    thread: &ThreadId,
+    input: &InputId,
+) -> Option<goat2_contracts::ThreadCursor> {
+    let (card, fold) = host.store().card_and_fold(thread)?;
+    (fold.active_run_id.is_some()
+        && !fold.active_run_input_ids.contains(input)
+        && fold.queued_inputs.iter().any(|q| &q.input_id == input))
+    .then_some(goat2_contracts::ThreadCursor {
+        epoch: card.epoch,
+        seq: card.applied_seq,
+    })
+}
+
+fn commit_at(
+    host: &Host,
+    p: &Pending,
+    input: &InputId,
+    source: Source,
+    text: String,
+    queued: Option<goat2_contracts::ThreadCursor>,
+) -> Committed {
     let mut guards = host
         .bot_services()
         .guards
@@ -758,8 +779,11 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
     let mut stale = false;
     let appended = host.append_decided(&p.thread, |card| {
         cancelled = is_cancelled(host, input);
-        // Decide against the same card the line will land on, even if a run just ended.
-        stale = p.run.is_none() && (blocker.is_none() || blocker != card.active_run_id);
+        // A steer can remove the input from the queue without changing the active run.
+        stale = p.run.is_none()
+            && queued
+                .as_ref()
+                .is_none_or(|at| at.epoch != card.epoch || at.seq != card.applied_seq);
         if cancelled || stale {
             Vec::new()
         } else {

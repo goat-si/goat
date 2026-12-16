@@ -951,6 +951,32 @@ async fn stranded_input_does_not_get_queued_fallback() {
     queued_guard(&host, &thread, &first);
     assert!(matches!(check(&host, &first).await, Checked::Later));
     assert!(host_lines(&host, &thread).is_empty());
+    // A steer overtakes the queued snapshot before the guard publishes its line.
+    let steer = InputId::new("steering");
+    host.append(&thread, vec![queued(&steer)]).unwrap();
+    let pending = queued_guard(&host, &thread, &steer);
+    let at = queued_at(&host, &thread, &steer).unwrap();
+    host.append(
+        &thread,
+        vec![LogEvent::InputSteering(goat2_contracts::InputSteering {
+            run_id: RunId::new("other-run"),
+            input_id: steer.clone(),
+        })],
+    )
+    .unwrap();
+    assert_eq!(
+        commit_at(
+            &host,
+            &pending,
+            &steer,
+            Source::Fallback,
+            "stale".into(),
+            Some(at)
+        ),
+        Committed::Stale
+    );
+    assert!(matches!(check(&host, &steer).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
     assert!(matches!(check(&host, &input).await, Checked::Done));
     assert!(
         host_lines(&host, &thread)
