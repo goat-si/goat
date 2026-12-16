@@ -513,8 +513,10 @@ describe("live voice session lifecycle", () => {
         arguments: JSON.stringify({ text: "Run pnpm test now" }),
       });
       expect(dispatchSpy).not.toHaveBeenCalled();
-      const card = (id: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id === id);
-      expect(card("call:call-1")).toMatchObject({
+      // A card's id belongs to one proposal; the provider's call id is only its suffix.
+      const card = (callId: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id.endsWith(":" + callId));
+      const idOf = (callId: string) => card(callId)?.id ?? "";
+      expect(card("call-1")).toMatchObject({
         activity: "thread_send",
         state: "needs_approval",
         target: { threadId: "thr-byok" },
@@ -522,8 +524,8 @@ describe("live voice session lifecycle", () => {
       });
 
       // Declining sends declined output and never dispatches.
-      declineLiveVoiceActivity("call:call-1");
-      expect(card("call:call-1")).toMatchObject({ state: "declined" });
+      declineLiveVoiceActivity(idOf("call-1"));
+      expect(card("call-1")).toMatchObject({ state: "declined" });
       expect(dispatchSpy).not.toHaveBeenCalled();
       expect(sentDc.some((s) => s.includes("declined") && s.includes("call-1"))).toBe(true);
 
@@ -534,13 +536,13 @@ describe("live voice session lifecycle", () => {
         name: "steer_current_thread",
         arguments: JSON.stringify({ text: "Deploy preview" }),
       });
-      await approveLiveVoiceActivity("call:call-2", (card("call:call-2") as { revision: number }).revision);
+      await approveLiveVoiceActivity(idOf("call-2"), (card("call-2") as { revision: number }).revision);
       expect(dispatchSpy).toHaveBeenCalledWith("thr-byok", "Deploy preview");
-      expect(card("call:call-2")).toMatchObject({ state: "done" });
+      expect(card("call-2")).toMatchObject({ state: "done" });
 
       // A read tool leaves a card with what it read, and its answer to the model stays wrapped as untrusted data.
       fireDcMessage({ type: "response.function_call_arguments.done", call_id: "call-3", name: "list_active_threads", arguments: "{}" });
-      expect(card("call:call-3")).toMatchObject({ activity: "thread_search", state: "done", rows: [{ threadId: "thr-byok", label: "Fix Orb Drag" }] });
+      expect(card("call-3")).toMatchObject({ activity: "thread_search", state: "done", rows: [{ threadId: "thr-byok", label: "Fix Orb Drag" }] });
       expect(sentDc.some((s) => s.includes("call-3") && s.includes("UNTRUSTED_WORKSPACE_CONTEXT"))).toBe(true);
     } finally {
       unregisterBridge();
@@ -909,25 +911,27 @@ describe("live transcript, recovery and approvals", () => {
       propose("call-a", "Run pnpm test now");
       propose("call-b", "Deploy the preview");
       expect(dispatchSpy).not.toHaveBeenCalled();
-      const card = (id: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id === id);
-      expect(card("call:call-a")).toMatchObject({ state: "needs_approval", approval: { text: "Run pnpm test now" }, target: { threadId: "thr-1" } });
-      expect(card("call:call-b")).toMatchObject({ state: "needs_approval", approval: { text: "Deploy the preview" } });
+      // A card's id belongs to one proposal; the provider's call id is only its suffix.
+      const card = (callId: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id.endsWith(":" + callId));
+      const idOf = (callId: string) => card(callId)?.id ?? "";
+      expect(card("call-a")).toMatchObject({ state: "needs_approval", approval: { text: "Run pnpm test now" }, target: { threadId: "thr-1" } });
+      expect(card("call-b")).toMatchObject({ state: "needs_approval", approval: { text: "Deploy the preview" } });
 
       const revisionOf = (id: string) => (card(id) as { revision: number }).revision;
-      const shownRevision = revisionOf("call:call-b");
-      await approveLiveVoiceActivity("call:call-b", shownRevision);
+      const shownRevision = revisionOf("call-b");
+      await approveLiveVoiceActivity(idOf("call-b"), shownRevision);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(dispatchSpy).toHaveBeenCalledWith("thr-1", "Deploy the preview");
-      expect(card("call:call-b")).toMatchObject({ state: "done" });
+      expect(card("call-b")).toMatchObject({ state: "done" });
       // Approving twice sends nothing more.
-      await approveLiveVoiceActivity("call:call-b", shownRevision);
-      await approveLiveVoiceActivity("call:call-b", revisionOf("call:call-b"));
+      await approveLiveVoiceActivity(idOf("call-b"), shownRevision);
+      await approveLiveVoiceActivity(idOf("call-b"), revisionOf("call-b"));
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
       // The person opens another thread: the call follows it by id and the old thread's proposal is void.
       expect(followLiveVoiceThread("thr-2", "Thread thr-2")).toBe(true);
-      expect(card("call:call-a")).toMatchObject({ state: "declined" });
-      await approveLiveVoiceActivity("call:call-a", revisionOf("call:call-a"));
+      expect(card("call-a")).toMatchObject({ state: "declined" });
+      await approveLiveVoiceActivity(idOf("call-a"), revisionOf("call-a"));
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
       expect(sentDc.some((raw) => raw.includes("call-a") && raw.includes("declined"))).toBe(true);
       expect(getLiveTimelineItems().some((item) => item.kind === "marker" && item.marker === "target_changed")).toBe(true);

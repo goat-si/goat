@@ -10,6 +10,7 @@ import {
   declineLiveVoiceActivity,
   followLiveVoiceThread,
   getLiveVoiceSnapshot,
+  registerLiveVoiceWorkspaceBridge,
   restartLiveVoiceCall,
   sendLiveVoiceTypedInput,
   startLiveVoiceSession,
@@ -53,6 +54,8 @@ const caption = (rev: number, op: string, text: string | undefined, extra: objec
   ...(text === undefined ? {} : { text }),
   ...extra,
 });
+/** The same struct as it appears inside a snapshot: without the payload's "kind" tag. */
+const untagged = (payload: Record<string, unknown>) => Object.fromEntries(Object.entries(payload).filter(([key]) => key !== "kind"));
 
 describe("Live v2 negotiation", () => {
   it("accepts a well-formed descriptor and treats anything else as a v1-only host", () => {
@@ -61,6 +64,8 @@ describe("Live v2 negotiation", () => {
     expect(parseLiveV2Capabilities({ ...descriptor, transports: ["carrier_pigeon"] })).toBeNull();
     expect(parseLiveV2Capabilities({ ...descriptor, canType: "yes" })).toBeNull();
     expect(parseLiveV2Capabilities({ transports: ["local_stt"] })).toBeNull();
+    // The contract's descriptor is closed (deny_unknown_fields): a field this build does not know is not v2.
+    expect(parseLiveV2Capabilities({ ...descriptor, canFly: true })).toBeNull();
   });
 
   it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
@@ -92,6 +97,30 @@ describe("Live v2 negotiation", () => {
     expect(parseLiveV2Started({ ...started, epoch: "" }, "local_stt")).toBeNull();
     expect(parseLiveV2Started({ ...started, media: { kind: "codex_webrtc" } }, "codex_webrtc")).toBeNull();
   });
+
+  it("accepts the expiry the host really sends (a time in milliseconds) and refuses what its decoder would refuse", () => {
+    const started = {
+      sessionId: "s1",
+      epoch: "e1",
+      scopeRevision: 0,
+      acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
+      media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16_000 },
+      // The value of the contract's own fixture (crates/goat2-contracts/tests/live_voice_v2.rs): far over u32.
+      expiresAt: 1_800_000_000_000,
+    };
+    expect(parseLiveV2Started(started, "local_stt")?.expiresAt).toBe(1_800_000_000_000);
+    expect(parseLiveV2Started({ ...started, expiresAt: Number.MAX_SAFE_INTEGER }, "local_stt")).not.toBeNull();
+    // 2^53 is past what a JSON number carries exactly; the contract refuses it too.
+    expect(parseLiveV2Started({ ...started, expiresAt: 9_007_199_254_740_992 }, "local_stt")).toBeNull();
+    expect(parseLiveV2Started({ ...started, expiresAt: -1 }, "local_stt")).toBeNull();
+    expect(parseLiveV2Started({ ...started, expiresAt: 1.5 }, "local_stt")).toBeNull();
+    // scopeRevision stays a u32 counter.
+    expect(parseLiveV2Started({ ...started, scopeRevision: 4_294_967_296 }, "local_stt")).toBeNull();
+    // deny_unknown_fields, at every level of the answer.
+    expect(parseLiveV2Started({ ...started, region: "eu" }, "local_stt")).toBeNull();
+    expect(parseLiveV2Started({ ...started, media: { ...started.media, codec: "opus" } }, "local_stt")).toBeNull();
+    expect(parseLiveV2Started({ ...started, acceptedFeatures: { ...started.acceptedFeatures, canDance: true } }, "local_stt")).toBeNull();
+  });
 });
 
 describe("Live v2 frame codec", () => {
@@ -101,7 +130,7 @@ describe("Live v2 frame codec", () => {
     expect(decodeLiveV2ServerFrame(frame(1, { kind: "closed", code: "user_end", recoverable: false }))?.payload.kind).toBe("closed");
     const work = { kind: "work", jobId: "j1", revision: 1, state: "running", targetRef: "thread:a", title: "Run tests", links: [{ kind: "thread", targetRef: "thread:a", label: "Tests" }], actions: ["cancel"] };
     expect(decodeLiveV2ServerFrame(frame(1, work))?.payload.kind).toBe("work");
-    expect(decodeLiveV2ServerFrame(frame(1, { kind: "snapshot", throughSeq: 4, activeSegments: [], recentFinals: [{ firstSeq: 1, caption: caption(1, "final", "ok") }], generations: [], jobs: [work], notices: [] }))?.payload.kind).toBe("snapshot");
+    expect(decodeLiveV2ServerFrame(frame(1, { kind: "snapshot", throughSeq: 4, activeSegments: [], recentFinals: [{ firstSeq: 1, caption: untagged(caption(1, "final", "ok")) }], generations: [], jobs: [untagged(work)], notices: [] }))?.payload.kind).toBe("snapshot");
 
     expect(decodeLiveV2ServerFrame("{")).toBeNull();
     expect(decodeLiveV2ServerFrame(frame(1, caption(1, "append", "x"), { v: 1 }))).toBeNull();
@@ -160,7 +189,7 @@ describe("Live v2 channel", () => {
     expect(c.ch.receive(frame(3, { kind: "phase", turnId: "t1", outputGeneration: "g1", input: "speech", output: "cut" }))).toBe(true);
     expect(c.effects.slice(2)).toEqual([
       { kind: "phase", phase: expect.objectContaining({ output: "cut" }) },
-      { kind: "cut", generation: "g1" },
+      { kind: "cut", generation: "g1", current: false },
     ]);
     expect(texts(c.timeline())).toEqual([
       ["지금 세 개가", "interrupted"],
@@ -185,7 +214,7 @@ describe("Live v2 channel", () => {
     const snapshot = {
       kind: "snapshot",
       throughSeq: 5,
-      activeSegments: [{ firstSeq: 1, caption: caption(5, "replace", "one two three four five ") }],
+      activeSegments: [{ firstSeq: 1, caption: untagged(caption(5, "replace", "one two three four five ")) }],
       recentFinals: [],
       generations: [{ turnId: "t1", outputGeneration: "g1", cut: false }],
       jobs: [],
@@ -282,7 +311,55 @@ describe("Live v2 review regressions", () => {
     expect(ch.receive(frame(2, caption(3, "interrupt", undefined)))).toBe(true);
     expect(effects.filter((effect) => effect.kind === "cut")).toEqual([]);
     expect(ch.receive(frame(3, caption(6, "interrupt", undefined)))).toBe(true);
-    expect(effects.filter((effect) => effect.kind === "cut")).toEqual([{ kind: "cut", generation: "g1" }]);
+    expect(effects.filter((effect) => effect.kind === "cut")).toEqual([{ kind: "cut", generation: "g1", current: false }]);
+  });
+
+  it("an interrupt that names no generation silences the reply of the segment it names, never the newer reply that is playing", () => {
+    livePlayout.reset({ clearSpeakerMute: true });
+    const effects: LiveV2Effect[] = [];
+    const { ch } = channelWith(effects);
+    const audio = { volume: 1 } as HTMLAudioElement;
+    const generation = { current: "g0" };
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+    const play = (from: number) => {
+      for (const effect of effects.splice(from)) applyLiveV2Effect(effect, deps);
+    };
+    // Reply one (g1) was spoken, then reply two (g2) started and is the one playing.
+    ch.receive(frame(1, caption(1, "append", "first reply ")));
+    ch.receive(frame(2, { kind: "phase", turnId: "t1", outputGeneration: "g1", input: "listening", output: "playing" }));
+    ch.receive(frame(3, caption(1, "append", "second reply ", { segmentId: "seg2", utteranceId: "u2", turnId: "t2", outputGeneration: "g2" })));
+    ch.receive(frame(4, { kind: "phase", turnId: "t2", outputGeneration: "g2", input: "listening", output: "playing" }));
+    play(0);
+    expect(generation.current).toBe("g2");
+    // A late interrupt of reply one, without outputGeneration: the transcript marks seg1, the playout of g2 stays.
+    expect(ch.receive(frame(5, caption(2, "interrupt", undefined, { outputGeneration: undefined, heardChars: 5 })))).toBe(true);
+    expect(effects).toEqual([{ kind: "cut", generation: "g1", current: false }]);
+    play(0);
+    expect(audio.volume).toBe(1);
+    expect(livePlayout.state).toBe("normal");
+    // A later revision of the same interrupt only realigns the cut segment: no second cut, of any reply.
+    expect(ch.receive(frame(6, caption(3, "interrupt", undefined, { outputGeneration: undefined, heardChars: 3 })))).toBe(true);
+    expect(effects).toEqual([]);
+    // The interrupt of the reply that is playing does cut it.
+    expect(ch.receive(frame(7, caption(2, "interrupt", undefined, { segmentId: "seg2", utteranceId: "u2", turnId: "t2", outputGeneration: undefined })))).toBe(true);
+    expect(effects).toEqual([{ kind: "cut", generation: "g2", current: false }]);
+    play(0);
+    expect(audio.volume).toBe(0);
+    expect(livePlayout.state).toBe("cut");
+    livePlayout.reset({ clearSpeakerMute: true });
+  });
+
+  it("leaves the playout alone for a cut that names neither a generation nor the reply that is playing", () => {
+    livePlayout.reset({ clearSpeakerMute: true });
+    const audio = { volume: 1 } as HTMLAudioElement;
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {} };
+    applyLiveV2Effect({ kind: "playing", generation: "g2" }, deps);
+    applyLiveV2Effect({ kind: "cut", generation: undefined, current: false }, deps);
+    expect(audio.volume).toBe(1);
+    // A phase cut without a generation is about the output of now.
+    applyLiveV2Effect({ kind: "cut", generation: undefined, current: true }, deps);
+    expect(audio.volume).toBe(0);
+    livePlayout.reset({ clearSpeakerMute: true });
   });
 
   it("keeps the reply that is playing when an older generation is cut, and cuts it from a snapshot that carries no phase", () => {
@@ -291,7 +368,7 @@ describe("Live v2 review regressions", () => {
     const patches: Array<Record<string, unknown>> = [];
     const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {} };
     applyLiveV2Effect({ kind: "playing", generation: "g2" }, deps);
-    applyLiveV2Effect({ kind: "cut", generation: "g1" }, deps);
+    applyLiveV2Effect({ kind: "cut", generation: "g1", current: false }, deps);
     expect(audio.volume).toBe(1);
     expect(livePlayout.state).toBe("normal");
     applyLiveV2Effect({ kind: "snapshot", cuts: ["g2"], phase: undefined }, deps);
@@ -314,6 +391,85 @@ describe("Live v2 review regressions", () => {
     const full = new LiveV2ProviderQueue();
     for (let i = 0; i < 64; i += 1) expect(full.send(null, { type: "speech_start", itemId: "u" + i })).toBe(true);
     expect(full.send(null, { type: "speech_start", itemId: "overflow" })).toBe(false);
+  });
+
+  it("reports an event as delivered only when the host socket took it, and as lost when the session ends first", () => {
+    const effects: LiveV2Effect[] = [];
+    const proposal = (callId: string) => ({ type: "tool_proposal" as const, callId, targetRef: "thread:a", goal: "Run the tests" });
+    const queue = new LiveV2ProviderQueue();
+    const settled: Array<[string, boolean]> = [];
+    // The provider's channel is open, the host's socket is not: the proposal waits and nothing is reported.
+    expect(queue.send(null, proposal("c1"), (delivered) => settled.push(["c1", delivered]))).toBe(true);
+    expect(settled).toEqual([]);
+    const { ch, sent } = channelWith(effects);
+    queue.flush(ch);
+    expect(settled).toEqual([["c1", true]]);
+    expect(sent).toHaveLength(1);
+    // With the socket open the answer is immediate.
+    expect(queue.send(ch, proposal("c2"), (delivered) => settled.push(["c2", delivered]))).toBe(true);
+    expect(settled.at(-1)).toEqual(["c2", true]);
+
+    // A socket that never opens (failed authentication): the session ends and the waiting proposal was not delivered.
+    const lost = new LiveV2ProviderQueue();
+    lost.send(null, proposal("c3"), (delivered) => settled.push(["c3", delivered]));
+    lost.clear();
+    expect(settled.at(-1)).toEqual(["c3", false]);
+    // Settled exactly once: a later flush or clear reports nothing more.
+    lost.flush(ch);
+    lost.clear();
+    expect(settled.filter(([id]) => id === "c3")).toHaveLength(1);
+  });
+
+  it("refuses an event no socket can carry instead of letting it hold back the events behind it", () => {
+    const effects: LiveV2Effect[] = [];
+    const types = (sent: string[]) => sent.map((raw) => (JSON.parse(raw) as { args: { type: string; itemId?: string } }).args).map((args) => args.type + ":" + (args.itemId ?? ""));
+    const huge = { type: "delta" as const, itemId: "big", role: "assistant" as const, delta: "가".repeat(12_000) };
+
+    // With the socket open: refused at once, reported as lost, and the next event goes straight out.
+    const open = channelWith(effects);
+    const direct = new LiveV2ProviderQueue();
+    const settled: boolean[] = [];
+    expect(direct.send(open.ch, huge, (delivered) => settled.push(delivered))).toBe(false);
+    expect(settled).toEqual([false]);
+    expect(direct.send(open.ch, { type: "speech_start", itemId: "u1" })).toBe(true);
+    expect(types(open.sent)).toEqual(["speech_start:u1"]);
+
+    // Before the socket opens: an event over the limit is never kept.
+    const early = new LiveV2ProviderQueue();
+    expect(early.send(null, huge, (delivered) => settled.push(delivered))).toBe(false);
+    expect(settled).toEqual([false, false]);
+
+    // An event that fits the smallest envelope but not this session's is dropped at the flush, and the
+    // events behind it still go out, in order.
+    const envelope = (delta: string) => JSON.stringify({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: { type: "delta", itemId: "edge", role: "assistant", delta } }).length;
+    const edge = { type: "delta" as const, itemId: "edge", role: "assistant" as const, delta: "x".repeat(32 * 1024 - envelope("")) };
+    expect(encodeLiveV2ClientFrame({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: edge })).not.toBeNull();
+    expect(early.send(null, { type: "speech_start", itemId: "a" })).toBe(true);
+    expect(early.send(null, edge, (delivered) => settled.push(delivered))).toBe(true);
+    expect(early.send(null, { type: "speech_end", itemId: "a" })).toBe(true);
+    const late = channelWith(effects);
+    early.flush(late.ch);
+    expect(types(late.sent)).toEqual(["speech_start:a", "speech_end:a"]);
+    expect(settled).toEqual([false, false, false]);
+    expect(early.send(late.ch, { type: "speech_start", itemId: "b" })).toBe(true);
+    expect(types(late.sent)).toEqual(["speech_start:a", "speech_end:a", "speech_start:b"]);
+  });
+
+  it("refuses a snapshot whose nested captions or jobs carry fields the host's decoder would refuse", () => {
+    const work = { jobId: "j1", revision: 1, state: "running", targetRef: "thread:a", title: "Run tests", links: [], actions: ["cancel"] };
+    const nested = untagged(caption(1, "final", "ok"));
+    const snapshot = (parts: object) => frame(1, { kind: "snapshot", throughSeq: 4, activeSegments: [], recentFinals: [], generations: [], jobs: [], notices: [], ...parts });
+    expect(decodeLiveV2ServerFrame(snapshot({ recentFinals: [{ firstSeq: 1, caption: nested }], jobs: [work] }))).not.toBeNull();
+    // Inside a snapshot the structs carry no payload tag: "kind" is an unknown field there.
+    expect(decodeLiveV2ServerFrame(snapshot({ recentFinals: [{ firstSeq: 1, caption: caption(1, "final", "ok") }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ activeSegments: [{ firstSeq: 1, caption: { ...nested, kind: "caption" } }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ jobs: [{ ...work, kind: "work" }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ recentFinals: [{ firstSeq: 1, caption: { ...nested, confidence: 0.9 } }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ recentFinals: [{ firstSeq: 1, caption: nested, speaker: "a" }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ jobs: [{ ...work, priority: 1 }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ jobs: [{ ...work, links: [{ kind: "thread", targetRef: "thread:a", label: "Tests", href: "x" }] }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ generations: [{ turnId: "t1", outputGeneration: "g1", cut: false, at: 1 }] }))).toBeNull();
+    expect(decodeLiveV2ServerFrame(snapshot({ notices: [{ noticeId: "n1", jobId: "j1", text: "done", level: "info" }] }))).toBeNull();
   });
 });
 
@@ -446,6 +602,40 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
+  it("starts on the thread the person opened while the wire was still being negotiated, and never on the one they left", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const starts: string[] = [];
+    let releaseCapabilities: () => void = () => {};
+    const capabilitiesHeld = new Promise<void>((resolve) => (releaseCapabilities = resolve));
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/api/speech/live/capabilities")) {
+        await capabilitiesHeld;
+        return json({ ...capabilitiesWith("composable_pipeline"), liveV2 });
+      }
+      if (url.endsWith("/api/speech/live/v2/sessions")) {
+        starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
+        return json(started, 201);
+      }
+      if (url.endsWith("/api/speech/live/sessions")) {
+        starts.push("v1");
+        return json(startedResponse("v1-1", "composable_pipeline"), 201);
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    void startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    await flushPromises();
+    // The host has not said yet which wire it speaks: the snapshot still shows the default.
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", protocol: 1, activeThreadId: "thr-1" });
+    expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    releaseCapabilities();
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    // One start, on the thread the screen names. The attempt for thr-1 never reached the host.
+    expect(starts).toEqual(["thread:thr-2"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, sessionId: "v2-1", activeThreadId: "thr-2", targetMode: "follow", state: "listening" });
+  });
+
   it("restarts on the opened thread when a follow cannot reach the host, honours retry-after, and refuses Gemini on a host without it", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const starts: string[] = [];
@@ -487,5 +677,173 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
     expect(starts).toHaveLength(2);
+  });
+});
+
+describe("a v2 OpenAI call before the host's event socket is open", () => {
+  let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
+  let sentDc: string[] = [];
+  const fireDc = (payload: Record<string, unknown>) => dcOnMessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetLiveVoiceCapabilitiesForTest();
+    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+    sentDc = [];
+    dcOnMessage = null;
+    // The provider's events channel opens at once, as it does when the peer connects before the host's socket.
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return {
+            readyState: "open",
+            close: vi.fn(),
+            send: (data: string) => sentDc.push(data),
+            set onopen(fn: (() => void) | null) {
+              if (fn) fn();
+            },
+            set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+              dcOnMessage = fn;
+            },
+          };
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => {
+          const track = { stop: vi.fn(), enabled: true };
+          return { getAudioTracks: () => [track], getTracks: () => [track] };
+        }),
+      },
+    });
+  });
+  afterEach(async () => {
+    await stopLiveVoiceSession();
+    vi.unstubAllGlobals();
+    delete (window as { goat2Host?: unknown }).goat2Host;
+    delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    localStorage.clear();
+  });
+
+  /** A socket that opens (or fails) only when the test says so. */
+  class HeldSocket {
+    static readonly OPEN = 1;
+    static instances: HeldSocket[] = [];
+    readyState = 0;
+    binaryType = "blob";
+    sent: string[] = [];
+    onopen: (() => void) | null = null;
+    onclose: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onmessage: unknown = null;
+    readonly url: string;
+    constructor(url: string) {
+      this.url = url;
+      HeldSocket.instances.push(this);
+    }
+    send(data: string) {
+      this.sent.push(data);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.();
+    }
+    controls() {
+      return this.sent.map((raw) => JSON.parse(raw) as { kind: string; args: Record<string, unknown> });
+    }
+  }
+  const liveV2 = { transports: ["openai_webrtc"], providers: ["openai"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
+  const v2Started = {
+    sessionId: "v2-1",
+    epoch: "e1",
+    scopeRevision: 0,
+    acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
+    media: { kind: "openai_webrtc", answer: "v=0\r\na=answer\r\n" },
+    expiresAt: 4_000_000_000,
+  };
+  const typed = "이 말은 호스트를 거쳐야 해";
+  let unregister: () => void = () => {};
+
+  /** Starts the call and stops where the provider's channel is open and the host's event socket is not. */
+  async function startUntilSocket() {
+    HeldSocket.instances = [];
+    vi.stubGlobal("WebSocket", HeldSocket);
+    const cards = { "thr-1": { id: "thr-1", kind: "coding", title: "Thread thr-1", status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" } };
+    unregister = registerLiveVoiceWorkspaceBridge({
+      getContextSource: (input) => ({ mode: input.mode, activeThreadId: input.threadId, activeBotId: null, activeBotName: null, client: { getSnapshot: () => ({ state: { cards, threads: {} } }) } as never }),
+      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true })),
+    });
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/speech/live/capabilities")) return json({ ...capabilitiesWith("byok_realtime"), liveV2 });
+        if (url.endsWith("/api/speech/live/v2/sessions")) return json(v2Started, 201);
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    for (let i = 0; i < 4 && HeldSocket.instances.length === 0; i += 1) await flushPromises();
+    const socket = HeldSocket.instances.at(-1);
+    if (!socket) throw new Error("the v2 event socket was never created");
+    return { starting, socket, sentBefore: sentDc.length };
+  }
+  const propose = (callId: string) =>
+    fireDc({ type: "response.function_call_arguments.done", call_id: callId, name: "steer_current_thread", arguments: JSON.stringify({ text: "Run pnpm test now" }) });
+
+  it("offers no typing and acknowledges no proposal until the socket is open, then sends both through the host", async () => {
+    try {
+      const { starting, socket, sentBefore } = await startUntilSocket();
+      expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, sessionId: "v2-1", state: "connecting", canType: false });
+      // Typed text must not fall through to the provider's own channel, which is already open.
+      expect(sendLiveVoiceTypedInput(typed)).toBe(false);
+      // The model proposes a send: it waits for the host's socket, and the model is told nothing yet.
+      propose("call-early");
+      expect(sentDc.slice(sentBefore)).toEqual([]);
+
+      socket.open();
+      await starting;
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", canType: true });
+      expect(socket.controls()).toContainEqual(
+        expect.objectContaining({ kind: "provider_event", args: { type: "tool_proposal", callId: "call-early", targetRef: "thread:thr-1", goal: "Run pnpm test now" } }),
+      );
+      const outputs = sentDc.slice(sentBefore).filter((raw) => raw.includes("function_call_output"));
+      expect(outputs).toHaveLength(1);
+      expect(outputs[0]).toContain("call-early");
+      expect(outputs[0]).toContain("waiting_for_on_screen_approval");
+
+      expect(sendLiveVoiceTypedInput(typed)).toBe(true);
+      expect(socket.controls().at(-1)).toMatchObject({ kind: "typed_input", args: { text: typed } });
+      expect(sentDc.some((raw) => raw.includes(typed))).toBe(false);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("never tells the model a proposal waits for approval when the socket fails to open", async () => {
+    try {
+      const { starting, socket, sentBefore } = await startUntilSocket();
+      propose("call-lost");
+      socket.onerror?.();
+      await starting;
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error" });
+      expect(socket.sent).toEqual([]);
+      expect(sentDc.slice(sentBefore).filter((raw) => raw.includes("waiting_for_on_screen_approval"))).toEqual([]);
+    } finally {
+      unregister();
+    }
   });
 });

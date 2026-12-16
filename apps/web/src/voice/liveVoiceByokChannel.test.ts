@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import type { LiveV2ProviderEvent } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline, type LiveTimelineEvent } from "@goat2/client/live-transcript";
 import { createLiveToolApprovals, createLiveWebRtcOffer, wireByokDataChannel, type ByokDataChannelCallbacks } from "./liveVoiceByokChannel.ts";
-import { getLiveActivity, resetLiveTimeline } from "./liveVoiceTimeline.ts";
+import { getLiveActivity, getLiveTimelineItems, resetLiveTimeline, rolloverLiveTimeline, upsertLiveActivity } from "./liveVoiceTimeline.ts";
 import type { LiveVoiceToolCard } from "./liveVoiceContext.ts";
 
-function harness(options: { readonly forward?: boolean } = {}) {
+function harness(options: { readonly forward?: boolean | "held" } = {}) {
   const sent: Array<Record<string, unknown>> = [];
   let onMessage: ((ev: MessageEvent) => void) | null = null;
   const channel = {
@@ -24,6 +24,8 @@ function harness(options: { readonly forward?: boolean } = {}) {
   const started: string[] = [];
   const cards: Array<{ callId: string; card: LiveVoiceToolCard; pending: boolean }> = [];
   const forwarded: LiveV2ProviderEvent[] = [];
+  // "held": the host socket is not open yet, so events wait and nothing is settled until the test says so.
+  const held: Array<(delivered: boolean) => void> = [];
   const client = {
     getSnapshot: () => ({
       state: { cards: { "thr-1": { id: "thr-1", kind: "coding", title: "Bundle check", status: "running", lastActivityAt: "2026-12-14T00:00:00Z" } }, threads: {} },
@@ -46,12 +48,23 @@ function harness(options: { readonly forward?: boolean } = {}) {
     },
     onReplyStarted: (id) => started.push(id),
     onEndCallRequested: () => {},
-    ...(options.forward ? { forward: (event: LiveV2ProviderEvent) => forwarded.push(event) > 0, targetRefFor: (threadId: string) => "thread:" + threadId } : {}),
+    ...(options.forward
+      ? {
+          forward: (event: LiveV2ProviderEvent, settled?: (delivered: boolean) => void) => {
+            forwarded.push(event);
+            if (options.forward === "held") {
+              if (settled) held.push(settled);
+            } else settled?.(true);
+            return true;
+          },
+          targetRefFor: (threadId: string) => "thread:" + threadId,
+        }
+      : {}),
   };
   const handle = wireByokDataChannel(channel, "thread_live", [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
   const rows = () => timeline.items.filter((item) => item.kind === "utterance").map((item) => [item.role, item.text, item.state]);
-  return { handle, fire, rows, sent, cancelled, started, cards, forwarded };
+  return { handle, fire, rows, sent, cancelled, started, cards, forwarded, held };
 }
 
 const delta = (responseId: string, text: string, itemId = "item-" + responseId) => ({ type: "response.output_audio_transcript.delta", response_id: responseId, item_id: itemId, content_index: 0, delta: text });
@@ -165,6 +178,24 @@ describe("OpenAI Realtime events channel", () => {
     const output = h.sent.find((ev) => ev["type"] === "conversation.item.create") as { item: { output: string } };
     expect(output.item.output).toContain("waiting_for_on_screen_approval");
   });
+
+  it("tells the model a proposal waits for approval only once the host took it, and that it did not arrive when it was lost", () => {
+    const proposal = (callId: string) => ({ type: "response.function_call_arguments.done", call_id: callId, name: "steer_current_thread", arguments: JSON.stringify({ text: "Run the tests" }) });
+    const outputs = (h: ReturnType<typeof harness>) =>
+      h.sent.filter((ev) => ev["type"] === "conversation.item.create").map((ev) => (ev["item"] as { call_id: string; output: string }).call_id + " " + (ev["item"] as { output: string }).output);
+    const h = harness({ forward: "held" });
+    h.fire(proposal("c1"));
+    h.fire(proposal("c2"));
+    // Both proposals only wait for the host's socket: the model has been told nothing yet.
+    expect(h.forwarded.map((event) => event.type)).toEqual(["tool_proposal", "tool_proposal"]);
+    expect(outputs(h)).toEqual([]);
+    h.held[0]?.(true);
+    expect(outputs(h)).toEqual([expect.stringMatching(/^c1 .*waiting_for_on_screen_approval/)]);
+    // The socket never authenticated: the second proposal never reached the host.
+    h.held[1]?.(false);
+    expect(outputs(h)[1]).toMatch(/^c2 .*not_connected/);
+    expect(outputs(h)[1]).not.toContain("waiting_for_on_screen_approval");
+  });
 });
 
 
@@ -180,43 +211,100 @@ describe("on-screen approval of client tools", () => {
     resetLiveTimeline();
     const sent: string[] = [];
     const channel = { readyState: "open", send: (raw: string) => sent.push(raw) } as unknown as RTCDataChannel;
-    const state = { generation: "1:0" };
+    const state = { generation: "1:0", session: 1 };
     const approvals = createLiveToolApprovals({
       generation: () => state.generation,
+      session: () => state.session,
       channel: () => channel,
       binding: () => ({ mode: "thread_live", activeThreadId: "thr-1" }),
       dispatchMessage: dispatch,
     });
     return { approvals, sent, state };
   }
+  const waitingCards = () => getLiveTimelineItems().filter((item) => item.kind === "activity" && item.state === "needs_approval");
+  /** The id of the live session's card for a provider call id (cards a finished session left behind do not count). */
+  const cardId = (callId: string) =>
+    getLiveTimelineItems().findLast((item) => item.kind === "activity" && !/^h\d+:/.test(item.id) && item.id.endsWith(":" + callId))?.id ?? "";
 
   it("never replaces the text on a card with a second proposal of the same call id, and a click counts only for the card it saw", async () => {
     const dispatch = vi.fn(async () => ({ ok: true }));
     const { approvals } = setup(dispatch);
     approvals.show("c1", card("Bundle check"), pendingFor("c1", "Attach the results to the PR"), null);
     approvals.show("c1", card("Bundle check"), pendingFor("c1", "Delete the release branch"), null);
-    const shown = getLiveActivity("call:c1");
+    const id = cardId("c1");
+    const shown = getLiveActivity(id);
     expect(shown?.approval?.text).toBe("Attach the results to the PR");
+    expect(waitingCards()).toHaveLength(1);
     // A click that was aimed at another revision of the card sends nothing.
-    await approvals.approve("call:c1", (shown?.revision ?? 0) + 1);
+    await approvals.approve(id, (shown?.revision ?? 0) + 1);
     expect(dispatch).not.toHaveBeenCalled();
-    await approvals.approve("call:c1", shown?.revision ?? 0);
+    await approvals.approve(id, shown?.revision ?? 0);
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith("thr-1", "Attach the results to the PR");
+  });
+
+  it("refuses a repeated call id after its card left the transcript, and voids the request that can no longer be read", async () => {
+    const dispatch = vi.fn(async () => ({ ok: true }));
+    const { approvals, sent } = setup(dispatch);
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Attach the results to the PR"), null);
+    const id = cardId("c1");
+    const revision = getLiveActivity(id)?.revision ?? 0;
+    // A long call: more than the transcript keeps. The first card is gone from it.
+    for (let i = 0; i < 205; i += 1) {
+      upsertLiveActivity("notice:" + i, { activity: "notice", state: "done", title: { key: "liveVoiceOrb.cardNoticeFinished", params: { thread: "t" + i } } });
+    }
+    expect(getLiveActivity(id)).toBeNull();
+    // The provider repeats the call id with other text: it is not a new proposal and shows no card.
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Delete the release branch"), null);
+    expect(waitingCards()).toEqual([]);
+    // The next proposal declines the request whose card nobody can read any more.
+    approvals.show("c2", card("Bundle check"), pendingFor("c2", "Run the tests"), null);
+    const next = cardId("c2");
+    expect(sent.some((raw) => raw.includes('"call_id":"c1"') && raw.includes("declined"))).toBe(true);
+    await approvals.approve(id, revision);
+    expect(dispatch).not.toHaveBeenCalled();
+    await approvals.approve(next, getLiveActivity(next)?.revision ?? 0);
+    expect(dispatch.mock.calls).toEqual([["thr-1", "Run the tests"]]);
   });
 
   it("records the outcome on the card but starts no reply when the bound thread changed while the message was sent", async () => {
     let finish: (value: { ok: boolean }) => void = () => {};
     const { approvals, sent, state } = setup(() => new Promise((resolve) => (finish = resolve)));
     approvals.show("c2", card("Bundle check"), pendingFor("c2", "Run the tests"), null);
-    const approving = approvals.approve("call:c2", getLiveActivity("call:c2")?.revision ?? 0);
-    expect(getLiveActivity("call:c2")?.state).toBe("running");
+    const id = cardId("c2");
+    const approving = approvals.approve(id, getLiveActivity(id)?.revision ?? 0);
+    expect(getLiveActivity(id)?.state).toBe("running");
     // The person opens another thread in follow mode while send_input is still on its way.
     state.generation = "1:1";
     finish({ ok: true });
     await approving;
-    expect(getLiveActivity("call:c2")?.state).toBe("done");
+    expect(getLiveActivity(id)?.state).toBe("done");
     expect(sent.filter((raw) => raw.includes("c2"))).toEqual([]);
+  });
+
+  it("settles a send that outlived its session on its own archived card, never on a new session's card with the same call id", async () => {
+    let finish: (value: { ok: boolean }) => void = () => {};
+    const { approvals, sent, state } = setup(() => new Promise((resolve) => (finish = resolve)));
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Run the tests"), null);
+    const first = cardId("c1");
+    const approving = approvals.approve(first, getLiveActivity(first)?.revision ?? 0);
+    // The call reconnects while send_input is on its way. The new provider session reuses the call id.
+    rolloverLiveTimeline();
+    state.session = 2;
+    state.generation = "2:0";
+    approvals.show("c1", card("Bundle check"), pendingFor("c1", "Delete the release branch"), null);
+    const second = cardId("c1");
+    finish({ ok: true });
+    await approving;
+    // The new request still waits, with its own text, for its own click.
+    expect(getLiveActivity(second)).toMatchObject({ state: "needs_approval", approval: { text: "Delete the release branch" } });
+    // The two proposals are two cards: the provider's call id names neither.
+    expect(second).not.toBe(first);
+    // The earlier card, now history, says what really happened to its message.
+    const archived = getLiveTimelineItems().find((item) => item.kind === "activity" && /^h\d+:/.test(item.id) && item.id.endsWith(":c1"));
+    expect(archived).toMatchObject({ state: "done", title: { key: "liveVoiceOrb.sentTo" } });
+    // Nothing was answered to the model in the new session for the old call.
+    expect(sent.filter((raw) => raw.includes("function_call_output"))).toEqual([]);
   });
 });
 
