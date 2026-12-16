@@ -133,25 +133,20 @@ impl MemberReader for PeerMemberReader {
         self.applies_itself.contains(&target.id)
     }
     fn fleet_role(&self) -> FleetRole {
-        use crate::pen_links::PenHubState::*;
-        match self
-            .host()
-            .and_then(|host| host.inner.mesh.pen_links())
-            .map(|links| links.pen_hub_state())
-        {
-            Some(LocalHub) => FleetRole::Hub,
-            Some(RemoteHubBound {
+        use crate::pen_links::PenHubState as S;
+        let links = self.host().and_then(|host| host.inner.mesh.pen_links());
+        let child = |hub_node_id, hub_device_id| FleetRole::Child {
+            hub_device_id,
+            hub_node_id,
+        };
+        match links.map(|links| links.pen_hub_state()) {
+            Some(S::LocalHub) => FleetRole::Hub,
+            Some(S::RemoteHubBound {
                 pen_node_id,
                 device_id,
-            }) => FleetRole::Child {
-                hub_device_id: Some(device_id),
-                hub_node_id: pen_node_id,
-            },
-            Some(RemoteHubPendingBinding { pen_node_id }) => FleetRole::Child {
-                hub_device_id: None,
-                hub_node_id: pen_node_id,
-            },
-            Some(Unknown) | None => FleetRole::Standalone,
+            }) => child(pen_node_id, Some(device_id)),
+            Some(S::RemoteHubPendingBinding { pen_node_id }) => child(pen_node_id, None),
+            Some(S::Unknown) | None => FleetRole::Standalone,
         }
     }
     async fn report(&self, t: &FleetTarget, runtimes: bool, wait: Duration) -> MemberReport {
