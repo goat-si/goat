@@ -510,12 +510,101 @@ it("keeps a cut through a snapshot that names no playing generation and lifts it
   expect(cuts()).toEqual(['{"cut":true}']);
   h.handle.current?.interrupt();
   expect(h.controls.filter((c) => c.kind === "interrupt")).toHaveLength(1);
-  // The same generation again changes nothing; a newer one is heard.
-  h.frame(snapshot(3, { generations: [{ turnId: "t", outputGeneration: "g1", cut: true }] }));
-  h.frame(snapshot(4, { generations: [{ turnId: "t2", outputGeneration: "g2", cut: false }] }));
+  // The stopped generation stays silent even when the host names it as playing again.
+  h.frame(snapshot(3, { generations: [{ turnId: "t", outputGeneration: "g1", cut: false }] }));
+  h.frame(phase(4, "listening", "playing", "g1"));
+  expect(cuts()).toEqual(['{"cut":true}']);
+  // A newer one is heard.
+  h.frame(snapshot(5, { generations: [{ turnId: "t2", outputGeneration: "g2", cut: false }] }));
   expect(cuts()).toEqual(['{"cut":true}', '{"cut":false}']);
   h.controller.abort();
   await h.done;
+});
+
+it("shows the person speaking over an older idle or cut phase, and a cut only for a moment", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = session();
+    h.offer();
+    await h.opened.promise;
+    h.connect();
+    // The Codex transport sends the person's words as captions, with no speech phase.
+    h.frame(phase(1, "listening", "idle"));
+    h.frame(caption(2, "user", "u1", "append", "지금"));
+    expect(h.phases()).toEqual(["listening", "user"]);
+    h.frame(caption(3, "user", "u1", "final", "지금 뭐 하고 있어?"));
+    h.frame(phase(4, "listening", "playing", "g1"));
+    h.frame(phase(5, "listening", "cut", "g1"));
+    expect(h.phases()).toEqual(["listening", "user", "listening", "speaking", "interrupted"]);
+    // Stopped is a moment: with nothing else from the host the call is listening again.
+    await vi.advanceTimersByTimeAsync(1199);
+    expect(h.phases().at(-1)).toBe("interrupted");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.phases().at(-1)).toBe("listening");
+    h.frame(caption(6, "user", "u2", "append", "다시"));
+    expect(h.phases().at(-1)).toBe("user");
+    // A second cut is shown again, and the person's words still come first.
+    h.frame(caption(7, "user", "u2", "final", "다시 말해줘"));
+    h.frame(phase(8, "listening", "playing", "g2"));
+    h.frame(phase(9, "listening", "cut", "g2"));
+    expect(h.phases().at(-1)).toBe("interrupted");
+    h.frame(caption(10, "user", "u3", "append", "아니"));
+    expect(h.phases().at(-1)).toBe("user");
+    h.controller.abort();
+    await h.done;
+    // Nothing fires after the session ended.
+    const count = h.phases().length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(h.phases()).toHaveLength(count);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves no listener behind when the socket ends the session while it is being subscribed to", async () => {
+  for (const during of ["messages", "closed"] as const) {
+    const h = session();
+    const removed: string[] = [];
+    h.socket.messages = (fn: (raw: string) => void) => {
+      if (during === "messages")
+        fn(JSON.stringify({ v: 2, ...binding, seq: 1, payload: { kind: "closed", code: "revoked", recoverable: false } }));
+      return { remove: vi.fn(() => removed.push("messages")) };
+    };
+    h.socket.closed = ((fn: () => void) => {
+      if (during === "closed") fn();
+      return { remove: vi.fn(() => removed.push("closed")) };
+    }) as typeof h.socket.closed;
+    h.offer();
+    await expect(h.done).rejects.toMatchObject({ code: during === "messages" ? "not_allowed" : "disconnected" });
+    expect(h.watchers.size).toBe(0);
+    expect(removed).toEqual(during === "messages" ? ["messages"] : ["messages", "closed"]);
+  }
+});
+
+it("refuses frames the host's own validation would refuse", () => {
+  const frame = (extra: object, payload: object) =>
+    decodeLiveV2Frame(JSON.stringify({ v: 2, ...binding, seq: 1, payload, ...extra }), binding);
+  const said = caption(1, "assistant", "a1", "append", "네").payload;
+  expect(frame({}, said)).not.toBeNull();
+  // Counters are the host's u32: a larger one would park the reducer past every real frame.
+  expect(frame({ seq: 0xffff_ffff }, said)).not.toBeNull();
+  expect(frame({ seq: 0x1_0000_0000 }, said)).toBeNull();
+  expect(frame({ scopeRevision: 0x1_0000_0000 }, said)).toBeNull();
+  expect(frame({}, { ...said, rev: 0x1_0000_0000 })).toBeNull();
+  expect(frame({}, snapshot(0x1_0000_0000).payload)).toBeNull();
+  expect(frame({}, snapshot(0xffff_ffff).payload)).not.toBeNull();
+  expect(frame({}, { ...work(1, "running").payload, revision: 0x1_0000_0000 })).toBeNull();
+  // Text that is added or replaced is present; only assistant output is interrupted.
+  const bare = (role: string, op: string) => caption(1, role, "s1", op).payload;
+  expect(frame({}, bare("assistant", "append"))).toBeNull();
+  expect(frame({}, bare("assistant", "replace"))).toBeNull();
+  expect(frame({}, bare("assistant", "final"))).not.toBeNull();
+  expect(frame({}, bare("assistant", "interrupt"))).not.toBeNull();
+  expect(frame({}, bare("user", "interrupt"))).toBeNull();
+  // Every segment of a snapshot carries its complete text.
+  expect(frame({}, snapshot(1, { recentFinals: [{ firstSeq: 1, caption: bare("assistant", "final") }] }).payload)).toBeNull();
+  expect(frame({}, snapshot(1, { recentFinals: [{ firstSeq: 0x1_0000_0000, caption: said }] }).payload)).toBeNull();
+  expect(decodeLiveV2Started(JSON.stringify({ ...started, scopeRevision: 0x1_0000_0000 }))).toBeNull();
 });
 
 it("treats what the host says on purpose as final and only a silent drop as retryable", async () => {
