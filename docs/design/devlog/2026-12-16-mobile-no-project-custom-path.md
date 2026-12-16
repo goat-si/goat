@@ -50,10 +50,14 @@ Baseline: `origin/goat2` 413e24d5c4 (2026-12-16). Inferred from reading code at 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_mobile_no_project_custom_path` | mobile no-project lane | mobile + client-runtime | (in progress) |
+| `goat2_mobile_no_project_custom_path` | mobile no-project lane | mobile + client-runtime, draft PR #6142 | 2a276c327d code head (2026-12-16); this devlog commit on top |
 
 ## Verification Proofs
-(in progress)
+On 2a276c327d (Linux lane machine): mobile tests exit 0 (11,382 passed, 2 existing skips); client-runtime tests
+exit 0 (5,026 passed); `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0;
+`pnpm check:i18n` 0 problems in 9 languages; surface parity 0 findings; discipline 0 findings. Review: two rounds
+(Codex gpt-6.1-terra), round 1 P1 fixed, round 2 PASS.
+NOT RUN: Release Hermes iOS Simulator proof and screenshot (no Xcode on the lane machine).
 
 ## Open Gaps
 - Review round 1 (Terra, b7958c63ac) P1, fixed: a draft in a project or typed folder switched to a fleet machine with
