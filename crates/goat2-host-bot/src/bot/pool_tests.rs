@@ -1446,6 +1446,11 @@ async fn three_voters(move_leader: bool) {
     let owner = &hosts["first"];
     crate::bot::auto_hub::tests::with_unavailable_replicas(&hosts, move_leader, async |text| {
         talk_to_main(owner, text).await;
+        // A send confirms local acceptance. The test takes an exclusive seal after this turn.
+        eventually("turn released its Hub write", || {
+            owner.bot_admission().drained_for_tests()
+        })
+        .await;
         assert!(said(&log(owner, &main_of(owner).unwrap()), text));
     })
     .await;
