@@ -206,27 +206,32 @@ impl Actor {
     /// On a bot thread the person's message goes before queued child reports and routines
     /// ([crate::core::queue_policy::take_batch]), so only an older message of the person keeps it waiting.
     /// Under an open usage-limit hold only a person's own message (`person`) may start a run.
-    pub(super) fn admits_start(
+    pub(super) fn start_block(
         &self,
         from: &InputSource,
         mode: &InputMode,
         held: bool,
         person_on_bot: bool,
         person: bool,
-    ) -> bool {
-        if !(from.is_human() || matches!(from, InputSource::System))
-            || matches!(mode, InputMode::Collect)
-            || held
-            || !self.fork_holds.is_empty()
-            || self.is_fenced()
-            || self.not_before.is_some_and(|t| Instant::now() < t)
-            || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
-            || self.resend_blocked()
-            || self.usage_limit_retry_pending()
-            || (!person && self.has_open_usage_limit())
-            || self.preparation_failed()
-        {
-            return false;
+    ) -> Option<&'static str> {
+        let block = match () {
+            () if !(from.is_human() || matches!(from, InputSource::System)) => {
+                Some("not_person_source")
+            }
+            () if matches!(mode, InputMode::Collect) => Some("collect"),
+            () if held => Some("held"),
+            () if !self.fork_holds.is_empty() => Some("fork_hold"),
+            () if self.is_fenced() => Some("fenced"),
+            () if self.not_before.is_some_and(|t| Instant::now() < t) => Some("collect_window"),
+            () if self.disk_retry_until.is_some_and(|t| Instant::now() < t) => Some("disk_retry"),
+            () if self.resend_blocked() => Some("resend_held"),
+            () if self.usage_limit_retry_pending() => Some("usage_limit_retry"),
+            () if !person && self.has_open_usage_limit() => Some("usage_limit_open"),
+            () if self.preparation_failed() => Some("preparation_failed"),
+            () => None,
+        };
+        if block.is_some() {
+            return block;
         }
         // A person's input runs alone (take_batch): it starts the next run only when nothing
         // older is waiting for it, or as the first interrupt, which goes first.
@@ -239,22 +244,26 @@ impl Actor {
             _ => pending.is_empty(),
         };
         if !first {
-            return false;
+            return Some("older_queued");
         }
         match &self.phase {
-            // A thread without a live engine also needs a process-start slot now. Under critical
-            // pressure a send heads the next run when the one critical slot is free for it, and
-            // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
-            Phase::Idle => {
-                self.host.inner.sched.admits_new_run(priority_of(from))
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+            Phase::Idle if !self.host.inner.sched.admits_new_run(priority_of(from)) => {
+                Some("scheduler_full")
             }
-            Phase::WaitingPermit => {
-                self.start_admitted
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+            Phase::Idle if self.session.is_none() && !self.host.inner.sched.start_slot_free() => {
+                Some("start_slot_busy")
             }
-            Phase::Starting(_) => self.start_admitted,
-            Phase::Running(run) => run.stopping || matches!(mode, InputMode::Interrupt),
+            Phase::WaitingPermit if !self.start_admitted => Some("permit_not_admitted"),
+            Phase::WaitingPermit
+                if self.session.is_none() && !self.host.inner.sched.start_slot_free() =>
+            {
+                Some("start_slot_busy")
+            }
+            Phase::Starting(_) if !self.start_admitted => Some("starting"),
+            Phase::Running(run) if !run.stopping && !matches!(mode, InputMode::Interrupt) => {
+                Some("run_active")
+            }
+            _ => None,
         }
     }
 

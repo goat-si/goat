@@ -54,3 +54,29 @@ The same Terra reviewer found one further P1 on the second and final round. A st
 At `1a785f2e57` the four Rust library suites passed 1,540 tests with two external-binary smoke tests ignored. All 150 focused host integration tests passed serially after the parallel silent-session test hit its timing assertion. Formatting, Clippy, discipline and ratchets passed (91,493 host-core lines).
 
 PR #6141 conflicted when #6139 landed on `goat2` at `b53ae30317`. Merged that base into the PR branch. Kept the new BotWrite Clone implementation and separate finish/seal paths from #6139, using Clone at the immediate permit. The three-voter test now waits for release after both the main and the new member turn. No Hub transfer internals changed in this PR.
+
+## Follow-up: persistent retry and queued-send diagnosis
+
+Plan: keep bounded retry state and its monotonic clock in `crates/goat2-host-kit/src/stranded_queue.rs`; have the host actor rearm idle checks only for eligible stranded heads, including refused bot admission; add a fixed, payload-free queued-reason allowlist to `crates/goat2-host-mesh/src/send_trace.rs` and report start admission decisions from the actor. Desktop and phone commands both finish the trace in `crates/goat2-host-core/src/core/commands/ws_host.rs`. Preserve existing hold and admission semantics.
+
+Verification in progress against base `ab65a85801ca5cbfe03329efee7580b7f08a64e1`.
+
+Red first: `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host-kit --lib stranded_queue::tests::retry_does_not_give_up_on_same_head` failed on the base implementation with `same head must eventually be retried` (0 passed, 1 failed); after the backoff change it passed (1 passed, 0 failed).
+
+The first `pnpm check:ratchets` found `rust-file-lines-over-1000` 135/134, `rust-production-unwrap-expect` 1945/1943 and `host-core-src-lines` 91525/91495. The second resolved the unwrap count but still failed the file-size and host-core line limits (135/134 and 91520/91495). Further changes after that run require a fresh gate.
+
+The host-core bot-write binary ran six focused tests successfully (6 passed, 0 failed); the full library command exited 0 before the final WebSocket regression was added. A full Clippy run also exited 0 before subsequent edits; both need reruns on the final code. The integration gate and the new WebSocket regression are running.
+
+The final-source `cargo fmt --all --check` and `cargo clippy --locked -p goat2-host-kit -p goat2-host-core -p goat2-host-mesh -p goat2-host --all-targets -- -D warnings` exited 0. The focused `idle_bot_ws_sends_start_without_queue_reason` regression passed (1 passed, 0 failed) for Steer and Followup; this guards behavior already addressed by #6141. The previous integration run passed 24 admission, 113 bot runtime and 11 queue/receipt tests (0 failures). A prior library run passed 632 host-core, 292 kit and 312 mesh tests; the host-core and mesh runs each ignored one environment-dependent smoke test.
+
+The latest `pnpm check:ratchets` still failed: `rust-file-lines-over-1000` 135/134 (`crates/goat2-host-core/src/core/actor/accept.rs`, 1001 lines) and `host-core-src-lines` 91510/91495. The unwrap/expect ratchet passed at 1943/1943. No ratchet limit was changed. The final-source library and integration suites were started after these measurements.
+
+GOAT 1 comparison: `apps/server/src/orchestration-v2/Orchestrator.ts:5680` at `916b5ccc1b2` chooses queued versus start based on blocking runs and dispatch mode; the new retry deadline and payload-free queued diagnostics are GOAT 2 host behavior, not a copied v1 implementation.
+
+Final-source integration gate: `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host --test bot_runtime --test admission --test orch_v2_queue_and_receipts` exited 0 (24, 113 and 11 passed; 0 failed, 0 ignored each). The final-source library gate passed host-core (632 passed, 1 ignored) and kit (292 passed), then failed mesh (310 passed, 2 failed, 1 ignored): `three_voters_on_disk_fail_over_and_the_old_leader_rejoins_with_every_committed_entry` saw `ForwardToLeader` with no leader; `three_voter_cluster_enforces_switch_takeover_confirmation_and_step_down` saw `no_leader`. Each failed test passed alone using the just-built mesh test binary (1 passed each). The full library gate is being rerun without the concurrent integration gate; the failed run remains recorded.
+
+NOT RUN: an end-to-end held-person-send trace assertion and a refused-admission retry after its full backoff deadline. Ordinary new person sends release a Stop hold (`crates/goat2-host-ports/src/core/queue_policy.rs:234`), so that requested case needs a hold-preserving input fixture. The frozen-admission test currently proves rearming through the deferred fourth check; the kit test proves the deadline and repeated capped retry separately. The immediate-send regression does not independently assert that its engine session remains alive.
+
+The full library rerun without concurrent integration exited 0: host-core 632 passed / 1 ignored, kit 292 passed / 0 ignored, mesh 312 passed / 1 ignored, all with 0 failures. The ignored tests require `GOAT2_HC_SMOKE_BIN` and `GOAT2_PEN_E2E_BIN` respectively. Both Raft tests that failed in the prior run passed in this rerun.
+
+NOT RUN: independent review. The size ratchets remain red and this implementation is not ready to land. The previous `admits_start` helper was replaced by `start_block` rather than retained as a wrapper; reconcile that with the requested interface before delivery.

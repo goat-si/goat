@@ -343,11 +343,16 @@ impl Actor {
                     if gen_ != self.idle_gen || !matches!(self.phase, Phase::Idle) {
                         return;
                     }
-                    // #6113: retry stranded inputs; maybe_start preserves all other holds.
-                    if !self.held && self.stranded.due(self.host.store().fold(&self.id)) {
+                    // Open requests and explicit holds must never spend recovery attempts.
+                    let now = std::time::Instant::now();
+                    let fold = self.host.store().fold(&self.id);
+                    let eligible = !self.held
+                        && self.session_requests.is_empty()
+                        && fold.as_ref().is_some_and(|f| f.open_requests.is_empty());
+                    if eligible && self.stranded.due(fold, now) {
                         self.maybe_start();
                         if matches!(self.phase, Phase::WaitingPermit) {
-                            self.stranded.attempted(self.id.as_str());
+                            self.stranded.attempted(self.id.as_str(), now);
                         }
                     }
                     if matches!(self.phase, Phase::Idle) && self.session.is_some() {
@@ -361,6 +366,18 @@ impl Actor {
                         } else if self.live_subagents.values().all(|s| s.ended.is_some()) {
                             // Only finished items are still on the way: look again later.
                             self.arm_idle();
+                        }
+                    }
+                    if matches!(self.phase, Phase::Idle) && self.idle_gen == gen_ {
+                        let fold = self.host.store().fold(&self.id);
+                        if !self.held
+                            && self.session_requests.is_empty()
+                            && fold.as_ref().is_some_and(|f| f.open_requests.is_empty())
+                        {
+                            self.stranded.due(fold, now);
+                            if let Some(delay) = self.stranded.retry_in(now) {
+                                self.arm_idle_in(delay.max(std::time::Duration::from_secs(1)));
+                            }
                         }
                     }
                 }
