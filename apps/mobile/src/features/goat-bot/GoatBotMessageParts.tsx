@@ -1,4 +1,5 @@
 import {
+  GOAT_BOT_CONNECTION_LOST,
   GOAT_BOT_NOT_ACCEPTED,
   goatBotChoiceLetter,
   goatBotReceiptLabel,
@@ -269,47 +270,66 @@ export function GoatBotPersonCaption(props: {
       delivery.waitingForConnection === true &&
       delivery.rejectionReason === undefined &&
       !props.canSend;
+    const reason = !waiting && delivery.rejectionReason === undefined && delivery.failureReason
+      ? delivery.failureReason === GOAT_BOT_CONNECTION_LOST
+        ? gt("Lost connection to the computer.")
+        : delivery.failureReason
+      : null;
     return (
-      <View className="flex-row flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-        {waiting ? (
-          <Text className="flex-shrink text-right text-foreground-muted" style={caption}>
-            {gt("Sends when back online")}
-          </Text>
-        ) : (
+      <View className="items-end gap-y-0.5">
+        <View className="flex-row flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+          {waiting ? (
+            <Text className="flex-shrink text-right text-foreground-muted" style={caption}>
+              {gt("Sends when back online")}
+            </Text>
+          ) : (
+            <Text
+              accessibilityRole="alert"
+              className="flex-shrink text-right text-danger-foreground"
+              style={caption}
+            >
+              {localizedGoatBotRejectionText(delivery.rejectionReason, props.botName, gt)}
+            </Text>
+          )}
+          {delivery.rejectionReason === undefined && !waiting ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={!props.canSend}
+              onPress={() => props.onRetry(delivery.clientKey)}
+              className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+            >
+              <Text className="text-sm text-foreground">{gt("Retry")}</Text>
+            </Pressable>
+          ) : null}
+          {canEdit ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => props.onEdit?.(delivery.clientKey, props.row.text)}
+              className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+            >
+              <Text className="text-sm text-foreground">{gt("Edit")}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => props.onDiscard?.(delivery.clientKey)}
+            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+          >
+            <Text className="text-sm text-foreground">{gt("Discard")}</Text>
+          </Pressable>
+        </View>
+        {reason ? (
           <Text
-            accessibilityRole="alert"
-            className="flex-shrink text-right text-danger-foreground"
+            testID="goat-bot-failure-reason"
+            numberOfLines={1}
+            ellipsizeMode="tail"
+            className="text-right text-foreground-muted"
             style={caption}
+            accessibilityLabel={gt("Reason: {reason}", { reason })}
           >
-            {localizedGoatBotRejectionText(delivery.rejectionReason, props.botName, gt)}
+            {reason}
           </Text>
-        )}
-        {delivery.rejectionReason === undefined && !waiting ? (
-          <Pressable
-            accessibilityRole="button"
-            disabled={!props.canSend}
-            onPress={() => props.onRetry(delivery.clientKey)}
-            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
-          >
-            <Text className="text-sm text-foreground">{gt("Retry")}</Text>
-          </Pressable>
         ) : null}
-        {canEdit ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => props.onEdit?.(delivery.clientKey, props.row.text)}
-            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
-          >
-            <Text className="text-sm text-foreground">{gt("Edit")}</Text>
-          </Pressable>
-        ) : null}
-        <Pressable
-          accessibilityRole="button"
-          onPress={() => props.onDiscard?.(delivery.clientKey)}
-          className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
-        >
-          <Text className="text-sm text-foreground">{gt("Discard")}</Text>
-        </Pressable>
       </View>
     );
   }

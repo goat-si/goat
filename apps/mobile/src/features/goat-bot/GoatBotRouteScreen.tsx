@@ -198,6 +198,7 @@ export function GoatBotRouteScreen({
     newestAt,
   });
   const visit = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
+  const sendQueued = useAtomCommand(threadEnvironment.resumeThreadQueue, { label: "send queued bot message", reportFailure: false });
   const interrupt = useAtomCommand(threadEnvironment.interruptTurn, "bot turn stop");
   const chatEnvironmentId = chat?.environmentId;
   const chatThreadId = chat?.threadId;
@@ -317,6 +318,7 @@ export function GoatBotRouteScreen({
         taskTitle={route.params?.taskTitle}
         attentionRequest={route.params?.attentionRequest}
         readSnapshot={chat !== null ? readSnapshot : null}
+        onSendQueuedNow={(target) => sendQueued({ environmentId: target.environmentId, input: { threadId: ThreadId.make(target.threadId) } })}
         onStopBotTurn={(target) =>
           interrupt({
             environmentId: target.environmentId,

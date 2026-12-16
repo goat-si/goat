@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import { queuedRunEditBlockedReason } from "@goat2/client/queued-run-edit";
 import { makeQueuedRunsAtom } from "@goat2/client-runtime/queued-run-edit";
@@ -115,6 +116,7 @@ export function useThreadQueuedCount(target: QueueTarget | null) {
 }
 
 export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
+  const gt = useSafeGT();
   const { layout } = useAdaptiveWorkspaceLayout();
   const target = route.params;
   const navigation = useNavigation();
@@ -256,8 +258,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     if (action === "steer" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
-        "Could not send queued message",
-        error instanceof Error ? error.message : "Try again.",
+        gt("Could not send the queued message"),
+        error instanceof Error ? error.message : gt("Try again."),
       );
     }
   };
@@ -455,7 +457,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                         ? [
                             {
                               id: "steer",
-                              title: workflow?.canSendNow ? "Send now" : "Steer now",
+                              title: workflow?.canSendNow ? gt("Send now") : gt("Steer now"),
                               attributes: { disabled: !controls.canSend },
                               image: Platform.OS === "ios" ? "arrow.turn.left.up" : "arrow_upward",
                             },
@@ -526,8 +528,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                       accessibilityRole="button"
                       accessibilityLabel={
                         workflow?.canSendNow
-                          ? `Send message ${index + 1} now`
-                          : `Steer with message ${index + 1} now`
+                          ? gt("Send message {position} now", { position: index + 1 })
+                          : gt("Steer with message {position} now", { position: index + 1 })
                       }
                       disabled={!controls.canSend}
                       onPress={() => void act(run.id, "steer")}
@@ -540,7 +542,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           tintColorClassName="accent-primary-foreground"
                         />
                         <Text className="font-goat-medium text-sm text-primary-foreground">
-                          {workflow?.canSendNow ? "Send now" : "Steer"}
+                          {workflow?.canSendNow ? gt("Send now") : gt("Steer")}
                         </Text>
                       </View>
                     </Pressable>

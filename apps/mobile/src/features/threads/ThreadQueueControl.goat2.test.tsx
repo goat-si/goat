@@ -15,6 +15,9 @@ import {
   emptyThreadState,
   projectGoat2Thread,
 } from "../../../../../packages/client-runtime/src/goat2/threadProjection";
+import { hashSource } from "generaltranslation/id";
+import ko from "../../i18n/translations/ko.json";
+import { SafeGTContext, fallbackTranslate } from "../../i18n/safeGT";
 import { buildThreadFeed } from "../../lib/threadActivity";
 
 type LogLine = Parameters<typeof applyThreadEvents>[2][number];
@@ -247,7 +250,7 @@ const makeLine = <T extends LogLine["type"]>(
   body: Extract<LogLine, { type: T }>,
 ): LogLine => ({ ...body, v: 1, seq, at: body.at ?? AT1 });
 
-function renderQueueScreen(registry: AtomRegistry.AtomRegistry) {
+function renderQueueScreen(registry: AtomRegistry.AtomRegistry, korean = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
@@ -269,7 +272,7 @@ function renderQueueScreen(registry: AtomRegistry.AtomRegistry) {
     await act(async () => {
       root.render(
         <RegistryContext value={registry}>
-          <Probe />
+          <SafeGTContext value={(source, options) => korean ? ((ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })] ?? fallbackTranslate(source, options)).replace(/\{(\w+)\}/g, (_, key: string) => String(options?.[key] ?? `{${key}}`)) : fallbackTranslate(source, options)}><Probe /></SafeGTContext>
         </RegistryContext>,
       );
     });
@@ -749,9 +752,14 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
     });
     registry.set(projectionAtom, projection);
 
-    const view = renderQueueScreen(registry);
+    const view = renderQueueScreen(registry, true);
     try {
       await view.render();
+      const sendNow = [...view.container.querySelectorAll("button")].find((button) => button.textContent === "지금 보내기");
+      expect(sendNow).toBeDefined();
+      await act(async () => sendNow?.click());
+      expect(mocks.resumeSpy).toHaveBeenCalledWith({ environmentId: ENV, threadId: THREAD, input: { threadId: THREAD, runId: "in-held-1" } });
+      mocks.resumeSpy.mockClear();
       expect(view.container.textContent).toContain("Queue paused");
       const resumeButton = [...view.container.querySelectorAll("button")].find(
         (button) => button.textContent === "Resume queue",
