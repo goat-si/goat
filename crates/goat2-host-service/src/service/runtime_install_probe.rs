@@ -71,6 +71,8 @@ dd=\n\
     format!(
         "LC_ALL=C; export LC_ALL\n\
 tab=$(printf '\\t')\n\
+verr=$(mktemp 2>/dev/null) || verr=\n\
+trap '[ -z \"$verr\" ] || rm -f \"$verr\"' EXIT\n\
 {record_line}\
 login_path=\n\
 if [ -n \"$rec_file\" ] && [ -f \"$rec_file\" ] && [ \"$(head -n 1 \"$rec_file\")\" = '{RECORD_HEADER}' ]; then\n\
@@ -108,9 +110,9 @@ emit() {{\n\
   v=\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
-    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>/dev/null); then\n\
-      [ -n \"$vo\" ] || vo=$(\"$cmd\" --version </dev/null 2>&1 >/dev/null | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
-      v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
+    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>\"${{verr:-/dev/null}}\"); then\n\
+      [ -n \"$vo\" ] || [ -z \"$verr\" ] || vo=$(head -c 4096 \"$verr\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
+      [ -z \"$vo\" ] || v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
