@@ -2939,3 +2939,30 @@ async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_bac
     assert_eq!(retrying.resume_rollout().await, RolloutStep::Finished);
     assert!(!journal.exists());
 }
+
+#[test]
+fn grok_agent_never_appears_as_cursor_update() {
+    for real in [
+        "/home/u/.grok/bin/grok",
+        "/opt/homebrew/Caskroom/grok-build/1.0.13/grok-1.0.13-macos-aarch64",
+    ] {
+        let output = format!("CAND\tcursor\tpath\t/home/u/bin/agent\t{real}\t2.0.21\n");
+        let facts = runtime_install::parse_probe(&output);
+        let install = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|r| r.runtime == "cursor")
+            .unwrap();
+        let snap = install_snapshot(
+            &install,
+            Some("2.0.21".into()),
+            Ok("2026.12.15-99da7c2".into()),
+            true,
+            &RoleRead::Standalone,
+        );
+        let row = build_runtime_entry(&mk_target("local", "local", "local", true, &[]), snap);
+        assert_eq!(row.current_version, None);
+        assert_eq!(row.available_version, None);
+        assert!(!row.update_available);
+        assert!(row.reason.as_deref().unwrap().contains("Grok"));
+    }
+}

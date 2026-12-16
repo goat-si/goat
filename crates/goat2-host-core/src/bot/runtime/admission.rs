@@ -38,6 +38,11 @@ impl super::Host {
 }
 
 impl Admission {
+    #[cfg(feature = "test-support")]
+    pub fn drained_for_tests(&self) -> bool {
+        Arc::strong_count(&self.tickets) == 1
+    }
+
     pub fn enter(&self, root: &Path) -> Result<Arc<()>, String> {
         let mut closed = self
             .closed

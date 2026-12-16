@@ -71,6 +71,8 @@ dd=\n\
     format!(
         "LC_ALL=C; export LC_ALL\n\
 tab=$(printf '\\t')\n\
+verr=$(mktemp 2>/dev/null) || verr=\n\
+trap '[ -z \"$verr\" ] || rm -f \"$verr\"' EXIT\n\
 {record_line}\
 login_path=\n\
 if [ -n \"$rec_file\" ] && [ -f \"$rec_file\" ] && [ \"$(head -n 1 \"$rec_file\")\" = '{RECORD_HEADER}' ]; then\n\
@@ -108,7 +110,9 @@ emit() {{\n\
   v=\n\
   base=${{cmd##*/}}\n\
   case \",$prog,\" in\n\
-    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>/dev/null); then v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
+    *\",$base,\"*) if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>\"${{verr:-/dev/null}}\"); then\n\
+      [ -n \"$vo\" ] || [ -z \"$verr\" ] || vo=$(head -c 4096 \"$verr\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
+      [ -z \"$vo\" ] || v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
   esac\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
   case \"$real\" in\n\
@@ -165,14 +169,21 @@ for pair in {programs}; do\n\
     case \"$p\" in /*) prog=$a; break ;; esac\n\
     p=\n\
   done\n\
+  path_prog=$prog\n\
   emit \"$rt\" path \"$p\" \"$progs\"\n\
+  prog=$path_prog\n\
+  path_v=$v; tries=0; seen=0\n\
   if [ -n \"$p\" ]; then\n\
     set -f; old_ifs=$IFS; IFS=:\n\
     for d in $PATH; do\n\
       c=\"$d/$prog\"\n\
+      if [ \"$c\" = \"$p\" ]; then seen=1; continue; fi\n\
       if [ -n \"$d\" ] && [ \"$c\" != \"$p\" ] && [ -f \"$c\" ] && [ -x \"$c\" ]; then\n\
         cr=$(resolve \"$c\") || cr=\n\
         printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
+        if [ \"$seen\" = 1 ] && [ -z \"$path_v\" ] && [ \"$tries\" -lt 4 ]; then\n\
+          emit \"$rt\" next \"$c\" \"$progs\"; prog=$path_prog; tries=$((tries + 1)); path_v=$v\n\
+        fi\n\
       fi\n\
     done\n\
     IFS=$old_ifs; set +f\n\

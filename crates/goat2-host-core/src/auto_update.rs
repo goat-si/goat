@@ -106,6 +106,11 @@ impl AutoUpdateHost for HostAdapter {
         Some(threads.max(admitted))
     }
 
+    fn providers(&self) -> Option<Vec<crate::service::runtime_providers::ProviderUse>> {
+        let list = self.host()?.inner.providers.current()?;
+        Some(list.iter().map(Into::into).collect())
+    }
+
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

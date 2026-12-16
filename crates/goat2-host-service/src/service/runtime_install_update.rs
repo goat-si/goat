@@ -85,7 +85,7 @@ pub fn update_command(
                     npm,
                 ),
                 script: format!(
-                    "{path}exec {} install -g --prefix {} {} {}\n",
+                    "{path}exec {} install -g --prefix {} --include=optional {} {}\n",
                     sh_quote(npm),
                     sh_quote(prefix),
                     sh_quote(&format!("--allow-scripts={package}")),
@@ -201,10 +201,10 @@ if \"$npm\" uninstall -g --prefix \"$pre\" {from_q}; then :; else\n\
   echo \"GOAT: npm uninstall -g {from} failed (exit $st); nothing new was installed, and {from} may be partly removed. Check again.\" >&2\n\
   exit \"$st\"\n\
 fi\n\
-\"$npm\" install -g --prefix \"$pre\" {allow} {spec_q} && exit 0\n\
+\"$npm\" install -g --prefix \"$pre\" --include=optional {allow} {spec_q} && exit 0\n\
 st=$?\n\
 echo \"GOAT: installing {spec} failed (exit $st); putting {old} back.\" >&2\n\
-if \"$npm\" install -g --prefix \"$pre\" {old_q} >&2; then\n\
+if \"$npm\" install -g --prefix \"$pre\" --include=optional {old_q} >&2; then\n\
   echo \"GOAT: {old} is installed again.\" >&2\n\
 else\n\
   echo \"GOAT: reinstalling {old} failed too; neither package is installed in $pre now.\" >&2\n\

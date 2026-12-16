@@ -117,6 +117,8 @@ pub async fn registry_agent_factory<F: RegistryFetch>(
     let launch = catalog.launch(settings, cwd, None, allow_install).await?;
     let probe = ProbeConfig {
         registry: Some(settings.clone()),
+        discover_all_model_options: launch.flavor.kind()
+            == goat2_engine_acp::registry::agents::AgentKind::Omp,
         registry_version: launch.resolved.agent.as_ref().and_then(|a| {
             let trimmed = a.version.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -181,7 +183,7 @@ pub(super) struct SourceInner {
     pub(super) quota_http: Option<Arc<dyn QuotaHttp>>,
     /// Per-instance MiniMax quota readers so `KeepLast` / `SignedOut` tracks each instance's account.
     pub(super) quota_readers: Mutex<HashMap<String, Arc<MiniMaxCodeQuotaReader>>>,
-    /// Instance ids whose detached probe ended (the host refreshes them to show its result).
+    /// Instances with a completed detached probe or another batch of model options to read.
     pub(super) probe_done: tokio::sync::broadcast::Sender<String>,
     /// One forced index reload at a time ([SourceInner::reload_index]), holding the refresh
     /// requests ([goat2_engine_api::ProbeOptions::refresh]) whose reload finished: the other
@@ -293,9 +295,8 @@ impl RegistrySource {
         }
     }
 
-    /// Instance ids whose probe went on waiting for consent and has now ended, and Antigravity
-    /// instances whose background model catalog check ended: refresh them to show the result
-    /// (the refresh takes it, nothing runs again).
+    /// Refresh these instances to collect a detached probe or Antigravity catalog
+    /// result, or to continue a partial OMP model sweep.
     pub fn probe_changes(&self) -> impl futures_util::Stream<Item = String> + Send + 'static {
         let ids = |rx: tokio::sync::broadcast::Receiver<String>| {
             futures_util::stream::unfold(rx, |mut rx| async move {
@@ -443,9 +444,15 @@ impl RegistrySource {
         let previous =
             lock(&self.inner.instance_settings).insert(instance_id.to_owned(), settings.clone());
         if previous.as_ref() != Some(&settings) {
-            let key = engine_cache_key(instance_id, &settings);
-            if let Some(engine) = lock(&self.inner.agents).get(&key).cloned() {
-                engine.clear_instance_methods(instance_id);
+            let agents = lock(&self.inner.agents);
+            for key in previous
+                .iter()
+                .chain(std::iter::once(&settings))
+                .map(|s| engine_cache_key(instance_id, s))
+            {
+                if let Some(engine) = agents.get(&key) {
+                    engine.clear_instance_methods(instance_id);
+                }
             }
         }
         settings

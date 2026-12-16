@@ -1,3 +1,5 @@
+import { it as effectIt } from "@effect/vitest";
+import * as TestClock from "effect/testing/TestClock";
 import {
   BotId,
   CHANNEL_GATEWAY_WS_METHODS,
@@ -79,6 +81,36 @@ const BOT_CARD: ThreadCard = {
   openAsks: 2,
 };
 
+effectIt.effect("bounds a silent remote roster and ignores its late answer during a different Hub read", () =>
+  Effect.gen(function* () {
+    const requests = yield* Queue.unbounded<string>();
+    const host = makeHostDouble({
+      command(frame) {
+        if (frame.type === "list_bots") Queue.offerUnsafe(requests, frame.reqId);
+        return undefined;
+      },
+    });
+    const wire = yield* makeGoat2Wire(host.socket);
+    const read = (nodeId: string) => listGoat2Bots(wire, {
+      expectedPoolOwner: { nodeId, clusterId: "cluster", generation: "1", rosterRevision: "2" },
+    }).pipe(Effect.forkScoped);
+    const first = yield* read("old");
+    const before = yield* Queue.take(requests);
+    yield* TestClock.adjust("3 seconds");
+    expect(first.pollUnsafe()?._tag).toBe("Failure");
+    expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({ rosterProblem: "timeout" });
+    expect(wire.awaitingReply).toBe(false);
+    const second = yield* read("new");
+    const after = yield* Queue.take(requests);
+    const reply = (reqId: string, name: string) => host.push({
+      type: "command_result", reqId, ok: true, value: { bots: [{ ...MAIN_BOT, name }] },
+    });
+    reply(before, "Stale");
+    reply(after, "Current");
+    expect((yield* Fiber.join(second)).bots.map(bot => bot.name)).toEqual(["Current"]);
+    expect(getGoat2CachedBots(wire)).toEqual([]);
+  }));
+
 describe("GOAT 2 bot frames and channel bot methods", () => {
   it("rejects a stale initial roster overtaken by an update_bot reply before its first row", async () => {
     await run(Effect.scoped(Effect.gen(function* () {
@@ -118,7 +150,7 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
       const wire = yield* makeGoat2Wire(host.socket);
       applyGoat2BotsSnapshot(wire, [{ ...MAIN_BOT, name: "Local" }]);
       const expectedPoolOwner = { nodeId: "hub", clusterId: "cluster", generation: "1", rosterRevision: "2" };
-      expect(yield* Effect.flip(listGoat2Bots(wire, { expectedPoolOwner }))).toMatchObject({ reason: "delivery_failed" });
+      expect(yield* Effect.flip(listGoat2Bots(wire, { expectedPoolOwner }))).toMatchObject({ reason: "delivery_failed", rosterProblem: "unavailable" });
       expect((yield* listGoat2Bots(wire, {})).bots.map(b => b.name)).toEqual(["Local"]);
       expect(host.sent.filter(f => f.type === "list_bots")).toEqual([
         expect.objectContaining({ machine: { nodeId: "hub", name: "hub" } }),

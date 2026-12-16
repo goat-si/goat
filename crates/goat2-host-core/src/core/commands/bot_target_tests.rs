@@ -321,3 +321,55 @@ async fn a_send_already_in_the_mailbox_rechecks_ownership_before_append() {
     assert!(refused.passing);
     assert!(written.is_empty());
 }
+
+#[tokio::test]
+async fn stalled_bot_update_does_not_block_another_bot_send() {
+    use std::time::Duration;
+    let (host, _dir) = setup().await;
+    let (bot, thread) = member(&host, "Stalled");
+    let (_, other_thread) = member(&host, "Other");
+    let (tx, mut mailbox) = tokio::sync::mpsc::unbounded_channel();
+    host.inner.actors.lock().unwrap().insert(thread.clone(), tx);
+    let update_host = host.clone();
+    let update = tokio::spawn(async move {
+        update_host
+            .command(ClientFrame::UpdateBot {
+                machine: None,
+                req_id: "update".into(),
+                client_request_id: "update-stalled".into(),
+                bot_id: bot,
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: None,
+                instructions: None,
+                exclude_shared_memory: None,
+                capabilities: None,
+                tools: None,
+                connectors: None,
+                approved_fallbacks: None,
+                runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
+                final_confirm: None,
+            })
+            .await
+    });
+    let msg = tokio::time::timeout(Duration::from_secs(10), mailbox.recv())
+        .await
+        .expect("update reached actor mailbox")
+        .expect("mailbox open");
+    let sent = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(&host, &other_thread, "independent", None),
+    )
+    .await;
+    host.inner.actors.lock().unwrap().remove(&thread);
+    host.actor(&thread).unwrap().send(msg).unwrap();
+    let updated = tokio::time::timeout(Duration::from_secs(10), update)
+        .await
+        .unwrap()
+        .unwrap();
+    host.shutdown().await;
+    updated.expect("update completes after release");
+    sent.expect("other bot send must not wait for stalled update")
+        .expect("send succeeds");
+}

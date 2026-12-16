@@ -27,7 +27,6 @@ pub(crate) async fn bot_chat_tab(
     bot_id: &BotId,
     action: BotChatTabAction,
 ) -> CommandReply {
-    let _lifecycle = super::commands::lock_bot_lifecycle(bot_id).await;
     let bot = host
         .roster_bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;

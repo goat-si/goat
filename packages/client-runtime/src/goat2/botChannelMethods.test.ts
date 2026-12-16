@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   AuthOrchestrationOperateScope,
   CHANNEL_GATEWAY_WS_METHODS,
@@ -6,6 +7,7 @@ import {
   ChannelListBotThreadsResult,
   ChannelListTasksResult,
   EnvironmentId,
+  ThreadId,
   sessionGrantsScope,
   type ChannelIngestInput,
 } from "@goat2/contracts";
@@ -14,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { createGoatBotSendQueue } from "../goatBot/sendQueue.ts";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
 import { listGoat2BotThreads } from "./botChannelMethods.ts";
 import { isGoat2PhoneLocalOnlyRpcMethod } from "./phonePolicy.ts";
@@ -392,6 +395,62 @@ it("channel.ingest maps a host refusal onto the channel error", async () => {
     ),
   );
   expect(error).toMatchObject({ _tag: "ChannelGatewayError", reason: "not_found" });
+});
+
+it("channel.ingest carries closed host refusal categories into the retry queue", async () => {
+  for (const [reason, category] of [
+    ["brain_fenced", "preparing"],
+    ["provider_unavailable", "provider"],
+    ["other_refusal", "rejected"],
+  ] as const) {
+    const host = cardsHost(CARDS, (frame) => frame.type === "send_input"
+      ? { type: "command_result", ok: false, error: { code: "unavailable", reason, message: "private detail", retryable: true } }
+      : { type: "command_result", ok: true });
+    const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+      return yield* Effect.flip(session.client[CHANNEL_GATEWAY_WS_METHODS.ingest](ingestInput("t-bot-main", `k-${reason}`)));
+    })));
+    expect(error).toMatchObject({ reason: "delivery_failed", sendFailureCategory: category });
+    const queue = createGoatBotSendQueue({
+      send: async () => { throw error; }, canDispatch: () => true,
+      onChange: () => {}, makeKey: () => "key",
+    });
+    queue.submit("hello", { environmentId: EnvironmentId.make("machine"), threadId: ThreadId.make("t-bot-main") });
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]).toMatchObject({ state: "failed", failureReason: category }));
+    expect(JSON.stringify(queue.pendingInputs())).not.toContain("private detail");
+    queue.dispose();
+  }
+});
+
+it("distinguishes a disconnected Hub lookup from losing a send acknowledgement", async () => {
+  const host = makeHostDouble({
+    command: () => undefined,
+    onSend: (frame, { drop }) => { if (frame.type === "list_bots") drop(1006, "private detail"); },
+  });
+  const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+    return yield* Effect.flip(session.client[CHANNEL_GATEWAY_WS_METHODS.ingest]({
+      ...ingestInput("goat2-remote:hub:t-bot-main", "k-remote"),
+      expectedPoolOwner: { nodeId: "hub", generation: "1", rosterRevision: "1", clusterId: "cluster" },
+    }));
+  })));
+  expect(host.sent.some(frame => frame.type === "send_input")).toBe(false);
+  expect(error).toMatchObject({ sendFailureCategory: "connection" });
+});
+
+it("channel.ingest maps a lost wire during send to an unconfirmed delivery", async () => {
+  const host = makeHostDouble({
+    onSend: (frame, { drop }) => { if (frame.type === "send_input") drop(1006, "private detail"); },
+    subscriptions: { subscribe_cards: [
+      { type: "bot_changed", bot: MAIN },
+      { type: "cards_caught_up", cursor: { epoch: "ep-1", cardSeq: 1 } },
+    ] },
+  });
+  const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+    return yield* Effect.flip(session.client[CHANNEL_GATEWAY_WS_METHODS.ingest](ingestInput("t-bot-main", "k-lost")));
+  })));
+  expect(error).toMatchObject({ reason: "delivery_failed", deliveryOutcome: "unknown", sendFailureCategory: "unknown_delivery" });
 });
 
 it("channel.listTasks lists each bot's threads from the host's cards, filtered and paged", async () => {

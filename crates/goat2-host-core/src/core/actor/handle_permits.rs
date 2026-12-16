@@ -340,10 +340,17 @@ impl Actor {
                     let _ = reply.send(outcome);
                 }
                 Msg::IdleCheck(gen_) => {
-                    if gen_ == self.idle_gen
-                        && matches!(self.phase, Phase::Idle)
-                        && self.session.is_some()
-                    {
+                    if gen_ != self.idle_gen || !matches!(self.phase, Phase::Idle) {
+                        return;
+                    }
+                    // #6113: retry stranded inputs; maybe_start preserves all other holds.
+                    if !self.held && self.stranded.due(self.host.store().fold(&self.id)) {
+                        self.maybe_start();
+                        if matches!(self.phase, Phase::WaitingPermit) {
+                            self.stranded.attempted(self.id.as_str());
+                        }
+                    }
+                    if matches!(self.phase, Phase::Idle) && self.session.is_some() {
                         self.prune_ended_subagents();
                         if !self.session_requests.is_empty() {
                             // An open runless request lives as long as its session: the person may

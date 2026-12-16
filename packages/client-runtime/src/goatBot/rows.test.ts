@@ -425,6 +425,7 @@ describe("buildGoatBotTimeline", () => {
       },
       {
         clientKey: "k3",
+        failureReason: "preparing",
         text: "lost",
         createdAt: "2026-10-12T12:00:02Z",
         state: "failed",
@@ -443,6 +444,7 @@ describe("buildGoatBotTimeline", () => {
       ["pending:k2", "sending"],
       ["pending:k3", "failed"],
     ]);
+    expect(content(rows).find((row) => row.id === "pending:k3")).toMatchObject({ delivery: { state: "failed", failureReason: "preparing" } });
   });
 
   it("keeps one bubble when a retry after a lost response is accepted as the same input", () => {

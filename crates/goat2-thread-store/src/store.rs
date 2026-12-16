@@ -123,6 +123,10 @@ struct Slot {
     hot_checkpoint_bytes: u64,
     /// A compaction of this thread is running (its compression happens without the thread lock).
     compacting: bool,
+    /// Searches retain a log snapshot after unlocking the slot. Windows replacements
+    /// must wait for those readers. Always acquire the slot first, never in reverse.
+    #[cfg(windows)]
+    log_snapshots: Arc<RwLock<()>>,
     /// The thread's head (`appliedSeq`) when [Store::compact_cold_thread] last finished with it in
     /// this process, so the background pass does not read the same cold thread again.
     cold_seq: Option<u64>,
@@ -134,6 +138,16 @@ struct Slot {
 }
 
 impl Slot {
+    /// The caller holds the slot lock, so no new search can start after this returns.
+    #[cfg(windows)]
+    fn wait_for_log_snapshots(&self) {
+        drop(
+            self.log_snapshots
+                .write()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+    }
+
     fn log_path(&self) -> PathBuf {
         self.dir.join(LOG_FILE)
     }

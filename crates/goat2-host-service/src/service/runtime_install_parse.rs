@@ -20,6 +20,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                 let source = match *source {
                     "provider" => Source::Provider,
                     "path" => Source::Path,
+                    "next" => Source::Next,
                     "desktop" => Source::Desktop,
                     "npm" => Source::Npm,
                     "child" => Source::LinkChild,

@@ -29,15 +29,17 @@ pub use catalog::{AcpRegistryCatalog, CatalogOptions, HostContext, RegistryLaunc
 pub use install::{ArchiveDownload, HttpsDownload, RegistryError};
 pub use settings::RegistrySettings;
 
-use goat2_contracts::{EngineDriver, ModelSelection, ProviderCapabilities, RuntimeMode};
+use goat2_contracts::{
+    EngineDriver, ModelSelection, ProviderCapabilities, ProviderOptionSelectionValue, RuntimeMode,
+};
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value};
 
 use crate::capabilities::acp_base_capabilities;
 use crate::flavor::{
-    AcpFlavor, AgentEnv, AuthPolicy, FlavorEvent, LaunchCommand, ModeContext, ModeWrite,
-    ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck, SubagentSessionEvent,
-    SubagentUpdate, model_write_with_custom,
+    AcpFlavor, AgentEnv, AuthPolicy, ConfigWrite, FlavorEvent, LaunchCommand, ModeContext,
+    ModeWrite, ModelWrite, NativeElicitationForm, PromptError, PromptOutcomeCheck,
+    SubagentSessionEvent, SubagentUpdate, model_write_with_custom,
 };
 use crate::items::ToolState;
 use crate::wire::SessionSetup;
@@ -177,6 +179,23 @@ impl AcpFlavor for RegistryAgentFlavor {
         }
     }
     fn model_write(&self, selection: &ModelSelection, setup: &SessionSetup) -> ModelWrite {
+        if self.kind() == AgentKind::Omp
+            && let Some(thinking) = selection
+                .options
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find_map(|option| match (option.id.as_str(), &option.value) {
+                    ("thinking", ProviderOptionSelectionValue::Text(value)) => Some(value),
+                    _ => None,
+                })
+        {
+            // v1 adapter.ts:6076-6113: validate against the options returned by the model write.
+            return ModelWrite::Sequence(vec![
+                model_write_with_custom(selection, setup, &self.custom_models),
+                ModelWrite::ConfigOptions(vec![ConfigWrite::new("thinking", thinking).optional()]),
+            ]);
+        }
         // v1 adapter.ts:347-348,6002: Copilot's reported default may not be its active model
         // (github/copilot-cli#5363), so the model is always written.
         if !self.is_copilot() || matches!(selection.model.trim(), "" | "default") {

@@ -4,40 +4,9 @@
 //! found and updated the way its provider runs it, never through a non-login SSH shell's PATH
 //! ([crate::service::runtime_install]).
 
-use goat2_contracts::ServerProviderEntry;
-
 use crate::core::Host;
-use crate::service::runtime_install::{
-    RuntimeLocations, is_absolute_record_path, runtime_for_driver, write_record,
-};
-
-/// The record for the current provider list: per runtime the binary of its default instance
-/// (instance id = driver), else of the first enabled instance that found one. POSIX and Windows
-/// (`C:\...`, UNC) paths are both kept (#4769).
-#[must_use]
-pub fn record_from(login_path: String, providers: &[ServerProviderEntry]) -> RuntimeLocations {
-    let mut entries: Vec<&ServerProviderEntry> = providers
-        .iter()
-        .filter(|e| e.enabled && e.probe.installed)
-        .collect();
-    entries.sort_by_key(|e| e.instance_id.as_str() != e.driver);
-    let mut binaries: Vec<(String, String)> = Vec::new();
-    for entry in entries {
-        let (Some(runtime), Some(path)) = (
-            runtime_for_driver(&entry.driver),
-            entry.probe.binary_path.as_deref(),
-        ) else {
-            continue;
-        };
-        if is_absolute_record_path(path) && !binaries.iter().any(|(r, _)| r == runtime) {
-            binaries.push((runtime.to_owned(), path.to_owned()));
-        }
-    }
-    RuntimeLocations {
-        login_path,
-        binaries,
-    }
-}
+use crate::service::runtime_install::{RuntimeLocations, write_record};
+pub use crate::service::runtime_providers::record_from;
 
 /// Writes the record now and again whenever the provider list changes.
 pub fn start(host: &Host) {
@@ -68,6 +37,7 @@ pub fn start(host: &Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goat2_contracts::ServerProviderEntry;
 
     fn entry(
         instance: &str,

@@ -614,6 +614,50 @@ describe("BotsTabScreen live production data", () => {
     }
   });
 
+  it("keeps retained Pool bots visible with a compact retry after a failed refresh", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.displayOnlyRefresh = true;
+    mocks.roster.error = "Bots did not answer in time.";
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    const screen = renderBots();
+    try {
+      expect(screen.host.textContent).toContain("Scout");
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+      expect(screen.host.querySelector('[data-testid="bots-connection-status-strip"]')).toBeNull();
+      const notice = screen.host.querySelector('[data-testid="bots-roster-notice"]');
+      expect(notice?.textContent).toContain("Bots did not answer in time.");
+      act(() => notice?.querySelector("button")?.click());
+      expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
+    } finally { screen.unmount(); }
+  });
+
+  it("shows an honest error for a failed roster with no known bots", () => {
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.bots = [];
+    mocks.roster.error = "Bots did not answer in time.";
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+      expect(screen.host.textContent).toContain("Bots did not answer in time.");
+      expect(screen.host.textContent).not.toContain("Could not deliver the channel message.");
+    } finally { screen.unmount(); }
+  });
+
+  it("ends the empty roster skeleton when owner discovery never settles", async () => {
+    vi.useFakeTimers();
+    mocks.workspace.environments = [{ environmentId: "env-uuid-mac", environmentLabel: "Mac", connectionState: "connected" }];
+    mocks.roster.waitingForRoster = true;
+    mocks.roster.rosterPending = true;
+    mocks.roster.bots = [];
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).not.toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(3_000));
+      expect(screen.host.querySelector('[data-testid="bots-roster-pending"]')).toBeNull();
+      expect(screen.host.textContent).toContain("Bots did not answer in time.");
+    } finally { screen.unmount(); vi.useRealTimers(); }
+  });
+
   it("explains the pending roster when eight peers are online but Bot Home has no owner", () => {
     mocks.workspace.environments = Array.from({ length: 10 }, (_, i) => ({
       environmentId: "peer-" + i,

@@ -4,7 +4,8 @@
 // (REMOTE_THREAD_OPS), so the timeline offers them there when the host says so, and keeps them hidden on an older host.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -97,6 +98,11 @@ const CHECKPOINTS = {
 };
 
 describe("checkpoint controls on a thread on another machine", () => {
+  // The fork menu is its own chunk: load it first so a click shows it in the same act (a cold worker loads it later).
+  beforeAll(async () => {
+    await DeferredTurnForkMenu.preload();
+  });
+
   let container: HTMLDivElement;
   let root: Root;
 

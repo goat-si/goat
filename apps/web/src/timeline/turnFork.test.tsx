@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -130,6 +131,11 @@ function twoTurnLines(threadId: string): LogLine[] {
 }
 
 describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", () => {
+  // Loaded first so "no menu" checks see a menu that could have rendered, and re-opens never race the chunk.
+  beforeAll(async () => {
+    await DeferredTurnForkMenu.preload();
+  });
+
   let container: HTMLDivElement;
   let root: Root;
 

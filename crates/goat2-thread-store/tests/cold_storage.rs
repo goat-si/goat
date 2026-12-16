@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use common::*;
 use goat2_thread_store::contract::*;
-use goat2_thread_store::{ColdPolicy, Faults, Store, StoreError, StoreOptions};
+use goat2_thread_store::{ColdPolicy, Faults, Store, StoreError, StoreOptions, testing};
 use serde_json::json;
 
 const PACK: &str = ".pack-v1.gpk";
@@ -212,6 +212,62 @@ fn segments(dir: &Path) -> usize {
                 .ends_with(".jsonl.zst")
         })
         .count()
+}
+
+#[test]
+fn cold_seal_replaces_the_log_with_a_cached_append_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(dir.path(), Faults::default());
+    let t = tid("t");
+    fill(&store, 1, 1, 1500);
+    let before = view(&store);
+    let original = testing::log_identity(&store, &t).unwrap();
+    assert_eq!(testing::open_logs(&store), 1);
+
+    let report = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert!(report.log_sealed, "{report:?}");
+    assert_ne!(testing::log_identity(&store, &t).unwrap(), original);
+    assert_eq!(view(&store), before);
+    fill(&store, 1, 0, 0);
+    let resumed = view(&store);
+    assert!(resumed.head > before.head);
+    drop(store);
+    assert_eq!(view(&open_with(dir.path(), Faults::default())), resumed);
+}
+
+#[cfg(windows)]
+#[test]
+fn denied_hot_log_swap_keeps_the_original_writable() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(dir.path(), Faults::default());
+    let t = tid("t");
+    fill(&store, 1, 0, 0);
+    let lower = store.recovery_boundary(&t).unwrap();
+    let original = testing::log_identity(&store, &t).unwrap();
+    // Simulate an external reader that allows appends but denies replacement.
+    let reader = std::fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(dir.path().join("threads/t/goat.jsonl"))
+        .unwrap();
+    let report = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert!(!report.log_sealed && report.skipped.is_some(), "{report:?}");
+    assert_eq!(testing::log_identity(&store, &t).unwrap(), original);
+    fill(&store, 1, 0, 0);
+    drop(reader);
+    let resumed = view(&store);
+    let retry = store.compact_cold_thread(&t, &now_policy()).unwrap();
+    assert!(retry.log_sealed, "{retry:?}");
+    drop(store);
+
+    let store = open_with(dir.path(), Faults::default());
+    assert_eq!(view(&store), resumed);
+    let (upper, lines) = store.recovery_scan(&t, &lower).unwrap();
+    assert_eq!(upper.seq, resumed.head);
+    assert_eq!(lines.len() as u64, upper.seq - lower.seq);
 }
 
 #[test]

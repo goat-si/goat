@@ -385,6 +385,7 @@ export function attachMobileProactiveSocket(
       pool.hello(id);
     },
     status: pool.status,
+    botPreview: pool.botPreview,
     apply() {
       const id = tracked.environmentId;
       if (!id || retired || socket.readyState !== 1 || appliedSockets.get(id) === tracked) return;

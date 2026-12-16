@@ -1,4 +1,4 @@
-import { BotsRosterPending, RosterWait, RosterSyncStatus } from "./BotsRosterPending";
+import { BotsRosterPending, RosterWait, RosterRefreshNotice, useRosterDeadline } from "./BotsRosterPending";
 import { goatBotName, goatBotRefusedText, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
@@ -444,7 +444,8 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const homeOffline = roster.environmentId !== null && roster.connected === false;
-  const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error;
+  const timedOut = useRosterDeadline(onScreen && !demoEnabled && hasAnyMachine && !populated && (roster.waitingForRoster || roster.restoring || roster.membersUnknown));
+  const failure = roster.refusedBy ? goatBotRefusedText(roster.refusedBy) : roster.error ?? (timedOut ? gt("Bots did not answer in time.") : null);
   const listFailed = !!failure;
   const retryList = !roster.refusedBy && roster.connected && (listFailed || roster.waitingForRoster) && roster.canRetryBots;
   const loadingHome = (roster.connected && roster.membersUnknown) || roster.waitingForRoster;
@@ -874,7 +875,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
 
         {/* The fleet can be online while the selected Bot Home is unreachable. */}
         {roster.displayOnlyRefresh && !demoEnabled && onScreen ? (
-          <RosterWait delay={200}><RosterSyncStatus /></RosterWait>
+          <RosterRefreshNotice failure={failure} retry={roster.canRetryBots ? roster.retryBots : null} />
         ) : null}
         {pending && hasAnyMachine && onScreen ? (
           <RosterWait delay={offerRecovery ? 0 : 8_000}>
@@ -887,7 +888,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
               <Text className="font-goat-medium text-[13px] text-foreground">{recoveryLabel}</Text>
             </Pressable>
           </RosterWait>
-        ) : !demoEnabled && hasAnyMachine && showStatus ? (
+        ) : !demoEnabled && hasAnyMachine && showStatus && !roster.displayOnlyRefresh ? (
           <View
             testID="bots-connection-status-strip"
             accessibilityLiveRegion="polite"

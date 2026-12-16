@@ -747,7 +747,7 @@ impl Store {
         &self,
         id: &ThreadId,
         dir: &Path,
-        src: &File,
+        src: File,
         src_id: FileId,
         header_end: u64,
         cut: u64,

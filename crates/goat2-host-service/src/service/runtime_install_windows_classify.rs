@@ -175,7 +175,7 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         "opencode" if norm.contains("/.opencode/bin/") => {
             native(InstallKind::native(&["upgrade", "--method", "curl"]))
         }
-        "cursor" if norm.contains("/.grok/") => InstallKind::Refused(format!(
+        "cursor" if norm.contains("/.grok/") => InstallKind::OtherProgram(format!(
             "agent at {} is Grok's CLI (xAI's installer installs grok and agent), not Cursor Agent.",
             cand.command
         )),

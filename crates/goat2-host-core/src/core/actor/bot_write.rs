@@ -29,6 +29,9 @@ impl Writes {
             Msg::BotReceipt(done, outer, msg) => (*msg, Some(done), outer),
             msg => (msg, None, None),
         };
+        if let Msg::TracedInput(_, _, trace) | Msg::UiInput(_, _, _, Some(trace)) = &msg {
+            trace.mark("mailbox_dequeue");
+        }
         let mut entry = Message {
             write: None,
             borrowed: outer.is_some(),
@@ -39,6 +42,13 @@ impl Writes {
                 if input.caller_run.as_ref().is_some_and(|c| c.thread_id == actor.id)),
             receipt,
         };
+        let permit = matches!(
+            &msg,
+            Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
+        );
+        // #6113: an immediate permit uses the write that admitted its input.
+        let immediate = permit && actor.start_admitted;
+        let outer = outer.or_else(|| self.turn.as_ref().filter(|_| immediate).cloned());
         if !actor.bot_conversation || actor.deleted {
             return Some((msg, entry));
         }
@@ -74,10 +84,8 @@ impl Writes {
                     | Msg::InputWithCeiling(..)
                     | Msg::ApprovedInput(..)
                     | Msg::Wake(..)
-                    | Msg::Permit(..)
-                    | Msg::PlanPermit { .. }
-                    | Msg::DiskPermit { .. }
-            ) || (outer.is_none() && msg_part(&msg) == 1));
+            ) || permit
+                || (outer.is_none() && msg_part(&msg) == 1));
         let admission = async {
             let permit = || host.bot_runtime().output_permit(host, &actor.id);
             let fence = if check_owner {
@@ -91,9 +99,7 @@ impl Writes {
                 Some(_) => return Err("Hub writes are frozen".to_owned()),
                 None => host.bot_runtime().begin_bot_write(host).await?,
             };
-            // A concurrent seal can outlive the short permit while the
-            // keeper renews the same lease. Never renew a caller's deadline
-            // or a revoked authority stamp on its behalf.
+            // A seal can outlive a short permit. Never renew a caller's deadline or revoked fence.
             if check_owner {
                 if !fenced_call
                     && matches!(permit(), Err(crate::bot::pool_brain::BrainRefusal::Expired))
@@ -114,15 +120,12 @@ impl Writes {
                 Some((msg, entry))
             }
             Err(why) => {
-                if matches!(
-                    msg,
-                    Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
-                ) && matches!(actor.phase, Phase::WaitingPermit)
-                {
+                if permit && matches!(actor.phase, Phase::WaitingPermit) {
                     // The caller skips leave() on refusal. Cancel the pending
                     // start and fail its receipts before releasing admission.
                     actor.withdraw_starts();
                     actor.phase = Phase::Idle;
+                    actor.arm_idle();
                     if actor.pending_starts == 0 {
                         for done in self.receipts.drain(..) {
                             let _ = done.send(Err(why.clone()));
@@ -136,6 +139,19 @@ impl Writes {
                         let _ = reply.send(Err(Refusal::passing(Reason::BrainFenced, why.clone())));
                     }
                 }
+                if matches!(msg, Msg::IdleCheck(g) if g == actor.idle_gen)
+                    && !actor.held
+                    && matches!(actor.phase, Phase::Idle)
+                    && actor.stranded.due(actor.host.store().fold(&actor.id))
+                {
+                    actor.stranded.attempted(actor.id.as_str());
+                    actor.arm_idle();
+                }
+                let why = if matches!(msg, Msg::UiInput(..)) {
+                    "The Hub could not accept this message. Check the connection and retry.".into()
+                } else {
+                    why
+                };
                 refuse(msg, &|| Refusal::passing(Reason::BrainFenced, why.clone()));
                 None
             }
@@ -156,8 +172,7 @@ impl Writes {
             message.borrowed = false;
         }
         if let Some(turn) = &self.turn {
-            // Never block the actor behind its own engine completion. The
-            // caller waits off the mailbox until the dirty revision seals.
+            // Non-UI callers wait off the mailbox for the retained turn to finish.
             drop(message.write);
             if let Some(done) = message.receipt {
                 if !turn.protected() || message.borrowed {
@@ -219,6 +234,229 @@ mod tests {
             )
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn ui_send_ack_does_not_wait_for_protected_turn_completion() {
+        use crate::api::WsHost;
+        use tokio::time::{Duration, timeout};
+
+        let (host, _dir, fake) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        fake.without_steering();
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let mut write = BotWrite::admit(&host).unwrap();
+        write.protect(());
+        write
+            .scope(&host, send(&host, &bot, "start"))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&bot).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let followup = serde_json::from_value(serde_json::json!({
+            "type":"send_input", "reqId":"second", "clientRequestId":"followup",
+            "threadId":bot, "text":"next", "mode":"followup"
+        }))
+        .unwrap();
+        let ack = timeout(Duration::from_secs(3), host.command(followup)).await;
+        let queue = host.store().fold(&bot).unwrap().queued_inputs;
+        assert!(fake.active_turn(&bot).is_some());
+        assert!(fake.finish_turn(&bot, "done"));
+        drop(write);
+        host.shutdown().await;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(
+            ack.expect("local acceptance waited for the active turn")
+                .unwrap()
+                .input_id,
+            Some(queue[0].input_id.clone())
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_bot_input_reports_admission_on_desktop_and_phone() {
+        use crate::api::WsHost;
+        use crate::send_trace::{ACTIVE, SendTrace};
+        let (host, dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        host.bot_admission().freeze(dir.path()).unwrap();
+        for phone in [false, true] {
+            let key = format!("test-{phone}");
+            let frame = serde_json::from_value(serde_json::json!({
+                "type":"send_input", "reqId":key, "clientRequestId":key,
+                "threadId":thread, "text":"private payload", "mode":"followup"
+            }))
+            .unwrap();
+            let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let error = ACTIVE
+                .scope(SendTrace::new(key).unwrap(), async {
+                    if phone {
+                        host.command_from_phone_connection(1, live, frame).await
+                    } else {
+                        host.command_from_connection(1, live, frame).await
+                    }
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.reason, "brain_fenced");
+            let entries = host.inner.diagnostics.as_ref().unwrap().host_log().recent(
+                1,
+                None,
+                Some("send_path"),
+            );
+            let fields = entries[0].fields.as_ref().unwrap();
+            assert_eq!(fields["rejectCode"], "failed_precondition");
+            assert_eq!(fields["rejectReason"], "brain_fenced");
+            let stages = fields["stages"].as_array().unwrap();
+            assert!(stages.iter().any(|s| s[0] == "mailbox_dequeue"));
+            assert!(stages.iter().any(|s| s[0] == "command_rejected"));
+            assert!(!fields.to_string().contains("private payload"));
+        }
+        assert!(host.store().fold(&thread).unwrap().queued_inputs.is_empty());
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn immediate_permit_reuses_protected_turn_write() {
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (mut actor, _) =
+            super::super::spawn::new_actor(host.clone(), host.store().card(&thread).unwrap(), tx);
+        let permit = host
+            .inner
+            .sched
+            .acquire_for(Priority::Human, thread)
+            .await
+            .unwrap();
+        actor.phase = Phase::WaitingPermit;
+        actor.start_admitted = true;
+        let mut turn = BotWrite::admit(&host).unwrap();
+        turn.protect(());
+        let mut writes = Writes {
+            turn: Some(turn),
+            receipts: vec![],
+        };
+        let (_, entry) = writes
+            .enter(&mut actor, Msg::Permit(permit), false)
+            .await
+            .unwrap();
+        assert!(
+            entry.write.unwrap().protected(),
+            "permit must reuse protected turn write"
+        );
+        drop(writes);
+        drop(actor);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn idle_check_starts_stranded_queue_and_respects_holds() {
+        use tokio::time::{Duration, timeout};
+        let (host, dir, fake) = make_host_with(
+            |opts| opts.actor_idle_retention = Some(Duration::from_millis(100)),
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let input = goat2_contracts::InputAccepted {
+            input_id: InputId::new("stranded-idle"),
+            from: InputSource::User,
+            mode: InputMode::Followup,
+            text: "hello".into(),
+            attachments: vec![],
+            context_records: vec![],
+            client_request_id: "stranded-idle".into(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            kind: None,
+            source: None,
+            request_hash: None,
+            starts_run: false,
+            model_override: None,
+        };
+        host.append(&thread, vec![LogEvent::InputAccepted(input)])
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (mut actor, _) =
+            super::super::spawn::new_actor(host.clone(), host.store().card(&thread).unwrap(), tx);
+        actor
+            .handle(Msg::IdleCheck(actor.idle_gen.wrapping_add(1)))
+            .await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        actor.held = true;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(rx.try_recv().is_err());
+        actor.held = false;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::WaitingPermit));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
+        for _ in 1..3 {
+            actor.phase = Phase::Idle;
+            actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+            assert!(matches!(actor.phase, Phase::WaitingPermit));
+            assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
+        }
+        actor.phase = Phase::Idle;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(rx.try_recv().is_err());
+        // Admission can reject the timer itself, before handle runs.
+        host.bot_admission().freeze(dir.path()).unwrap();
+        actor.stranded = Default::default();
+        let mut writes = Writes::default();
+        for n in 0..4 {
+            let generation = actor.idle_gen;
+            assert!(
+                writes
+                    .enter(&mut actor, Msg::IdleCheck(generation), false)
+                    .await
+                    .is_none()
+            );
+            assert_eq!(actor.idle_gen != generation, n < 3);
+        }
+        host.bot_admission().thaw(dir.path()).unwrap();
+        drop(actor);
+        // A fresh mailbox with only its real idle timer starts the same durable input.
+        let _mailbox = host.actor(&thread).unwrap();
+        timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&thread).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(fake.finish_turn(&thread, "done"));
+        host.shutdown().await;
     }
 
     #[tokio::test]

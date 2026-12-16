@@ -422,14 +422,8 @@ impl WsHost for Host {
         conn_alive: Arc<std::sync::atomic::AtomicBool>,
         command: Command,
     ) -> CommandReply {
-        let trace = crate::send_trace::current();
         let result = handle_for_connection(self, conn_id, Some(conn_alive), command, false).await;
-        if let Some(trace) = trace {
-            if result.is_err() {
-                trace.mark("command_rejected");
-            }
-            trace.finish(self.inner.diagnostics.as_ref());
-        }
+        crate::send_trace::finish_command(self.inner.diagnostics.as_ref(), &result);
         result
     }
 
@@ -439,7 +433,6 @@ impl WsHost for Host {
         conn_alive: Arc<std::sync::atomic::AtomicBool>,
         command: Command,
     ) -> CommandReply {
-        let trace = crate::send_trace::current();
         let authorization = if is_remote_control(self, &command) {
             Ok(())
         } else {
@@ -449,12 +442,7 @@ impl WsHost for Host {
             Ok(()) => handle_for_connection(self, conn_id, Some(conn_alive), command, true).await,
             Err(error) => Err(error),
         };
-        if let Some(trace) = trace {
-            if result.is_err() {
-                trace.mark("command_rejected");
-            }
-            trace.finish(self.inner.diagnostics.as_ref());
-        }
+        crate::send_trace::finish_command(self.inner.diagnostics.as_ref(), &result);
         result
     }
 
