@@ -584,8 +584,8 @@ export interface LiveV2SessionDeps {
   /** One binary message: PCM16 LE mono at the rate the start answer named. */
   readonly onAudio: (pcm: ArrayBuffer) => void;
   readonly onSocketClosed: () => void;
-  /** A session of this call was released a moment ago: the host may still hold its microphone for it. */
-  readonly retryBusy: boolean;
+  /** When this page last let go of a host session: the host may still hold its microphone for it. */
+  readonly releasedAtMs: number;
   /** The rollout switch was turned off while this session ran: the caller ends the call. */
   readonly onSwitchedOff: () => void;
 }
@@ -594,6 +594,8 @@ export interface LiveV2Session {
   readonly started: LiveV2Started;
   readonly socket: WebSocket;
   readonly channel: LiveV2Channel;
+  /** Sends one PCM frame of the microphone, while the socket is open and the wire is still switched on. */
+  readonly sendAudio: (frame: Uint8Array) => void;
 }
 
 const liveV2SocketPath = (sessionId: string) => "/ws/speech/live/v2/" + encodeURIComponent(sessionId);
@@ -618,9 +620,20 @@ async function releaseLiveV2Session(deps: Pick<LiveV2SessionDeps, "base" | "wsAu
  * shows it and never restarts on another wire by itself.
  */
 export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2Session | null> {
-  // The switch may have been turned off while the microphone or the peer was being opened: nothing is posted.
-  if (!isLiveV2Enabled()) throw new LiveVoiceStartError("transport_unavailable", "Live v2 is switched off in this browser.");
-  const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), deps);
+  // The switch may be turned off while the microphone or the peer is being opened, or while a busy host is
+  // asked again: nothing is posted from then on, and a session the host still created is let go.
+  const switchedOff = () => new LiveVoiceStartError("transport_unavailable", "Live v2 is switched off in this browser.");
+  if (!isLiveV2Enabled()) throw switchedOff();
+  const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), {
+    releasedAtMs: deps.releasedAtMs,
+    isCurrent: () => deps.isCurrent() && isLiveV2Enabled(),
+  });
+  if (!isLiveV2Enabled()) {
+    const orphan = response.ok ? parseLiveV2Started(await response.json().catch(() => null), deps.transport) : null;
+    if (orphan) void trackLiveVoiceRelease(releaseLiveV2Session(deps, orphan.sessionId));
+    if (!deps.isCurrent()) return null;
+    throw switchedOff();
+  }
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
     if (!deps.isCurrent()) return null;
@@ -679,7 +692,10 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     socket.onclose = () => {
       if (deps.isCurrent()) deps.onSocketClosed();
     };
-    return { started, socket, channel };
+    const sendAudio = (frame: Uint8Array) => {
+      if (socket.readyState === WebSocket.OPEN && live()) socket.send(frame);
+    };
+    return { started, socket, channel, sendAudio };
   } finally {
     if (!attached) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
   }
@@ -800,9 +816,7 @@ export async function connectLiveV2(deps: LiveV2ConnectDeps): Promise<void> {
   if (pcm || answer.kind === "local_stt") {
     const limited = answer.kind === "local_stt";
     await deps.startCapture(
-      (frame) => {
-        if (session.socket.readyState === WebSocket.OPEN && isLiveV2Enabled()) session.socket.send(frame);
-      },
+      session.sendAudio,
       limited ? LIVE_CAPTURE_LIMIT_SECONDS : 3_600,
       limited,
     );

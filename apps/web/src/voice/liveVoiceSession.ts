@@ -150,7 +150,6 @@ const providerQueue = new LiveV2ProviderQueue();
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 /** When a host session was last let go; the host may hold its microphone for a moment longer. */
 let releasedAtMs = 0;
-const justReleased = () => Date.now() - releasedAtMs < 3_000;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
@@ -662,7 +661,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
       ...(initialItems.length > 0 ? { initialItems } : {}),
     };
-    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration });
+    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { releasedAtMs, isCurrent: () => gen === activeGeneration });
     if (gen !== activeGeneration) {
       if (response.ok) {
         const late = (await response.json().catch(() => null)) as { sessionId?: unknown } | null;
@@ -743,7 +742,7 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
       terminalLatched = true;
       failLiveVoiceCall("transport_unavailable", null);
     },
-    retryBusy: justReleased(),
+    releasedAtMs,
     startCapture: (send, maxSeconds, limited) => startPcmCapture(gen, send, maxSeconds, limited),
     adopt: (session, pcm) => {
       activeSocket = session.socket;

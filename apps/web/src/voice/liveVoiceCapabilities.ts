@@ -335,24 +335,25 @@ function settledWithin(work: readonly Promise<unknown>[], ms: number): Promise<v
  * its session can be stopped by id. When the host refuses a start as busy (409) while this page is still
  * waiting on an earlier start or on a stop, that is the reason: the start waits for them (their own answers,
  * not a guess at how long they take) and asks again, for as long as it is still wanted and within the bound.
- * With nothing pending, a start that follows a teardown of this page (retryBusy) keeps asking for as long as
- * that teardown can take on the host. Otherwise another capture holds the microphone and the refusal is
- * returned as it is, like any other answer.
+ * With nothing pending, a start keeps asking until the last teardown of this page (releasedAtMs) is as old as
+ * a teardown can take on the host, however long the start itself took to get here (opening the microphone and
+ * the peer comes first). After that another capture holds the microphone and the refusal is returned as it is,
+ * like any other answer.
  */
 export async function postLiveVoiceStart(
   url: string,
   headers: Readonly<Record<string, string>>,
   body: string,
-  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean },
+  options: { readonly releasedAtMs: number; readonly isCurrent: () => boolean },
 ): Promise<Response> {
-  const askedAt = Date.now();
-  const deadline = askedAt + LIVE_START_BUSY_WAIT_MS;
+  const deadline = Date.now() + LIVE_START_BUSY_WAIT_MS;
+  const teardownOverAt = options.releasedAtMs + LIVE_TEARDOWN_WAIT_MS;
   for (;;) {
     const response = await trackHostWork(fetch(url, { method: "POST", headers, body }));
     if (response.status !== 409 || !options.isCurrent()) return response;
     const pending = [...pendingHostWork];
     if (pending.length > 0) await settledWithin(pending, deadline - Date.now());
-    else if (!options.retryBusy || Date.now() - askedAt >= LIVE_TEARDOWN_WAIT_MS) return response;
+    else if (Date.now() >= teardownOverAt) return response;
     // Work that just answered may issue its stop only now: give it the moment it needs to be seen.
     await settledWithin([], LIVE_START_BUSY_RETRY_MS);
     if (!options.isCurrent() || Date.now() >= deadline) return response;
