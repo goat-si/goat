@@ -49,7 +49,7 @@ function cardDriver(card: ThreadCard | undefined): string | null {
  * The hook notice behind an Inbox approval, or null for any other approval. The request's own kind decides whenever
  * it is known (the thread's live requests or this machine's feed). Another machine's feed shortens its items to a
  * title, so a shortened Codex approval titled with the notice's summary counts only when the thread's live requests
- * confirm an open `codex-hooks` notice; until then it keeps the plain approval card.
+ * hold exactly one open approval and it is the `codex-hooks` notice; otherwise it keeps the plain approval card.
  */
 export function codexHooksInboxTarget(input: {
   readonly threadId: string;
@@ -70,8 +70,10 @@ export function codexHooksInboxTarget(input: {
   } else {
     const summary = input.summary?.trim() ?? null;
     if (!input.truncated || !isCodexHooksApproval({ summary, driver: cardDriver(input.card) })) return null;
-    const live = input.liveApprovals.find((approval) => isCodexHooksApproval({ requestKind: approval.requestKind }));
-    if (!live) return null;
+    // The shortened item names no request: it is the hook notice only when that notice is the thread's one open
+    // approval. With any other approval open the association is ambiguous and the plain card stays.
+    const [live, ...others] = input.liveApprovals;
+    if (!live || others.length > 0 || !isCodexHooksApproval({ requestKind: live.requestKind })) return null;
     requestId = live.requestId;
   }
   const rawThreadId = input.card?.id ?? threadKeyParts(input.threadId)?.threadId ?? input.threadId;

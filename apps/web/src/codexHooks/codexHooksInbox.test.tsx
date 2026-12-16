@@ -241,6 +241,38 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       client.close();
     }
   });
+  it("keeps the plain approval card when a hook notice and another approval are both open (ambiguous)", async () => {
+    const resolved: Goat2InboxResolve[] = [];
+    uninstallPort = installGoat2InboxPort({ resolve: async (body) => (resolved.push(body), { ok: true }) });
+    const card = codexCard("t-both", MACHINE);
+    const key = threadKey(card.id, MACHINE);
+    const shortened = hostItem("t-both", { id: "pending:t-both:remote-node-desktop-win-approval", machine: MACHINE, truncated: true });
+    const hooks = liveThread("t-both", "codex:7:hooks:3", "codex-hooks");
+    const command = liveThread("t-both", "codex:7:42", "command");
+    const { client, container, root } = await setup({
+      connected: true,
+      waiting: [],
+      cards: { [key]: card },
+      threads: {
+        [key]: {
+          open: [...hooks.open, ...command.open],
+          items: { ...hooks.items, ...command.items },
+          caughtUp: true,
+        },
+      },
+      inbox: { loaded: true, items: [shortened], unavailable: null },
+    } as unknown as Source);
+    try {
+      await settle();
+      expect(container.querySelector("[data-codex-hooks-inbox]")).toBeNull();
+      expect(container.querySelector("[data-codex-hooks-inbox-not-now]")).toBeNull();
+      expect(resolved).toEqual([]);
+    } finally {
+      act(() => root.unmount());
+      client.close();
+    }
+  });
+
   it("keeps the plain approval card for a look-alike title that the thread's requests do not confirm", async () => {
     const card = codexCard("t-spoof", MACHINE);
     const key = threadKey(card.id, MACHINE);

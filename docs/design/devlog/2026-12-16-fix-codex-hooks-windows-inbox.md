@@ -215,3 +215,14 @@ and Dark captures of the banner, review modal, Settings and the Inbox detail.
 - NOT RUN: live Codex 0.178 turn producing the refusal (the wire text is from the 0.178 binary and the fake session
   mirrors it).
 
+
+## Code review round 2 (Terra, FAIL, 1 P1), fixed without a third round
+
+Round 1's in-flight write and ordered decline fixes were confirmed. Open P1: for a shortened remote item the panel
+took any open `codex-hooks` notice of the thread, so a look-alike approval open next to a real notice could show the
+hook panel and "Not now" could answer the notice. Fixed with the reviewer's rule: the shortened item is the hook
+notice only when the thread's live requests hold exactly one open approval and it is that notice; otherwise the plain
+approval card and Open thread stay. Test `keeps the plain approval card when a hook notice and another approval are
+both open (ambiguous)` is red on the round-1 logic. The repository allows at most two review rounds, so this fix was
+not re-reviewed.
+
