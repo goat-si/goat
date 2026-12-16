@@ -130,6 +130,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     openQuestionCount: pendingRequests?.userInputs.length ?? 0,
   });
   const reorder = useAtomCommand(threadEnvironment.reorderQueuedRun, "reorder queued message");
+  const reorderForSend = useAtomCommand(threadEnvironment.reorderQueuedRun, { reportFailure: false });
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, { reportFailure: false });
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, "remove queued message");
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, { reportFailure: false });
@@ -197,6 +198,20 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     setBusyRunId(null);
   };
 
+  // GOAT 2 resume_queue starts the held queue from its head and takes no run (a runId becomes
+  // queued-run.start, which GOAT 2 hosts refuse), so a later message moves to the head first.
+  const sendQueuedNow = async (runId: RunId, index: number) => {
+    const head = queuedRuns[0]?.run.id;
+    if (index > 0 && head !== undefined) {
+      const moved = await reorderForSend({
+        ...target,
+        input: { threadId: target.threadId, runId, beforeRunId: head },
+      });
+      if (moved._tag === "Failure") return moved;
+    }
+    return resume({ ...target, input: { threadId: target.threadId } });
+  };
+
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current) return;
     const index = queuedRuns.findIndex(({ run }) => run.id === runId);
@@ -242,7 +257,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       action === "remove"
         ? await cancel(buildCancelQueuedRunCommand({ ...target, runId }))
         : workflow?.canSendNow
-          ? await resume({ ...target, input: { threadId: target.threadId, runId } })
+          ? await sendQueuedNow(runId, index)
           : workflow?.activeRun && workflow.canPromoteToSteer
             ? await promote({
                 ...target,

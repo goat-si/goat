@@ -740,12 +740,23 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
         at: AT2,
       }),
       makeLine(4, {
+        type: "input.accepted",
+        inputId: "in-held-2",
+        clientRequestId: "cr-h2",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "Second held follow-up",
+        v: 1,
+        seq: 4,
+        at: AT2,
+      }),
+      makeLine(5, {
         type: "run.finished",
         runId: "run-1",
         outcome: "interrupted",
         reason: "Stopped by user",
         v: 1,
-        seq: 4,
+        seq: 5,
         at: AT3,
       }),
     ];
@@ -767,10 +778,24 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
       mocks.resumeSpy.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
       await act(async () => { sendNow?.click(); sendNow?.click(); });
       expect(sendNow?.disabled).toBe(true);
-      expect(mocks.resumeSpy).toHaveBeenCalledWith({ environmentId: ENV, threadId: THREAD, input: { threadId: THREAD, runId: "in-held-1" } });
+      // GOAT 2 resume_queue carries no run: a runId maps to queued-run.start, which GOAT 2 hosts refuse.
+      expect(mocks.resumeSpy).toHaveBeenCalledWith({ environmentId: ENV, threadId: THREAD, input: { threadId: THREAD } });
       expect(mocks.resumeSpy).toHaveBeenCalledTimes(1);
+      expect(mocks.reorderSpy).not.toHaveBeenCalled();
       await act(async () => finish({ _tag: "Success", value: {} }));
       expect(sendNow?.disabled).toBe(false);
+      mocks.resumeSpy.mockClear();
+      // A later message moves to the head first, so the queue resumes with the message the person chose.
+      const secondSendNow = [...view.container.querySelectorAll("button")].filter((button) => button.textContent === "지금 보내기")[1];
+      expect(secondSendNow).toBeDefined();
+      await act(async () => { secondSendNow?.click(); });
+      expect(mocks.reorderSpy).toHaveBeenCalledWith({
+        environmentId: ENV,
+        threadId: THREAD,
+        input: { threadId: THREAD, runId: "in-held-2", beforeRunId: "in-held-1" },
+      });
+      expect(mocks.resumeSpy).toHaveBeenCalledWith({ environmentId: ENV, threadId: THREAD, input: { threadId: THREAD } });
+      expect(mocks.resumeSpy).toHaveBeenCalledTimes(1);
       mocks.resumeSpy.mockClear();
       expect(view.container.textContent).toContain("Queue paused");
       const resumeButton = [...view.container.querySelectorAll("button")].find(

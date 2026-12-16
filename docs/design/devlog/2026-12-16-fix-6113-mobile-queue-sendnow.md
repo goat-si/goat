@@ -91,3 +91,25 @@ fleet measurement skipped. Recursive types, lint, i18n, surface parity and disci
 The final ratchet caught `goatBotScreenTestHarness.tsx` at 1,005 lines after adding
 line-limit and ellipsis assertions. Reusing React Native's TextProps keeps the assertions
 and reduces the file to 997 lines. The draft records the repeat gates on the corrected head.
+
+## Simulator finding: thread Send now on GOAT 2
+
+The Release Hermes simulator run on merged head `7bb67d92c2` (GOAT Dev iPhone, isolated
+scratch host from `scripts/mobile-paired-e2e.ts`) stopped a turn with one follow-up
+queued, opened the thread queue sheet and tapped Send now. The sheet showed "Could not
+send the queued message" and the host received no command.
+
+Cause: with a paused queue the sheet called `resumeThreadQueue` with the row's `runId`.
+`packages/client-runtime/src/operations/commands.ts` turns that into `queued-run.start`,
+which `packages/client-runtime/src/goat2/commandMethod.ts` does not map, so it fails as
+unsupported before sending. The GOAT 2 host's `resume_queue` frame takes only a thread ID.
+The sheet test mocked the command and asserted the `runId` call, so it passed.
+
+Fix in `apps/mobile/src/features/threads/ThreadQueueControl.tsx`: Send now resumes the
+queue without a run ID, as web does. A later row first moves to the head with
+`queued-run.reorder` so the chosen message runs first. The sheet test now expects no
+`runId` (red on the old code with `runId: "in-held-1"`) and covers the second row.
+
+Observed: `pnpm test src/features/threads/` 204 files and 1,185 tests passed, mobile
+`tsc --noEmit`, oxlint on both files and `pnpm check:ratchets` passed. The Release
+simulator proof for the head carrying this fix is in the PR description.
