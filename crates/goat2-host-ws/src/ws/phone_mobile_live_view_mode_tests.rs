@@ -31,15 +31,14 @@ fn switch_values_parse_with_browser_view_default_and_fail_closed() {
 }
 
 #[test]
-fn default_mode_lets_phones_watch_browser_tabs_only() {
+fn default_mode_lets_phones_watch_and_drive_browser_tabs_only() {
     let services = PhoneServices::default();
     let caps = phone_mesh_hello_for_mode(&services, MobileLiveView::BrowserView).capabilities;
-    assert!(caps.contains(&"browser_preview_frames".to_owned()));
-    for absent in [
-        "preview_frames",
-        "live_view_control",
-        "desktop_live_view_control",
-    ] {
+    // Owner 2026-12-16: the owner's phone watches and drives browser tabs by default.
+    for present in ["browser_preview_frames", "live_view_control"] {
+        assert!(caps.contains(&present.to_owned()), "{present}");
+    }
+    for absent in ["preview_frames", "desktop_live_view_control"] {
         assert!(!caps.contains(&absent.to_owned()), "{absent}");
     }
     let browser = frame(
@@ -60,8 +59,9 @@ fn default_mode_lets_phones_watch_browser_tabs_only() {
         !mode.admits(&unspecified),
         "an unspecified surface means desktop"
     );
-    assert!(!mode.admits(&take));
+    assert!(mode.admits(&take));
     assert!(MobileLiveView::Full.admits(&desktop) && MobileLiveView::Full.admits(&take));
+    assert!(!MobileLiveView::Off.admits(&take));
     assert!(!MobileLiveView::Off.admits(&browser));
     assert!(
         phone_mesh_hello_for_mode(&services, MobileLiveView::Off)
@@ -88,7 +88,10 @@ fn default_mode_lets_phones_watch_browser_tabs_only() {
     }));
     assert!(!MobileLiveView::Full.admits(&nav));
     assert!(!MobileLiveView::Full.admits_for_client(&nav, false));
-    assert!(!MobileLiveView::BrowserView.admits_for_client(&take, false));
+    assert!(MobileLiveView::BrowserView.admits_for_client(&take, false));
+    assert!(!MobileLiveView::BrowserView.admits(&take_desktop));
+    assert!(!MobileLiveView::BrowserView.admits_for_client(&take_desktop, false));
+    assert!(!MobileLiveView::BrowserView.admits_for_client(&nav, false));
 
     // Account-verified hosted web under BrowserView is admitted for browser control & navigate,
     // NOT desktop CUA, and Off still blocks everything.

@@ -5,13 +5,17 @@
 // method.rs). So it runs none of the agent screenshot's CaptureRedaction: nothing is masked, nothing is paused, no CDP
 // session is needed (DevTools may be open) and a sign-in page, a busy portal or a cross-origin frame never turns the
 // view private.
-import { isPreviewOperationError, PreviewWebContentsNotFoundError } from "./ManagerErrors.ts";
+import { CapturePageTimeoutError, isPreviewOperationError, PreviewOperationError, PreviewWebContentsNotFoundError } from "./ManagerErrors.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { readJpegDimensions, type Screencast } from "./Screencast.ts";
 
-/** Each CDP capture attempt is bounded like capturePage (Screencast CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS). */
-const LIVE_CDP_CAPTURE_TIMEOUT_MS = 2_000;
+/**
+ * One live frame stays inside the host's 2.5 s capture deadline (live_frames.rs CAPTURE_DEADLINE): one capturePage
+ * attempt, at most one CDP capture, and the layout metrics, each bounded; the next frame is the retry.
+ */
+const LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS = 1_000;
+const LIVE_LAYOUT_METRICS_TIMEOUT_MS = 250;
 /** JPEG quality of the browser's own CDP capture, before the frame is scaled and encoded again. */
 const LIVE_CDP_CAPTURE_QUALITY = 90;
 /** Lower qualities tried, then up to this many 3/4 downscales, until a frame fits maxBytes (ops_live.rs parity). */
@@ -84,7 +88,7 @@ export type LiveFrameCapture = ReturnType<typeof createLiveFrameCapture>;
 
 export const createLiveFrameCapture = (deps: {
   readonly port: PreviewPort;
-  readonly screencast: Pick<Screencast, "withCaptureLock" | "startFrameCapture" | "stopFrameCapture" | "capturePageWithRetry">;
+  readonly screencast: Pick<Screencast, "withCaptureLock" | "startFrameCapture" | "stopFrameCapture">;
   readonly control: Pick<ControlSessions, "get">;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly resolvePopup?: (tabId: string) => { readonly webContents: Electron.WebContents; readonly hidden: boolean } | undefined;
@@ -95,15 +99,39 @@ export const createLiveFrameCapture = (deps: {
     return session === undefined ? undefined : session.debugger; // justified: ControlSession's CDP handle, not a debugger statement
   };
 
+  /** Runs work, or rejects with `onTimeout()` once timeoutMs pass (the work's own answer is then ignored). */
+  const bounded = <A>(work: () => Promise<A>, timeoutMs: number, onTimeout: () => Error): Promise<A> => {
+    let timer: unknown;
+    return new Promise<A>((resolve, reject) => {
+      timer = port.setTimeout(() => reject(onTimeout()), timeoutMs);
+      Promise.resolve().then(work).then(resolve, reject);
+    }).finally(() => port.clearTimeout(timer));
+  };
+  const timedOut = (operation: string, tabId: string, wc: Electron.WebContents) => () =>
+    new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause: new CapturePageTimeoutError(LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS) });
+
+  /** One wc.capturePage attempt (works with DevTools open); an empty image is a failed attempt. */
+  const capturePageOnce = async (tabId: string, wc: Electron.WebContents): Promise<LiveImage> => {
+    const operation = "liveFrame.capturePage";
+    const image = (await bounded(
+      () => wc.capturePage().catch((cause: unknown) => Promise.reject(new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause }))),
+      LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS,
+      timedOut(operation, tabId, wc),
+    )) as LiveImage;
+    if (wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+    if (image.isEmpty?.() === true) {
+      throw new PreviewOperationError({ operation, tabId, webContentsId: wc.id, cause: new Error("capturePage returned an empty image") });
+    }
+    return image;
+  };
+
   /** Page.captureScreenshot through the tab's control session (hidden popups, or a guest capturePage cannot serve). */
   const captureViaCdp = async (tabId: string, wc: Electron.WebContents, cdp: CdpTarget): Promise<LiveImage> => {
-    let timer: unknown;
-    const reply = (await new Promise<unknown>((resolve, reject) => {
-      timer = port.setTimeout(() => reject(new Error("Page.captureScreenshot timed out")), LIVE_CDP_CAPTURE_TIMEOUT_MS);
-      Promise.resolve()
-        .then(() => cdp.sendCommand("Page.captureScreenshot", { format: "jpeg", quality: LIVE_CDP_CAPTURE_QUALITY, fromSurface: true }))
-        .then(resolve, reject);
-    }).finally(() => port.clearTimeout(timer))) as { readonly data?: unknown } | undefined;
+    const reply = (await bounded(
+      () => cdp.sendCommand("Page.captureScreenshot", { format: "jpeg", quality: LIVE_CDP_CAPTURE_QUALITY, fromSurface: true }),
+      LIVE_CAPTURE_ATTEMPT_TIMEOUT_MS,
+      timedOut("liveFrame.cdpCapture", tabId, wc),
+    )) as { readonly data?: unknown } | undefined;
     if (wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
     if (typeof reply?.data !== "string" || reply.data.length === 0) throw new Error("Page.captureScreenshot returned no image data");
     const image = port.imageFromBuffer?.(Buffer.from(reply.data, "base64")) as LiveImage | undefined;
@@ -114,7 +142,7 @@ export const createLiveFrameCapture = (deps: {
   /** The CSS layout viewport, when the tab has a control session (the image's DIP size otherwise). */
   const cssViewport = async (cdp: CdpTarget | undefined): Promise<{ width?: number; height?: number }> => {
     if (!cdp) return {};
-    const metrics = (await cdp.sendCommand("Page.getLayoutMetrics", {}).catch(() => null)) as {
+    const metrics = (await bounded(() => cdp.sendCommand("Page.getLayoutMetrics", {}), LIVE_LAYOUT_METRICS_TIMEOUT_MS, () => new Error("timeout")).catch(() => null)) as {
       readonly cssLayoutViewport?: { readonly clientWidth?: number; readonly clientHeight?: number };
     } | null;
     const viewport = metrics?.cssLayoutViewport;
@@ -125,8 +153,8 @@ export const createLiveFrameCapture = (deps: {
   };
 
   /**
-   * One live frame: wc.capturePage (works with DevTools open), Page.captureScreenshot for a hidden popup or when
-   * capturePage cannot serve the guest. Null when it cannot be encoded within maxBytes. Throws the capture's error, or
+   * One live frame: one wc.capturePage attempt (works with DevTools open), Page.captureScreenshot for a hidden popup
+   * or when capturePage cannot serve the guest. Null when it cannot be encoded within maxBytes. Throws the capture's error, or
    * when the image cannot be scaled or encoded at all.
    */
   const captureLiveJpeg = (tabId: string, options: LiveJpegOptions): Promise<LiveJpeg | null> =>
@@ -138,16 +166,18 @@ export const createLiveFrameCapture = (deps: {
       await deps.screencast.startFrameCapture(tabId, consumer);
       try {
         const cdp = cdpOf(wc);
-        const errorContext = { operation: "liveFrame.capturePage", tabId, webContentsId: wc.id };
         let image: LiveImage;
         if (hiddenPopup && cdp) {
           image = await captureViaCdp(tabId, wc, cdp);
         } else {
           try {
-            image = await deps.screencast.capturePageWithRetry(errorContext, tabId, wc);
+            image = await capturePageOnce(tabId, wc);
           } catch (error) {
             if (!cdp || !isPreviewOperationError(error)) throw error;
-            image = await captureViaCdp(tabId, wc, cdp).catch(() => Promise.reject(error));
+            // A CDP timeout is reported as such; any other CDP failure reports the capturePage error.
+            image = await captureViaCdp(tabId, wc, cdp).catch((cdpError: unknown) =>
+              Promise.reject(cdpError instanceof PreviewOperationError ? cdpError : error),
+            );
           }
         }
         const dip = image.getSize?.();

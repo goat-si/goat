@@ -3,10 +3,11 @@
 //! computer-use live preview streams.
 //!
 //! Privacy and performance invariants:
-//! - Every frame flows through the desktop/headless capture-time secret redaction pipeline
-//!   (`ScreenTabRequest::LiveFrame`) and fails closed on any redaction error, DevTools attachment,
-//!   secret-fill fence, non-JPEG bytes, oversized payload (> 256 KiB), or mid-capture generation
-//!   bump.
+//! - Frames go only to the owner's authenticated live views (local UI, paired phones, peer
+//!   panels); no agent can ask for one (a screen cell cannot name `live_frame`). They show the page
+//!   as the owner sees it (owner 2026-12-16), without the agent screenshot's redaction, and fail
+//!   closed on non-JPEG bytes, oversized payload (> 256 KiB), or a mid-capture generation bump.
+//!   An older backend's redaction refusal still maps to `Private`.
 //! - Zero page titles or URLs are ever read or emitted in any preview frame event.
 //! - Capture stops immediately when zero viewers remain; frame width (16..=960) and interval
 //!   (100..=5000 ms) are strictly bounded so paired phones stay cool.
@@ -120,7 +121,7 @@ pub struct BrowserPreviewWatch {
     pub ask: BrowserViewerAsk,
 }
 
-/// Backend port used by [BrowserLiveFramesHub] to resolve tabs and request redacted JPEG frames.
+/// Backend port used by [BrowserLiveFramesHub] to resolve tabs and request live JPEG frames.
 #[async_trait]
 pub trait BrowserLiveFramePort: Send + Sync {
     fn enabled(&self) -> bool;
@@ -271,7 +272,7 @@ impl Drop for OwnerWatcherGuard {
     }
 }
 
-/// Host-wide hub streaming redacted live browser frames to subscribed UI / phone / peer viewers.
+/// Host-wide hub streaming live browser frames to the owner's subscribed UI / phone / peer viewers.
 pub struct BrowserLiveFramesHub {
     port: Arc<dyn BrowserLiveFramePort>,
     signal: Arc<LiveStateSignal>,
@@ -522,7 +523,7 @@ impl BrowserLiveFramesHub {
 
     /// Marks or clears an explicit paired-person browser takeover lease for `thread_id`/`tab_id`.
     /// While active, `live_frame` requests pass `allow_human_owner: true` so the controlling person
-    /// keeps seeing redacted frames; releasing bumps the gate generation immediately.
+    /// keeps seeing frames; releasing bumps the gate generation immediately.
     pub fn set_human_takeover(&self, thread_id: &ThreadId, tab_id: Option<&str>, active: bool) {
         let key = (
             thread_id.as_str().to_owned(),

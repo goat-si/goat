@@ -147,6 +147,7 @@ export function readJpegDimensions(jpeg: Uint8Array): { readonly width: number; 
   }
   return null;
 }
+
 export type Screencast = ReturnType<typeof createScreencast>;
 
 export const createScreencast = (deps: {
@@ -982,7 +983,6 @@ export const createScreencast = (deps: {
     /** v1 frameCaptureWindowOpen. */
     isWindowOpen: (): boolean => frameCaptureWindowOpen,
     withCaptureLock,
-    capturePageWithRetry, // LiveFrameCapture: the person's own live frame, without CaptureRedaction.
     windowOpened,
     windowClosed,
     /** Test access: whether a tab's frame capture serves a recording. */

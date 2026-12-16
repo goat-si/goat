@@ -8,18 +8,20 @@ pub const MOBILE_LIVE_VIEW_ENV: &str = "GOAT2_MOBILE_LIVE_VIEW";
 
 /// What a paired phone may do with live view on this host (Part 6A-4).
 ///
-/// Watching an agent's browser tab is on by default: frames are the redacted, fail-closed
-/// browser live frames (`screen::live_frames`, private frames withheld), paced and size-capped by
-/// `BrowserViewerAsk::clamped` (<= 10 fps, <= 960 px, <= 256 KiB per frame), bounded per
-/// connection and host-wide (`ws::MAX_PREVIEW_SUBS_PER_CONNECTION`, `ws::MAX_PREVIEW_SUBS_PER_HOST`),
-/// and need `orchestration:read`. Desktop (computer use) frames and paired-person takeover/input
-/// stay opt-in: they show arbitrary desktop windows or send input, and the CUA takeover slice is
-/// still landing (docs/lanes/goat2_mobile_live_view.md S3+S4).
+/// Watching and driving an agent's browser tab is on by default (owner 2026-12-16: the owner's
+/// phone signs in and uses Gmail there too): frames are the owner's live browser frames
+/// (`screen::live_frames`, the page as it is), paced and size-capped by `BrowserViewerAsk::clamped`
+/// (<= 10 fps, <= 960 px, <= 256 KiB per frame), bounded per connection and host-wide
+/// (`ws::MAX_PREVIEW_SUBS_PER_CONNECTION`, `ws::MAX_PREVIEW_SUBS_PER_HOST`), and need
+/// `orchestration:read`; browser takeover and input need `orchestration:operate` and this host's
+/// remote live access allowing control. Desktop (computer use) frames and takeover stay opt-in: they
+/// show arbitrary desktop windows, and the CUA takeover slice is still landing
+/// (docs/lanes/goat2_mobile_live_view.md S3+S4). URL navigation stays off for paired phones (Rule 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobileLiveView {
     /// `GOAT2_MOBILE_LIVE_VIEW=0` (or false/no/off, or any value not listed here): nothing.
     Off,
-    /// Unset (the default) or `browser`: browser tab frames only, no control.
+    /// Unset (the default) or `browser`: browser tab frames, takeover and input; no desktop.
     BrowserView,
     /// `GOAT2_MOBILE_LIVE_VIEW=1` (or true/yes/on/full): browser and desktop frames plus takeover.
     Full,
@@ -47,7 +49,7 @@ impl MobileLiveView {
     pub fn capabilities(self) -> &'static [&'static str] {
         match self {
             Self::Off => &[],
-            Self::BrowserView => &["browser_preview_frames"],
+            Self::BrowserView => &["browser_preview_frames", "live_view_control"],
             Self::Full => &[
                 "preview_frames",
                 "browser_preview_frames",
@@ -67,9 +69,13 @@ impl MobileLiveView {
                 }
                 Self::Off => false,
             },
-            ClientFrame::LiveViewTakeControl { .. }
-            | ClientFrame::LiveViewReleaseControl { .. }
-            | ClientFrame::LiveViewInput { .. } => self == Self::Full,
+            ClientFrame::LiveViewTakeControl { surface, .. }
+            | ClientFrame::LiveViewReleaseControl { surface, .. }
+            | ClientFrame::LiveViewInput { surface, .. } => {
+                self == Self::Full
+                    || (self == Self::BrowserView
+                        && *surface == goat2_contracts::PreviewFrameSurface::Browser)
+            }
             // Rule 6: paired phones never navigate browser live view by URL.
             ClientFrame::LiveViewNavigate { .. } => false,
             _ => true,

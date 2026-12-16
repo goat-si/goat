@@ -997,3 +997,18 @@ async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalize
     assert_eq!(val["completed"], json!(1));
     assert_eq!(*seen_deltas.lock().unwrap(), vec![(None, Some(200))]);
 }
+
+/// Review P3 (2026-12-16): the person's live-view ops are unreachable as `tab_batch` steps too.
+#[test]
+fn batch_steps_cannot_name_the_person_live_view_ops() {
+    for name in [
+        "live_frame",
+        "tab_live_frame",
+        "human_take_control",
+        "human_release_control",
+        "human_input",
+        "human_navigate",
+    ] {
+        assert!(parse_allowed_step_method(name).is_none(), "{name}");
+    }
+}

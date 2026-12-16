@@ -1,4 +1,4 @@
-# Browser live view: private-content filter for the person's own view
+# Browser live view: private-content filter for the owner's own view
 
 ## Goal
 
@@ -6,10 +6,12 @@ Owner report (2026-12-16, screenshot): opening `https://naver.com/` in GOAT Desk
 another machine (`RemoteBrowserLiveView`) blanked the whole viewport with "Hidden while the page shows private content".
 Owner direction: lower the private-content filter a lot so the owner can sign in and use Gmail there.
 
-Done means: the paired person's live view (`live_frame`) shows sign-in pages, portals, cross-origin frames, heavy pages
-and pages an agent filled as they are, without pausing the page, on both browser backends (headless Chromium in Rust and
-Desktop Electron), while every agent capture path (`screenshot`, `observe`, `read_page`, `evaluate`, `fetch`, `pdf`,
-delivery sessions, `fill_*` fences) stays as strict as before, and no agent can reach `live_frame`.
+Done means: every authenticated owner viewer (local Desktop/Web, a Desktop/Web on another of the owner's machines, the
+owner's paired phones) sees sign-in pages, portals, cross-origin frames, heavy pages and pages an agent filled as they
+are, without the page being paused, on both browser backends (headless Chromium in Rust, Desktop Electron); the owner's
+phone can also take control of the browser tab and type. Every agent capture path (`screenshot`, `observe`, `read_page`,
+`evaluate`, `fetch`, `pdf`, delivery sessions, `fill_*` fences) stays as strict as before, and no agent can reach
+`live_frame`.
 
 ## Baseline & Audit Evidence
 
@@ -17,76 +19,85 @@ Baseline: `origin/goat2` `1a4c72e018` (fetched 2026-12-16).
 
 Inferred from code at the baseline:
 
-- Headless backend: `crates/goat2-host-screen/src/direct_cdp/ops_live.rs` `live_frame` encoded from
-  `ops.rs` `masked_viewport_png`, the agent screenshot's pipeline: `freeze` (`Emulation.setScriptExecutionDisabled`,
+- Headless backend: `crates/goat2-host-screen/src/direct_cdp/ops_live.rs` `live_frame` encoded from `ops.rs`
+  `masked_viewport_png`, the agent screenshot's pipeline: `freeze` (`Emulation.setScriptExecutionDisabled`,
   `Animation.setPlaybackRate 0`) on every frame, `known_secrets`, isolated-world collection, mutation watch, masks on
   fields, flagged text and opaque (cross-origin) frames, `mask_all` past the text budget, `redaction_refused` on any
   mismatch.
 - Desktop backend: `apps/desktop/src/preview/automation/AutomationActions.ts` `captureLiveFrame` ran the agent secret
-  fence (`isFenced`, `withOriginGate`, origin drift checks) and `captureRedactedPng` (`Screencast.ts` ->
-  `CaptureRedaction.ts`: control session required, multi-frame masks, pre/post `verify()`, sensitive sign-in hosts).
-  Any of these answered `redaction_refused`, `devtools_open` or `transient_frame_navigation`.
+  fence and `captureRedactedPng` (`Screencast.ts` -> `CaptureRedaction.ts`: control session required, multi-frame
+  masks, pre/post `verify()`, sensitive sign-in hosts), answering `redaction_refused`, `devtools_open` or
+  `transient_frame_navigation`.
 - Host hub: `crates/goat2-host-screen/src/screen/live_frames/worker.rs` maps `RedactionRefused | DevtoolsOpen |
-  RedactionHistoryLost` to `PreviewFrameNoPicture::Private`, which web (`RemoteBrowserLiveView.tsx`) and mobile
-  (`BrowserPreviewRouteScreen.tsx`) show as the private notice.
-- Who can ask for `live_frame`: only the host's `BrowserLiveFramesHub` and `live_control` (paired person's WebSocket
-  subscriptions: desktop, web, phone, peer panel). A screen cell cannot name it: `screen/tabs/method.rs`
-  `TabMethod::route` has no `live_frame`/`human_*` arm, and `tab_batch` steps parse through the same route.
+  RedactionHistoryLost` to `PreviewFrameNoPicture::Private`, shown by web (`RemoteBrowserLiveView.tsx`) and mobile
+  (`BrowserPreviewRouteScreen.tsx`) as the private notice.
+- Who asks for `live_frame`: only the hub's worker, for authenticated WebSocket subscribers (local UI, paired phones,
+  peer panel streams, control-media sockets). A screen cell cannot name it (`screen/tabs/method.rs` `TabMethod::route`,
+  `tab_batch` `parse_allowed_step_method`); temporary web sessions get no preview frames
+  (`ws/phone_policy.rs` `temporary_web_frame_allowed`).
+- Phones: `ws/phone_live_view.rs` `MobileLiveView` defaulted to `BrowserView`: browser frames only, no
+  `live_view_control`, so a paired phone (not account-verified) could watch but not take control. Remote live access
+  (`goat2-host-kit` `live_access.rs`) defaults to view and control on every surface. The mobile app already offers
+  take control when the host advertises `live_view_control` and the grant holds `orchestration:operate`
+  (`apps/mobile/src/features/browser/BrowserPreviewRouteScreen.tsx` `canTakeControl`).
 
-Observed now (real sites, headless Chromium through `DirectCdpTabPort`, temporary probe not committed): at the baseline
+Observed (real sites, headless Chromium through `DirectCdpTabPort`, temporary probe, not committed): at the baseline
 `live_frame` on naver.com, nid.naver.com sign-in, accounts.google.com and mail.google.com answered, but masked (the
 sign-in password field and the cross-origin ad frame were gray boxes) and took 500-800 ms per frame in a debug build with
-the page paused for each one. The owner's `Private` blank therefore came from the Desktop backend's refusals on the
-machine that runs the thread (reported screenshot; Desktop refusal paths inferred from code above).
+the page paused for each. The owner's `Private` blank therefore came from the Desktop backend's refusals on the machine
+that runs the thread (reported screenshot; Desktop refusal paths inferred from code above).
 
 ## Decisions
 
-1. The person's live frame is the person's own screen: it gets no agent redaction. Masking it protected nothing (the
-   person can take control and type into the same page) and broke sign-in, Gmail and DevTools use.
-2. Agent capture stays untouched: `masked_viewport_png_with_dpr`, `captureRedactedPng`, `CaptureRedaction.ts`,
-   `RecordingRedaction.ts`, the secret fence and the idle poster are unchanged. The idle poster keeps skipping sign-in
-   hosts and fenced pages (it is a stored image, and skipping it only shows a plain reload).
-3. `PreviewFrameNoPicture::Private` and the worker mapping stay wire-compatible for older desktops; the new backends no
+1. The owner's live view is the owner's screen: `live_frame` gets no agent redaction, no secret fence and no paused
+   page, for every authenticated owner viewer including paired phones. Owner decision 2026-12-16 ("폰도 다 보이고
+   조작할수 있어야됨"), which overrides review round 1's P1 (send unredacted frames only to viewers who may take control;
+   GOAT 1 withheld private frames from non-controllers). A round-2 implementation of that split (an opt-in `unredacted`
+   flag and a relay capability) was dropped before push.
+2. Paired phones' default live-view mode now includes browser takeover and input (`live_view_control`); desktop
+   (computer use) frames and control stay opt-in (`GOAT2_MOBILE_LIVE_VIEW=full`), URL navigation stays off for paired
+   phones (Rule 6), and control still needs `orchestration:operate` and remote live access allowing control.
+3. Agent capture stays untouched: `masked_viewport_png_with_dpr`, `captureRedactedPng`, `CaptureRedaction.ts`,
+   `RecordingRedaction.ts`, the secret fence and the idle poster are unchanged.
+4. `PreviewFrameNoPicture::Private` and the worker mapping stay wire-compatible for older desktops; the new backends no
    longer produce those refusals for `live_frame`.
-4. Desktop reports `viewportWidth/Height` only when the control session read the CSS viewport (with DevTools open the
-   frame still draws, and input needs the debugger anyway).
+5. Desktop reports `viewportWidth/Height` only when the control session read the CSS viewport. Each capture step is
+   bounded (one capturePage attempt 1 s, CDP 1 s, layout metrics 250 ms) so a frame fits the host's 2.5 s deadline, and
+   a timeout is `capture_timeout` (review round 1 P2).
 
 ## Change
 
-- `direct_cdp/ops_live.rs`: `live_frame` = `Page.captureScreenshot` (JPEG 90, viewport, from surface) -> existing
-  `encode_live_jpeg` (maxWidth 16..=960, quality 1..=100, 256 KiB budget), `allowHumanOwner` gate unchanged, no
-  title/URL. `ops.rs`: dropped the now unused `masked_viewport_png` wrapper.
-- `apps/desktop/src/preview/LiveFrameCapture.ts` (new): `wc.capturePage` (CDP `Page.captureScreenshot` for hidden
-  popups or when capturePage cannot serve), bounded JPEG encode; wired as `captureLiveJpeg` in `Manager.ts`;
-  `AutomationActions.ts` `captureLiveFrame` uses it with the ownership gate and byte cap, without the fence.
-- `goat2-contracts` `ScreenTabRequest::LiveFrame` doc (and generated `HostFrame.schema.json`): description only.
+- `goat2-host-screen`: `direct_cdp/ops_live.rs` `live_frame` = `Page.captureScreenshot` -> `encode_live_jpeg`;
+  `screen/live_frames.rs` docs; tests for `tab_batch` steps (round 1 P3).
+- `goat2-host-ws`: `ws/phone_live_view.rs` `MobileLiveView::BrowserView` admits browser take/release/input and
+  advertises `live_view_control`.
+- `goat2-contracts`: `ScreenTabRequest::LiveFrame` doc only (generated schema description).
+- Desktop: new `preview/LiveFrameCapture.ts` (`captureLiveJpeg` in `Manager.ts`); `AutomationActions.captureLiveFrame`
+  uses it without the fence.
 
-## Verification (head `dbb2305a1e`)
+## Verification
 
-Red first (new tests run against the baseline capture code, then the fix):
+Red first (new tests against the baseline code, then the fix):
 
-- Rust `direct_cdp::ops_live_human_tests`: `live_frames_show_a_sign_in_portal_as_the_person_sees_it` failed
+- Rust `direct_cdp::ops_live_human_tests::live_frames_show_a_sign_in_portal_as_the_person_sees_it` failed
   (`timeline fell 11 -> 293 ms behind during live frames`, then `password box [128, 128, 128]`);
-  `a_person_signs_in_while_live_frames_stream` failed (`Rgb([128, 128, 128])`). Both pass now;
-  `the_agent_screenshot_of_the_same_portal_stays_masked` passes before and after.
-- Desktop: `LiveFrameCapture.test.ts` (2 of 3), `ScreenLiveFrame.test.ts` (2) and `PopupScreenshot.test.ts` failed with
-  the baseline `AutomationActions.ts` and `Manager.ts` (`redaction_refused`, `devtools_open`, 12 CaptureRedaction
-  calls); all pass now. The same tests prove the agent screenshot still answers `redaction_refused` / `devtools_open`
-  and stays fenced after `fill_secret`.
-- `screen::tabs::tests::agent_cells_cannot_reach_the_person_live_view_ops`: no cell method reaches `live_frame` or a
-  `human_*` op.
+  `a_person_signs_in_while_live_frames_stream` failed (`Rgb([128, 128, 128])`).
+- Desktop `LiveFrameCapture.test.ts`, `ScreenLiveFrame.test.ts` and `PopupScreenshot.test.ts` failed with the baseline
+  `AutomationActions.ts` and `Manager.ts` (`redaction_refused`, `devtools_open`, CaptureRedaction calls).
+- `goat2-host` `browser_live_view_phone` (default-mode phone watches, takes control, types ASCII and Korean; desktop
+  control refused): failed with the baseline `phone_live_view.rs` (`live_view_control` missing from the hello capabilities), passes now.
 
-Gates: see the PR for the final list with results.
+Agent boundary: `the_agent_screenshot_of_the_same_portal_stays_masked`, the Desktop agent-screenshot refusals
+(`redaction_refused`, `devtools_open`, fence after `fill_secret`), `agent_cells_cannot_reach_the_person_live_view_ops`
+and `batch_steps_cannot_name_the_person_live_view_ops`.
 
-Live checks (temporary probes, not committed):
+Live checks (temporary probes, not committed): headless Chromium on naver.com, nid.naver.com sign-in,
+accounts.google.com and mail.google.com, 4 of 4 unmasked 960x600 frames each (345-436 ms in a debug build), agent
+screenshot masked; real Electron 45 `capturePage` + `encodeLiveJpeg` on naver.com and mail.google.com.
 
-- Headless Chromium, real sites, after the fix: naver.com, nid.naver.com sign-in, accounts.google.com and
-  mail.google.com each gave 4 of 4 unmasked 960x600 JPEG frames (24-73 KB, 345-436 ms in a debug build); the agent
-  screenshot of each still answered with its masked PNG.
-- Real Electron 45 (`BrowserWindow` + `webContents.capturePage` + `encodeLiveJpeg`): naver.com and mail.google.com
-  encoded to 960x579 JPEGs (53 KB, 12 KB).
+Gates: listed with results in the PR body.
 
-NOT RUN: an end-to-end GOAT Desktop build driving the right-panel Browser against a second machine (the reported setup);
-covered by the Manager-level Desktop tests and the real Electron capture probe above.
+NOT RUN: an end-to-end GOAT Desktop build driving the right-panel Browser against a second machine (the reported setup),
+and a phone simulator run (`apps/mobile` is unchanged; the host now advertises the capability the app already uses).
 NOT RUN: `screen::upload_guard::tests::resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling`
-fails on this machine in code this change does not touch; the rest of `cargo test -p goat2-host-screen` passes.
+fails on this machine in code this change does not touch.

@@ -1,9 +1,10 @@
-// The paired person's live frame goes through LiveFrameCapture, not the agent screenshot's CaptureRedaction (owner
-// report 2026-12-16: naver.com showed "Hidden while the page shows private content"). The same tab's agent screenshot
-// still refuses when its masks cannot be verified or no control session can attach.
+// The owner's live view goes through LiveFrameCapture, not the agent screenshot's CaptureRedaction (owner report
+// 2026-12-16: naver.com showed "Hidden while the page shows private content"). The same tab's agent screenshot still
+// refuses when its masks cannot be verified or no control session can attach.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { encodeLiveJpeg } from "./LiveFrameCapture.ts";
+import { CapturePageTimeoutError, PreviewOperationError } from "./ManagerErrors.ts";
+import { createLiveFrameCapture, encodeLiveJpeg } from "./LiveFrameCapture.ts";
 import { createPreviewManager } from "./Manager.ts";
 import { runtimeTabIdFor } from "./automation/AutomationPorts.ts";
 import type { PreviewPort } from "./previewPort.ts";
@@ -93,13 +94,14 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     const { autoPort, ref, guest, cdp } = await signInPortal();
     assert.ok(autoPort.captureLiveFrame);
     const redactionCalls = cdp.helperCalls.length;
+    const capturesBefore = guest.wc.capturePage.mock.callCount();
     const frame = await autoPort.captureLiveFrame(ref, { maxWidth: 720, quality: 70 });
     assert.ok(!("kind" in frame), `live frame must be drawn, got ${JSON.stringify(frame)}`);
     assert.equal(frame.mimeType, "image/jpeg");
     assert.deepEqual([frame.png[0], frame.png[1]], [0xff, 0xd8]);
     assert.deepEqual([frame.width, frame.height], [720, 450]);
     assert.equal(cdp.helperCalls.length, redactionCalls, "the live frame runs no CaptureRedaction script");
-    assert.equal(guest.wc.capturePage.mock.callCount(), 1);
+    assert.equal(guest.wc.capturePage.mock.callCount(), capturesBefore + 1);
     // The agent's screenshot of the same page keeps failing closed.
     const shot = await autoPort.capturePng(ref);
     assert.equal("kind" in shot && shot.kind === "refused" ? shot.reason : "captured", "redaction_refused");
@@ -133,5 +135,52 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     assert.ok(frame.jpeg.byteLength <= 128 * 1024, `${frame.jpeg.byteLength}`);
     assert.ok(frame.width < 960 && frame.width >= 16, `${frame.width}`);
     assert.equal(encodeLiveJpeg(busy, { width: 1440, height: 900 }, { maxWidth: 960, quality: 80, maxBytes: 1024 }), null);
+  });
+
+  it("bounds a capture that never answers and gives the frame capture back (review P2)", async () => {
+    const timers: Array<() => void> = [];
+    const port: PreviewPort = {
+      fromId: () => null,
+      platform: "darwin",
+      now: () => 0,
+      setTimeout: (callback) => timers.push(callback),
+      clearTimeout: () => undefined,
+      log: () => undefined,
+    };
+    const started: unknown[] = [];
+    const stopped: unknown[] = [];
+    const hang = () => new Promise<never>(() => undefined);
+    const wc = { id: 7, isDestroyed: () => false, capturePage: hang } as unknown as Electron.WebContents;
+    const sendCommand = mock.fn(hang);
+    const capture = (control: boolean, hidden: boolean) =>
+      createLiveFrameCapture({
+        port,
+        screencast: {
+          withCaptureLock: (_tabId, work) => work(),
+          startFrameCapture: async (_tabId, consumer) => void started.push(consumer),
+          stopFrameCapture: async (_tabId, consumer) => void stopped.push(consumer),
+        },
+        control: { get: () => (control ? ({ debugger: { sendCommand } } as never) : undefined) },
+        requireWebContents: () => wc,
+        resolvePopup: () => (hidden ? { webContents: wc, hidden: true } : undefined),
+      }).captureLiveJpeg("tab_hang", { maxWidth: 960, quality: 70, maxBytes: 256 * 1024 });
+    const expectTimeout = async (pending: Promise<unknown>, operation: string) => {
+      await flush();
+      assert.equal(timers.length, 1, "one bounded attempt is armed");
+      timers.shift()!();
+      await assert.rejects(pending, (error: unknown) => {
+        assert.ok(error instanceof PreviewOperationError);
+        assert.equal(error.operation, operation);
+        assert.ok(error.cause instanceof CapturePageTimeoutError);
+        return true;
+      });
+    };
+    // A guest whose capturePage never answers (no control session, so no CDP fallback).
+    await expectTimeout(capture(false, false), "liveFrame.capturePage");
+    // A hidden popup whose CDP capture never answers: a timeout, not "unavailable".
+    await expectTimeout(capture(true, true), "liveFrame.cdpCapture");
+    assert.equal(sendCommand.mock.callCount(), 1);
+    assert.equal(started.length, 2);
+    assert.deepEqual(stopped, started, "every frame capture it started is given back");
   });
 });
