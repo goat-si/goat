@@ -914,3 +914,21 @@ async fn a_cancel_published_while_the_line_waits_ends_the_guard() {
     );
     assert!(host_lines(&host, &thread).is_empty());
 }
+
+#[tokio::test]
+async fn stranded_input_does_not_get_queued_fallback() {
+    let (_dir, host, bot) = started_host().await;
+    let thread = bot.session_thread_id;
+    let input = InputId::new("stranded-guard");
+    host.append(&thread, vec![queued(&input)]).unwrap();
+    queued_guard(&host, &thread, &input);
+    assert!(matches!(check(&host, &input).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    host.runtime_update(&thread, |rt| rt.active_run = Some(RunId::new("other-run")));
+    assert!(matches!(check(&host, &input).await, Checked::Done));
+    assert!(
+        host_lines(&host, &thread)
+            .iter()
+            .any(|line| line.contains("before it"))
+    );
+}

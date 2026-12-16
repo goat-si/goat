@@ -12,6 +12,7 @@ struct Trace {
     request_digest: String,
     started: Instant,
     stages: Mutex<Vec<(&'static str, u64)>>,
+    rejection: Mutex<Option<(String, String)>>,
     lock_holder: Mutex<Option<&'static str>>,
     slow_lock_holder: Mutex<Option<(&'static str, u64)>>,
 }
@@ -28,6 +29,7 @@ impl SendTrace {
             request_digest: format!("{:x}", Sha256::digest(id.as_bytes())),
             started: Instant::now(),
             stages: Mutex::new(Vec::new()),
+            rejection: Mutex::new(None),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
         })))
@@ -42,6 +44,34 @@ impl SendTrace {
             .push((stage, elapsed));
     }
 
+    /// Records only bounded wire identifiers, never the refusal message.
+    pub fn reject(&self, code: &str, reason: &str) {
+        fn sanitize(value: &str) -> String {
+            value
+                .chars()
+                .filter(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
+                })
+                .take(64)
+                .collect()
+        }
+        self.mark("command_rejected");
+        *self
+            .0
+            .rejection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((sanitize(code), sanitize(reason)));
+    }
+
+    /// Record the wire code and reason from a command error, without its message.
+    pub fn reject_error(&self, error: &goat2_contracts::CommandError) {
+        match serde_json::to_string(&error.code) {
+            Ok(code) => self.reject(&code, &error.reason),
+            Err(error) => tracing::error!(%error, "could not serialize command rejection code"),
+        }
+    }
+
     pub fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
         self.mark("command_done");
         if let Some(diagnostics) = diagnostics {
@@ -51,18 +81,25 @@ impl SendTrace {
             } else {
                 HostLogLevel::Debug
             };
-            diagnostics.host_log().record(
-                level,
-                "send_path",
-                "send_input timing",
-                Some(serde_json::json!({
-                    "requestDigest": &self.0.request_digest,
-                    "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
-                    "stages": *self.0.stages.lock().expect("send trace"),
-                    "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
-                    "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
-                })),
-            );
+            let mut fields = serde_json::json!({
+                "requestDigest": &self.0.request_digest,
+                "elapsedUs": elapsed.as_micros().min(u64::MAX as u128) as u64,
+                "stages": *self.0.stages.lock().expect("send trace"),
+                "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
+                "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
+            });
+            if let Some((code, reason)) = &*self
+                .0
+                .rejection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+            {
+                fields["rejectCode"] = code.clone().into();
+                fields["rejectReason"] = reason.clone().into();
+            }
+            diagnostics
+                .host_log()
+                .record(level, "send_path", "send_input timing", Some(fields));
         }
     }
 }
@@ -110,6 +147,7 @@ mod tests {
             request_digest: "digest".into(),
             started: Instant::now() - Duration::from_millis(600),
             stages: Mutex::new(Vec::new()),
+            rejection: Mutex::new(None),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
         }));
@@ -133,6 +171,40 @@ mod tests {
         assert_eq!(fields["stages"][1][0], "mailbox_enqueue_attempt");
         assert_eq!(fields["stages"][2][0], "command_done");
         assert_eq!(fields.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn rejected_trace_records_sanitized_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("request".into()).unwrap();
+        trace.reject("unknown_outcome!", "brain_fenced SECRET");
+        trace.finish(Some(&diagnostics));
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["rejectCode"], "unknown_outcome");
+        assert_eq!(fields["rejectReason"], "brain_fenced");
+        assert_eq!(fields["stages"][0][0], "command_rejected");
+    }
+
+    #[test]
+    fn command_rejection_uses_wire_code_and_never_logs_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("request".into()).unwrap();
+        trace.reject_error(&goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::UnknownOutcome,
+            reason: "a".repeat(80),
+            message: "private-message".into(),
+            retryable: false,
+            details: None,
+        });
+        trace.finish(Some(&diagnostics));
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["rejectCode"], "unknown_outcome");
+        assert_eq!(fields["rejectReason"], "a".repeat(64));
+        assert!(!fields.to_string().contains("private-message"));
     }
 
     #[tokio::test]

@@ -124,6 +124,7 @@ pub(super) fn new_actor(
         permit_generation: 0,
         pgen,
         held,
+        stranded: Default::default(),
         auth_held: false,
         fork_holds: std::collections::HashSet::new(),
         stopped_wait_children: std::collections::HashMap::new(),

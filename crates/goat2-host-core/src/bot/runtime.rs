@@ -393,7 +393,7 @@ impl BotWrite {
             .await
     }
 
-    fn shared(&self) -> Self {
+    pub(crate) fn shared(&self) -> Self {
         Self {
             _ticket: self._ticket.clone(),
             transfer: self.transfer.clone(),

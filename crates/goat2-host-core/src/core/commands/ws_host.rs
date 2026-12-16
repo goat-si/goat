@@ -425,8 +425,8 @@ impl WsHost for Host {
         let trace = crate::send_trace::current();
         let result = handle_for_connection(self, conn_id, Some(conn_alive), command, false).await;
         if let Some(trace) = trace {
-            if result.is_err() {
-                trace.mark("command_rejected");
+            if let Err(error) = &result {
+                trace.reject_error(error);
             }
             trace.finish(self.inner.diagnostics.as_ref());
         }
@@ -450,8 +450,8 @@ impl WsHost for Host {
             Err(error) => Err(error),
         };
         if let Some(trace) = trace {
-            if result.is_err() {
-                trace.mark("command_rejected");
+            if let Err(error) = &result {
+                trace.reject_error(error);
             }
             trace.finish(self.inner.diagnostics.as_ref());
         }

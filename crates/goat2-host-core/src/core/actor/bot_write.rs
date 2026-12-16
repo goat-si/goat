@@ -39,6 +39,12 @@ impl Writes {
                 if input.caller_run.as_ref().is_some_and(|c| c.thread_id == actor.id)),
             receipt,
         };
+        let permit = matches!(
+            &msg,
+            Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
+        );
+        // #6113: an immediate permit uses the write that admitted its input.
+        let outer = outer.or_else(|| self.turn.as_ref().filter(|_| permit).map(BotWrite::shared));
         if !actor.bot_conversation || actor.deleted {
             return Some((msg, entry));
         }
@@ -114,15 +120,12 @@ impl Writes {
                 Some((msg, entry))
             }
             Err(why) => {
-                if matches!(
-                    msg,
-                    Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
-                ) && matches!(actor.phase, Phase::WaitingPermit)
-                {
+                if permit && matches!(actor.phase, Phase::WaitingPermit) {
                     // The caller skips leave() on refusal. Cancel the pending
                     // start and fail its receipts before releasing admission.
                     actor.withdraw_starts();
                     actor.phase = Phase::Idle;
+                    actor.arm_idle();
                     if actor.pending_starts == 0 {
                         for done in self.receipts.drain(..) {
                             let _ = done.send(Err(why.clone()));
@@ -219,6 +222,98 @@ mod tests {
             )
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn immediate_permit_reuses_protected_turn_write() {
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (mut actor, _) =
+            super::super::spawn::new_actor(host.clone(), host.store().card(&thread).unwrap(), tx);
+        let permit = host
+            .inner
+            .sched
+            .acquire_for(Priority::Human, thread)
+            .await
+            .unwrap();
+        actor.phase = Phase::WaitingPermit;
+        actor.start_admitted = true;
+        let mut turn = BotWrite::admit(&host).unwrap();
+        turn.protect(());
+        let mut writes = Writes {
+            turn: Some(turn),
+            receipts: vec![],
+        };
+        let (_, entry) = writes
+            .enter(&mut actor, Msg::Permit(permit), false)
+            .await
+            .unwrap();
+        assert!(
+            entry.write.unwrap().protected(),
+            "permit must reuse protected turn write"
+        );
+        drop(writes);
+        drop(actor);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn idle_check_starts_stranded_queue_and_respects_holds() {
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let input = goat2_contracts::InputAccepted {
+            input_id: InputId::new("stranded-idle"),
+            from: InputSource::User,
+            mode: InputMode::Followup,
+            text: "hello".into(),
+            attachments: vec![],
+            context_records: vec![],
+            client_request_id: "stranded-idle".into(),
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            kind: None,
+            source: None,
+            request_hash: None,
+            starts_run: false,
+            model_override: None,
+        };
+        host.append(&thread, vec![LogEvent::InputAccepted(input)])
+            .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (mut actor, _) =
+            super::super::spawn::new_actor(host.clone(), host.store().card(&thread).unwrap(), tx);
+        actor
+            .handle(Msg::IdleCheck(actor.idle_gen.wrapping_add(1)))
+            .await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        actor.held = true;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(rx.try_recv().is_err());
+        actor.held = false;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::WaitingPermit));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
+        for _ in 1..3 {
+            actor.phase = Phase::Idle;
+            actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+            assert!(matches!(actor.phase, Phase::WaitingPermit));
+            assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
+        }
+        actor.phase = Phase::Idle;
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(rx.try_recv().is_err());
+        drop(actor);
+        host.shutdown().await;
     }
 
     #[tokio::test]

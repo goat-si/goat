@@ -801,6 +801,14 @@ async fn check(host: &Host, input: &InputId) -> Checked {
     if p.receipt.is_some() {
         return Checked::Done;
     }
+    // #6113: "after the one before it" is false when no run is active; the fixed line still applies.
+    if p.run.is_none()
+        && host
+            .runtime_of(&p.thread)
+            .is_none_or(|rt| rt.active_run.is_none())
+    {
+        return Checked::Later;
+    }
     match p.lang.progress_line(&progress(host, &p)) {
         Some(text) => match commit(host, &p, input, Source::Fallback, text) {
             Committed::Written | Committed::Cancelled => Checked::Done,
