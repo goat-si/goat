@@ -162,3 +162,34 @@ it("keeps the latest v1 committed plus tentative preview", () => {
     ),
   ).toEqual(["GOAT Live"]);
 });
+it("restores an expired user reservation ahead of the reply", () => {
+  const start = adaptLegacyLiveEvent(
+    "byok_realtime",
+    { type: "input_audio_buffer.speech_started", item_id: "u" },
+    0,
+  )!;
+  const end = adaptLegacyLiveEvent(
+    "byok_realtime",
+    {
+      type: "conversation.item.input_audio_transcription.completed",
+      item_id: "u",
+      transcript: "long speech",
+    },
+    9200,
+  )!;
+  const reply = adaptLegacyLiveEvent(
+    "byok_realtime",
+    {
+      type: "response.output_audio_transcript.done",
+      item_id: "i",
+      response_id: "r",
+      transcript: "reply",
+    },
+    9000,
+  )!;
+  const state = [start, { kind: "tick", nowMs: 8000 } as const, reply, end].reduce(
+    reduceLiveTimeline,
+    createLiveTimeline(),
+  );
+  expect(state.items.map((i) => i.kind === "utterance" && i.role)).toEqual(["user", "assistant"]);
+});

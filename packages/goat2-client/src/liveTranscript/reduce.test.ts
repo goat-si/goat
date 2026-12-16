@@ -346,3 +346,41 @@ it("applies alignment independently to each snapshot segment in a cut generation
     providerFinal: false,
   });
 });
+
+it("never upgrades a user interrupt to an authoritative final", () => {
+  const c = { ...cap, role: "user", op: "interrupt", text: "hello" } as const;
+  const snapshot = frame(2, {
+    kind: "snapshot",
+    throughSeq: 2,
+    activeSegments: [],
+    recentFinals: [{ firstSeq: 1, caption: c }],
+    generations: [],
+    jobs: [],
+    notices: [],
+  });
+  for (const event of [frame(1, { kind: "caption", ...c }), snapshot]) {
+    const state = play([event]);
+    expect(rows(state)).toEqual([]);
+    expect(state.needsResync).toBe(true);
+  }
+});
+it("applies aligned heardChars on a snapshot final only when its generation was cut", () => {
+  for (const cut of [true, false]) {
+    const snapshot = frame(2, {
+      kind: "snapshot",
+      throughSeq: 2,
+      activeSegments: [],
+      recentFinals: [
+        { firstSeq: 1, caption: { ...cap, op: "final", text: "one two unheard", heardChars: 7 } },
+      ],
+      generations: [{ turnId: "t", outputGeneration: "g", cut }],
+      jobs: [],
+      notices: [],
+    });
+    expect(rows(play([snapshot]))[0]).toMatchObject({
+      text: cut ? "one two" : "one two unheard",
+      providerFinal: !cut,
+      state: cut ? "interrupted" : "final",
+    });
+  }
+});

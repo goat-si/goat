@@ -144,3 +144,18 @@ fn missing_replacement_and_incomplete_snapshot_are_invalid() {
     frame["payload"]["recentFinals"][0]["caption"]["text"] = json!("heard");
     round::<LiveV2ServerFrame>(frame);
 }
+
+#[test]
+fn interrupt_is_assistant_only_for_streams_and_snapshots() {
+    let mut c = json!({"kind":"caption","turnId":"t","role":"user","segmentId":"s","utteranceId":"u","rev":1,"op":"interrupt","text":"hi"});
+    let stream = c.clone();
+    c.as_object_mut().unwrap().remove("kind");
+    let snapshot = json!({"kind":"snapshot","throughSeq":1,"activeSegments":[],"recentFinals":[{"firstSeq":1,"caption":c}],"generations":[],"jobs":[],"notices":[]});
+    let schema = codegen::schema_value::<LiveV2ServerFrame>();
+    for payload in [snapshot, stream] {
+        let frame =
+            json!({"v":2,"sessionId":"s","epoch":"e","seq":1,"scopeRevision":0,"payload":payload});
+        assert!(serde_json::from_value::<LiveV2ServerFrame>(frame.clone()).is_err());
+        assert!(jsonschema::validate(&schema, &frame).is_err());
+    }
+}

@@ -356,6 +356,15 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
     ? state.segments.map((s) => (s === prior ? segment : s))
     : [...state.segments, segment];
   let insertAt = state.items.length;
+  if (prior?.reserved && prior.status === "discarded") {
+    // An expired empty reservation is hidden, but its segment still anchors
+    // speech order even if the provider completed the reply first.
+    const laterRows = new Set(
+      state.segments.slice(state.segments.indexOf(prior) + 1).map((s) => s.row),
+    );
+    const following = state.items.findIndex((i) => i.kind === "utterance" && laterRows.has(i.id));
+    if (following >= 0) insertAt = following;
+  }
   if (
     !prior &&
     event.rev === undefined &&
@@ -373,7 +382,8 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
 function caption(state: LiveTimeline, c: CaptionInput, atMs: number) {
   if (c.op === "interrupt") {
     const old = state.segments.find((s) => s.itemId === c.segmentId && s.role === c.role);
-    if (c.role !== "assistant" || (old && old.rev >= c.rev)) return state;
+    if (c.role !== "assistant") return { ...state, needsResync: true };
+    if (old && old.rev >= c.rev) return state;
     return interrupt(state, c.heardChars, c.outputGeneration, c.segmentId, c.turnId, c.rev);
   }
   if ((c.op === "append" || c.op === "replace") && c.text == null)
@@ -433,12 +443,24 @@ function frame(state: LiveTimeline, f: LiveV2ServerFrame, atMs: number): LiveTim
     // Snapshot entries carry complete raw text, not deltas. Seed every part
     // before cutting any generation, so sibling parts cannot suppress each other.
     const parts = [...p.recentFinals, ...p.activeSegments].sort((a, b) => a.firstSeq - b.firstSeq);
-    if (parts.some(({ caption: c }) => c.text == null)) return { ...state, needsResync: true };
+    if (
+      parts.some(
+        ({ caption: c }) => c.text == null || (c.op === "interrupt" && c.role !== "assistant"),
+      )
+    )
+      return { ...state, needsResync: true };
+    const cuts = new Set(p.generations.filter((g) => g.cut).map((g) => g.outputGeneration));
+    for (const { caption: c } of parts) {
+      if (c.op === "interrupt" && c.outputGeneration !== undefined) cuts.add(c.outputGeneration);
+    }
     for (const { caption: c } of parts) {
       restored = caption(restored, c.op === "interrupt" ? { ...c, op: "final" } : c, atMs);
     }
     for (const { caption: c } of parts) {
-      if (c.op === "interrupt")
+      if (
+        c.role === "assistant" &&
+        (c.op === "interrupt" || (c.outputGeneration !== undefined && cuts.has(c.outputGeneration)))
+      )
         restored = interrupt(
           restored,
           c.heardChars,
@@ -448,9 +470,7 @@ function frame(state: LiveTimeline, f: LiveV2ServerFrame, atMs: number): LiveTim
           c.rev,
         );
     }
-    for (const g of p.generations) {
-      if (g.cut) restored = interrupt(restored, undefined, g.outputGeneration, undefined, g.turnId);
-    }
+    restored = { ...restored, cuts: [...cuts] };
     for (const job of p.jobs) restored = work(restored, job, atMs);
     return { ...restored, notices: p.notices };
   }

@@ -50,6 +50,22 @@
               "text"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "interrupt"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "role": {
+                "const": "assistant"
+              }
+            }
+          }
         }
       ],
       "properties": {
@@ -293,6 +309,22 @@
                 "required": [
                   "text"
                 ]
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "op": {
+                    "const": "interrupt"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "role": {
+                    "const": "assistant"
+                  }
+                }
               }
             }
           ],

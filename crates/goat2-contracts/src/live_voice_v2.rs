@@ -270,6 +270,9 @@ pub enum LiveV2OutputPhase {
 #[schemars(extend("allOf" = [{
     "if": {"properties": {"op": {"enum": ["append", "replace"]}}},
     "then": {"required": ["text"], "properties": {"text": {"type": "string"}}}
+}, {
+    "if": {"properties": {"op": {"const": "interrupt"}}},
+    "then": {"properties": {"role": {"const": "assistant"}}}
 }]))]
 pub struct LiveV2Caption {
     pub turn_id: LiveV2Id,
@@ -472,7 +475,7 @@ pub struct LiveV2ServerFrame {
     pub epoch: LiveV2Id,
     pub seq: u32,
     pub scope_revision: u32,
-    #[serde(deserialize_with = "read_payload")]
+    #[serde(deserialize_with = "read_payload", serialize_with = "write_payload")]
     pub payload: LiveV2Payload,
 }
 
@@ -623,21 +626,34 @@ impl LiveV2ServerFrame {
     }
 }
 
-fn read_payload<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LiveV2Payload, D::Error> {
-    let payload = LiveV2Payload::deserialize(d)?;
-    let missing_text = match &payload {
-        LiveV2Payload::Caption(c) => {
-            matches!(c.op, LiveV2Op::Append | LiveV2Op::Replace) && c.text.is_none()
+fn validate_payload(payload: &LiveV2Payload) -> Result<(), &'static str> {
+    fn check_caption(c: &LiveV2Caption, snapshot: bool) -> Result<(), &'static str> {
+        if c.op == LiveV2Op::Interrupt && c.role != LiveV2Role::Assistant {
+            return Err("only assistant output can be interrupted");
         }
+        if (snapshot || matches!(c.op, LiveV2Op::Append | LiveV2Op::Replace)) && c.text.is_none() {
+            return Err("missing Live segment text");
+        }
+        Ok(())
+    }
+    match payload {
+        LiveV2Payload::Caption(c) => check_caption(c, false),
         LiveV2Payload::Snapshot(s) => s
             .recent_finals
             .iter()
             .chain(&s.active_segments)
-            .any(|seg| seg.caption.text.is_none()),
-        _ => false,
-    };
-    if missing_text {
-        return Err(D::Error::custom("missing Live segment text"));
+            .try_for_each(|seg| check_caption(&seg.caption, true)),
+        _ => Ok(()),
     }
+}
+
+fn read_payload<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LiveV2Payload, D::Error> {
+    let payload = LiveV2Payload::deserialize(d)?;
+    validate_payload(&payload).map_err(D::Error::custom)?;
     Ok(payload)
+}
+
+fn write_payload<S: serde::Serializer>(payload: &LiveV2Payload, s: S) -> Result<S::Ok, S::Error> {
+    validate_payload(payload).map_err(S::Error::custom)?;
+    payload.serialize(s)
 }

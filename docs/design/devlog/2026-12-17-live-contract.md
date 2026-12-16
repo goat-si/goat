@@ -67,3 +67,14 @@ replacement or snapshot text at the server frame decoder and schema. A quality
 gate found repeated string concatenation in row assembly. The reducer now collects
 parts before joining them. Reruns of the live contract and client suites passed
 5 and 41 tests respectively. The generated schema and TypeScript were regenerated.
+
+## Snapshot validation after 46154239b82
+
+The second review found a user interrupt could become a provider final on restore,
+and a cut generation could ignore an aligned final's heardChars. The frame test
+and three client regressions failed before correction. The codec and schema now
+reject non-assistant interrupts, the timeline requests resync on malformed input,
+and restoration applies each segment's offset across the cut generation. A late
+BYOK completion also regains its reserved position ahead of the intervening reply.
+Focused reruns passed 6 contract and 44 client tests. The generated check in
+bless mode updated the server schema.
