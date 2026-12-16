@@ -4,6 +4,10 @@ use super::*;
 use goat2_host_kit::durable_fs::write_file_atomic_with_mode;
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "freeze_tests.rs"]
+mod freeze_tests;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Assignment {
@@ -364,6 +368,110 @@ pub(super) fn retired(host: &Host, record: &Assignment) -> Result<Value> {
     })
 }
 
+// A prior release could stop after persisting the drain, before the seal. A Grant
+// always follows the atomic adoption snapshot in transfer/adoption.rs. Check the
+// whole slot, not just this invitation's generation or operation. Never create or
+// repair a missing table while deciding whether the source can write again.
+async fn unsealed(host: &Host) -> Result<bool> {
+    let root = host.options().data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        use rusqlite::{Connection, OpenFlags};
+        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let marker = root.join("hub-writes.frozen");
+        if !marker.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 1)
+            || !std::fs::read(marker).is_ok_and(|data| data == b"1")
+        {
+            return Err("Cannot verify Hub freeze marker".into());
+        }
+        let absent = |name: &str| {
+            matches!(root.join(name).symlink_metadata(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        };
+        if !absent("control-adoption.json") {
+            return Ok(false);
+        }
+        if absent("hub-transfer.sqlite") {
+            return Ok(["-journal", "-wal", "-shm"]
+                .iter()
+                .all(|suffix| absent(&format!("hub-transfer.sqlite{suffix}"))));
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        Connection::open_with_flags(root.join("hub-transfer.sqlite"), flags)
+            .and_then(|db| {
+                db.execute_batch("PRAGMA trusted_schema=OFF")?;
+                db.query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM streams WHERE slot IN ('adoption','verified'))
+                         AND NOT EXISTS (SELECT 1 FROM blocks WHERE slot IN ('adoption','verified'))",
+                    [],
+                    |row| row.get::<_, bool>(0),
+                )
+            })
+            .map_err(|e| format!("Cannot verify Hub adoption history: {e}"))
+    })
+    .await
+    .map_err(|_| "Hub adoption check interrupted")?
+}
+
+/// Called under the coordinator lock after reconciling the applied Pool journal.
+pub(super) async fn recover_admission(
+    host: &Host,
+    n: &Arc<ControlNode>,
+    hub: &HubState,
+) -> Result<()> {
+    let Some(record) = load(host)? else {
+        return Ok(());
+    };
+    if let Some(assignment) = &hub.assignment {
+        // Only the installed destination can lift the retirement fence.
+        if record.cluster != n.lineage().id
+            || *assignment != record.digest()?
+            || hub.grant.as_ref().is_some_and(|g| g.node == n.id())
+            || !hub.reservations.values().any(|id| *id == n.id())
+        {
+            return Ok(());
+        }
+    } else {
+        let view = n.metrics_view();
+        if host.bot_services().auto_hub.join_started.get().is_some()
+            || hub.generation != 1
+            || hub.grant.is_some()
+            || hub.reservations.len() != 1
+            || hub.reservations.get(&hub.owner) != Some(&n.id())
+            || !view.leading
+            || !view.quorum_fresh
+            || view.voters != [hub.owner.clone()]
+            || !view.learners.is_empty()
+            || record.cluster == n.lineage().id
+            || !record.accepts(&record.founder, &record)
+            || !unsealed(host).await?
+        {
+            return Ok(());
+        }
+    }
+    if !Arc::ptr_eq(n, &node(host)?) || !n.read(|s| s.hub.as_ref() == Some(hub)).await {
+        return Err("Hub changed before admission could reopen".into());
+    }
+    barrier::thaw(host);
+    if host.bot_runtime().bot_writes_frozen(host) {
+        return Err("Hub admission remains frozen".into());
+    }
+    host.notify_host_status();
+    Ok(())
+}
+
+// Until sealing starts, cancellation and every error roll back only *our*
+// freeze. A retry may instead be holding a previous Grant's durable fence.
+struct Drain<'a>(Option<&'a Host>);
+
+impl Drop for Drain<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = self.0 {
+            barrier::thaw(host);
+            host.notify_host_status();
+        }
+    }
+}
+
 async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) -> Result<()> {
     let cp = host.control_plane();
     let n = node(host)?;
@@ -390,11 +498,22 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
             )
             .await?;
         let pen = mesh.peers.get(leader_id).ok_or("leader binding lost")?;
+        let fresh = match host.bot_admission().enter(&host.options().data_dir) {
+            // The gate and this probe each own one reference. A racing admission
+            // is checked again under the gate mutex by freeze.
+            Ok(ticket) if Arc::strong_count(&ticket) > 2 => {
+                return Err("Hub is waiting for admitted bot work to finish".into());
+            }
+            Ok(_) => true,
+            Err(_) => false,
+        };
+        let mut drain = Drain(fresh.then_some(host));
+        host.bot_services().auto_hub.join_started.get_or_init(|| ());
         barrier::freeze(host).await?;
         if transfer::active_roster(host, &h).is_err()
-            || rank::activity(host, h.roster).await? != rank
+            || rank::activity(host, h.roster.clone()).await? != rank
+            || state(host).await? != h
         {
-            barrier::thaw(host);
             return Err("activity changed during adoption".into());
         }
         if invite.adopt {
@@ -406,8 +525,20 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
             let mut id = [0; 16];
             id.copy_from_slice(&digest[..16]);
             let op = Uuid::from_bytes(id).to_string();
-            let grant =
-                transfer::seal(host, destination, invite.generation, invite.node, &op).await?;
+            // Cancellation can detach the blocking SQLite commit. Keep the fence
+            // unless the call actually returned and no seal could have survived.
+            drain.0 = None;
+            let grant = match transfer::seal(host, destination, invite.generation, invite.node, &op)
+                .await
+            {
+                Ok(grant) => grant,
+                Err(error) => {
+                    if fresh && unsealed(host).await? {
+                        drain.0 = Some(host);
+                    }
+                    return Err(error);
+                }
+            };
             let confirmed: transfer::Adoption = mesh
                 .ask(
                     host,
@@ -422,9 +553,13 @@ async fn join(host: &Host, mesh: &Mesh, record: &Assignment, leader_id: &str) ->
                 return Err("adoption proof mismatch".into());
             }
             transfer::verify_grant(host, &grant).await?;
+        } else if !fresh && !unsealed(host).await? {
+            // A changed rank cannot turn a lost Grant reply into a plain retirement.
+            return Err("Previous Hub adoption is unresolved".into());
         }
-        pool_brain::revoke_auto(host);
         let _exclusive = host.bot_services().pool_join.lock().await;
+        drain.0 = None;
+        pool_brain::revoke_auto(host);
         let endpoint = ClusterPeerConfig::new(invite.leader_node, leader_id).with_pen_node_id(pen);
         cp.adopt_learner(&record.cluster, invite.node, endpoint)
             .await

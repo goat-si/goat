@@ -317,14 +317,20 @@ pub trait BotRuntime: Send + Sync + 'static {
     }
 
     fn bot_writes_frozen(&self, host: &Host) -> bool {
-        host.hub_unavailable()
-            || host
-                .bot_admission()
-                .enter(&host.options().data_dir)
-                .is_err()
+        BotWrite::admit(host).is_err()
     }
 
-    async fn flush_bot_write(&self, _host: &Host) -> Result<(), String> {
+    async fn claim_bot_timers(
+        &self,
+        host: &Host,
+        claim: &mut (dyn FnMut() + Send),
+    ) -> Result<(), String> {
+        let _ticket = BotWrite::admit(host)?;
+        claim();
+        Ok(())
+    }
+
+    async fn finish_bot_write(&self, _host: &Host, _seal: bool) -> Result<(), String> {
         Err("Hub transfer runtime is unavailable".into())
     }
 }
@@ -335,6 +341,7 @@ pub use admission::{ASSIGNMENT, Admission};
 /// The local admission lasts through replication, including when the Raft writer
 /// must be released to let the transfer service seal a clean revision.
 #[must_use]
+#[derive(Clone)]
 pub struct BotWrite {
     _ticket: Arc<()>,
     transfer: Option<Arc<dyn Send + Sync>>,
@@ -353,7 +360,7 @@ impl BotWrite {
 
     /// Bot tool calls run under their active turn's revision and run fence.
     /// Re-enter local admission so a frozen turn can drain but cannot issue a
-    /// new effect. The turn finishes replication after dropping its run fence.
+    /// new effect. The coordinator captures the revision after the last writer leaves.
     pub(crate) fn effect(host: &Host, caller: &Caller) -> Result<Option<Self>, Box<SurfaceResult>> {
         if caller.kind != ThreadKind::Bot {
             return Ok(None);
@@ -383,27 +390,16 @@ impl BotWrite {
         self.transfer = Some(Arc::new(guard));
     }
 
-    pub(crate) async fn scope<T>(
-        &self,
-        host: &Host,
-        work: impl std::future::Future<Output = T>,
-    ) -> T {
+    pub(crate) async fn scope<T>(&self, host: &Host, work: impl Future<Output = T>) -> T {
         CURRENT_WRITE
-            .scope((host.clone(), self.shared()), work)
+            .scope((host.clone(), self.clone()), work)
             .await
-    }
-
-    fn shared(&self) -> Self {
-        Self {
-            _ticket: self._ticket.clone(),
-            transfer: self.transfer.clone(),
-        }
     }
 
     pub(crate) fn current(host: &Host) -> Option<Self> {
         CURRENT_WRITE
             .try_with(|(owner, write)| {
-                Arc::ptr_eq(&host.inner, &owner.inner).then(|| write.shared())
+                Arc::ptr_eq(&host.inner, &owner.inner).then(|| write.clone())
             })
             .ok()
             .flatten()
@@ -413,9 +409,18 @@ impl BotWrite {
         self.transfer.is_some()
     }
 
-    pub async fn finish(mut self, host: &Host) -> Result<(), String> {
+    /// Admission invalidated Clean. The coordinator copies Dirty off the mailbox.
+    pub async fn finish(self, host: &Host) -> Result<(), String> {
+        self.complete(host, false).await
+    }
+
+    pub async fn seal(self, host: &Host) -> Result<(), String> {
+        self.complete(host, true).await
+    }
+
+    async fn complete(mut self, host: &Host, seal: bool) -> Result<(), String> {
         if self.transfer.take().is_some() {
-            host.bot_runtime().flush_bot_write(host).await?;
+            host.bot_runtime().finish_bot_write(host, seal).await?;
         }
         Ok(())
     }

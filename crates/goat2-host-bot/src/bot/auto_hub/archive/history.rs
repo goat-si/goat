@@ -39,10 +39,10 @@ struct Pending {
 }
 
 fn pending(fold: &Fold) -> ResultOf<Pending> {
-    if fold.active_run_id.is_some()
-        || !fold.starting_input_ids.is_empty()
-        || fold.pending_handoff.is_some()
-    {
+    // A provider switch already changed the card's model. Its handoff waits for
+    // the next turn, possibly across restarts. Leave that intent on the source:
+    // the receiver starts fresh with Chat.model and the projected conversation.
+    if fold.active_run_id.is_some() || !fold.starting_input_ids.is_empty() {
         return Err("Hub conversation still active".into());
     }
     if fold.open_requests.iter().any(|q| {
@@ -315,6 +315,15 @@ fn restore(
     {
         return Err("invalid Hub queue revision".into());
     }
+    if chat
+        .model
+        .options
+        .iter()
+        .flatten()
+        .any(|o| o.is_persistence_option())
+    {
+        return Err("nonportable Hub model selection".into());
+    }
     let id = &map.threads[&chat.id];
     let bot = &map.bots[&member.profile.bot_id];
     let parent = member.channels.contains_key(&chat.id).then(|| {
@@ -424,7 +433,7 @@ fn restore(
         .fold(id)
         .map_err(|_| "cannot fold staged history")?
         .ok_or("missing staged history")?;
-    if pending(&fold)? != chat.pending {
+    if fold.pending_handoff.is_some() || pending(&fold)? != chat.pending {
         return Err("restored Hub queue does not match".into());
     }
     Ok(())

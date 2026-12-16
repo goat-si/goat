@@ -49,7 +49,7 @@ pub(crate) fn for_clients(host: &Host) -> Option<PoolMainBot> {
         {
             return None;
         }
-        let main = node.try_read(|s| {
+        let main = node.read_applied(|s| {
             let main = super::pool::applied_main(s)?;
             let hub = s.hub.as_ref()?;
             let (me, _) = hub.reservations.iter().find(|(_, id)| **id == node.id())?;
@@ -61,7 +61,7 @@ pub(crate) fn for_clients(host: &Host) -> Option<PoolMainBot> {
                 && view.voters.contains(&main.machine)
                 && hub.grant.as_ref().is_none_or(|g| g.node != node.id()))
             .then_some(main)
-        })??;
+        })?;
         if cp
             .node()
             .is_none_or(|current| !std::sync::Arc::ptr_eq(&current, &node))

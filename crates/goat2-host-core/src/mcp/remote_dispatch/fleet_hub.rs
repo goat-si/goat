@@ -421,12 +421,14 @@ pub async fn fleet_hub_rpc(host: &Host, device_id: &str, request: Value) -> HubR
             let (response, sender, _) = send_peer_rpc(client, body)
                 .await
                 .map_err(|_| "Fleet Hub reply unavailable")?;
-            if sender != node
-                || !response.ok
-                || response.error.is_some()
-                || !grant.verified(host).await
-            {
+            if sender != node || !grant.verified(host).await {
                 return Err(DENIED);
+            }
+            if !response.ok || response.error.is_some() {
+                return Err(match response.error {
+                    Some(e) if e.reason == "hub_refused" => "Fleet Hub request declined",
+                    _ => DENIED,
+                });
             }
             let reply: Reply =
                 serde_json::from_value(response.value.ok_or(DENIED)?).map_err(|_| DENIED)?;

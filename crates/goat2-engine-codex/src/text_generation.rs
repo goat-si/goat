@@ -312,7 +312,7 @@ async fn run(
     base.kill_grace = Duration::from_secs(1);
     base.env_set.push((
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE".into(),
-        crate::protocol::client::CODEX_CLIENT_NAME.into(),
+        crate::protocol::client::CODEX_ORIGINATOR.into(),
     ));
     base.env_set.extend(instance.env_set.iter().cloned());
     if let Some(home) = layout.and_then(crate::home_layout::HomeLayout::codex_home) {

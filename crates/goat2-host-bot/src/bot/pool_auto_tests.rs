@@ -159,39 +159,16 @@ async fn auto_members_are_fenced_even_before_the_first_brain_lease() {
     cp.shutdown().await;
 }
 
-#[tokio::test]
-async fn auto_mapped_main_policy_and_member_permits_follow_the_applied_roster() {
-    use crate::bot::{pool_brain as brain, proactive::memory_sync::*};
+async fn initialized_solo(
+    dir: &Path,
+    mapped: &BotProfile,
+    member: &BotProfile,
+) -> Arc<crate::control_plane::ControlPlaneHandle> {
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
     use goat2_control::state::{HUB_ENTRY_VERSION, HubCommand};
-    let dir = tempfile::tempdir().unwrap();
-    let (host, old, mapped) = fixture(dir.path()).await;
-    registry::update_bot(&host, &old.bot_id, |b| {
-        b.role = BotRole::Member;
-        b.archived_at = Some(crate::util::now_rfc3339());
-        b.exclude_shared_memory = false;
-    })
-    .unwrap();
-    registry::update_bot(&host, &mapped.bot_id, |b| {
-        b.role = BotRole::Main;
-        b.exclude_shared_memory = true;
-    })
-    .unwrap();
-    let member = registry::create_bot(
-        &host,
-        "Assistant".into(),
-        "Test".into(),
-        old.face.clone(),
-        old.default_model_selection.clone(),
-        BotRole::Member,
-    )
-    .unwrap();
-    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(
-        dir.path().to_owned(),
-        "here".into(),
-    ))
-    .await
-    .unwrap();
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::from_env(dir.to_owned(), "here".into()))
+        .await
+        .unwrap();
     let node = cp.node().unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
         while !node
@@ -215,19 +192,135 @@ async fn auto_mapped_main_policy_and_member_permits_follow_the_applied_roster() 
         node.propose(claim).await.unwrap().1,
         Response::PoolMain { won: true, .. }
     ));
-    let roster: BTreeMap<String, String> = [&mapped, &member]
+    let roster: BTreeMap<String, String> = [mapped, member]
         .into_iter()
         .map(|bot| (format!("here/{}", bot.bot_id), bot.bot_id.to_string()))
         .collect();
     let init = HubCommand::Initialize {
         owner: "here".into(),
         node: node.id(),
-        roster: roster.clone(),
+        roster,
     };
     assert!(matches!(
         node.propose(init.into()).await.unwrap().1,
         Response::HubApplied { .. }
     ));
+    cp
+}
+
+#[tokio::test]
+async fn issue_6135_lapsed_owner_recovers_only_under_a_new_fence() {
+    exercise_short_lease(true).await;
+}
+
+#[tokio::test]
+async fn issue_6135_owner_inside_the_check_margin_renews_the_same_fence() {
+    exercise_short_lease(false).await;
+}
+
+async fn exercise_short_lease(lapse: bool) {
+    use crate::bot::pool_brain as brain;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, main, member) = fixture(dir.path()).await;
+    let cp = initialized_solo(dir.path(), &main, &member).await;
+    let node = cp.node().unwrap();
+    let reply = node
+        .propose(Command::PoolBrainAcquire {
+            machine: "here".into(),
+            node: node.id(),
+            ttl_ms: if lapse {
+                1
+            } else {
+                brain::BRAIN_CHECK_MARGIN_MS
+            },
+            wall_ms: node.now_ms(),
+            waited_ms: 0,
+        })
+        .await
+        .unwrap()
+        .1;
+    let Response::PoolBrain {
+        granted: true,
+        lease,
+    } = reply
+    else {
+        panic!("initial grant: {reply:?}");
+    };
+    if lapse {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while lease.live_at(node.now_ms()) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    // Keep the periodic keeper out until the member itself has had to recover.
+    let join = host.bot_services().pool_join.lock().await;
+    apply(&host, winner("here", main.bot_id.as_str()));
+    brain::set_held(
+        &host,
+        Some(brain::HeldBrain {
+            machine: lease.holder_machine,
+            lease_seq: lease.lease_seq,
+            fence: lease.fence,
+            expires_at_ms: lease.expires_at_ms,
+        }),
+    );
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    let thread = &member.session_thread_id;
+    tokio::time::timeout(Duration::from_secs(5), brain::output_allowed(&host, thread))
+        .await
+        .expect("on-demand renewal must not wait for pool_join")
+        .unwrap();
+    let confirmed = brain::dispatch_fence(&host, thread).unwrap().unwrap();
+    assert_eq!(confirmed.bot_id, member.bot_id.as_str());
+    let old = node
+        .check_brain_fence("here", lease.fence, 0)
+        .await
+        .unwrap();
+    if lapse {
+        assert_ne!(confirmed.fence, lease.fence);
+        assert!(!old.live);
+    } else {
+        assert_eq!(confirmed.fence, lease.fence);
+        assert!(old.live);
+        assert!(old.lease.unwrap().expires_at_ms > lease.expires_at_ms);
+    }
+    drop(join);
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn auto_mapped_main_policy_and_member_permits_follow_the_applied_roster() {
+    use crate::bot::{pool_brain as brain, proactive::memory_sync::*};
+    use goat2_control::state::HubCommand;
+    let dir = tempfile::tempdir().unwrap();
+    let (host, old, mapped) = fixture(dir.path()).await;
+    registry::update_bot(&host, &old.bot_id, |b| {
+        b.role = BotRole::Member;
+        b.archived_at = Some(crate::util::now_rfc3339());
+        b.exclude_shared_memory = false;
+    })
+    .unwrap();
+    registry::update_bot(&host, &mapped.bot_id, |b| {
+        b.role = BotRole::Main;
+        b.exclude_shared_memory = true;
+    })
+    .unwrap();
+    let member = registry::create_bot(
+        &host,
+        "Assistant".into(),
+        "Test".into(),
+        old.face.clone(),
+        old.default_model_selection.clone(),
+        BotRole::Member,
+    )
+    .unwrap();
+    let cp = initialized_solo(dir.path(), &mapped, &member).await;
+    let node = cp.node().unwrap();
+    let roster = node.read(|s| s.hub.as_ref().unwrap().roster.clone()).await;
     assert!(host.control_plane_slot().set(cp.clone()).is_ok());
     reconcile_auto(&host).await.unwrap();
     assert_eq!(mapped_main(&host).unwrap().bot_id, mapped.bot_id);

@@ -34,7 +34,7 @@ use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
 use crate::process::{ChildProcess, Launch, group_rss_bytes_of};
 use crate::protocol::client::{
-    CODEX_CLIENT_NAME, InitializeParams, ThreadOpenResponse, ThreadOptions, ThreadStatusWire,
+    CODEX_ORIGINATOR, InitializeParams, ThreadOpenResponse, ThreadOptions, ThreadStatusWire,
     ThreadTurnsListParams, TurnInterruptParams, TurnStatusWire, TurnsListResponse, UserInput,
     turn_start_params, turn_steer_params,
 };

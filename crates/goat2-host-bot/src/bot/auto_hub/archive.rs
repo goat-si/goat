@@ -211,35 +211,13 @@ fn capture(host: &Host, roster: &Roster) -> ResultOf<(Vec<u8>, bool)> {
         } else {
             None
         };
-        let mut channels = channels::references(host, &bot.bot_id)?;
+        let channels = channels::for_export(host, &bot, &cards)?;
         let mut ids = vec![bot.session_thread_id.clone()];
         ids.extend(channels.keys().cloned());
         ids.extend(bot.chat_tabs.iter().map(|t| t.thread_id.clone()));
-        ids.extend(
-            cards
-                .iter()
-                .filter(|c| {
-                    c.machine.is_none()
-                        && c.bot_id.as_ref() == Some(&bot.bot_id)
-                        && history::channel(&c.id)
-                        && !bot.owns_chat(&c.id)
-                })
-                .map(|c| c.id.clone()),
-        );
         ids.sort();
         let mut chats = Vec::new();
         for thread in ids {
-            if history::channel(&thread) && !bot.owns_chat(&thread) {
-                // A channel-only chat needs a route to be in scope on the receiver.
-                // Leave disconnected history on its source, including its dependent rows.
-                let Some(binding) = channels::capture(host, &thread)? else {
-                    tracing::warn!(
-                        "Hub archive left a channel conversation on its source because its database or mapping is missing"
-                    );
-                    continue;
-                };
-                channels.insert(thread.clone(), binding);
-            }
             if !threads.insert(thread.clone()) || threads.len() > MAX_CHATS {
                 return Err("duplicate or excessive Hub chat".into());
             }
@@ -324,6 +302,7 @@ impl Manifest {
             bots: BTreeMap::new(),
             threads: BTreeMap::new(),
         };
+        let mut routes = BTreeSet::new();
         for (logical, member) in &self.bots {
             let p = &member.profile;
             if !logical
@@ -355,8 +334,11 @@ impl Manifest {
                 }
             }
             channels::validate(&member.channels)?;
-            for id in member.channels.keys() {
-                if !expected.insert(id.clone()) {
+            for (id, binding) in &member.channels {
+                // Connector resolution requires exactly one destination across the roster.
+                if !expected.insert(id.clone())
+                    || !routes.insert((&binding.machine, &binding.source_thread))
+                {
                     return Err("duplicate channel binding".into());
                 }
             }

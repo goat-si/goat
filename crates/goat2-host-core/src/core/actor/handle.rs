@@ -427,6 +427,31 @@ impl Actor {
         self.accept_with_ceiling(input, pre, automatic, None, None, None)
     }
 
+    async fn admit_with_ceiling(
+        &mut self,
+        input: NewInput,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) -> Result<InputAck, Refusal> {
+        self.check_tui_free().await?;
+        // A lost seal can cause redelivery. Check in the mailbox so concurrent
+        // retries cannot both append, even if the first caller was cancelled.
+        let channel = input.from.is_human() && input.from != InputSource::User;
+        if channel && let Some(old) = self.prior_input(&input.client_request_id)? {
+            if old.from != input.from || old.text != input.text {
+                return Err(Refusal::new(
+                    Reason::NotAllowed,
+                    "Conflicting channel receipt",
+                ));
+            }
+            return Ok(InputAck {
+                input_id: old.input_id,
+                run_id: None,
+            });
+        }
+        self.accept_with_ceiling(input, Vec::new(), false, Some(ceiling), None, None)
+            .await
+    }
+
     #[inline(never)]
     pub(super) fn handle_inputs(&mut self, msg: Msg) -> BoxFuture<'_, ()> {
         Box::pin(async move {
@@ -535,20 +560,7 @@ impl Actor {
                     let _ = reply.send(result);
                 }
                 Msg::InputWithCeiling(input, ceiling, reply) => {
-                    let result = match self.check_tui_free().await {
-                        Ok(()) => {
-                            self.accept_with_ceiling(
-                                input,
-                                Vec::new(),
-                                false,
-                                Some(ceiling),
-                                None,
-                                None,
-                            )
-                            .await
-                        }
-                        Err(refusal) => Err(refusal),
-                    };
+                    let result = self.admit_with_ceiling(input, ceiling).await;
                     let _ = reply.send(result);
                 }
                 Msg::BoardWake(input, urgent, reply) => {

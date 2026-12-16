@@ -47,6 +47,18 @@ fn enrollment_never_accepts_a_redirect_to_another_record() {
     assert_ne!(pinned.digest().unwrap(), other.digest().unwrap());
 }
 
+// A follower can call the leader, which calls the replica back. Give
+// each peer its own task as on the wire, instead of stacking all three
+// dispatchers on the caller's test thread.
+pub(super) fn serve(
+    host: Host,
+    mesh: Mesh,
+    peer: String,
+    request: Value,
+) -> futures_util::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(async move { dispatch(&host, &mesh, &peer, request).await })
+}
+
 /// The application handshake uses the same typed request dispatcher. Only the authenticated
 /// delivery and Raft stream transport are in process. Each host owns its real disk and OpenRaft.
 struct Route {
@@ -158,7 +170,9 @@ pub(crate) async fn link(a: &Host, b: &Host) -> Arc<BTreeMap<String, Host>> {
 pub(crate) async fn move_home(a: &Host, b: &Host) {
     let mut requested = false;
     let mut last = String::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_millis(pool_brain::AUTO_BRAIN_TTL_MS)
+        + Duration::from_secs(60);
     loop {
         let owner = state(b).await.unwrap();
         if !requested && owner.clean.is_some() {
@@ -617,6 +631,8 @@ pub(crate) async fn with_unavailable_replicas(
             .unwrap();
             *coordinator.lose_reply.lock().unwrap() = Some(kind);
             exercise(kind).await;
+            // Drive the coordinator explicitly while this fixture owns its lock.
+            transfer::tick(owner).await.unwrap();
             assert!(coordinator.lose_reply.lock().unwrap().is_none());
             assert!(state(&hosts["second"]).await.unwrap().clean.is_some());
         }
@@ -631,6 +647,12 @@ pub(crate) async fn with_unavailable_replicas(
     let first = state(owner).await.unwrap();
     assert!(first.dirty.is_some() && first.clean.is_none());
     exercise(inputs[1]).await;
+    // Channel delivery needs a receipt even though both local turns succeeded.
+    let delivery = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    assert!(
+        delivery.seal(owner).await.is_err(),
+        "unverified local delivery"
+    );
     assert_eq!(state(owner).await.unwrap().revision, first.revision);
     transfer::interrupt_seal(owner).await;
     exercise(inputs[2]).await;
@@ -705,4 +727,43 @@ pub(crate) async fn expire_during_seal(
     })
     .await
     .unwrap();
+}
+
+pub(crate) async fn slow_replica(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    transfer::tests::blocked_receiver(&hosts["first"], &hosts["second"]).await;
+}
+
+pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    transfer::tests::timer_admission(&hosts["first"], &hosts["second"]).await;
+    // The quorum can commit Complete and the subsequent check without
+    // waiting for the follower that owns and dispatches this timer.
+    lead_from_second(hosts).await;
+    let owner = &hosts["first"];
+    let _join = owner.bot_services().pool_join.lock().await;
+    let mut count = 0;
+    owner
+        .bot_runtime()
+        .claim_bot_timers(owner, &mut || count += 1)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    let applied = owner
+        .control_plane()
+        .health_snapshot()
+        .await
+        .last_applied_index
+        .unwrap();
+    let confirmed = hosts["second"]
+        .control_plane()
+        .health_snapshot()
+        .await
+        .last_applied_index
+        .unwrap();
+    assert!(
+        applied >= confirmed,
+        "timer returned at {applied} before fence check {confirmed}"
+    );
+    assert!(state(owner).await.unwrap().clean.is_some());
 }

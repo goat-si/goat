@@ -17,7 +17,7 @@ pub(super) struct PoolStatus {
     pub brain: Option<PoolBrainStatus>,
 }
 
-/// None means retry the read after a concurrent apply or node replacement.
+/// None means retry the read after a concurrent node replacement.
 pub(super) fn read(host: &Host) -> Option<PoolStatus> {
     let plane = host.control_plane_slot().get();
     if plane.is_some_and(|cp| !cp.is_active()) {
@@ -39,7 +39,7 @@ pub(super) fn read(host: &Host) -> Option<PoolStatus> {
     };
     let metrics = node.metrics_view();
     let mut status =
-        node.try_read(|state| applied(state, node.lineage(), node.id(), &me.node_id, &metrics))?;
+        node.read_applied(|state| applied(state, node.lineage(), node.id(), &me.node_id, &metrics));
     if let Some(owner) = &mut status.owner {
         let remote_unavailable = owner.node_id != me.node_id
             && !host.inner.mesh.pen_links_expect().is_some_and(|links| {
@@ -71,17 +71,15 @@ pub(super) fn read(host: &Host) -> Option<PoolStatus> {
             brain.machine == me.node_id && brain.primary.as_ref() == Some(&owner.node_id)
         });
         if owner.phase == PoolOwnerPhase::Ready
-            && (host.bot_runtime().bot_writes_frozen(host) || status.brain.is_none())
+            && (host.bot_runtime().bot_writes_frozen(host)
+                || status.brain.is_none()
+                || (owner.node_id == me.node_id && host.roster_bots().len() != owner.roster.len()))
         {
             owner.phase = PoolOwnerPhase::Preparing;
         }
     }
     // Adoption retains the installed handle, but replaces the node inside it.
-    if !cp
-        .node()
-        .is_some_and(|current| Arc::ptr_eq(&current, &node))
-        || node.superseded().borrow().is_some()
-    {
+    if cp.node().is_none_or(|n| !Arc::ptr_eq(&n, &node)) || node.superseded().borrow().is_some() {
         return None;
     }
     Some(status)
@@ -112,6 +110,7 @@ fn applied(
     let claim_matches = state.pool.main.as_ref().is_some_and(|claim| {
         claim.machine == hub.owner && hub.roster.get(&hub.main) == Some(&claim.bot_id)
     });
+    let prior = matches!(&state.pool.brain_lease, Some(l) if l.holder_machine != hub.owner);
     let phase = if !claim_matches
         || main.is_none()
         || hub.v != 1
@@ -121,7 +120,7 @@ fn applied(
         || !metrics.voters.contains(&hub.owner)
     {
         PoolOwnerPhase::Unavailable
-    } else if !hub.ready() || hub.grant.as_ref().is_some_and(|grant| grant.machine == me) {
+    } else if prior || !hub.ready() || hub.grant.as_ref().is_some_and(|grant| grant.machine == me) {
         PoolOwnerPhase::Preparing
     } else {
         PoolOwnerPhase::Ready

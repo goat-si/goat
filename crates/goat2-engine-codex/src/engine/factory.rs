@@ -439,7 +439,7 @@ pub(crate) fn base_launch(
     // v1 codexAppServerEnvironment: the originator first, the supplied environment may override.
     launch.env_set.push((
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE".into(),
-        CODEX_CLIENT_NAME.into(),
+        CODEX_ORIGINATOR.into(),
     ));
     launch.env_set.extend(options.env_set.iter().cloned());
     if let Some(home) = layout.and_then(HomeLayout::codex_home) {
@@ -562,4 +562,23 @@ pub(super) fn launch_for(
         layout.as_ref(),
     );
     Ok((launch, redact))
+}
+
+#[cfg(test)]
+mod originator_tests {
+    use super::*;
+
+    #[test]
+    fn app_server_keeps_t3_code_originator() {
+        assert_eq!(CODEX_ORIGINATOR, "T3 Code");
+        let launch = base_launch(
+            &CodexEngineOptions::default(),
+            Path::new("codex"),
+            PathBuf::from("/workspace"),
+            None,
+        );
+        assert!(launch.env_set.iter().any(|(key, value)| {
+            key == "CODEX_INTERNAL_ORIGINATOR_OVERRIDE" && value == "T3 Code"
+        }));
+    }
 }
