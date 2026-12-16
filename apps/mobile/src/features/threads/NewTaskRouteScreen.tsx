@@ -176,11 +176,44 @@ function NewTaskHeader(props: {
   );
 }
 
-function StartLocationRow(props: { title: string; subtitle: string; icon: "text.bubble" | "folder"; onPress: () => void }) {
+/** A place a new thread can start without a registered project (No project, Folder path), in the picker's row style. */
+function StartLocationRow(props: {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly icon: "text.bubble" | "folder";
+  readonly onPress: () => void;
+}) {
+  if (Platform.OS === "android") {
+    return (
+      <NavigationRow
+        className="bg-grouped-card"
+        accessibilityLabel={props.title}
+        title={props.title}
+        subtitle={props.subtitle}
+        subtitleNumberOfLines={1}
+        onPress={props.onPress}
+        leading={
+          <SymbolView name={props.icon} size={22} tintColorClassName="accent-icon-muted" type="monochrome" />
+        }
+      />
+    );
+  }
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={props.title} onPress={props.onPress} className="flex-row items-center gap-3 bg-grouped-card px-4 py-3.5">
-      <View className="h-7 w-7 items-center justify-center"><SymbolView name={props.icon} size={18} tintColorClassName="accent-icon-muted" type="monochrome" /></View>
-      <View className="min-w-0 flex-1"><Text className="text-base font-goat-bold leading-snug">{props.title}</Text><Text className="text-xs leading-snug text-foreground-muted" numberOfLines={1}>{props.subtitle}</Text></View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.title}
+      onPress={props.onPress}
+      className="flex-row items-center gap-3 bg-grouped-card px-4 py-3.5"
+    >
+      <View className="h-7 w-7 items-center justify-center">
+        <SymbolView name={props.icon} size={18} tintColorClassName="accent-icon-muted" type="monochrome" />
+      </View>
+      <View className="min-w-0 flex-1">
+        <Text className="text-base font-goat-bold leading-snug">{props.title}</Text>
+        <Text className="text-xs leading-snug text-foreground-muted" numberOfLines={1}>
+          {props.subtitle}
+        </Text>
+      </View>
       <SymbolView name="chevron.right" size={14} tintColorClassName="accent-chevron" type="monochrome" />
     </Pressable>
   );
@@ -344,7 +377,18 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     ) ??
     scratchEnvironments[0] ??
     null;
-  const startTarget = reservedDestinationProject ? null : choosingOn ?? connectedEnvironments.find((environment) => environment.environmentId === selectedEnvironmentId && environment.connectionState === "connected") ?? connectedEnvironments.find((environment) => environment.connectionState === "connected") ?? null;
+  // Where No project and Folder path start: the fleet machine being chosen, else the selected paired machine, else the
+  // first connected one. Every machine takes both, registered projects or not.
+  const startTarget = reservedDestinationProject
+    ? null
+    : (choosingOn ??
+      connectedEnvironments.find(
+        (environment) =>
+          environment.environmentId === selectedEnvironmentId &&
+          environment.connectionState === "connected",
+      ) ??
+      connectedEnvironments.find((environment) => environment.connectionState === "connected") ??
+      null);
   const scratchStartInFlightRef = useRef(false);
 
   async function selectProject(project: EnvironmentProject): Promise<void> {
@@ -432,15 +476,31 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   }
   function startInFolder() {
     if (!startTarget) return;
-    Dialog.prompt({ title: gt("Folder path"), message: gt("Enter a folder on {machine}. The thread starts there.", { machine: startTarget.environmentLabel }), placeholder: gt("~/project"), initialValue: "", confirmText: gt("Start here"), onConfirm: (raw) => {
-      const normalized = normalizeStartFolderPath(raw);
-      if (!normalized.ok) {
-        if (normalized.reason === "empty") Dialog.alert(gt("Enter a folder path"), gt("The folder path cannot be empty."));
-        else Dialog.alert(gt("Enter a full folder path"), gt("Start with /, ~ or a drive letter such as C:\\."));
-        return;
-      }
-      selectStartLocation(folderStartLocation(startTarget.environmentId, normalized.path));
-    } });
+    const target = startTarget;
+    Dialog.prompt({
+      title: gt("Folder path"),
+      message: gt("Enter a folder on {machine}. The thread starts there.", {
+        machine: target.environmentLabel,
+      }),
+      placeholder: gt("~/project"),
+      initialValue: "",
+      confirmText: gt("Start here"),
+      onConfirm: (raw) => {
+        const normalized = normalizeStartFolderPath(raw);
+        if (!normalized.ok) {
+          if (normalized.reason === "empty") {
+            Dialog.alert(gt("Enter a folder path"), gt("The folder path cannot be empty."));
+          } else {
+            Dialog.alert(
+              gt("Enter a full folder path"),
+              gt("Start with /, ~ or a drive letter such as C:\\."),
+            );
+          }
+          return;
+        }
+        selectStartLocation(folderStartLocation(target.environmentId, normalized.path));
+      },
+    });
   }
 
   useEffect(() => {
@@ -519,7 +579,14 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             </View>
           ) : null}
           {startTarget ? (
-            <View collapsable={false} className="overflow-hidden rounded-[24px] bg-grouped-card">
+            <View
+              collapsable={false}
+              className={
+                Platform.OS === "android"
+                  ? "overflow-hidden rounded-[28px] bg-grouped-card"
+                  : "overflow-hidden rounded-[24px] bg-grouped-card"
+              }
+            >
               <StartLocationRow title={gt("No project")} subtitle={gt("Start in the default folder on {machine}", { machine: startTarget.environmentLabel })} icon="text.bubble" onPress={() => {
                 if (choosingOn === null && scratchEnvironment?.environmentId === startTarget.environmentId) void startScratch();
                 else selectStartLocation(noProjectStartLocation(startTarget.environmentId));
@@ -541,10 +608,14 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                 <AppActivityIndicator colorClassName="accent-icon-muted" />
               ) : null}
               <Text className="text-center text-lg font-goat-bold text-foreground">
-                {startTarget ? gt("No projects on {machine}", { machine: startTarget.environmentLabel }) : projectEmptyState.title}
+                {startTarget && !projectEmptyState.loading
+                  ? gt("No projects on {machine}", { machine: startTarget.environmentLabel })
+                  : projectEmptyState.title}
               </Text>
               <Text className="text-center text-sm leading-normal text-foreground-muted">
-                {startTarget ? gt("Start with No project or a folder path, or add a project.") : projectEmptyState.detail}
+                {startTarget && !projectEmptyState.loading
+                  ? gt("Start with No project or a folder path, or add a project.")
+                  : projectEmptyState.detail}
               </Text>
               {Platform.OS === "android" ? (
                 <>

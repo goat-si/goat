@@ -76,10 +76,10 @@ The regression tests were run against `413e24d5c4aa902357d3a742742f0ebc4dc72083`
 NOT RUN: Release Hermes paired iPhone simulator proof on this Linux host; the landing lane must run it on a Mac and
 upload the changed screen against the final PR head.
 
-The requested ID scheme gives the typed folder `~` the same ID as No project (`goat2-folder:~`). Section A maps
-that ID to an omitted cwd, so typed `~` selects the host default directory, which can differ from the home directory.
-Distinguishing these two meanings requires a different ID or contract decision; this implementation follows the
-specified mapping and does not claim that the two meanings are distinguishable.
+A typed folder `~` gets the same ID as No project (`goat2-folder:~`), so both start without a `cwd`. Decision
+(lead, 2026-12-16): accepted. The host's default folder is the home folder: `HOME` on Linux and macOS, the user home
+on Windows, falling back to the process folder only when Windows reports no home
+(`crates/goat2-host-service/src/config.rs:310`). Typed `~/x` keeps its own ID and is expanded on the running host.
 
 The first full mobile gate found one React Compiler coverage failure in the new picker row construction (11,379
 passed, 1 failed, 2 pre-existing skips). The rows were restructured as a component with event handlers passed directly;
