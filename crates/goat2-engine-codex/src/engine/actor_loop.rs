@@ -34,6 +34,9 @@ impl Actor {
                 },
                 inbound = self.inbound.recv() => self.on_inbound_event(inbound).await,
                 Some(internal) = self.internal_rx.recv() => self.on_internal(internal).await,
+                Ok(()) = self.hook_trust.changes.changed(), if self.hook_trust.is_open() => {
+                    self.on_hook_trust_changed();
+                }
                 _ = tokio::time::sleep_until(deadline) => self.on_timer().await,
             }
             // A quiet session starts its idle clock (it is reset only by a host command).

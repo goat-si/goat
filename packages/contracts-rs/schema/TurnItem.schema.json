@@ -1215,7 +1215,8 @@
             "file-read",
             "file-change",
             "mcp-elicitation",
-            "permission"
+            "permission",
+            "codex-hooks"
           ],
           "type": "string"
         },

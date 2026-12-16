@@ -208,6 +208,10 @@ crate::open_enum! {
     FileChange => "file-change",
     McpElicitation => "mcp-elicitation",
     Permission => "permission",
+    /// GOAT 2: Codex lifecycle hooks wait for the person's trust review (a Codex hook failed with
+    /// "hook approval required"). A notice only: trust is granted through `codex_hooks` `update`,
+    /// never by answering this request; older readers keep it as an unknown kind.
+    CodexHooks => "codex-hooks",
     }
 }
 

@@ -802,6 +802,7 @@ impl Actor {
     /// bounded, redacted `SystemNotice` items and record blocking reasons on the active turn so
     /// an empty hook-blocked turn is never reported as a silent `completed` run (#5531).
     pub(super) fn on_hook_completed(&mut self, n: crate::protocol::server::HookNotification) {
+        self.note_hook_completed(&n);
         let Some(owned) = self.owned.as_mut() else {
             return;
         };

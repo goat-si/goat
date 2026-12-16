@@ -393,6 +393,9 @@ impl Actor {
                 "request {key} belongs to another Codex process"
             )));
         }
+        if let Some(answered) = self.answer_hook_notice(key, &answer.outcome) {
+            return answered;
+        }
         let Some(pending) = self.pending.get(key) else {
             return Err(EngineError::Transport(format!("no open request {key}")));
         };

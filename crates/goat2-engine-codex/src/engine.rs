@@ -171,6 +171,11 @@ use start::start_session;
 use start::{collect_codex_skill_extra_roots, filter_external_mcp_servers, open_thread};
 
 enum Internal {
+    /// A `hooks/list` this session asked for after a hook approval failure or a trust write
+    /// (engine/hook_trust.rs).
+    HooksListed {
+        result: Result<goat2_contracts::CodexHooksResult, EngineError>,
+    },
     /// SB-04: the background terminal lists of one [terminal_watch::TerminalWatch::due] round.
     TerminalsListed {
         generation: u64,
@@ -548,6 +553,8 @@ struct Actor {
     start_hold: Option<goat2_contracts::RunStartHold>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
+    /// Codex hooks waiting for the person's trust review (engine/hook_trust.rs).
+    hook_trust: hook_trust::HookTrust,
     exited: bool,
 }
 
@@ -562,6 +569,7 @@ mod actor_loop;
 mod actor_notifications;
 mod actor_timers;
 mod actor_turns;
+mod hook_trust;
 mod terminal_watch;
 
 /// The Codex thread a notification names when it carries turns or items of one.

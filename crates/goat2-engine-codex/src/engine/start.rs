@@ -41,6 +41,7 @@ pub(super) async fn start_codex_session(
     let config_home = crate::hooks::resolved_config_home(&options, spec.instance.as_ref());
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
+    let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
     let (launch, redact) = launch_for(&options, &spec)?;
     start_launched_codex(
         options,
@@ -51,6 +52,7 @@ pub(super) async fn start_codex_session(
         strict_mcp_only_tools,
         hooks_gen,
         spawn_hooks_gen,
+        hook_trust,
         warm,
     )
     .await
@@ -91,6 +93,7 @@ pub(super) async fn start_launched_codex(
     strict_mcp_only_tools: Option<Vec<String>>,
     hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     spawn_hooks_gen: u64,
+    hook_trust: super::hook_trust::HookTrust,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
@@ -302,6 +305,7 @@ pub(super) async fn start_launched_codex(
         native_code_mode_reported: native_code_mode,
         start_hold: None,
         strict_mcp_only_tools,
+        hook_trust,
         exited: false,
     };
     let mut actor = actor;

@@ -31,6 +31,7 @@ impl Actor {
 
     pub(super) async fn on_internal(&mut self, internal: Internal) {
         match internal {
+            Internal::HooksListed { result } => self.on_hooks_listed(result),
             Internal::TerminalsListed {
                 generation,
                 answers,
