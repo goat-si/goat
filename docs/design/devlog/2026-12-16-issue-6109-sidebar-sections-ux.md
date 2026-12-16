@@ -87,8 +87,10 @@ so new tests go in a new file. No native title tooltips. New strings in sidebar.
   thread view. Moving the pick into the entry, keeping the store out of the thread view and handing the rename field in
   reduced the growth to 1,784 B (2,961,797 B). The remainder is the new strings in the entry, the composer banner and
   start wiring in `ThreadColumn`, and a 643 B `sidebarSpinner` chunk shared with the deferred section list.
-  The budget itself is unchanged; raising or recovering it is the owner's call.
-- Gates on the final head: web unit (`pnpm --filter @goat2/web test`) 1334 files, 8937 passed, 1 skipped;
+  The budget itself is unchanged. #6153 (`054a92aa48`) then restored the budget on `goat2`. After that was merged
+  into this branch (`65ac345d6d`), the check passes: 2,956,526 B of 2,960,000 B for threads with a terminal drawer,
+  2,919,623 B for threads, and 1,426,745 B gzip for the entry JS.
+- Gates on the merged head `65ac345d6d`: web unit (`pnpm --filter @goat2/web test`) 1334 files, 8937 passed, 1 skipped;
   `pnpm --filter @goat2/web typecheck`, `pnpm lint:oxlint`, `pnpm check:i18n` (9 locales, 0 missing),
   `pnpm check:ratchets`, `pnpm check:parity` (0 findings) and `node scripts/check-discipline.ts` (0) pass.
   Playwright `sidebar-top-sections-ux` and `sidebar-top-sections` pass 6 of 6 in Chromium.
