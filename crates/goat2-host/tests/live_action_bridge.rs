@@ -492,5 +492,5 @@ async fn declined_steers_keep_their_job_through_cancellation_and_followup() {
 
 #[path = "live_action_bridge/live_v2.rs"]
 mod live_v2;
-#[path = "support/pen_client.rs"]
+#[path = "pen_support/pen_client.rs"]
 mod pen_client;

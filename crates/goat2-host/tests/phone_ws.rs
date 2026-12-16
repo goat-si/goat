@@ -20,7 +20,7 @@ use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
 use goat2_host::ws::phone::{PHONE_MIN_PROTOCOL, PHONE_PROTOCOL, PHONE_WS_PATH, PhoneGate};
 use goat2_mesh::pen::{DeliveryPin, PenChannel, ServiceKey, listen_deliveries};
-#[path = "support/pen_client.rs"]
+#[path = "pen_support/pen_client.rs"]
 mod pen_client;
 use pen_client::{MESH_ID, PHONE_ID, PHONE_KEY, SELF_NODE_ID, pen_client_stream};
 use serde_json::{Value, json};
