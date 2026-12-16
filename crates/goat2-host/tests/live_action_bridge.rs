@@ -399,3 +399,93 @@ async fn queued_send_sees_prior_question_and_rejects_edited_cancellation() {
     port.disconnect(&scope.principal).await;
     r.shutdown().await;
 }
+
+#[tokio::test]
+async fn declined_steers_keep_their_job_through_cancellation_and_followup() {
+    use goat2_host::engine::SteerResult;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    }));
+    let r = goat2_host::server::start_with_engine(test_config(dir.path()), Some(fake.clone()))
+        .await
+        .unwrap();
+    let port = r.speech.live_action_port().unwrap();
+    let target = create(&r, cwd.path(), "steer").await;
+    let s = port.resolve(&principal("steer"), 1, &target).await.unwrap();
+    let tid = ThreadId::new(s.target.as_str());
+    let mut sub = port.subscribe(&s).await.unwrap();
+    let send = async |key: &str, text: &str| {
+        let p = port
+            .propose(&s, &id(key), &Input::new(text).unwrap())
+            .await
+            .unwrap();
+        port.decide(
+            &s,
+            &id(&format!("confirm-{key}")),
+            &p.request_id.unwrap(),
+            true,
+        )
+        .await
+        .unwrap()
+    };
+    let first = send("start", "first").await;
+    wait_for(&mut sub, &first.job_id, State::Running).await;
+    let active = async |prior: Option<String>| {
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(turn) = fake.active_turn(&tid)
+                    && Some(&turn) != prior.as_ref()
+                {
+                    return turn;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let first_turn = active(None).await;
+    for key in ["cancelled", "followup"] {
+        fake.push_steer_result(
+            &tid,
+            SteerResult::Declined {
+                reason: "busy".into(),
+            },
+        );
+        let w = send(key, &format!("thread.send:steer {key}")).await;
+        let queue = r.host.queue_snapshot(&tid).unwrap();
+        assert_eq!(queue.queued_inputs.len(), 1);
+        assert_eq!(
+            queue.queued_inputs[0].mode,
+            goat2_contracts::InputMode::Followup
+        );
+        let check = port
+            .read(&s, LiveRead::CheckWork(w.job_id.clone()))
+            .await
+            .unwrap();
+        assert_eq!(check.state, State::Accepted);
+        if key == "cancelled" {
+            let result = port.cancel(&s, &id("cancel"), &w.job_id).await.unwrap();
+            assert_eq!(result.state, State::Cancelled);
+            assert!(
+                r.host
+                    .queue_snapshot(&tid)
+                    .unwrap()
+                    .queued_inputs
+                    .is_empty()
+            );
+        } else {
+            assert!(fake.finish_turn(&tid, "first finished"));
+            active(Some(first_turn.clone())).await;
+            wait_for(&mut sub, &w.job_id, State::Running).await;
+            assert!(fake.finish_turn(&tid, "second finished"));
+            wait_for(&mut sub, &w.job_id, State::Succeeded).await;
+            assert_eq!(fake.turn_attempts().len(), 2);
+        }
+    }
+    port.disconnect(&s.principal).await;
+    r.shutdown().await;
+}

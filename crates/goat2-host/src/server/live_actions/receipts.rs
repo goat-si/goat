@@ -2,7 +2,7 @@
 //! between enqueue and acknowledgement. Recovery never submits another command.
 use super::*;
 use crate::api::{ReplyEnd, ReplyWaitState, ReplyWatch};
-use goat2_contracts::{InputId, LogEvent, LogLine, RunOutcome};
+use goat2_contracts::{DeliveredAs, DeliveryOutcome, InputId, LogEvent, LogLine, RunOutcome};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -164,6 +164,7 @@ pub(super) struct Receipt {
     cursor: u64,
     admitted_mode: Option<InputMode>,
     queue_blocked: bool,
+    declined_steer: bool,
     watch: Option<ReplyWatch>,
     done: bool,
 }
@@ -174,6 +175,7 @@ impl Receipt {
             cursor: record.after,
             admitted_mode: None,
             queue_blocked: false,
+            declined_steer: false,
             record,
             input: None,
             watch: None,
@@ -212,6 +214,15 @@ impl Receipt {
             self.watch = Some(ReplyWatch::new(line.seq, self.input.clone()));
         }
         let watch = self.watch.as_mut()?;
+        // The actor writes the declined delivery and its tail requeue in one
+        // batch. Only the immediately following line for this same input can
+        // change the mode without invalidating the reviewed payload.
+        let requeue = self.declined_steer;
+        self.declined_steer = matches!(&line.event, LogEvent::InputDelivered(d)
+            if Some(&d.input_id)==self.input.as_ref()
+            && self.admitted_mode==Some(InputMode::Steer)
+            && d.delivered_as==DeliveredAs::Steer
+            && d.outcome==DeliveryOutcome::Declined);
         if let LogEvent::InputChanged(a) = &line.event
             && Some(&a.input_id) == self.input.as_ref()
         {
@@ -219,7 +230,15 @@ impl Receipt {
                 self.done = true;
                 return Some((State::Cancelled, "Removed from queue"));
             }
-            if a.text.is_some() || a.mode.is_some() {
+            if requeue
+                && a.mode == Some(InputMode::Followup)
+                && a.text.is_none()
+                && a.position.is_some()
+                && a.starts_run.is_none()
+                && a.cancelled.is_none()
+            {
+                self.admitted_mode = Some(InputMode::Followup);
+            } else if a.text.is_some() || a.mode.is_some() {
                 self.done = true;
                 return Some((State::Unknown, "Queued input changed"));
             }

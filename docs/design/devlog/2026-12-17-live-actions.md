@@ -179,3 +179,18 @@ stay on the confirmed worker path.
   focused runs passed 18 unit tests and 4 integration tests. The integration
   test exercised 15 explicit projection paths through both read and propose,
   verified subscription receipts and observed no engine turn.
+
+## Declined steer after 53758b633bc8e4c8c1e18ec1cd392958bd736b71
+
+Independent verification of the transport changes found that the bridge
+lost a declined steer when the actor requeued it as a follow-up. The new
+integration test saw Unknown where the exact input was still queued. The
+host writes the delivery and mode change together in
+`crates/goat2-host-core/src/core/actor/steer.rs:175-199`, retaining the
+input as GOAT 1 does at `apps/server/src/orchestration-v2/EffectWorker.ts:334-359`
+at bd37d35b333b06b79ef3de8c69716730300e1510.
+
+The receipt now follows that input across an immediately adjacent requeue
+without a text edit. The integration suite passed all five tests, including
+cancelling one declined steer, completing another as the next turn, and
+refusing cancellation of an edited payload.
