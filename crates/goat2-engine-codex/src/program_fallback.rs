@@ -2,13 +2,9 @@
 //! but compare canonical identities so aliases never cause a second attempt.
 use crate::process::Launch;
 use std::collections::{HashSet, VecDeque};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-type Key = (OsString, Option<OsString>);
-const CACHE_LIMIT: usize = 64;
-static PREFERRED: Mutex<VecDeque<(Key, PathBuf)>> = Mutex::new(VecDeque::new());
+mod cache;
+pub(crate) use cache::preferred;
 
 fn bare(path: &Path) -> bool {
     !path.as_os_str().is_empty()
@@ -18,10 +14,6 @@ fn bare(path: &Path) -> bool {
         } else {
             !path.as_os_str().as_encoded_bytes().contains(&b'/')
         }
-}
-
-fn key(launch: &Launch) -> Key {
-    (launch.program.as_os_str().to_owned(), launch.child_path())
 }
 
 fn identity(path: &Path) -> PathBuf {
@@ -37,33 +29,22 @@ fn alternatives(launch: &Launch) -> Vec<PathBuf> {
     }
 }
 
-fn forget(launch: &Launch, path: &Path) {
-    let key = key(launch);
-    PREFERRED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .retain(|(k, p)| *k != key || p != path);
-}
-
-pub(crate) fn preferred(launch: &Launch) -> Option<PathBuf> {
-    if !bare(&launch.program) {
+/// The wrapper can print arbitrary input above the Node footer. Promote only the
+/// known platform-package message, with no arbitrary trailing text.
+pub(crate) fn dependency_error(line: &str) -> Option<&str> {
+    let platform = line.strip_prefix("Error: Missing optional dependency @openai/codex-")?;
+    let (platform, _) = platform.split_once('.').unwrap_or((platform, ""));
+    if !matches!(
+        platform,
+        "darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64" | "win32-arm64" | "win32-x64"
+    ) {
         return None;
     }
-    let key = key(launch);
-    let path = PREFERRED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(k, _)| k == &key)?
-        .1
-        .clone();
-    // Never trust a remembered file outside today's lookup, particularly after an npm
-    // shim was replaced. Keep filesystem work outside the process-wide lock.
-    if alternatives(launch).contains(&path) {
-        Some(path)
+    let (message, suffix) = line.split_once('.').unwrap_or((line, ""));
+    if suffix == " Reinstall Codex: npm install -g @openai/codex@latest" {
+        Some(line)
     } else {
-        forget(launch, &path);
-        None
+        Some(message)
     }
 }
 
@@ -71,6 +52,7 @@ pub(crate) struct ProgramAttempts<'a> {
     original: &'a Launch,
     current: Option<PathBuf>,
     remaining: Option<VecDeque<PathBuf>>,
+    attempted: usize,
     tried: Vec<String>,
 }
 
@@ -80,6 +62,7 @@ impl<'a> ProgramAttempts<'a> {
             original: launch,
             current: None,
             remaining: None,
+            attempted: 0,
             tried: Vec::new(),
         }
     }
@@ -112,6 +95,7 @@ impl<'a> ProgramAttempts<'a> {
         } else {
             launch.program = self.remaining().pop_front()?;
         }
+        self.attempted += 1;
         self.current = Some(launch.program.clone());
         Some(launch)
     }
@@ -128,7 +112,7 @@ impl<'a> ProgramAttempts<'a> {
         if let Some(path) = &self.current
             && bare(&self.original.program)
         {
-            forget(self.original, path);
+            cache::forget(self.original, path);
             self.tried.push(reason.to_owned());
         }
     }
@@ -137,8 +121,7 @@ impl<'a> ProgramAttempts<'a> {
     // Never copy arbitrary stderr, paths or arguments into a fallback warning.
     pub(crate) fn closed(&mut self, brief: Option<&str>) {
         self.failed("exited during startup");
-        if let Some(cause) =
-            brief.filter(|s| s.starts_with("Error: Missing optional dependency @openai/codex-"))
+        if let Some(cause) = brief.and_then(dependency_error)
             && let Some(reason) = self.tried.last_mut()
         {
             *reason = cause.to_owned();
@@ -151,16 +134,7 @@ impl<'a> ProgramAttempts<'a> {
             return None;
         }
         if !self.tried.is_empty() {
-            let key = key(self.original);
-            let mut cache = PREFERRED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache.retain(|(k, _)| *k != key);
-            if cache.len() >= CACHE_LIMIT {
-                cache.pop_front();
-            }
-            cache.push_back((key, path.clone()));
-            drop(cache);
+            cache::remember(self.original, path);
             eprintln!(
                 "goat2: warning: skipped {} broken Codex PATH candidate(s), using candidate #{}",
                 self.tried.len(),
@@ -171,19 +145,23 @@ impl<'a> ProgramAttempts<'a> {
     }
 
     pub(crate) fn tried_suffix(&self) -> String {
-        if self.tried.len() < 2 {
+        if self.attempted < 2 {
             return String::new();
         }
-        let tried = self
-            .tried
-            .iter()
-            .enumerate()
-            .map(|(i, r)| format!("candidate #{}: {r}", i + 1))
+        let tried = (0..self.attempted)
+            .map(|i| {
+                let reason = self
+                    .tried
+                    .get(i)
+                    .map(String::as_str)
+                    .unwrap_or("see error above");
+                format!("candidate #{}: {reason}", i + 1)
+            })
             .collect::<Vec<_>>()
             .join("; ");
         format!(
             " (tried {} Codex programs on PATH: {tried})",
-            self.tried.len()
+            self.attempted
         )
     }
 }

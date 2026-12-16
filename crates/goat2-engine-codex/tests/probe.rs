@@ -848,6 +848,19 @@ async fn broken_path_shim_falls_back_to_working_codex() {
         std::fs::read_to_string(dir.join("broken-spawns")).unwrap(),
         spawns
     );
+    let mut other = f.options.clone();
+    other
+        .env_set
+        .push(("CODEX_TEST_INSTANCE".into(), "other".into()));
+    let other = CodexEngineFactory::new(other).probe().await.unwrap();
+    assert_eq!(other.status, ServerProviderState::Ready);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("broken-spawns"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
     // The preferred binary can break while remaining executable.
     test_script::write_script(&good.join("codex"), "#!/missing/interpreter\n");
     let repaired = f.probe().await.unwrap();
@@ -869,6 +882,16 @@ async fn broken_path_shim_falls_back_to_working_codex() {
     assert_eq!(
         after_removal.binary_path.as_deref(),
         good.join("codex").to_str()
+    );
+    // Repair the first shim while the fallback remains healthy.
+    std::fs::remove_file(broken.join("codex")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-fake-codex"), broken.join("codex"))
+        .unwrap();
+    let restored = f.probe().await.unwrap();
+    assert_eq!(restored.status, ServerProviderState::Ready);
+    assert_eq!(
+        restored.binary_path.as_deref(),
+        broken.join("codex").to_str()
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

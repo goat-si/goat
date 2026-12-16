@@ -593,7 +593,14 @@ async fn probe_layout_full(
                 None => "Timed out while checking Codex app-server provider status.".into(),
             };
             ProbeOutcome {
-                probe: failed(checked_at, true, None, None, binary_path, message),
+                probe: failed(
+                    checked_at,
+                    true,
+                    None,
+                    None,
+                    binary_path,
+                    format!("{message}{}", attempts.tried_suffix()),
+                ),
                 usage: ProbeUsageUpdate::Unchanged,
             }
         }

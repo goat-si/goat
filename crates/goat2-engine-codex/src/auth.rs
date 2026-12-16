@@ -793,6 +793,7 @@ impl Codex {
             // Never replace its watched group until the previous one is gone.
             let until = Instant::now() + CALL_TIMEOUT;
             let until = deadline.map_or(until, |d| d.min(until));
+            let params = InitializeParams::goat(&effective.client_version);
             let init = tokio::select! {
                 biased;
                 _ = async {
@@ -802,10 +803,7 @@ impl Codex {
                     codex.close().await;
                     return Err(CANCELLED.into());
                 },
-                answer = timeout_at(until, codex.conn.request_value(
-                    methods::INITIALIZE,
-                    &InitializeParams::goat(&effective.client_version),
-                )) => answer,
+                answer = timeout_at(until, codex.conn.request_value(methods::INITIALIZE, &params)) => answer,
             };
             if matches!(init, Ok(Ok(_))) {
                 attempts.started();

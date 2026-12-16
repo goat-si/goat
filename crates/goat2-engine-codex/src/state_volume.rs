@@ -708,7 +708,7 @@ pub fn brief_stderr_cause(
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     {
         meaningful()
-            .find(|line| line.starts_with("Error: "))
+            .find_map(crate::program_fallback::dependency_error)
             .unwrap_or(last_line)
     } else {
         last_line
@@ -817,9 +817,17 @@ sqlite_home = "/tmp/ignored"
         let (no_error, _) =
             brief_stderr_cause(&redact, "unrelated input\nNode.js v26.12.1").unwrap();
         assert_eq!(no_error, "Node.js v26.12.1");
-        assert!(
-            brief_stderr_cause(&redact, "Error: auth.json is missing\nNode.js v26.12.1").is_none()
-        );
+        for private in [
+            "Error: arbitrary private input",
+            "Error: auth.json is missing",
+            "Error: Missing optional dependency @openai/codex-private",
+        ] {
+            let text = format!("{private}\nNode.js v26.12.1");
+            assert_eq!(
+                brief_stderr_cause(&redact, &text).unwrap().0,
+                "Node.js v26.12.1"
+            );
+        }
     }
 
     #[test]

@@ -204,7 +204,7 @@ async fn read_all(stdout: Option<tokio::process::ChildStdout>) -> String {
 /// Never reuse one installation's server settings on another.
 enum McpList {
     Servers(Vec<String>),
-    StartFailed,
+    StartFailed(String),
     Unavailable,
 }
 
@@ -224,7 +224,7 @@ async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> McpList {
     let run = async {
         let mut child = match ChildProcess::spawn(&launch) {
             Ok(child) => child,
-            Err(_) => return McpList::StartFailed,
+            Err(error) => return McpList::StartFailed(launch.spawn_error_detail(&error)),
         };
         child.take_stdin();
         let stdout = read_stdout(&mut child).await;
@@ -242,7 +242,11 @@ async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> McpList {
                 || stderr.lines().any(|line| line.starts_with("Node.js v"))
                 || matches!(status.code(), Some(126 | 127))
             {
-                return McpList::StartFailed;
+                let cause = stderr
+                    .lines()
+                    .find_map(crate::program_fallback::dependency_error)
+                    .unwrap_or("Codex launcher exited during startup");
+                return McpList::StartFailed(cause.to_owned());
             }
             return McpList::Unavailable;
         }
@@ -367,13 +371,17 @@ async fn run(
             {
                 Vec::new()
             }
-            McpList::StartFailed | McpList::Unavailable => {
+            failure => {
+                let cause = match failure {
+                    McpList::StartFailed(detail) => redact.diagnostic(&detail),
+                    _ => "MCP discovery failed on fallback Codex".to_string(),
+                };
                 attempts.failed("could not start MCP discovery");
                 if attempts.has_more() {
                     continue;
                 }
                 return Err(EngineError::StartFailed(format!(
-                    "Unable to start Codex for MCP discovery.{}",
+                    "Unable to start Codex for MCP discovery: {cause}.{}",
                     attempts.tried_suffix()
                 )));
             }
