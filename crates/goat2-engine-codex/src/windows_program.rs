@@ -153,9 +153,30 @@ pub fn resolve_bare_windows(
     pathext: Option<&OsStr>,
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, WindowsLookupError> {
-    let not_found = || WindowsLookupError::NotFound {
-        name: name.to_owned(),
-    };
+    let hit = bare_hits(name, path, pathext)
+        .find(|p| is_file(p))
+        .ok_or_else(|| WindowsLookupError::NotFound {
+            name: name.to_owned(),
+        })?;
+    if native(&hit) {
+        Ok(hit)
+    } else {
+        Err(WindowsLookupError::Script { path: hit })
+    }
+}
+
+fn native(path: &Path) -> bool {
+    matches!(
+        extension(&path.to_string_lossy()).as_deref(),
+        Some(".EXE" | ".COM")
+    )
+}
+
+fn bare_hits(
+    name: &str,
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+) -> impl Iterator<Item = PathBuf> + use<> {
     let extensions = path_extensions(pathext);
     // v1 shell.ts:396-423: each extension upper- and lower-cased (a case-sensitive folder).
     let candidates: Vec<String> = match extension(name) {
@@ -170,24 +191,16 @@ pub fn resolve_bare_windows(
             })
             .collect(),
     };
-    let path = path.ok_or_else(not_found)?.to_string_lossy().into_owned();
-    for entry in path.split(';') {
-        let entry = entry.trim().trim_matches('"');
-        if !is_absolute(entry) {
-            continue;
-        }
-        for candidate in &candidates {
-            let hit = PathBuf::from(join(entry, candidate));
-            if !is_file(&hit) {
-                continue;
-            }
-            return match extension(candidate).as_deref() {
-                Some(".EXE" | ".COM") => Ok(hit),
-                _ => Err(WindowsLookupError::Script { path: hit }),
-            };
-        }
-    }
-    Err(not_found())
+    path.map(|path| goat2_engine_api::path_env::split_windows(&path.to_string_lossy()))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| is_absolute(entry.trim()))
+        .flat_map(move |entry| {
+            candidates
+                .clone()
+                .into_iter()
+                .map(move |candidate| PathBuf::from(join(entry.trim(), &candidate)))
+        })
 }
 
 /// The native binary npm's Codex shim starts, when the first PATH hit for `codex` is that shim:
@@ -203,6 +216,18 @@ pub fn npm_native_codex(
     read: &dyn Fn(&Path) -> Option<String>,
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
+    npm_payloads(shim, arch, read)?
+        .into_iter()
+        .find(|exe| is_file(exe))
+}
+
+// Distinguish a verified npm install with a missing platform dependency from an
+// arbitrary script. The former can fall through to another native install.
+fn npm_payloads(
+    shim: &Path,
+    arch: &str,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Option<[PathBuf; 2]> {
     let text = shim.to_string_lossy();
     let (dir, file) = text.rsplit_once(is_separator)?;
     if !file.eq_ignore_ascii_case("codex.cmd") {
@@ -228,10 +253,53 @@ pub fn npm_native_codex(
     // codex.js finds its platform package the way Node resolves it: nested in the package
     // first, then hoisted beside it (require.resolve("@openai/codex-win32-x64/package.json")).
     let binary = format!(r"node_modules\@openai\{platform}\vendor\{triple}\bin\codex.exe");
-    [join(&package, &binary), join(dir, &binary)]
-        .into_iter()
-        .map(PathBuf::from)
-        .find(|exe| is_file(exe))
+    Some([join(&package, &binary), join(dir, &binary)].map(PathBuf::from))
+}
+
+fn fallback_candidates_windows(
+    name: &str,
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+    arch: &str,
+    is_file: &dyn Fn(&Path) -> bool,
+    read: &dyn Fn(&Path) -> Option<String>,
+) -> Vec<PathBuf> {
+    let mut result: Vec<PathBuf> = Vec::new();
+    let mut first = true;
+    for hit in bare_hits(name, path, pathext).filter(|p| is_file(p)) {
+        let candidate = if native(&hit) {
+            Some(hit)
+        } else if let Some(files) = npm_payloads(&hit, arch, read) {
+            files.into_iter().find(|file| is_file(file))
+        } else if first {
+            // Preserve the explicit refusal from resolve_on_host.
+            break;
+        } else {
+            None
+        };
+        first = false;
+        if let Some(path) = candidate
+            && !result.iter().any(|p| {
+                p.to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+            })
+        {
+            result.push(path);
+        }
+    }
+    result
+}
+
+pub(crate) fn fallback_candidates_on_host(program: &Path, path: Option<&OsStr>) -> Vec<PathBuf> {
+    let pathext = std::env::var_os("PATHEXT");
+    fallback_candidates_windows(
+        &program.to_string_lossy(),
+        path,
+        pathext.as_deref(),
+        std::env::consts::ARCH,
+        &|p| p.is_file(),
+        &read_head,
+    )
 }
 
 /// The file npm's cmd-shim starts, relative to the shim's folder, as a lower-case `/`-separated
@@ -319,7 +387,7 @@ pub(crate) fn use_installed_fallback(
         .env_set
         .iter()
         .rev()
-        .find(|(name, _)| name == "PATH")
+        .find(|(name, _)| crate::process::path_key(name))
         .map(|(_, value)| value.clone())
         .or_else(|| std::env::var_os("PATH"));
     if goat2_engine_api::windows_installs::std_native(

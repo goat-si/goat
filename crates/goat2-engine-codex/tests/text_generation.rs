@@ -322,6 +322,124 @@ unsafe extern "C" {
     fn libc_kill(pid: i32, sig: i32) -> i32;
 }
 
+fn path_pair(first: &str, second: &str) -> (CodexEngineFactory, PathBuf) {
+    let (_, dir) = fake("path-pair");
+    let a = dir.join("first");
+    let b = dir.join("second");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    test_script::write_script(&a.join("codex"), first);
+    test_script::write_script(&b.join("codex"), second);
+    let path = std::env::join_paths([a, b]).unwrap();
+    let options = CodexEngineOptions {
+        program: "codex".into(),
+        env_set: vec![
+            ("PATH".into(), path),
+            ("FAKE_DIR".into(), dir.clone().into()),
+        ],
+        ..CodexEngineOptions::default()
+    };
+    (CodexEngineFactory::new(options), dir)
+}
+
+#[tokio::test]
+async fn broken_shim_falls_back_before_prompt_and_disables_fallback_mcp() {
+    let (factory, dir) = path_pair(
+        r##"#!/bin/sh
+echo first >> "$FAKE_DIR/first-calls"
+echo "Error: Missing optional dependency @openai/codex-darwin-arm64" >&2
+exit 1
+"##,
+        r##"#!/bin/sh
+echo call >> "$FAKE_DIR/second-calls"
+for arg in "$@"; do
+  if [ "$arg" = list ]; then printf '[{"name":"fallback-server","enabled":true}]'; exit 0; fi
+done
+printf '%s\n' "$@" > "$FAKE_DIR/fallback-args"
+/bin/cat > "$FAKE_DIR/fallback-prompt"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = --output-last-message ]; then printf '{"title":"ok","needsRefinement":false}' > "$arg"; fi
+  prev="$arg"
+done
+"##,
+    );
+    let answer = factory
+        .generate_text(&target(), request(&dir, Duration::from_secs(20)))
+        .await
+        .unwrap();
+    assert_eq!(answer["title"], "ok");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("first-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("second-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    let args = std::fs::read_to_string(dir.join("fallback-args")).unwrap();
+    assert!(args.contains("mcp_servers.fallback-server.enabled=false"));
+    assert!(dir.join("fallback-prompt").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn generation_failure_never_replays_the_prompt_on_another_candidate() {
+    let (factory, dir) = path_pair(
+        r##"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = list ]; then printf '[]'; exit 0; fi
+done
+/bin/cat > "$FAKE_DIR/first-prompt"
+echo 'Error: Cannot find module secret' >&2
+exit 3
+"##,
+        r##"#!/bin/sh
+echo called > "$FAKE_DIR/second-called"
+exit 1
+"##,
+    );
+    let error = factory
+        .generate_text(&target(), request(&dir, Duration::from_secs(20)))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, EngineError::Transport(ref m) if m == "Codex CLI command failed (status 3)")
+    );
+    assert!(dir.join("first-prompt").exists());
+    assert!(!dir.join("second-called").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn explicit_program_does_not_fall_back() {
+    let (mut factory, dir) = path_pair(
+        r##"#!/bin/sh
+echo "Error: Cannot find module 'platform'" >&2
+exit 1
+"##,
+        r##"#!/bin/sh
+echo called > "$FAKE_DIR/second-called"
+exit 1
+"##,
+    );
+    factory.options.program = dir.join("first/codex");
+    assert!(
+        factory
+            .generate_text(&target(), request(&dir, Duration::from_secs(20)))
+            .await
+            .is_err()
+    );
+    assert!(!dir.join("second-called").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "runs the real installed codex with the local account (one small model call)"]
 async fn real_codex_generates_a_structured_title() {
@@ -342,4 +460,25 @@ async fn real_codex_generates_a_structured_title() {
         "{title:?}"
     );
     assert!(answer["needsRefinement"].is_boolean());
+}
+
+#[tokio::test]
+async fn all_broken_shims_keep_only_the_known_launcher_cause() {
+    let (factory, dir) = path_pair(
+        r#"#!/bin/sh
+echo 'Error: Missing optional dependency @openai/codex-linux-x64. private-input' >&2
+echo 'Node.js v26.12.1' >&2
+exit 1
+"#,
+        "#!/missing/interpreter\n",
+    );
+    let error = factory
+        .generate_text(&target(), request(&dir, Duration::from_secs(20)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Missing optional dependency @openai/codex-linux-x64"));
+    assert!(error.contains("candidate #1") && error.contains("candidate #2"));
+    assert!(!error.contains("private-input"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

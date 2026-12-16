@@ -65,6 +65,10 @@ impl std::fmt::Debug for Launch {
     }
 }
 
+pub(crate) fn path_key(name: &std::ffi::OsStr) -> bool {
+    name == "PATH" || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"))
+}
+
 impl Launch {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
@@ -104,7 +108,7 @@ impl Launch {
         if !not_found_on_path {
             return error.to_string();
         }
-        let searched = if self.env_set.iter().any(|(name, _)| name == "PATH") {
+        let searched = if self.env_set.iter().any(|(name, _)| path_key(name)) {
             "the provider's PATH setting"
         } else if self.child_path().is_none() {
             "the default PATH /usr/bin:/bin"
@@ -117,6 +121,9 @@ impl Launch {
     }
 
     pub(crate) fn resolved_program(&self) -> io::Result<PathBuf> {
+        if let Some(path) = crate::program_fallback::preferred(self) {
+            return Ok(path);
+        }
         resolve_program(
             &self.program,
             self.child_path().as_deref(),
@@ -126,11 +133,11 @@ impl Launch {
 
     /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
-    fn child_path(&self) -> Option<OsString> {
-        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| name == "PATH") {
+    pub(crate) fn child_path(&self) -> Option<OsString> {
+        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| path_key(name)) {
             return Some(value.clone());
         }
-        let removed = self.env_remove.iter().any(|name| name == "PATH")
+        let removed = self.env_remove.iter().any(|name| path_key(name))
             || self
                 .env_remove_prefixes
                 .iter()

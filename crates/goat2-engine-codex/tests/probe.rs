@@ -789,6 +789,234 @@ fn recording_codex(name: &str, record: &std::path::Path) -> std::path::PathBuf {
     )
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_path_shim_falls_back_to_working_codex() {
+    let dir = fresh_dir("broken-path-shim");
+    let broken = dir.join("broken");
+    let good = dir.join("good");
+    let replacement = dir.join("replacement");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::create_dir_all(&replacement).unwrap();
+    test_script::write_script(
+        &broken.join("codex"),
+        &format!(
+            "#!/bin/sh\necho spawn >> '{}'\necho 'Error: Missing optional dependency @openai/codex-darwin-arm64' >&2\necho 'Node.js v26.12.1' >&2\nexit 1\n",
+            dir.join("broken-spawns").display()
+        ),
+    );
+    test_script::write_script(
+        &good.join("codex"),
+        &format!(
+            "#!/bin/sh\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_goat2-fake-codex")
+        ),
+    );
+    test_script::write_script(
+        &replacement.join("codex"),
+        &format!(
+            "#!/bin/sh\nexec '{}' \"$@\"\n",
+            env!("CARGO_BIN_EXE_goat2-fake-codex")
+        ),
+    );
+    let mut f = factory(api_key_catalog(
+        json!({"data": [model("gpt-6.1-terra", true, json!({}))]}),
+    ));
+    f.options.program = "codex".into();
+    f.options.env_set.push((
+        "PATH".into(),
+        std::env::join_paths([&broken, &good, &replacement]).unwrap(),
+    ));
+    let result = f.probe().await.unwrap();
+    assert_eq!(
+        result.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        result.message
+    );
+    assert_eq!(result.binary_path.as_deref(), good.join("codex").to_str());
+    let spawns = std::fs::read_to_string(dir.join("broken-spawns")).unwrap();
+    let again = f.probe().await.unwrap();
+    assert_eq!(
+        again.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        again.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("broken-spawns")).unwrap(),
+        spawns
+    );
+    let mut other = f.options.clone();
+    other
+        .env_set
+        .push(("CODEX_TEST_INSTANCE".into(), "other".into()));
+    let other = CodexEngineFactory::new(other).probe().await.unwrap();
+    assert_eq!(other.status, ServerProviderState::Ready);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("broken-spawns"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    // The preferred binary can break while remaining executable.
+    test_script::write_script(&good.join("codex"), "#!/missing/interpreter\n");
+    let repaired = f.probe().await.unwrap();
+    assert_eq!(repaired.status, ServerProviderState::Ready);
+    assert_eq!(
+        repaired.binary_path.as_deref(),
+        replacement.join("codex").to_str()
+    );
+    std::fs::remove_file(replacement.join("codex")).unwrap();
+    std::fs::remove_file(good.join("codex")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-fake-codex"), good.join("codex")).unwrap();
+    let after_removal = f.probe().await.unwrap();
+    assert_eq!(
+        after_removal.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        after_removal.message
+    );
+    assert_eq!(
+        after_removal.binary_path.as_deref(),
+        good.join("codex").to_str()
+    );
+    // Repair the first shim while the fallback remains healthy.
+    std::fs::remove_file(broken.join("codex")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-fake-codex"), broken.join("codex"))
+        .unwrap();
+    let restored = f.probe().await.unwrap();
+    assert_eq!(restored.status, ServerProviderState::Ready);
+    assert_eq!(
+        restored.binary_path.as_deref(),
+        broken.join("codex").to_str()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn explicit_broken_program_does_not_search_path() {
+    let dir = fresh_dir("explicit-broken");
+    let broken = dir.join("broken");
+    let good = dir.join("good");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::create_dir_all(&good).unwrap();
+    test_script::write_script(
+        &broken.join("codex"),
+        "#!/bin/sh\necho broken >&2\nexit 1\n",
+    );
+    test_script::write_script(
+        &good.join("codex"),
+        &format!(
+            "#!/bin/sh\necho spawn >> '{}'\nexit 0\n",
+            dir.join("unexpected").display()
+        ),
+    );
+    let mut f = factory(api_key_catalog(json!({"data": []})));
+    f.options.program = broken.join("codex");
+    f.options
+        .env_set
+        .push(("PATH".into(), good.into_os_string()));
+    let result = f.probe().await.unwrap();
+    assert_eq!(result.status, ServerProviderState::Error);
+    assert!(result.message.unwrap().contains("broken"));
+    assert!(!dir.join("unexpected").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn all_broken_path_candidates_are_reported() {
+    let dir = fresh_dir("all-broken");
+    let first = dir.join("first");
+    let second = dir.join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    test_script::write_script(
+        &first.join("codex"),
+        "#!/bin/sh\necho 'Error: Missing optional dependency @openai/codex-darwin-arm64' >&2\necho 'Node.js v26.12.1' >&2\nexit 1\n",
+    );
+    test_script::write_script(
+        &second.join("codex"),
+        "#!/bin/sh\necho broken >&2\nexit 1\n",
+    );
+    let mut f = factory(api_key_catalog(json!({"data": []})));
+    f.options.program = "codex".into();
+    f.options.env_set.push((
+        "PATH".into(),
+        std::env::join_paths([&first, &second]).unwrap(),
+    ));
+    let result = f.probe().await.unwrap();
+    assert_eq!(result.status, ServerProviderState::Error);
+    let message = result.message.unwrap();
+    assert!(
+        message.contains("Missing optional dependency @openai/codex-darwin-arm64"),
+        "{message}"
+    );
+    assert!(!message.contains("Node.js v"), "{message}");
+    assert!(
+        message.contains("candidate #1") && message.contains("candidate #2"),
+        "{message}"
+    );
+    std::fs::remove_file(second.join("codex")).unwrap();
+    let single = f.probe().await.unwrap();
+    assert_eq!(single.status, ServerProviderState::Error);
+    let message = single.message.unwrap();
+    assert!(
+        message.contains("Error: Missing optional dependency @openai/codex-darwin-arm64"),
+        "{message}"
+    );
+    assert!(!message.contains("Node.js v"), "{message}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn healthy_first_path_candidate_is_started_only_once() {
+    let dir = fresh_dir("healthy-first");
+    let first = dir.join("first");
+    let second = dir.join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    for (folder, marker) in [(&first, "first-spawns"), (&second, "second-spawns")] {
+        test_script::write_script(
+            &folder.join("codex"),
+            &format!(
+                "#!/bin/sh\necho spawn >> '{}'\nexec '{}' \"$@\"\n",
+                dir.join(marker).display(),
+                env!("CARGO_BIN_EXE_goat2-fake-codex")
+            ),
+        );
+    }
+    let mut f = factory(api_key_catalog(
+        json!({"data": [model("gpt-6.1-terra", true, json!({}))]}),
+    ));
+    f.options.program = "codex".into();
+    f.options.env_set.push((
+        "PATH".into(),
+        std::env::join_paths([&first, &second]).unwrap(),
+    ));
+    let result = f.probe().await.unwrap();
+    assert_eq!(
+        result.status,
+        ServerProviderState::Ready,
+        "{:?}",
+        result.message
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("first-spawns"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(!dir.join("second-spawns").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// v1 CodexHomeLayout: a second instance probes in its own auth overlay over the shared home,
 /// with CODEX_HOME set to it and the bundled-marketplace override before its own arguments.
 #[cfg(unix)]

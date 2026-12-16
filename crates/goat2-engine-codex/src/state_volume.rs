@@ -693,11 +693,26 @@ pub fn brief_stderr_cause(
         }
         return Some((issue.message.clone(), Some(issue)));
     }
-    let last_line = scrubbed
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("stack backtrace:"))?;
+    let meaningful = || {
+        scrubbed
+            .lines()
+            .rev()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("stack backtrace:"))
+    };
+    // Prefer the actual error in a Node report. Never promote unrelated earlier
+    // stderr (which might contain input) just because the final line is a footer.
+    let last_line = meaningful().next()?;
+    let last_line = if last_line
+        .strip_prefix("Node.js v")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        meaningful()
+            .find_map(crate::program_fallback::dependency_error)
+            .unwrap_or(last_line)
+    } else {
+        last_line
+    };
     let lower = last_line.to_ascii_lowercase();
     if last_line.contains(crate::home_layout::REDACTED) || lower.contains("auth.json") {
         return None;
@@ -784,6 +799,35 @@ sqlite_home = "/tmp/ignored"
         assert!(issue.is_none());
         assert!(!brief.contains("sk-proj-1234567890"), "{brief}");
         assert!(brief.chars().count() <= BRIEF_STDERR_MAX_CHARS, "{brief}");
+    }
+
+    #[test]
+    fn brief_stderr_cause_names_a_node_wrappers_error_not_its_version_footer() {
+        // @openai/codex 0.178.0 auto-update on 3 machines (2026-12-16): Node's uncaught-error
+        // report ends with stack frames and a `Node.js v…` footer after the real cause.
+        let redact = Redactor::default();
+        let node = "file:///opt/vp/node/26.12.1/lib/node_modules/@openai/codex/bin/codex.js:100\n    throw new Error(\n    ^\n\nError: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest\n    at file:///opt/vp/node/26.12.1/lib/node_modules/@openai/codex/bin/codex.js:100:11\n    at ModuleJob.run (node:internal/modules/esm/module_job:271:25)\n\nNode.js v26.12.1\n";
+        let (brief, _) = brief_stderr_cause(&redact, node).expect("brief");
+        assert_eq!(
+            brief,
+            "Error: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest"
+        );
+        let (only_footer, _) = brief_stderr_cause(&redact, "Node.js v26.15.0\n").expect("brief");
+        assert_eq!(only_footer, "Node.js v26.15.0");
+        let (no_error, _) =
+            brief_stderr_cause(&redact, "unrelated input\nNode.js v26.12.1").unwrap();
+        assert_eq!(no_error, "Node.js v26.12.1");
+        for private in [
+            "Error: arbitrary private input",
+            "Error: auth.json is missing",
+            "Error: Missing optional dependency @openai/codex-private",
+        ] {
+            let text = format!("{private}\nNode.js v26.12.1");
+            assert_eq!(
+                brief_stderr_cause(&redact, &text).unwrap().0,
+                "Node.js v26.12.1"
+            );
+        }
     }
 
     #[test]
