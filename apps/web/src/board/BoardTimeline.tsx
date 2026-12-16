@@ -2,8 +2,10 @@
 // event after the pinned read position, and nothing reordered or animated as routine progress arrives. New events are
 // appended below, so the scroll position the person holds stays put (browser scroll anchoring).
 import type { BoardEvent } from "@goat2/contracts-rs";
+import { ChevronDownIcon, ChevronRightIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { deliveryOf, firstNewSeq, groupEvents, type BoardView, type BoardStore } from "../features/board/index.ts";
+import { deliveryOf, firstNewSeq, groupEvents, type BoardStore, type BoardView } from "../features/board/index.ts";
+import { normalizeAuthorDisplay, type AuthorDisplay } from "./AttentionStrip.tsx";
 import { BoardEventRow } from "./BoardEventRow.tsx";
 import { FrozenNewDivider } from "./FrozenNewDivider.tsx";
 
@@ -21,7 +23,7 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly onJump: (seq: number) => void;
-  readonly nameOf: (author: BoardEvent["author"]) => string;
+  readonly nameOf: (author: BoardEvent["author"]) => AuthorDisplay | string;
 }) {
   const t = useWebT();
   const newSeq = firstNewSeq(view.events, frozenSeq);
@@ -29,8 +31,11 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
   return (
     <section className="board-section" aria-label={t("board.activity")} data-board-timeline="">
       <button type="button" className="board-section__toggle" aria-expanded={open} onClick={onToggle} data-board-timeline-toggle="">
+        <span className="board-section__chevron" aria-hidden="true">
+          {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+        </span>
         <span className="board-section__title">{t("board.activity")}</span>
-        <span className="board-section__count">{view.events.length}</span>
+        <span className="board-section__pill">{view.events.length}</span>
         <span className="board-section__hint">{open ? t("board.hideActivity") : t("board.showActivity")}</span>
       </button>
       {open ? (
@@ -38,17 +43,29 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
           {groups.map((group) => {
             const first = group.events[0];
             if (!first) return null;
+            const author = normalizeAuthorDisplay(nameOf(group.author));
             return (
               <li key={group.key} className="board-group" data-board-group={first.seq}>
                 {newSeq !== null && first.seq === newSeq && frozenSeq !== null ? <FrozenNewDivider frozenSeq={frozenSeq} /> : null}
                 <div className="board-group__head">
-                  <span className="board-group__author">{nameOf(group.author)}</span>
+                  <span
+                    className={author.isFallbackId ? "board-group__author board-group__author--id" : "board-group__author"}
+                    data-raw-id={author.rawTitle}
+                  >
+                    {author.label}
+                  </span>
                   <time className="board-group__time" dateTime={first.createdAt}>{timeOf(first.createdAt)}</time>
                 </div>
                 <ol className="board-group__events">
                   {group.events.map((event) => (
-                    <BoardEventRow key={event.seq} event={event} store={store} onJump={onJump} highlighted={highlight === event.seq}
-                      delivery={event.author.kind === "person" ? deliveryOf(view, event) : null} />
+                    <BoardEventRow
+                      key={event.seq}
+                      event={event}
+                      store={store}
+                      onJump={onJump}
+                      highlighted={highlight === event.seq}
+                      delivery={event.author.kind === "person" ? deliveryOf(view, event) : null}
+                    />
                   ))}
                 </ol>
               </li>
@@ -59,4 +76,3 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
     </section>
   );
 }
-

@@ -1,21 +1,31 @@
 // The thread board (Cycle 06), the right panel's Board tab beside the thread's column (composer draft, scroll and canvas
-// stay live next to it). Goal, what needs the person, up to six outcomes (all on request), the members with Quick steer
-// and live work, then the activity timeline. Routine progress events never reorder, expand or animate anything. Escape
-// closes an open Quick steer popover; the tab's own close button and the panel toggle close the board.
+// stay live next to it). Goal hero card with live summary pills, compact Needs-you strip, outcomes grid, active-first
+// members card with Quick steer and live work, then the activity timeline. Routine progress events never reorder,
+// expand or animate anything. Escape closes an open Quick steer popover; the tab's own close button and panel toggle
+// close the board.
 import "../i18n/groups/board.ts";
 import "./board.css";
-import { useState, type KeyboardEvent } from "react";
+import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { BoardEvent, BoardMembership } from "@goat2/contracts-rs";
 import { PlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { AttentionStrip } from "./AttentionStrip.tsx";
+import { AttentionStrip, type AuthorDisplay } from "./AttentionStrip.tsx";
 import { BoardTimeline } from "./BoardTimeline.tsx";
 import { LiveRescueMenu } from "./LiveRescueMenu.tsx";
 import { OutcomeCard } from "./OutcomeCard.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
-import { useMemberCard, type BoardHostClient, type BoardStore, boardStoreOfThread, useBoard, useBoardSelector, useBoardAttention } from "../features/board/index.ts";
+import { formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
+import {
+  boardStoreOfThread,
+  useBoard,
+  useBoardAttention,
+  useBoardSelector,
+  useMemberCard,
+  type BoardHostClient,
+  type BoardStore,
+} from "../features/board/index.ts";
 
 /** Outcomes shown before "Show all outcomes". */
 const OUTCOMES_SHOWN = 6;
@@ -38,7 +48,11 @@ function MemberRow({ client, store, member, steering, onSteer, onOpenThread }: {
 }) {
   const t = useWebT();
   const card = useMemberCard(client, member.threadKey);
-  const name = card?.title || member.threadKey;
+  const title = card?.title?.trim();
+  const compact = formatMemberFallback(member.threadKey);
+  const name = title || compact;
+  const isFallbackId = !title && compact !== member.threadKey;
+  const isWorking = Boolean(card?.activeRunId);
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   // Closing the popover (Escape, or after a send) puts focus back on its button, so the next Escape reaches the board.
   const closeSteer = () => {
@@ -46,12 +60,32 @@ function MemberRow({ client, store, member, steering, onSteer, onOpenThread }: {
     trigger?.focus();
   };
   return (
-    <li className="board-member" data-board-member={member.memberId}>
-      <span className="board-member__name">{name}</span>
-      {card?.activeRunId ? <span className="board-member__live" data-board-member-live="">{t("board.kind.progress")}</span> : null}
+    <li className="board-member" data-board-member={member.memberId} data-working={isWorking ? "true" : undefined}>
+      <span
+        className={isWorking ? "board-member__dot board-member__dot--live" : "board-member__dot"}
+        aria-hidden="true"
+      />
+      <span
+        className={isFallbackId ? "board-member__name board-member__name--id" : "board-member__name"}
+        data-raw-id={isFallbackId ? member.threadKey : undefined}
+      >
+        {name}
+      </span>
+      {isWorking ? (
+        <span className="board-member__live" data-board-member-live="">{t("board.kind.progress")}</span>
+      ) : member.origin === "owner" ? (
+        <span className="board-member__role">{t("board.ownerRole")}</span>
+      ) : null}
       <span className="board-member__actions">
         {member.origin !== "owner" ? (
-          <button ref={setTrigger} type="button" className="board-button board-button--quiet" data-board-steer-open={member.memberId} aria-expanded={steering} onClick={() => onSteer(steering ? null : member.memberId)}>
+          <button
+            ref={setTrigger}
+            type="button"
+            className="board-button board-button--quiet"
+            data-board-steer-open={member.memberId}
+            aria-expanded={steering}
+            onClick={() => onSteer(steering ? null : member.memberId)}
+          >
             {t("board.steer")}
           </button>
         ) : null}
@@ -94,8 +128,12 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
             <ol>{current.outcomes.map((outcome) => <li key={outcome.id}>{outcome.text}</li>)}</ol>
           ) : !current.goal ? <p className="board-note">{t("board.emptyPlan")}</p> : null}
           <label>
-            <input type="checkbox" checked={confirmed} disabled={plan.saving}
-              onChange={(event) => setReviewed(event.target.checked ? current.revision : undefined)} />
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={plan.saving}
+              onChange={(event) => setReviewed(event.target.checked ? current.revision : undefined)}
+            />
             {" "}{t("board.replacePlan")}
           </label>
         </section>
@@ -117,8 +155,12 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
       {draft.outcomes.map((outcome, index) => (
         <label key={outcome.id} className="board-field">
           <span className="board-field__label">{t("board.outcomeText")} {index + 1}</span>
-          <input className="board-input" value={outcome.text} data-board-outcome-input={outcome.id}
-            onChange={(event) => { const text = event.target.value; store.updatePlanDraft((d) => ({ ...d, outcomes: d.outcomes.map((o) => (o.id === outcome.id ? { ...o, text } : o)) })); }} />
+          <input
+            className="board-input"
+            value={outcome.text}
+            data-board-outcome-input={outcome.id}
+            onChange={(event) => { const text = event.target.value; store.updatePlanDraft((d) => ({ ...d, outcomes: d.outcomes.map((o) => (o.id === outcome.id ? { ...o, text } : o)) })); }}
+          />
         </label>
       ))}
       <div className="board-plan-editor__actions">
@@ -138,6 +180,22 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   const snapshot = useBoard(store);
   const attention = useBoardAttention(store);
   const view = snapshot.view;
+  // Subscribe only to a primitive fingerprint of board-member titles & active runs so Overview
+  // re-renders when a member starts/finishes or gets titled without subscribing to the full cards map.
+  useSyncExternalStore(
+    client.subscribe,
+    () => {
+      const allCards = client.getSnapshot().state.cards;
+      return view.members
+        .map((member) => {
+          const card = resolveMemberCard(allCards, member.threadKey);
+          return `${member.memberId}:${card?.title ?? ""}:${card?.activeRunId ? "1" : "0"}`;
+        })
+        .join("|");
+    },
+    () => "",
+  );
+  const cards = client.getSnapshot().state.cards;
   // The read position is pinned when the board shows its events and never moves while it stays visible; it pins again
   // each time the board is shown after being hidden.
   const [frozenSeq, setFrozenSeq] = useState<number | null | undefined>(() => (view.status === "ready" ? store.entrySeq() : undefined));
@@ -155,7 +213,6 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   // Attached only while the Board tab shows: its cleanup runs in the commit that hides the board (panel closed, even
   // mid close animation, another tab chosen, the tab closed, another thread opened), which is when the old overlay's
   // close marked the board seen and released the attention it held.
-  // One function for this board (the overview is keyed by thread), so React runs the cleanup only when it detaches.
   const [whileVisible] = useState(() => (element: HTMLElement | null) => {
     if (!element) return undefined;
     return () => {
@@ -168,6 +225,11 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   const outcomes = plan?.outcomes ?? [];
   const shownOutcomes = allOutcomes ? outcomes : outcomes.slice(0, OUTCOMES_SHOWN);
   const editing = snapshot.plan.draft !== null;
+  const sortedMembers = sortBoardMembers(view.members, cards);
+  const workingCount = view.members.filter((member) => Boolean(resolveMemberCard(cards, member.threadKey)?.activeRunId)).length;
+  const activeAttentionCount = attention.items.filter((item) => !item.held).length;
+  const hasDangerAttention = attention.items.some((item) => !item.held && (item.reason === "emergency" || item.reason === "blocked"));
+
   // The empty board's Add outcome opens the editor with one empty outcome ready to type in, so one click is enough.
   const addFirstOutcome = () => {
     store.beginPlanEdit();
@@ -175,13 +237,20 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
     requestAnimationFrame(() => root?.querySelector<HTMLInputElement>("[data-board-outcome-input]")?.focus());
   };
 
-  const memberName = (memberId: string): string => {
+  const memberDisplay = (memberId: string): AuthorDisplay => {
     const member = view.members.find((candidate) => candidate.memberId === memberId);
-    if (!member) return memberId;
-    return client.getSnapshot().state.cards[member.threadKey]?.title || member.threadKey;
+    if (!member) {
+      const compact = formatMemberFallback(memberId);
+      return { label: compact, rawTitle: compact !== memberId ? memberId : undefined, isFallbackId: compact !== memberId };
+    }
+    return resolveMemberLabel(cards, member);
   };
-  const nameOf = (author: BoardEvent["author"]): string =>
-    author.kind === "person" ? t("board.person") : author.kind === "system" ? t("board.system") : memberName(author.memberId);
+  const nameOf = (author: BoardEvent["author"]): AuthorDisplay =>
+    author.kind === "person"
+      ? { label: t("board.person") }
+      : author.kind === "system"
+        ? { label: t("board.system") }
+        : memberDisplay(author.memberId);
   const jump = (seq: number) => {
     setTimelineOpen(true);
     setHighlight(seq);
@@ -209,18 +278,18 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
         {view.status === "ready" ? (
           <>
             {readOnly ? <p className="board-note" role="status" data-board-read-only="">{t("board.readOnly")}</p> : null}
-            <section className="board-section board-goal" aria-label={t("board.goal")} data-board-goal="">
+            <section className="board-section board-goal-card" aria-label={t("board.goal")} data-board-goal="">
               <div className="board-section__head">
-                <h3 className="board-section__title">{t("board.goal")}</h3>
+                <h3 className="board-goal-card__eyebrow">{t("board.goal")}</h3>
                 {!readOnly && !editing && (plan?.goal || outcomes.length > 0) ? (
-                  <button type="button" className="board-button board-button--quiet" data-board-edit-plan="" onClick={() => store.beginPlanEdit()}>{t("board.editPlan")}</button>
+                  <button type="button" className="board-button board-button--quiet board-goal-card__edit" data-board-edit-plan="" onClick={() => store.beginPlanEdit()}>{t("board.editPlan")}</button>
                 ) : null}
               </div>
               {plan?.goal && !editing ? (
-                <>
+                <div className="board-goal-card__copy">
                   <p className="board-goal__title">{plan.goal.title}</p>
                   {plan.goal.line ? <p className="board-goal__line">{plan.goal.line}</p> : null}
-                </>
+                </div>
               ) : null}
               {!plan?.goal && outcomes.length === 0 && !editing ? (
                 <div className="board-empty" data-board-empty-plan="">
@@ -229,33 +298,89 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
                 </div>
               ) : null}
               {editing ? <PlanEditor store={store} readOnly={readOnly} /> : null}
+              {!editing && (view.members.length > 0 || outcomes.length > 0 || activeAttentionCount > 0) ? (
+                <div className="board-summary-strip" data-board-summary-strip="">
+                  {workingCount > 0 ? (
+                    <span className="board-summary-chip" data-signal="needs">
+                      <span className="board-dot board-dot--sm" data-signal="needs" aria-hidden="true" />
+                      {t("board.runningSummary", { count: workingCount })}
+                    </span>
+                  ) : null}
+                  {view.members.length > 0 ? (
+                    <span className="board-summary-chip">{t("board.members", { count: view.members.length })}</span>
+                  ) : null}
+                  {outcomes.length > 0 ? (
+                    <span className="board-summary-chip">{t("board.outcomes")} {outcomes.length}</span>
+                  ) : null}
+                  {activeAttentionCount > 0 ? (
+                    <span className="board-summary-chip" data-signal={hasDangerAttention ? "danger" : "needs"}>
+                      <span className="board-dot board-dot--sm" data-signal={hasDangerAttention ? "danger" : "needs"} aria-hidden="true" />
+                      {t("board.attention")} {activeAttentionCount}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
-            <AttentionStrip items={attention.items} held={attention.held} store={store} nameOf={nameOf} onJump={jump}
-              onSteer={(memberId) => setSteering(memberId)} onResume={() => store.setHeld(false)} />
+            <AttentionStrip
+              items={attention.items}
+              held={attention.held}
+              store={store}
+              nameOf={nameOf}
+              onJump={jump}
+              onSteer={(memberId) => setSteering(memberId)}
+              onResume={() => store.setHeld(false)}
+            />
             {outcomes.length > 0 && !editing ? (
               <section className="board-section" aria-label={t("board.outcomes")} data-board-outcomes="">
-                <h3 className="board-section__title">{t("board.outcomes")}<span className="board-section__count">{outcomes.length}</span></h3>
+                <div className="board-section__head">
+                  <h3 className="board-section__title">
+                    <span>{t("board.outcomes")}</span>
+                    <span className="board-section__pill">{outcomes.length}</span>
+                  </h3>
+                  {outcomes.length > OUTCOMES_SHOWN ? (
+                    <button type="button" className="board-button board-button--quiet" aria-expanded={allOutcomes} data-board-show-all="" onClick={() => setAllOutcomes(!allOutcomes)}>
+                      {allOutcomes ? t("board.showLessAttention") : t("board.showAll")}
+                    </button>
+                  ) : null}
+                </div>
                 <ol className="board-outcomes">
                   {shownOutcomes.map((outcome, index) => <OutcomeCard key={outcome.id} outcome={outcome} index={index} />)}
                 </ol>
-                {outcomes.length > OUTCOMES_SHOWN ? (
-                  <button type="button" className="board-button board-button--quiet" aria-expanded={allOutcomes} data-board-show-all="" onClick={() => setAllOutcomes(!allOutcomes)}>{t("board.showAll")}</button>
-                ) : null}
               </section>
             ) : null}
-            {view.members.length > 0 ? (
-              <section className="board-section" aria-label={t("board.members", { count: view.members.length })} data-board-members="">
-                <h3 className="board-section__title">{t("board.members", { count: view.members.length })}</h3>
+            {sortedMembers.length > 0 ? (
+              <section className="board-section" aria-label={t("board.members", { count: sortedMembers.length })} data-board-members="">
+                <div className="board-section__head">
+                  <h3 className="board-section__title">
+                    <span>{t("board.members", { count: sortedMembers.length })}</span>
+                    {workingCount > 0 ? <span className="board-section__pill" data-signal="needs">{t("board.runningSummary", { count: workingCount })}</span> : null}
+                  </h3>
+                </div>
                 <ul className="board-members">
-                  {view.members.map((member) => (
-                    <MemberRow key={member.memberId} client={client} store={store} member={member} steering={steering === member.memberId}
-                      onSteer={setSteering} onOpenThread={onOpenThread} />
+                  {sortedMembers.map((member) => (
+                    <MemberRow
+                      key={member.memberId}
+                      client={client}
+                      store={store}
+                      member={member}
+                      steering={steering === member.memberId}
+                      onSteer={setSteering}
+                      onOpenThread={onOpenThread}
+                    />
                   ))}
                 </ul>
               </section>
             ) : null}
-            <BoardTimeline view={view} frozenSeq={frozenSeq ?? null} highlight={highlight} store={store} open={timelineOpen}
-              onToggle={() => setTimelineOpen(!timelineOpen)} onJump={jump} nameOf={nameOf} />
+            <BoardTimeline
+              view={view}
+              frozenSeq={frozenSeq ?? null}
+              highlight={highlight}
+              store={store}
+              open={timelineOpen}
+              onToggle={() => setTimelineOpen(!timelineOpen)}
+              onJump={jump}
+              nameOf={nameOf}
+            />
           </>
         ) : null}
       </div>
@@ -267,5 +392,3 @@ export function BoardOverview({ client, threadId, visible, onOpenThread }: Board
   const store = boardStoreOfThread(client, threadId);
   return store ? <Overview key={threadId} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
 }
-
-

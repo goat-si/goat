@@ -12,8 +12,20 @@ export interface BoardHostClient extends BoardSource {
   readonly changeOrchestration: (request: OrchestrationRequest) => Promise<{ readonly ok: boolean; readonly error?: { readonly message?: string } | undefined; readonly value?: { readonly forceStop?: { readonly status: string } } | undefined }>;
 }
 
-/** One member thread's card (a board's members live on its host, so the key is the raw thread id). */
+/** One member thread's card: direct key lookup with fallback to scoped remote card ids. */
 export function useMemberCard(client: BoardHostClient, threadKey: string): ThreadCard | undefined {
-  return useSyncExternalStore(client.subscribe, () => client.getSnapshot().state.cards[threadKey], () => undefined);
+  return useSyncExternalStore(
+    client.subscribe,
+    () => {
+      const cards = client.getSnapshot().state.cards;
+      const direct = cards[threadKey];
+      if (direct) return direct;
+      for (const card of Object.values(cards)) {
+        if (card.id === threadKey) return card;
+      }
+      return undefined;
+    },
+    () => undefined,
+  );
 }
 
