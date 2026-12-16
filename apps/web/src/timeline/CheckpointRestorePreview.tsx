@@ -13,10 +13,13 @@ export function CheckpointRestorePreview({
   preview,
   stale,
   onRetry,
+  flat = false,
 }: {
   readonly preview: CheckpointPreview | "loading";
   readonly stale: boolean;
   readonly onRetry: () => void;
+  /** Inside an already bordered surface (the inline message editor): a recessed fill without a second border. */
+  readonly flat?: boolean;
 }) {
   const tr = useWebT();
   const [showDiff, setShowDiff] = useState(false);
@@ -51,7 +54,7 @@ export function CheckpointRestorePreview({
           {tr("rollback.preview.stale")}
         </p>
       ) : null}
-      <div data-checkpoint-restore-preview="" className="space-y-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground">
+      <div data-checkpoint-restore-preview="" className={flat ? "space-y-1.5 rounded-md bg-muted/50 px-2.5 py-2 text-xs text-foreground" : "space-y-1.5 rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground"}>
         {rows.length === 0 ? (
           <p>{tr("rollback.preview.none")}</p>
         ) : (

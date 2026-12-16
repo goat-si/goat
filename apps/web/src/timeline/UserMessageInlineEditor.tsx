@@ -102,7 +102,7 @@ export function UserMessageInlineEditor({
   return (
     <div
       data-user-message-editor=""
-      className="flex w-full max-w-[80%] flex-col gap-2 rounded-2xl border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3 pt-2.5 pb-2 focus-within:border-ring"
+      className="flex w-full max-w-[80%] flex-col gap-2 rounded-2xl border border-border bg-background px-3 pt-2.5 pb-2 transition-colors duration-[90ms] ease-out focus-within:border-foreground/25 motion-reduce:transition-none"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || isImeComposingEvent(event.nativeEvent)) return;
         event.preventDefault();
@@ -132,7 +132,7 @@ export function UserMessageInlineEditor({
         className="field-sizing-content max-h-72 min-h-12 w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
       />
       {canRestoreFiles ? (
-        <div className="flex flex-col gap-2 border-t border-[var(--goat2-overlay-divider)] pt-2">
+        <div className="flex flex-col gap-2 border-t border-border/70 pt-2">
           <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
             <Checkbox
               data-restore-files-toggle=""
@@ -143,11 +143,11 @@ export function UserMessageInlineEditor({
             <span>{tr("editFromHere.restoreFilesToggle")}</span>
           </label>
           {restoreFiles && preview !== null ? (
-            <CheckpointRestorePreview preview={preview} stale={stale} onRetry={() => loadPreview(false)} />
+            <CheckpointRestorePreview preview={preview} stale={stale} onRetry={() => loadPreview(false)} flat />
           ) : null}
         </div>
       ) : checkpointPending === "checking" || checkpointPending === "error" ? (
-        <p data-user-message-editor-checkpoints={checkpointPending} className="border-t border-[var(--goat2-overlay-divider)] pt-2 text-xs text-muted-foreground">
+        <p data-user-message-editor-checkpoints={checkpointPending} className="border-t border-border/70 pt-2 text-xs text-muted-foreground">
           {tr(checkpointPending === "error" ? "rollback.checkpoints.failed" : "rollback.checkpoints.checking")}
         </p>
       ) : null}
