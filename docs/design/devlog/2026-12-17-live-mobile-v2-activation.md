@@ -65,9 +65,9 @@ and touches `apps/mobile` only. Class C2, with the paired-phone route check and 
 Red on the base: the new tunnel test fails at `penHttpTunnel.ts:677` with "Invalid speech path" for
 `/ws/speech/live/v2/<id>`; green after.
 
-Local head `2fa21a3f254387f0a85060b9b98c285c7bb391a8`:
+Local code head `2fa21a3f254387f0a85060b9b98c285c7bb391a8` (later commits add this entry and one test):
 
-- `pnpm --filter @goat/mobile test penHttpTunnel liveV2 liveConversation liveSpeech liveRtc LiveOrb liveMediaBridge startupModuleGraph`: 8 files, 273 tests, 0 failed.
+- `pnpm --filter @goat/mobile test penHttpTunnel liveV2 liveConversation liveSpeech liveRtc LiveOrb liveMediaBridge startupModuleGraph`: 8 files, 274 tests, 0 failed (273 at that head, one test added after it).
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`: exit 0.
 - Nineteen source mutations (one per rule above) each fail at least one test.
 
@@ -100,3 +100,25 @@ only the v2 host does:
 - NOT RUN: a spoken exchange. Nothing was said into the simulator, so no caption, work card or reply was seen
   in the paired run; those paths are covered by `liveV2.test.ts` only.
 - NOT RUN: an older host without the v2 route, a real network drop and reconnect, Android.
+
+## Host edge cases raised by the web lane, checked for the phone (2026-12-17)
+
+Reported by the coordinator from the web and desktop lane's reading of `v2.rs`; checked here by reading the phone
+code against the base host, with one new test.
+
+- Playback controls: the phone sends none. Its controls are `decide`, `cancel_job`, `interrupt`, `typed_input`
+  (only when the session accepted `canType`), `resync` and `stop`. A control the host refuses comes back as a
+  recoverable `error` frame (`v2.rs`, `drive`: only `UserEnd`, `Revoked`, `Disconnected`, `HostOffline`,
+  `ProviderError` and `Limit` end the call) and the phone ends a session only on `closed` or a non-recoverable
+  error. Test: three refused controls in a row leave the session and its socket open.
+- Start and stop order: a paired phone is a remote owner, and `v2.rs` `start` takes the host's audio capture lock
+  only for a local one, so a superseded phone start cannot contend for the host microphone. The host allows four
+  sessions at once. A switch ends the old session with its own `stop` and close before the next conversation
+  posts. Inferred limit: a start that is abandoned after its POST was answered and before its socket opens leaves
+  a host session until the 15 s attach window ends (`realtime/mod.rs`, `LIVE_VOICE_ATTACH_TIMEOUT`); v2 has no
+  HTTP stop to end it earlier.
+- Generation and scope revision: a snapshot restores the playing generation (test above). Every control carries
+  the highest scope revision the reducer accepted, and a late frame of an older revision does not lower it
+  (test). The phone does not follow a target inside a session, so no control is sent across a switch.
+- OpenAI BYOK: not used by the phone, which starts `codex_webrtc` only. Stop speaking cuts the sound locally and
+  sends `interrupt` with the playing generation.

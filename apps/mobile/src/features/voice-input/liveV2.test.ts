@@ -674,6 +674,39 @@ it("takes nothing from a frame of an older scope", async () => {
   await h.done;
 });
 
+it("keeps the call when the host refuses one control, and binds controls to the scope it acknowledged", async () => {
+  const h = session({ ...started, scopeRevision: 1 });
+  h.offer();
+  await h.opened.promise;
+  h.connect();
+  const at = (seq: number, scopeRevision: number, payload: object) =>
+    h.frame({ v: 2, ...binding, seq, scopeRevision, payload });
+  at(1, 1, phase(1, "listening", "playing", "g1").payload);
+  h.handle.current?.interrupt();
+  expect(h.controls.at(-1)).toMatchObject({ kind: "interrupt", scopeRevision: 1 });
+  // A refused control comes back as a recoverable error (a stale generation, a scope the host
+  // already left, an input it does not take). None of them ends the call.
+  for (const [seq, code] of [[2, "invalid_frame"], [3, "scope_changed"], [4, "not_allowed"]] as const)
+    at(seq, 1, { kind: "error", code, recoverable: true });
+  expect(h.handle.current).not.toBeNull();
+  expect(h.socket.close).not.toHaveBeenCalled();
+  // The host moved to scope revision 2: every later control carries it, and an older frame
+  // that arrives late does not bring the old revision back.
+  at(5, 2, phase(5, "listening", "playing", "g2").payload);
+  at(6, 1, phase(6, "listening", "idle").payload);
+  h.frame(work(6, "needs_confirmation", { requestId: "r1" }));
+  at(6, 2, work(6, "needs_confirmation", { requestId: "r1" }).payload);
+  h.handle.current?.decide("r1", false);
+  expect(h.controls.at(-1)).toMatchObject({ kind: "decide", scopeRevision: 2 });
+  h.handle.current?.interrupt();
+  expect(h.controls.at(-1)).toMatchObject({ kind: "interrupt", scopeRevision: 2, args: { outputGeneration: "g2" } });
+  // This phone reports no playback position: it never sends a control the session did not accept.
+  const sent = new Set(h.controls.map((control) => control.kind));
+  expect([...sent].sort()).toEqual(["decide", "interrupt"]);
+  h.controller.abort();
+  await expect(h.done).resolves.toBe("ended");
+});
+
 it("reads a scope refusal at start as a refusal", async () => {
   const refused = session({ code: "scope_changed", recoverable: false }, 403);
   refused.offer();
