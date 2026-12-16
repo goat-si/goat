@@ -70,4 +70,3 @@ Gate results on the final head are listed in the PR.
 NOT RUN: an actor-level red run of the timer re-arm on the base tree (only the kit test was run red),
 Windows smoke, live reproduction on the reporter's host, and the opt-in CI suites (the owner asked
 for fast CI only during the `20261216.2` freeze).
-
