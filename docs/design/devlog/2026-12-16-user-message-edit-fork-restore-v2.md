@@ -64,5 +64,26 @@ Baseline `054e7b82d2` (goat2). Observed by reading code at that commit:
 
 - Red first: `apps/web/src/timeline/userMessageEditFork.browser.test.tsx` committed at `5df3ea1b30` failed 6/6 on the
   old head (no Edit or Fork on the hover bar); green after `4075e0c995`.
+- Older Edit-from-here tests moved to the editor and standalone Fork at `7b0166da5f`; locales at `bfd44c5b5d`.
+
+## Review
+
+Round 1 (codex gpt-6.3-astra, `054e7b82d2..9d962fc020`): FAIL with two P1s, fixed at `a8a6df9520`.
+
+1. P1, fixed: one run can carry several queued user messages, so keying the edit by run opened two editors and resent
+   the first message's text from the second row. The edit is now keyed by message id (`branchActions.ts` edit target,
+   row match and editor `key`). Regression "edits the right message when one run carries two queued messages" failed
+   before the fix (observed: 2 failed, 6 passed with only the fix reverted) and passes after.
+2. P1, fixed: forking a remote child's inherited message sent the parent's raw id, so the fork opened and got its draft
+   under an unscoped id. `executeFork` now gives raw source ids the card's machine key. Regression in
+   `turnFork.test.tsx` (`d8ca69bc20`, direct and menu paths) failed 2/2 with only that line reverted and passes after.
+3. P2, fixed: the checkpoint pairing was frozen when Edit opened. It is now derived on every render, a preview for
+   another turn is dropped, leaving the thread closes the edit, and a settled request closes only itself. Regression
+   "offers the file restore once checkpoints finish loading while the editor is open" failed before and passes after.
+4. P2, kept: remote threads have no in-thread branching, so their rows no longer restore files from the message; the
+   checkpoint item and the Changes panel still do. The owner spec puts file restore only inside Edit.
+5. P3, fixed: trailing blank line in this entry.
 
 ## Open
+
+- NOT RUN: full web suite, workspace suites, packaged app on a live host.
