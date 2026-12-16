@@ -16,7 +16,9 @@ use tokio_tungstenite::tungstenite::{
     Message as TungMsg, client::IntoClientRequest, handshake::server,
 };
 
-use super::native_backend_tests::{NATIVE_OP_TOKEN, NATIVE_UDID, spawn_native_app};
+use super::native_backend_tests::{
+    NATIVE_AGENT_TOKEN, NATIVE_OP_TOKEN, NATIVE_UDID, spawn_native_app,
+};
 use super::native_backend_uds::{
     ScreenFingerprint, fingerprint_diff, parse_installed_apps, parse_lock_state, screen_fingerprint,
 };
@@ -700,6 +702,39 @@ async fn native_live_touch_uses_daemon_input_and_unknown_lock_fails_closed() {
     assert_eq!(sent[1]["event"]["type"], "touchEnd");
     assert!(fake.calls("live_input").is_empty(), "no UDS live_input");
 
+    // Same daemon and lock, distinct authenticated principals. An owner can use the keypad
+    // through an agent curtain without lowering it, even when lock state is unknown.
+    let curtain = backend.adapter().privacy_curtain();
+    curtain.set_device_curtain(NATIVE_UDID, true);
+    for daemon in ["locked", "unknown"] {
+        *fake.state.lock_state.lock().unwrap() = daemon;
+        assert_eq!(touch(&mut ws, begin.clone()).await["ok"], true);
+        assert_eq!(
+            touch(
+                &mut ws,
+                json!({"type": "touchEnd", "contactId": 0, "x": 0.5, "y": 0.5})
+            )
+            .await["ok"],
+            true
+        );
+    }
+    assert_eq!(fake.input_messages.lock().unwrap().len(), 6);
+    assert!(curtain.is_active(NATIVE_UDID));
+    let mut agent_req =
+        format!("ws://127.0.0.1:{port}/api/device/physical-ios/{NATIVE_UDID}/input")
+            .into_client_request()
+            .unwrap();
+    agent_req
+        .headers_mut()
+        .insert("Origin", "goat2://app".parse().unwrap());
+    agent_req.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {NATIVE_AGENT_TOKEN}").parse().unwrap(),
+    );
+    let (mut ws, _) = tokio_tungstenite::connect_async(agent_req).await.unwrap();
+    assert_eq!(touch(&mut ws, begin.clone()).await["code"], "device_paused");
+    curtain.set_device_curtain(NATIVE_UDID, false);
+
     // Unlocked needs the observation AND the daemon to say so explicitly; every other
     // combination refuses and sends nothing. A real lock signal is device_locked; silence or
     // "unknown" is the retryable lock_state_unknown (red before: all were device_locked).
@@ -728,8 +763,8 @@ async fn native_live_touch_uses_daemon_input_and_unknown_lock_fails_closed() {
     );
     assert_eq!(
         fake.input_messages.lock().unwrap().len(),
-        2,
-        "nothing sent while not known unlocked"
+        6,
+        "no agent input sent while not known unlocked"
     );
     // Daemon says unlocked: allowed again.
     fake.state.lock_state_hangs.store(false, Ordering::SeqCst);
@@ -1130,7 +1165,7 @@ async fn native_observe_diff_and_wait_stable_use_real_observations() {
     assert_eq!(busy.final_diff_ratio, 1.0);
 }
 
-/// Pixels need both sources to say unlocked: contradictory, unknown, unanswered or a lock banner
+/// Agent pixels need both sources to say unlocked: contradictory, unknown, unanswered or a lock banner
 /// withhold the screenshot at the host endpoint (red before: the capture trusted the
 /// observation's own lock bit).
 #[tokio::test]
@@ -1140,17 +1175,19 @@ async fn native_screenshot_requires_observation_and_daemon_unlocked() {
     let (base, _port, _service, _media, _input, server) = spawn_native_app(backend).await;
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let url = format!("{base}/api/device/physical-ios/{NATIVE_UDID}/screenshot");
-    let shot = || async {
+    let http = &http;
+    let url = &url;
+    let shot = |token: &'static str| async move {
         let res = http
-            .get(&url)
+            .get(url)
             .header("Origin", "goat2://app")
-            .bearer_auth(NATIVE_OP_TOKEN)
+            .bearer_auth(token)
             .send()
             .await
             .unwrap();
         (res.status(), res.bytes().await.unwrap().to_vec())
     };
-    let (status, body) = shot().await;
+    let (status, body) = shot(NATIVE_AGENT_TOKEN).await;
     assert!(status.is_success(), "{status}");
     assert_eq!(body, FAKE_PNG);
     for (observed, daemon) in [
@@ -1161,19 +1198,28 @@ async fn native_screenshot_requires_observation_and_daemon_unlocked() {
     ] {
         fake.set_observe(move |_| observed, |_| "com.apple.springboard");
         *fake.state.lock_state.lock().unwrap() = daemon;
-        let (status, body) = shot().await;
+        let (status, body) = shot(NATIVE_AGENT_TOKEN).await;
         assert!(!status.is_success(), "{observed:?} + {daemon}: {status}");
         assert!(!body.starts_with(b"\x89PNG"), "{observed:?} + {daemon}");
+        let (status, body) = shot(NATIVE_OP_TOKEN).await;
+        assert!(status.is_success());
+        assert_eq!(body, FAKE_PNG);
     }
     fake.set_observe(|_| Some(false), |_| "com.apple.springboard");
     *fake.state.lock_state.lock().unwrap() = "unlocked";
     fake.state.lock_state_hangs.store(true, Ordering::SeqCst);
-    assert!(!shot().await.0.is_success(), "daemon does not answer");
+    assert!(
+        !shot(NATIVE_AGENT_TOKEN).await.0.is_success(),
+        "daemon does not answer"
+    );
     fake.state.lock_state_hangs.store(false, Ordering::SeqCst);
     fake.state.lock_banner.store(true, Ordering::SeqCst);
-    assert!(!shot().await.0.is_success(), "lock banner");
+    assert!(
+        !shot(NATIVE_AGENT_TOKEN).await.0.is_success(),
+        "lock banner"
+    );
     fake.state.lock_banner.store(false, Ordering::SeqCst);
-    assert!(shot().await.0.is_success());
+    assert!(shot(NATIVE_AGENT_TOKEN).await.0.is_success());
     server.abort();
 }
 
@@ -2209,6 +2255,88 @@ async fn shared_native_daemon_unifies_privacy_curtain_and_service_ensure_pause_r
 }
 
 #[tokio::test]
+async fn phone_relay_operator_capture_and_hid_leave_the_agent_curtain_up() {
+    let fake = FakeDaemon::start().await;
+    fake.state
+        .screenshot_supported
+        .store(true, Ordering::SeqCst);
+    fake.state.screenshot_secure.store(true, Ordering::SeqCst);
+    fake.state.screenshot_curtain.store(true, Ordering::SeqCst);
+    let backend = Arc::new(fake.backend());
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(NATIVE_UDID, true).await.unwrap();
+    // Same instant, same phone. The secure capture cannot leak to an agent joining it.
+    let (owner, agent) = tokio::join!(
+        biased;
+        service.operator_screenshot(NATIVE_UDID),
+        service.screenshot_png(NATIVE_UDID),
+    );
+    assert_eq!(owner.unwrap().0, FAKE_PNG);
+    assert_eq!(agent.unwrap_err(), PhysicalIosError::ControlDisabled);
+    assert_eq!(fake.calls("screenshot").len(), 2);
+    let curtain = backend.adapter().privacy_curtain();
+    curtain.set_device_curtain(NATIVE_UDID, true);
+    let (png, status) = service.operator_screenshot(NATIVE_UDID).await.unwrap();
+    assert_eq!(status, Some("secure_screen_active"));
+    assert_eq!(png, FAKE_PNG);
+    assert!(matches!(
+        service.open_stream_viewer(NATIVE_UDID, None).await,
+        Err(PhysicalIosError::DevicePaused)
+    ));
+    assert!(
+        service
+            .open_stream_for(NATIVE_UDID, None, InputSource::Operator)
+            .await
+            .is_ok()
+    );
+    *fake.state.lock_state.lock().unwrap() = "locked";
+    let (png, status) = service.operator_screenshot(NATIVE_UDID).await.unwrap();
+    assert_eq!(status, Some("device_locked"));
+    assert_eq!(png, FAKE_PNG);
+    let tap = PhysicalInputCommand::Tap { x: 0.5, y: 0.5 };
+    let _auth = backend.input.auth_fence(NATIVE_UDID).await;
+    assert!(backend.auth_refuses_mutation(NATIVE_UDID));
+    for input in [
+        tap.clone(),
+        PhysicalInputCommand::Swipe {
+            x1: 0.5,
+            y1: 0.9,
+            x2: 0.5,
+            y2: 0.2,
+            duration_ms: 300,
+        },
+        PhysicalInputCommand::KeyPress {
+            key: "7".into(),
+            modifiers: vec![],
+        },
+        PhysicalInputCommand::Button {
+            name: "home".into(),
+        },
+    ] {
+        service
+            .send_operator_input(NATIVE_UDID, input)
+            .await
+            .unwrap();
+    }
+    assert_eq!(fake.input_messages.lock().unwrap().len(), 2);
+    assert_eq!(fake.calls("act").len(), 3);
+    assert!(curtain.is_active(NATIVE_UDID));
+    assert_eq!(
+        service.screenshot_png(NATIVE_UDID).await.unwrap_err(),
+        PhysicalIosError::DevicePaused
+    );
+    // Even a caller using the same owner string has no operator rights on the default path.
+    assert_eq!(
+        service
+            .send_input(NATIVE_UDID, "operator", tap)
+            .await
+            .unwrap_err(),
+        PhysicalIosError::DevicePaused
+    );
+    assert_eq!(fake.input_messages.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn daemon_capture_png_uses_lightweight_screenshot_rpc_and_falls_back_to_observe() {
     let fake = FakeDaemon::start().await;
     let backend = fake.backend();
@@ -2533,7 +2661,7 @@ async fn unconfirmed_lock_state_is_retryable_never_device_locked() {
             "{base}/api/device/physical-ios/{NATIVE_UDID}/screenshot"
         ))
         .header("Origin", "goat2://app")
-        .bearer_auth(NATIVE_OP_TOKEN)
+        .bearer_auth(NATIVE_AGENT_TOKEN)
         .send()
         .await
         .unwrap();
@@ -2996,6 +3124,13 @@ async fn screenshot_lock_state_unknown_banner_with_observation_curtain_returns_l
     cfg.sidecar.attach_existing_socket = true;
     let backend = NativeRustIosBackend::with_config(cfg);
 
+    assert_eq!(
+        backend
+            .daemon_operator_capture(NATIVE_UDID)
+            .await
+            .unwrap_err(),
+        PhysicalIosError::LockStateUnknown
+    );
     assert_eq!(
         backend.daemon_capture_png(NATIVE_UDID).await.unwrap_err(),
         PhysicalIosError::LockStateUnknown

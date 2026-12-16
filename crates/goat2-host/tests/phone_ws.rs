@@ -358,7 +358,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         "http_tunnel",
         "attachments"
     ]);
-    // Live view follows GOAT2_MOBILE_LIVE_VIEW (unset: view-only browser_preview_frames, #4625).
+    // Live view follows GOAT2_MOBILE_LIVE_VIEW (unset: full browser + desktop view and control,
+    // owner mandate 2026-12-16).
     caps.as_array_mut().unwrap().extend(
         goat2_host::ws::phone::mobile_live_view_mode()
             .capabilities()

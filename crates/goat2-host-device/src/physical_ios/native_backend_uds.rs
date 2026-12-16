@@ -75,6 +75,7 @@ pub(crate) fn uds_error(err: Option<UdsError>) -> PhysicalIosError {
         | "privacy_curtain_active"
         | "wait_auth_pending" => PhysicalIosError::ControlDisabled,
         "device_locked" | "secure_screen_active" => PhysicalIosError::DeviceLocked,
+        "lock_state_unknown" => PhysicalIosError::LockStateUnknown,
         "launch_rejected" => PhysicalIosError::LaunchRejected,
         "policy_denied" | "blocked_bundle" => PhysicalIosError::BlockedBundle,
         _ => PhysicalIosError::UpstreamError(format!("{}: {}", err.code, err.message)),
@@ -490,7 +491,7 @@ impl NativeRustIosBackend {
         self.input.auth_blocked(dev_id, self.auth_generation())
     }
 
-    /// No mutation while a wait_auth holds the device or its state is unknown.
+    /// No agent mutation while a wait_auth holds the device or its state is unknown.
     pub(crate) fn auth_refuses_mutation(&self, dev_id: &str) -> bool {
         self.input.auth_in_flight(dev_id) || self.auth_blocked(dev_id)
     }

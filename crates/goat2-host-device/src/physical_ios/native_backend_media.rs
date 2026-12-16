@@ -35,7 +35,7 @@ fn elements_clear_if_present(detail: &Value, required: bool) -> bool {
 /// Privacy flags of a capture answer (`layers`: the top level and its `detail`, when present).
 /// The privacy curtain is GOAT's own pause (`control_disabled`); a secure screen or secure
 /// field is the device saying it shows secrets (`device_locked`); a flag no layer clears is not
-/// known (`lock_state_unknown`). Every outcome but `Ok` withholds the pixels.
+/// known (`lock_state_unknown`). Every outcome but `Ok` withholds agent pixels.
 fn check_capture_flags(layers: &[&Value], elements_required: bool) -> Result<(), PhysicalIosError> {
     let raised = |k: &str| {
         layers
@@ -223,6 +223,7 @@ impl NativeRustIosBackend {
         &self,
         udid: &str,
         format: &'static str,
+        source: super::InputSource,
     ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
         if !matches!(format, "hvcc" | "annexb") {
             return Err(PhysicalIosError::InvalidInput(
@@ -234,7 +235,7 @@ impl NativeRustIosBackend {
             return Err(native_unavailable("live video"));
         };
         let dev_id = self.resolve_device_id(&canonical).await;
-        if self.pixel_epoch(&dev_id).is_none() {
+        if source == super::InputSource::Agent && self.pixel_epoch(&dev_id).is_none() {
             return Err(PhysicalIosError::ControlDisabled);
         }
         Ok(SidecarWsEndpoint {
@@ -286,6 +287,88 @@ impl NativeRustIosBackend {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         })
+    }
+
+    /// Read the OS capture directly for the operator. Do not put it in an agent observation
+    /// or change the shared curtain. A daemon that sends no picture can still report a lock.
+    pub(super) async fn daemon_operator_capture(
+        &self,
+        dev_id: &str,
+    ) -> Result<super::PhysicalScreenshot, PhysicalIosError> {
+        let (shot, lock) = tokio::join!(
+            self.uds_call_optional("screenshot", json!({"deviceId": dev_id}), UDS_CALL_TIMEOUT),
+            self.physical_lock_state(dev_id),
+        );
+        let reply = match shot? {
+            Some(reply) => reply,
+            None => {
+                let receipt = self
+                    .uds_call(
+                        "observe",
+                        json!({
+                            "deviceId": dev_id, "includeImage": true, "includeScreenshot": true,
+                        }),
+                        UDS_CALL_TIMEOUT,
+                    )
+                    .await?;
+                if receipt["verdict"] != "confirmed" {
+                    return Err(match receipt["errorCode"].as_str() {
+                        Some("device_locked" | "secure_screen_active") => {
+                            PhysicalIosError::DeviceLocked
+                        }
+                        Some("lock_state_unknown") => PhysicalIosError::LockStateUnknown,
+                        _ => PhysicalIosError::UpstreamError("observation not confirmed".into()),
+                    });
+                }
+                receipt
+            }
+        };
+        let layers: Vec<_> = std::iter::once(&reply).chain(reply.get("detail")).collect();
+        let status = if layers
+            .iter()
+            .any(|layer| combine_lock_state(layer, lock) == LockStateReport::Locked)
+        {
+            Some("device_locked")
+        } else if layers.iter().any(|layer| {
+            layer["banners"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|b| b == "lock_state_unknown"))
+        }) {
+            // Some daemons raise a curtain when the lock probe fails. Do not claim a lock.
+            Some("secure_state_unknown")
+        } else if self.adapter().privacy_curtain().is_active(dev_id)
+            || layers.iter().any(|layer| {
+                layer["secureScreenDetected"] == true
+                    || layer["privacyCurtainActive"] == true
+                    || layer["hasPasswordField"] == true
+                    || !elements_clear_if_present(layer, false)
+            })
+        {
+            Some("secure_screen_active")
+        } else if check_capture_flags(&layers, false).is_err()
+            || !layers
+                .iter()
+                .any(|layer| combine_lock_state(layer, lock) == LockStateReport::Unlocked)
+        {
+            Some("secure_state_unknown")
+        } else {
+            None
+        };
+        let b64 = layers
+            .iter()
+            .flat_map(|layer| [layer.get("pngBase64"), layer.get("screenshotBase64")])
+            .flatten()
+            .find(|v| !v.is_null());
+        if b64.is_none() {
+            match status {
+                Some("device_locked" | "secure_screen_active") => {
+                    return Err(PhysicalIosError::DeviceLocked);
+                }
+                Some("secure_state_unknown") => return Err(PhysicalIosError::LockStateUnknown),
+                _ => {}
+            }
+        }
+        Ok((decode_png_base64(b64)?, status))
     }
 
     /// Screenshot from the daemon: tries the lightweight `screenshot` RPC concurrently with

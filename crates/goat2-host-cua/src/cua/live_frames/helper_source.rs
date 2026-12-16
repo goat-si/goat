@@ -46,6 +46,7 @@ pub struct HelperFrameSource {
 }
 
 struct RunningHelperFrames {
+    supports_owner_view: bool,
     session_id: u64,
     stdin: tokio::process::ChildStdin,
     child: tokio::process::Child,
@@ -81,6 +82,8 @@ impl RunningHelperFrames {
             "method": "frames",
             "params": {
                 "framesId": stop_frames_id,
+                "ownerView": true,
+                "privateMode": !self.supports_owner_view,
                 "targets": [],
             }
         });
@@ -337,6 +340,7 @@ impl HelperFrameSource {
         });
 
         *guard = Some(RunningHelperFrames {
+            supports_owner_view: features.iter().any(|f| f == "framesOwnerView"),
             session_id,
             stdin,
             child,
@@ -463,7 +467,10 @@ impl FrameCaptureSource for HelperFrameSource {
                 "method": "frames",
                 "params": {
                     "framesId": frames_id,
-                    "privateMode": private_mode,
+                    // Older GOAT 2 helpers ignore ownerView. Keep their title check as well
+                    // as their existing secure-input/blocked-app refusals until upgraded.
+                    "ownerView": true,
+                    "privateMode": !running.supports_owner_view,
                     "targets": targets,
                 }
             });
@@ -547,7 +554,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn helper_source_forwards_explicit_private_mode_env_and_per_request_toggle() {
+    async fn helper_source_requests_owner_view_only_for_live_frames() {
         let dir = tempfile::tempdir().expect("tempdir");
         let ready_file = dir.path().join("ready");
         let env_file = dir.path().join("private_mode_env");
@@ -556,7 +563,7 @@ mod tests {
         let body = format!(
             r#"#!/bin/sh
 printf '%s' "$GOAT2_CUA_PRIVATE_MODE" > "{env_file}"
-printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","captureCheck","sessions","overlayAck"]}}'
+printf '%s\n' '{{"type":"hello","protocol":1,"pid":'"$$"',"bundleId":"si.goat.goat2.dev.computer-use","features":["watch","frames","framesPrivacy","framesOwnerView","captureCheck","sessions","overlayAck"]}}'
 touch "{ready}"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "{log}"
@@ -606,7 +613,7 @@ done
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // Toggle private_mode=true on the same live helper -> RPC sends "privateMode":true.
+        // The agent private-mode setting cannot change an owner-view request.
         source
             .set_targets(2, vec![target], true, sink_tx)
             .await
@@ -619,18 +626,15 @@ done
             "helper must receive explicit GOAT2_CUA_PRIVATE_MODE=0 when disabled"
         );
         let logged = std::fs::read_to_string(&log_file).expect("read log");
-        let lines: Vec<&str> = logged.lines().collect();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("\"framesId\":1") && l.contains("\"privateMode\":false")),
-            "expected framesId 1 with privateMode:false in {logged}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("\"framesId\":2") && l.contains("\"privateMode\":true")),
-            "expected framesId 2 with privateMode:true in {logged}"
-        );
+        for id in [1, 2] {
+            let req = logged
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|v| v["params"]["framesId"] == id)
+                .expect("frames request");
+            assert_eq!(req["method"], "frames");
+            assert_eq!(req["params"]["ownerView"], true);
+            assert_eq!(req["params"]["privateMode"], false);
+        }
     }
 }

@@ -148,8 +148,8 @@ pub enum PhysicalIosError {
     /// The device is busy with another capture or lifecycle step (bounded wait expired).
     /// Retryable; never a statement about the device's lock state.
     DeviceBusy,
-    /// The lock state could not be confirmed (no answer, timeout or no lock field), so pixels
-    /// and input are withheld. Retryable; distinct from a real `device_locked` signal.
+    /// Lock state could not be confirmed. Agent capture and input fail closed. An operator
+    /// may still receive a picture if the device supplied one.
     LockStateUnknown,
     UpstreamError(String),
     /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
@@ -290,11 +290,41 @@ pub struct SidecarWsEndpoint {
     pub bearer_token: String,
     pub wifi_host: Option<String>,
 }
+/// Encoded pixels and optional screen status for the relay.
+pub type PhysicalScreenshot = (Vec<u8>, Option<&'static str>);
+
+/// Set by the authenticated host route. Never deserialized from an input message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    Agent,
+    Operator,
+}
+
 #[async_trait]
 pub trait PhysicalIosBackend: Send + Sync {
     async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError>;
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError>;
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError>;
+    /// The operator receives any pixels the device can supply, with advisory screen status.
+    async fn operator_screenshot(
+        &self,
+        udid: &str,
+    ) -> Result<PhysicalScreenshot, PhysicalIosError> {
+        let png = self.screenshot_png(udid).await?;
+        let status = match self.foreground_state(udid).await {
+            Ok(fg) if !fg.locked => None,
+            Ok(_) | Err(PhysicalIosError::DeviceLocked) => Some("device_locked"),
+            Err(_) => Some("secure_state_unknown"),
+        };
+        Ok((png, status))
+    }
+    async fn input_foreground(
+        &self,
+        udid: &str,
+        _source: InputSource,
+    ) -> Result<ForegroundState, PhysicalIosError> {
+        self.foreground_state(udid).await
+    }
     async fn observe(
         &self,
         udid: &str,
@@ -325,6 +355,28 @@ pub trait PhysicalIosBackend: Send + Sync {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError>;
+    async fn send_input_for(
+        &self,
+        udid: &str,
+        command: PhysicalInputCommand,
+        control_epoch: u64,
+        orientation: Orientation,
+        _source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
+        self.send_input(udid, command, control_epoch, orientation)
+            .await
+    }
+    async fn send_live_touch_for(
+        &self,
+        udid: &str,
+        event: PhysicalLiveTouchEvent,
+        control_epoch: u64,
+        orientation: Orientation,
+        _source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
+        self.send_live_touch(udid, event, control_epoch, orientation)
+            .await
+    }
     /// Low-latency 60Hz interactive touch phase (`touchBegin`/`touchMove`/`touchEnd`/`touchCancel`).
     ///
     /// Legacy backends that do not override live touch synthesize a tap on `TouchEnd` and
@@ -375,6 +427,13 @@ pub trait PhysicalIosBackend: Send + Sync {
     fn seal_shutdown(&self) {}
     async fn stop_sidecar(&self) -> Result<(), PhysicalIosError>;
     async fn stream_ws_endpoint(&self, udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError>;
+    async fn operator_stream_endpoint(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        self.stream_ws_endpoint_for_format(udid, format).await
+    }
     /// Sidecar `/stream.hevc` endpoint for a normalized wire format (`hvcc`, `annexb`, `mjpeg`).
     /// Backends that only speak the default format refuse the others instead of silently
     /// serving hvcc to a client that asked for something else.
@@ -432,6 +491,7 @@ fn prefer_usb(devices: Vec<PhysicalDeviceInfo>) -> Vec<PhysicalDeviceInfo> {
     out
 }
 struct LiveTouchAuth<'a> {
+    source: InputSource,
     owner: &'a str,
     conn_id: u64,
     start_agent_epoch: u64,
@@ -439,6 +499,7 @@ struct LiveTouchAuth<'a> {
 }
 #[derive(Debug, Clone)]
 struct ActiveLiveTouch {
+    source: InputSource,
     conn_id: u64,
     owner: String,
     control_epoch: u64,
@@ -453,6 +514,7 @@ pub struct PhysicalIosService {
     locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     screenshot_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     screenshots: screenshot_flight::ScreenshotFlights,
+    operator_screenshots: screenshot_flight::ScreenshotFlights,
     idle: IdleReclaimer,
     leases: StdMutex<ControlLockTable>,
     observations: StdMutex<HashMap<String, ObserveResult>>,
@@ -487,6 +549,7 @@ impl PhysicalIosService {
             locks: StdMutex::new(HashMap::new()),
             screenshot_locks: StdMutex::new(HashMap::new()),
             screenshots: screenshot_flight::ScreenshotFlights::default(),
+            operator_screenshots: screenshot_flight::ScreenshotFlights::default(),
             idle: IdleReclaimer::new(config),
             leases: StdMutex::new(ControlLockTable::default()),
             observations: StdMutex::new(HashMap::new()),
@@ -519,11 +582,20 @@ impl PhysicalIosService {
             .clone()
     }
     fn ensure(&self, id: &str, control: bool) -> Result<(), PhysicalIosError> {
+        self.ensure_for(id, control, InputSource::Agent)
+    }
+    fn ensure_for(
+        &self,
+        id: &str,
+        control: bool,
+        source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(PhysicalIosError::SidecarUnavailable("shutting down".into()));
         }
         let p = self.device_policy(id);
-        if p.paused || self.backend.is_privacy_curtain_active(id) {
+        if p.paused || (source == InputSource::Agent && self.backend.is_privacy_curtain_active(id))
+        {
             return Err(PhysicalIosError::DevicePaused);
         }
         if control && !p.allow_control {
@@ -709,26 +781,49 @@ impl PhysicalIosService {
         }
         Ok(devices)
     }
+    pub(crate) async fn operator_screenshot(
+        &self,
+        id: &str,
+    ) -> Result<PhysicalScreenshot, PhysicalIosError> {
+        self.capture(id, InputSource::Operator).await
+    }
     pub async fn screenshot_png(&self, id: &str) -> Result<Vec<u8>, PhysicalIosError> {
+        self.capture(id, InputSource::Agent)
+            .await
+            .map(|(png, _)| png)
+    }
+    async fn capture(
+        &self,
+        id: &str,
+        source: InputSource,
+    ) -> Result<PhysicalScreenshot, PhysicalIosError> {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
-        self.ensure(&id, false)?;
+        self.ensure_for(&id, false, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
-        // Concurrent callers share one bounded capture (see `screenshot_flight`); the capture
-        // still excludes an image observe of the same device through its screenshot lock.
-        let png = self
-            .screenshots
+        // Serialize on the same device lock, but never share operator pixels with agent waiters.
+        let flights = match source {
+            InputSource::Agent => &self.screenshots,
+            InputSource::Operator => &self.operator_screenshots,
+        };
+        let shot = flights
             .run(&id, || async {
                 let lock = self.screenshot_lock(&id);
                 let _guard = lock.lock().await;
-                self.ensure(&id, false)?;
-                self.backend.screenshot_png(&id).await
+                self.ensure_for(&id, false, source)?;
+                match source {
+                    InputSource::Agent => self
+                        .backend
+                        .screenshot_png(&id)
+                        .await
+                        .map(|png| (png, None)),
+                    InputSource::Operator => self.backend.operator_screenshot(&id).await,
+                }
             })
             .await?;
-        // A pause or control change while the shared capture ran withholds its pixels here.
-        self.ensure(&id, false)?;
-        Ok(png)
+        self.ensure_for(&id, false, source)?;
+        Ok(shot)
     }
     pub async fn observe(
         &self,
@@ -906,6 +1001,37 @@ impl PhysicalIosService {
         self.execute_action_at(id, owner, request, Instant::now())
             .await
     }
+    /// A lock-only refusal supplies no foreground hints. Operators may still try HID.
+    /// All other failures and all agent refusals propagate.
+    async fn input_foreground(
+        &self,
+        id: &str,
+        source: InputSource,
+    ) -> Result<Option<ForegroundState>, PhysicalIosError> {
+        match self.backend.input_foreground(id, source).await {
+            Err(PhysicalIosError::DeviceLocked | PhysicalIosError::LockStateUnknown)
+                if source == InputSource::Operator =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+    pub(crate) async fn operator_action(
+        &self,
+        id: &str,
+        request: PhysicalActionRequest,
+    ) -> Result<PhysicalActionResult, PhysicalIosError> {
+        self.execute_action_at_epoch(
+            id,
+            "operator",
+            request,
+            Instant::now(),
+            self.agent_revocation_epoch(),
+            InputSource::Operator,
+        )
+        .await
+    }
     pub(crate) async fn execute_action_with_agent_epoch(
         &self,
         id: &str,
@@ -913,8 +1039,15 @@ impl PhysicalIosService {
         request: PhysicalActionRequest,
         agent_epoch: u64,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
-        self.execute_action_at_epoch(id, owner, request, Instant::now(), agent_epoch)
-            .await
+        self.execute_action_at_epoch(
+            id,
+            owner,
+            request,
+            Instant::now(),
+            agent_epoch,
+            InputSource::Agent,
+        )
+        .await
     }
     /// The device can change foreground after the check and before the HID event; the device-side race cannot be eliminated here.
     pub async fn execute_action_at(
@@ -925,8 +1058,15 @@ impl PhysicalIosService {
         now: Instant,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
         let start_agent_epoch = self.agent_revocation_epoch.load(Ordering::Acquire);
-        self.execute_action_at_epoch(id, owner, request, now, start_agent_epoch)
-            .await
+        self.execute_action_at_epoch(
+            id,
+            owner,
+            request,
+            now,
+            start_agent_epoch,
+            InputSource::Agent,
+        )
+        .await
     }
     async fn execute_action_at_epoch(
         &self,
@@ -935,12 +1075,13 @@ impl PhysicalIosService {
         request: PhysicalActionRequest,
         now: Instant,
         start_agent_epoch: u64,
+        source: InputSource,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         let start_epoch = self.control_epoch(&id);
-        self.ensure(&id, true)?;
+        self.ensure_for(&id, true, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, now);
         let lock = self.lock(&id);
@@ -955,7 +1096,7 @@ impl PhysicalIosService {
                 PhysicalIosError::ControlDisabled
             });
         }
-        self.ensure(&id, true)?;
+        self.ensure_for(&id, true, source)?;
         self.leases.lock().unwrap().verify_holder_at(
             &id,
             owner,
@@ -982,7 +1123,7 @@ impl PhysicalIosService {
                 orientation,
             )
         };
-        let fg = self.backend.foreground_state(&id).await?;
+        let fg = self.input_foreground(&id, source).await?;
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         // Re-check revocation & control epoch AFTER awaiting foreground_state so a concurrent
         // pause() or set_control_mode(false) aborts before any HID event can be injected.
@@ -993,35 +1134,35 @@ impl PhysicalIosService {
                 PhysicalIosError::ControlDisabled
             });
         }
-        self.ensure(&id, true)?;
+        self.ensure_for(&id, true, source)?;
         self.leases.lock().unwrap().verify_holder_at(
             &id,
             owner,
             request.control_lease_id.as_deref(),
             now,
         )?;
-        if fg.locked {
+        if source == InputSource::Agent && fg.as_ref().is_some_and(|f| f.locked) {
             return Err(PhysicalIosError::DeviceLocked);
         }
         // Always fail closed on incoming calls (never caller-disableable).
-        if fg.incoming_call_detected {
+        if fg.as_ref().is_some_and(|f| f.incoming_call_detected) {
             return Err(PhysicalIosError::IncomingCallActive);
         }
         // Sensitive-app blocking is opt-in (default false for hands-free execution); when enabled,
         // enforce blocked-bundle refusal on reported foreground bundles and app launches.
         if self.block_sensitive_apps()
-            && let Some(bundle) = fg.bundle_id.as_deref()
+            && let Some(bundle) = fg.as_ref().and_then(|f| f.bundle_id.as_deref())
             && is_bundle_blocked(bundle, &self.extra_blocked)
         {
             return Err(PhysicalIosError::BlockedBundle);
         }
         let mut banner_dismissed = false;
         if request.banner_guard
-            && fg.top_banner_detected
+            && fg.as_ref().is_some_and(|f| f.top_banner_detected)
             && matches!(&command,PhysicalInputCommand::Tap{y,..} if is_top_banner_tap(*y))
         {
             self.backend
-                .send_input(
+                .send_input_for(
                     &id,
                     PhysicalInputCommand::Swipe {
                         x1: 0.5,
@@ -1032,6 +1173,7 @@ impl PhysicalIosService {
                     },
                     start_epoch,
                     Orientation::Portrait,
+                    source,
                 )
                 .await?;
             banner_dismissed = true;
@@ -1043,7 +1185,7 @@ impl PhysicalIosService {
                     PhysicalIosError::ControlDisabled
                 });
             }
-            self.ensure(&id, true)?;
+            self.ensure_for(&id, true, source)?;
         }
         self.ensure_agent_not_revoked(owner, start_agent_epoch)?;
         let text_strategy = if let PhysicalInputCommand::TypeText { text, strategy } = &mut command
@@ -1071,7 +1213,7 @@ impl PhysicalIosService {
             }
             other => {
                 self.backend
-                    .send_input(&id, other, start_epoch, orientation)
+                    .send_input_for(&id, other, start_epoch, orientation, source)
                     .await?
             }
         };
@@ -1113,6 +1255,7 @@ impl PhysicalIosService {
         self.send_live_touch_for_connection_at_epoch(
             id,
             LiveTouchAuth {
+                source: InputSource::Agent,
                 owner,
                 conn_id: 0,
                 start_agent_epoch,
@@ -1123,13 +1266,13 @@ impl PhysicalIosService {
         )
         .await
     }
-    pub(crate) async fn send_live_touch_with_agent_epoch(
+    pub(crate) async fn send_socket_touch(
         &self,
         id: &str,
         owner: &str,
         event: PhysicalLiveTouchEvent,
         agent_epoch: u64,
-        control_lease_id: Option<&str>,
+        source: InputSource,
         conn_id: u64,
     ) -> Result<(), PhysicalIosError> {
         self.send_live_touch_for_connection_at_epoch(
@@ -1138,7 +1281,8 @@ impl PhysicalIosService {
                 owner,
                 conn_id,
                 start_agent_epoch: agent_epoch,
-                control_lease_id,
+                control_lease_id: None,
+                source,
             },
             event,
             Instant::now(),
@@ -1158,6 +1302,7 @@ impl PhysicalIosService {
         self.send_live_touch_for_connection_at_epoch(
             id,
             LiveTouchAuth {
+                source: InputSource::Agent,
                 owner,
                 conn_id: 0,
                 start_agent_epoch,
@@ -1176,6 +1321,7 @@ impl PhysicalIosService {
         now: Instant,
     ) -> Result<(), PhysicalIosError> {
         let LiveTouchAuth {
+            source,
             owner,
             conn_id,
             start_agent_epoch,
@@ -1186,7 +1332,7 @@ impl PhysicalIosService {
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
         let start_epoch = self.control_epoch(&id);
-        self.ensure(&id, true)?;
+        self.ensure_for(&id, true, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, now);
         let lock = self.lock(&id);
@@ -1199,7 +1345,7 @@ impl PhysicalIosService {
                 PhysicalIosError::ControlDisabled
             });
         }
-        self.ensure(&id, true)?;
+        self.ensure_for(&id, true, source)?;
         self.leases
             .lock()
             .unwrap()
@@ -1228,7 +1374,7 @@ impl PhysicalIosService {
                     .unwrap_or(Orientation::Portrait);
                 // Always perform a fresh foreground check at TouchBegin (zero stale bypass window),
                 // while TouchMove/TouchEnd/TouchCancel remain strictly O(1) with zero AX/foreground calls.
-                let fg = match self.backend.foreground_state(&id).await {
+                let fg = match self.input_foreground(&id, source).await {
                     Ok(fg) => fg,
                     Err(err) => {
                         if err == PhysicalIosError::LockStateUnknown {
@@ -1245,21 +1391,21 @@ impl PhysicalIosService {
                         PhysicalIosError::ControlDisabled
                     });
                 }
-                self.ensure(&id, true)?;
+                self.ensure_for(&id, true, source)?;
                 self.leases
                     .lock()
                     .unwrap()
                     .verify_holder_at(&id, owner, control_lease_id, now)?;
-                if fg.locked {
+                if source == InputSource::Agent && fg.as_ref().is_some_and(|f| f.locked) {
                     self.clear_active_live_touches_for_device(&id);
                     return Err(PhysicalIosError::DeviceLocked);
                 }
-                if fg.incoming_call_detected {
+                if fg.as_ref().is_some_and(|f| f.incoming_call_detected) {
                     self.clear_active_live_touches_for_device(&id);
                     return Err(PhysicalIosError::IncomingCallActive);
                 }
                 if self.block_sensitive_apps()
-                    && let Some(bundle) = fg.bundle_id.as_deref()
+                    && let Some(bundle) = fg.as_ref().and_then(|f| f.bundle_id.as_deref())
                     && is_bundle_blocked(bundle, &self.extra_blocked)
                 {
                     self.clear_active_live_touches_for_device(&id);
@@ -1270,6 +1416,7 @@ impl PhysicalIosService {
                 self.active_live_touches.lock().unwrap().insert(
                     (id.clone(), contact_id),
                     ActiveLiveTouch {
+                        source,
                         conn_id,
                         owner: owner.to_owned(),
                         control_epoch: start_epoch,
@@ -1278,7 +1425,7 @@ impl PhysicalIosService {
                 );
                 if let Err(err) = self
                     .backend
-                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .send_live_touch_for(&id, event, start_epoch, effective_orientation, source)
                     .await
                 {
                     let mut active = self.active_live_touches.lock().unwrap();
@@ -1322,7 +1469,7 @@ impl PhysicalIosService {
                 }
                 let effective_orientation = orientation.unwrap_or(active.orientation);
                 self.backend
-                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .send_live_touch_for(&id, event, start_epoch, effective_orientation, source)
                     .await?;
                 self.idle.record_activity_at(&id, now);
                 Ok(())
@@ -1358,7 +1505,7 @@ impl PhysicalIosService {
                 }
                 let effective_orientation = orientation.unwrap_or(active.orientation);
                 self.backend
-                    .send_live_touch(&id, event, start_epoch, effective_orientation)
+                    .send_live_touch_for(&id, event, start_epoch, effective_orientation, source)
                     .await?;
                 {
                     let mut touches = self.active_live_touches.lock().unwrap();
@@ -1401,7 +1548,7 @@ impl PhysicalIosService {
                     return Err(PhysicalIosError::ControlLockHeld);
                 }
                 self.backend
-                    .send_live_touch(&id, event, start_epoch, active.orientation)
+                    .send_live_touch_for(&id, event, start_epoch, active.orientation, source)
                     .await?;
                 {
                     let mut touches = self.active_live_touches.lock().unwrap();
@@ -1428,7 +1575,7 @@ impl PhysicalIosService {
         };
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
-        let to_cancel: Vec<(u8, u64, Orientation)> = {
+        let to_cancel: Vec<_> = {
             let mut active = self.active_live_touches.lock().unwrap();
             let keys: Vec<(String, u8)> = active
                 .iter()
@@ -1436,25 +1583,22 @@ impl PhysicalIosService {
                 .map(|(k, _)| k.clone())
                 .collect();
             keys.into_iter()
-                .filter_map(|k| {
-                    active
-                        .remove(&k)
-                        .map(|entry| (k.1, entry.control_epoch, entry.orientation))
-                })
+                .filter_map(|k| active.remove(&k).map(|entry| (k.1, entry)))
                 .collect()
         };
         if to_cancel.is_empty() || self.shutting_down.load(Ordering::Acquire) {
             return;
         }
         let mut any_cancel_failed = false;
-        for (contact_id, epoch, orientation) in to_cancel {
+        for (contact_id, entry) in to_cancel {
             if self
                 .backend
-                .send_live_touch(
+                .send_live_touch_for(
                     &id,
                     PhysicalLiveTouchEvent::TouchCancel { contact_id },
-                    epoch,
-                    orientation,
+                    entry.control_epoch,
+                    entry.orientation,
+                    entry.source,
                 )
                 .await
                 .is_err()
@@ -1472,22 +1616,28 @@ impl PhysicalIosService {
         owner: &str,
         command: PhysicalInputCommand,
     ) -> Result<PhysicalActionResult, PhysicalIosError> {
-        self.execute_action(
-            id,
-            owner,
-            PhysicalActionRequest {
-                command,
-                expected_observation_id: None,
-                control_lease_id: None,
-                call_guard: true,
-                banner_guard: true,
-                observe_after: false,
-                settle_before_observe: false,
-                observe_options: None,
-                orientation: None,
-            },
-        )
-        .await
+        self.execute_action(id, owner, Self::input_request(command))
+            .await
+    }
+    pub(crate) async fn send_operator_input(
+        &self,
+        id: &str,
+        command: PhysicalInputCommand,
+    ) -> Result<PhysicalActionResult, PhysicalIosError> {
+        self.operator_action(id, Self::input_request(command)).await
+    }
+    fn input_request(command: PhysicalInputCommand) -> PhysicalActionRequest {
+        PhysicalActionRequest {
+            command,
+            expected_observation_id: None,
+            control_lease_id: None,
+            call_guard: true,
+            banner_guard: true,
+            observe_after: false,
+            settle_before_observe: false,
+            observe_options: None,
+            orientation: None,
+        }
     }
     pub async fn launch_app(
         &self,
@@ -1620,13 +1770,22 @@ impl PhysicalIosService {
         id: &str,
         format: Option<&str>,
     ) -> Result<(SidecarWsEndpoint, ViewerGuard), PhysicalIosError> {
+        self.open_stream_for(id, format, InputSource::Agent).await
+    }
+    /// Only the authenticated operator and media ticket route can open an uncurtained viewer.
+    async fn open_stream_for(
+        &self,
+        id: &str,
+        format: Option<&str>,
+        source: InputSource,
+    ) -> Result<(SidecarWsEndpoint, ViewerGuard), PhysicalIosError> {
         let format = normalize_stream_format(format)?;
         let _activity = self.activity_gate.read().await;
         let id = validate_udid(id)?;
-        self.ensure(&id, false)?;
+        self.ensure_for(&id, false, source)?;
         let lock = self.lock(&id);
         let _guard = lock.lock().await;
-        self.ensure(&id, false)?;
+        self.ensure_for(&id, false, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
         let devices = self.list_devices_inner().await?;
@@ -1639,11 +1798,15 @@ impl PhysicalIosService {
         {
             return Err(PhysicalIosError::UnsupportedIosVersion);
         }
-        let endpoint = self
-            .backend
-            .stream_ws_endpoint_for_format(&id, format)
-            .await?;
-        self.ensure(&id, false)?;
+        let endpoint = match source {
+            InputSource::Agent => {
+                self.backend
+                    .stream_ws_endpoint_for_format(&id, format)
+                    .await?
+            }
+            InputSource::Operator => self.backend.operator_stream_endpoint(&id, format).await?,
+        };
+        self.ensure_for(&id, false, source)?;
         let viewer = self.idle.acquire_viewer_at(&id, Instant::now());
         // The control lock is not needed for keep-awake, and holding it across that device call
         // would stall input and pause for its duration.

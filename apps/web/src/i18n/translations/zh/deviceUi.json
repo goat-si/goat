@@ -77,7 +77,7 @@
   "deviceUi.rotate": "旋转设备",
   "deviceUi.running": "运行中",
   "deviceUi.screenshot": "保存截图",
-  "deviceUi.secureScreenHidden": "屏幕已隐藏：设备已锁定或正在显示受保护的内容。设备重新接受输入后会恢复显示。",
+  "deviceUi.secureScreenStatus": "受保护的屏幕",
   "deviceUi.sensorBusy": "设备媒体传感器正忙。请重置串流后重试。",
   "deviceUi.showHere": "在此显示",
   "deviceUi.small": "小",

@@ -646,8 +646,8 @@ macro_rules! client_frame_machines {
                 event: crate::LiveViewInputEvent,
             },
             /// Open a new browser tab or navigate the active browser tab for a thread from an
-            /// interactive live-view surface (desktop remote browser panel or hosted web; never
-            /// exposed to MCP/agents or paired phones).
+            /// interactive live-view surface (desktop remote browser panel, hosted web or a paired
+            /// phone; never exposed to MCP/agents).
             LiveViewNavigate {
                 #[serde(deserialize_with = "client_frame_id")]
                 #[schemars(length(min = 1, max = 256))]

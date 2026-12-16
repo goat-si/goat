@@ -5,9 +5,10 @@
 //! - Structurally unreachable from MCP / `screen_run` / agent tools; invoked only by paired human
 //!   UI / phone / authorized peer `/mesh/panel_stream` handlers via `LiveFramesHub`.
 //! - Rule 1 & Rule 2: every takeover and every input re-checks computer-use enabled, not emergency
-//!   stopped, not screen-locked, not paused, no secure input, not plan mode, app explicitly
-//!   admitted (never GOAT, credential managers, System Settings, denied/revoked, or private-mode
-//!   windows), and targets ONLY the exact bound `(pid, window_id)` with `coordinate_space: "window_points"`.
+//!   stopped, not screen-locked, not paused, not plan mode, and app admission excluding GOAT,
+//!   the driver and denied/revoked apps. Secure input and private titles do not block the owner.
+//!   Input targets ONLY the exact bound `(pid, window_id)` with `coordinate_space: "window_points"`.
+//!   The underlying driver can still refuse input. Its session is shared with the agent.
 //! - Rule 3: agents calling `CuaAppEngine` are blocked with `user_in_control` while a paired person
 //!   holds a live-view control lease on that thread or app process.
 //! - Rule 4: local desktop keyboard/pointer input (`ScreenPause`) ALWAYS wins and synchronously
@@ -324,7 +325,7 @@ pub trait DesktopLiveControlProvider: Send + Sync {
     ) -> Result<AdmittedDesktopTarget, LiveViewControlError>;
 
     /// Synchronous gate re-check run immediately before committing a takeover lease so any
-    /// concurrent stop/pause/lock/secure-input/revocation/target-change fails closed (TOCTOU fence).
+    /// concurrent stop/pause/lock/revocation/target-change fails closed (TOCTOU fence).
     fn verify_sync_gates(
         &self,
         thread_id: &ThreadId,
@@ -345,7 +346,7 @@ pub trait DesktopLiveControlProvider: Send + Sync {
         args: Value,
     ) -> Result<(), LiveViewControlError>;
 
-    /// Checks whether `(x, y)` in logical window points hits an editable (non-password) AX field
+    /// Checks whether `(x, y)` in logical window points hits an editable AX field
     /// from the window's latest observation.
     async fn probe_editable(
         &self,
@@ -430,7 +431,7 @@ impl DesktopLiveControl {
                 ));
             }
             // Fail closed if any host/CUA gate changed while `take_control` was awaiting
-            // (`stop`, `pause`, `lock`, `secure_input`, revocation, or turn end).
+            // (`stop`, `pause`, `lock`, revocation, or turn end).
             self.provider.verify_sync_gates(thread_id, &target)?;
             if self.state.signal.generation() != gen_before {
                 return Err(LiveViewControlError::new(
@@ -554,7 +555,9 @@ impl DesktopLiveControl {
         // Re-validate Rules 1 & 2 before dispatching ANY input; revoke immediately if invalidated.
         let live_target = match self.provider.resolve_admitted_target(thread_id).await {
             Ok(target)
-                if target.pid == bound_target.pid && target.window_id == bound_target.window_id =>
+                if target.pid == bound_target.pid
+                    && target.window_id == bound_target.window_id
+                    && target.app_key == bound_target.app_key =>
             {
                 target
             }

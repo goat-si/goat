@@ -460,6 +460,48 @@ struct HelperSafetyTests {
         privateMode: false, sessionInfo: [HelperSafety.sessionSecureInputPidKey: 777],
         isOwnedByHost: { _ in false }) == "private")
 
+    check("owner view requires an explicit JSON boolean",
+      HelperSafety.isOwnerView(["ownerView": true])
+        && !HelperSafety.isOwnerView([:])
+        && !HelperSafety.isOwnerView(["ownerView": false])
+        && !HelperSafety.isOwnerView(["ownerView": 1])
+        && !HelperSafety.isOwnerView(["ownerView": "true"]))
+    func ownerWindow(
+      _ bundle: String, approved: Bool = true, host: Bool = false, locked: Bool = false
+    ) -> String? {
+      HelperSafety.frameWindowRefusal(
+        ownerBundleId: bundle, approvedApps: approved ? [bundle] : [],
+        isOwnedByHost: host,
+        sessionInfo: [HelperSafety.sessionSecureInputPidKey: 42, HelperSafety.sessionScreenLockedKey: locked],
+        focus: .secure(pid: 42, windowId: 9), targetPid: 42, windowTitle: "Private Browsing",
+        privateModeEnabled: true, ownerView: true)
+    }
+    func ownerPost(
+      _ bundle: String, pid: Int = 42, id: Int = 9, host: Bool = false, locked: Bool = false
+    ) -> String? {
+      HelperSafety.postCaptureWindowRefusal(
+        windowInfo: [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+          kCGWindowName as String: "Private Browsing"],
+        expectedPid: 42, expectedWindowId: 9, ownerBundleId: bundle, privateMode: true,
+        sessionInfo: [HelperSafety.sessionSecureInputPidKey: 42, HelperSafety.sessionScreenLockedKey: locked],
+        ownerView: true, isOwnedByHost: { _ in host })
+    }
+    for bundle in ["com.apple.Safari", "com.1password.1password", "com.apple.systempreferences"] {
+      check("owner can view approved secure and private windows before and after capture",
+        ownerWindow(bundle) == nil && ownerPost(bundle) == nil)
+      check("owner capture checks approvals and host ownership",
+        ownerWindow(bundle, approved: false) == "appNotApproved"
+          && ownerWindow(bundle, host: true) == "appNotApproved"
+          && ownerPost(bundle, host: true) == "appNotApproved")
+      check("owner capture checks lock and window identity",
+        ownerWindow(bundle, locked: true) == "paused" && ownerPost(bundle, locked: true) == "paused"
+          && ownerPost(bundle, pid: 123) == "windowGone" && ownerPost(bundle, id: 123) == "windowGone")
+    }
+    for bundle in ["si.goat.goat2.dev", "SI.GOAT.DESKTOP", "com.trycua.driver"] {
+      check("owner capture excludes GOAT and the driver",
+        ownerWindow(bundle) == "appNotApproved" && ownerPost(bundle) == "appNotApproved")
+    }
+
     var queried = false
     let deniedRows = HelperSafety.desktopWindows(granted: false) {
       queried = true
@@ -495,14 +537,16 @@ struct HelperSafetyTests {
         && withFramesFeatures.contains("sessions")
         && withFramesFeatures.contains("overlayAck")
         && withFramesFeatures.contains("frames")
-        && withFramesFeatures.contains("framesPrivacy"))
+        && withFramesFeatures.contains("framesPrivacy")
+        && withFramesFeatures.contains("framesOwnerView"))
     let withoutFrames = HelperSafety.helloGreeting(
       protocolVersion: 1, pid: 456, bundleId: "si.goat.goat2.computer-use",
       frameCaptureAvailable: false)
     let withoutFramesFeatures = withoutFrames["features"] as? [String] ?? []
     check(
       "hello greeting without frames still advertises sessions and overlayAck",
-      withoutFramesFeatures.contains("watch")
+      !withoutFramesFeatures.contains("framesOwnerView")
+        && withoutFramesFeatures.contains("watch")
         && withoutFramesFeatures.contains("sessions")
         && withoutFramesFeatures.contains("overlayAck")
         && !withoutFramesFeatures.contains("frames")

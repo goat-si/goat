@@ -7,9 +7,12 @@ fn frame(value: serde_json::Value) -> ClientFrame {
 }
 
 #[test]
-fn switch_values_parse_with_browser_view_default_and_fail_closed() {
-    assert_eq!(MobileLiveView::parse(None), MobileLiveView::BrowserView);
-    assert_eq!(MobileLiveView::parse(Some("")), MobileLiveView::BrowserView);
+fn switch_values_parse_with_full_default_and_fail_closed() {
+    // Owner mandate 2026-12-16: a paired phone is the owner's own device and sees and controls
+    // everything by default; the switch only narrows it.
+    assert_eq!(MobileLiveView::parse(None), MobileLiveView::Full);
+    assert_eq!(MobileLiveView::parse(Some("")), MobileLiveView::Full);
+    assert_eq!(MobileLiveView::parse(Some("  ")), MobileLiveView::Full);
     assert_eq!(
         MobileLiveView::parse(Some("browser")),
         MobileLiveView::BrowserView
@@ -31,17 +34,8 @@ fn switch_values_parse_with_browser_view_default_and_fail_closed() {
 }
 
 #[test]
-fn default_mode_lets_phones_watch_browser_tabs_only() {
+fn default_mode_lets_paired_phones_watch_and_control_browser_and_desktop() {
     let services = PhoneServices::default();
-    let caps = phone_mesh_hello_for_mode(&services, MobileLiveView::BrowserView).capabilities;
-    assert!(caps.contains(&"browser_preview_frames".to_owned()));
-    for absent in [
-        "preview_frames",
-        "live_view_control",
-        "desktop_live_view_control",
-    ] {
-        assert!(!caps.contains(&absent.to_owned()), "{absent}");
-    }
     let browser = frame(
         json!({"type": "subscribe_preview_frames", "subId": "s1", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
     );
@@ -53,32 +47,6 @@ fn default_mode_lets_phones_watch_browser_tabs_only() {
     let take = frame(
         json!({"type": "live_view_take_control", "reqId": "r1", "clientRequestId": "c1", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
     );
-    let mode = MobileLiveView::BrowserView;
-    assert!(mode.admits(&browser));
-    assert!(!mode.admits(&desktop));
-    assert!(
-        !mode.admits(&unspecified),
-        "an unspecified surface means desktop"
-    );
-    assert!(!mode.admits(&take));
-    assert!(MobileLiveView::Full.admits(&desktop) && MobileLiveView::Full.admits(&take));
-    assert!(!MobileLiveView::Off.admits(&browser));
-    assert!(
-        phone_mesh_hello_for_mode(&services, MobileLiveView::Off)
-            .capabilities
-            .iter()
-            .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
-    );
-
-    // Paired phones (account_verified=false) are ALWAYS refused live_view_navigate (Rule 6),
-    // even under MobileLiveView::Full.
-    let nav = frame(json!({
-        "type": "live_view_navigate",
-        "reqId": "r-nav",
-        "clientRequestId": "c-nav",
-        "threadId": "t-1",
-        "url": "https://example.com"
-    }));
     let take_desktop = frame(json!({
         "type": "live_view_take_control",
         "reqId": "r-d",
@@ -86,17 +54,108 @@ fn default_mode_lets_phones_watch_browser_tabs_only() {
         "threadId": "t-1",
         "surface": "desktop"
     }));
-    assert!(!MobileLiveView::Full.admits(&nav));
-    assert!(!MobileLiveView::Full.admits_for_client(&nav, false));
-    assert!(!MobileLiveView::BrowserView.admits_for_client(&take, false));
+    let release_desktop = frame(json!({
+        "type": "live_view_release_control",
+        "reqId": "r-rd",
+        "clientRequestId": "c-rd",
+        "threadId": "t-1",
+        "surface": "desktop"
+    }));
+    let input_desktop = frame(json!({
+        "type": "live_view_input",
+        "reqId": "r-id",
+        "threadId": "t-1",
+        "surface": "desktop",
+        "event": {"type": "text", "text": "hunter2"}
+    }));
+    let input_browser = frame(json!({
+        "type": "live_view_input",
+        "reqId": "r-ib",
+        "threadId": "t-1",
+        "surface": "browser",
+        "tabId": "tab-1",
+        "event": {"type": "text", "text": "hunter2"}
+    }));
+    let nav = frame(json!({
+        "type": "live_view_navigate",
+        "reqId": "r-nav",
+        "clientRequestId": "c-nav",
+        "threadId": "t-1",
+        "url": "https://example.com"
+    }));
+    let live_view_frames = [
+        &browser,
+        &desktop,
+        &unspecified,
+        &take,
+        &take_desktop,
+        &release_desktop,
+        &input_desktop,
+        &input_browser,
+        &nav,
+    ];
 
-    // Account-verified hosted web under BrowserView is admitted for browser control & navigate,
-    // NOT desktop CUA, and Off still blocks everything.
-    assert!(MobileLiveView::BrowserView.admits_for_client(&nav, true));
-    assert!(MobileLiveView::BrowserView.admits_for_client(&take, true));
-    assert!(!MobileLiveView::BrowserView.admits_for_client(&take_desktop, true));
-    assert!(!MobileLiveView::Off.admits_for_client(&nav, true));
-    assert!(!MobileLiveView::Off.admits_for_client(&take, true));
+    // The default (switch unset) is Full: every live-view frame is admitted for a paired phone,
+    // desktop (computer use) frames, takeover, input and browser navigation included.
+    let default_mode = MobileLiveView::parse(None);
+    assert_eq!(default_mode, MobileLiveView::Full);
+    for f in live_view_frames {
+        assert!(default_mode.admits(f), "default must admit {f:?}");
+    }
+    let caps = phone_mesh_hello_for_mode(&services, default_mode).capabilities;
+    for cap in [
+        "preview_frames",
+        "browser_preview_frames",
+        "live_view_control",
+        "desktop_live_view_control",
+    ] {
+        assert!(caps.contains(&cap.to_owned()), "default must advertise {cap}");
+    }
+
+    // GOAT2_MOBILE_LIVE_VIEW=browser: browser view, control and navigation; no desktop.
+    let browser_only = MobileLiveView::parse(Some("browser"));
+    for f in [&browser, &take, &input_browser, &nav] {
+        assert!(browser_only.admits(f), "browser mode must admit {f:?}");
+    }
+    for f in [&desktop, &unspecified, &take_desktop, &release_desktop, &input_desktop] {
+        assert!(!browser_only.admits(f), "browser mode must refuse {f:?}");
+    }
+    let caps = phone_mesh_hello_for_mode(&services, browser_only).capabilities;
+    assert!(caps.contains(&"browser_preview_frames".to_owned()));
+    assert!(caps.contains(&"live_view_control".to_owned()));
+    assert!(!caps.contains(&"preview_frames".to_owned()));
+    assert!(!caps.contains(&"desktop_live_view_control".to_owned()));
+
+    // GOAT2_MOBILE_LIVE_VIEW=0 still turns phone live view off entirely.
+    let off = MobileLiveView::parse(Some("0"));
+    assert_eq!(off, MobileLiveView::Off);
+    for f in live_view_frames {
+        assert!(!off.admits(f), "off must refuse {f:?}");
+    }
+    assert!(
+        phone_mesh_hello_for_mode(&services, off)
+            .capabilities
+            .iter()
+            .all(|cap| !cap.contains("preview") && !cap.contains("live_view"))
+    );
+
+    // Frames that are not live view are untouched by the switch.
+    let presence = frame(json!({
+        "type": "set_client_presence",
+        "seq": 1,
+        "deviceKind": "mobile",
+        "focused": true,
+        "visible": true,
+        "voiceActive": false,
+        "bannersDeliverable": true
+    }));
+    assert!(off.admits(&presence));
+
+    // Takeover, input and navigation still need orchestration:operate on top of admission.
+    for f in [&take_desktop, &input_desktop, &nav] {
+        assert!(!phone_frame_allowed_for_scopes(f, &["orchestration:read"]), "{f:?}");
+        assert!(phone_frame_allowed_for_scopes(f, &["orchestration:operate"]), "{f:?}");
+    }
 }
 
 #[test]

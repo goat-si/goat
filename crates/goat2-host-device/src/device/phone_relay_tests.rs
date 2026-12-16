@@ -159,3 +159,53 @@ fn releases_are_the_lifts_and_key_ups_of_every_hub_protocol() {
         assert!(is_release(messages.last().unwrap()), "{messages:?}");
     }
 }
+
+async fn secure_android() -> (
+    Arc<DeviceService>,
+    Arc<super::super::test_support::FakeDeviceHost>,
+    tempfile::TempDir,
+) {
+    use super::super::test_support::{
+        FakeDeviceHost, FakeHubDevice, enable_device_support, real_png,
+    };
+    let fake = FakeDeviceHost::with_android(vec![
+        FakeHubDevice::android("emulator-5554", "Pixel").booted(),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let service =
+        DeviceService::with_host(dir.path().to_path_buf(), "ui-token".into(), fake.clone());
+    enable_device_support(&service, false).await;
+    service.set_android_adb_probe_for_test(Arc::new(|_, read| match read {
+        AndroidRead::Windows => Some(PLAIN.replace("SPLIT_TOUCH", "FLAG_SECURE").into_bytes()),
+        AndroidRead::Screencap => Some(real_png(40, 80, "")),
+        AndroidRead::HardwareSerial => None,
+    }));
+    (service, fake, dir)
+}
+
+#[tokio::test]
+async fn secure_android_frame_keeps_os_pixels_and_reports_secure_status() {
+    let (service, _fake, _dir) = secure_android().await;
+    let reply = service
+        .relay_phone_frame(None, "emulator-5554")
+        .await
+        .unwrap();
+    assert!(reply.secure_screen);
+    assert_eq!(reply.reason.as_deref(), Some("secure_screen_active"));
+    let frame = reply.frame.expect("owner receives the OS capture");
+    assert_eq!((frame.width, frame.height), (40, 80));
+    service.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn secure_android_input_reaches_the_hub() {
+    let (service, fake, _dir) = secure_android().await;
+    let tap = PhoneRelayInput::Tap { x: 5000, y: 5000 };
+    let reply = service
+        .relay_phone_input(None, "emulator-5554", &tap)
+        .await
+        .unwrap();
+    assert_eq!(reply["accepted"], true);
+    assert_eq!(fake.hub().log().ws_inputs.len(), 2);
+    service.shutdown_all().await;
+}

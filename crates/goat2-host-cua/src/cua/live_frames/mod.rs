@@ -6,9 +6,9 @@
 //!
 //! A window is captured ONLY while at least one viewer is subscribed and its `FrameGate` is open:
 //! computer use enabled, thread active (with live CUA activity/lease matching Esc), not
-//! emergency-stopped/paused/screen-locked, no secure input active, window not excluded by
-//! `DisplayMaskPolicy` or private-browsing title, and (under strict guards) app in the thread's
-//! explicit approved set. Every arriving frame is re-checked against the live gate, active
+//! emergency-stopped/paused/screen-locked, and the non-host window matches the thread's app
+//! approval. These frames serve authenticated human viewers. Agent privacy signals do not
+//! blank the owner's view. Every arriving frame is re-checked against the live gate, active
 //! `framesId`, synchronous `LiveStateSignal` generation fence, size/width/JPEG bounds (`480px`,
 //! `256 KiB`), and `pace()` cadence (`>= 500ms`) before fan-out through each viewer's 1-slot
 //! latest-only watch channel.
@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use super::manifest::app_key;
-use super::private_mode::{CapturePrivacyVerdict, DisplayMaskPolicy, evaluate_capture_privacy};
+use super::private_mode::DisplayMaskPolicy;
 
 /// Periodic safety reconcile while viewers are watching (v1 `DesktopFrames.ts:53`).
 pub(super) const RECONCILE_MS: u64 = 5_000;
@@ -78,6 +78,7 @@ pub struct LiveControlSnapshot {
     pub emergency_stopped: bool,
     pub session_locked: bool,
     pub paused: bool,
+    /// Agent privacy state retained for snapshot consumers. Neither flag gates owner frames.
     pub secure_input_active: bool,
     pub private_mode_enabled: bool,
     /// When `Some`, strict app allowlist enforced by host and passed to helper `target.apps`.
@@ -184,16 +185,41 @@ impl PreviewFrameWatch {
     }
 }
 
-/// Pure gate decision (port of v1 `DesktopFrames.ts:98-123` + GOAT 2 `private_mode.rs`).
+/// The dedicated owner capture session never shares the agent driver's display mask.
+/// The driver's environment contract accepts bundle and PID lists only.
+static OWNER_MASK: std::sync::LazyLock<DisplayMaskPolicy> =
+    std::sync::LazyLock::new(|| DisplayMaskPolicy {
+        allowed_pids: Vec::new(),
+        excluded_bundle_ids: super::manifest::GOAT_EXCLUDED_BUNDLE_IDS
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect(),
+        redact_rects: Vec::new(),
+        private_mode_enabled: false,
+    });
+
+impl LiveTargetInfo {
+    /// Reuse the manifest's protected-app opt-in, which always excludes GOAT, the driver
+    /// and web-app shims. Check both names even when the bundle is the approval key.
+    pub(super) fn owner_target_allowed(&self) -> bool {
+        let app = super::manifest::ListedApp {
+            bundle_id: self.bundle_id.clone(),
+            executable: Some(self.app_id.clone()),
+            ..Default::default()
+        };
+        self.pid != 0
+            && self.pid != std::process::id()
+            && !super::manifest::requestable_apps(&[app], &[], true).is_empty()
+    }
+}
+
+/// Owner frames honor PID scope and app approval independently of the agent's display mask.
 pub fn frame_gate(snap: &LiveControlSnapshot, mask: &DisplayMaskPolicy) -> FrameGate {
     if !snap.enabled || !snap.run_active {
         return FrameGate::Closed(PreviewFrameNoPicture::Stopped);
     }
     if snap.emergency_stopped || snap.session_locked || snap.paused {
         return FrameGate::Closed(PreviewFrameNoPicture::Paused);
-    }
-    if snap.secure_input_active {
-        return FrameGate::Closed(PreviewFrameNoPicture::Private);
     }
     if !snap.frames_supported {
         return FrameGate::Closed(PreviewFrameNoPicture::Unsupported);
@@ -204,31 +230,10 @@ pub fn frame_gate(snap: &LiveControlSnapshot, mask: &DisplayMaskPolicy) -> Frame
     if target.pid == 0 {
         return FrameGate::Closed(PreviewFrameNoPicture::WindowUnknown);
     }
-    if target.pid == std::process::id()
-        || super::approvals::is_excluded(&target.app_id)
-        || target
-            .bundle_id
-            .as_deref()
-            .is_some_and(super::approvals::is_excluded)
+    if !target.owner_target_allowed()
+        || (!mask.allowed_pids.is_empty() && !mask.allowed_pids.contains(&target.pid))
     {
         return FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved);
-    }
-    let effective_bundle = target.bundle_id.as_deref().or(Some(target.app_id.as_str()));
-    match evaluate_capture_privacy(
-        mask,
-        u64::from(target.pid),
-        effective_bundle,
-        target.window_title.as_deref(),
-        snap.secure_input_active,
-    ) {
-        CapturePrivacyVerdict::Allowed => {}
-        CapturePrivacyVerdict::Refused {
-            code: "privateMode",
-            ..
-        } => return FrameGate::Closed(PreviewFrameNoPicture::Private),
-        CapturePrivacyVerdict::Refused { .. } => {
-            return FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved);
-        }
     }
     if let Some(apps) = snap.approved_apps.as_ref() {
         let candidate = target.bundle_id.as_deref().unwrap_or(&target.app_id);

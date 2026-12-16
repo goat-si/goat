@@ -844,7 +844,7 @@ describe("deviceStreamSessionAtom direct GPU sink and idle reclamation", () => {
 });
 
 describe("deviceStreamSessionAtom secure screen (M13)", () => {
-  it("clears the canvas the moment the device reports a locked or protected screen and draws no frame until it is clear", () => {
+  it("keeps drawing owner frames through secure-screen reports and reconnects", () => {
     streamMock.sink = null;
     streamMock.callbacks = null;
     const drawImage = vi.fn();
@@ -875,19 +875,18 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
       expect(drawImage).toHaveBeenCalledTimes(1);
       expect(registry.get(atom).state.secureScreen).toBe(false);
 
-      // The refusal arrives: the canvas bitmap is reset in the same call, before any render.
+      // An input refusal must not reset the canvas.
       const widthSet = vi.spyOn(session.canvas, "width", "set");
       (streamMock.callbacks as { onInputConnected?: (connected: boolean, detail?: string) => void } | null)?.onInputConnected?.(true, "secure_screen_active");
-      expect(widthSet).toHaveBeenCalled();
+      expect(widthSet).not.toHaveBeenCalled();
       expect(registry.get(atom).state.secureScreen).toBe(true);
 
-      // Frames that keep arriving are dropped, not drawn.
+      // Frames continue to reach the canvas and its listeners.
       expect((streamMock.sink as DeviceFrameSink | null)?.present(fakeFrame, 1080, 2400)).toBe(true);
-      expect(drawImage).toHaveBeenCalledTimes(1);
-      expect(frameListener).toHaveBeenCalledTimes(1);
+      expect(drawImage).toHaveBeenCalledTimes(2);
+      expect(frameListener).toHaveBeenCalledTimes(2);
 
-      // Nothing on this path says the device accepted input, so neither a drop nor a reconnect reveals the screen
-      // (the physical iOS test covers the acceptance that ends the latch).
+      // The status survives a reconnect without interrupting video.
       (streamMock.callbacks as { onInputConnected?: (connected: boolean, detail?: string) => void } | null)?.onInputConnected?.(false);
       expect(registry.get(atom).state.secureScreen).toBe(true);
       (streamMock.callbacks as { onInputConnected?: (connected: boolean, detail?: string) => void } | null)?.onInputConnected?.(true, "device_locked");
@@ -895,7 +894,7 @@ describe("deviceStreamSessionAtom secure screen (M13)", () => {
       (streamMock.callbacks as { onInputConnected?: (connected: boolean, detail?: string) => void } | null)?.onInputConnected?.(true);
       expect(registry.get(atom).state.secureScreen).toBe(true);
       expect((streamMock.sink as DeviceFrameSink | null)?.present(fakeFrame, 1080, 2400)).toBe(true);
-      expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(drawImage).toHaveBeenCalledTimes(3);
       unsub();
     } finally {
       getContextSpy.mockRestore();

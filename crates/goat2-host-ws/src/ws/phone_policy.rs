@@ -355,7 +355,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. }
-        // Allowed when GOAT2_MOBILE_LIVE_VIEW is enabled: paired-person live-view takeover & input
+        // Paired-person live-view takeover, input and browser navigation (MobileLiveView admits
+        // them by default; GOAT2_MOBILE_LIVE_VIEW and remoteLiveAccess narrow it)
         | ClientFrame::LiveViewTakeControl { .. }
         | ClientFrame::LiveViewReleaseControl { .. }
         | ClientFrame::LiveViewInput { .. }

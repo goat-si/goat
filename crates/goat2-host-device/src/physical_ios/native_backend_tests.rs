@@ -23,7 +23,7 @@ use super::*;
 
 pub(super) const NATIVE_UDID: &str = "00008140-001A2B3C4D5E6F7A";
 pub(super) const NATIVE_OP_TOKEN: &str = "native-operator-bearer-token-32b";
-const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
+pub(super) const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
 
 struct ContractPhoneDriver {
     descriptor: DeviceDescriptor,

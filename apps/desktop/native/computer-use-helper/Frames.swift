@@ -1,12 +1,9 @@
 // Live pictures of single windows for GOAT's desktop computer use sessions (#1370).
 //
-// The host names the windows to capture; the server decides those (apps/server/src/preview/
-// DesktopFrames.ts) and checks every frame again, so this file only refuses what it can see
-// itself: no Screen Recording grant, a window that is gone or belongs to another app, an app the
-// control did not approve, a window of GOAT's own, or a secure text field focused in the window's
-// app. Each capture is one window on its own (SCContentFilter(desktopIndependentWindow:)), so
-// GOAT's windows and the agent cursor overlay never appear behind or over it; a window GOAT owns
-// is refused outright, whatever the control approved (#1321).
+// Every request checks Screen Recording, session lock, app approval and the window owner.
+// The host can request owner view on this stream for a human viewer. Older requests retain
+// secure-field, private-title and protected-app checks. Capturing a single SCWindow leaves
+// overlays out of the picture. GOAT and its driver remain excluded to prevent feedback.
 
 import AppKit
 import CoreGraphics
@@ -28,6 +25,7 @@ var frameCaptureAvailable: Bool {
 
 struct FrameTarget {
   let key: String
+  let ownerView: Bool
   // Kept as sent and compared widened: a value past pid_t or CGWindowID matches no window
   // (windowGone) instead of trapping on a narrowing conversion.
   let pid: Int
@@ -37,7 +35,7 @@ struct FrameTarget {
   let maxWidth: Int
   let intervalMs: Int
 
-  init?(_ object: [String: Any]) {
+  init?(_ object: [String: Any], ownerView: Bool) {
     guard let key = object["key"] as? String, !key.isEmpty,
       let pid = object["pid"] as? Int, pid > 0,
       // Window 0 is valid on the wire and simply matches no window: windowGone, not a bad request.
@@ -47,6 +45,7 @@ struct FrameTarget {
     else { return nil }
     if let apps = object["apps"], !(apps is [String]) { return nil }
     self.key = key
+    self.ownerView = ownerView
     self.pid = pid
     self.windowId = windowId
     self.apps = object["apps"] as? [String]
@@ -129,8 +128,9 @@ final class FrameCapture {
       let list = params["targets"] as? [[String: Any]]
     else { throw HelperError(code: "bad_request", message: "frames needs a framesId and targets.") }
     let privateMode = params["privateMode"] as? Bool
+    let ownerView = HelperSafety.isOwnerView(params)
     let targets = try list.map { object -> FrameTarget in
-      guard let target = FrameTarget(object) else {
+      guard let target = FrameTarget(object, ownerView: ownerView) else {
         throw HelperError(code: "bad_request", message: "A frames target is malformed.")
       }
       return target
@@ -175,14 +175,13 @@ final class FrameCapture {
     let targetBundleId =
       NSRunningApplication(processIdentifier: pid_t(clamping: target.pid))?.bundleIdentifier
     if goatOwns(pid: target.pid, bundleId: targetBundleId)
-      || HelperSafety.isBlockedApp(
-        bundleId: targetBundleId,
-        extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+      || HelperSafety.frameAppBlocked(targetBundleId, ownerView: target.ownerView)
     {
       return unavailable(target, "appNotApproved", framesId: framesId)
     }
-    // Screen lock and OS secure event input always refuse capture regardless of privateModeEnabled.
-    if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: currentSessionInfo()) {
+    if let sessionRefusal = HelperSafety.frameSessionRefusal(
+      sessionInfo: currentSessionInfo(), ownerView: target.ownerView)
+    {
       return unavailable(target, sessionRefusal, framesId: framesId)
     }
     if !CGPreflightScreenCaptureAccess() {
@@ -217,10 +216,10 @@ final class FrameCapture {
           approvedApps: target.apps,
           isOwnedByHost: self.goatOwns(pid: target.pid, bundleId: owner.bundleIdentifier),
           sessionInfo: self.currentSessionInfo(),
-          focus: focusedSecureField(),
+          focus: target.ownerView ? .none : focusedSecureField(),
           targetPid: target.pid,
           windowTitle: window.title,
-          privateModeEnabled: self.privateModeEnabled)
+          privateModeEnabled: self.privateModeEnabled, ownerView: target.ownerView)
         {
           self.busy.remove(target.key)
           return self.unavailable(target, refusal, framesId: framesId)
@@ -234,11 +233,9 @@ final class FrameCapture {
     HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
   }
 
-  /// A confirmed secure text field focused in the target app or active OS session secure input
-  /// always refuses capture (matching Rust `evaluate_capture_privacy`). When private mode is
-  /// enabled, private browsing titles also refuse capture. Unreadable AX focus (`.unknown`) never
-  /// falsely blocks live frames.
+  /// Preserve the original privacy checks for requests without explicit owner view.
   private func isPrivate(_ target: FrameTarget, title: String? = nil, bundleId: String? = nil) -> Bool {
+    if target.ownerView { return false }
     if HelperSafety.sessionSecureInputPid(currentSessionInfo()) != nil { return true }
     if HelperSafety.isPrivate(focusedSecureField(), targetPid: target.pid) { return true }
     guard privateModeEnabled else { return false }
@@ -258,9 +255,9 @@ final class FrameCapture {
         // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
         guard self.framesId == framesId, self.targetsByKey[target.key] != nil else { return }
         self.busy.remove(target.key)
-        // Re-check session lock, OS secure input, focused secret field, blocked apps, and window
-        // ownership after capture so any mid-capture privacy transition drops the frame.
-        if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: self.currentSessionInfo()) {
+        // Re-check the request's policy and window identity after the asynchronous capture.
+        if let sessionRefusal = HelperSafety.frameSessionRefusal(
+          sessionInfo: self.currentSessionInfo(), ownerView: target.ownerView) {
           return self.unavailable(target, sessionRefusal, framesId: framesId)
         }
         if self.isPrivate(target, title: window.title, bundleId: bundleId) {
@@ -292,6 +289,7 @@ final class FrameCapture {
       ownerBundleId: bundleId,
       privateMode: self.privateModeEnabled,
       sessionInfo: self.currentSessionInfo(),
+      ownerView: target.ownerView,
       isOwnedByHost: { ownerPid in
         self.goatOwns(pid: ownerPid, bundleId: nil)
       })

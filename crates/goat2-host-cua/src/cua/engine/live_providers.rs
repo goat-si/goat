@@ -158,13 +158,6 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use is paused while the screen is in use on the desktop.",
             ));
         }
-        let secure_input = engine.is_secure_input_active();
-        if secure_input {
-            return Err(LiveViewControlError::new(
-                "private",
-                "Sensitive content is hidden in live view.",
-            ));
-        }
         if !cfg!(test) && !crate::cua::status::serves() && !engine.has_configured_driver() {
             return Err(LiveViewControlError::new(
                 "not_supported",
@@ -191,51 +184,11 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "No admitted desktop app window is bound to this thread.",
             ));
         };
-        if target.pid == 0 || target.pid == std::process::id() {
+        if !target.owner_target_allowed() {
             return Err(LiveViewControlError::new(
                 "not_allowed",
                 "This app cannot be controlled in live view.",
             ));
-        }
-        if crate::cua::approvals::is_excluded(&target.app_id)
-            || target
-                .bundle_id
-                .as_deref()
-                .is_some_and(crate::cua::approvals::is_excluded)
-        {
-            return Err(LiveViewControlError::new(
-                "not_allowed",
-                "GOAT never controls this app.",
-            ));
-        }
-        let effective_bundle = target.bundle_id.as_deref().or(Some(target.app_id.as_str()));
-        let mask = crate::cua::private_mode::DisplayMaskPolicy::default_security(
-            is_private_mode_enabled_from_env(),
-        )
-        .with_allowed_pids([target.pid]);
-        match crate::cua::private_mode::evaluate_capture_privacy(
-            &mask,
-            u64::from(target.pid),
-            effective_bundle,
-            target.window_title.as_deref(),
-            secure_input,
-        ) {
-            crate::cua::private_mode::CapturePrivacyVerdict::Allowed => {}
-            crate::cua::private_mode::CapturePrivacyVerdict::Refused {
-                code: "privateMode",
-                ..
-            } => {
-                return Err(LiveViewControlError::new(
-                    "private",
-                    "Sensitive content is hidden in live view.",
-                ));
-            }
-            crate::cua::private_mode::CapturePrivacyVerdict::Refused { .. } => {
-                return Err(LiveViewControlError::new(
-                    "not_allowed",
-                    "This app is excluded from live view.",
-                ));
-            }
         }
         let driver_app_id = target
             .bundle_id
@@ -347,13 +300,6 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use is paused.",
             ));
         }
-        let secure_input = engine.is_secure_input_active();
-        if secure_input {
-            return Err(LiveViewControlError::new(
-                "private",
-                "Sensitive content is hidden in live view.",
-            ));
-        }
         if !engine.activity_handle().is_thread_active(thread_id) {
             return Err(LiveViewControlError::new(
                 "stopped",
@@ -390,33 +336,14 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "The admitted desktop window is no longer bound to this thread.",
             ));
         };
-        let effective_bundle = live_info
-            .bundle_id
-            .as_deref()
-            .or(Some(live_info.app_id.as_str()));
-        let mask = crate::cua::private_mode::DisplayMaskPolicy::default_security(
-            is_private_mode_enabled_from_env(),
-        )
-        .with_allowed_pids([live_info.pid]);
-        match crate::cua::private_mode::evaluate_capture_privacy(
-            &mask,
-            u64::from(live_info.pid),
-            effective_bundle,
-            live_info.window_title.as_deref(),
-            secure_input,
-        ) {
-            crate::cua::private_mode::CapturePrivacyVerdict::Allowed => Ok(()),
-            crate::cua::private_mode::CapturePrivacyVerdict::Refused {
-                code: "privateMode",
-                ..
-            } => Err(LiveViewControlError::new(
-                "private",
-                "Sensitive content is hidden in live view.",
-            )),
-            crate::cua::private_mode::CapturePrivacyVerdict::Refused { .. } => Err(
-                LiveViewControlError::new("not_allowed", "This app is excluded from live view."),
-            ),
+        let live_key = app_key(live_info.bundle_id.as_deref().unwrap_or(&live_info.app_id));
+        if !live_info.owner_target_allowed() || live_key != target.app_key {
+            return Err(LiveViewControlError::new(
+                "not_allowed",
+                "The controlled window no longer belongs to the admitted app.",
+            ));
         }
+        Ok(())
     }
 
     async fn ensure_input_monitor_armed(&self) {
@@ -702,27 +629,15 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             return false;
         };
         let (abs_x, abs_y) = (basis.x + x, basis.y + y);
-        let mut found_editable = false;
-        for (token, placed) in frames.iter() {
+        // This is only a keyboard hint for the person holding the lease. It returns no
+        // field contents and leaves the agent's AX redaction and input guards untouched.
+        frames.iter().any(|(token, placed)| {
             let rect = placed.frame;
-            if abs_x >= rect.x
+            abs_x >= rect.x
                 && abs_x <= rect.x + rect.w
                 && abs_y >= rect.y
                 && abs_y <= rect.y + rect.h
-                && let Some(elem) = elements.get(token)
-            {
-                // Fail closed if ANY containing element at this point is a secure text field,
-                // even when nested inside a broader editable container.
-                if elem.role.eq_ignore_ascii_case("AXSecureTextField")
-                    || elem.subrole.eq_ignore_ascii_case("AXSecureTextField")
-                {
-                    return false;
-                }
-                if elem.editable {
-                    found_editable = true;
-                }
-            }
-        }
-        found_editable
+                && elements.get(token).is_some_and(|elem| elem.editable)
+        })
     }
 }

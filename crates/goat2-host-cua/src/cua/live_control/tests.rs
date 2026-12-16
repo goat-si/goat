@@ -389,7 +389,7 @@ async fn admission_revocation_mid_control_revokes_lease_and_blocks_input() {
         .await
         .unwrap();
 
-    // Simulate window entering private mode / app revoked
+    // A provider refusal must still cancel the lease before dispatch.
     *provider.target.lock().unwrap() = Err(LiveViewControlError::new(
         "private",
         "Sensitive content is hidden in live view.",
@@ -406,6 +406,41 @@ async fn admission_revocation_mid_control_revokes_lease_and_blocks_input() {
         .unwrap_err();
     assert_eq!(err.code, "private");
     assert!(revoked.load(Ordering::SeqCst));
+    assert!(!state.has_thread_lease(&tid));
+    assert!(provider.dispatched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn control_lease_does_not_follow_reused_window_ids_to_a_different_app() {
+    let state = DesktopLiveControlState::new(LiveStateSignal::new());
+    let provider = FakeProvider::with_target(sample_target());
+    let control = DesktopLiveControl::new(state.clone(), provider.clone());
+    let tid = ThreadId::new("thr_reused_window");
+    control
+        .take_control(
+            20,
+            ControlAlive::from(Arc::new(AtomicBool::new(true))),
+            &tid,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+    *provider.target.lock().unwrap() = Ok(AdmittedDesktopTarget {
+        app_key: "com.apple.notes".into(),
+        driver_app_id: "com.apple.Notes".into(),
+        ..sample_target()
+    });
+    let err = control
+        .send_input(
+            20,
+            &tid,
+            LiveViewInputEvent::Text {
+                text: LiveViewInputText::new("test").unwrap(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "not_available");
     assert!(!state.has_thread_lease(&tid));
     assert!(provider.dispatched.lock().unwrap().is_empty());
 }

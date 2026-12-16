@@ -297,6 +297,24 @@ enum HelperSafety {
     }
   }
 
+  /// Only the service-mode frames RPC can opt in. JSON numbers also bridge to Bool in Swift.
+  static func isOwnerView(_ params: [String: Any]) -> Bool {
+    guard let flag = params["ownerView"] as? NSNumber,
+      CFGetTypeID(flag) == CFBooleanGetTypeID()
+    else { return false }
+    return flag.boolValue
+  }
+
+  /// Host identity and driver exclusions remain in force even when the viewer is the owner.
+  static func frameAppBlocked(_ bundleId: String?, ownerView: Bool) -> Bool {
+    if ownerView {
+      let id = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+      return id == "com.trycua.driver" || id == "si.goat.desktop" || id.hasPrefix("si.goat.desktop.")
+        || id == "si.goat.goat2" || id.hasPrefix("si.goat.goat2.")
+    }
+    return isBlockedApp(bundleId: bundleId, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+  }
+
   static func postCaptureWindowRefusal(
     windowInfo: [String: Any]?,
     expectedPid: Int,
@@ -304,15 +322,13 @@ enum HelperSafety {
     ownerBundleId: String? = nil,
     privateMode: Bool = !privateModeDisabled,
     sessionInfo: [String: Any]? = nil,
+    ownerView: Bool = false,
     isOwnedByHost: (Int) -> Bool
   ) -> String? {
-    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo) {
+    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo, ownerView: ownerView) {
       return sessionRefusal
     }
-    if isBlockedApp(
-      bundleId: ownerBundleId,
-      extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
-    {
+    if frameAppBlocked(ownerBundleId, ownerView: ownerView) {
       return "appNotApproved"
     }
     guard let windowInfo else { return "windowGone" }
@@ -329,7 +345,7 @@ enum HelperSafety {
     else { return "windowGone" }
     if isOwnedByHost(ownerPid) { return "appNotApproved" }
     guard ownerPid == expectedPid else { return "windowGone" }
-    if privateMode,
+    if !ownerView, privateMode,
       isPrivateBrowsingTitle(windowInfo[kCGWindowName as String] as? String, bundleId: ownerBundleId)
     {
       return "private"
@@ -337,19 +353,14 @@ enum HelperSafety {
     return nil
   }
 
-  /// Unconditional session-level frame capture refusal (enforced regardless of `privateModeEnabled`).
-  /// Screen lock refuses as `"paused"`; OS secure event input (`kCGSSessionSecureInputPID`) from
-  /// any process refuses as `"private"`, matching Rust `live_frames::frame_gate`.
-  static func frameSessionRefusal(sessionInfo: [String: Any]?) -> String? {
+  /// Locked sessions always pause capture. Older hosts retain the secure-input refusal.
+  static func frameSessionRefusal(sessionInfo: [String: Any]?, ownerView: Bool = false) -> String? {
     if isScreenLocked(sessionInfo) { return "paused" }
-    if sessionSecureInputPid(sessionInfo) != nil { return "private" }
+    if !ownerView, sessionSecureInputPid(sessionInfo) != nil { return "private" }
     return nil
   }
 
-  /// Pure pre-capture / window-lookup refusal gate for `Frames.swift`.
-  /// Host-owned windows, blocked apps (`DisplayMaskPolicy.defaultExcludedBundleIds`), unapproved
-  /// apps, screen lock, OS secure event input, and focused secure fields are ALL enforced
-  /// unconditionally regardless of `privateModeEnabled`.
+  /// The owner still needs the exact approved, non-host window and an unlocked session.
   static func frameWindowRefusal(
     ownerBundleId: String?,
     approvedApps: [String]?,
@@ -358,21 +369,19 @@ enum HelperSafety {
     focus: FocusedSecureField,
     targetPid: Int,
     windowTitle: String?,
-    privateModeEnabled: Bool
+    privateModeEnabled: Bool,
+    ownerView: Bool = false
   ) -> String? {
-    if isOwnedByHost
-      || isBlockedApp(
-        bundleId: ownerBundleId,
-        extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
-    {
+    if isOwnedByHost || frameAppBlocked(ownerBundleId, ownerView: ownerView) {
       return "appNotApproved"
     }
     if !isApprovedApp(bundleId: ownerBundleId ?? "", approvedApps: approvedApps) {
       return "appNotApproved"
     }
-    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo) {
+    if let sessionRefusal = frameSessionRefusal(sessionInfo: sessionInfo, ownerView: ownerView) {
       return sessionRefusal
     }
+    if ownerView { return nil }
     if isPrivate(focus, targetPid: targetPid) {
       return "private"
     }
@@ -393,7 +402,7 @@ enum HelperSafety {
   ) -> [String] {
     var list =
       (frameCaptureAvailable
-        ? ["watch", "frames", "framesPrivacy", "captureCheck"]
+        ? ["watch", "frames", "framesPrivacy", "framesOwnerView", "captureCheck"]
         : ["watch"])
       + ["sessions", "overlayAck"]
     if nativeRecordingAvailable {

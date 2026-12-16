@@ -49,8 +49,8 @@ pub(crate) struct DaemonInputChannels {
     auth_in_flight: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
-/// One wait_auth's hold on a device: serializes waits and, for as long as it lives, refuses every
-/// mutation on the device (the begin may still be applied). Moves into detached cleanup and drops
+/// One wait_auth's hold on a device: serializes waits and refuses agent mutations
+/// on the device (the begin may still be applied). Moves into detached cleanup and drops
 /// only after the challenge is proven settled or the device is marked unknown.
 pub(crate) struct AuthFence {
     _gate: tokio::sync::OwnedMutexGuard<()>,

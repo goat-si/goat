@@ -2459,7 +2459,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone\nrelay, `ui_remote_settings.devices.phone_relay/1`). The answer is a [PhoneRelayFrame]: a\nphysical iPhone or an Android device sends no pixels while it shows a lock or secure screen,\nor while that cannot be ruled out. The iOS Simulator has no lock or secure-screen signal; its\npicture is sent as the local Device tab shows it.",
+          "description": "One latest picture of a device on that machine, for the remote Device tab (Pen 2 phone\nrelay, `ui_remote_settings.devices.phone_relay/1`). [PhoneRelayFrame] carries the picture\nthe OS provides to the person, including any OS-imposed blanking of protected layers.",
           "properties": {
             "deviceId": {
               "maxLength": 256,
@@ -2487,7 +2487,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).\nEach input is complete on its own (a tap is down and up), so nothing stays pressed between\nrequests. Refused with `device_locked` / `secure_screen_active` while the device is locked\nor shows a secure screen (physical iPhones and Android); Android input is also refused with\n`secure_state_unknown` when that cannot be read. The iOS Simulator reports no lock or\nsecure-screen state, so its pictures and input are not gated on one.",
+          "description": "One input to a device on that machine from a person's remote Device tab (Pen 2 phone relay).\nEach input is complete on its own (a tap is down and up), so nothing stays pressed between\nrequests. A person with live control can send input on locked and protected screens.\nThe device itself may decline the input.",
           "properties": {
             "deviceId": {
               "maxLength": 256,
@@ -9793,7 +9793,7 @@
       "type": "object"
     },
     {
-      "description": "Open a new browser tab or navigate the active browser tab for a thread from an\ninteractive live-view surface (desktop remote browser panel or hosted web; never\nexposed to MCP/agents or paired phones).",
+      "description": "Open a new browser tab or navigate the active browser tab for a thread from an\ninteractive live-view surface (desktop remote browser panel, hosted web or a paired\nphone; never exposed to MCP/agents).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,

@@ -207,7 +207,6 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     (status === "streaming" || retainingFrame) &&
     activeVisible &&
     presentation === "phone" &&
-    !secureScreen &&
     !phoneUnavailable &&
     !mjpegUrl &&
     !props.axOverlay &&
@@ -660,10 +659,10 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           <div
             ref={mountCanvas}
             data-device-media=""
-            className={cn("absolute top-0 left-0", mjpegUrl && "hidden", secureScreen && "invisible")}
+            className={cn("absolute top-0 left-0", mjpegUrl && "hidden")}
             style={mediaStyle}
           />
-          {activeVisible && access && mjpegUrl && !secureScreen ? (
+          {activeVisible && access && mjpegUrl ? (
             <img
               key={mjpegGeneration}
               ref={attachMjpegImage}
@@ -759,10 +758,10 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           <div
             data-device-secure-banner=""
             role="status"
-            className="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
+            className="pointer-events-none absolute right-0 top-0 p-2"
           >
-            <span className="max-w-64 rounded-md bg-background/85 px-2 py-1 text-center text-xs text-muted-foreground">
-              {t("deviceUi.secureScreenHidden")}
+            <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
+              {t("deviceUi.secureScreenStatus")}
             </span>
           </div>
         ) : null}

@@ -17,7 +17,6 @@ use goat2_host_screen::screen::live_control::{
 use tokio::sync::{Notify, mpsc};
 
 use super::super::live_control::DesktopLiveControl;
-use super::super::private_mode::DisplayMaskPolicy;
 use super::{
     CaptureTarget, FrameCaptureSource, FrameGate, HelperFrameMessage, LiveControlProvider,
     PreviewFrameWatch, RECONCILE_MS, RETRY_MS, ViewerAsk, admit_frame, frame_gate, pace,
@@ -158,7 +157,6 @@ struct HubState {
     viewers: HashMap<u64, ViewerEntry>,
     active_frames_id: u64,
     active_targets: Vec<CaptureTarget>,
-    active_private_mode: bool,
     frame_seq: HashMap<String, u64>,
     next_frame_at: HashMap<String, u64>,
     last_helper_unavailable: HashMap<String, PreviewFrameNoPicture>,
@@ -182,7 +180,6 @@ enum SourceCommand {
     Apply {
         frames_id: u64,
         targets: Vec<CaptureTarget>,
-        private_mode: bool,
     },
     Stop {
         frames_id: u64,

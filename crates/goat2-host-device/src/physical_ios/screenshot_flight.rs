@@ -1,4 +1,4 @@
-//! One shared in-flight screenshot per device.
+//! One shared in-flight screenshot per device and audience. Operators and agents use separate maps.
 //!
 //! The sidebar, the picture-in-picture preview and agents poll `/screenshot` for the same
 //! phone. Each capture is a daemon round trip of up to several seconds, so letting every request
@@ -26,7 +26,7 @@ pub(super) const SCREENSHOT_CAPTURE_TIMEOUT: Duration = Duration::from_secs(9);
 /// Callers that may wait on one device's capture at once; more answer `device_busy` at once.
 pub(super) const MAX_SCREENSHOT_WAITERS: usize = 8;
 
-type Shared = Result<Arc<Vec<u8>>, PhysicalIosError>;
+type Shared = Result<Arc<super::PhysicalScreenshot>, PhysicalIosError>;
 
 struct Flight {
     rx: watch::Receiver<Option<Shared>>,
@@ -100,10 +100,10 @@ impl ScreenshotFlights {
         &self,
         id: &str,
         capture: F,
-    ) -> Result<Vec<u8>, PhysicalIosError>
+    ) -> Result<super::PhysicalScreenshot, PhysicalIosError>
     where
         F: Fn() -> Fut,
-        Fut: Future<Output = Result<Vec<u8>, PhysicalIosError>>,
+        Fut: Future<Output = Result<super::PhysicalScreenshot, PhysicalIosError>>,
     {
         let deadline = tokio::time::Instant::now() + self.wait;
         loop {

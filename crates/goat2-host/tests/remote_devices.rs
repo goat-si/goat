@@ -455,31 +455,27 @@ async fn phone_input_and_escape_reach_the_target_device() {
 }
 
 #[tokio::test]
-async fn phone_relay_withholds_unconfirmed_android_pixels_and_refuses_bad_input() {
+async fn phone_relay_keeps_unconfirmed_android_pixels_and_refuses_bad_input() {
     let (mesh, fake, _dir, dumpsys) = phone_mesh().await;
     fake.hub()
         .set_screenshot(goat2_host_device::test_support::real_png(40, 80, ""));
     let mut ws = mesh.connect().await;
-    // No adb answer for the emulator: FLAG_SECURE cannot be ruled out, so no pixels and no input.
+    // The status probe did not answer, but capture and input are still available.
     set_dumpsys(&dumpsys, &[None]);
     let res = command(&mut ws, "af", phone_frame("af-k", EMU)).await;
     assert_eq!(res["ok"], true, "{res}");
     let answer = &res["value"]["deviceSettings"];
     assert_eq!(answer["secureScreen"], true, "{res}");
     assert_eq!(answer["reason"], "secure_state_unknown", "{res}");
-    assert!(answer.get("frame").is_none(), "{res}");
+    assert_eq!(answer["frame"]["width"], 40, "{res}");
     let res = command(
         &mut ws,
         "ai",
         phone_input("ai-k", EMU, json!({"type": "pressKey", "key": "Escape"})),
     )
     .await;
-    assert_eq!(res["ok"], false, "{res}");
-    assert_eq!(res["error"]["reason"], "secure_state_unknown", "{res}");
-    assert!(
-        fake.hub().log().ws_inputs.is_empty(),
-        "nothing reached the emulator"
-    );
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(fake.hub().log().ws_inputs.len(), 1);
     for (req, input) in [
         ("far", json!({"type": "tap", "x": 10001, "y": 0})),
         ("key", json!({"type": "pressKey", "key": "\u{7}"})),
@@ -568,7 +564,7 @@ async fn phone_relay_on_peer_without_capability_is_remote_outdated() {
 }
 
 #[tokio::test]
-async fn android_secure_window_withholds_pixels_and_refuses_input() {
+async fn phone_relay_secure_window_reports_status_and_keeps_pixels_and_input() {
     let (mesh, fake, _dir, dumpsys) = phone_mesh().await;
     fake.hub()
         .set_screenshot(goat2_host_device::test_support::real_png(40, 80, ""));
@@ -587,7 +583,7 @@ async fn android_secure_window_withholds_pixels_and_refuses_input() {
         "Android pictures come from screencap, never the hub"
     );
 
-    // A secure overlay (not focused) is up: no pixels, and input is refused before it is sent.
+    // A secure overlay is reported alongside the OS capture.
     set_dumpsys(&dumpsys, &[Some(SECURE_WINDOWS)]);
     let secure = command(&mut ws, "s", phone_frame("s-k", EMU)).await;
     assert_eq!(
@@ -598,21 +594,15 @@ async fn android_secure_window_withholds_pixels_and_refuses_input() {
         secure["value"]["deviceSettings"]["reason"], "secure_screen_active",
         "{secure}"
     );
-    assert!(secure["value"]["deviceSettings"].get("frame").is_none());
+    assert_eq!(secure["value"]["deviceSettings"]["frame"]["width"], 40);
     let input = command(
         &mut ws,
         "si",
         phone_input("si-k", EMU, json!({"type": "tap", "x": 5000, "y": 5000})),
     )
     .await;
-    assert_eq!(input["ok"], false, "{input}");
-    assert_eq!(input["error"]["reason"], "secure_screen_active", "{input}");
-    assert!(
-        input["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("secure_screen_active")),
-        "the code the Device tab latches on: {input}"
-    );
+    assert_eq!(input["ok"], true, "{input}");
+    assert_eq!(fake.hub().log().ws_inputs.len(), 2);
 
     // The windows changed while the picture was taken (a secure window may have come and gone).
     set_dumpsys(
@@ -636,10 +626,7 @@ async fn android_secure_window_withholds_pixels_and_refuses_input() {
         changed["value"]["deviceSettings"]["reason"], "secure_state_unknown",
         "{changed}"
     );
-    assert!(
-        fake.hub().log().ws_inputs.is_empty(),
-        "nothing reached the emulator"
-    );
+    assert_eq!(changed["value"]["deviceSettings"]["frame"]["width"], 40);
     mesh.close().await;
 }
 
@@ -761,22 +748,14 @@ async fn devices_view_refuses_phone_input_and_off_refuses_the_picture() {
 async fn an_input_admitted_before_an_opt_out_never_reaches_the_device() {
     use goat2_contracts::LiveAccessMode;
     let (mesh, fake, _dir, _dumpsys) = phone_mesh().await;
-    // Mac B's emulator: the secure-state read that input does after admission is where the person
-    // on Mac B lowers devices to view, so the input is already admitted and in flight.
+    // Lower access after admission while the hub is opening the input socket. This
+    // exercises the final ticket check independently of any advisory screen probes.
     let store = mesh.b.host.settings_store().clone();
-    mesh.b
-        .host
-        .devices()
-        .set_android_adb_probe_for_test(Arc::new(move |_serial, read| match read {
-            goat2_host_device::AndroidRead::Windows => {
-                store
-                    .update(|s| s.remote_live_access.devices = LiveAccessMode::View)
-                    .unwrap();
-                Some(PLAIN_WINDOWS.as_bytes().to_vec())
-            }
-            goat2_host_device::AndroidRead::Screencap => None,
-            goat2_host_device::AndroidRead::HardwareSerial => None,
-        }));
+    fake.hub().before_next_input_upgrade(move || {
+        store
+            .update(|s| s.remote_live_access.devices = LiveAccessMode::View)
+            .unwrap();
+    });
     let mut ws = mesh.connect().await;
     let res = command(
         &mut ws,

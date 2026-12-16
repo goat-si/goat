@@ -830,10 +830,7 @@ impl PhoneSession {
                 {
                     return !c.account_verified && roster::reader(trust_level, &scopes);
                 }
-                if !self
-                    .mobile_live_view
-                    .admits_for_client(frame, c.account_verified)
-                {
+                if !self.mobile_live_view.admits(frame) {
                     return false;
                 }
                 phone_frame_allowed_for_scopes(frame, &scopes)
@@ -1047,10 +1044,6 @@ async fn phone_connection(
         _guard: guard,
         _temp_guard: temp_guard,
     };
-    let is_account_verified_owner = matches!(
-        client.as_ref(),
-        PhoneDeliveryClient::Client(c) if c.account_verified
-    );
     let hello = HostFrame::PhoneHello {
         push: if client.is_temporary_web() {
             None
@@ -1084,12 +1077,6 @@ async fn phone_connection(
                 if app.options.phone_alerts.is_some() {
                     h.capabilities
                         .push(goat2_contracts::PHONE_ALERTS_CAPABILITY.to_owned());
-                }
-                if is_account_verified_owner
-                    && app.mobile_live_view == MobileLiveView::BrowserView
-                    && !h.capabilities.iter().any(|c| c == "live_view_control")
-                {
-                    h.capabilities.push("live_view_control".to_owned());
                 }
                 h
             };

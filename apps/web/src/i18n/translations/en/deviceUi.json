@@ -77,7 +77,7 @@
   "deviceUi.rotate": "Rotate device",
   "deviceUi.running": "Running",
   "deviceUi.screenshot": "Save screenshot",
-  "deviceUi.secureScreenHidden": "Screen hidden: the device is locked or showing protected content. It comes back once the device accepts input again.",
+  "deviceUi.secureScreenStatus": "Protected screen",
   "deviceUi.sensorBusy": "The device media sensor is busy. Reset the stream to try again.",
   "deviceUi.showHere": "Show here",
   "deviceUi.small": "Small",

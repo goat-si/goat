@@ -301,7 +301,7 @@ function RemoteDeviceState(props: {
 
   const currentFrame = activeKey && liveFrame?.key === activeKey ? liveFrame.data : null;
   const frameSrc =
-    currentFrame && !currentFrame.secureScreen && currentFrame.frame
+    currentFrame?.frame
       ? sanitizeMediaUrl(`data:${currentFrame.frame.mimeType};base64,${currentFrame.frame.dataBase64}`)
       : null;
 
@@ -332,13 +332,14 @@ function RemoteDeviceState(props: {
             <div data-remote-device-live="" className="flex flex-col items-center gap-2 rounded-lg border border-border/60 bg-[var(--surface-code-well)] p-2.5">
               <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
                 <span className="truncate font-medium text-foreground">{activeDevice?.name ?? activeTarget.deviceId}</span>
+                {currentFrame?.secureScreen && currentFrame.reason !== "secure_state_unknown" ? (
+                  <span role="status" data-remote-device-secure="" className="shrink-0 rounded-md bg-[var(--surface-bevel-inner)] px-2 py-1">
+                    {t("deviceUi.secureScreenStatus")}
+                  </span>
+                ) : null}
                 {activeDevice ? <span className="shrink-0">{deviceKind(t, activeDevice)}</span> : null}
               </div>
-              {currentFrame?.secureScreen ? (
-                <div role="status" data-remote-device-secure="" className="flex min-h-40 w-full items-center justify-center rounded-md border border-border/60 p-4 text-center text-muted-foreground [html:lang(ko)_&]:break-keep">
-                  {t("deviceUi.secureScreenHidden")}
-                </div>
-              ) : frameSrc ? (
+              {frameSrc ? (
                 <div
                   role="application"
                   tabIndex={0}

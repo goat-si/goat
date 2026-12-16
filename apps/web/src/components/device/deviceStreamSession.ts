@@ -32,11 +32,7 @@ export interface DeviceStreamState {
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
   readonly streamError?: { readonly code: string; readonly message: string } | null;
-  /**
-   * The device refused input because it is locked or shows protected content (M13, Android FLAG_SECURE /
-   * iOS lock screen). The canvas was cleared when the refusal arrived and frames stay undrawn until input is
-   * accepted again; a dropped input connection keeps it set.
-   */
+  /** Informational status from an input refusal, cleared on the next accepted input. */
   readonly secureScreen: boolean;
 }
 
@@ -678,8 +674,6 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     const canvasSink = createCanvasFrameSink(canvas, () => frameListener?.());
     const frameSink: DeviceFrameSink = {
       present(source, width, height) {
-        // Consumed but never drawn while the device shows a locked or protected screen.
-        if (state.secureScreen) return true;
         if (directFrameSink?.present(source, width, height)) return true;
         return canvasSink.present(source, width, height);
       },
@@ -689,16 +683,10 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       session = { ...session, state };
       get.setSelf(session);
     };
-    // Setting a canvas dimension, even to its current value, resets its bitmap for 2D and WebGL alike.
-    const clearFrame = () => {
-      const width = canvas.width;
-      canvas.width = width;
-    };
     // A secure-screen refusal latches; only an accepted input ends it (a reconnect, a drop or another refusal says
     // nothing about the screen).
     const applyInput = (connected: boolean, detail?: string) => {
       const secureScreen = state.secureScreen || (detail !== undefined && SECURE_SCREEN_INPUT_CODES.has(detail));
-      if (secureScreen && !state.secureScreen) clearFrame();
       update({ input: { connected, ...(detail ? { detail } : {}) }, secureScreen });
     };
     const acceptInput = () => {

@@ -77,7 +77,7 @@
   "deviceUi.rotate": "Gerät drehen",
   "deviceUi.running": "Aktiv",
   "deviceUi.screenshot": "Screenshot speichern",
-  "deviceUi.secureScreenHidden": "Bildschirm ausgeblendet: Das Gerät ist gesperrt oder zeigt geschützte Inhalte. Er erscheint wieder, sobald das Gerät Eingaben annimmt.",
+  "deviceUi.secureScreenStatus": "Geschützter Bildschirm",
   "deviceUi.sensorBusy": "Der Mediensensor des Geräts ist belegt. Setzen Sie den Stream zurück und versuchen Sie es erneut.",
   "deviceUi.showHere": "Hier anzeigen",
   "deviceUi.small": "Klein",

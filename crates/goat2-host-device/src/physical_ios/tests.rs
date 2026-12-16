@@ -2216,13 +2216,14 @@ async def exercise(async_mode: bool):
         assert fg["bundleId"] is None, fg
         # Unlocked device with bundleId=None MUST pass sidecar guard (no deadlock!)
         await mgr._enforce_sidecar_foreground_guard(udid)
-        # Locked state from DeviceInfoService.get_lockstate() MUST still fail closed!
+        # Only explicitly marked operator input may continue while locked.
         state["lockstate"] = {"deviceLocked": True}
         try:
             await mgr._enforce_sidecar_foreground_guard(udid)
             raise AssertionError("expected device_locked")
         except mod.BridgeError as exc:
             assert exc.code == "device_locked", exc.code
+        await mgr._enforce_sidecar_foreground_guard(udid, operator_input=True)
         state["lockstate"] = {"deviceLocked": False}
     else:
         assert fg["bundleId"] == "com.apple.mobilesafari", fg

@@ -15,7 +15,7 @@
 //!   (`500ms`), `width <= target.max_width <= 480`, and `<= 256 KiB` baseline JPEG (`0xFF 0xD8`),
 //!   passing through native JPEGs directly and transcoding PNG frames via [super::png_to_jpeg].
 //! - **Read-only isolation**: writes its manifest in a dedicated `<state_dir>/live-frames`
-//!   directory with `tools = ["get_window_state"]` and `DisplayMaskPolicy::default_security(private)`.
+//!   directory with `tools = ["get_window_state"]` and the owner-only GOAT/driver exclusion list.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -33,7 +33,6 @@ use super::super::driver::{
     CuaDriver, DriverCallbacks, DriverLaunch, EnvelopeReply, image_size, is_driver_connection_lost,
 };
 use super::super::manifest::{admitted_app_from_id, capability_manifest};
-use super::super::private_mode::DisplayMaskPolicy;
 use super::png_to_jpeg::transcode_png_to_jpeg_bounded;
 use super::{CaptureTarget, FrameCaptureSource, HelperFrameMessage, wall_ms};
 
@@ -62,7 +61,6 @@ pub(super) trait DriverCaptureBackend: Send + Sync {
     async fn capture_window(
         &self,
         manifest_text: &str,
-        private_mode: bool,
         target: &CaptureTarget,
         timeout: Duration,
     ) -> Result<RawCaptureOutcome, String>;
@@ -73,7 +71,6 @@ pub(super) trait DriverCaptureBackend: Send + Sync {
 struct ActiveDriverSession {
     driver: CuaDriver,
     manifest_text: String,
-    private_mode: bool,
 }
 
 type ResolveLaunchFn = Arc<dyn Fn() -> BoxFuture<'static, Option<DriverLaunch>> + Send + Sync>;
@@ -97,11 +94,10 @@ impl LiveDriverCaptureBackend {
         &self,
         guard: &'a mut Option<ActiveDriverSession>,
         manifest_text: &str,
-        private_mode: bool,
     ) -> Result<Option<&'a CuaDriver>, String> {
-        let reusable = guard.as_ref().is_some_and(|active| {
-            active.manifest_text == manifest_text && active.private_mode == private_mode
-        });
+        let reusable = guard
+            .as_ref()
+            .is_some_and(|active| active.manifest_text == manifest_text);
         if !reusable && let Some(old) = guard.take() {
             let _ = old.driver.shutdown().await;
         }
@@ -112,7 +108,7 @@ impl LiveDriverCaptureBackend {
             // Isolate the read-only live-frames manifest from the main engine's state directory.
             launch.state_dir = launch.state_dir.join("live-frames");
             let transport = launch.default_transport();
-            let mask_env = DisplayMaskPolicy::default_security(private_mode).to_driver_env();
+            let mask_env = super::OWNER_MASK.to_driver_env();
             let driver = CuaDriver::start_with_transport(
                 &launch,
                 transport,
@@ -125,7 +121,6 @@ impl LiveDriverCaptureBackend {
             *guard = Some(ActiveDriverSession {
                 driver,
                 manifest_text: manifest_text.to_owned(),
-                private_mode,
             });
         }
         Ok(guard.as_ref().map(|active| &active.driver))
@@ -137,15 +132,11 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
     async fn capture_window(
         &self,
         manifest_text: &str,
-        private_mode: bool,
         target: &CaptureTarget,
         timeout: Duration,
     ) -> Result<RawCaptureOutcome, String> {
         let mut guard = self.session.lock().await;
-        let Some(driver) = self
-            .ensure_driver(&mut guard, manifest_text, private_mode)
-            .await?
-        else {
+        let Some(driver) = self.ensure_driver(&mut guard, manifest_text).await? else {
             return Ok(RawCaptureOutcome::Unavailable(
                 PreviewFrameNoPicture::CaptureFailed,
             ));
@@ -438,7 +429,7 @@ impl FrameCaptureSource for DriverFrameSource {
         &self,
         frames_id: u64,
         targets: Vec<CaptureTarget>,
-        private_mode: bool,
+        _private_mode: bool,
         sink: mpsc::UnboundedSender<HelperFrameMessage>,
     ) -> Result<(), String> {
         self.stop_loop().await;
@@ -493,7 +484,7 @@ impl FrameCaptureSource for DriverFrameSource {
                             break 'poll;
                         }
                         () = sink.closed() => break 'poll,
-                        res = backend.capture_window(&manifest_text, private_mode, target, CAPTURE_CALL_TIMEOUT) => res,
+                        res = backend.capture_window(&manifest_text, target, CAPTURE_CALL_TIMEOUT) => res,
                     };
 
                     match capture {
@@ -611,7 +602,6 @@ mod tests {
 
     struct RecordedCall {
         manifest: String,
-        private_mode: bool,
         pid: u32,
         window_id: u64,
         max_width: u32,
@@ -638,13 +628,11 @@ mod tests {
         async fn capture_window(
             &self,
             manifest_text: &str,
-            private_mode: bool,
             target: &CaptureTarget,
             _timeout: Duration,
         ) -> Result<RawCaptureOutcome, String> {
             self.calls.lock().unwrap().push(RecordedCall {
                 manifest: manifest_text.to_owned(),
-                private_mode,
                 pid: target.pid,
                 window_id: target.window_id,
                 max_width: target.max_width,
@@ -772,7 +760,14 @@ mod tests {
         {
             let calls = backend.calls.lock().unwrap();
             assert!(!calls.is_empty());
-            assert!(calls[0].private_mode);
+            assert!(!super::super::OWNER_MASK.private_mode_enabled);
+            assert_eq!(
+                super::super::OWNER_MASK.to_driver_env(),
+                vec![(
+                    crate::cua::private_mode::DRIVER_EXCLUDED_BUNDLES_ENV.into(),
+                    crate::cua::manifest::GOAT_EXCLUDED_BUNDLE_IDS.join(",")
+                )]
+            );
             assert_eq!(
                 (calls[0].pid, calls[0].window_id, calls[0].max_width),
                 (5150, 77, 160)
@@ -859,7 +854,6 @@ mod tests {
         async fn capture_window(
             &self,
             _manifest_text: &str,
-            _private_mode: bool,
             _target: &CaptureTarget,
             _timeout: Duration,
         ) -> Result<RawCaptureOutcome, String> {

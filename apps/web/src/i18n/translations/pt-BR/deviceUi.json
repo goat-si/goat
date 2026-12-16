@@ -77,7 +77,7 @@
   "deviceUi.rotate": "Girar dispositivo",
   "deviceUi.running": "Em execução",
   "deviceUi.screenshot": "Salvar captura de tela",
-  "deviceUi.secureScreenHidden": "Tela oculta: o dispositivo está bloqueado ou mostrando conteúdo protegido. Ela volta quando o dispositivo aceitar entradas novamente.",
+  "deviceUi.secureScreenStatus": "Tela protegida",
   "deviceUi.sensorBusy": "O sensor de mídia do dispositivo está ocupado. Redefina a transmissão para tentar novamente.",
   "deviceUi.showHere": "Mostrar aqui",
   "deviceUi.small": "Pequeno",

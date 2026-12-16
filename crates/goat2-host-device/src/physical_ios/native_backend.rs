@@ -31,10 +31,10 @@ use super::native_daemon::{DaemonConfig, DaemonWsEndpoint, NativeDaemon};
 use super::native_input::DaemonInputChannels;
 use super::service_lease::{self, Fences, SERVICE_OWNER, ServiceInput};
 use super::{
-    DeviceClass, ForegroundState, InstalledAppInfo, ObserveOptions, ObserveResult, Orientation,
-    PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend, PhysicalIosError,
-    PhysicalLiveTouchEvent, ScreenGeometry, SidecarWsEndpoint, SpringBoardIconState,
-    WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
+    DeviceClass, ForegroundState, InputSource, InstalledAppInfo, ObserveOptions, ObserveResult,
+    Orientation, PairWifiResult, PhysicalDeviceInfo, PhysicalInputCommand, PhysicalIosBackend,
+    PhysicalIosError, PhysicalLiveTouchEvent, ScreenGeometry, SidecarWsEndpoint,
+    SpringBoardIconState, WaitAuthOptions, WaitAuthResult, WaitStableOptions, WaitStableResult,
     normalize_physical_button_name, normalize_physical_input_command, transform_hid_point,
     validate_bundle_id,
 };
@@ -255,8 +255,9 @@ impl NativeRustIosBackend {
         dev_id: &str,
         adapter_epoch: u64,
         event: LiveInputEvent,
+        source: InputSource,
     ) -> Result<(), PhysicalIosError> {
-        if self.adapter.privacy_curtain().is_active(dev_id) {
+        if source == InputSource::Agent && self.adapter.privacy_curtain().is_active(dev_id) {
             return Err(PhysicalIosError::ControlDisabled);
         }
         match self.ws_endpoint().await? {
@@ -355,15 +356,20 @@ impl NativeRustIosBackend {
         &self,
         udid: &str,
         service_epoch: u64,
+        source: InputSource,
     ) -> Result<(String, u64, ServiceInput), PhysicalIosError> {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let input = ServiceInput::begin(self.adapter.clone(), self.fences.clone(), &dev_id);
-        // After a live input with an unknown outcome every mutation waits for recovery (HID
-        // released, fresh observation); the action that triggers it is itself refused.
-        if self.auth_refuses_mutation(&dev_id) {
+        // The person can answer a pending authentication challenge. A lost challenge
+        // outcome still requires recovery for both callers.
+        if match source {
+            InputSource::Agent => self.auth_refuses_mutation(&dev_id),
+            InputSource::Operator => self.auth_blocked(&dev_id),
+        } {
             return Err(PhysicalIosError::ControlDisabled);
         }
+        // After an unknown outcome both callers wait for HID release and a fresh observation.
         if self.input.is_tainted(&dev_id) {
             self.recover_live_input(&dev_id).await?;
             self.input.clear_taint(&dev_id);
@@ -373,7 +379,7 @@ impl NativeRustIosBackend {
         if service_epoch < cached.revoked_service_epoch {
             return Err(PhysicalIosError::DevicePaused);
         }
-        if self.adapter.privacy_curtain().is_active(&dev_id) {
+        if source == InputSource::Agent && self.adapter.privacy_curtain().is_active(&dev_id) {
             return Err(PhysicalIosError::ControlDisabled);
         }
         if let Some(lock) = self.adapter.lock_state(&dev_id).await {
@@ -433,31 +439,46 @@ impl NativeRustIosBackend {
         !self.shutting_down.load(Ordering::Acquire) && !snap.active && snap.epoch == epoch
     }
 
-    async fn dispatch_edge_swipe(
+    /// Operator HID commands use the daemon lease directly. They never run an agent's
+    /// foreground, taint or privacy state machine and never lift its curtain.
+    async fn operator_hid(
+        &self,
+        target: &CommandTarget,
+        command: PhoneCommand,
+    ) -> Result<(), PhysicalIosError> {
+        let receipt = self
+            .adapter
+            .sidecar_transport()
+            .act_with_foreground(target, &command, None)
+            .await
+            .map_err(map_phone_error)?;
+        map_receipt_error(&receipt)
+    }
+
+    async fn dispatch_swipe(
         &self,
         dev_id: &str,
         adapter_epoch: u64,
         req: SwipeRequest,
+        operator_hid: bool,
     ) -> Result<(), PhysicalIosError> {
         let target = CommandTarget::with_epoch(dev_id, adapter_epoch);
-        let receipt = if self.direct_ios_driver {
-            self.adapter.swipe_with_options(target, req).await
-        } else {
-            self.adapter
-                .act(
-                    target,
-                    PhoneCommand::Swipe {
-                        start_x: req.start_x.round() as i32,
-                        start_y: req.start_y.round() as i32,
-                        end_x: req.end_x.round() as i32,
-                        end_y: req.end_y.round() as i32,
-                        duration_ms: req.duration_ms.clamp(60, 5_000),
-                        motion: req.motion,
-                        edge: req.edge,
-                    },
-                )
-                .await
+        if self.direct_ios_driver && !operator_hid {
+            return map_receipt_error(&self.adapter.swipe_with_options(target, req).await);
+        }
+        let command = PhoneCommand::Swipe {
+            start_x: req.start_x.round() as i32,
+            start_y: req.start_y.round() as i32,
+            end_x: req.end_x.round() as i32,
+            end_y: req.end_y.round() as i32,
+            duration_ms: req.duration_ms.clamp(60, 5_000),
+            motion: req.motion,
+            edge: req.edge,
         };
+        if operator_hid {
+            return self.operator_hid(&target, command).await;
+        }
+        let receipt = self.adapter.act(target, command).await;
         map_receipt_error(&receipt)
     }
 }
@@ -508,6 +529,67 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 .insert(dev_id.clone(), snap);
         }
         self.foreground_for_input(&dev_id, &receipt.detail).await
+    }
+
+    async fn operator_stream_endpoint(
+        &self,
+        udid: &str,
+        format: &'static str,
+    ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
+        self.native_stream_endpoint(udid, format, InputSource::Operator)
+            .await
+    }
+
+    async fn operator_screenshot(
+        &self,
+        udid: &str,
+    ) -> Result<super::PhysicalScreenshot, PhysicalIosError> {
+        self.ready().await?;
+        if !self.uds {
+            return self.screenshot_png(udid).await.map(|png| (png, None));
+        }
+        let dev_id = self.resolve_device_id(udid).await;
+        let shot = self.daemon_operator_capture(&dev_id).await?;
+        self.ensure_not_shutting_down()?;
+        Ok(shot)
+    }
+
+    async fn input_foreground(
+        &self,
+        udid: &str,
+        source: InputSource,
+    ) -> Result<ForegroundState, PhysicalIosError> {
+        if source == InputSource::Agent || !self.uds {
+            return self.foreground_state(udid).await;
+        }
+        self.ready().await?;
+        let dev_id = self.resolve_device_id(udid).await;
+        // The agent adapter curtains observations. Only request the call and bundle hints here.
+        let receipt = self
+            .uds_call(
+                "observe",
+                json!({"deviceId": dev_id}),
+                super::native_backend_uds::UDS_CALL_TIMEOUT,
+            )
+            .await?;
+        let receipt = serde_json::from_value::<goat2_phone::CommandReceipt>(receipt)
+            .map_err(|_| PhysicalIosError::UpstreamError("invalid foreground receipt".into()))?;
+        // A screen refusal can still carry call and bundle hints. Leave all other
+        // refusals intact, including a paused device or a stale lease.
+        if !matches!(
+            receipt.error_code.as_deref(),
+            Some(
+                "device_locked"
+                    | "secure_screen_active"
+                    | "lock_state_unknown"
+                    | "privacy_curtain_active"
+            )
+        ) {
+            map_receipt_error(&receipt)?;
+        }
+        Ok(super::native_backend_map::foreground_from_detail(
+            &receipt.detail,
+        ))
     }
 
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError> {
@@ -716,12 +798,31 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
-        let (dev_id, adapter_epoch, _input) =
-            self.ensure_adapter_control(udid, control_epoch).await?;
+        self.send_input_for(
+            udid,
+            command,
+            control_epoch,
+            orientation,
+            InputSource::Agent,
+        )
+        .await
+    }
+    async fn send_input_for(
+        &self,
+        udid: &str,
+        command: PhysicalInputCommand,
+        control_epoch: u64,
+        orientation: Orientation,
+        source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
+        let (dev_id, adapter_epoch, _input) = self
+            .ensure_adapter_control(udid, control_epoch, source)
+            .await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
         let target = CommandTarget::with_epoch(&dev_id, adapter_epoch);
         let last_snap = self.lock_state().last_snapshots.get(&dev_id).cloned();
 
+        let operator_hid = source == InputSource::Operator && self.uds;
         match normalize_physical_input_command(command) {
             PhysicalInputCommand::Tap { x, y } => {
                 transform_hid_point(x, y, Orientation::Portrait)?;
@@ -733,7 +834,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     y: ly,
                     edge: DigitizerEdge::None,
                 };
-                if self.adapter.privacy_curtain().is_active(&dev_id) {
+                if source == InputSource::Agent && self.adapter.privacy_curtain().is_active(&dev_id)
+                {
                     return Err(PhysicalIosError::ControlDisabled);
                 }
                 match ep.as_ref() {
@@ -803,10 +905,22 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                     motion: SwipeMotion::Flick,
                     edge: DigitizerEdge::None,
                 };
+                if operator_hid {
+                    return self.dispatch_swipe(&dev_id, adapter_epoch, req, true).await;
+                }
                 map_receipt_error(&self.adapter.swipe_with_options(target, req).await)
             }
             PhysicalInputCommand::TypeText { text, .. } => {
-                self.send_live(&dev_id, adapter_epoch, LiveInputEvent::Text { text })
+                self.send_live(
+                    &dev_id,
+                    adapter_epoch,
+                    LiveInputEvent::Text { text },
+                    source,
+                )
+                .await
+            }
+            PhysicalInputCommand::KeyPress { key, .. } if operator_hid => {
+                self.operator_hid(&target, PhoneCommand::PressKey { key })
                     .await
             }
             PhysicalInputCommand::KeyPress { key, .. } => map_receipt_error(
@@ -819,7 +933,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 let canonical = normalize_physical_button_name(&name)
                     .ok_or_else(|| PhysicalIosError::InvalidInput("unsupported button".into()))?;
                 if let Some(req) = edge_swipe_request(canonical, w, h) {
-                    return self.dispatch_edge_swipe(&dev_id, adapter_epoch, req).await;
+                    return self
+                        .dispatch_swipe(&dev_id, adapter_epoch, req, operator_hid)
+                        .await;
                 }
                 let button = match canonical {
                     "volume-up" => "volume_up",
@@ -829,6 +945,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
                 let cmd = PhoneCommand::Button {
                     button: button.to_owned(),
                 };
+                if operator_hid {
+                    return self.operator_hid(&target, cmd).await;
+                }
                 map_receipt_error(&self.adapter.act(target, cmd).await)
             }
             PhysicalInputCommand::LaunchApp { bundle_id } => {
@@ -854,13 +973,27 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
         orientation: Orientation,
     ) -> Result<(), PhysicalIosError> {
+        self.send_live_touch_for(udid, event, control_epoch, orientation, InputSource::Agent)
+            .await
+    }
+    async fn send_live_touch_for(
+        &self,
+        udid: &str,
+        event: PhysicalLiveTouchEvent,
+        control_epoch: u64,
+        orientation: Orientation,
+        source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
         event.validate()?;
-        let (dev_id, adapter_epoch, input) =
-            self.ensure_adapter_control(udid, control_epoch).await?;
+        let (dev_id, adapter_epoch, input) = self
+            .ensure_adapter_control(udid, control_epoch, source)
+            .await?;
         let (w, h) = self.viewport_for(&dev_id).oriented_points(orientation);
         let live_event = to_live_input_event(event.clone(), w, h)?;
         input.before_touch(&event);
-        let sent = self.send_live(&dev_id, adapter_epoch, live_event).await;
+        let sent = self
+            .send_live(&dev_id, adapter_epoch, live_event, source)
+            .await;
         input.after_touch(&event, sent.is_ok());
         sent
     }
@@ -872,8 +1005,9 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         control_epoch: u64,
     ) -> Result<(), PhysicalIosError> {
         let canonical = validate_bundle_id(bundle_id)?;
-        let (dev_id, adapter_epoch, _input) =
-            self.ensure_adapter_control(udid, control_epoch).await?;
+        let (dev_id, adapter_epoch, _input) = self
+            .ensure_adapter_control(udid, control_epoch, InputSource::Agent)
+            .await?;
         let target = CommandTarget::with_epoch(&dev_id, adapter_epoch);
         let cmd = PhoneCommand::OpenApp {
             bundle_id: canonical,
@@ -1008,7 +1142,8 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         udid: &str,
         format: &'static str,
     ) -> Result<SidecarWsEndpoint, PhysicalIosError> {
-        self.native_stream_endpoint(udid, format).await
+        self.native_stream_endpoint(udid, format, InputSource::Agent)
+            .await
     }
 
     async fn input_ws_endpoint(&self, _udid: &str) -> Result<SidecarWsEndpoint, PhysicalIosError> {

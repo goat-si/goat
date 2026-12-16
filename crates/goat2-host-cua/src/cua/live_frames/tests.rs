@@ -49,7 +49,7 @@ pub(super) fn sample_watch(max_width: Option<u32>, interval_ms: Option<u32>) -> 
 }
 
 #[test]
-fn frame_gate_enforces_stop_pause_privacy_mask_and_approval_rules() {
+fn frame_gate_keeps_owner_view_open_during_secure_input_and_private_browsing() {
     let mask = DisplayMaskPolicy::default_security(true);
     let base = open_snapshot();
     assert!(matches!(
@@ -82,28 +82,35 @@ fn frame_gate_enforces_stop_pause_privacy_mask_and_approval_rules() {
         FrameGate::Closed(PreviewFrameNoPicture::Paused)
     );
 
+    let mut disabled = base.clone();
+    disabled.enabled = false;
+    assert_eq!(
+        frame_gate(&disabled, &mask),
+        FrameGate::Closed(PreviewFrameNoPicture::Stopped)
+    );
+
     let mut secure = base.clone();
     secure.secure_input_active = true;
-    assert_eq!(
-        frame_gate(&secure, &mask),
-        FrameGate::Closed(PreviewFrameNoPicture::Private)
-    );
+    assert!(matches!(frame_gate(&secure, &mask), FrameGate::Open { .. }));
 
     let mut incognito = base.clone();
     incognito.target.as_mut().unwrap().window_title = Some("Safari - Private Browsing".into());
-    assert_eq!(
+    assert!(matches!(
         frame_gate(&incognito, &mask),
-        FrameGate::Closed(PreviewFrameNoPicture::Private)
-    );
+        FrameGate::Open { .. }
+    ));
 
-    // Password manager / GOAT own bundle excluded by DisplayMaskPolicy even if approved_apps is None.
-    let mut excluded = base.clone();
-    excluded.approved_apps = None;
-    excluded.target.as_mut().unwrap().bundle_id = Some("com.1password.1password".into());
+    let mut protected = base.clone();
+    protected.target.as_mut().unwrap().bundle_id = Some("com.1password.1password".into());
     assert_eq!(
-        frame_gate(&excluded, &mask),
+        frame_gate(&protected, &mask),
         FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
     );
+    protected.approved_apps = Some(vec!["com.1password.1password".into()]);
+    assert!(matches!(
+        frame_gate(&protected, &mask),
+        FrameGate::Open { .. }
+    ));
 
     let mut unapproved = base.clone();
     unapproved.approved_apps = Some(vec!["com.apple.Calculator".into()]);
@@ -459,10 +466,13 @@ impl FrameCaptureSource for MockSource {
 }
 
 #[tokio::test]
-async fn hub_delivers_live_frames_masks_private_and_stops_on_unsubscribe() {
+async fn hub_delivers_live_frames_during_secure_input_pauses_on_lock_and_stops_on_unsubscribe() {
     let signal = LiveStateSignal::new();
     let provider = Arc::new(MockProvider {
-        snap: Mutex::new(open_snapshot()),
+        snap: Mutex::new(LiveControlSnapshot {
+            secure_input_active: true,
+            ..open_snapshot()
+        }),
         signal: signal.clone(),
     });
     let source = MockSource::new();
@@ -496,25 +506,25 @@ async fn hub_delivers_live_frames_masks_private_and_stops_on_unsubscribe() {
         }
     ));
 
-    // Flip to private (secure input) -> hub sends targets: [] and Unavailable(Private).
-    provider.snap.lock().expect("snap").secure_input_active = true;
+    // Locking the session stops capture even while secure input remains active.
+    provider.snap.lock().expect("snap").session_locked = true;
     signal.bump();
     let (_, cleared) = source.wait_calls(2).await;
     assert!(cleared.is_empty());
     let ev = tokio::time::timeout(Duration::from_secs(2), sub.next())
         .await
-        .expect("private timeout")
-        .expect("private event");
+        .expect("pause timeout")
+        .expect("pause event");
     assert_eq!(
         ev,
         PreviewFrameEvent::Unavailable {
-            reason: PreviewFrameNoPicture::Private,
+            reason: PreviewFrameNoPicture::Paused,
         }
     );
 
-    // Reopen -> deliver a fresh non-private frame (clears sticky Private), verify
+    // Unlock -> deliver a fresh frame, verify
     // screenRecordingNotGranted passthrough, then unsubscribe stops capture.
-    provider.snap.lock().expect("snap").secure_input_active = false;
+    provider.snap.lock().expect("snap").session_locked = false;
     signal.bump();
     let (frames_id_2, reopened) = source.wait_calls(3).await;
     assert_eq!(reopened.len(), 1);
@@ -947,6 +957,8 @@ done
     );
     let logged = std::fs::read_to_string(&log_file).expect("read log");
     assert!(logged.contains("\"method\":\"frames\""), "{logged}");
+    // A helper without framesOwnerView ignores the opt-in and retains its old safety checks.
+    assert!(logged.contains("\"ownerView\":true"), "{logged}");
     assert!(logged.contains("\"privateMode\":true"), "{logged}");
     assert!(logged.contains("\"targets\":[]"), "{logged}");
 }
@@ -1210,25 +1222,31 @@ done
 }
 
 #[test]
-fn frame_gate_blocks_excluded_app_id_without_bundle_id_and_host_own_pid() {
+fn frame_gate_blocks_host_and_driver_even_when_approved() {
     let mask = DisplayMaskPolicy::default_security(true);
-    let mut no_bundle_1pw = open_snapshot();
-    no_bundle_1pw.approved_apps = None;
-    no_bundle_1pw.target.as_mut().unwrap().bundle_id = None;
-    no_bundle_1pw.target.as_mut().unwrap().app_id = "com.1password.1password".into();
-    assert_eq!(
-        frame_gate(&no_bundle_1pw, &mask),
-        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
-    );
-
-    let mut sys_prefs = open_snapshot();
-    sys_prefs.approved_apps = None;
-    sys_prefs.target.as_mut().unwrap().bundle_id = Some("com.apple.systempreferences".into());
-    sys_prefs.target.as_mut().unwrap().app_id = "com.apple.systempreferences".into();
-    assert_eq!(
-        frame_gate(&sys_prefs, &mask),
-        FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved)
-    );
+    for id in [
+        "si.goat.goat2.dev",
+        "COM.TRYCUA.DRIVER",
+        "/bin/goat2-host",
+        r"C:\GOAT\cua-driver.exe",
+    ] {
+        let mut own = open_snapshot();
+        own.approved_apps = Some(vec![id.into()]);
+        own.target.as_mut().unwrap().bundle_id = None;
+        own.target.as_mut().unwrap().app_id = id.into();
+        assert_eq!(
+            frame_gate(&own, &mask),
+            FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved),
+            "{id}"
+        );
+        own.target.as_mut().unwrap().bundle_id = Some(id.into());
+        own.target.as_mut().unwrap().app_id = "alias".into();
+        assert_eq!(
+            frame_gate(&own, &mask),
+            FrameGate::Closed(PreviewFrameNoPicture::AppNotApproved),
+            "{id}"
+        );
+    }
 
     let mut own_pid = open_snapshot();
     own_pid.approved_apps = None;
@@ -1483,6 +1501,25 @@ async fn an_older_goat2_generation_without_overlay_ack_gets_no_frames_rpc() {
     .await;
 }
 
+// An older helper or pinned driver may still refuse. Wait for the generation fence
+// raised by delivery before simulating any subsequent state changes.
+async fn emit_private(
+    source: &MockSource,
+    signal: &LiveStateSignal,
+    frames_id: u64,
+    target: &CaptureTarget,
+) {
+    let changed = signal.notified();
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id,
+        key: target.key.clone(),
+        reason: PreviewFrameNoPicture::Private,
+    });
+    tokio::time::timeout(Duration::from_secs(2), changed)
+        .await
+        .expect("helper privacy fence");
+}
+
 #[tokio::test]
 async fn hub_preserves_private_wipe_across_subsequent_paused_and_stopped_refusals() {
     let signal = LiveStateSignal::new();
@@ -1511,20 +1548,12 @@ async fn hub_preserves_private_wipe_across_subsequent_paused_and_stopped_refusal
         PreviewFrameEvent::Frame { seq: 1, .. }
     ));
 
-    // Gate enters Private, then immediately flips to Paused and Stopped BEFORE the slow viewer
-    // reads the channel: Private must remain sticky so the card never misses the wipe.
-    provider.snap.lock().expect("snap").secure_input_active = true;
+    // A helper refusal remains sticky across Paused and Stopped until the viewer polls.
+    emit_private(&source, &signal, frames_id, &targets[0]).await;
+    provider.snap.lock().expect("snap").paused = true;
     signal.bump();
     let (_, cleared) = source.wait_calls(2).await;
     assert!(cleared.is_empty());
-
-    {
-        let mut snap = provider.snap.lock().expect("snap");
-        snap.secure_input_active = false;
-        snap.paused = true;
-    }
-    signal.bump();
-    tokio::time::sleep(Duration::from_millis(40)).await;
 
     {
         let mut snap = provider.snap.lock().expect("snap");
@@ -1575,12 +1604,13 @@ async fn hub_slow_viewer_private_fresh_jpeg_stop_never_loses_private_wipe() {
     ));
 
     // Slow viewer does NOT poll while: Private -> reopen + fresh JPEG -> Stop all happen.
-    provider.snap.lock().expect("snap").secure_input_active = true;
+    emit_private(&source, &signal, frames_id_1, &targets_1[0]).await;
+    provider.snap.lock().expect("snap").paused = true;
     signal.bump();
     let (_, cleared) = source.wait_calls(2).await;
     assert!(cleared.is_empty());
 
-    provider.snap.lock().expect("snap").secure_input_active = false;
+    provider.snap.lock().expect("snap").paused = false;
     signal.bump();
     let (frames_id_3, reopened) = source.wait_calls(3).await;
     assert_eq!(reopened.len(), 1);

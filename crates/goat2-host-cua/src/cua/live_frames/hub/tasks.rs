@@ -21,7 +21,6 @@ impl LiveFramesHub {
                 viewers: HashMap::new(),
                 active_frames_id: 0,
                 active_targets: Vec::new(),
-                active_private_mode: false,
                 frame_seq: HashMap::new(),
                 next_frame_at: HashMap::new(),
                 last_helper_unavailable: HashMap::new(),
@@ -251,14 +250,10 @@ impl LiveFramesHub {
                         tracing::warn!("live frames capture did not stop within its deadline");
                     }
                 }
-                SourceCommand::Apply {
-                    frames_id,
-                    targets,
-                    private_mode,
-                } => {
+                SourceCommand::Apply { frames_id, targets } => {
                     if let Err(err) = hub
                         .source
-                        .set_targets(frames_id, targets, private_mode, hub.frame_tx.clone())
+                        .set_targets(frames_id, targets, false, hub.frame_tx.clone())
                         .await
                     {
                         let current_gen = hub.state_signal.generation();
@@ -301,14 +296,12 @@ impl LiveFramesHub {
         }
     }
 
-    pub(super) async fn gate_for(&self, watch: &PreviewFrameWatch) -> (FrameGate, bool) {
+    pub(super) async fn gate_for(&self, watch: &PreviewFrameWatch) -> FrameGate {
         let mut snap = self.provider.snapshot(watch).await;
         if !self.source.supports_frames() {
             snap.frames_supported = false;
         }
-        let private_mode = snap.private_mode_enabled;
-        let mask = DisplayMaskPolicy::default_security(private_mode);
-        (frame_gate(&snap, &mask), private_mode)
+        frame_gate(&snap, &super::super::OWNER_MASK)
     }
 }
 

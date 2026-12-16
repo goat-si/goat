@@ -77,7 +77,7 @@
   "deviceUi.rotate": "Повернуть устройство",
   "deviceUi.running": "Работает",
   "deviceUi.screenshot": "Сохранить снимок",
-  "deviceUi.secureScreenHidden": "Экран скрыт: устройство заблокировано или показывает защищённое содержимое. Он вернётся, когда устройство снова начнёт принимать ввод.",
+  "deviceUi.secureScreenStatus": "Защищённый экран",
   "deviceUi.sensorBusy": "Медиадатчик устройства занят. Сбросьте поток и повторите попытку.",
   "deviceUi.showHere": "Показать здесь",
   "deviceUi.small": "Маленький",

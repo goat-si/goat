@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Cycle 1 guards for the live device view: one live view per device (UI-01), a locked or protected screen hidden at
-// once (M13), and Escape yielding control even while an IME composition is open (PD-204).
+// Cycle 1 guards for the live device view: one live view per device (UI-01), owner video on protected
+// screens (M13), and Escape yielding control even while an IME composition is open (PD-204).
 import { DeviceHostId, DeviceId, EnvironmentId } from "@goat2/contracts";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -166,15 +166,12 @@ describe("one live view per device (UI-01)", () => {
 });
 
 describe("locked or protected screen (M13)", () => {
-  it("hides the picture and the 3D phone and shows a banner while the device reports a secure screen", async () => {
+  it("keeps the picture and 3D phone available on a secure screen", async () => {
     mockState.session = makeSession({ input: { connected: true, detail: "device_locked" }, secureScreen: true });
     const { host } = await mount(view({ allowPhoneView: true }));
-    const banner = host.querySelector<HTMLElement>("[data-device-secure-banner]");
-    expect(banner?.getAttribute("role")).toBe("status");
-    expect(banner?.textContent).toContain("Screen hidden");
-    expect(mockState.phoneViewportMounts).toBe(0);
-    const media = host.querySelector<HTMLElement>("[data-device-media]");
-    expect(media?.className).toContain("invisible");
+    expect(host.querySelector("[data-device-secure-banner]")?.textContent).toContain("Protected screen");
+    expect(mockState.phoneViewportMounts).toBeGreaterThan(0);
+    expect(host.querySelector<HTMLElement>("[data-device-media]")?.className).not.toContain("invisible");
     expect(host.querySelector("[data-device-screen]")?.getAttribute("data-device-secure")).toBe("");
   });
 

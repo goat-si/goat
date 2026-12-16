@@ -8,32 +8,38 @@ pub const MOBILE_LIVE_VIEW_ENV: &str = "GOAT2_MOBILE_LIVE_VIEW";
 
 /// What a paired phone may do with live view on this host (Part 6A-4).
 ///
-/// Watching an agent's browser tab is on by default: frames are the redacted, fail-closed
-/// browser live frames (`screen::live_frames`, private frames withheld), paced and size-capped by
-/// `BrowserViewerAsk::clamped` (<= 10 fps, <= 960 px, <= 256 KiB per frame), bounded per
-/// connection and host-wide (`ws::MAX_PREVIEW_SUBS_PER_CONNECTION`, `ws::MAX_PREVIEW_SUBS_PER_HOST`),
-/// and need `orchestration:read`. Desktop (computer use) frames and paired-person takeover/input
-/// stay opt-in: they show arbitrary desktop windows or send input, and the CUA takeover slice is
-/// still landing (docs/lanes/goat2_mobile_live_view.md S3+S4).
+/// A paired phone is the owner's own device (owner mandate 2026-12-16: the person sees and
+/// controls everything on every surface), so by default it watches and takes over both the
+/// agent's browser tabs and its desktop (computer use) windows, sends input and navigates browser
+/// live view by URL, exactly like the owner's account-verified hosted web. Frames stay paced and
+/// size-capped (`BrowserViewerAsk::clamped`, `ViewerAsk::clamped`) and bounded per connection and
+/// host-wide (`ws::MAX_PREVIEW_SUBS_PER_CONNECTION`, `ws::MAX_PREVIEW_SUBS_PER_HOST`); watching
+/// needs `orchestration:read`, takeover, input and navigation need `orchestration:operate`
+/// (`phone_policy`), and every request still passes the host's `remoteLiveAccess` setting
+/// (`live_access::admit` in `connection/dispatch.rs`), so the person at the machine can make
+/// phones view-only or cut them off per surface. This switch only narrows that default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MobileLiveView {
     /// `GOAT2_MOBILE_LIVE_VIEW=0` (or false/no/off, or any value not listed here): nothing.
     Off,
-    /// Unset (the default) or `browser`: browser tab frames only, no control.
+    /// `GOAT2_MOBILE_LIVE_VIEW=browser`: browser tab frames, browser takeover/input and URL
+    /// navigation; no desktop (computer use) frames or control.
     BrowserView,
-    /// `GOAT2_MOBILE_LIVE_VIEW=1` (or true/yes/on/full): browser and desktop frames plus takeover.
+    /// Unset (the default), empty, or `1`/`true`/`yes`/`on`/`full`: browser and desktop frames,
+    /// takeover, input and browser navigation.
     Full,
 }
 
 impl MobileLiveView {
-    /// Parses the switch value; unknown values fail closed to [MobileLiveView::Off].
+    /// Parses the switch value: unset or empty is [MobileLiveView::Full]; unknown values fail
+    /// closed to [MobileLiveView::Off].
     pub fn parse(raw: Option<&str>) -> Self {
         let Some(raw) = raw else {
-            return Self::BrowserView;
+            return Self::Full;
         };
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "browser" => Self::BrowserView,
-            "1" | "true" | "yes" | "on" | "full" => Self::Full,
+            "browser" => Self::BrowserView,
+            "" | "1" | "true" | "yes" | "on" | "full" => Self::Full,
             _ => Self::Off,
         }
     }
@@ -47,7 +53,7 @@ impl MobileLiveView {
     pub fn capabilities(self) -> &'static [&'static str] {
         match self {
             Self::Off => &[],
-            Self::BrowserView => &["browser_preview_frames"],
+            Self::BrowserView => &["browser_preview_frames", "live_view_control"],
             Self::Full => &[
                 "preview_frames",
                 "browser_preview_frames",
@@ -57,7 +63,9 @@ impl MobileLiveView {
         }
     }
 
-    /// Whether this mode admits a live-view frame (other frames are not live view: true).
+    /// Whether this mode admits a live-view frame (other frames are not live view: true). Paired
+    /// phones and the owner's hosted web get the same answer; scopes and `remoteLiveAccess` are
+    /// checked after this.
     pub fn admits(self, frame: &ClientFrame) -> bool {
         match frame {
             ClientFrame::SubscribePreviewFrames { surface, .. } => match self {
@@ -67,24 +75,6 @@ impl MobileLiveView {
                 }
                 Self::Off => false,
             },
-            ClientFrame::LiveViewTakeControl { .. }
-            | ClientFrame::LiveViewReleaseControl { .. }
-            | ClientFrame::LiveViewInput { .. } => self == Self::Full,
-            // Rule 6: paired phones never navigate browser live view by URL.
-            ClientFrame::LiveViewNavigate { .. } => false,
-            _ => true,
-        }
-    }
-
-    /// Client-aware live-view admission: preserves paired-phone Rule 6 and view-only defaults,
-    /// while admitting owner `account_verified` hosted-web sessions for browser live control and
-    /// URL navigation (still subject to `live_access` and `orchestration:operate`).
-    pub fn admits_for_client(self, frame: &ClientFrame, account_verified: bool) -> bool {
-        if !account_verified {
-            return self.admits(frame);
-        }
-        match frame {
-            ClientFrame::LiveViewNavigate { .. } => self != Self::Off,
             ClientFrame::LiveViewTakeControl { surface, .. }
             | ClientFrame::LiveViewReleaseControl { surface, .. }
             | ClientFrame::LiveViewInput { surface, .. } => {
@@ -92,7 +82,9 @@ impl MobileLiveView {
                     || (self == Self::BrowserView
                         && *surface == goat2_contracts::PreviewFrameSurface::Browser)
             }
-            _ => self.admits(frame),
+            // Browser live view navigation by URL (browser surface only).
+            ClientFrame::LiveViewNavigate { .. } => self != Self::Off,
+            _ => true,
         }
     }
 }

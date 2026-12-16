@@ -20,11 +20,9 @@ impl LiveFramesHub {
 
         let mut gates = BTreeMap::new();
         let mut asks = BTreeMap::new();
-        let mut desired_private_mode = false;
         let mut closed_threads: Vec<ThreadId> = Vec::new();
         for (key, (watch, viewer_asks)) in &watches_by_key {
-            let (gate, private_mode) = self.gate_for(watch).await;
-            desired_private_mode |= private_mode;
+            let gate = self.gate_for(watch).await;
             if matches!(gate, FrameGate::Closed(_)) && !closed_threads.contains(&watch.thread_id) {
                 closed_threads.push(watch.thread_id.clone());
             }
@@ -38,9 +36,7 @@ impl LiveFramesHub {
         let pending_cmd = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             let was_retry = st.needs_retry;
-            let changed = was_retry
-                || st.active_targets != desired_targets
-                || (!desired_targets.is_empty() && st.active_private_mode != desired_private_mode);
+            let changed = was_retry || st.active_targets != desired_targets;
             let update_id = if changed {
                 if was_retry {
                     st.next_frame_at.clear();
@@ -61,7 +57,6 @@ impl LiveFramesHub {
                 }
                 st.active_frames_id = st.active_frames_id.saturating_add(1);
                 st.active_targets = desired_targets.clone();
-                st.active_private_mode = desired_private_mode;
                 st.last_helper_unavailable
                     .retain(|key, _| desired_targets.iter().any(|t| t.key == *key));
                 st.needs_retry = false;
@@ -102,7 +97,6 @@ impl LiveFramesHub {
                     SourceCommand::Apply {
                         frames_id,
                         targets: desired_targets,
-                        private_mode: desired_private_mode,
                     }
                 }
             })
@@ -189,7 +183,7 @@ impl LiveFramesHub {
 
         // Re-evaluate live gate at arrival time under the synchronous state-generation fence.
         let gen_before = self.state_signal.generation();
-        let (gate, _) = self.gate_for(&sample_watch).await;
+        let gate = self.gate_for(&sample_watch).await;
         if self.state_signal.generation() != gen_before {
             self.wake.notify_one();
             return;

@@ -544,6 +544,12 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             Err(_) => error_response(&state.http_guard, &headers, PhysicalIosError::Forbidden),
         };
     }
+    let source = match &principal {
+        PhysicalIosPrincipal::Agent { .. } => super::InputSource::Agent,
+        PhysicalIosPrincipal::Operator | PhysicalIosPrincipal::MediaTicket { .. } => {
+            super::InputSource::Operator
+        }
+    };
     let owner = match &principal {
         PhysicalIosPrincipal::Operator => "operator",
         PhysicalIosPrincipal::Agent { owner } | PhysicalIosPrincipal::MediaTicket { owner } => {
@@ -600,7 +606,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                     Ok(format) => format,
                     Err(e) => return error_response(&state.http_guard, &headers, e),
                 };
-            match service.open_stream_viewer(&id, Some(format)).await {
+            match service.open_stream_for(&id, Some(format), source).await {
                 Ok(v) => Some(v),
                 Err(e) => return error_response(&state.http_guard, &headers, e),
             }
@@ -644,6 +650,7 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                         id,
                         owner,
                         agent_epoch,
+                        source,
                         conn_id,
                         person,
                     },
@@ -676,7 +683,13 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
         return json_result(result, &state.http_guard, &headers);
     }
     if action == "screenshot" {
-        return match service.screenshot_png(&id).await {
+        let shot = match source {
+            super::InputSource::Operator => {
+                service.operator_screenshot(&id).await.map(|(png, _)| png)
+            }
+            super::InputSource::Agent => service.screenshot_png(&id).await,
+        };
+        return match shot {
             Ok(png) => ([(CONTENT_TYPE, "image/png")], png).into_response(),
             Err(e) => error_response(&state.http_guard, &headers, e),
         };
@@ -703,6 +716,9 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
             Err(e) => Err(e),
         },
         "act" => match parse(&bytes) {
+            Ok(v) if source == super::InputSource::Operator => {
+                service.operator_action(&id, v).await.map(|x| json!(x))
+            }
             Ok(v) => service
                 .execute_action_with_agent_epoch(&id, &owner, v, agent_epoch)
                 .await
@@ -1380,6 +1396,7 @@ struct InputSocketContext {
     id: String,
     owner: String,
     agent_epoch: u64,
+    source: super::InputSource,
     conn_id: u64,
     person: Option<Arc<DeviceService>>,
 }
@@ -1396,6 +1413,7 @@ async fn input_socket(
         id,
         owner,
         agent_epoch,
+        source,
         conn_id,
         person,
     } = ctx;
@@ -1430,7 +1448,7 @@ async fn input_socket(
                         _ = revocations.changed() => { abnormal_exit = true; break; }
                         _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
                         _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
-                        r = service.send_live_touch_with_agent_epoch(&id, &owner, live_event, agent_epoch, None, conn_id) => r,
+                        r = service.send_socket_touch(&id, &owner, live_event, agent_epoch, source, conn_id) => r,
                     };
                     // The first tap of a person's episode lets go of the agent's HID session, so the
                     // phone's own soft keyboard and AutoFill come up if that tap focused a text field.
@@ -1467,7 +1485,12 @@ async fn input_socket(
                         _ = revocations.changed() => { abnormal_exit = true; break; }
                         _ = media_revoked(media_revocations) => { abnormal_exit = true; break; }
                         _ = ticket_revoked(&mut ticket) => { abnormal_exit = true; break; }
-                        r = service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch) => r,
+                        r = async {
+                            match source {
+                                super::InputSource::Operator => service.operator_action(&id, req).await,
+                                super::InputSource::Agent => service.execute_action_with_agent_epoch(&id, &owner, req, agent_epoch).await,
+                            }
+                        } => r,
                     },
                     Err(_) => Err(invalid()),
                 };

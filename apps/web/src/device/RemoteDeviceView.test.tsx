@@ -116,7 +116,8 @@ describe("RemoteDeviceView live phone relay", () => {
     }));
   });
 
-  it("hides pixels fail-closed when secureScreen is true", async () => {
+  it("shows a secure frame and relays owner taps, keyboard and toolbar input", async () => {
+    let hasFrame = true;
     const command = vi.fn(async (body: { request: { kind: string } }) => {
       if (body.request.kind === "state") {
         return {
@@ -130,9 +131,15 @@ describe("RemoteDeviceView live phone relay", () => {
           },
         };
       }
+      if (body.request.kind === "phoneInput") {
+        return { ok: true, value: { deviceSettings: { accepted: true } } };
+      }
+      const frame = { mimeType: "image/jpeg", width: 390, height: 844, dataBase64: "/9j/4AAQ" };
       return {
         ok: true,
-        value: { deviceSettings: { secureScreen: true, reason: "device_locked" } },
+        value: { deviceSettings: hasFrame
+          ? { secureScreen: true, reason: "device_locked", frame }
+          : { secureScreen: true, reason: "secure_state_unknown" } },
       };
     });
     mockClient.current = { command };
@@ -142,8 +149,32 @@ describe("RemoteDeviceView live phone relay", () => {
     });
     await flushMicrotasks();
 
-    expect(container.querySelector("[data-remote-device-secure]")).not.toBeNull();
+    expect(container.querySelector("[data-remote-device-secure]")?.textContent).toContain("Protected screen");
+    const screen = container.querySelector<HTMLDivElement>("[data-remote-device-screen]");
+    expect(screen?.querySelector("img")?.getAttribute("src")).toBe("data:image/jpeg;base64,/9j/4AAQ");
+    if (!screen) throw new Error("Missing interactive screen");
+    vi.spyOn(screen, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 400));
+    act(() => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        screen.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: 50, clientY: 200 }));
+      }
+      screen.dispatchEvent(new KeyboardEvent("keydown", { key: "5", bubbles: true }));
+      container.querySelector<HTMLButtonElement>('button[aria-label="Home"]')?.click();
+    });
+    await flushMicrotasks();
+    for (const input of [{ type: "tap", x: 2500, y: 5000 }, { type: "pressKey", key: "5" }, { type: "button", name: "home" }]) {
+      expect(command).toHaveBeenCalledWith(expect.objectContaining({
+        machine: studio, request: { kind: "phoneInput", hostId: "local", deviceId: "ios-1", input },
+      }));
+    }
+
+    // A previous host or the device may return only status. Drop stale pixels and keep polling.
+    hasFrame = false;
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Home"]')?.click());
+    await flushMicrotasks();
     expect(container.querySelector("[data-remote-device-screen] img")).toBeNull();
+    expect(container.querySelector("[data-remote-device-secure]")).toBeNull();
+    expect(container.textContent).toContain("Reading devices on Mac Studio");
   });
 
   it("clears stale pixels fail-closed and shows frameError when a subsequent phoneFrame fails", async () => {

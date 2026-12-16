@@ -171,6 +171,7 @@ pub struct FakeHubState {
     screenshot: StdMutex<Option<Vec<u8>>>,
     /// The screen config (tag `0x82`) a serve-sim helper socket reports before it admits input.
     sim_screen: StdMutex<Value>,
+    before_input_upgrade: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
     /// When set, input sockets drop the connection on a close without answering it.
     reset_on_close: std::sync::atomic::AtomicBool,
     /// When set, every boot request is logged and then refused.
@@ -192,6 +193,7 @@ impl FakeHubState {
             sim_screen: StdMutex::new(
                 json!({ "width": 390, "height": 844, "orientation": "portrait" }),
             ),
+            before_input_upgrade: StdMutex::new(None),
             reset_on_close: std::sync::atomic::AtomicBool::new(false),
             fail_boots: std::sync::atomic::AtomicBool::new(false),
             boots_leave_stopped: std::sync::atomic::AtomicBool::new(false),
@@ -206,6 +208,11 @@ impl FakeHubState {
     /// Every later boot answers ok while the device stays stopped.
     pub fn boots_leave_stopped(&self, stopped: bool) {
         self.boots_leave_stopped.store(stopped, Ordering::SeqCst);
+    }
+
+    /// Run once after the relay has been admitted but before its input socket can send.
+    pub fn before_next_input_upgrade(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.before_input_upgrade.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// Input sockets drop the connection on a close without answering it (a hub that died).
@@ -649,6 +656,10 @@ async fn hub_input_ws(
     uri: axum::http::Uri,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let hook = state.before_input_upgrade.lock().unwrap().take();
+    if let Some(hook) = hook {
+        hook();
+    }
     let target = uri
         .path_and_query()
         .map(|p| p.as_str().to_owned())

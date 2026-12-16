@@ -77,7 +77,7 @@
   "deviceUi.rotate": "Pivoter l’appareil",
   "deviceUi.running": "En cours",
   "deviceUi.screenshot": "Enregistrer la capture",
-  "deviceUi.secureScreenHidden": "Écran masqué : l’appareil est verrouillé ou affiche un contenu protégé. Il revient dès que l’appareil accepte à nouveau les saisies.",
+  "deviceUi.secureScreenStatus": "Écran protégé",
   "deviceUi.sensorBusy": "Le capteur multimédia de l’appareil est occupé. Réinitialisez le flux pour réessayer.",
   "deviceUi.showHere": "Afficher ici",
   "deviceUi.small": "Petit",

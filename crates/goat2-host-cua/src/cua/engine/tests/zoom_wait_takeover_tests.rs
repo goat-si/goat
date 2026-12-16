@@ -362,8 +362,7 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
 
 #[cfg(unix)]
 #[tokio::test]
-async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yields_to_local_human()
- {
+async fn desktop_live_control_during_secure_input_blocks_agents_and_yields_to_local_human() {
     use goat2_contracts::{
         LiveViewControlState, LiveViewController, LiveViewInputEvent, LiveViewInputText,
         LiveViewKeyAction, LiveViewMouseAction, LiveViewMouseButton, PreviewFrameSurface,
@@ -389,7 +388,8 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
                     "snapshot_id": "snap-live",
                     "elements": [
                         {"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Draft", "frame": {"x": 10, "y": 20, "w": 600, "h": 400}},
-                        {"element_index": 1, "element_token": "t1", "role": "AXTextArea", "label": "Editor", "editable": True, "frame": {"x": 20, "y": 30, "w": 300, "h": 200}}
+                        {"element_index": 1, "element_token": "t1", "role": "AXTextArea", "label": "Editor", "editable": True, "frame": {"x": 20, "y": 30, "w": 300, "h": 200}},
+                        {"element_index": 2, "element_token": "t2", "role": "AXSecureTextField", "editable": True, "frame": {"x": 350, "y": 30, "w": 100, "h": 30}}
                     ]
                 },
                 "isError": False
@@ -554,6 +554,13 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
         .expect("probe editable after live input");
     assert_eq!(probe_ack.editable, Some(true));
 
+    // A secure editable field should also offer the owner a keyboard.
+    let secure_probe = hub
+        .send_input(77, &tid, LiveViewInputEvent::Probe { x: 360, y: 25 })
+        .await
+        .expect("probe secure field");
+    assert_eq!(secure_probe.editable, Some(true));
+
     // P1-5 regression: another thread attempting BindApp or pre-observe Click on the same
     // controlled PID/app is immediately refused `user_in_control`.
     let mut other_thread_ctx = ctx(
@@ -615,23 +622,14 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
         assert_eq!(notices[0].controller, LiveViewController::None);
     }
 
-    // Rule 1: secure input blocks takeover even after resume.
+    // The owner can resume during secure input. The agent still cannot observe this window.
     engine.pause().resume(now + 10);
     engine.secure_input_override.store(true, Ordering::SeqCst);
-    let priv_err = hub
-        .take_control(
-            77,
-            ControlAlive::from(Arc::new(AtomicBool::new(true))),
-            &tid,
-            Arc::new(|_| {}),
-        )
+    let err = engine
+        .call(obs_ctx.clone(), AppMethod::GetWindowState, json!({}))
         .await
-        .expect_err("secure input must block desktop takeover");
-    assert_eq!(priv_err.code, "private");
-
-    // P1-4 regression: re-taking control after clearing secure input, then ending the turn
-    // revokes the lease and refuses any further takeover.
-    engine.secure_input_override.store(false, Ordering::SeqCst);
+        .expect_err("agent observe must still refuse secure input");
+    assert_eq!(err.code(), "secure_input_active");
     hub.take_control(
         77,
         ControlAlive::from(Arc::new(AtomicBool::new(true))),
@@ -639,8 +637,21 @@ async fn desktop_live_view_takeover_blocks_agents_dispatches_window_input_and_yi
         Arc::new(|_| {}),
     )
     .await
-    .expect("retake desktop control");
+    .expect("owner takeover during secure input");
+    engine.update_live_target_title(&tid, 42, 7, "Safari - Private Browsing");
+    hub.send_input(
+        77,
+        &tid,
+        LiveViewInputEvent::Text {
+            text: LiveViewInputText::new("owner test input").unwrap(),
+        },
+    )
+    .await
+    .expect("owner input during secure input in a private window");
     assert!(engine.live_control_state.has_thread_lease(&tid));
+    engine.secure_input_override.store(false, Ordering::SeqCst);
+
+    // Ending the turn revokes the lease and refuses any further takeover.
     engine
         .on_turn_ended(tid.as_str(), 1, TurnEndReason::Stop)
         .await;

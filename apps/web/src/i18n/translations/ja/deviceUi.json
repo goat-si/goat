@@ -77,7 +77,7 @@
   "deviceUi.rotate": "デバイスを回転",
   "deviceUi.running": "実行中",
   "deviceUi.screenshot": "スクリーンショットを保存",
-  "deviceUi.secureScreenHidden": "画面を非表示にしています: デバイスがロック中か、保護されたコンテンツを表示しています。デバイスが再び入力を受け付けると戻ります。",
+  "deviceUi.secureScreenStatus": "保護された画面",
   "deviceUi.sensorBusy": "デバイスのメディアセンサーは使用中です。ストリームをリセットして再試行してください。",
   "deviceUi.showHere": "ここに表示",
   "deviceUi.small": "小",

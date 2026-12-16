@@ -2785,10 +2785,54 @@ async fn input_ticket_requires_udid_is_single_use_scoped_and_revoked_on_device_d
     f.finish().await;
 }
 
-/// Pen 2 phone relay on a physical iPhone: a locked or unconfirmed screen sends no pixels, input
-/// reaches the backend as the operator, and `releaseHid` releases.
 #[tokio::test]
-async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
+async fn phone_relay_local_act_uses_the_authenticated_principal_on_a_locked_phone() {
+    let f = Fixture::read_only(UI).await;
+    enable_device_support(&f.service, true).await;
+    let agent = f
+        .service
+        .issue_physical_ios_agent_token(Some("proj-a"))
+        .unwrap();
+    f.service
+        .settings_physical_ios_control_mode(UDID, true)
+        .await
+        .unwrap();
+    f.backend.state.lock().unwrap().foreground.locked = true;
+    let act = f.physical("act");
+    let tap = json!({"command":{"type":"tap","x":0.5,"y":0.5}});
+    expect_code(
+        f.post(&act, &agent, tap.clone()).await,
+        StatusCode::CONFLICT,
+        "device_locked",
+    )
+    .await;
+    assert_eq!(f.post(&act, UI, tap.clone()).await.status(), StatusCode::OK);
+    f.backend
+        .state
+        .lock()
+        .unwrap()
+        .foreground
+        .incoming_call_detected = true;
+    expect_code(
+        f.post(&act, UI, tap).await,
+        StatusCode::CONFLICT,
+        "incoming_call_active",
+    )
+    .await;
+    assert_eq!(
+        f.backend
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, BackendCall::SendInput { .. }))
+            .count(),
+        1
+    );
+    f.finish().await;
+}
+
+/// A physical iPhone can return lock-screen pixels, or report a capture refusal from the device.
+#[tokio::test]
+async fn phone_relay_shows_a_locked_iphone_and_relays_its_input() {
     use goat2_contracts::PhoneRelayInput;
     let f = Fixture::read_only(UI).await;
     enable_device_support(&f.service, false).await;
@@ -2857,9 +2901,20 @@ async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
             .contains(&BackendCall::ReleaseHid(UDID.into()))
     );
 
-    // Locked: the input is refused with device_locked and never reaches the device.
-    f.backend.state.lock().unwrap().foreground.locked = true;
-    let err = f
+    {
+        let mut state = f.backend.state.lock().unwrap();
+        state.screenshot_error = None;
+        state.foreground.locked = true;
+    }
+    let frame = f
+        .service
+        .relay_phone_frame(Some("local"), UDID)
+        .await
+        .unwrap();
+    assert!(frame.secure_screen);
+    assert_eq!(frame.reason.as_deref(), Some("device_locked"));
+    assert_eq!(frame.frame.unwrap().width, 30);
+    let accepted = f
         .service
         .relay_phone_input(
             Some("local"),
@@ -2867,10 +2922,9 @@ async fn phone_relay_withholds_a_locked_iphone_and_relays_its_input() {
             &PhoneRelayInput::Tap { x: 5000, y: 5000 },
         )
         .await
-        .unwrap_err();
-    assert_eq!(err.reason, "device_locked", "{err:?}");
-    assert!(err.message.contains("device_locked"), "{err:?}");
-    assert_eq!(sent(&f), 1, "{:?}", f.backend.calls());
+        .unwrap();
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(sent(&f), 2, "{:?}", f.backend.calls());
     f.finish().await;
 }
 

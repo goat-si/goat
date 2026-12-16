@@ -1,9 +1,9 @@
 //! Pen 2 phone relay, owner side (`ui_remote_settings.devices.phone_relay/1`): one latest picture of a
 //! device and one complete input to it, for a person's remote Device tab on another machine.
 //!
-//! Pixels never leave while the device is locked or shows a secure screen, or while that cannot be
-//! ruled out. Every picture is decoded and re-encoded as a bare JPEG, so nothing but pixels (no PNG
-//! text chunks, no trailing bytes) crosses. Input is complete per request: a tap is down and up in
+//! Secure-screen status is informational for the authenticated person. Every picture the OS supplies
+//! is re-encoded as a bare JPEG without PNG text chunks or trailing bytes.
+//! Each input is complete per request. A tap is down and up in
 //! one call and the input socket closes after it, so nothing stays pressed between requests.
 
 use std::sync::Arc;
@@ -53,10 +53,6 @@ pub enum AndroidRead {
 /// Tests set a fake; the host uses adb.
 pub type AndroidAdbProbe = Arc<dyn Fn(&str, AndroidRead) -> Option<Vec<u8>> + Send + Sync>;
 
-/// The owner who sends a person's relayed input to a physical iPhone (the operator, as the local
-/// Device tab does).
-const RELAY_OWNER: &str = "operator";
-
 /// Whether a hub input message lets go of something (a touch end or lift, a key or button up).
 pub(crate) fn is_release(message: &Message) -> bool {
     let bytes: &[u8] = match message {
@@ -83,7 +79,7 @@ pub(crate) fn fence_check(
     }
 }
 
-fn withheld(reason: &str) -> PhoneRelayFrame {
+fn unavailable_frame(reason: &str) -> PhoneRelayFrame {
     PhoneRelayFrame {
         secure_screen: true,
         reason: Some(reason.to_owned()),
@@ -510,22 +506,6 @@ fn physical_ios_input(
     }))
 }
 
-fn physical_lock_error(err: PhysicalIosError, host: &str, id: &str) -> DeviceError {
-    match err {
-        PhysicalIosError::DeviceLocked => relay_error(
-            "device_locked",
-            "device_locked: the device is locked or shows a secure screen; input was not sent.",
-            false,
-        ),
-        PhysicalIosError::LockStateUnknown => relay_error(
-            "secure_screen_active",
-            "secure_screen_active: the device's lock state could not be confirmed; input was not sent.",
-            true,
-        ),
-        other => DeviceService::map_physical_ios_error("phone relay", host, id, other),
-    }
-}
-
 impl DeviceService {
     /// One latest picture of a device here for a person on another machine.
     pub async fn relay_phone_frame(
@@ -545,14 +525,16 @@ impl DeviceService {
             .lookup_physical_ios_device("phone relay", host, device_id)
             .await?
         {
-            return match phys.screenshot_png(&device.id).await {
-                Ok(png) => Ok(PhoneRelayFrame {
-                    secure_screen: false,
-                    reason: None,
+            return match phys.operator_screenshot(&device.id).await {
+                Ok((png, status)) => Ok(PhoneRelayFrame {
+                    secure_screen: status.is_some(),
+                    reason: status.map(str::to_owned),
                     frame: Some(reencode_frame(&png)?),
                 }),
-                Err(PhysicalIosError::DeviceLocked) => Ok(withheld("device_locked")),
-                Err(PhysicalIosError::LockStateUnknown) => Ok(withheld("secure_state_unknown")),
+                Err(PhysicalIosError::DeviceLocked) => Ok(unavailable_frame("device_locked")),
+                Err(PhysicalIosError::LockStateUnknown) => {
+                    Ok(unavailable_frame("secure_state_unknown"))
+                }
                 Err(err) => Err(Self::map_physical_ios_error(
                     "phone relay",
                     host,
@@ -564,16 +546,8 @@ impl DeviceService {
         let _hub_lease = self.acquire_hub_lease().await;
         let (ready, device) = self.resolve_device(host_id, device_id).await?;
         if device.platform == DevicePlatform::Android {
-            // The picture is taken with `screencap` as the adb shell user: Android itself blanks
-            // every FLAG_SECURE layer in such a capture, at the moment it is taken, so a secure
-            // window that appears mid-capture never shows. The window reads before and after only
-            // report the state: a secure or unreadable state, or windows that changed during the
-            // capture, withhold the picture.
-            let _ = ready;
-            let before = match self.android_windows(&device.id).await {
-                Some(w) if !w.secure => w,
-                state => return Ok(secure_or_unknown(state.map(|w| w.secure))),
-            };
+            // Android blanks protected layers itself. A status probe never vetoes a capture.
+            let before = self.android_windows(&device.id).await;
             let png = self
                 .android_read(&device.id, AndroidRead::Screencap)
                 .await
@@ -584,17 +558,17 @@ impl DeviceService {
                         true,
                     )
                 })?;
-            return match self.android_windows(&device.id).await {
-                Some(after) if !after.secure && after.windows == before.windows => {
-                    Ok(PhoneRelayFrame {
-                        secure_screen: false,
-                        reason: None,
-                        frame: Some(reencode_frame(&png)?),
-                    })
-                }
-                Some(after) if after.secure => Ok(withheld("secure_screen_active")),
-                _ => Ok(withheld("secure_state_unknown")),
+            let after = self.android_windows(&device.id).await;
+            let reason = match (before, after) {
+                (Some(w), _) | (_, Some(w)) if w.secure => Some("secure_screen_active"),
+                (Some(before), Some(after)) if before.windows == after.windows => None,
+                _ => Some("secure_state_unknown"),
             };
+            return Ok(PhoneRelayFrame {
+                secure_screen: reason.is_some(),
+                reason: reason.map(str::to_owned),
+                frame: Some(reencode_frame(&png)?),
+            });
         }
         let shot = operations::screenshot(self.host.http(), &ready.origin, &device).await?;
         Ok(PhoneRelayFrame {
@@ -647,18 +621,19 @@ impl DeviceService {
             match physical_ios_input(input)? {
                 Some(command) => {
                     fence_check(ticket.as_ref())?;
-                    phys.send_input(&device.id, RELAY_OWNER, command)
+                    phys.send_operator_input(&device.id, command)
                         .await
-                        .map_err(|e| physical_lock_error(e, host, &device.id))?;
+                        .map_err(|e| {
+                            Self::map_physical_ios_error("phone relay", host, &device.id, e)
+                        })?;
                     self.note_human_device_input(
                         &device.id,
                         matches!(input, PhoneRelayInput::PressKey { .. }),
                     );
                 }
-                None => phys
-                    .release_hid(&device.id)
-                    .await
-                    .map_err(|e| physical_lock_error(e, host, &device.id))?,
+                None => phys.release_hid(&device.id).await.map_err(|e| {
+                    Self::map_physical_ios_error("phone relay", host, &device.id, e)
+                })?,
             }
             return Ok(json!({ "accepted": true }));
         }
@@ -676,25 +651,6 @@ impl DeviceService {
         let (messages, _) = hub_messages(device.platform, input, IosScreen::PORTRAIT)?;
         if messages.is_empty() {
             return Ok(json!({ "accepted": true }));
-        }
-        if device.platform == DevicePlatform::Android {
-            match self.android_windows(&device.id).await {
-                Some(w) if !w.secure => {}
-                Some(_) => {
-                    return Err(relay_error(
-                        "secure_screen_active",
-                        "secure_screen_active: the device shows a secure screen; input was not sent.",
-                        false,
-                    ));
-                }
-                None => {
-                    return Err(relay_error(
-                        "secure_state_unknown",
-                        "secure_screen_active: the device's secure state could not be read; input was not sent.",
-                        true,
-                    ));
-                }
-            }
         }
         // The hub exchange runs as its own task. Polled at the end of a peer command's await chain,
         // its websocket handshake took that chain past a 2 MB thread stack in debug builds (Full CI
@@ -885,13 +841,6 @@ impl DeviceService {
             Ok(true) => Ok(()),
             _ => Err(unknown()),
         }
-    }
-}
-
-fn secure_or_unknown(state: Option<bool>) -> PhoneRelayFrame {
-    match state {
-        Some(true) => withheld("secure_screen_active"),
-        _ => withheld("secure_state_unknown"),
     }
 }
 
