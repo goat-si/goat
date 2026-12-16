@@ -17,6 +17,10 @@ describe("goatBotSendFailureReason", () => {
       "Failed to fetch",
       "Load failed",
       "ECONNRESET",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "ENOTFOUND",
+      "EAI_AGAIN",
       "socket hang up",
       "WebSocket was closed",
       "connection was lost",
@@ -29,12 +33,17 @@ describe("goatBotSendFailureReason", () => {
       "[object Object]",
       "at run (file:1:2)",
       "TypeError: bad",
+      "ReferenceError: bad",
+      "SyntaxError: bad",
+      "RangeError: bad",
+      "URIError: bad",
       "JSON Parse error: bad",
       "Unexpected token x in JSON",
       "Unexpected end of JSON",
       "<!doctype html>",
       "<html>",
       "AbortError: aborted",
+      "operation interrupted",
     ])
       expect(goatBotSendFailureReason(message)).toBeNull();
   });
@@ -47,5 +56,9 @@ describe("goatBotSendFailureReason", () => {
     );
     expect(goatBotSendFailureReason("a".repeat(161))).toBe(`${"a".repeat(159)}…`);
     expect(goatBotSendFailureReason(`secret ${"a1".repeat(20)}`)).toBe("secret [redacted]");
+    expect(goatBotSendFailureReason("pk-123 ghp_123 gho_123 ghs_123 xoxb-123 key=a secret=b password=c auth=d")).toBe(
+      "[redacted] [redacted] [redacted] [redacted] [redacted] key=[redacted] secret=[redacted] password=[redacted] auth=[redacted]",
+    );
+    expect(goatBotSendFailureReason({ name: "AbortError", message: "operation cancelled" })).toBeNull();
   });
 });
