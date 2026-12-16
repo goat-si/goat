@@ -321,3 +321,134 @@ async fn bots_on_peer_without_capability_is_remote_outdated() {
     a.host.shutdown().await;
     server.abort();
 }
+
+fn main_bot(bots: &[Value]) -> Value {
+    bots.iter()
+        .find(|b| b["role"] == "main" && b["archivedAt"].is_null())
+        .cloned()
+        .expect("main bot")
+}
+
+fn model_change(req: &str, bot_id: &Value, model: &str) -> Value {
+    json!({"type": "update_bot", "clientRequestId": format!("{req}-k"), "botId": bot_id,
+        "defaultModelSelection": {"instanceId": "codex", "model": model}, "machine": remote_machine()})
+}
+
+/// The bot chat's model picker on a secondary (Mac A) changes the synced main bot that answers on the Hub (Mac B):
+/// update_bot naming Mac B changes Mac B's main bot and moves its session thread to that model, the answer carries the
+/// bot Mac B saved, and Mac A's own main bot (the same id on every machine) keeps its model.
+#[tokio::test]
+async fn a_remote_main_bot_model_changes_on_its_machine_only() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    let hub_main = main_bot(&local_bots(&mesh.b.host).await);
+    let own_main = main_bot(&local_bots(&mesh.a.host).await);
+    assert_eq!(
+        hub_main["botId"], own_main["botId"],
+        "both machines name their main bot alike"
+    );
+    let session = goat2_contracts::ThreadId::new(
+        hub_main["sessionThreadId"]
+            .as_str()
+            .expect("session thread"),
+    );
+
+    let changed = command(
+        &mut ws,
+        "m-1",
+        model_change("m-1", &hub_main["botId"], "test-model-2"),
+    )
+    .await;
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(
+        changed["value"]["bot"]["botId"], hub_main["botId"],
+        "{changed}"
+    );
+    assert_eq!(
+        changed["value"]["bot"]["defaultModelSelection"]["model"], "test-model-2",
+        "{changed}"
+    );
+
+    let on_b = main_bot(&local_bots(&mesh.b.host).await);
+    assert_eq!(
+        on_b["defaultModelSelection"]["model"], "test-model-2",
+        "{on_b}"
+    );
+    let card = mesh
+        .b
+        .host
+        .store()
+        .card(&session)
+        .expect("hub session card");
+    assert_eq!(
+        card.engine.model_selection.model, "test-model-2",
+        "the Hub's bot thread runs the new model"
+    );
+    assert_eq!(
+        main_bot(&local_bots(&mesh.a.host).await)["defaultModelSelection"],
+        own_main["defaultModelSelection"],
+        "Mac A's same-id main bot keeps its model"
+    );
+    mesh.close().await;
+}
+
+/// The Hub offline: the model change is refused with remote_unreachable naming it, and neither machine's bot changes.
+#[tokio::test]
+async fn a_remote_bot_model_change_to_an_offline_machine_is_refused() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    let hub_main = main_bot(&local_bots(&mesh.b.host).await);
+    let own_main = main_bot(&local_bots(&mesh.a.host).await);
+    mesh.dialer
+        .online
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let res = command(
+        &mut ws,
+        "m-off",
+        model_change("m-off", &hub_main["botId"], "test-model-2"),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "remote_unreachable", "{res}");
+    assert!(
+        res["error"]["message"].as_str().unwrap().contains("Mac B"),
+        "{res}"
+    );
+    assert_eq!(
+        main_bot(&local_bots(&mesh.b.host).await)["defaultModelSelection"],
+        hub_main["defaultModelSelection"]
+    );
+    assert_eq!(
+        main_bot(&local_bots(&mesh.a.host).await)["defaultModelSelection"],
+        own_main["defaultModelSelection"]
+    );
+    mesh.close().await;
+}
+
+/// A Hub on an older GOAT 2 (no Bots & Channels capability) is refused with remote_outdated before the change leaves,
+/// and this host never applies it to its own same-id bot.
+#[tokio::test]
+async fn a_remote_bot_model_change_to_an_older_machine_is_remote_outdated() {
+    let a = open_test_host("device-a", "Mac A").await;
+    a.host.set_peer_dialer(Arc::new(DropAfterReceiveDialer));
+    let own_main = main_bot(&local_bots(&a.host).await);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
+    let app_router = router(Arc::new(a.host.clone()));
+    let server = tokio::spawn(async move { axum::serve(listener, app_router).await.unwrap() });
+    let mut ws = tokio_tungstenite::connect_async(&url).await.unwrap().0;
+    let res = command(
+        &mut ws,
+        "m-old",
+        model_change("m-old", &own_main["botId"], "test-model-2"),
+    )
+    .await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_eq!(res["error"]["reason"], "remote_outdated", "{res}");
+    assert_eq!(
+        main_bot(&local_bots(&a.host).await)["defaultModelSelection"],
+        own_main["defaultModelSelection"]
+    );
+    a.host.shutdown().await;
+    server.abort();
+}

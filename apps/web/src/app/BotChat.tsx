@@ -11,10 +11,12 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { shallowEqual, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { botCanSend, botSendTarget, outboxBelongsToBot, poolDraftKey } from "../bot-home/poolMainBot.ts";
+import { botCanSend, botSendTarget, outboxBelongsToBot, poolDraftKey, poolMainReaderFor } from "../bot-home/poolMainBot.ts";
+import { remoteBotModelLock } from "../bot-home/remoteBotModel.ts";
+import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder, usageLimitRecovery } from "@goat2/client";
-import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
+import { useRemoteThreadCommands, useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
@@ -76,27 +78,30 @@ import { btn } from "./rail.tsx";
 function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
   const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
-  const botModel = useBotModelChange(
-    bot.tabThreadId ? null : bot.botId,
-    bot.threadId,
-    bot.card?.engine.modelSelection ?? profileSelection,
-  );
-  // A chat tab (#4246) has its own model: change_thread on the tab, never the bot's default (update_bot).
-  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, bot.card?.engine.modelSelection ?? profileSelection);
-  const { change, error, selection, applying } = bot.tabThreadId ? tabModel : botModel;
-  // A bot whose session runs on another machine: its own machine's catalog, read-only (update_bot and stop_thread here
-  // would reach this host, not the bot's machine).
-  // update_bot is not thread-scoped and no host forwards it, so this stays read-only even with remoteThreadCommands.
-  const machine = bot.card?.machine;
+  // A bot on another machine (a synced Hub bot): that machine's catalog; every change names it (update_bot via remoteBots,
+  // change_thread/stop_thread via remoteThreadCommands), then the Hub roster (bot.poolProfile) is read again. Locked with
+  // the reason when this host cannot forward it or the machine cannot be reached.
+  const machine = bot.card?.machine ?? null;
   const machineProviders = useMachineProviders(machine);
+  const remoteBots = useHostCapability(client, "remoteBots");
+  const remoteThreadCommands = useRemoteThreadCommandsFlag();
+  const lockedReason = remoteBotModelLock(
+    { machine, tab: Boolean(bot.tabThreadId), remoteBots, remoteThreadCommands, catalogError: machineProviders.error },
+    (m) => webTForLocale("modelChip.remoteLocked", { machine: m.name || m.nodeId }),
+  );
+  const remote = machine !== null && lockedReason === null ? machine : null;
+  const botModel = useBotModelChange(bot.tabThreadId ? null : bot.botId, bot.threadId, bot.card?.engine.modelSelection ?? profileSelection, remote,
+    () => poolMainReaderFor(client).refresh());
+  // A chat tab (#4246) has its own model: change_thread on the tab, never the bot's default (update_bot).
+  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, bot.card?.engine.modelSelection ?? profileSelection, remote ?? undefined);
+  const { change, error, selection, applying } = bot.tabThreadId ? tabModel : botModel;
+  const locked = lockedReason !== null;
   const applySelection = welcome.kind === "needs-choice" || welcome.kind === "preference" || (welcome.kind === "error" && welcome.canChoose)
     ? (next: Selection) => { void welcome.choose(next); }
     : (next: Selection) => { welcome.release(); change?.(next); };
-  const handleSwitchNow = change === null || machine || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : (next: Selection) => {
+  const handleSwitchNow = change === null || locked || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : (next: Selection) => {
     if (bot.threadId && running) {
-      void client.command({ type: "stop_thread", threadId: bot.threadId, ...(machine ? { machine } : {}) }).finally(() => {
-        applySelection(next);
-      });
+      void client.command({ type: "stop_thread", threadId: bot.threadId, ...(remote ? { machine: remote } : {}) }).finally(() => applySelection(next));
       return;
     }
     applySelection(next);
@@ -104,7 +109,7 @@ function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotR
   return (<>
     <ModelChip
       selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION}
-      onChange={machine || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : applySelection}
+      onChange={locked || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : applySelection}
       onSwitchNow={handleSwitchNow}
       label={bot.name}
       error={welcome.error ?? error}
@@ -112,7 +117,7 @@ function BotModelPicker({ bot, running, openRequestNonce, welcome }: { bot: BotR
       switchingStopsTurn={running}
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
-      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason: [webTForLocale("modelChip.remoteLocked", { machine: machine.name || machine.nodeId }), machineProviders.error].filter(Boolean).join(" ") } : {})}
+      {...(machine ? { entriesOverride: machineProviders.entries, lockedReason } : {})}
       {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
     {welcome.canRetry ? <ProviderButton onClick={welcome.retry}>{webTForLocale("status.action.retry")}</ProviderButton> : null}

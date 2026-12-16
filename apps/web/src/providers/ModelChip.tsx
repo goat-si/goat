@@ -111,10 +111,11 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
 }
 
 /**
- * update_bot on a bot (null when there is no bot to change). Shares the thread inflight queue keyed by threadId when
- * the bot has a session thread so composers hold sends while a cross-provider model change is in flight.
+ * update_bot on a bot (null when none), sharing the thread inflight queue keyed by threadId so composers hold sends while a
+ * cross-provider change is in flight. A bot on another machine (a synced Hub bot) names it: the host forwards update_bot
+ * there (host_status.remoteBots) and answers with the bot that machine saved; afterRemoteSave then re-reads what shows it.
  */
-export function useBotModelChange(botId: string | null, threadId: string | null, current?: Selection) {
+export function useBotModelChange(botId: string | null, threadId: string | null, current?: Selection, machine?: { readonly nodeId: string; readonly name: string } | null, afterRemoteSave?: () => void) {
   const client = useClient();
   const queueKey = threadId ?? (botId ? `bot:${botId}` : null);
   return useQueuedModelChange(
@@ -122,14 +123,10 @@ export function useBotModelChange(botId: string | null, threadId: string | null,
     current,
     botId === null ? null : async (selection) => {
       const r = await client.command({
-        type: "update_bot",
-        botId,
-        defaultModelSelection: {
-          instanceId: selection.instanceId,
-          model: selection.model,
-          ...(selection.options?.length ? { options: selection.options } : {}),
-        },
+        type: "update_bot", botId, ...(machine ? { machine } : {}),
+        defaultModelSelection: { instanceId: selection.instanceId, model: selection.model, ...(selection.options?.length ? { options: selection.options } : {}) },
       });
+      if (r.ok && machine) afterRemoteSave?.();
       return { ...r, applied: r.ok ? r.value?.bot?.defaultModelSelection : undefined };
     },
   );

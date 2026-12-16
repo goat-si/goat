@@ -39,6 +39,8 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
   const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
   world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : scene === "new-machine" ? newMachineProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
+  // The bots' machine answers its own model list: the bot chat's picker changes a bot there (e2e/bot-remote-model.spec.ts).
+  if (scene === "bot-file-links-remote") world.machineOptions = { [REMOTE_SCRIPTS_MACHINE.nodeId]: { projects: [], providers: world.providers.entries.filter((p) => p.enabled), worktreeProjectIds: [] } };
   if (!world.projects && !world.projectsRefused && scene !== "12P-1" && scene !== "1N65-1") {
     world.projects = demoLocalProjects();
   }

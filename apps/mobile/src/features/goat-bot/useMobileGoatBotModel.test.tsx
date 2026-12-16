@@ -71,6 +71,7 @@ vi.mock("../../state/channels", () => ({
     updateBot: harness.updateBotCmd,
   },
 }));
+vi.mock("../../state/machine-new-thread-options", () => ({ readMachineNewThreadOptionsCommand: "read" }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: "updateSettings" } }));
 vi.mock("../../state/session", () => ({ readEnvironmentScope: () => harness.canWrite }));
 vi.mock("../../state/use-atom-command", () => ({

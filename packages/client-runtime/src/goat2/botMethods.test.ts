@@ -3,12 +3,14 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   BotId,
   CHANNEL_GATEWAY_WS_METHODS,
+  ChannelUpdateBotInput,
   ProviderInstanceId,
 } from "@goat2/contracts";
 import type { BotProfile as Goat2BotProfile, ThreadCard } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -27,6 +29,7 @@ import {
   updateGoat2Bot,
   writeGoat2BotNotes,
 } from "./botMethods.ts";
+import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import { createGoat2ShellCursorStore, subscribeGoat2Shell } from "./shellMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
@@ -112,6 +115,58 @@ effectIt.effect("bounds a silent remote roster and ignores its late answer durin
   }));
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
+  const owner = { nodeId: "hub", clusterId: "fleet", generation: "1", rosterRevision: "2" };
+  const edit = { botId: BotId.make("main"), defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "new" } };
+
+  effectIt.effect("updates only the Hub and scopes its returned session and tabs", () => Effect.gen(function* () {
+    const bot = { ...MAIN_BOT, ...edit, chatTabs: [{ threadId: "tab" }] };
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { bot } }) });
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    applyGoat2BotsSnapshot(wire, [MAIN_BOT]);
+    host.push({ type: "host_status", remoteBots: true });
+    const result = yield* updateGoat2Bot(wire, Schema.decodeUnknownSync(ChannelUpdateBotInput)({
+      ...edit, expectedPoolOwner: owner,
+    }));
+    expect(host.sent).toMatchObject([{ type: "update_bot", ...edit, machine: { nodeId: "hub", name: "hub" } }]);
+    expect(result.bot).toMatchObject({
+      ...edit, environmentId: "machine", sessionThreadId: encodeRemoteMachineThreadId("hub", MAIN_BOT.sessionThreadId),
+      chatTabs: [{ threadId: encodeRemoteMachineThreadId("hub", "tab") }],
+    });
+    expect(wire.botWriteRevision).toBe(0);
+    expect(getGoat2CachedBots(wire)).toEqual([MAIN_BOT]);
+  }));
+
+  effectIt.effect("refuses unknown or disabled remoteBots and keeps direct updates local", () => Effect.gen(function* () {
+    const bot = { ...MAIN_BOT, ...edit };
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { bot } }) });
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    const remote = { ...edit, expectedPoolOwner: owner };
+    expect((yield* Effect.flip(updateGoat2Bot(wire, remote))).reason).toBe("adapter_unavailable");
+    host.push({ type: "host_status", remoteBots: false });
+    expect((yield* Effect.flip(updateGoat2Bot(wire, remote))).reason).toBe("adapter_unavailable");
+    expect(host.sent).toHaveLength(0);
+    yield* updateGoat2Bot(wire, { ...edit, expectedPoolOwner: { ...owner, nodeId: "machine" } });
+    expect(host.sent).toMatchObject([{ type: "update_bot", ...edit }]);
+    expect(host.sent[0]).not.toHaveProperty("machine");
+    expect(getGoat2CachedBots(wire)).toEqual([bot]);
+  }));
+
+  effectIt.effect("reports an outdated or unreachable Hub without retrying locally", () => Effect.gen(function* () {
+    for (const reason of ["remote_outdated", "remote_unreachable"]) {
+      const host = makeHostDouble({ command: () => ({ type: "command_result", ok: false,
+        error: { code: "invalid_request", reason, message: reason, retryable: false } }) });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* wire.hello;
+      host.push({ type: "host_status", remoteBots: true });
+      const failure = yield* Effect.flip(updateGoat2Bot(wire, { ...edit, expectedPoolOwner: owner }));
+      expect(failure.reason).toBe("adapter_unavailable");
+      expect(failure.message).toContain(reason === "remote_outdated" ? "Update GOAT" : "reach");
+      expect(host.sent).toHaveLength(1);
+    }
+  }));
+
   it("rejects a stale initial roster overtaken by an update_bot reply before its first row", async () => {
     await run(Effect.scoped(Effect.gen(function* () {
       const subscriptions = yield* Queue.unbounded<string>();

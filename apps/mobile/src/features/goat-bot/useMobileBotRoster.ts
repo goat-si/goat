@@ -468,6 +468,8 @@ export function useMobileGoatBotMember(
       : (conversation.find((bot) => bot.role === "member" && bot.botId === physical) ?? null);
   return {
     member,
+    poolRoute,
+    isRosterCurrent,
     directRoster: poolRoute?.owner.nodeId === environmentId
       ? { refreshing: retainedChat !== undefined, isCurrent: isRosterCurrent }
       : undefined,

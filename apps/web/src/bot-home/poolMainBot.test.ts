@@ -155,6 +155,33 @@ describe("createPoolMainReader", () => {
     stop();
   });
 
+  it("refresh() reads the Hub again at once (a change made there from here), and once more after a read in flight", async () => {
+    const { transport, client } = connected();
+    const reader = createPoolMainReader(client);
+    reader.refresh();
+    expect(listBotsFrames(transport)).toHaveLength(0);
+    const stop = reader.subscribe(() => {});
+    emitStatus(transport, { remoteBots: true, poolMain: { botId: "goat", nodeId: HOME.nodeId } });
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    // In flight: no second request now, one more right after the answer.
+    reader.refresh();
+    expect(listBotsFrames(transport)).toHaveLength(1);
+    answer(transport, 0, { ok: true, bots: [profile()] });
+    await settle();
+    expect(listBotsFrames(transport)).toHaveLength(2);
+    const changed = profile({ defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-terra" } });
+    answer(transport, 1, { ok: true, bots: [changed] });
+    await settle();
+    expect(reader.get()?.profile.defaultModelSelection).toEqual({ instanceId: "codex", model: "gpt-6.1-terra" });
+    // Idle: refresh reads at once, well before the refresh time.
+    reader.refresh();
+    expect(listBotsFrames(transport)).toHaveLength(3);
+    expect(listBotsFrames(transport)[2]).toMatchObject({ machine: { nodeId: HOME.nodeId } });
+    stop();
+    reader.refresh();
+    expect(listBotsFrames(transport)).toHaveLength(3);
+  });
+
   it("recovers from a failed read without another status, backing off, and stops with the last watcher", async () => {
     const { transport, client } = connected();
     const reader = createPoolMainReader(client);

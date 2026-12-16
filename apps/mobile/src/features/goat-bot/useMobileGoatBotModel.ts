@@ -1,3 +1,4 @@
+import { useMobilePoolBotModel, type MobileBotModelRelay } from "./useMobilePoolBotModel";
 import { localBotCommandsAllowed } from "./mobilePoolOwner";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -45,8 +46,10 @@ export function useMobileGoatBotModel(
   environmentId: EnvironmentId | null,
   canWrite: boolean,
   mainBot?: MainBotModelRef | null,
+  relay?: MobileBotModelRelay,
 ) {
-  const config = useEnvironmentServerConfig(environmentId);
+  const localConfig = useEnvironmentServerConfig(environmentId);
+  const config = relay?.config ?? localConfig;
   const supportsBotModelUpdate =
     config?.environment.capabilities.goatBotMemberModelEdit === true;
   const mayUpdateBot = useAtomValue(
@@ -64,7 +67,7 @@ export function useMobileGoatBotModel(
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (environmentId === null || !config || !localBotCommandsAllowed(environmentId)) return null;
+  if (environmentId === null || !config || (!relay && !localBotCommandsAllowed(environmentId))) return null;
   const effectiveSettings =
     supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
       ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
@@ -74,9 +77,15 @@ export function useMobileGoatBotModel(
     providers: config.providers,
     hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
-  const modelAllowed = (supportsBotModelUpdate ? mayUpdateBot : canWrite) && !saving;
+  const modelAllowed = !saving && (relay
+    ? !relay.problem && supportsBotModelUpdate && mayUpdateBot
+    : supportsBotModelUpdate ? mayUpdateBot : canWrite);
   function save(patch: ServerSettingsPatch): Promise<boolean> {
-    if (environmentId === null || saving || !localBotCommandsAllowed(environmentId)) return Promise.resolve(false);
+    if (environmentId === null || saving) return Promise.resolve(false);
+    if (relay) {
+      if (!modelAllowed || !mainBot || !isGoatBotModelOnlyPatch(patch) || !relay.canSave(mainBot.botId))
+        return Promise.resolve(false);
+    } else if (!localBotCommandsAllowed(environmentId)) return Promise.resolve(false);
     if (isGoatBotModelOnlyPatch(patch) && supportsBotModelUpdate) {
       if (!mayUpdateBot) return Promise.resolve(false);
       if (patch.goatBotModelSelection == null) {
@@ -90,6 +99,7 @@ export function useMobileGoatBotModel(
         input: {
           botId: mainBot?.botId ?? BotId.make(MAIN_BOT_ID),
           defaultModelSelection: patch.goatBotModelSelection,
+          ...(relay ? { expectedPoolOwner: relay.expectedPoolOwner } : {}),
         },
       })
         .then((result) => result._tag === "Success")
@@ -132,21 +142,24 @@ export function useMobileGoatBotModel(
 export function useMobileGoatBotModelMenu() {
   const home = useMobileGoatBotHomeSettings();
   const { writableIds } = home;
-  const { main } = useMobileGoatBotMember(undefined);
+  const roster = useMobileGoatBotMember(undefined);
+  const { main } = roster;
+  const relay = useMobilePoolBotModel(roster);
   const diagnosedHome = goatBotDiagnosticsHome(
     home,
     pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId),
     home.environments,
   );
-  const environmentId =
+  const environmentId = relay?.environmentId ?? (
     (diagnosedHome.state === "claimed" || diagnosedHome.state === "fixed") &&
     diagnosedHome.homeConnected
       ? goatBotDiagnosticsHomeId(diagnosedHome)
-      : null;
+      : null);
   const model = useMobileGoatBotModel(
     environmentId,
     environmentId !== null && writableIds.has(environmentId),
     main,
+    relay,
   );
   if (model === null) return null;
   const rawMenu = goatBotModelMenu(
@@ -156,6 +169,8 @@ export function useMobileGoatBotModelMenu() {
   );
   return {
     ...rawMenu,
+    ...(relay ? { relay } : {}),
+    ...(relay?.problem ? { label: relay.problem, accessibilityLabel: relay.problem } : {}),
     environmentId,
     selection: model.state.selection,
     // `update_bot` cannot clear defaultModelSelection back to null, so omit Automatic on that path.
