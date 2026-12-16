@@ -820,7 +820,11 @@ async fn explicit_read_proposals_are_idempotent_and_publish_work() {
 async fn startup_context_is_limited_to_the_selected_bot_chat() {
     use goat2_contracts::{BotChatTabAction, LiveV2Role};
     let dir = tempfile::tempdir().unwrap();
-    let (b, p, _) = bridge(dir.path()).await;
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    let (b, p, _) = with_engine(dir.path(), fake.clone()).await;
     let bot = b
         .host
         .bots()
@@ -858,6 +862,11 @@ async fn startup_context_is_limited_to_the_selected_bot_chat() {
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&thread).is_none() {
+                tokio::task::yield_now().await;
+            }
+            // Bot prompts can exceed the card excerpt. Emit a known answer.
+            assert!(fake.finish_turn(&thread, &format!("reply to {message}")));
             while !b
                 .host
                 .store()
