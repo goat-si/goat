@@ -14,8 +14,12 @@
 
 pub mod auth_guard;
 pub mod byok;
+mod events;
+mod gemini;
 pub mod http;
+mod playout;
 pub mod turn_gate;
+pub mod v2;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -251,6 +255,7 @@ pub struct LiveVoiceSession {
     pub gate: Arc<MonotonicTurnGate>,
     pub events_tx: broadcast::Sender<LiveVoiceServerEvent>,
     audio_lock: Mutex<Option<AudioCaptureLock>>,
+    permit: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
     attached: AtomicBool,
     context_updates: AtomicU32,
     bridge_tx: Mutex<Option<mpsc::Sender<BridgeCommand>>>,
@@ -369,6 +374,7 @@ impl LiveVoiceSession {
                 .unwrap_or_else(|p| p.into_inner())
                 .take(),
         );
+        self.permit.lock().unwrap_or_else(|p| p.into_inner()).take();
         let turn_id = self.gate.active_turn_id();
         self.gate
             .set_state_for_turn(turn_id, LiveVoiceSessionState::Closed);
@@ -384,6 +390,8 @@ pub struct LiveVoiceManager {
     data_dir: PathBuf,
     sessions: Arc<Mutex<HashMap<String, Arc<LiveVoiceSession>>>>,
     attach_timeout: Mutex<Duration>,
+    slots: Arc<tokio::sync::Semaphore>,
+    v2: v2::Registry,
     codex_starter: RwLock<Arc<dyn CodexRealtimeStarter>>,
     byok_broker: RwLock<Arc<dyn ByokRealtimeBroker>>,
 }
@@ -394,6 +402,10 @@ impl LiveVoiceManager {
         Self {
             data_dir,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            slots: Arc::new(tokio::sync::Semaphore::new(
+                LIVE_VOICE_MAX_CONCURRENT_SESSIONS,
+            )),
+            v2: v2::Registry::default(),
             attach_timeout: Mutex::new(LIVE_VOICE_ATTACH_TIMEOUT),
             codex_starter: RwLock::new(Arc::new(DefaultCodexRealtimeStarter)),
             byok_broker: RwLock::new(Arc::new(HttpByokRealtimeBroker::default())),
@@ -422,10 +434,7 @@ impl LiveVoiceManager {
     }
 
     pub fn active_session_count(&self) -> usize {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .len()
+        LIVE_VOICE_MAX_CONCURRENT_SESSIONS - self.slots.available_permits()
     }
 
     pub fn get_session(&self, session_id: &str) -> Option<Arc<LiveVoiceSession>> {
@@ -536,9 +545,11 @@ impl LiveVoiceManager {
             }
         }
 
-        if self.active_session_count() >= LIVE_VOICE_MAX_CONCURRENT_SESSIONS {
-            return Err(LiveVoiceError::CapacityReached);
-        }
+        let permit = self
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| LiveVoiceError::CapacityReached)?;
 
         let session_id = format!("live-{}", uuid::Uuid::new_v4().simple());
         let remote_audio = req.remote_audio.unwrap_or(false);
@@ -682,22 +693,30 @@ impl LiveVoiceManager {
                 while let Some(notif) = rx.recv().await {
                     let current_turn = gate.active_turn_id();
                     let event = match notif {
-                        RealtimeNotification::TranscriptDelta { role, delta, .. } => {
-                            LiveVoiceServerEvent::TranscriptDelta {
-                                session_id: sid.clone(),
-                                turn_id: current_turn,
-                                role,
-                                delta,
-                            }
-                        }
-                        RealtimeNotification::TranscriptDone { role, text, .. } => {
-                            LiveVoiceServerEvent::TranscriptDone {
-                                session_id: sid.clone(),
-                                turn_id: current_turn,
-                                role,
-                                text,
-                            }
-                        }
+                        RealtimeNotification::TranscriptDelta { role, delta, .. }
+                        | RealtimeNotification::ItemTranscript {
+                            role,
+                            text: delta,
+                            done: false,
+                            ..
+                        } => LiveVoiceServerEvent::TranscriptDelta {
+                            session_id: sid.clone(),
+                            turn_id: current_turn,
+                            role,
+                            delta,
+                        },
+                        RealtimeNotification::TranscriptDone { role, text, .. }
+                        | RealtimeNotification::ItemTranscript {
+                            role,
+                            text,
+                            done: true,
+                            ..
+                        } => LiveVoiceServerEvent::TranscriptDone {
+                            session_id: sid.clone(),
+                            turn_id: current_turn,
+                            role,
+                            text,
+                        },
                         RealtimeNotification::OutputAudioDelta { audio, .. } => {
                             if !gate.should_accept_output(current_turn) {
                                 continue;
@@ -753,6 +772,7 @@ impl LiveVoiceManager {
             gate,
             events_tx,
             audio_lock: Mutex::new(audio_lock),
+            permit: Mutex::new(Some(permit)),
             attached: AtomicBool::new(false),
             context_updates: AtomicU32::new(0),
             bridge_tx: Mutex::new(bridge_tx),
@@ -762,7 +782,7 @@ impl LiveVoiceManager {
 
         let inserted = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            if sessions.len() >= LIVE_VOICE_MAX_CONCURRENT_SESSIONS {
+            if speech.is_shutting_down() || self.slots.is_closed() {
                 false
             } else {
                 sessions.insert(session_id.clone(), Arc::clone(&session));
@@ -770,8 +790,8 @@ impl LiveVoiceManager {
             }
         };
         if !inserted {
-            session.stop("capacity_reached").await;
-            return Err(LiveVoiceError::CapacityReached);
+            session.stop("host_shutdown").await;
+            return Err(LiveVoiceError::ShuttingDown);
         }
         self.spawn_attach_reaper(&session);
 
@@ -845,6 +865,8 @@ impl LiveVoiceManager {
 
     /// Drains and stops every active live voice session during host shutdown.
     pub async fn shutdown(&self) {
+        self.slots.close();
+        self.v2.shutdown().await;
         let active: Vec<Arc<LiveVoiceSession>> = {
             let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             sessions.drain().map(|(_, s)| s).collect()

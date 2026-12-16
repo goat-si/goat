@@ -553,6 +553,18 @@ pub fn phone_router_with_services_and_mode(
             crate::speech::realtime::LIVE_VOICE_WS_PATH,
             axum::routing::get(phone_live_ws_upgrade),
         )
+        .route(
+            crate::speech::realtime::v2::CAPABILITIES_PATH,
+            axum::routing::get(phone_live_v2_capabilities),
+        )
+        .route(
+            crate::speech::realtime::v2::SESSIONS_PATH,
+            axum::routing::post(phone_live_v2_start),
+        )
+        .route(
+            crate::speech::realtime::v2::WS_PATH,
+            axum::routing::get(phone_live_v2_upgrade),
+        )
         .with_state(app.clone())
         .merge(transcribe_route)
         .route_layer(axum::middleware::from_fn_with_state(
@@ -653,6 +665,11 @@ async fn temporary_web_read_only_http(
     next.run(req).await
 }
 
+fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool {
+    delivery_session_grant(phones, client)
+        .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_SPEECH_SCOPE))
+}
+
 /// Runs after [require_paired_phone] on the speech routes: the client's effective scopes (the
 /// pairing's live grant, or owner scopes for a same-account client) must hold [PHONE_SPEECH_SCOPE].
 async fn require_phone_speech_scope(
@@ -663,8 +680,7 @@ async fn require_phone_speech_scope(
     let allowed = req
         .extensions()
         .get::<ConnectInfo<PhoneAddr>>()
-        .and_then(|ConnectInfo(PhoneAddr(client))| delivery_session_grant(&auth.phones, client))
-        .is_some_and(|(_, scopes)| scopes.iter().any(|s| s == PHONE_SPEECH_SCOPE));
+        .is_some_and(|ConnectInfo(PhoneAddr(client))| has_phone_speech_scope(&auth.phones, client));
     if !allowed {
         return voice_json_error(
             StatusCode::FORBIDDEN,

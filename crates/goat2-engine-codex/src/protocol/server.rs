@@ -337,6 +337,10 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
                 error: c.error,
             })
         }
+        methods::THREAD_REALTIME_ITEM_STARTED | methods::THREAD_REALTIME_ITEM_COMPLETED => {
+            // Deltas have no role and need the connection's live item table.
+            crate::realtime::items::parse_item(method, params)
+        }
         other => {
             if let Some(rt) = crate::realtime::parse_realtime_notification(other, params) {
                 return rt;

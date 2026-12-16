@@ -201,6 +201,7 @@ fn router_inner(
     ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
     http_guard: HttpGuard,
 ) -> Router {
+    use crate::speech::realtime::{http as live_http, v2};
     let transcribe_route = Router::new()
         .route(
             SPEECH_TRANSCRIBE_PATH,
@@ -250,6 +251,15 @@ fn router_inner(
             crate::speech::realtime::LIVE_VOICE_WS_PATH,
             get(crate::speech::realtime::ws::upgrade_live_ws),
         )
+        .route(
+            v2::CAPABILITIES_PATH,
+            get(live_http::capabilities_v2).options(live_http::preflight_live_get),
+        )
+        .route(
+            v2::SESSIONS_PATH,
+            post(live_http::start_v2).options(live_http::preflight_live_post),
+        )
+        .route(v2::WS_PATH, get(live_http::upgrade_v2))
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,

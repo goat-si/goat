@@ -103,7 +103,7 @@ impl SpeechBackend for EchoSpeechBackend {
     }
 }
 
-async fn spawn_test_server(
+pub(super) async fn spawn_test_server(
     reject_oauth: bool,
 ) -> (
     tempfile::TempDir,

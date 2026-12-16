@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use goat2_engine_api::SendGate;
@@ -37,6 +37,7 @@ use crate::protocol::{
     INTERNAL_ERROR, Incoming, RpcError, RpcId, error_frame, notification_frame, parse_incoming,
     request_frame, response_frame,
 };
+use crate::realtime::{RealtimeNotification, items::Transcripts};
 
 /// Direction of a frame seen by a [Tap].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +116,8 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
         | "thread/realtime/start"
         | "thread/realtime/stop"
         | "thread/realtime/listVoices"
-        | "thread/realtime/appendText" => Some(Duration::from_secs(30)),
+        | "thread/realtime/appendText"
+        | "thread/realtime/appendSpeech" => Some(Duration::from_secs(30)),
         _ => None,
     }
 }
@@ -233,6 +235,61 @@ struct Shared {
     probing: AtomicBool,
     retired: AtomicBool,
     inbound: mpsc::UnboundedSender<Inbound>,
+    realtime: OnceLock<RealtimeIngress>,
+}
+
+// Only the dedicated voice connection opts in. Bound the reader's backlog as
+// well as the bridge queue, without blocking JSON-RPC replies or approvals.
+const MAX_REALTIME_PENDING: usize = 128;
+
+struct RealtimeIngress {
+    thread_id: String,
+    pending: AtomicUsize,
+    failed: AtomicBool,
+}
+
+impl RealtimeIngress {
+    fn decode(
+        &self,
+        transcripts: &mut Transcripts,
+        method: &str,
+        params: Value,
+        bytes: usize,
+    ) -> Option<Notification> {
+        if self.failed.load(Ordering::Relaxed)
+            || params["threadId"].as_str() != Some(self.thread_id.as_str())
+        {
+            return None;
+        }
+        if bytes > goat2_contracts::LIVE_V2_SERVER_MAX_BYTES {
+            return self.fail("realtime frame size overflow");
+        }
+        let event = match transcripts.decode(&self.thread_id, method, params) {
+            Ok(event) => event?,
+            Err(message) => return self.fail(message),
+        };
+        if self
+            .pending
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < MAX_REALTIME_PENDING).then_some(n + 1)
+            })
+            .is_err()
+        {
+            return self.fail("realtime reader queue overflow");
+        }
+        Some(Notification::Realtime(event))
+    }
+
+    // Exactly one terminal failure follows the counted events in FIFO order.
+    fn fail(&self, message: &str) -> Option<Notification> {
+        if self.failed.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        Some(Notification::Realtime(RealtimeNotification::Error {
+            thread_id: self.thread_id.clone(),
+            message: message.into(),
+        }))
+    }
 }
 
 impl Shared {
@@ -282,6 +339,29 @@ enum Out {
 }
 
 impl Connection {
+    pub(crate) fn attach_realtime(&self, thread_id: &str) -> Result<(), CallError> {
+        self.shared
+            .realtime
+            .set(RealtimeIngress {
+                thread_id: thread_id.to_owned(),
+                pending: AtomicUsize::new(0),
+                failed: AtomicBool::new(false),
+            })
+            .map_err(|_| CallError::Decode("realtime already attached".into()))
+    }
+
+    /// Release a reader slot. Only the terminal failure travels outside the
+    /// count, so provider errors can still be followed by a closing event.
+    pub(crate) fn received_realtime(&self) -> bool {
+        self.shared.realtime.get().is_some_and(|ingress| {
+            ingress
+                .pending
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_err()
+                && ingress.failed.load(Ordering::Relaxed)
+        })
+    }
+
     /// Start reader and writer tasks with v1 deadlines.
     pub fn start<W, R>(
         stdin: W,
@@ -329,6 +409,7 @@ impl Connection {
             probing: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             inbound: inbound_tx,
+            realtime: OnceLock::new(),
         });
 
         let writer_shared = Arc::clone(&shared);
@@ -340,6 +421,7 @@ impl Connection {
         let reader_tap = tap.clone();
         tokio::spawn(async move {
             let shared = reader_shared;
+            let mut transcripts = Transcripts::default();
             let result = read_bounded_lines(
                 stdout,
                 max_line_bytes,
@@ -360,9 +442,17 @@ impl Connection {
                         Ok(Incoming::Response { id, result }) => resolve(&shared, id, Ok(result)),
                         Ok(Incoming::Error { id, error }) => resolve(&shared, id, Err(error)),
                         Ok(Incoming::Notification { method, params }) => {
-                            let _ = shared
-                                .inbound
-                                .send(Inbound::Notification(parse_notification(&method, params)));
+                            let notification = if let Some(ingress) = shared.realtime.get()
+                                && method.starts_with("thread/realtime/")
+                            {
+                                let Some(event) = ingress.decode(&mut transcripts, &method, params, line.len()) else {
+                                    return;
+                                };
+                                event
+                            } else {
+                                parse_notification(&method, params)
+                            };
+                            let _ = shared.inbound.send(Inbound::Notification(notification));
                         }
                         Ok(Incoming::Request { id, method, params }) => {
                             match parse_server_request(&method, params) {
@@ -407,6 +497,12 @@ impl Connection {
                 },
                 |dropped_bytes| {
                     if !shared.retired.load(Ordering::SeqCst) {
+                        if let Some(ingress) = shared.realtime.get() {
+                            if let Some(error) = ingress.fail("realtime frame size overflow") {
+                                let _ = shared.inbound.send(Inbound::Notification(error));
+                            }
+                            return;
+                        }
                         let _ = shared.inbound.send(Inbound::Diagnostic(format!(
                             "discarded oversized stdout line ({dropped_bytes} bytes > {max_line_bytes} byte limit)"
                         )));

@@ -205,3 +205,271 @@ pub(crate) async fn stop_session_http(
     attach_origin_cors(&state.http_guard, &headers, &mut response);
     response
 }
+
+use super::{
+    SpeechService, gemini,
+    v2::{self, Cancel, lock},
+};
+use axum::extract::ws::WebSocket;
+use axum::extract::{Query, WebSocketUpgrade};
+use goat2_contracts::{
+    LIVE_V2_CLIENT_MAX_BYTES, LiveV2Capabilities, LiveV2Code as Code, LiveV2Features,
+    LiveV2Provider, LiveV2Start, LiveV2Status, LiveV2Transport as Transport, LiveVoiceByokProvider,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::{oneshot, watch},
+    time::timeout,
+};
+
+pub(crate) async fn capabilities_v2(
+    State(state): State<SpeechRouteState>,
+    headers: HeaderMap,
+) -> Response {
+    let mut response = if is_bearer_authorized(&state.service, &headers) {
+        Json(v2::capabilities(&state.service)).into_response()
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(crate) async fn start_v2(
+    State(state): State<SpeechRouteState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let mut response = if is_bearer_authorized(&state.service, &headers) {
+        v2::start_http(state.service, Owner::local(), body, None).await
+    } else {
+        StatusCode::UNAUTHORIZED.into_response()
+    };
+    attach_origin_cors(&state.http_guard, &headers, &mut response);
+    response
+}
+
+pub(crate) async fn upgrade_v2(
+    State(state): State<SpeechRouteState>,
+    Path(id): Path<String>,
+    Query(query): Query<super::ws::LiveWsAuthQuery>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if headers.contains_key(axum::http::header::ORIGIN)
+        && state.http_guard.allowed_origin_header(&headers).is_none()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !super::ws::v2_authorized(&state, &headers, &query) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    v2::upgrade(state.service, Owner::local(), id, ws, None)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Owner {
+    pub(super) subject: String,
+    pub(super) remote: bool,
+}
+impl Owner {
+    pub(super) fn local() -> Self {
+        Self {
+            subject: "ui".to_owned(),
+            remote: false,
+        }
+    }
+    pub fn phone(device: &str, key: &str) -> Self {
+        let fingerprint = Sha256::digest(format!("{}:{device}{key}", device.len()));
+        Self {
+            subject: format!("phone:{fingerprint:x}"),
+            remote: true,
+        }
+    }
+}
+
+pub(super) struct Attachment {
+    pub(super) socket: WebSocket,
+    pub(super) cancel: Cancel,
+}
+pub(super) struct Entry {
+    pub(super) owner: Owner,
+    pub(super) attach: Option<oneshot::Sender<Attachment>>,
+    pub(super) stop: watch::Sender<bool>,
+}
+#[derive(Default)]
+pub(super) struct Registry(pub(super) Mutex<HashMap<String, Entry>>);
+impl Registry {
+    pub(super) async fn shutdown(&self) {
+        let entries = std::mem::take(&mut *lock(&self.0));
+        for entry in entries.values() {
+            entry.stop.send_replace(true);
+        }
+        let _ = timeout(super::BRIDGE_STOP_TIMEOUT, async {
+            for entry in entries.values() {
+                entry.stop.closed().await;
+            }
+        })
+        .await;
+    }
+}
+
+pub(super) fn inactive() -> LiveV2Features {
+    LiveV2Features {
+        can_type: false,
+        can_save_summary: false,
+        work_scopes: vec![],
+        observations: vec![],
+        playback_feedback: false,
+    }
+}
+
+/// Global discovery is media-only. Scope permissions are negotiated at start.
+pub fn capabilities(service: &SpeechService) -> LiveV2Capabilities {
+    let manager = service.live_voice();
+    let mut caps = LiveV2Capabilities {
+        features: inactive(),
+        transports: vec![],
+        providers: vec![],
+        unavailable_reason: None,
+    };
+    let disabled = std::env::var("GOAT2_LIVE_DISABLED_TRANSPORTS").unwrap_or_default();
+    let mut offer = |name: &str, t, p, ready: bool| {
+        if ready && !service.is_shutting_down() && !disabled.split(',').any(|v| v.trim() == name) {
+            caps.transports.push(t);
+            caps.providers.push(p);
+        }
+    };
+    offer(
+        "codex_webrtc",
+        Transport::CodexWebrtc,
+        LiveV2Provider::Codex,
+        manager
+            .codex_starter
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_available(),
+    );
+    offer(
+        "openai_webrtc",
+        Transport::OpenaiWebrtc,
+        LiveV2Provider::Openai,
+        manager
+            .byok_broker
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .configured_providers()
+            .contains(&LiveVoiceByokProvider::Openai),
+    );
+    offer(
+        "gemini_pcm",
+        Transport::GeminiPcm,
+        LiveV2Provider::Gemini,
+        gemini::available(),
+    );
+    offer(
+        "local_stt",
+        Transport::LocalStt,
+        LiveV2Provider::Local,
+        service.local_stt_readiness().0,
+    );
+    if caps.transports.is_empty() {
+        caps.unavailable_reason = Some(Code::TransportUnavailable);
+    }
+    caps
+}
+
+fn error_response(code: Code) -> Response {
+    let status = match code {
+        Code::InvalidFrame => StatusCode::BAD_REQUEST,
+        Code::Limit => StatusCode::PAYLOAD_TOO_LARGE,
+        Code::NotAllowed | Code::Revoked | Code::ScopeChanged => StatusCode::FORBIDDEN,
+        Code::Overloaded => StatusCode::TOO_MANY_REQUESTS,
+        Code::MicBusy => StatusCode::CONFLICT,
+        Code::ProviderError => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    (
+        status,
+        Json(LiveV2Status {
+            code,
+            recoverable: matches!(code, Code::Overloaded | Code::MicBusy | Code::Disconnected),
+            retry_after_ms: None,
+        }),
+    )
+        .into_response()
+}
+
+pub(super) async fn cancelled(rx: &mut Cancel) {
+    if let Some(rx) = rx {
+        let _ = rx.wait_for(|v| *v).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+pub async fn start_http(
+    service: Arc<SpeechService>,
+    owner: Owner,
+    body: Body,
+    mut cancel: Cancel,
+) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, super::MAX_LIVE_CONTROL_BODY_BYTES).await else {
+        return error_response(Code::Limit);
+    };
+    let Ok(req) = serde_json::from_slice::<LiveV2Start>(&bytes) else {
+        return error_response(Code::InvalidFrame);
+    };
+    let mut shutdown = Some(service.subscribe_shutdown());
+    let retained = cancel.clone();
+    let result = tokio::select! {
+        biased;
+        _ = cancelled(&mut cancel) => Err(Code::Revoked),
+        _ = cancelled(&mut shutdown) => Err(Code::HostOffline),
+        result = timeout(Duration::from_secs(35), v2::start(service, owner, req, retained)) => {
+            result.unwrap_or(Err(Code::StartFailed))
+        }
+    };
+    match result {
+        Ok(started) => (StatusCode::CREATED, Json(started)).into_response(),
+        Err(code) => error_response(code),
+    }
+}
+
+/// Do not consume the claim until the HTTP upgrade actually succeeded. Expiry
+/// and competing sockets take the same lock and only one can win the sender.
+pub fn upgrade(
+    service: Arc<SpeechService>,
+    owner: Owner,
+    session_id: String,
+    ws: WebSocketUpgrade,
+    cancel: Cancel,
+) -> Response {
+    let manager = service.live_voice().clone();
+    {
+        let sessions = lock(&manager.v2.0);
+        let Some(entry) = sessions.get(&session_id).filter(|e| e.owner == owner) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if entry.attach.is_none() {
+            return StatusCode::CONFLICT.into_response();
+        }
+    }
+    ws.max_message_size(LIVE_V2_CLIENT_MAX_BYTES)
+        .max_frame_size(LIVE_V2_CLIENT_MAX_BYTES)
+        .on_upgrade(move |socket| async move {
+            let mut sessions = lock(&manager.v2.0);
+            if let Some(tx) = sessions
+                .get_mut(&session_id)
+                .filter(|e| e.owner == owner)
+                .and_then(|e| e.attach.take())
+            {
+                let _ = tx.send(Attachment { socket, cancel });
+            }
+        })
+}

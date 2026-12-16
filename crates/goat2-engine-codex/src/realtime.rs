@@ -6,8 +6,11 @@
 //! its own official session authentication and returns only the WebRTC SDP
 //! answer and realtime notifications.
 
+pub(crate) mod items;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +24,7 @@ use crate::protocol::server::{
     FileChangeApprovalResponse, FileChangeDecision, Notification, PermissionsApprovalResponse,
     ServerRequest, UserInputResponse,
 };
-use crate::protocol::{RpcId, methods};
+use crate::protocol::{METHOD_NOT_FOUND, RpcId, methods};
 use crate::transport::{CallError, Connection, Inbound, TransportConfig};
 
 /// Maximum initial context items accepted by Codex realtime V3 (`ThreadRealtimeStartParams.json`).
@@ -32,6 +35,9 @@ pub const MAX_REALTIME_INITIAL_ESTIMATED_TOKENS: usize = 8_192;
 
 /// Default bounded wait for `thread/realtime/sdp` after calling `thread/realtime/start`.
 pub const DEFAULT_SDP_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(25);
+
+const EVENT_CAPACITY: usize = 64;
+const EVENT_OVERFLOW: &str = "codex realtime event queue overflow";
 
 /// Realtime conversation protocol version (`RealtimeConversationVersion`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +204,14 @@ pub enum RealtimeNotification {
         role: String,
         text: String,
     },
+    /// Text is an increment until `done`, when it is the complete item text.
+    ItemTranscript {
+        thread_id: String,
+        item_id: String,
+        role: String,
+        text: String,
+        done: bool,
+    },
     OutputAudioDelta {
         thread_id: String,
         audio: ThreadRealtimeAudioChunk,
@@ -219,6 +233,7 @@ impl RealtimeNotification {
             | Self::Sdp { thread_id, .. }
             | Self::TranscriptDelta { thread_id, .. }
             | Self::TranscriptDone { thread_id, .. }
+            | Self::ItemTranscript { thread_id, .. }
             | Self::OutputAudioDelta { thread_id, .. }
             | Self::Error { thread_id, .. }
             | Self::Closed { thread_id, .. } => thread_id,
@@ -451,6 +466,7 @@ fn decline_server_request(conn: &Connection, id: &RpcId, request: ServerRequest)
 pub struct CodexRealtimeBridge {
     conn: Connection,
     codex_thread_id: String,
+    speech_unsupported: AtomicBool,
     child: Arc<Mutex<Option<ChildProcess>>>,
     pump_task: tokio::task::JoinHandle<()>,
 }
@@ -549,6 +565,7 @@ impl CodexRealtimeBridge {
             )
             .await?;
         let codex_thread_id = opened.thread.id;
+        conn.attach_realtime(&codex_thread_id)?;
 
         // 3. Best-effort voice catalog query (always passing `{}` for params!).
         let voices = match conn
@@ -590,110 +607,64 @@ impl CodexRealtimeBridge {
             include_startup_context: Some(true),
         };
 
+        // One producer across the handoff. Keep the last slot for a terminal
+        // event even when the consumer has not attached yet.
+        let (events_tx, events_rx) = mpsc::channel(EVENT_CAPACITY + 1);
         let start_conn = conn.clone();
-        let start_call = tokio::spawn(async move {
-            start_conn
-                .request_value(methods::THREAD_REALTIME_START, &start_params)
-                .await
-        });
-
-        let mut realtime_session_id: Option<String> = None;
-        let mut sdp_answer: Option<String> = None;
+        let start_call = start_conn.request_value(methods::THREAD_REALTIME_START, &start_params);
+        tokio::pin!(start_call);
+        let mut realtime_session_id = None;
+        let mut sdp_answer = None;
         let mut start_done = false;
-        let mut start_handle = Some(start_call);
-        let deadline = tokio::time::Instant::now() + request.sdp_timeout;
-
-        loop {
-            if start_done && sdp_answer.is_some() {
-                break;
-            }
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                if let Some(handle) = start_handle.take() {
-                    handle.abort();
-                }
-                return Err(CodexRealtimeError::SdpTimeout);
-            }
+        let deadline = tokio::time::sleep(request.sdp_timeout);
+        tokio::pin!(deadline);
+        while !start_done || sdp_answer.is_none() {
             tokio::select! {
                 biased;
-                res = async {
-                    match start_handle.as_mut() {
-                        Some(handle) => handle.await,
-                        None => std::future::pending().await,
-                    }
-                }, if !start_done => {
+                _ = &mut deadline => return Err(CodexRealtimeError::SdpTimeout),
+                result = &mut start_call, if !start_done => {
+                    result?;
                     start_done = true;
-                    start_handle = None;
-                    match res {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(call_err)) => return Err(CodexRealtimeError::Rpc(call_err)),
-                        Err(_) => return Err(CodexRealtimeError::ClosedBeforeSdp("start task aborted".into())),
-                    }
                 }
-                msg = tokio::time::timeout(remaining, inbound.recv()) => {
-                    match msg {
-                        Err(_) => {
-                            if let Some(handle) = start_handle.take() {
-                                handle.abort();
-                            }
-                            return Err(CodexRealtimeError::SdpTimeout);
-                        }
-                        Ok(None) | Ok(Some(Inbound::Closed)) => {
-                            if let Some(handle) = start_handle.take() {
-                                handle.abort();
-                            }
-                            return Err(CodexRealtimeError::ClosedBeforeSdp("connection closed".into()));
-                        }
-                        Ok(Some(Inbound::Retired { method })) => {
-                            if let Some(handle) = start_handle.take() {
-                                handle.abort();
-                            }
-                            return Err(CodexRealtimeError::ClosedBeforeSdp(format!("connection retired on {method}")));
-                        }
-                        Ok(Some(Inbound::Request { id, request })) => {
-                            decline_server_request(&conn, &id, request);
-                        }
-                        Ok(Some(Inbound::Notification(Notification::Realtime(rt)))) => {
-                            if rt.thread_id() != codex_thread_id {
-                                continue;
-                            }
-                            match rt {
-                                RealtimeNotification::Started { realtime_session_id: Some(sid), .. } => {
-                                    realtime_session_id = Some(sid);
-                                }
-                                RealtimeNotification::Sdp { sdp, .. } => {
-                                    sdp_answer = Some(sdp);
-                                }
-                                RealtimeNotification::Error { message, .. } => {
-                                    if let Some(handle) = start_handle.take() {
-                                        handle.abort();
-                                    }
-                                    return Err(CodexRealtimeError::RealtimeError(message));
-                                }
-                                RealtimeNotification::Closed { reason, .. } => {
-                                    if let Some(handle) = start_handle.take() {
-                                        handle.abort();
-                                    }
-                                    return Err(CodexRealtimeError::ClosedBeforeSdp(
-                                        reason.unwrap_or_else(|| "realtime closed".into()),
-                                    ));
-                                }
-                                _ => {}
-                            }
-                        }
-                        Ok(Some(_)) => {}
+                msg = inbound.recv() => match msg {
+                    None | Some(Inbound::Closed) => {
+                        return Err(CodexRealtimeError::ClosedBeforeSdp("connection closed".into()));
                     }
+                    Some(Inbound::Retired { method }) => {
+                        return Err(CodexRealtimeError::ClosedBeforeSdp(format!("connection retired on {method}")));
+                    }
+                    Some(Inbound::Request { id, request }) => {
+                        decline_server_request(&conn, &id, request);
+                    }
+                    Some(Inbound::Notification(Notification::Realtime(rt))) if rt.thread_id() == codex_thread_id => {
+                        conn.received_realtime();
+                        match rt {
+                            RealtimeNotification::Started { realtime_session_id: sid, .. } => {
+                                realtime_session_id = sid;
+                            }
+                            RealtimeNotification::Sdp { sdp, .. } => sdp_answer = Some(sdp),
+                            RealtimeNotification::Error { message, .. } => {
+                                return Err(CodexRealtimeError::RealtimeError(message));
+                            }
+                            RealtimeNotification::Closed { reason, .. } => {
+                                return Err(CodexRealtimeError::ClosedBeforeSdp(
+                                    reason.unwrap_or_else(|| "realtime closed".into()),
+                                ));
+                            }
+                            event => {
+                                if events_tx.capacity() <= 1 || events_tx.try_send(event).is_err() {
+                                    return Err(CodexRealtimeError::RealtimeError(EVENT_OVERFLOW.into()));
+                                }
+                            }
+                        }
+                    }
+                    Some(_) => {}
                 }
             }
         }
+        let sdp_answer = sdp_answer.ok_or(CodexRealtimeError::SdpTimeout)?;
 
-        let Some(sdp_answer) = sdp_answer else {
-            return Err(CodexRealtimeError::SdpTimeout);
-        };
-
-        // 5. Post-handshake forwarder: relays realtime notifications and auto-declines any
-        // server approval requests so Codex stays responsive without deadlock.
-        let (events_tx, events_rx) = mpsc::channel(64);
+        // 5. Continue forwarding into the same queue and declining approval requests.
         let pump_conn = conn.clone();
         let pump_thread = codex_thread_id.clone();
         let pump_task = tokio::spawn(async move {
@@ -705,9 +676,16 @@ impl CodexRealtimeBridge {
                     Inbound::Notification(Notification::Realtime(rt))
                         if rt.thread_id() == pump_thread =>
                     {
-                        let is_closed = matches!(rt, RealtimeNotification::Closed { .. });
-                        let _ = events_tx.try_send(rt);
-                        if is_closed {
+                        let terminal = pump_conn.received_realtime()
+                            || matches!(rt, RealtimeNotification::Closed { .. });
+                        if !terminal && events_tx.capacity() <= 1 {
+                            let _ = events_tx.try_send(RealtimeNotification::Error {
+                                thread_id: pump_thread.clone(),
+                                message: EVENT_OVERFLOW.into(),
+                            });
+                            break;
+                        }
+                        if events_tx.try_send(rt).is_err() || terminal {
                             break;
                         }
                     }
@@ -721,6 +699,7 @@ impl CodexRealtimeBridge {
             bridge: Self {
                 conn,
                 codex_thread_id: codex_thread_id.clone(),
+                speech_unsupported: AtomicBool::new(false),
                 child,
                 pump_task,
             },
@@ -754,6 +733,27 @@ impl CodexRealtimeBridge {
         Ok(())
     }
 
+    /// Queue a spoken notice. True means accepted, without confirming playback.
+    /// False means the server lacks appendSpeech. Never retry as conversational text.
+    pub async fn append_speech(&self, text: impl Into<String>) -> Result<bool, CallError> {
+        if self.speech_unsupported.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let params = json!({"threadId": self.codex_thread_id, "text": text.into()});
+        match self
+            .conn
+            .request_value(methods::THREAD_REALTIME_APPEND_SPEECH, &params)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(CallError::Rpc(error)) if error.code == METHOD_NOT_FOUND => {
+                self.speech_unsupported.store(true, Ordering::Relaxed);
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Queries the live voice catalog from `codex app-server` (always sending `params: {}`).
     pub async fn list_voices(&self) -> Result<ThreadRealtimeListVoicesResponse, CallError> {
         self.conn
@@ -781,6 +781,9 @@ impl CodexRealtimeBridge {
         }
     }
 }
+
+#[cfg(test)]
+mod items_tests;
 
 #[cfg(test)]
 mod tests {

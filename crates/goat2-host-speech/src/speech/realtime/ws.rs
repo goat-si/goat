@@ -20,13 +20,17 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
-    LiveVoiceBargeInRequest, LiveVoiceServerEvent, LiveVoiceSessionState, LiveVoiceTransportKind,
+    LIVE_V2_CLIENT_MAX_BYTES, LiveV2Code, LiveV2Op, LiveVoiceBargeInRequest, LiveVoiceServerEvent,
+    LiveVoiceSessionState, LiveVoiceTransportKind,
 };
 use serde::Deserialize;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
+use crate::auth::ws_ticket::WsTicketStore;
 use crate::http_guard::constant_time_token_eq;
-use crate::speech::relay::{MAX_WS_FRAME_BYTES, SpeechRouteState, is_valid_session_id, json_error};
+use crate::speech::relay::{
+    MAX_WS_FRAME_BYTES, SpeechRouteState, is_bearer_authorized, is_valid_session_id, json_error,
+};
 use crate::speech::{EnergyVad, SpeechService, SpeechSessionConfig, VadConfig, VadEventKind};
 
 use super::LiveVoiceSession;
@@ -40,6 +44,35 @@ pub(crate) struct LiveWsAuthQuery {
     ticket: Option<String>,
     #[serde(default, rename = "sampleRateHz")]
     sample_rate_hz: Option<u32>,
+}
+
+pub(super) fn v2_authorized(
+    state: &SpeechRouteState,
+    headers: &HeaderMap,
+    query: &LiveWsAuthQuery,
+) -> bool {
+    let origin = state.http_guard.allowed_origin_header(headers);
+    if headers.contains_key(axum::http::header::ORIGIN) && origin.is_none() {
+        return false;
+    }
+    if is_bearer_authorized(&state.service, headers) {
+        return true;
+    }
+    // The local v2 route always attaches as the UI. Only a UI ticket may claim it.
+    let (Some(tickets), Some(ticket)) = (&state.ws_tickets, query.ticket.as_deref()) else {
+        return false;
+    };
+    v2_ui_ticket(
+        tickets,
+        ticket,
+        origin.as_ref().and_then(|value| value.to_str().ok()),
+    )
+}
+
+fn v2_ui_ticket(tickets: &WsTicketStore, ticket: &str, origin: Option<&str>) -> bool {
+    tickets
+        .consume_for_origin(ticket, origin)
+        .is_ok_and(|principal| principal.subject == "ui" && principal.scope == "ws")
 }
 
 #[derive(Debug, Deserialize)]
@@ -536,3 +569,257 @@ async fn drive_live_ws(
     }
     let _ = socket.close().await;
 }
+
+pub(super) enum LocalEvent {
+    Speech(bool),
+    Caption {
+        item: String,
+        op: LiveV2Op,
+        text: String,
+    },
+}
+
+/// The caller owns both bounded queues. Never stall inference on a slow recorder
+/// or silently lose a speech boundary and join unrelated utterances.
+fn emit_local(events: &mpsc::Sender<LocalEvent>, event: LocalEvent) -> Result<(), LiveV2Code> {
+    events.try_send(event).map_err(|error| match error {
+        mpsc::error::TrySendError::Full(_) => LiveV2Code::Overloaded,
+        mpsc::error::TrySendError::Closed(_) => LiveV2Code::Disconnected,
+    })
+}
+
+/// One local STT worker per call. Stop drops the in-flight backend future before
+/// cancelling its slot, including when the worker is idle waiting for more PCM.
+pub(super) async fn local_v2(
+    service: Arc<SpeechService>,
+    session_id: String,
+    config: SpeechSessionConfig,
+    mut pcm: mpsc::Receiver<Vec<u8>>,
+    events: mpsc::Sender<LocalEvent>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), LiveV2Code> {
+    // ':' cannot occur in a caller-selected dictation session ID.
+    let key = format!("live-v2:{session_id}");
+    let _registration = service
+        .try_register_session(key.clone())
+        .ok_or(LiveV2Code::TransportUnavailable)?;
+    let backend = service
+        .current_backend()
+        .ok_or(LiveV2Code::TransportUnavailable)?;
+    let mut shutdown = service.subscribe_shutdown();
+    let mut open = None;
+    let run = async {
+        let mut vad = EnergyVad::new(VadConfig::for_sample_rate(config.sample_rate_hz));
+        let mut turn = 1_u64;
+        let mut bytes = 0_u64;
+        while let Some(frame) = pcm.recv().await {
+            if frame.len() > LIVE_V2_CLIENT_MAX_BYTES {
+                return Err(LiveV2Code::Limit);
+            }
+            if frame.is_empty() || !frame.len().is_multiple_of(2) {
+                return Err(LiveV2Code::InvalidFrame);
+            }
+            let mut remaining = frame.as_slice();
+            while !remaining.is_empty() {
+                let chunk = vad.push_pcm16_with_options(remaining, true);
+                if chunk.speech_started {
+                    emit_local(&events, LocalEvent::Speech(true))?;
+                    open = Some(format!("{key}:{turn}"));
+                }
+                let Some(slot) = open.as_deref() else { break };
+                let accel = service.fallback().snapshot().active_backend;
+                if !chunk.voiced_pcm16.is_empty() {
+                    bytes = bytes.saturating_add(chunk.voiced_pcm16.len() as u64);
+                    let preview = backend
+                        .transcribe_chunk(slot, &config, &chunk.voiced_pcm16, &accel)
+                        .await
+                        .map_err(|_| LiveV2Code::ProviderError)?;
+                    if let Some(text) = preview.filter(|text| !text.trim().is_empty()) {
+                        emit_local(
+                            &events,
+                            LocalEvent::Caption {
+                                item: format!("local-{turn}"),
+                                op: LiveV2Op::Replace,
+                                text,
+                            },
+                        )?;
+                    }
+                }
+                if !chunk.end_of_speech {
+                    // VAD retains any partial frame until the next receive.
+                    break;
+                }
+                emit_local(&events, LocalEvent::Speech(false))?;
+                let text = backend
+                    .finish_session(slot, &config, bytes, &accel)
+                    .await
+                    .map_err(|_| LiveV2Code::ProviderError)?;
+                open = None;
+                let op = if text.trim().is_empty() {
+                    LiveV2Op::Discard
+                } else {
+                    LiveV2Op::Final
+                };
+                emit_local(
+                    &events,
+                    LocalEvent::Caption {
+                        item: format!("local-{turn}"),
+                        op,
+                        text,
+                    },
+                )?;
+                turn += 1;
+                bytes = 0;
+                // An end consumes only the first utterance in a packed frame.
+                remaining = &remaining[chunk.processed_bytes..];
+            }
+        }
+        Ok(())
+    };
+    let result = tokio::select! {
+        biased;
+        _ = stop.wait_for(|value| *value) => Ok(()),
+        _ = shutdown.wait_for(|value| *value) => Err(LiveV2Code::HostOffline),
+        _ = events.closed() => Err(LiveV2Code::Disconnected),
+        result = run => result,
+    };
+    if let Some(slot) = open {
+        backend.cancel_session(&slot).await;
+    }
+    result
+}
+
+use super::v2::{MEDIA_QUEUE, Timeline, lock};
+use goat2_contracts::{
+    LIVE_V2_SERVER_MAX_BYTES, LiveV2Id as Id, LiveV2Payload, LiveV2ServerFrame as Frame,
+};
+use tokio::time::timeout;
+type Audio = (Id, Vec<u8>);
+pub(super) struct Wire {
+    input: futures_util::stream::SplitStream<WebSocket>,
+    pub(super) audio: mpsc::Sender<Audio>,
+    pub(super) resync: mpsc::Sender<()>,
+    writer: tokio::task::JoinHandle<()>,
+}
+impl Wire {
+    pub(super) fn attach(socket: WebSocket, rec: Timeline) -> Self {
+        let (sink, input) = socket.split();
+        let (audio, pcm) = mpsc::channel(MEDIA_QUEUE);
+        let (resync, requests) = mpsc::channel(1);
+        let (events, first) = lock(&rec).subscribe();
+        let writer = tokio::spawn(write_socket(sink, rec, events, first, pcm, requests));
+        Self {
+            input,
+            audio,
+            resync,
+            writer,
+        }
+    }
+    pub(super) async fn finish(mut self) {
+        if timeout(Duration::from_secs(1), &mut self.writer)
+            .await
+            .is_err()
+        {
+            self.writer.abort();
+        }
+    }
+}
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.writer.abort();
+    }
+}
+
+async fn write_socket(
+    mut sink: futures_util::stream::SplitSink<WebSocket, Message>,
+    rec: Timeline,
+    mut events: broadcast::Receiver<Frame>,
+    first: Frame,
+    mut pcm: mpsc::Receiver<Audio>,
+    mut resync: mpsc::Receiver<()>,
+) {
+    let mut initial = Some(first);
+    let mut through = None;
+    let mut announced = None;
+    loop {
+        let frame = if let Some(first) = initial.take() {
+            Some(first)
+        } else {
+            tokio::select! {
+                biased;
+                Some(()) = resync.recv() => Some(lock(&rec).snapshot()),
+                event = events.recv() => match event {
+                    Ok(frame) if through.is_some_and(|seq| frame.seq <= seq) => continue,
+                    Ok(frame) => Some(frame),
+                    Err(broadcast::error::RecvError::Lagged(_)) => Some(lock(&rec).snapshot()),
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                Some((generation, data)) = pcm.recv() => {
+                    if announced.as_ref() != Some(&generation)
+                        || lock(&rec).current_generation() != Some(generation) {
+                        continue;
+                    }
+                    if !send(&mut sink, Message::Binary(data.into())).await {
+                        break;
+                    }
+                    None
+                }
+            }
+        };
+        let Some(mut frame) = frame else { continue };
+        {
+            let recorder = lock(&rec);
+            if recorder.stale_frame(frame.scope_revision) {
+                frame = recorder.snapshot();
+            }
+        }
+        match &frame.payload {
+            LiveV2Payload::Snapshot(s) => {
+                through = Some(s.through_seq);
+                announced = s
+                    .generations
+                    .last()
+                    .filter(|g| !g.cut)
+                    .map(|g| g.output_generation.clone());
+            }
+            LiveV2Payload::Phase(p) => announced = p.output_generation.clone(),
+            _ => {}
+        }
+        let Ok(json) = serde_json::to_string(&frame) else {
+            break;
+        };
+        if json.len() > LIVE_V2_SERVER_MAX_BYTES
+            || !send(&mut sink, Message::Text(json.into())).await
+        {
+            break;
+        }
+        if matches!(frame.payload, LiveV2Payload::Closed(_)) {
+            break;
+        }
+    }
+    let _ = timeout(Duration::from_secs(1), sink.close()).await;
+}
+
+async fn send(
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    msg: Message,
+) -> bool {
+    matches!(
+        timeout(LIVE_WS_SEND_TIMEOUT, sink.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+pub(super) async fn client(wire: &mut Option<Wire>) -> Option<Message> {
+    let Some(w) = wire else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        msg = w.input.next() => msg.and_then(Result::ok),
+        _ = w.audio.closed() => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "v2_tests.rs"]
+mod v2_tests;

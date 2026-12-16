@@ -225,11 +225,15 @@ pub mod methods {
     pub const THREAD_REALTIME_STOP: &str = "thread/realtime/stop";
     pub const THREAD_REALTIME_APPEND_AUDIO: &str = "thread/realtime/appendAudio";
     pub const THREAD_REALTIME_APPEND_TEXT: &str = "thread/realtime/appendText";
+    pub const THREAD_REALTIME_APPEND_SPEECH: &str = "thread/realtime/appendSpeech";
     pub const THREAD_REALTIME_LIST_VOICES: &str = "thread/realtime/listVoices";
     pub const THREAD_REALTIME_STARTED: &str = "thread/realtime/started";
     pub const THREAD_REALTIME_SDP: &str = "thread/realtime/sdp";
     pub const THREAD_REALTIME_TRANSCRIPT_DELTA: &str = "thread/realtime/transcript/delta";
     pub const THREAD_REALTIME_TRANSCRIPT_DONE: &str = "thread/realtime/transcript/done";
+    pub const THREAD_REALTIME_ITEM_STARTED: &str = "thread/realtime/item/started";
+    pub const THREAD_REALTIME_ITEM_TRANSCRIPT_DELTA: &str = "thread/realtime/item/transcript/delta";
+    pub const THREAD_REALTIME_ITEM_COMPLETED: &str = "thread/realtime/item/completed";
     pub const THREAD_REALTIME_OUTPUT_AUDIO_DELTA: &str = "thread/realtime/outputAudio/delta";
     pub const THREAD_REALTIME_ERROR: &str = "thread/realtime/error";
     pub const THREAD_REALTIME_CLOSED: &str = "thread/realtime/closed";

@@ -3,9 +3,14 @@
 //! `apps/server/src/voiceTranscription.ts:446`), and project script edits need `settings:write`.
 
 use super::*;
+use crate::speech::realtime::byok::{ByokRealtimeBroker, ByokRealtimeError, ByokSessionRequest};
 use crate::speech::{
     AccelerationPreference, AccelerationStateMachine, ActiveAccelerator, SpeechBackend,
     SpeechBackendError, SpeechSessionConfig,
+};
+use goat2_contracts::{
+    LiveV2Capabilities, LiveV2Started, LiveV2Transport, LiveVoiceByokHandshake,
+    LiveVoiceByokProvider,
 };
 use serde_json::json;
 
@@ -312,8 +317,16 @@ fn only_a_listed_reader_can_request_the_hub_roster() {
     assert!(!session.frame_allowed(&list));
 }
 
-#[tokio::test]
-async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
+struct PhoneSpeechServer {
+    addr: std::net::SocketAddr,
+    phones: Arc<Phones>,
+    gate: PhoneGate,
+    speech: Arc<SpeechService>,
+    _server: AbortOnDrop,
+    _dir: tempfile::TempDir,
+}
+
+async fn phone_speech_server() -> PhoneSpeechServer {
     let phones = Arc::new(Phones::in_memory());
     phones.add_phone_for_test(OWNER.0, OWNER.1);
     phones.add_phone_with_grant_for_test(
@@ -330,11 +343,20 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
     );
     let clients: std::collections::HashMap<&'static str, Arc<PhoneDeliveryClient>> = [
         ("owner", client(OWNER.0, OWNER.1, false)),
+        ("wrong-key", client(OWNER.0, OPERATOR.1, false)),
         ("reader", client(READER.0, READER.1, false)),
         ("operator", client(OPERATOR.0, OPERATOR.1, false)),
         (
             "verified",
             client("web-acct:0123456789abcdef", VERIFIED_KEY, true),
+        ),
+        (
+            "verified-new-key",
+            client("web-acct:0123456789abcdef", OWNER.1, true),
+        ),
+        (
+            "verified-other-id",
+            client("web-acct:fedcba9876543210", VERIFIED_KEY, true),
         ),
     ]
     .into_iter()
@@ -360,14 +382,18 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
         Arc::new(NullSpeechBackend),
         AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
     );
+    speech
+        .live_voice()
+        .set_byok_broker(Arc::new(PhoneLiveBroker));
     let services = PhoneServices {
-        speech: Some(speech),
+        speech: Some(speech.clone()),
         ..PhoneServices::default()
     };
+    let gate = PhoneGate::new();
     let router = phone_router_with_services(
         host,
-        phones,
-        PhoneGate::new(),
+        phones.clone(),
+        gate.clone(),
         WsOptions::default(),
         services,
     )
@@ -392,6 +418,20 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
     let srv = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
+    PhoneSpeechServer {
+        addr,
+        phones,
+        gate,
+        speech,
+        _server: AbortOnDrop(srv),
+        _dir: tmp,
+    }
+}
+
+#[tokio::test]
+async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
+    let server = phone_speech_server().await;
+    let addr = server.addr;
     let http = reqwest::Client::new();
 
     let prewarm = |who: &'static str| {
@@ -545,7 +585,233 @@ async fn phone_speech_routes_need_the_operate_scope_and_owners_keep_them() {
         .status(),
         reqwest::StatusCode::OK
     );
-    srv.abort();
+}
+
+struct PhoneLiveBroker;
+
+#[async_trait::async_trait]
+impl ByokRealtimeBroker for PhoneLiveBroker {
+    fn configured_providers(&self) -> Vec<LiveVoiceByokProvider> {
+        vec![LiveVoiceByokProvider::Openai]
+    }
+
+    async fn negotiate(
+        &self,
+        _request: ByokSessionRequest,
+    ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
+        Ok(LiveVoiceByokHandshake::WebrtcSdp {
+            sdp_answer: "v=0\r\na=phone-answer\r\n".into(),
+        })
+    }
+}
+
+impl PhoneSpeechServer {
+    async fn start_v2(&self, who: &str) -> LiveV2Started {
+        let response = reqwest::Client::new()
+            .post(format!("http://{}/api/speech/live/v2/sessions", self.addr))
+            .header("x-test-phone", who)
+            .json(&json!({
+                "targetRef": "thr-mobile-live",
+                "media": {"kind":"openai_webrtc", "offer":"v=0\r\na=phone-offer\r\n"}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        response.json().await.unwrap()
+    }
+
+    fn ws_v2(&self, who: &'static str, id: &str) -> axum::http::Request<()> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://{}/ws/speech/live/v2/{id}", self.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("x-test-phone", who.parse().unwrap());
+        request
+    }
+
+    async fn expect_ws_denied(&self, who: &'static str, id: &str, status: StatusCode) {
+        use tokio_tungstenite::tungstenite::Error;
+        let result = tokio_tungstenite::connect_async(self.ws_v2(who, id)).await;
+        let Err(Error::Http(response)) = result else {
+            panic!("expected HTTP rejection for {who}");
+        };
+        assert_eq!(response.status(), status);
+    }
+
+    async fn attach_owner(
+        &self,
+        started: &LiveV2Started,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        use futures_util::StreamExt;
+        let request = self.ws_v2("owner", started.session_id.as_str());
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .expect("initial snapshot")
+            .unwrap();
+        let frame: goat2_contracts::LiveV2ServerFrame =
+            serde_json::from_str(first.to_text().unwrap()).unwrap();
+        assert_eq!(frame.session_id, started.session_id);
+        assert!(matches!(
+            frame.payload,
+            goat2_contracts::LiveV2Payload::Snapshot(_)
+        ));
+        assert!(
+            self.phones
+                .rows()
+                .iter()
+                .any(|p| p.id == OWNER.0 && p.connected)
+        );
+        socket
+    }
+
+    async fn wait_for_teardown(&self) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while self.speech.live_voice().active_session_count() != 0
+                || self.gate.closed.receiver_count() != 0
+                || self.phones.rows().iter().any(|p| p.connected)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("call, grant watchers and connection guard released");
+    }
+}
+
+#[tokio::test]
+async fn phone_live_v2_requires_a_current_speech_grant_on_all_routes() {
+    let server = phone_speech_server().await;
+    let http = reqwest::Client::new();
+    let base = format!("http://{}/api/speech/live/v2", server.addr);
+    for who in ["reader", "wrong-key"] {
+        for request in [
+            http.get(format!("{base}/capabilities")),
+            http.post(format!("{base}/sessions")).body("{}"),
+        ] {
+            let response = request.header("x-test-phone", who).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+        server
+            .expect_ws_denied(who, "unknown", StatusCode::FORBIDDEN)
+            .await;
+    }
+    for who in ["operator", "owner", "verified"] {
+        let response = http
+            .get(format!("{base}/capabilities"))
+            .header("x-test-phone", who)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let caps: LiveV2Capabilities = response.json().await.unwrap();
+        assert!(caps.transports.contains(&LiveV2Transport::OpenaiWebrtc));
+    }
+}
+
+#[tokio::test]
+async fn phone_live_v2_revocation_interrupts_an_unfinished_post_body() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = phone_speech_server().await;
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    stream
+        .write_all(
+            concat!(
+                "POST /api/speech/live/v2/sessions HTTP/1.1\r\n",
+                "Host: localhost\r\nx-test-phone: owner\r\nContent-Length: 2\r\n\r\n{"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.gate.closed.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+        server.gate.close_all();
+        let mut status = String::new();
+        BufReader::new(stream).read_line(&mut status).await.unwrap();
+        assert!(status.starts_with("HTTP/1.1 403 "));
+    })
+    .await
+    .expect("revocation must not wait for the rest of the body");
+    server.wait_for_teardown().await;
+}
+
+#[tokio::test]
+async fn phone_live_v2_wrong_device_cannot_consume_attachment_and_gate_closes_the_call() {
+    let server = phone_speech_server().await;
+    let started = server.start_v2("owner").await;
+    let id = started.session_id.as_str();
+    server
+        .expect_ws_denied("operator", id, StatusCode::NOT_FOUND)
+        .await;
+    server
+        .expect_ws_denied("verified", id, StatusCode::NOT_FOUND)
+        .await;
+    let _socket = server.attach_owner(&started).await;
+    server.gate.close_all();
+    server.wait_for_teardown().await;
+    server
+        .expect_ws_denied("owner", id, StatusCode::SERVICE_UNAVAILABLE)
+        .await;
+}
+
+#[tokio::test]
+async fn phone_live_v2_verified_clients_must_match_both_device_and_key() {
+    let server = phone_speech_server().await;
+    let started = server.start_v2("verified").await;
+    for who in ["verified-new-key", "verified-other-id"] {
+        server
+            .expect_ws_denied(who, started.session_id.as_str(), StatusCode::NOT_FOUND)
+            .await;
+    }
+    server.gate.close_all();
+    server.wait_for_teardown().await;
+}
+
+#[tokio::test]
+async fn phone_live_v2_scope_loss_before_attachment_reaps_the_call_even_if_regranted() {
+    let server = phone_speech_server().await;
+    let started = server.start_v2("operator").await;
+    assert_eq!(server.speech.live_voice().active_session_count(), 1);
+    assert!(!server.phones.rows().iter().any(|p| p.connected));
+    server.phones.add_phone_with_grant_for_test(
+        OPERATOR.0,
+        OPERATOR.1,
+        PhoneTrustLevel::Owner,
+        vec!["orchestration:read".into()],
+    );
+    server.wait_for_teardown().await;
+    server.phones.add_phone_for_test(OPERATOR.0, OPERATOR.1);
+    server
+        .expect_ws_denied(
+            "operator",
+            started.session_id.as_str(),
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn phone_live_v2_noise_key_replacement_revokes_an_attached_call() {
+    let server = phone_speech_server().await;
+    let started = server.start_v2("owner").await;
+    let id = started.session_id.as_str();
+    let _socket = server.attach_owner(&started).await;
+    server.phones.add_phone_for_test(OWNER.0, OPERATOR.1);
+    server.wait_for_teardown().await;
+    server
+        .expect_ws_denied("owner", id, StatusCode::FORBIDDEN)
+        .await;
+    server
+        .expect_ws_denied("wrong-key", id, StatusCode::NOT_FOUND)
+        .await;
 }
 
 #[tokio::test]
@@ -860,6 +1126,9 @@ async fn temporary_web_session_is_strictly_read_only_across_ws_and_http_and_revo
         ("POST", "/api/account/delete"),
         ("POST", PHONE_VOICE_PREWARM_PATH),
         ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
+        ("GET", "/api/speech/live/v2/capabilities"),
+        ("POST", "/api/speech/live/v2/sessions"),
+        ("GET", "/ws/speech/live/v2/unknown"),
     ] {
         let req = match method {
             "GET" => http.get(format!("http://{addr}{path}")),
