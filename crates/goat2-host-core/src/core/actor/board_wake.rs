@@ -104,7 +104,7 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
             creation_source: Some(CreationSource::Server),
             ..NewInput::system(wake.text.clone(), wake.request_id.clone())
         };
-        let make = |reply| Msg::BoardWake(input, reply);
+        let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
         if let Ok(ack) = asked {
             if let Some(ticket) = ticket {
@@ -140,23 +140,30 @@ impl BoardEffects for Listener {
 
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
-    /// hold. A board with a wake still queued keeps that one row (it is steered in now if nothing
-    /// holds it); otherwise the wake steers into a running turn when [Self::wake_may_steer], urgent
-    /// or not, since one turn can work for hours.
-    pub(super) async fn board_wake(&mut self, mut input: NewInput) -> Result<InputAck, Refusal> {
+    /// hold. A board with a wake still queued keeps that one row (made urgent by an urgent wake).
+    /// Only an urgent wake, or any wake during a goal run, steers into a running turn; any other
+    /// waits for the turn to end, so a working turn is not interrupted.
+    pub(super) async fn board_wake(
+        &mut self,
+        mut input: NewInput,
+        urgent: bool,
+    ) -> Result<InputAck, Refusal> {
         if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
             return Ok(ack);
         }
         let mut queued = self.pending().into_iter();
         let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
         if let Some(q) = joins.filter(|_| !self.bot_conversation) {
-            self.steer_board_wakes().await; // the row it joins goes in now if nothing holds it
+            if urgent {
+                self.urgent_wakes.push(q.input_id.clone());
+            }
+            self.steer_board_wakes().await; // the row goes in now if it may and nothing holds it
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
             });
         }
-        let steer = self.wake_may_steer();
+        let steer = (urgent || self.goal_run()) && self.wake_may_steer();
         input.mode = Some(if steer {
             InputMode::Steer
         } else {
@@ -166,7 +173,25 @@ impl Actor {
         self.steering_watch_wake = steer;
         let accepted = self.accept_with(input, Vec::new(), true).await;
         self.steering_watch_wake = false;
+        if let (true, Ok(ack)) = (urgent, &accepted) {
+            self.urgent_wakes.push(ack.input_id.clone());
+        }
         accepted
+    }
+
+    /// A goal run: the provider reports a goal (Codex), or a person started the run with `/goal`
+    /// (any engine). Its turns can last for hours, so board wakes go in at its item boundaries.
+    fn goal_run(&self) -> bool {
+        use goat2_engine_api::CodexGoalCommand::{Resume, Set};
+        let card = self.host.inner.store.card(&self.id);
+        let goal = |t: &String| {
+            matches!(
+                goat2_engine_api::codex_goal_command(t),
+                Some(Set(_) | Resume)
+            )
+        };
+        card.is_some_and(|c| goat2_host_ports::core::persistence::goal_busy(&c))
+            || matches!(&self.phase, Phase::Running(r) if r.digest_capture.user_messages.iter().any(goal))
     }
 
     /// A board wake steers only into a started turn that steers ([Self::wake_steers_now]: not a
@@ -178,14 +203,18 @@ impl Actor {
             && (self.host.inner.store.fold(&self.id)).is_some_and(|f| f.open_requests.is_empty())
     }
 
-    /// At each finished item or usage report of the running turn: board wakes still queued (behind
-    /// a hold or request that is gone, or declined) are steered in, oldest first.
+    /// At each finished item or usage report of the running turn: queued board wakes that may steer
+    /// (urgent ones; all of them in a goal run) and are no longer held go in, oldest first.
     pub(super) async fn steer_board_wakes(&mut self) {
-        let mut wakes = Vec::new();
-        if self.wake_may_steer() {
-            wakes = self.pending();
+        if !self.wake_may_steer() {
+            return;
         }
-        for wake in wakes.iter().filter(|q| thread_rules::is_board_wake(q)) {
+        let (all, mut wakes) = (self.goal_run(), self.pending());
+        self.urgent_wakes
+            .retain(|id| wakes.iter().any(|q| &q.input_id == id));
+        let urgent = &self.urgent_wakes;
+        wakes.retain(|q| thread_rules::is_board_wake(q) && (all || urgent.contains(&q.input_id)));
+        for wake in &wakes {
             self.steering_watch_wake = true;
             let steered = self.wake_may_steer()
                 && (self.steer_now(wake, false).await).is_ok_and(|r| r.is_some());

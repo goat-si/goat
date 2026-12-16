@@ -173,6 +173,7 @@ pub(super) fn new_actor(
         carried_cua_answers: Vec::new(),
         watch_updates_held: false,
         steering_watch_wake: false,
+        urgent_wakes: Vec::new(),
         tx,
         brief_due: None,
         deferred_bot_switch,

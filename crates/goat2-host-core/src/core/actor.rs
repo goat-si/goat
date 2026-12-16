@@ -795,6 +795,9 @@ struct Actor {
     /// Set while a pull request watch update is admitted as a steer: an engine refusal of it
     /// requeues it for the next turn (as a decline does) instead of dropping the update.
     steering_watch_wake: bool,
+    /// Queued urgent board wakes (deferred by a hold or the engine): steered in at the running
+    /// turn's next item or usage report. Not kept across a restart, where the queue runs anyway.
+    urgent_wakes: Vec<InputId>,
     /// Set when a write to this thread's log fails. A failed write can leave the store refusing
     /// writes until restart, and an engine request nobody can see must not wait: the fenced
     /// thread stops its engine session and starts no run until the host restarts.
