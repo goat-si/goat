@@ -3,6 +3,11 @@
 use super::*;
 
 impl AcpSession {
+    /// The actual launch selected by the handshake, including a followed npm shim's spelling.
+    pub(crate) fn launch_program(&self) -> &std::path::Path {
+        &self.shared.program
+    }
+
     /// Kill the agent's whole process group now, without the graceful stop (a bounded check ran
     /// out of time while it cleaned up). Needs no `child` lock: the connection's exit path can
     /// hold it while it waits for the agent's stderr to close.
@@ -172,7 +177,7 @@ impl AcpSession {
         if let Some(first) = inputs.first_mut() {
             let context = PromptContext {
                 cwd: shared.cwd.clone(),
-                program: shared.program.clone(),
+                program: self.launch_program().to_owned(),
                 launch_env: shared.agent_env.set.clone(),
             };
             first.text = shared

@@ -175,6 +175,131 @@ pub fn parse_generic_cli_version(output: &str) -> Option<String> {
     None
 }
 
+/// Resolve using the same child environment as `resolve_launch`. Keep the shim path so
+/// each spawn can recover both the Node executable and its leading script argument.
+pub(crate) fn cli_candidates(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+) -> impl Iterator<Item = PathBuf> + use<> {
+    goat2_engine_api::cli::candidates_with_pathext(
+        program,
+        env_get(env, "PATH").map(std::ffi::OsStr::new),
+        env_get(env, "PATHEXT").map(std::ffi::OsStr::new),
+    )
+}
+
+/// A PATH candidate has not earned the provider credentials. In particular the
+/// Grok slot's stored key is added by `finish_launch` before the version probe.
+pub(crate) fn version_environment(
+    env: &BTreeMap<String, String>,
+    sensitive: &[String],
+) -> BTreeMap<String, String> {
+    let mut clean = env.clone();
+    clean.retain(|key, _| {
+        !goat2_engine_api::process::is_child_tool_scrubbed_env_key(key)
+            && !key.eq_ignore_ascii_case("GROK_AUTH")
+            && !key.eq_ignore_ascii_case("OPENCODE_CONFIG_CONTENT")
+            && (key == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+                || !goat2_secret_redaction::is_secret_name(key))
+            && !sensitive
+                .iter()
+                .any(|name| goat2_engine_api::process::env_name_matches(key, name))
+    });
+    provider_probe_environment(&mut clean);
+    clean
+}
+
+// A command reporting an authentication refusal has reached the provider.
+// Stop on either stream, without returning any of the provider's text.
+fn version_auth_refused(output: &CommandResult) -> bool {
+    const REFUSAL: &str = concat!(
+        r"(?i)\b(?:unauthori[sz]ed|unauthenticated|auth(?:entication)?[ _-]+(?:required|failed)|",
+        r"not[ _-]+(?:authenticated|logged[ _-]+in|signed[ _-]+in)|",
+        r"(?:log[ _-]?in|sign[ _-]?in)[ _-]+required|(?:invalid|incorrect)[ _-]+api[ _-]?key|",
+        r"(?:token|api[ _-]?key)[ _-]+expired|401|403)\b",
+    );
+    regex_is(REFUSAL, &output.stderr) || regex_is(REFUSAL, &output.stdout)
+}
+
+/// Only the read-only version query may advance on nonzero exit. All attempts
+/// share a deadline. Timeout, I/O and output limit errors stop the search.
+pub(crate) async fn probe_version(
+    candidates: impl Iterator<Item = PathBuf>,
+    env: &BTreeMap<String, String>,
+    sensitive: &[String],
+    cwd: Option<&Path>,
+    timeout: Duration,
+) -> (PathBuf, Result<Option<CommandResult>, CliError>) {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut candidates = candidates.peekable();
+    let Some(mut candidate) = candidates.next() else {
+        return (PathBuf::new(), Err(CliError::CommandNotFound));
+    };
+    let clean;
+    let env = if candidates.peek().is_some() {
+        clean = version_environment(env, sensitive);
+        &clean
+    } else {
+        env
+    };
+    let mut node_failure = None;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return (candidate, Ok(None));
+        }
+        let result =
+            spawn_and_collect(&candidate, &["--version".into()], env, cwd, remaining).await;
+        match &result {
+            Ok(Some(output)) if output.code != 0 && !version_auth_refused(output) => {
+                if let Some(cause) = goat2_engine_api::cli::node_startup_cause(&output.stderr) {
+                    node_failure = Some((
+                        candidate.clone(),
+                        CommandResult {
+                            stdout: String::new(),
+                            stderr: cause,
+                            code: output.code,
+                        },
+                    ));
+                }
+            }
+            Err(CliError::Spawn(_) | CliError::CommandNotFound) => {}
+            _ => return (candidate, result),
+        }
+        let Some(next) = candidates.next() else {
+            return match node_failure {
+                Some((path, failure)) => (path, Ok(Some(failure))),
+                None => (candidate, result),
+            };
+        };
+        candidate = next;
+    }
+}
+
+/// Pick once before running login or other one-shot actions. Explicit programs,
+/// single installations and vendor fallbacks keep their original launch behavior.
+pub(crate) async fn select_for_action(
+    program: &Path,
+    env: &BTreeMap<String, String>,
+    sensitive: &[String],
+    timeout: Duration,
+) -> Result<PathBuf, String> {
+    let mut candidates = cli_candidates(program, env).peekable();
+    let first = candidates.next().ok_or("Could not find the CLI on PATH.")?;
+    if candidates.peek().is_none() {
+        return Ok(first);
+    }
+    let all = std::iter::once(first).chain(candidates);
+    let (path, result) = probe_version(all, env, sensitive, None, timeout).await;
+    match result {
+        Ok(Some(output)) if output.code == 0 => Ok(path),
+        Ok(None) => Err("The CLI version check timed out.".into()),
+        Ok(Some(output)) => Err(goat2_engine_api::cli::node_startup_cause(&output.stderr)
+            .unwrap_or_else(|| "The CLI version check failed.".into())),
+        Err(_) => Err("Could not start the CLI version check.".into()),
+    }
+}
+
 /// Run a probe command and collect its output (v1 `spawnAndCollect`, snapshotProbe.ts:182-220).
 /// `Ok(None)` is a timeout (v1 `Effect.timeoutOption`); the child is killed when it is dropped.
 pub async fn spawn_and_collect(
@@ -510,7 +635,7 @@ pub fn executable_exists(
 
 /// The executable a child started in `cwd` with `env` runs for `binary` (the host process's own
 /// directory when `cwd` is None): a path with a separator is taken from `cwd`, a bare name from
-/// the environment's PATH (relative entries also from `cwd`), and only a file the platform can
+/// the environment's absolute PATH entries, and only a file the platform can
 /// execute counts, with Windows' PATHEXT names (v1 AntigravityInstallationLookup.ts:60-70 checks
 /// the execute bit, v1 shell.ts:99-154 via [command_path::resolve_executable]; final review
 /// finding 19). GOAT 2: the resolved path goes to `ProviderProbeResult.binaryPath`.
@@ -536,27 +661,17 @@ pub fn resolve_executable(
         let path = anchored(binary);
         return command_path::resolve_executable(&path.to_string_lossy(), platform, env);
     }
-    let mut env = env.clone();
-    let key = ["PATH", "Path", "path"]
-        .into_iter()
-        .find(|k| env.contains_key(*k))
-        .unwrap_or("PATH");
-    let value = env
-        .get(key)
-        .cloned()
-        .unwrap_or_else(|| "/usr/bin:/bin".to_owned());
-    let entries: Vec<String> = value
-        .split(path_separator())
-        .map(|entry| {
-            if entry.is_empty() {
-                // POSIX: an empty entry is the current directory (command_path anchors it).
-                return cwd.map_or_else(String::new, |cwd| cwd.display().to_string());
+    // Preserve quoted Windows folders and the original resolver's vendor
+    // installs. Never turn relative PATH entries into trusted absolute ones.
+    cli_candidates(binary, env)
+        .find(|path| path.is_absolute())
+        .or_else(|| {
+            if cfg!(windows) {
+                command_path::resolve_executable(&text, platform, env)
+            } else {
+                None
             }
-            anchored(Path::new(entry)).display().to_string()
         })
-        .collect();
-    env.insert(key.to_owned(), entries.join(&path_separator().to_string()));
-    command_path::resolve_executable(&text, platform, &env)
 }
 
 /// `path` with a leading home directory (a whole path segment) written as `~`; the longest
@@ -836,6 +951,14 @@ fn matches_env_remove(key: &str, patterns: &[String]) -> bool {
     })
 }
 
+/// Merge Windows environment names exactly as the child process does.
+pub(crate) fn set_env(env: &mut BTreeMap<String, String>, name: String, value: String) {
+    if cfg!(windows) {
+        env.retain(|k, _| !k.eq_ignore_ascii_case(&name));
+    }
+    env.insert(name, value);
+}
+
 pub fn command_environments(
     command: &crate::flavor::LaunchCommand,
 ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
@@ -844,7 +967,10 @@ pub fn command_environments(
         .iter()
         .any(|name| name == crate::process::REMOVE_INHERITED)
     {
-        let own: BTreeMap<String, String> = command.env.iter().cloned().collect();
+        let mut own = BTreeMap::new();
+        for (name, value) in &command.env {
+            set_env(&mut own, name.clone(), value.clone());
+        }
         let mut child = own.clone();
         provider_probe_environment(&mut child);
         return (own, child);
@@ -859,12 +985,8 @@ pub fn command_environments(
         .filter(|(k, _)| !is_host_identity(k))
         .collect();
     for (name, value) in &command.env {
-        if cfg!(windows) {
-            own.retain(|k, _| !k.eq_ignore_ascii_case(name));
-            child.retain(|k, _| !k.eq_ignore_ascii_case(name));
-        }
-        own.insert(name.clone(), value.clone());
-        child.insert(name.clone(), value.clone());
+        set_env(&mut own, name.clone(), value.clone());
+        set_env(&mut child, name.clone(), value.clone());
     }
     provider_probe_environment(&mut child);
     (own, child)

@@ -294,3 +294,42 @@ async fn a_foreign_or_empty_source_is_unsupported_without_starting_codex() {
     );
     assert!(sent.is_empty(), "nothing reached Codex: {sent}");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cli_path_fork_retries_only_before_initialize() {
+    use std::os::unix::fs::symlink;
+    let t = with_handshake(
+        "fork-path",
+        vec![
+            expect_fork(
+                json!({"threadId":"source", "cwd":"/redacted/1", "model":MODEL, "excludeTurns":true}),
+            ),
+            json!({"type":"emit_inbound","frame":{"id":2,"result":fork_response("forked")}}),
+        ],
+    );
+    let (mut opts, log) = options(&t);
+    let root = log.with_extension("path");
+    let dirs = ["first", "second"].map(|name| root.join(name));
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    symlink("/usr/bin/false", dirs[0].join("codex")).unwrap();
+    symlink(&opts.program, dirs[1].join("codex")).unwrap();
+    opts.program = "codex".into();
+    opts.env_set
+        .push(("PATH".into(), std::env::join_paths(dirs).unwrap()));
+    let result = CodexEngineFactory::new(opts)
+        .fork(fork_spec("source", None))
+        .await;
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(result.unwrap().id, "forked");
+    let sent = std::fs::read_to_string(log).unwrap();
+    assert_eq!(
+        sent_frames(&sent)
+            .iter()
+            .filter(|frame| frame["method"] == "thread/fork")
+            .count(),
+        1
+    );
+}

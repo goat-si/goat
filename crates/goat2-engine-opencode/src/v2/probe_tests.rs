@@ -221,11 +221,14 @@ impl Fixture {
         ProbeParams {
             instance_id: "opencode".into(),
             cwd: Some(PathBuf::from(CWD)),
-            launch: Some(goat2_engine_api::LaunchSpec {
-                binary: Some("custom-opencode".into()),
-                args: vec!["--custom".into()],
-                env: [("EXAMPLE".to_owned(), "value".to_owned())].into(),
-            }),
+            launch: Some(
+                goat2_engine_api::LaunchSpec {
+                    binary: Some("custom-opencode".into()),
+                    args: vec!["--custom".into()],
+                    env: [("EXAMPLE".to_owned(), "value".to_owned())].into(),
+                }
+                .into(),
+            ),
             external: None,
         }
     }
@@ -332,7 +335,10 @@ async fn a_normal_launch_reads_the_inventory_and_lists_models_without_connected_
     let started = fixture.started.lock().unwrap().clone();
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].cwd, PathBuf::from(CWD));
-    assert_eq!(started[0].launch, fixture.params().launch);
+    assert_eq!(
+        started[0].launch,
+        fixture.params().launch.map(|cli| cli.spec)
+    );
     assert_eq!((fixture.reads("model"), fixture.reads("provider")), (2, 2));
     let located = "location%5Bdirectory%5D=%2Fworkspace";
     let queries = fixture.shared.script.lock().unwrap().queries.clone();
@@ -462,11 +468,14 @@ async fn an_invalid_or_v1_running_version_fails_and_still_closes_and_v1_selectio
 async fn a_missing_binary_is_not_installed_and_a_startup_failure_keeps_the_selected_version() {
     let fixture = Fixture::new(Script::default()).await;
     let mut params = fixture.params();
-    params.launch = Some(goat2_engine_api::LaunchSpec {
-        binary: Some("/definitely-not-an-opencode-binary".into()),
-        args: vec![],
-        env: Default::default(),
-    });
+    params.launch = Some(
+        goat2_engine_api::LaunchSpec {
+            binary: Some("/definitely-not-an-opencode-binary".into()),
+            args: vec![],
+            env: Default::default(),
+        }
+        .into(),
+    );
     let mut deps = fixture.deps();
     deps.selected = None;
     let missing = probe(params, deps).await.unwrap();
@@ -515,7 +524,7 @@ async fn binary_selection_forwards_arguments_cwd_and_launch_environment_before_s
     };
     let mut params = fixture.params();
     params.cwd = Some(cwd.clone());
-    params.launch = Some(launch.clone());
+    params.launch = Some(launch.clone().into());
     let mut deps = fixture.deps();
     deps.selected = None;
     let report = probe(params, deps).await.unwrap();

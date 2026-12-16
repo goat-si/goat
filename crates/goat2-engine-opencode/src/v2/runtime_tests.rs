@@ -23,11 +23,14 @@ use crate::{
 fn owned_options() -> Options {
     Options {
         cwd: PathBuf::from("/tmp"),
-        launch: Some(goat2_engine_api::LaunchSpec {
-            binary: Some("fake".into()),
-            args: vec!["--example".into()],
-            env: Default::default(),
-        }),
+        launch: Some(
+            goat2_engine_api::LaunchSpec {
+                binary: Some("fake".into()),
+                args: vec!["--example".into()],
+                env: Default::default(),
+            }
+            .into(),
+        ),
         external: None,
         skill_dirs: vec![],
         session: true,

@@ -358,7 +358,7 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
     #[cfg(not(windows))]
     {
         let mut dirs: Vec<PathBuf> = path
-            .map(|p| goat2_engine_api::path_env::split_paths(p).collect())
+            .map(|p| goat2_engine_api::path_env::executable_folders(p).collect())
             .unwrap_or_default();
         if let Some(home) = home {
             let user = goat2_engine_acp::probe::support::USER_BIN_DIRS;
@@ -375,20 +375,22 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
 
 /// Where `recipe`'s binary (or an alias) is now, if anywhere in `dirs`.
 pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
+    super::binary_identity::select(recipe.driver, installed_files(recipe, dirs))
+}
+
+// Ownership uses presence before installation, even if every shim is broken.
+// A successful repair must never make a pre-existing install removable.
+fn installed_files<'a>(
+    recipe: &'a Recipe,
+    dirs: &'a [PathBuf],
+) -> impl Iterator<Item = PathBuf> + 'a {
     #[cfg(windows)]
-    {
-        windows::windows_find_installed(recipe.driver, recipe.binary, recipe.aliases, dirs)
-    }
+    return windows::installed_files(recipe.binary, recipe.aliases, dirs);
     #[cfg(not(windows))]
-    {
-        std::iter::once(recipe.binary)
-            .chain(recipe.aliases.iter().copied())
-            .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
-            .find(|p| {
-                is_executable(p)
-                    && super::binary_identity::matches_driver_identity(recipe.driver, p)
-            })
-    }
+    std::iter::once(recipe.binary)
+        .chain(recipe.aliases.iter().copied())
+        .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
+        .filter(|p| is_executable(p))
 }
 
 #[cfg(not(windows))]
@@ -668,13 +670,14 @@ impl Run {
         // GOAT owns only a CLI it put on a machine that had none: a repair or update of an existing
         // install (any copy the search finds before) never becomes GOAT's to remove.
         let fresh = self.repair_prefix.is_none()
-            && find_installed(
+            && installed_files(
                 recipe,
                 &search_dirs(
                     std::env::var_os("PATH").as_deref(),
                     goat2_engine_api::home::home_dir().as_deref(),
                 ),
             )
+            .next()
             .is_none();
         let ended = self.run(installs, state, first_message).await;
         let _ = std::fs::remove_dir_all(&self.work);

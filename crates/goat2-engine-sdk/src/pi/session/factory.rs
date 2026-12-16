@@ -135,9 +135,9 @@ impl EngineFactory for PiFactory {
 
     /// P0-01.8: the session's instructions reach Pi only as `--append-system-prompt` in its
     /// launch arguments (and the first prompt's preamble, [PiSession::start_turn_gated]). The
-    /// spawn takes a permit right before it and drops it right after: refused, nothing is
-    /// spawned and the start is `NotAllowed(SEND_REFUSED_MEMORY_WITHDRAWN)`. Pi starts only
-    /// here (no respawn or restart inside a session). The session keeps the gate.
+    /// session spawn takes a permit right before it and drops it right after. When PATH has
+    /// alternatives a separate, instruction-free check runs first, also checking the gate.
+    /// No respawn or restart inside a session. The session keeps the gate.
     async fn start_gated(
         &self,
         spec: SessionSpec,
@@ -209,6 +209,8 @@ impl EngineFactory for PiFactory {
                 .args
                 .extend(["--session".into(), reference.id.clone().into()]);
         }
+        crate::pi::probe::preflight(&mut launch, self.profile, spec.launch(), gate.as_deref())
+            .await?;
         let skill_args = collect_pi_skill_args(&spec.skills, &args);
         launch.args.extend(args.into_iter().map(Into::into));
         let has_host_instructions = spec
@@ -444,7 +446,7 @@ impl EngineFactory for PiFactory {
     async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
         crate::pi::probe::probe(&self.binary, self.profile, &Default::default())
             .await
-            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
+            .map(|(probe, catalog, _)| self.with_probe_commands(probe, &catalog))
     }
 
     /// Probe one provider instance with its own binary and environment (the host probes every
@@ -456,7 +458,7 @@ impl EngineFactory for PiFactory {
         let (binary, env) = self.probe_launch(target);
         crate::pi::probe::probe(&binary, self.profile, &env)
             .await
-            .map(|(probe, catalog)| self.with_probe_commands(probe, &catalog))
+            .map(|(probe, catalog, _)| self.with_probe_commands(probe, &catalog))
     }
 
     async fn generate_text(

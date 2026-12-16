@@ -37,3 +37,15 @@ fn candidates_follow_path_and_deduplicate_symlinks() {
     assert!(attempts.next().is_none());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_path_module_error_excludes_arbitrary_input() {
+    let stderr =
+        "Error: Cannot find module '/private/session'\n    at require (internal)\nNode.js v26.0.0";
+    assert_eq!(
+        crate::state_volume::brief_stderr_cause(&crate::home_layout::Redactor::default(), stderr)
+            .unwrap()
+            .0,
+        "Error: Cannot find module"
+    );
+}

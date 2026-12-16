@@ -34,6 +34,7 @@ fn the_strict_announcement_takes_both_the_2x_and_the_prefixed_wording() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use goat2_engine_api::LaunchSpec;
     use std::os::unix::fs::PermissionsExt;
 
     fn script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
@@ -46,14 +47,18 @@ mod unix {
     fn options(dir: &std::path::Path, binary: PathBuf) -> OwnedLaunch {
         OwnedLaunch {
             cwd: dir.to_path_buf(),
-            launch: Some(LaunchSpec {
-                binary: Some(binary),
-                args: Vec::new(),
-                env: Default::default(),
-            }),
+            launch: Some(
+                LaunchSpec {
+                    binary: Some(binary),
+                    args: Vec::new(),
+                    env: Default::default(),
+                }
+                .into(),
+            ),
             env_remove: vec!["OPENCODE_SERVER_PASSWORD".into()],
-            env_set: vec![("OPENCODE_PASSWORD".into(), "pw-test".into())],
-            password: "pw-test".into(),
+            env_set: Vec::new(),
+            password: Some("pw-test".into()),
+            password_env: "OPENCODE_PASSWORD",
             strict_announcement: true,
             startup_timeout: DEFAULT_STARTUP_TIMEOUT,
             memory_limit: MemoryLimit::None,
@@ -155,6 +160,85 @@ exec sleep 30
         let dir = tempfile::tempdir().unwrap();
         let options = options(dir.path(), dir.path().join("no-such-opencode"));
         assert_eq!(launch_owned(options).await.unwrap_err(), LaunchError::Spawn);
+    }
+
+    fn cli_path_options(root: &std::path::Path, early: &str) -> OwnedLaunch {
+        let dirs = ["enoent", "early", "working", "unreachable"].map(|name| root.join(name));
+        for dir in &dirs {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let bad = script(&dirs[0], "opencode", "");
+        std::fs::write(bad, "#!/missing/opencode-interpreter\n").unwrap();
+        script(&dirs[1], "opencode", early);
+        script(
+            &dirs[2],
+            "opencode",
+            r#"
+echo working >> calls
+for a in "$@"; do case "$a" in --port=*) port="${a#--port=}";; esac; done
+echo "opencode server listening on http://127.0.0.1:$port"
+exit 0
+"#,
+        );
+        script(&dirs[3], "opencode", "echo unexpected >> calls; exit 1");
+        let mut opts = options(root, "opencode".into());
+        let path = std::env::join_paths(dirs).unwrap().into_string().unwrap();
+        opts.password = None;
+        opts.env_set.push(("PATH".into(), path));
+        opts
+    }
+
+    #[tokio::test]
+    async fn cli_path_retries_spawn_and_confirmed_exit_only_before_announcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = cli_path_options(dir.path(), "echo early >> calls; exit 1");
+        let server = launch_owned(options).await.unwrap();
+        server.exited().await;
+        server.close().await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+            "early\nworking\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_path_never_replays_user_credentials_after_serve_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut opts = cli_path_options(dir.path(), "echo early >> calls; exit 1");
+        opts.password = Some("instance-password".into());
+        assert_eq!(launch_owned(opts).await.unwrap_err(), LaunchError::Exited);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+            "early\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn cli_path_auth_and_invalid_announcements_are_terminal() {
+        for reason in [
+            "echo 'Authentication failed' >&2",
+            "echo 'server listening on http://0.0.0.0:1'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let body = format!("echo early >> calls; {reason}; exit 1");
+            let opts = cli_path_options(dir.path(), &body);
+            assert!(launch_owned(opts).await.is_err());
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+                "early\n"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cli_path_closed_stdout_does_not_prove_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = cli_path_options(dir.path(), "echo early >> calls; exec 1>&-; read line");
+        assert!(launch_owned(opts).await.is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("calls")).unwrap(),
+            "early\n"
+        );
     }
 
     #[tokio::test]

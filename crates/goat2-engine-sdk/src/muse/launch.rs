@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::wire::{MspClient, MspError, MspInbound, ServerRequests};
-use crate::process::{ChildProcess, Launch};
+use crate::process::{ChildProcess, Launch, StartupOutput};
 
 /// sdk.ts: the session host's handshake deadline.
 pub(crate) const SESSION_INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -186,6 +186,9 @@ pub(crate) enum LaunchError {
     NotFound,
     /// The process could not start.
     Spawn(String),
+    /// The CLI exited unsuccessfully without writing any protocol bytes.
+    EarlyExit(Option<String>),
+    Authentication,
     /// The handshake failed or timed out; the child was stopped.
     Handshake(MspError),
     /// The host answered with a protocol envelope this driver does not speak.
@@ -195,8 +198,11 @@ pub(crate) enum LaunchError {
 impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Authentication => f.write_str("Muse requires sign-in"),
             Self::NotFound => f.write_str("Muse CLI was not found"),
             Self::Spawn(reason) => write!(f, "Muse could not start: {reason}"),
+            Self::EarlyExit(Some(cause)) => write!(f, "Muse could not start: {cause}"),
+            Self::EarlyExit(None) => f.write_str("Muse exited before initialization"),
             Self::Handshake(error) => write!(f, "Muse SDK initialization failed: {error}"),
             Self::Unsupported(reason) => f.write_str(reason),
         }
@@ -204,9 +210,21 @@ impl std::fmt::Display for LaunchError {
 }
 
 impl LaunchError {
+    pub(super) fn can_try_next(&self) -> bool {
+        matches!(self, Self::NotFound | Self::Spawn(_) | Self::EarlyExit(_))
+    }
+
+    pub(super) fn startup_cause(&self) -> Option<&str> {
+        match self {
+            Self::EarlyExit(cause) => cause.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The handshake error looked like a sign-in problem (index.ts start's auth_required check).
     pub(crate) fn looks_like_auth(&self) -> bool {
         match self {
+            Self::Authentication => true,
             Self::Handshake(error) => error.looks_like_auth(),
             _ => false,
         }
@@ -236,9 +254,13 @@ impl MuseHost {
 
 /// [MuseHost::close] over parts a session already split.
 pub(crate) async fn close_parts(client: &MspClient, mut process: ChildProcess) {
+    stop(client, &mut process).await;
+}
+
+async fn stop(client: &MspClient, process: &mut ChildProcess) -> crate::process::ExitSummary {
     client.close_input().await;
     let _ = tokio::time::timeout(DRAIN_TIMEOUT, process.wait()).await;
-    process.terminate_group().await;
+    process.terminate_group().await
 }
 
 /// Start `muse serve` in `mode` and complete the handshake within `timeout`. On any failure the child is
@@ -249,10 +271,31 @@ pub(crate) async fn spawn_and_initialize(
     memory_limit: MemoryLimit,
     timeout: Duration,
 ) -> Result<MuseHost, LaunchError> {
+    let deadline = tokio::time::Instant::now() + timeout;
     let mut command = launch.command(Some(mode), &[]);
     command.memory_limit = memory_limit;
     command.kill_grace = TERM_GRACE;
-    let mut process = ChildProcess::spawn(&command).map_err(|error| {
+    let mut candidates = command.cli_candidates().peekable();
+    while let Some(program) = candidates.next() {
+        command.program = program;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(LaunchError::Handshake(MspError::Timeout));
+        }
+        match spawn_one(&command, mode, remaining).await {
+            Err(error) if error.can_try_next() && candidates.peek().is_some() => continue,
+            result => return result,
+        }
+    }
+    Err(LaunchError::NotFound)
+}
+
+async fn spawn_one(
+    command: &Launch,
+    mode: ServeMode,
+    timeout: Duration,
+) -> Result<MuseHost, LaunchError> {
+    let mut process = ChildProcess::spawn(command).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             LaunchError::NotFound
         } else {
@@ -263,6 +306,7 @@ pub(crate) async fn spawn_and_initialize(
         process.kill_group();
         return Err(LaunchError::Spawn("Muse has no stdio".to_string()));
     };
+    let (stdout, empty) = StartupOutput::observe(stdout);
     let (client, inbound) = MspClient::start(stdin, stdout, mode.server_requests());
     match handshake(&client, mode, timeout).await {
         Ok(granted_capabilities) => Ok(MuseHost {
@@ -272,7 +316,26 @@ pub(crate) async fn spawn_and_initialize(
             granted_capabilities,
         }),
         Err(error) => {
-            close_parts(&client, process).await;
+            let exit = stop(&client, &mut process).await;
+            let transport = match &error {
+                LaunchError::Handshake(MspError::Transport(_)) => true,
+                LaunchError::Handshake(MspError::NotSent(reason)) => matches!(
+                    reason.as_str(),
+                    "engine input closed" | "engine closed its output"
+                ),
+                _ => false,
+            };
+            if transport && exit.failed_before_output(empty).await {
+                let diagnostic = process.stderr_tail();
+                if super::failure::failure_category(None, None, &diagnostic)
+                    == Some(super::failure::FailureCategory::Auth)
+                {
+                    return Err(LaunchError::Authentication);
+                }
+                return Err(LaunchError::EarlyExit(
+                    goat2_engine_api::cli::node_startup_cause(&diagnostic),
+                ));
+            }
             Err(error)
         }
     }

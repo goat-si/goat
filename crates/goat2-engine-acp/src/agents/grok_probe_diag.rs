@@ -302,10 +302,9 @@ pub fn discover_grok_candidates(
 ) -> Vec<GrokBinaryCandidate> {
     const NAMES: [&str; 3] = ["grok", "cursor-agent", "agent"];
     let mut dirs: Vec<PathBuf> = path_env
-        .map(goat2_engine_api::path_env::split_paths)
+        .map(goat2_engine_api::path_env::executable_folders)
         .into_iter()
         .flatten()
-        .filter(|d| !d.as_os_str().is_empty())
         .collect();
     if let Some(home) = user_home {
         for extra in [

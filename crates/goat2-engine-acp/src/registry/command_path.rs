@@ -232,9 +232,38 @@ pub fn resolve_executable(
     platform: &str,
     environment: &Environment,
 ) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if platform == "win32" && !command.contains(['/', '\\', ':']) {
+        // Inspection must not reject an earlier unrecognized batch file when
+        // discovery can select a native executable or a validated npm shim.
+        let path = read_environment_path(environment, platform);
+        let pathext = env_lookup(environment, "PATHEXT");
+        if let Some(candidate) = goat2_engine_api::cli::candidates_with_pathext(
+            Path::new(command),
+            path.map(std::ffi::OsStr::new),
+            pathext.as_deref().map(std::ffi::OsStr::new),
+        )
+        .find(|path| path.is_absolute())
+        {
+            return Some(candidate);
+        }
+    }
     resolve_executable_in(command, platform, environment, &|| {
         goat2_engine_api::windows_installs::host_std_folders()
     })
+}
+
+/// A local batch command can run without a shell only when its target can be
+/// recovered and validated. The launch repeats the check against the final env.
+pub(super) fn is_npm_shim(program: &Path, environment: &Environment) -> bool {
+    crate::windows_shim::resolve_on_host(
+        program,
+        read_environment_path(environment, "win32").map(std::ffi::OsStr::new),
+        env_lookup(environment, "PATHEXT")
+            .as_deref()
+            .map(std::ffi::OsStr::new),
+    )
+    .is_some()
 }
 
 /// [resolve_executable] with std's own Windows folders from `std_folders` (this host's

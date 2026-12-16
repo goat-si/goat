@@ -4,6 +4,13 @@ use goat2_engine_api::LaunchSpec;
 use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 
 fn fake(script: &str) -> (tempfile::TempDir, ProviderTarget) {
+    fake_program(&format!(
+        r#"if [ "$1" = --version ]; then echo 'Cursor Agent 1.0'; exit 0; fi
+{script}"#
+    ))
+}
+
+fn fake_program(script: &str) -> (tempfile::TempDir, ProviderTarget) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("agent");
     std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
@@ -334,4 +341,33 @@ async fn cancel_during_verifying_stops_status_check_cleanly() {
     assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
     assert_eq!(rx.recv().await.unwrap().phase, ProviderAuthPhase::Cancelled);
     assert!(rx.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn path_shims_verify_api_key_only_with_the_identified_agent() {
+    let (first, mut target) = fake_program(
+        r#"if [ -n "$CURSOR_API_KEY" ] || [ "$1" != --version ]; then
+    echo leaked > "$0.leaked"
+    exit 1
+fi
+echo 'foreign agent 9.8.7'"#,
+    );
+    let (last, _) = fake_program(
+        r#"case "$1" in
+    --version) [ -z "$CURSOR_API_KEY" ] || exit 1; echo 'Cursor Agent 1.0' ;;
+    status) [ -n "$CURSOR_API_KEY" ] || exit 1; echo 'Logged in as user@example.test' ;;
+esac"#,
+    );
+    let launch = target.launch.as_mut().unwrap();
+    launch.binary = Some("agent".into());
+    launch.env.insert(
+        "PATH".into(),
+        std::env::join_paths([first.path(), last.path()])
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    );
+    let verified = verify_cursor_status(&target, Some("fixture")).await;
+    assert!(!first.path().join("agent.leaked").exists());
+    assert!(verified);
 }

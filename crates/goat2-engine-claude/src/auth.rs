@@ -451,6 +451,10 @@ impl AuthFlows {
         }
         #[cfg(any(unix, windows))]
         {
+            let mut launch = launch;
+            crate::probe::preflight(&mut launch)
+                .await
+                .map_err(EngineError::StartFailed)?;
             let instance = target.instance_id.to_string();
             let capture = Capture::new();
             let browser: Vec<(&str, String)> = capture
@@ -894,10 +898,15 @@ impl AuthFlows {
                 .map_err(EngineError::Unavailable)?,
             None => Vec::new(),
         };
-        let cli_logged_out = matches!(
-            crate::probe::run(launch, &["auth", "logout"]).await,
-            Ok((true, _))
-        );
+        let mut launch = launch.clone();
+        let cli_logged_out = match crate::probe::preflight(&mut launch).await {
+            Ok(_) => matches!(
+                crate::probe::run(&launch, &["auth", "logout"]).await,
+                Ok((true, _))
+            ),
+            Err(error) if forgotten.is_empty() => return Err(EngineError::Unavailable(error)),
+            Err(_) => false,
+        };
         if cli_logged_out || !forgotten.is_empty() {
             let mut state = base_state(target);
             state.message = Some("Signed out.".into());

@@ -267,9 +267,11 @@ pub(super) async fn generate_with(
             with_runtime_keeping(runtime, &params, &location, deadline, Some(scratch)).await
         }
         Err(_) if Instant::now() >= deadline => Err(transport(TIMED_OUT)),
-        Err(_) => {
+        Err(error) => {
             drop(scratch);
-            Err(transport(FAILED))
+            Err(transport(&crate::select::with_startup_cause(
+                FAILED, &error,
+            )))
         }
     }
 }

@@ -19,7 +19,7 @@
 //! newer, and any answer that is not the usage command with zero turns is unavailable.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -131,22 +131,19 @@ async fn cli_version(
     env: &BTreeMap<String, String>,
     cwd: Option<&Path>,
     timeout: Duration,
-) -> Result<Option<(u64, u64, u64)>, ()> {
-    let key = binary_key(program, env, cwd);
+) -> Result<(PathBuf, Option<(u64, u64, u64)>), ()> {
+    let mut candidates = crate::probe::support::cli_candidates(program, env).peekable();
+    let key = candidates
+        .peek()
+        .and_then(|candidate| binary_key(candidate, env, cwd));
     if let Some(key) = &key
         && let Some(cached) = VERSIONS.lock().expect("agy versions").get(key)
     {
-        return Ok(*cached);
+        return Ok((key.0.clone(), *cached));
     }
-    let version = match crate::probe::support::spawn_and_collect(
-        program,
-        &["--version".to_owned()],
-        env,
-        cwd,
-        timeout,
-    )
-    .await
-    {
+    let (selected, result) =
+        crate::probe::support::probe_version(candidates, env, &[], cwd, timeout).await;
+    let version = match result {
         // A non-zero exit is a failed check, not an answer (cc-02: caching it would read the CLI
         // as old until it changes); only a version the CLI printed and exited 0 with is kept.
         Ok(Some(result)) if result.code == 0 => {
@@ -157,14 +154,15 @@ async fn cli_version(
         _ => return Err(()),
     };
     let parsed = crate::agents::antigravity::parse_version(version.as_deref());
-    if let Some(key) = key {
+    // Never cache a fallback version under the failed shim's identity.
+    if let Some(key) = key.filter(|key| key.0 == selected) {
         let mut versions = VERSIONS.lock().expect("agy versions");
         if versions.len() >= MAX_CACHED_VERSIONS {
             versions.clear();
         }
         versions.insert(key, parsed);
     }
-    Ok(parsed)
+    Ok((selected, parsed))
 }
 
 const SESSION_WINDOW_MINS: u64 = 5 * 60;
@@ -312,15 +310,15 @@ async fn run_usage_for_profile_with(
     prefer_subcommand: bool,
 ) -> (UsageRun, Option<String>) {
     let started = std::time::Instant::now();
-    match cli_version(program, env, cwd, version_timeout.min(budget)).await {
+    let program = match cli_version(program, env, cwd, version_timeout.min(budget)).await {
         // A slow or failing --version is a failed probe (lane G 2026-12-01: a loaded Mac read it
         // as an old CLI).
         Err(()) => return (UsageRun::Failed, None),
-        Ok(version) if version.is_none_or(|v| v < MIN_USAGE_VERSION) => {
+        Ok((_, version)) if version.is_none_or(|v| v < MIN_USAGE_VERSION) => {
             return (UsageRun::UnsupportedVersion(version), None);
         }
-        Ok(_) => {}
-    }
+        Ok((selected, _)) => selected,
+    };
     let remaining = budget.saturating_sub(started.elapsed());
     if remaining.is_zero() {
         return (UsageRun::Failed, None);
@@ -340,7 +338,7 @@ async fn run_usage_for_profile_with(
         if rem.is_zero() {
             return (UsageRun::Failed, last_detail);
         }
-        match crate::probe::support::spawn_and_collect(program, args, env, cwd, rem).await {
+        match crate::probe::support::spawn_and_collect(&program, args, env, cwd, rem).await {
             Ok(Some(result)) if result.code == 0 => {
                 if let Some(windows) = serde_json::from_str::<Value>(&result.stdout)
                     .ok()
@@ -850,7 +848,7 @@ mod tests {
         );
         let ver = cli_version(&slow_agy, &env, None, Duration::from_secs(10)).await;
         assert!(
-            matches!(ver, Ok(Some(_))),
+            matches!(&ver, Ok((path, Some(_))) if path == &slow_agy),
             "expected warmed --version check to succeed, got {ver:?}"
         );
         let started = std::time::Instant::now();

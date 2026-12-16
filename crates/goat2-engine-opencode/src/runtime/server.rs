@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_engine_api::LaunchSpec;
 use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use goat2_engine_sdk::process::{ChildProcess, Launch};
 use regex::Regex;
@@ -24,6 +23,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::{oneshot, watch};
 
 use super::http::basic_auth_token;
+use crate::select::{self, Failure};
 
 /// How long a new server may take to announce itself (both helper launchers: 15 s).
 pub(crate) const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -115,13 +115,14 @@ impl Server for ExternalHandle {
 pub(crate) struct OwnedLaunch {
     pub cwd: PathBuf,
     /// Binary (default `opencode` on PATH), args before `serve`, and the instance env.
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<crate::select::Cli>,
     /// Inherited variables removed before anything is set (case-insensitive on Windows).
     pub env_remove: Vec<String>,
-    /// The generation's own variables, set after the instance env (password, config content).
+    /// The generation's own variables, set after the instance env.
     pub env_set: Vec<(String, String)>,
-    /// The password the server was given (kept for the client and for redaction).
-    pub password: String,
+    /// Only 1.x supports an instance password. Otherwise each process gets its own.
+    pub password: Option<String>,
+    pub password_env: &'static str,
     /// OpenCode 2: the announced URL must be exactly `http://127.0.0.1:<port>` (case-insensitive
     /// announcement match); OpenCode 1.x takes the announced URL as is.
     pub strict_announcement: bool,
@@ -151,6 +152,10 @@ pub(crate) enum LaunchError {
     Spawn,
     #[error("OpenCode server exited before it was ready")]
     Exited,
+    #[error("OpenCode server exited before it was ready\n{0}")]
+    Node(String),
+    #[error("OpenCode server closed its output before it was ready")]
+    Closed,
     #[error("OpenCode server did not start in time")]
     Timeout,
     #[error("OpenCode server start was cancelled")]
@@ -250,8 +255,7 @@ fn free_port() -> Result<u16, LaunchError> {
         .map_err(|_| LaunchError::Port)
 }
 
-fn command(options: &OwnedLaunch, port: u16) -> Launch {
-    let spec = options.launch.clone().unwrap_or_default();
+fn command(options: &OwnedLaunch, spec: &goat2_engine_api::LaunchSpec) -> Launch {
     let program = spec
         .binary
         .clone()
@@ -259,14 +263,9 @@ fn command(options: &OwnedLaunch, port: u16) -> Launch {
         .unwrap_or_else(|| PathBuf::from("opencode"));
     let mut launch = Launch::new(program);
     launch.args.extend(spec.args.iter().map(Into::into));
-    launch.args.extend(
-        [
-            "serve".to_owned(),
-            "--hostname=127.0.0.1".to_owned(),
-            format!("--port={port}"),
-        ]
-        .map(Into::into),
-    );
+    launch
+        .args
+        .extend(["serve", "--hostname=127.0.0.1"].map(Into::into));
     launch.cwd = Some(options.cwd.clone());
     launch.memory_limit = options.memory_limit.clone();
     let mut launch = launch.without_host_identity();
@@ -312,25 +311,37 @@ fn command(options: &OwnedLaunch, port: u16) -> Launch {
 async fn await_announcement(
     process: &mut ChildProcess,
     stdout: &mut tokio::process::ChildStdout,
-    options: &OwnedLaunch,
+    strict: bool,
     port: u16,
+    deadline: tokio::time::Instant,
     cancel: &mut (impl std::future::Future<Output = ()> + Unpin),
 ) -> Result<String, LaunchError> {
-    let pattern = announcement(options.strict_announcement).ok_or(LaunchError::Spawn)?;
-    let deadline = tokio::time::Instant::now() + options.startup_timeout;
+    let pattern = announcement(strict).ok_or(LaunchError::Spawn)?;
+    let mut invalid_announcement = false;
     let mut window = String::new();
     let mut buffer = [0u8; 4096];
     loop {
         let read = tokio::select! {
-            read = stdout.read(&mut buffer) => read,
-            _ = tokio::time::sleep_until(deadline) => return Err(LaunchError::Timeout),
+            biased;
             _ = &mut *cancel => return Err(LaunchError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => return Err(LaunchError::Timeout),
+            read = stdout.read(&mut buffer) => read,
         };
         match read {
             Ok(0) | Err(_) => {
-                // stdout closed: wait (bounded) for the exit so stderr's last words are in.
-                let _ = tokio::time::timeout(Duration::from_millis(500), process.wait()).await;
-                return Err(LaunchError::Exited);
+                if invalid_announcement || select::rejected(&window) {
+                    return Err(LaunchError::Closed);
+                }
+                // EOF is not proof of death. Only a wait completed before shutdown
+                // can authorize another executable (including address-in-use retries).
+                return Err(tokio::select! {
+                    biased;
+                    _ = &mut *cancel => LaunchError::Cancelled,
+                    _ = tokio::time::sleep_until(deadline) => LaunchError::Timeout,
+                    status = tokio::time::timeout(Duration::from_millis(500), process.wait()) => {
+                        if matches!(status, Ok(Ok(_))) { LaunchError::Exited } else { LaunchError::Closed }
+                    }
+                });
             }
             Ok(n) => {
                 window.push_str(&String::from_utf8_lossy(&buffer[..n]));
@@ -344,10 +355,11 @@ async fn await_announcement(
                 for found in pattern.captures_iter(&window) {
                     if let Some(url) = found
                         .get(1)
-                        .and_then(|m| accepted_url(m.as_str(), options.strict_announcement, port))
+                        .and_then(|m| accepted_url(m.as_str(), strict, port))
                     {
                         return Ok(url);
                     }
+                    invalid_announcement = true;
                 }
             }
         }
@@ -363,33 +375,97 @@ pub(crate) async fn launch_owned(options: OwnedLaunch) -> Result<OwnedServer, La
 /// process group stopped and reaped) before [LaunchError::Cancelled] returns, as the OpenCode 2
 /// launcher did on its abort signal (opencode2/runtime.ts:129-154 `abort` then `await close()`).
 pub(crate) async fn launch_owned_until(
-    options: OwnedLaunch,
+    mut options: OwnedLaunch,
     cancel: impl std::future::Future<Output = ()>,
 ) -> Result<OwnedServer, LaunchError> {
     let mut cancel = std::pin::pin!(cancel);
-    for attempt in 0..MAX_ATTEMPTS {
+    let deadline = tokio::time::Instant::now() + options.startup_timeout;
+    let mut cli = options.launch.take().unwrap_or_default();
+    let mut launch = command(&options, &cli.spec);
+    cli.prepare_server(&mut launch).ok_or(LaunchError::Spawn)?;
+    // A caller-supplied password, arbitrary argument values and configuration
+    // can carry credentials. An OS spawn error consumed none of them, but
+    // after a process has run these values must not reach another executable.
+    let pinned_after_spawn = options.password.is_some()
+        || cli
+            .spec
+            .args
+            .iter()
+            .any(|arg| !arg.starts_with("--") || arg.contains('='))
+        || cli.spec.env.keys().any(|key| {
+            goat2_engine_api::process::is_child_tool_scrubbed_env_key(key)
+                || goat2_secret_redaction::is_secret_name(key)
+                || key.eq_ignore_ascii_case("OPENCODE_CONFIG_CONTENT")
+        })
+        || std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some();
+    let mut cause = None;
+    let mut conflicts = 0;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(LaunchError::Timeout);
+        }
+        // A failed executable must not learn the next server's generated credentials.
         let port = free_port()?;
-        let launch = command(&options, port);
-        let mut process = ChildProcess::spawn(&launch).map_err(|_| LaunchError::Spawn)?;
-        let Some(mut stdout) = process.take_stdout() else {
-            process.kill_group();
-            return Err(LaunchError::Spawn);
-        };
-        match await_announcement(&mut process, &mut stdout, &options, port, &mut cancel).await {
-            Ok(url) => return Ok(own(process, stdout, url, options.password.clone())),
-            Err(error) => {
-                // shutdown() waits (bounded) for the stderr reader, so the last words are in the tail.
+        let password = options.password.clone().unwrap_or_else(random_password);
+        let mut attempt = launch.clone().arg(format!("--port={port}"));
+        attempt
+            .env_set
+            .push((options.password_env.into(), password.clone().into()));
+        let last = match ChildProcess::spawn(&attempt) {
+            Err(_) => LaunchError::Spawn,
+            Ok(mut process) => {
+                let Some(mut stdout) = process.take_stdout() else {
+                    process.shutdown().await;
+                    return Err(LaunchError::Spawn);
+                };
+                let error = match await_announcement(
+                    &mut process,
+                    &mut stdout,
+                    options.strict_announcement,
+                    port,
+                    deadline,
+                    &mut cancel,
+                )
+                .await
+                {
+                    Ok(url) => return Ok(own(process, stdout, url, password)),
+                    Err(error) => error,
+                };
                 process.shutdown().await;
-                let retry = error == LaunchError::Exited
-                    && attempt + 1 < MAX_ATTEMPTS
-                    && address_in_use(&process.stderr_tail());
-                if !retry {
+                let stderr = process.stderr_tail();
+                if error != LaunchError::Exited || select::rejected(&stderr) {
                     return Err(error);
                 }
+                if address_in_use(&stderr) {
+                    conflicts += 1;
+                    if conflicts == MAX_ATTEMPTS {
+                        return Err(error);
+                    }
+                    continue;
+                }
+                cause = goat2_engine_api::cli::node_startup_cause(&stderr).or(cause);
+                if pinned_after_spawn {
+                    return Err(cause.map_or(error, LaunchError::Node));
+                }
+                error
+            }
+        };
+        conflicts = 0;
+        // Only a spawn failure or an exit confirmed before shutdown can get here.
+        // The server password/config are never added to the version command.
+        tokio::select! {
+            biased;
+            _ = &mut cancel => return Err(LaunchError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => return Err(LaunchError::Timeout),
+            next = cli.next_server() => match next {
+                Ok(program) => launch.program = program,
+                Err(Failure::Timeout) => return Err(LaunchError::Timeout),
+                Err(Failure::Rejected) => return Err(last),
+                Err(Failure::Broken(Some(reason))) => return Err(LaunchError::Node(reason)),
+                Err(_) => return Err(cause.map_or(last, LaunchError::Node)),
             }
         }
     }
-    Err(LaunchError::Exited)
 }
 
 /// Hand the running child to its owner task: it drains stdout, reports an exit of its own, and

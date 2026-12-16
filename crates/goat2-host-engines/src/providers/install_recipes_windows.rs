@@ -390,16 +390,23 @@ pub fn windows_find_installed(
     aliases: &[&str],
     dirs: &[PathBuf],
 ) -> Option<PathBuf> {
+    installed_files(binary, aliases, dirs)
+        .find(|p| crate::providers::binary_identity::matches_driver_identity(driver, p))
+}
+
+pub(super) fn installed_files<'a>(
+    binary: &'a str,
+    aliases: &'a [&'a str],
+    dirs: &'a [PathBuf],
+) -> impl Iterator<Item = PathBuf> + 'a {
     const EXTS: &[&str] = &[".exe", ".cmd", ".bat"];
     std::iter::once(binary)
         .chain(aliases.iter().copied())
-        .flat_map(|name| {
+        .flat_map(move |name| {
             dirs.iter()
                 .flat_map(move |dir| EXTS.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
         })
-        .find(|p| {
-            p.is_file() && crate::providers::binary_identity::matches_driver_identity(driver, p)
-        })
+        .filter(|p| p.is_file())
 }
 
 /// Start `recipe` with the current OS's official launcher (Unix `/bin/sh`, Windows `powershell.exe`

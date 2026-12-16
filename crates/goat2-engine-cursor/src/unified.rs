@@ -76,7 +76,7 @@ pub(crate) async fn launch_shares_grok_build_binary(launch: &Launch) -> bool {
 
 /// The value of `name` the child sees: the launch's own (last) value, else the host's unless the
 /// launch removes it. Names match whatever their case on Windows.
-fn child_var(launch: &Launch, name: &str) -> Option<OsString> {
+pub(crate) fn child_var(launch: &Launch, name: &str) -> Option<OsString> {
     let same = |other: &OsStr| {
         if cfg!(windows) {
             other.to_str().is_some_and(|o| o.eq_ignore_ascii_case(name))

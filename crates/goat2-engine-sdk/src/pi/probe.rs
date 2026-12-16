@@ -1,8 +1,9 @@
 //! v1 provider-pi/src/server/status.ts:118-158,193-215,295-360,472-510; commands.ts:1-100.
-use super::session::{PiProfile, base_launch, spawn};
+use super::session::{Client, PiProfile, base_launch, spawn, spawn_discovery};
 use crate::catalog::{
     ProbeCatalog, ProbeCatalogUpdate, ProviderSkill, ProviderSlashCommand, SlashCommandInput,
 };
+use crate::jsonl::CallError;
 use crate::process::{ChildProcess, Launch};
 use goat2_contracts::{
     ModelCapabilities, ModelInputModalities, ProviderOptionChoice, ProviderOptionDescriptor,
@@ -11,11 +12,17 @@ use goat2_contracts::{
 };
 use goat2_engine_api::EngineError;
 use serde_json::{Value, json};
-use std::{collections::HashSet, path::Path, process::ExitStatus, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Path, PathBuf},
+    process::ExitStatus,
+    time::Duration,
+};
 use tokio::io::AsyncReadExt;
 
 /// v1 status.ts:77 `PI_RPC_DISCOVERY_TIMEOUT_MS`.
 const PI_RPC_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_VERSION_SCAN_BYTES: usize = 64 * 1024;
 const MAX_VERSION_LEN: usize = 64;
 
@@ -194,6 +201,7 @@ async fn run_version_probe(
             })
             .map(|(k, v)| (k.into(), v.into())),
     );
+    goat2_engine_api::cli::scrub_probe_credentials(&mut launch.env_set, &mut launch.env_remove);
     launch.kill_grace = Duration::from_millis(500);
     let mut child = match ChildProcess::spawn(&launch) {
         Ok(child) => child,
@@ -248,64 +256,196 @@ async fn run_version_probe(
     })
 }
 
+/// Discovery is the only Pi launch that may be repeated. Its first request
+/// reads state, with no session, memory, MCP credentials or caller arguments.
+struct Discovery {
+    program: PathBuf,
+    version: Option<String>,
+    child: ChildProcess,
+    client: Client,
+    state: Value,
+}
+
+async fn connect(
+    mut launch: Launch,
+    profile: PiProfile,
+    env: &BTreeMap<String, String>,
+    candidates: impl Iterator<Item = PathBuf>,
+) -> Result<Option<Discovery>, EngineError> {
+    // Share the original version and RPC budgets across all candidates.
+    let deadline = tokio::time::Instant::now() + VERSION_TIMEOUT + PI_RPC_DISCOVERY_TIMEOUT;
+    let mut candidates = candidates.peekable();
+    while let Some(program) = candidates.next() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(EngineError::Transport("Pi discovery timed out".into()));
+        }
+        let timeout = remaining.min(VERSION_TIMEOUT);
+        let (status, stdout, stderr) = match run_version_probe(&program, env, timeout).await {
+            Ok(VersionProbeOutput::Missing) if candidates.peek().is_some() => continue,
+            Ok(VersionProbeOutput::Missing) => return Ok(None),
+            Err(EngineError::Unavailable(_)) if candidates.peek().is_some() => continue,
+            Err(error) => return Err(error),
+            Ok(VersionProbeOutput::Completed {
+                status,
+                stdout,
+                stderr,
+            }) => (status, stdout, stderr),
+        };
+        if !status.success() {
+            let diagnostic = String::from_utf8_lossy(&stderr);
+            if super::failure::category(&diagnostic).is_none() && candidates.peek().is_some() {
+                continue;
+            }
+            return Err(EngineError::Unavailable(
+                goat2_engine_api::cli::node_startup_cause(&diagnostic).unwrap_or_else(|| {
+                    format!("{} version command failed ({status})", profile.binary())
+                }),
+            ));
+        }
+        let version = version_from_streams(&stdout, &stderr);
+        launch.program = program.clone();
+        let (mut child, client, empty) = match spawn_discovery(&launch) {
+            Err(EngineError::Unavailable(_)) if candidates.peek().is_some() => continue,
+            other => other?,
+        };
+        let error =
+            match tokio::time::timeout_at(deadline, client.call(json!({"type":"get_state"}))).await
+            {
+                Ok(Ok(state)) => {
+                    return Ok(Some(Discovery {
+                        program,
+                        version,
+                        child,
+                        client,
+                        state,
+                    }));
+                }
+                Ok(Err(error)) => error,
+                Err(_) => CallError::Timeout(PI_RPC_DISCOVERY_TIMEOUT),
+            };
+        client.close_input().await;
+        let exit = child.shutdown().await;
+        if matches!(error, CallError::Transport(_)) && exit.failed_before_output(empty).await {
+            let diagnostic = child.stderr_tail();
+            if super::failure::category(&diagnostic).is_none() && candidates.peek().is_some() {
+                continue;
+            }
+            if let Some(cause) = goat2_engine_api::cli::node_startup_cause(&diagnostic) {
+                return Err(EngineError::Transport(cause));
+            }
+        }
+        return Err(EngineError::Transport(super::session::call_reason(&error)));
+    }
+    Ok(None)
+}
+
+/// A real session can carry instructions in argv. OmO can send a command
+/// before get_state, and text generation can start with the user's prompt.
+/// Select once using a disposable, offline client when PATH is ambiguous.
+pub(super) async fn preflight(
+    launch: &mut Launch,
+    profile: PiProfile,
+    instance: Option<&goat2_engine_api::LaunchSpec>,
+    gate: Option<&dyn goat2_engine_api::SendGate>,
+) -> Result<(), EngineError> {
+    let mut candidates = launch.cli_candidates().peekable();
+    let Some(first) = candidates.next() else {
+        return Err(EngineError::Unavailable(format!(
+            "{} CLI was not found",
+            profile.binary()
+        )));
+    };
+    if candidates.peek().is_none() {
+        launch.program = first;
+        return Ok(());
+    }
+    // Do not start even a disposable client if the gate is already closed.
+    // The caller takes a fresh permit for the real spawn, after this check.
+    if let Some(gate) = gate {
+        drop(gate.acquire().await.map_err(|_| {
+            EngineError::NotAllowed(goat2_engine_api::SEND_REFUSED_MEMORY_WITHDRAWN.into())
+        })?);
+    }
+    let default_env = BTreeMap::new();
+    let env = instance.map_or(&default_env, |spec| &spec.env);
+    let mut check = discovery_launch(&first, profile, env);
+    goat2_engine_api::cli::scrub_probe_credentials(&mut check.env_set, &mut check.env_remove);
+    check.cwd = launch.cwd.clone();
+    check
+        .args
+        .extend(["--no-extensions".into(), "--no-tools".into()]);
+    let Some(mut selected) = connect(
+        check,
+        profile,
+        env,
+        std::iter::once(first).chain(candidates),
+    )
+    .await?
+    else {
+        return Err(EngineError::Unavailable(format!(
+            "{} executable not found",
+            profile.binary()
+        )));
+    };
+    selected.client.close_input().await;
+    selected.child.shutdown().await;
+    launch.program = selected.program;
+    Ok(())
+}
+
 /// The machine probe. Its lists come from `get_commands`; a failed command read lists only
 /// /compact (status.ts:211-213,296,312-313), a missing CLI reports none.
 pub(super) async fn probe(
     binary: &Path,
     profile: PiProfile,
-    env: &std::collections::BTreeMap<String, String>,
-) -> Result<(ProviderProbeResult, ProbeCatalogUpdate), EngineError> {
+    env: &BTreeMap<String, String>,
+) -> Result<(ProviderProbeResult, ProbeCatalogUpdate, PathBuf), EngineError> {
     let checked_at = super::events::now();
-    let (status, stdout, stderr) =
-        match run_version_probe(binary, env, Duration::from_secs(10)).await? {
-            VersionProbeOutput::Missing => {
-                let missing = ProviderProbeResult {
-                    slash_commands: None,
-                    skills: None,
-                    installed: false,
-                    version: None,
-                    installed_version: None,
-                    cli: Some(ServerProviderCli::Missing),
-                    binary_path: trim_non_empty(&binary.display().to_string()),
-                    status: ServerProviderState::Error,
-                    auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown),
-                    models: vec![default_model(profile)],
-                    catalog_freshness: None,
-                    catalog_fetched_at: None,
-                    checked_at,
-                    message: Some(format!("{} executable not found", profile.binary())),
-                };
-                return Ok((missing, ProbeCatalogUpdate::Unchanged));
-            }
-            VersionProbeOutput::Completed {
-                status,
-                stdout,
-                stderr,
-            } => (status, stdout, stderr),
+    let launch = discovery_launch(binary, profile, env);
+    let candidates = launch.cli_candidates();
+    let Some(Discovery {
+        program,
+        version,
+        mut child,
+        client,
+        state,
+    }) = connect(launch, profile, env, candidates).await?
+    else {
+        let missing = ProviderProbeResult {
+            slash_commands: None,
+            skills: None,
+            installed: false,
+            version: None,
+            installed_version: None,
+            cli: Some(ServerProviderCli::Missing),
+            binary_path: trim_non_empty(&binary.display().to_string()),
+            status: ServerProviderState::Error,
+            auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown),
+            models: vec![default_model(profile)],
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+            checked_at,
+            message: Some(format!("{} executable not found", profile.binary())),
         };
-    if !status.success() {
-        return Err(EngineError::Unavailable(format!(
-            "{} version command failed ({status})",
-            profile.binary()
-        )));
-    }
-    let version = version_from_streams(&stdout, &stderr);
-    let (mut child, client, _inbound) = spawn(&discovery_launch(binary, profile, env))?;
+        return Ok((missing, ProbeCatalogUpdate::Unchanged, binary.to_owned()));
+    };
     let inventory = async {
-        let state = client.call(json!({"type":"get_state"})).await?;
         let inventory = client.call(json!({"type":"get_available_models"})).await?;
         let commands = client.call(json!({"type":"get_commands"})).await.ok();
-        Ok::<_, crate::jsonl::CallError>((state, inventory, commands))
+        Ok::<_, crate::jsonl::CallError>((inventory, commands))
     }
     .await;
+    client.close_input().await;
     child.shutdown().await;
-    let (state, inventory, commands) =
+    let (inventory, commands) =
         inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
     let parsed = parse_models(&inventory, &state)?;
-    let probe = inventory_probe(binary, profile, version, checked_at, parsed);
+    let probe = inventory_probe(&program, profile, version, checked_at, parsed);
     Ok((
         probe,
         ProbeCatalogUpdate::Listed(parse_commands(commands.as_ref())),
+        program,
     ))
 }
 
@@ -400,6 +540,7 @@ pub(super) async fn discover_commands_for_cwd(
         client.call(json!({"type":"get_commands"})),
     )
     .await;
+    client.close_input().await;
     child.shutdown().await;
     match commands {
         Ok(Ok(data)) => Ok(parse_commands(Some(&data))),
@@ -1053,3 +1194,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "cli_path_tests.rs"]
+mod cli_path_tests;

@@ -320,7 +320,7 @@ fn resolve_grok_login_program(
                 program = cmd.program;
             }
             for (k, v) in cmd.env {
-                env.insert(k, v);
+                crate::probe::support::set_env(&mut env, k, v);
             }
         }
     }
@@ -331,7 +331,7 @@ fn resolve_grok_login_program(
             program = bin.clone();
         }
         for (k, v) in &launch.env {
-            env.insert(k.clone(), v.clone());
+            crate::probe::support::set_env(&mut env, k.clone(), v.clone());
         }
     }
     (program, env)
@@ -373,6 +373,7 @@ fn start_slot_oauth(
     scrub_and_pin_env_map(&mut base_env, &slot_home, &slot_cfg);
     base_env.insert("GROK_DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
 
+    let sensitive = factory.probe_config().sensitive_env.clone();
     let flows = auth.flows();
     let flow_instance_id = instance_id.clone();
     Ok(flows.start_with_owner(
@@ -381,7 +382,7 @@ fn start_slot_oauth(
         Some(CredentialOwner::T3),
         updates,
         move |flow| async move {
-            run_official_grok_login(&program, &base_env, &flow).await?;
+            run_official_grok_login(&program, &base_env, &sensitive, &flow).await?;
             flow.verifying();
             let status = auth.slot_status(slot, flow_instance_id.as_str());
             // `grok login` exiting 0 is not a sign-in until its credentials are in the slot (the
@@ -409,9 +410,24 @@ fn start_slot_oauth(
 async fn run_official_grok_login(
     program: &Path,
     env: &BTreeMap<String, String>,
+    sensitive: &[String],
     flow: &crate::sign_in::FlowHandle,
 ) -> Result<(), String> {
-    run_official_grok_login_with_timeout(program, env, flow, LOGIN_TIMEOUT).await
+    let start = tokio::time::Instant::now();
+    let selected = crate::probe::support::select_for_action(
+        program,
+        env,
+        sensitive,
+        Duration::from_millis(crate::probe::grok::VERSION_PROBE_TIMEOUT_MS),
+    )
+    .await?;
+    run_official_grok_login_with_timeout(
+        &selected,
+        env,
+        flow,
+        LOGIN_TIMEOUT.saturating_sub(start.elapsed()),
+    )
+    .await
 }
 
 fn truncate_utf8_bytes(s: &mut String, max_bytes: usize) {
@@ -651,6 +667,10 @@ pub(crate) async fn verify_api_key(endpoint: &str, key: &str) -> Result<(), Stri
         Err(VERIFY_FAILED.to_owned())
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "grok_sign_in_cli_path_tests.rs"]
+mod cli_path;
 
 #[cfg(all(test, unix))]
 mod tests {

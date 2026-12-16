@@ -38,8 +38,8 @@ mod dialog_lifecycle_tests;
 
 pub(super) use factory::base_launch;
 use prompt::*;
-pub(super) use pump::spawn;
 use pump::*;
+pub(super) use pump::{spawn, spawn_discovery};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -154,20 +154,25 @@ impl PiFactory {
         cwd: Option<&std::path::Path>,
     ) -> Result<(ProviderProbeResult, crate::catalog::ProbeCatalogUpdate), EngineError> {
         let (binary, env) = self.probe_launch(target);
-        let (probe, machine) = super::probe::probe(&binary, self.profile, &env).await?;
+        let (probe, machine, binary) = super::probe::probe(&binary, self.profile, &env).await?;
         let probe = self.with_probe_commands(probe, &machine);
         let Some(cwd) = cwd else {
             return Ok((probe, machine));
         };
-        let folder =
-            match super::probe::discover_commands_for_cwd(&binary, self.profile, &env, cwd).await {
-                Ok(catalog) => crate::catalog::ProbeCatalogUpdate::Listed(catalog),
-                // driver.ts:281-289.
-                Err(_) => crate::catalog::ProbeCatalogUpdate::Failed(format!(
-                    "Failed to discover {} workspace commands.",
-                    self.profile.name()
-                )),
-            };
+        // No launchable machine CLI means the folder read failed too. Never
+        // resolve the original bare name again against a workspace's cwd.
+        let folder = if probe.installed
+            && let Ok(catalog) =
+                super::probe::discover_commands_for_cwd(&binary, self.profile, &env, cwd).await
+        {
+            crate::catalog::ProbeCatalogUpdate::Listed(catalog)
+        } else {
+            // driver.ts:281-289.
+            crate::catalog::ProbeCatalogUpdate::Failed(format!(
+                "Failed to discover {} workspace commands.",
+                self.profile.name()
+            ))
+        };
         Ok((probe, folder))
     }
     fn with_probe_commands(
@@ -227,6 +232,10 @@ pub(super) struct Client {
     next: AtomicU64,
 }
 impl Client {
+    pub(super) async fn close_input(&self) {
+        self.conn.close_input().await;
+    }
+
     fn next_id(&self) -> String {
         format!("goat-{}", self.next.fetch_add(1, Ordering::Relaxed))
     }

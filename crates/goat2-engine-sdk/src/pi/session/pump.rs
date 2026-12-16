@@ -547,12 +547,7 @@ fn is_wake_delta(record: &Value) -> bool {
 pub(in crate::pi) fn spawn(
     launch: &Launch,
 ) -> Result<(ChildProcess, Arc<Client>, mpsc::UnboundedReceiver<Inbound>), EngineError> {
-    let mut child = ChildProcess::spawn(launch)
-        .map_err(|e| EngineError::Unavailable(format!("Pi process could not start: {e}")))?;
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.kill_group();
-        return Err(EngineError::StartFailed("Pi process has no stdio".into()));
-    };
+    let (child, stdin, stdout) = spawn_pipes(launch)?;
     let (conn, inbound) = Connection::start(stdin, stdout, PiDialect);
     Ok((
         child,
@@ -562,4 +557,39 @@ pub(in crate::pi) fn spawn(
         }),
         inbound,
     ))
+}
+
+pub(in crate::pi) fn spawn_discovery(
+    launch: &Launch,
+) -> Result<(ChildProcess, Client, oneshot::Receiver<bool>), EngineError> {
+    let (child, stdin, stdout) = spawn_pipes(launch)?;
+    let (stdout, empty) = crate::process::StartupOutput::observe(stdout);
+    let (conn, _) = Connection::start_io(stdin, stdout, PiDialect);
+    Ok((
+        child,
+        Client {
+            conn,
+            next: AtomicU64::new(1),
+        },
+        empty,
+    ))
+}
+
+fn spawn_pipes(
+    launch: &Launch,
+) -> Result<
+    (
+        ChildProcess,
+        tokio::process::ChildStdin,
+        tokio::process::ChildStdout,
+    ),
+    EngineError,
+> {
+    let mut child = ChildProcess::spawn(launch)
+        .map_err(|e| EngineError::Unavailable(format!("Pi process could not start: {e}")))?;
+    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+        child.kill_group();
+        return Err(EngineError::StartFailed("Pi process has no stdio".into()));
+    };
+    Ok((child, stdin, stdout))
 }

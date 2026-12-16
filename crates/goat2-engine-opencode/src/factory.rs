@@ -228,7 +228,7 @@ impl OpencodeFactory {
             },
             mcp: spec.mcp.clone(),
             instructions: spec.instructions.clone(),
-            launch: launch_with_skills(spec.launch(), &spec.skills),
+            launch: launch_with_skills(spec.launch(), &spec.skills).map(Into::into),
             external_mcp_servers: spec
                 .external_mcp_servers
                 .iter()
@@ -249,35 +249,36 @@ impl OpencodeFactory {
 
     /// The generation to run: the external server's own answer, else the installed CLI's.
     async fn generation(
-        launch: Option<&LaunchSpec>,
+        launch: &mut Option<select::Cli>,
         cwd: Option<&Path>,
         external: Option<&ExternalServer>,
-    ) -> Result<Probed, &'static str> {
+    ) -> Result<Probed, select::Failure> {
         match external {
-            Some(server) => select::external(server).await,
+            Some(server) => select::external(server)
+                .await
+                .map_err(|_| select::Failure::Rejected),
             None => select::local(launch, cwd).await,
         }
     }
 
-    /// The index.ts probe dispatch: the selected generation's probe; a local selection failure
-    /// falls back to the 1.x probe (it classifies installed/missing), an external one maps to
-    /// the fixed external failure.
-    async fn probe_report(params: ProbeParams) -> Result<ProbeReport, EngineError> {
+    /// Charge version selection to the probe budget and keep the pinned launch for both generations.
+    async fn probe_report(mut params: ProbeParams) -> Result<ProbeReport, EngineError> {
         // index.ts:191: the probe budget counts the selection too.
         let started = tokio::time::Instant::now();
-        let selected = Self::generation(
-            params.launch.as_ref(),
-            params.cwd.as_deref(),
-            params.external.as_ref(),
-        )
-        .await;
-        match selected {
-            Ok(selected) if selected.generation == Generation::V2 => {
-                crate::v2::probe(params, selected, started).await
+        let selected = if let Some(server) = &params.external {
+            match select::external(server).await {
+                Ok(found) => found,
+                Err(detail) => return Ok(external_failure_report(detail)),
             }
-            Ok(_) => crate::v1::probe(params).await,
-            Err(detail) if params.external.is_some() => Ok(external_failure_report(detail)),
-            Err(_) => crate::v1::probe(params).await,
+        } else {
+            match select::local(&mut params.launch, params.cwd.as_deref()).await {
+                Ok(found) => found,
+                Err(failure) => return Ok(crate::v1::version_failure(failure)),
+            }
+        };
+        match selected.generation {
+            Generation::V2 => crate::v2::probe(params, selected, started).await,
+            Generation::V1 => crate::v1::probe(params).await,
         }
     }
 
@@ -317,7 +318,7 @@ impl OpencodeFactory {
         let params = ProbeParams {
             instance_id: instance_id.to_owned(),
             cwd: cwd.map(Path::to_path_buf),
-            launch: launch.cloned(),
+            launch: launch.cloned().map(Into::into),
             external,
         };
         let report = match tokio::time::timeout(PROBE_TIMEOUT, Self::probe_report(params)).await {
@@ -370,19 +371,18 @@ impl OpencodeFactory {
             external.as_ref().map(|server| server.password.as_str()),
             target.home.as_deref(),
         );
-        let selected = Self::generation(
-            target.launch.as_ref(),
-            Some(&request.cwd),
-            external.as_ref(),
-        )
-        .await
-        .map_err(|_| EngineError::StartFailed(format!("{SELECT_FAILED}.")))?;
+        let mut launch = target.launch.clone().map(Into::into);
+        let selected = Self::generation(&mut launch, Some(&request.cwd), external.as_ref())
+            .await
+            .map_err(|error| {
+                EngineError::StartFailed(error.message(&format!("{SELECT_FAILED}.")))
+            })?;
         let params = TextParams {
             model: request.model,
             reasoning_effort: request.reasoning_effort,
             prompt: request.prompt,
             timeout: request.timeout,
-            launch: target.launch.clone(),
+            launch,
             instance_id: target.instance_id.as_str().to_owned(),
             external,
         };
@@ -435,14 +435,14 @@ impl EngineFactory for OpencodeFactory {
         }
         let redaction = EngineRedaction::from_spec(&spec);
         let (sink, events) = EventSink::new(spec.thread_id.clone(), redaction.clone());
-        let params = self.start_params(&spec);
+        let mut params = self.start_params(&spec);
         let selected = Self::generation(
-            params.launch.as_ref(),
+            &mut params.launch,
             Some(params.cwd.as_path()),
             params.external.as_ref(),
         )
         .await
-        .map_err(|_| EngineError::StartFailed(SELECT_FAILED.into()))?;
+        .map_err(|error| EngineError::StartFailed(error.message(SELECT_FAILED)))?;
         let permit = match &gate {
             Some(gate) => Some(gate.acquire().await.map_err(|_| refused())?),
             None => None,

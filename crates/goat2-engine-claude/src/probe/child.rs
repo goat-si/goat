@@ -34,11 +34,36 @@ pub(super) enum ProbeRunError {
     PermissionDenied(String),
     TimedOut(String),
     SpawnFailed(String),
+    Broken(Option<String>),
 }
 
 impl ProbeRunError {
+    /// The only part of a failed command's output suitable for a startup error
+    /// is a fixed diagnostic returned by node_startup_cause.
+    pub(super) fn startup_message(self) -> String {
+        match self {
+            Self::Broken(Some(cause)) => format!("Claude Code CLI failed to run: {cause}"),
+            Self::Broken(None) => {
+                "Claude Code CLI failed to run `--version`. Check its permissions and runtime PATH."
+                    .into()
+            }
+            Self::PermissionDenied(_) => {
+                "Claude Code CLI could not be executed (permission denied). Check file permissions."
+                    .into()
+            }
+            Self::TimedOut(_) => "Claude Code CLI timed out while checking its version.".into(),
+            Self::SpawnFailed(_) => {
+                "Claude Code CLI failed to start. Check its installation and runtime PATH.".into()
+            }
+            Self::NotFound(_) => {
+                "Claude Code CLI was not found. Install it or set the binary path.".into()
+            }
+        }
+    }
+
     fn into_message(self) -> String {
         match self {
+            Self::Broken(cause) => cause.unwrap_or_else(|| "Claude version check failed.".into()),
             Self::NotFound(m)
             | Self::PermissionDenied(m)
             | Self::TimedOut(m)
@@ -86,6 +111,9 @@ pub(super) async fn run_output_detailed(
         .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
         .collect();
 
+    if args == ["--version"] {
+        goat2_engine_api::cli::scrub_probe_credentials(&mut launch.env_set, &mut launch.env_remove);
+    }
     let mut child = crate::process::ChildProcess::spawn(&launch).map_err(|error| {
         let msg = error.to_string();
         match error.kind() {

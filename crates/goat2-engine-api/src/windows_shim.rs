@@ -9,9 +9,7 @@
 //! else the first `node.exe` on PATH). Anything else returns None and std decides, as before.
 //!
 //! Only absolute PATH folders are searched, so the file checked is the file started whatever the
-//! child's working folder. Carried byte-identical in goat2-engine-sdk and goat2-engine-acp (drivers do
-//! not depend on each other). Paths are Windows strings joined with `\`, so the tests run on every OS.
-#![cfg_attr(not(windows), allow(dead_code))]
+//! child's working folder. Paths are Windows strings joined with `\`, so the tests run on every OS.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -46,7 +44,7 @@ fn is_separator(c: char) -> bool {
 }
 
 fn is_absolute(text: &str) -> bool {
-    goat2_engine_api::path_env::windows_absolute(text)
+    crate::path_env::windows_absolute(text)
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -89,7 +87,7 @@ fn path_extensions(pathext: Option<&str>) -> Vec<String> {
 
 /// The absolute folders of a Windows PATH value, in order.
 fn absolute_folders(path: Option<&str>) -> Vec<String> {
-    goat2_engine_api::path_env::split_windows(path.unwrap_or_default())
+    crate::path_env::split_windows(path.unwrap_or_default())
         .into_iter()
         .map(|entry| entry.trim().to_owned())
         .filter(|entry| is_absolute(entry))
@@ -103,7 +101,7 @@ fn absolute_folders(path: Option<&str>) -> Vec<String> {
 /// (relative ones included) and in its own folders (`std_folders`: the host's program folder, the
 /// system folders and the host's PATH), and any hit there is std's, so a `.cmd` in an earlier
 /// folder never displaces an `.exe` std would have started. Otherwise the absolute PATH folders are
-/// searched with each PATHEXT extension and the first hit counts; a `.ps1` hit (PATHEXT listing
+/// searched with each PATHEXT extension and the first usable hit counts; a `.ps1` hit (PATHEXT listing
 /// `.PS1` before `.CMD`) is read through the `.cmd` npm writes next to it, since Windows starts a
 /// `.ps1` only through PowerShell. A bare name with its own extension
 /// is std's. An absolute path std would start as `<path>.exe` is std's; otherwise an absolute
@@ -148,7 +146,7 @@ pub fn resolve(
         return None;
     }
     let native = format!("{program}.exe");
-    let std_starts_native = goat2_engine_api::path_env::split_windows(path.unwrap_or_default())
+    let std_starts_native = crate::path_env::split_windows(path.unwrap_or_default())
         .into_iter()
         .map(|entry| entry.trim().to_owned())
         .chain(std_folders.iter().cloned())
@@ -157,8 +155,23 @@ pub fn resolve(
     if std_starts_native {
         return None;
     }
-    let candidates: Vec<String> = path_extensions(pathext)
-        .iter()
+    shim_hits(program, path, pathext, files)
+        .next()
+        .map(|(_, launch)| launch)
+}
+
+// A hit must resolve to a launch, not merely exist. Return the absolute shim
+// spelling too: callers pin it for later resolution with the same child PATH,
+// so two distinct Node scripts never collapse to one node.exe candidate.
+fn shim_hits<'a>(
+    program: &str,
+    path: Option<&'a str>,
+    pathext: Option<&str>,
+    files: &'a Files<'_>,
+) -> impl Iterator<Item = (PathBuf, ShimLaunch)> + 'a {
+    let names: Vec<_> = path_extensions(pathext)
+        .into_iter()
+        .filter(|ext| matches!(ext.as_str(), ".CMD" | ".BAT" | ".COM" | ".PS1"))
         .flat_map(|ext| {
             [
                 format!("{program}{ext}"),
@@ -166,29 +179,94 @@ pub fn resolve(
             ]
         })
         .collect();
-    for folder in absolute_folders(path) {
-        for candidate in &candidates {
-            let hit = join(&folder, candidate);
+    absolute_folders(path)
+        .into_iter()
+        .flat_map(move |dir| names.clone().into_iter().map(move |name| join(&dir, &name)))
+        .filter_map(move |hit| {
             if !(files.is_file)(Path::new(&hit)) {
-                continue;
+                return None;
             }
-            // The first hit is what Windows runs: one GOAT cannot follow is left to std.
-            return match extension(candidate).as_deref() {
-                Some(".COM") => Some(ShimLaunch::Program(PathBuf::from(hit))),
-                Some(".CMD" | ".BAT") => follow_cmd_shim(&hit, path, files),
+            let shim = match extension(&hit).as_deref() {
+                Some(".COM") => {
+                    return Some((PathBuf::from(&hit), ShimLaunch::Program(hit.into())));
+                }
                 Some(".PS1") => {
-                    // `.CMD` too, as the updater's path_hits looks (a case-sensitive folder).
                     let stem = &hit[..hit.len() - 4];
                     [format!("{stem}.cmd"), format!("{stem}.CMD")]
                         .into_iter()
-                        .find(|shim| (files.is_file)(Path::new(shim)))
-                        .and_then(|shim| follow_cmd_shim(&shim, path, files))
+                        .find(|c| (files.is_file)(Path::new(c)))?
                 }
-                _ => None,
+                _ => hit,
             };
+            let launch = resolve(&shim, path, None, &[], files)?;
+            Some((PathBuf::from(shim), launch))
+        })
+}
+
+/// Native .exe precedence matches the original bare launcher. Only npm shims
+/// with known targets are eligible after native failures.
+#[cfg(windows)]
+pub(crate) fn candidates_on_host(
+    program: &Path,
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    windows_candidates(
+        program,
+        path.and_then(OsStr::to_str),
+        pathext.and_then(OsStr::to_str),
+        crate::windows_installs::host_std_folders(),
+        &Files {
+            read: &read_head,
+            is_file: &Path::is_file,
+        },
+    )
+}
+
+#[cfg(any(windows, test))]
+fn windows_candidates(
+    program: &Path,
+    path: Option<&str>,
+    pathext: Option<&str>,
+    std_folders: Vec<String>,
+    files: &Files<'_>,
+) -> Vec<PathBuf> {
+    let Some(name) = program
+        .to_str()
+        .filter(|n| !n.is_empty() && !n.contains(['/', '\\', ':']))
+    else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut paths = Vec::new();
+    let mut add = |file: PathBuf| {
+        if seen.insert(std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone())) {
+            paths.push(file);
+        }
+    };
+    let ext = extension(name);
+    if ext.is_none() || matches!(ext.as_deref(), Some(".EXE" | ".COM")) {
+        let file = if ext.is_some() {
+            name.to_owned()
+        } else {
+            format!("{name}.exe")
+        };
+        for dir in absolute_folders(path)
+            .into_iter()
+            .chain(std_folders.into_iter().filter(|dir| is_absolute(dir)))
+        {
+            let hit = PathBuf::from(join(&dir, &file));
+            if (files.is_file)(&hit) {
+                add(hit);
+            }
         }
     }
-    None
+    if ext.is_none() {
+        for (shim, _) in shim_hits(name, path, pathext, files) {
+            add(shim);
+        }
+    }
+    paths
 }
 
 /// The launch an npm cmd-shim at `shim` performs, when the shim is npm's and its target exists.
@@ -258,27 +336,11 @@ pub fn resolve_on_host(
     path: Option<&OsStr>,
     pathext: Option<&OsStr>,
 ) -> Option<ShimLaunch> {
-    // Where std's own lookup also looks for `<name>.exe` (Rust's Windows `resolve_exe`).
-    let mut std_folders: Vec<String> = Vec::new();
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().and_then(Path::to_str).map(str::to_owned))
-    {
-        std_folders.push(dir);
-    }
-    if let Some(root) = std::env::var("SystemRoot").ok().filter(|r| !r.is_empty()) {
-        std_folders.push(join(&root, "System32"));
-        std_folders.push(join(&root, "System"));
-        std_folders.push(root);
-    }
-    if let Ok(host_path) = std::env::var("PATH") {
-        std_folders.extend(goat2_engine_api::path_env::split_windows(&host_path));
-    }
     resolve(
         program.to_str()?,
         path.and_then(OsStr::to_str),
         pathext.and_then(OsStr::to_str),
-        &std_folders,
+        &crate::windows_installs::host_std_folders(),
         &Files {
             read: &read_head,
             is_file: &|p: &Path| p.is_file(),
@@ -562,5 +624,38 @@ mod tests {
             "@echo off\r\nnode %~dp0\\x.js %*\r\n".to_owned(),
         );
         assert_eq!(resolve_with(&other, ps1_first), None);
+    }
+
+    #[test]
+    fn cli_path_skips_posix_and_dead_cmd_before_working_npm_pair() {
+        let mut files = gemini_install();
+        files.insert(r"C:\bad\gemini".into(), "#!/bin/sh".into());
+        files.insert(r"C:\bad\gemini.cmd".into(), NODE_SHIM.into());
+        let path = format!(r"C:\bad;{PATH}");
+        assert_eq!(
+            run(&files, "gemini", &path),
+            node_launch(r"C:\Program Files\nodejs\node.exe")
+        );
+    }
+
+    #[test]
+    fn cli_path_windows_candidates_pin_the_shim_and_respect_child_pathext() {
+        let mut map = gemini_install();
+        map.insert(r"C:\first\gemini".into(), "#!/bin/sh".into());
+        map.insert(r"C:\first\gemini.cmd".into(), "unknown".into());
+        map.insert(r"C:\last\gemini.exe".into(), "MZ".into());
+        let path = format!(r"C:\first;{PATH};C:\last");
+        let files = Files {
+            read: &|p| map.get(p.to_str().unwrap()).cloned(),
+            is_file: &|p| map.contains_key(p.to_str().unwrap()),
+        };
+        let candidates = |name: &str, ext: &str| {
+            windows_candidates(Path::new(name), Some(&path), Some(ext), vec![], &files)
+        };
+        let native = PathBuf::from(r"C:\last\gemini.exe");
+        let shim = PathBuf::from(join(NPM, "gemini.cmd"));
+        assert_eq!(candidates("gemini", ".EXE"), std::slice::from_ref(&native));
+        assert_eq!(candidates("gemini", ".PS1;.CMD"), [native, shim]);
+        assert!(candidates(r"C:\first\gemini", PATHEXT).is_empty());
     }
 }

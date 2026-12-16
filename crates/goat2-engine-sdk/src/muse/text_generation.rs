@@ -141,7 +141,9 @@ pub(crate) async fn generate_text(
         )
         .await
         .map_err(|e| {
-            if e.looks_like_auth() {
+            if let Some(cause) = e.startup_cause() {
+                transport(&format!("Muse Code text generation failed: {cause}"))
+            } else if e.looks_like_auth() {
                 auth()
             } else {
                 transport("Muse Code text generation failed.")

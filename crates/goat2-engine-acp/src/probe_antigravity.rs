@@ -23,7 +23,7 @@ use goat2_contracts::{
     ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
 };
 
-use super::support::{auth_status, child_environment, resolve_executable, safe_process_cwd};
+use super::support::{auth_status, command_environments, resolve_executable, safe_process_cwd};
 use super::{ProbeConfig, checked_at_now, effective_command};
 use crate::agents::antigravity_account::CatalogCheck;
 use crate::engine::AcpEngineFactory;
@@ -475,6 +475,10 @@ async fn run_catalog_check(
                         Ok(())
                     }
                     Err(_) if signed_out() => Ok(()),
+                    Err(failure) if failure.init.is_none() => Err(
+                        goat2_engine_api::cli::node_startup_cause(&failure.error.to_string())
+                            .unwrap_or_else(|| REFRESH_FAILED.to_owned())
+                    ),
                     Err(_) => Err(REFRESH_FAILED.to_owned()),
                 };
             }
@@ -701,21 +705,77 @@ pub(crate) fn runtime_and_command(
         .or_else(safe_process_cwd)
         .unwrap_or_else(|| PathBuf::from("."));
     let command = effective_command(factory, config, &cwd).map_err(RuntimeError::Launch)?;
-    let env = child_environment([command.env.as_slice()]);
+    let (_, env) = command_environments(&command);
     let custom = config.launch.as_ref().and_then(|l| l.binary.as_deref());
-    let flavor_program = factory
-        .flavor()
-        .launch(&super::probe_spec(&cwd, None))
-        .map(|c| c.program)
-        .unwrap_or_else(|_| command.program.clone());
     let runtime = resolve_antigravity_runtime(
         custom,
-        &flavor_program,
+        &command.program,
         &env,
         config.antigravity_managed.as_deref(),
     )
     .map_err(RuntimeError::Resolve)?;
     Ok((runtime, command))
+}
+
+/// Preflight only competing agy CLIs. Never start the standalone ACP
+/// bundle to ask for a version, or turn a configured path into a PATH search.
+pub(crate) async fn select_cli(
+    runtime: &mut ResolvedRuntime,
+    command: &crate::flavor::LaunchCommand,
+    config: &mut ProbeConfig,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    if runtime.managed
+        || command.program.file_name() != Some(command.program.as_os_str())
+        || crate::agents::antigravity::AntigravityInstallation::external(runtime.executable.clone())
+            .harness_path
+            .is_some()
+    {
+        return Ok(());
+    }
+    let program = if command.program == Path::new(crate::agents::antigravity::RUNTIME_PROGRAM) {
+        Path::new("agy")
+    } else {
+        &command.program
+    };
+    let (_, env) = command_environments(command);
+    // The installation resolver can also find agy in a vendor folder
+    // outside PATH. Keep that path when there are no PATH candidates.
+    if super::support::cli_candidates(program, &env)
+        .next()
+        .is_some()
+    {
+        let selected =
+            super::support::select_for_action(program, &env, &config.sensitive_env, timeout)
+                .await?;
+        if selected.is_absolute() {
+            runtime.executable = selected;
+        }
+    }
+    // Hold this choice through login verification, catalog and usage, even
+    // when an earlier shim becomes runnable again during the same operation.
+    config.launch.get_or_insert_with(Default::default).binary = Some(runtime.executable.clone());
+    Ok(())
+}
+
+/// Pin an automatic choice before the first account check. A failed
+/// preflight returns the error row and suppresses both login and catalog.
+pub(super) async fn prepare_probe(
+    factory: &AcpEngineFactory,
+    config: &mut ProbeConfig,
+) -> Option<ProviderProbeResult> {
+    if config.enabled
+        && let Ok((mut runtime, command)) = runtime_and_command(factory, config)
+        && let Err(message) = select_cli(&mut runtime, &command, config, LOGIN_STATUS_TIMEOUT).await
+    {
+        return Some(check_provider(
+            factory,
+            config,
+            &Default::default(),
+            Some(message),
+        ));
+    }
+    None
 }
 
 /// Query `agy [cli_scope_args] login --status` to observe the active Google account identity
@@ -823,6 +883,15 @@ pub fn check_antigravity_provider_with(
     config: &ProbeConfig,
     options: &goat2_engine_api::ProbeOptions,
 ) -> ProviderProbeResult {
+    check_provider(factory, config, options, None)
+}
+
+fn check_provider(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    options: &goat2_engine_api::ProbeOptions,
+    startup_failure: Option<String>,
+) -> ProviderProbeResult {
     let method = match factory.flavor().auth_policy() {
         AuthPolicy::Eager { method_id } => method_id,
         AuthPolicy::OnRequired { method_id } => {
@@ -880,6 +949,9 @@ pub fn check_antigravity_provider_with(
     if let Some(issue) = antigravity_auth_config_issue(&method, &effective_antigravity) {
         // v1: a ProviderSetupError with operation "configure" is not a missing installation.
         return result(true, None, ServerProviderState::Error, issue.into());
+    }
+    if let Some(message) = startup_failure {
+        return result(true, None, ServerProviderState::Error, message);
     }
     let (runtime, _command) = match runtime_and_command(factory, config) {
         Ok(found) => found,

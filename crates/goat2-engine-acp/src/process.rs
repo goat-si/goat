@@ -186,6 +186,28 @@ impl Launch {
         self.child_var("PATH")
     }
 
+    /// Keep the invocation spelling (including npm shims) until resolve_launch builds argv.
+    pub(crate) fn program_candidates(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        goat2_engine_api::cli::candidates_with_pathext(
+            &self.program,
+            self.child_path().as_deref(),
+            self.child_var("PATHEXT").as_deref(),
+        )
+    }
+
+    /// Preserve empty PATH and permission diagnostics, without falling back
+    /// to executing a file found only in the workspace or a relative folder.
+    pub(crate) fn missing_program_message(&self) -> String {
+        let error = resolve_program(
+            &self.program,
+            self.child_path().as_deref(),
+            self.cwd.as_deref(),
+        )
+        .err()
+        .unwrap_or_else(|| io::Error::from_raw_os_error(spawn_errno(false)));
+        self.spawn_error_message(&error, &crate::stderr::home_directories())
+    }
+
     /// The value of `name` the child will see (see [Self::child_var_with]).
     fn child_var(&self, name: &str) -> Option<OsString> {
         self.child_var_with(name, cfg!(windows), |name| std::env::var_os(name))
@@ -316,6 +338,17 @@ pub fn resolve_launch(
         {
             return Ok(found.into_parts());
         }
+        // Never let std hand an unrecognized (or changed since discovery) batch file to cmd.
+        if program
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the ACP command is not a supported npm shim",
+            ));
+        }
         if let Some(installed) = windows_installed_program(program, child_var) {
             return Ok((installed, Vec::new()));
         }
@@ -372,9 +405,7 @@ impl std::fmt::Debug for Launch {
 /// and joining a relative cwd here as well as in the child's chdir would apply it twice. A name found
 /// nowhere is the ENOENT error std's own spawn returns, without spawning anything.
 ///
-/// Ported from lane ES's `goat2-engine-codex/src/process.rs` at 55fe96de6c8 (ES slice 1). Known
-/// gap carried from ES: the search stops at the first executable hit, so a first PATH hit whose
-/// shebang interpreter is missing fails at spawn where `execvp` would go on to later entries.
+/// This resolves one launch. ACP startup iterates [Launch::program_candidates] before spawning.
 pub fn resolve_program(
     program: &Path,
     child_path: Option<&std::ffi::OsStr>,
@@ -498,6 +529,8 @@ const TERM_MIN: Duration = Duration::from_millis(100);
 #[derive(Default)]
 struct GroupState {
     reaped: Option<ExitStatus>,
+    /// The leader exited during normal shutdown, before GOAT sent TERM or KILL.
+    exited_before_signal: bool,
     /// The group is empty with its leader reaped: never signal this pgid again (it could be reused).
     gone: bool,
     /// Not unix: a [GroupKiller] asked for a kill; the owner's next or current wait does it.
@@ -519,6 +552,12 @@ pub struct GroupKiller {
 }
 
 impl GroupKiller {
+    pub(crate) fn exited_before_signal(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.exited_before_signal)
+    }
+
     /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
     /// a new group). Not unix: the job is closed here, which ends every process of the tree even
     /// after the leader was reaped, and the owner's wait reaps the leader.
@@ -904,7 +943,9 @@ impl ChildProcess {
     pub async fn shutdown(&mut self) -> ExitSummary {
         let deadline = tokio::time::Instant::now() + self.kill_grace;
         self.stdin.take();
-        let _ = self.wait_leader(Some(deadline)).await;
+        if let Ok(Some(_)) = self.wait_leader(Some(deadline)).await {
+            self.state().exited_before_signal = true;
+        }
         let term_until = deadline.max(tokio::time::Instant::now() + TERM_MIN);
         self.end_group(term_until).await
     }

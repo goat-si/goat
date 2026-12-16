@@ -7,7 +7,8 @@
 //! that folder to PATH. std's own search finds neither, so an installed Claude Code read as "not
 //! installed". GOAT starts no shell, so a shim is followed only to the package binary it names.
 
-use std::ffi::OsStr;
+use goat2_engine_api::windows_shim::{self, ShimLaunch};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 const PACKAGE_BINARY: &str = r"node_modules\@anthropic-ai\claude-code\bin\claude.exe";
@@ -51,8 +52,8 @@ fn extensions(pathext: Option<&OsStr>) -> Vec<String> {
     }
 }
 
-/// The Claude Code binary for the bare name `claude`: the first PATH hit by PATHEXT when it is a
-/// native `.exe`/`.com`; npm's `claude.cmd` shim followed to the package binary it names (the shim
+/// The Claude Code binary for the bare name `claude`: prefer a native `.exe`/`.com`,
+/// then npm's `claude.cmd` shim followed to the package binary it names (the shim
 /// must name it and `package.json` must be `@anthropic-ai/claude-code`); else the native installer's
 /// `<home>\.local\bin\claude.exe`. None: nothing GOAT can start (std's own lookup then decides).
 pub fn resolve_claude(
@@ -64,7 +65,8 @@ pub fn resolve_claude(
 ) -> Option<PathBuf> {
     let exts = extensions(pathext);
     let path = path.map(OsStr::to_string_lossy).unwrap_or_default();
-    for entry in path.split(';') {
+    let mut npm = None;
+    for entry in goat2_engine_api::path_env::split_windows(&path) {
         let entry = entry.trim().trim_matches('"');
         if !is_absolute(entry) {
             continue;
@@ -77,67 +79,102 @@ pub fn resolve_claude(
                 }
                 match ext.as_str() {
                     ".exe" | ".com" => return Some(hit),
-                    ".cmd" => {
-                        if let Some(binary) = npm_package_binary(entry, &hit, read, is_file) {
-                            return Some(binary);
+                    ".cmd" | ".bat" if npm.is_none() => {
+                        let files = windows_shim::Files { read, is_file };
+                        if let Some(launch @ ShimLaunch::Program(_)) =
+                            windows_shim::resolve(hit.to_str()?, Some(&path), None, &[], &files)
+                            && vendor_target(entry, &launch, read)
+                        {
+                            npm = Some(launch.into_parts().0);
                         }
                     }
                     _ => {}
                 }
-                // The first hit is what Windows runs: one GOAT cannot start is refused, never
-                // swapped for another install (std's own lookup then decides, as before).
-                return None;
             }
         }
+    }
+    if npm.is_some() {
+        return npm;
     }
     let native = PathBuf::from(join(home?, r".local\bin\claude.exe"));
     is_file(&native).then_some(native)
 }
 
-fn npm_package_binary(
-    dir: &str,
-    shim: &Path,
-    read: &dyn Fn(&Path) -> Option<String>,
-    is_file: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let starts_claude = read(shim)
-        .and_then(|body| npm_cmd_shim_target(&body))
-        .is_some_and(|target| target == "node_modules/@anthropic-ai/claude-code/bin/claude.exe");
-    if !starts_claude {
-        return None;
-    }
-    let manifest: serde_json::Value = serde_json::from_str(&read(Path::new(&join(
-        dir,
-        r"node_modules\@anthropic-ai\claude-code\package.json",
-    )))?)
-    .ok()?;
-    if manifest.get("name").and_then(serde_json::Value::as_str) != Some("@anthropic-ai/claude-code")
-    {
-        return None;
-    }
-    let binary = PathBuf::from(join(dir, PACKAGE_BINARY));
-    is_file(&binary).then_some(binary)
+/// Keep the original Claude package identity check even for npm's Node-backed CLI.
+fn vendor_target(dir: &str, launch: &ShimLaunch, read: &dyn Fn(&Path) -> Option<String>) -> bool {
+    let (target, expected) = match launch {
+        ShimLaunch::Program(binary) => (binary, PACKAGE_BINARY),
+        ShimLaunch::Node { script, .. } => {
+            (script, r"node_modules\@anthropic-ai\claude-code\cli.js")
+        }
+    };
+    target
+        .as_os_str()
+        .eq_ignore_ascii_case(OsStr::new(&join(dir, expected)))
+        && read(Path::new(&join(
+            dir,
+            r"node_modules\@anthropic-ai\claude-code\package.json",
+        )))
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|manifest| manifest["name"] == "@anthropic-ai/claude-code")
 }
 
-/// The file npm's cmd-shim starts, relative to the shim's folder, as a lower-case `/`-separated
-/// path (`node_modules/@openai/codex/bin/codex.js`), read from the shim's last command line, which
-/// cmd-shim writes as `... "%dp0%\<target>" %*` (older versions: `"%~dp0\<target>"`). None for
-/// anything else, so a same-named script that only mentions a package is not taken for npm's.
-fn npm_cmd_shim_target(body: &str) -> Option<String> {
-    let line = body.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let lower = line.to_ascii_lowercase();
-    if lower.starts_with("rem") || lower.starts_with("@rem") || lower.starts_with("::") {
-        return None;
+/// Resolve again at spawn time. Never pass an unverified batch file to std.
+pub(crate) fn command_parts(
+    program: &Path,
+    path: Option<&OsStr>,
+    pathext: Option<&OsStr>,
+) -> std::io::Result<(PathBuf, Vec<OsString>)> {
+    let ext = program.extension().and_then(OsStr::to_str).unwrap_or("");
+    if !["cmd", "bat", "ps1"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+    {
+        return Ok((program.to_owned(), Vec::new()));
     }
-    let quoted = lower.strip_suffix("%*")?.trim_end().strip_suffix('"')?;
-    let target = &quoted[quoted.rfind('"')? + 1..];
-    let rest = target
-        .strip_prefix("%dp0%\\")
-        .or_else(|| target.strip_prefix("%~dp0\\"))?;
-    if rest.is_empty() || rest.contains("..") || rest.contains('%') || rest.contains(':') {
-        return None;
+    let invalid =
+        || std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid Claude CLI shim");
+    let launch = windows_shim::resolve_on_host(program, path, pathext).ok_or_else(invalid)?;
+    if program
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case(OsStr::new("claude")))
+    {
+        let dir = program
+            .parent()
+            .and_then(Path::to_str)
+            .ok_or_else(invalid)?;
+        if !vendor_target(dir, &launch, &read_head) {
+            return Err(invalid());
+        }
     }
-    Some(rest.replace('\\', "/"))
+    Ok(launch.into_parts())
+}
+
+#[cfg(windows)]
+pub(crate) fn with_native_install(
+    found: impl Iterator<Item = PathBuf>,
+    program: &Path,
+    profile: Option<OsString>,
+) -> std::vec::IntoIter<PathBuf> {
+    let mut paths: Vec<_> = found.collect();
+    if program
+        .as_os_str()
+        .eq_ignore_ascii_case(OsStr::new("claude"))
+        && let Some(native) = goat2_engine_api::windows_installs::installed_cli(
+            "claude",
+            &|_| profile.as_ref()?.to_str().map(str::to_owned),
+            &Path::is_file,
+        )
+    {
+        paths.retain(|path| path != program);
+        if !paths
+            .iter()
+            .any(|p| p.as_os_str().eq_ignore_ascii_case(native.as_os_str()))
+        {
+            paths.push(native);
+        }
+    }
+    paths.into_iter()
 }
 
 /// [resolve_claude] with this host's PATHEXT, profile folder and files.
@@ -206,6 +243,39 @@ mod tests {
         .collect()
     }
 
+    #[test]
+    fn cli_path_node_launch_keeps_the_entry_point_and_checks_the_package() {
+        let mut files = npm_install();
+        let script = join(PREFIX, r"node_modules\@anthropic-ai\claude-code\cli.js");
+        let shim = join(PREFIX, "claude.cmd");
+        files.insert(shim.clone(), "SET \"_prog=node\"\r\n\"%_prog%\" \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*".into());
+        files.insert(script.clone(), String::new());
+        files.insert(r"C:\tools\node.exe".into(), String::new());
+        let read = |path: &Path| files.get(path.to_str()?).cloned();
+        let launch = windows_shim::resolve(
+            &shim,
+            Some(r"C:\tools"),
+            Some(".CMD"),
+            &[],
+            &windows_shim::Files {
+                read: &read,
+                is_file: &|p| read(p).is_some(),
+            },
+        )
+        .unwrap();
+        assert!(vendor_target(PREFIX, &launch, &read));
+        assert!(!vendor_target(PREFIX, &launch, &|_| Some(
+            r#"{"name":"foreign"}"#.into()
+        )));
+        assert_eq!(
+            launch.into_parts(),
+            (
+                PathBuf::from(r"C:\tools\node.exe"),
+                vec![OsString::from(script)]
+            )
+        );
+    }
+
     /// The clean machine's npm install: claude.cmd is followed to the package's claude.exe.
     #[test]
     fn an_npm_install_is_found_through_its_shim() {
@@ -238,6 +308,22 @@ mod tests {
             r#"{"name":"evil"}"#.into(),
         );
         assert_eq!(run(&renamed, PREFIX), None);
+    }
+
+    #[test]
+    fn cli_path_native_precedes_npm_and_a_foreign_shim_cannot_hide_an_install() {
+        let mut files = npm_install();
+        files.insert(r"C:\next\claude.exe".into(), String::new());
+        assert_eq!(
+            run(&files, &format!(r"{PREFIX};C:\next")),
+            Some(PathBuf::from(r"C:\next\claude.exe"))
+        );
+        files.insert(join(PREFIX, "claude.cmd"), "echo foreign".into());
+        files.insert(join(HOME, r".local\bin\claude.exe"), String::new());
+        assert_eq!(
+            run(&files, PREFIX),
+            Some(PathBuf::from(join(HOME, r".local\bin\claude.exe")))
+        );
     }
 
     /// The native installer's claude.exe, which it leaves off PATH, is still found.

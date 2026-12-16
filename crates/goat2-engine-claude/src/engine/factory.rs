@@ -246,7 +246,7 @@ impl EngineFactory for ClaudeEngineFactory {
         if session.driver != EngineDriver::ClaudeAgent {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
-        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let (mut launch, _) = instance_launch(&self.options.launch, Some(target));
         let mut compiled = CompiledModel::compile(&engine.model_selection);
         apply_instance_model_route(
             &self.model_routes,
@@ -261,6 +261,10 @@ impl EngineFactory for ClaudeEngineFactory {
             &session.id,
         )
         .map_err(EngineError::StartFailed)?;
+        crate::probe::terminal_program(&mut launch).map_err(EngineError::StartFailed)?;
+        let (program, mut leading) = crate::probe::command_parts(&launch)
+            .map_err(|_| EngineError::StartFailed("Could not resolve Claude Code.".into()))?;
+        leading.extend(args);
         let (removed, overrides) = crate::probe::cli_env(&launch);
         let env = std::env::vars_os()
             .chain(
@@ -276,8 +280,8 @@ impl EngineFactory for ClaudeEngineFactory {
             })
             .collect();
         Ok(TerminalLaunch {
-            program: launch.binary,
-            args,
+            program,
+            args: leading,
             env,
             display_args: vec!["--resume".into(), session.id.clone()],
         })

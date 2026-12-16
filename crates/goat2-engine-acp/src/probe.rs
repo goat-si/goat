@@ -184,6 +184,18 @@ impl crate::engine::AcpEngineFactory {
         spec: goat2_engine_api::SessionSpec,
         timeout: std::time::Duration,
     ) -> Result<AcpProbeSession, AcpProbeFailure> {
+        self.open_probe_reporting_program(spec, timeout, &mut None)
+            .await
+    }
+
+    // An initialized agent can still require sign-in. Preserve its actual command
+    // on that path too, without changing the public probe failure contract.
+    async fn open_probe_reporting_program(
+        &self,
+        spec: goat2_engine_api::SessionSpec,
+        timeout: std::time::Duration,
+        program: &mut Option<PathBuf>,
+    ) -> Result<AcpProbeSession, AcpProbeFailure> {
         let deadline = tokio::time::Instant::now() + timeout;
         let timed_out = || AcpProbeFailure {
             message: probe_timeout_message(timeout),
@@ -197,6 +209,7 @@ impl crate::engine::AcpEngineFactory {
             Err(_) => return Err(timed_out()),
             Ok(Ok(started)) => started,
             Ok(Err(failure)) => {
+                *program = failure.program;
                 let mut auth_url = None;
                 if let Some(mut events) = failure.events {
                     while let Ok(event) = events.try_recv() {
@@ -219,6 +232,7 @@ impl crate::engine::AcpEngineFactory {
                 });
             }
         };
+        *program = Some(started.session.launch_program().to_owned());
         let probe = AcpProbeSession {
             session: started.session,
             events: started.events,
@@ -256,7 +270,13 @@ pub async fn probe_provider(factory: &crate::engine::AcpEngineFactory) -> Provid
     match factory.flavor().driver() {
         "grok" => grok::check_grok_provider_status(factory, &config).await,
         "fx" => fx::check_fx_provider_status(factory, &config).await,
-        "antigravity" => antigravity::check_antigravity_provider(factory, &config),
+        "antigravity" => {
+            let mut config = config;
+            match antigravity::prepare_probe(factory, &mut config).await {
+                None => antigravity::check_antigravity_provider(factory, &config),
+                Some(probe) => probe,
+            }
+        }
         _ => {
             registry::check_registry_provider_status(factory, &config, None)
                 .await
@@ -288,7 +308,10 @@ pub async fn probe_instance_with(
 ) -> Result<ProviderProbeResult, goat2_engine_api::EngineError> {
     let factory = instance_factory(factory, target)?;
     if factory.flavor().driver() == "antigravity" {
-        let config = factory.probe_config().clone();
+        let mut config = factory.probe_config().clone();
+        if let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await {
+            return Ok(probe);
+        }
         let options = options.clone();
         return tokio::task::spawn_blocking(move || {
             antigravity::check_antigravity_provider_with(&factory, &config, &options)
@@ -327,12 +350,16 @@ pub async fn probe_instance_full(
     let config = factory.probe_config().clone();
     match factory.flavor().driver() {
         "antigravity" => {
-            let identity_changed = antigravity::probe_antigravity_login_status(
-                &factory,
-                &config,
-                antigravity::LOGIN_STATUS_TIMEOUT,
-            )
-            .await;
+            let mut config = config;
+            if let Some(probe) = antigravity::prepare_probe(&factory, &mut config).await {
+                return Ok(goat2_engine_api::ProbeOutcome {
+                    probe,
+                    usage: goat2_engine_api::ProbeUsageUpdate::Unchanged,
+                });
+            }
+            let remaining = antigravity::LOGIN_STATUS_TIMEOUT.saturating_sub(started.elapsed());
+            let identity_changed = !remaining.is_zero()
+                && antigravity::probe_antigravity_login_status(&factory, &config, remaining).await;
             let probe = {
                 let factory_for_probe = factory.clone();
                 let config_for_probe = config.clone();
@@ -516,7 +543,9 @@ pub(crate) fn effective_command(
     config: &ProbeConfig,
     cwd: &std::path::Path,
 ) -> Result<crate::flavor::LaunchCommand, goat2_engine_api::EngineError> {
-    let mut command = factory.flavor().launch(&probe_spec(cwd, None))?;
+    let mut command = factory
+        .flavor()
+        .launch(&probe_spec(cwd, config.launch.clone()))?;
     if let Some(over) = &config.launch {
         if let Some(binary) = &over.binary {
             command.program = binary.clone();
@@ -525,7 +554,9 @@ pub(crate) fn effective_command(
             command.args = over.args.clone();
         }
         for (name, value) in &over.env {
-            command.env.retain(|(n, _)| n != name);
+            command
+                .env
+                .retain(|(n, _)| !goat2_engine_api::process::env_name_matches(n, name));
             command.env.push((name.clone(), value.clone()));
         }
     }
@@ -563,3 +594,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "probe_cli_path_tests.rs"]
+mod cli_path;

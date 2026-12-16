@@ -233,6 +233,8 @@ pub(super) fn is_refusal(error: &EngineError) -> bool {
 /// A failed start, with the initialize result when the agent got that far.
 pub(crate) struct StartFailure {
     pub error: EngineError,
+    /// The executable selected for this attempt, if any, for the probe's binary path.
+    pub(crate) program: Option<PathBuf>,
     pub init: Option<InitializeInfo>,
     /// What the agent emitted before failing (sign-in URLs); None when it never started.
     pub events: Option<mpsc::UnboundedReceiver<EngineEvent>>,
@@ -240,6 +242,9 @@ pub(crate) struct StartFailure {
     /// bounded retry on flavors that opt in (e.g. Antigravity). Never true for auth-required,
     /// invalid configuration, unsupported protocol, or version refusals.
     pub retryable: bool,
+    /// A spawn failure or a confirmed, silent exit before any ACP exchange. This
+    /// is deliberately narrower than the flavor's same-program retry policy.
+    pub(super) try_next_program: bool,
 }
 
 impl StartFailure {
@@ -250,9 +255,11 @@ impl StartFailure {
     ) -> Self {
         Self {
             error,
+            program: None,
             init,
             events: Some(events),
             retryable: false,
+            try_next_program: false,
         }
     }
 
@@ -266,9 +273,11 @@ impl From<EngineError> for StartFailure {
     fn from(error: EngineError) -> Self {
         Self {
             error,
+            program: None,
             init: None,
             events: None,
             retryable: false,
+            try_next_program: false,
         }
     }
 }

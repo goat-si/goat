@@ -113,6 +113,9 @@ pub struct SignInRun {
     link: Mutex<LinkWatch>,
     /// Values to keep out of this run's failures and sign-in links (see [Secrets]).
     secrets: Mutex<Secrets>,
+    /// The command that actually advertised these methods, for a subsequent single-use login.
+    pub(crate) program: std::sync::OnceLock<std::path::PathBuf>,
+    pub(crate) credential_names: std::sync::OnceLock<Vec<String>>,
     result: Mutex<Option<Result<SignInOutcome, String>>>,
 }
 
@@ -200,6 +203,8 @@ impl SignInRun {
             on_link: Box::new(|_, _| {}),
             link: Mutex::new(LinkWatch::default()),
             secrets: Mutex::new(Secrets::default()),
+            program: std::sync::OnceLock::new(),
+            credential_names: std::sync::OnceLock::new(),
             result: Mutex::new(None),
         }
     }
@@ -352,6 +357,11 @@ impl SignInRun {
 
     fn take(&self) -> Option<Result<SignInOutcome, String>> {
         self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Called only on a silent transport exit before the first initialize response.
+    pub(crate) fn discard_initialize_failure(&self) {
+        self.take();
     }
 }
 
@@ -599,6 +609,9 @@ pub async fn run_on_agent(
     );
     run.keep_given(extra_env.values().cloned());
     if !extra_env.is_empty() {
+        let _ = run
+            .credential_names
+            .set(extra_env.keys().cloned().collect());
         let launch = target.launch.get_or_insert_with(Default::default);
         launch
             .env
@@ -642,17 +655,37 @@ pub async fn discover_methods(
     target: &ProviderTarget,
     cwd: &Path,
 ) -> Result<Vec<ProbeAuthMethod>, String> {
+    discover_program(factory, target, cwd)
+        .await
+        .map(|(methods, _)| methods)
+}
+
+async fn discover_program(
+    factory: &AcpEngineFactory,
+    target: &ProviderTarget,
+    cwd: &Path,
+) -> Result<(Vec<ProbeAuthMethod>, std::path::PathBuf), String> {
     let run = Arc::new(SignInRun::new(SignInAction::Discover));
     let found = tokio::time::timeout(
         DISCOVERY_TIMEOUT,
-        run_on_agent(factory, target, cwd, &BTreeMap::new(), run, None),
+        run_on_agent(
+            factory,
+            target,
+            cwd,
+            &BTreeMap::new(),
+            Arc::clone(&run),
+            None,
+        ),
     )
     .await
     .map_err(|_| "The ACP agent did not advertise sign-in methods in time.".to_owned())??;
     match found {
-        Some(SignInOutcome::Discovered(raw)) => Ok(crate::probe::registry::normalize_auth_methods(
-            Some(&raw),
-            None,
+        Some(SignInOutcome::Discovered(raw)) => Ok((
+            crate::probe::registry::normalize_auth_methods(Some(&raw), None),
+            run.program
+                .get()
+                .cloned()
+                .ok_or_else(|| START_FAILED.to_owned())?,
         )),
         _ => Err("Could not discover this agent's sign-in methods.".to_owned()),
     }
@@ -774,7 +807,10 @@ async fn run_terminal_sign_in(
 ) -> Result<(), String> {
     // Re-check advertised methods on a fresh initialize and close that ACP process before running
     // the terminal login command so it holds no locks (v1 auth.ts:277-289).
-    let fresh_methods = discover_methods(factory, target, cwd).await?;
+    let (fresh_methods, program) = discover_program(factory, target, cwd).await?;
+    let mut pinned = target.clone();
+    pinned.launch.get_or_insert_with(Default::default).binary = Some(program.clone());
+    let target = &pinned;
     let fresh = fresh_methods
         .into_iter()
         .find(|m| m.id == method.id && m.kind == "terminal")
@@ -783,7 +819,7 @@ async fn run_terminal_sign_in(
         crate::probe::instance_factory(factory, target).map_err(|_| START_FAILED.to_owned())?;
     let command = crate::probe::effective_command(&inst_factory, inst_factory.probe_config(), cwd)
         .map_err(|_| START_FAILED.to_owned())?;
-    let mut launch = crate::process::Launch::new(&command.program).without_host_identity();
+    let mut launch = crate::process::Launch::new(program).without_host_identity();
     launch.args = command
         .args
         .iter()

@@ -54,7 +54,7 @@ impl AcpFlavor for Cursor {
         let mut command = LaunchCommand::new(
             self.binary_path
                 .clone()
-                .unwrap_or_else(|| PathBuf::from("cursor-agent")),
+                .unwrap_or_else(|| PathBuf::from(crate::args::DEFAULT_PROGRAM)),
             ["--disable-auto-update", "acp"],
         );
         command.env_remove.extend(
@@ -70,6 +70,15 @@ impl AcpFlavor for Cursor {
             command = command.env("CURSOR_CONFIG_DIR", dir.to_string_lossy().into_owned());
         }
         Ok(command)
+    }
+    /// Validate each PATH candidate before ACP gives it any credentials, including
+    /// the next candidate after an early transport exit.
+    fn check_candidate<'a>(
+        &'a self,
+        program: &'a Path,
+        spec: &'a SessionSpec,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), EngineError>> + Send + 'a>> {
+        Box::pin(crate::selection::check_acp(program, spec))
     }
     /// Instance environment overrides must not redirect an isolated instance into another home.
     fn finish_launch_for(

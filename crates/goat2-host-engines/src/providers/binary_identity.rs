@@ -5,7 +5,7 @@
 //! Grok `agent-host` binary under `~/.grok/`).
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,25 @@ use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_VERSION_BYTES: usize = 4096;
+
+/// Discover competing installs by invocation name. A second spelling of the
+/// same file under that name cannot fix a failed launcher. A different alias
+/// can select a different mode, so it gets its own check.
+pub(super) fn select(driver: &str, paths: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut paths = paths
+        .filter(|path| {
+            let identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            seen.insert((path.file_name().map(std::ffi::OsStr::to_owned), identity))
+        })
+        .peekable();
+    let first = paths.next()?;
+    // Preserve presence-only detection for a single unambiguous install.
+    let competing = driver != "cursor" && paths.peek().is_some();
+    std::iter::once(first).chain(paths).find(|path| {
+        matches_driver_identity(driver, path) && (!competing || probe_version_line(path).is_some())
+    })
+}
 
 /// Verify that `path` actually belongs to `driver` before accepting it as an installed binary.
 pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
@@ -30,18 +49,12 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
             if is_grok_canonical_path(&lower_path, &file_name) {
                 return false;
             }
-            if lower_path.contains("/cursor-agent/versions/") || file_name.contains("cursor-agent")
-            {
-                return true;
-            }
-            // Ambiguous basename (`agent` or symlink outside cursor-agent/versions): inspect
-            // `--version` bounded so a Grok unified binary is never mistaken for Cursor CLI.
-            if let Some(version_text) = probe_version_line(path)
-                && looks_like_grok_version(&version_text)
-            {
-                return false;
-            }
-            true
+            // Both aliases can be links or standalone copies of the unified
+            // Grok binary. Neither a basename nor exit status proves identity.
+            probe_version_line(path).is_some_and(|banner| {
+                !looks_like_grok_version(&banner)
+                    && goat2_engine_api::cli::is_cursor_version(&banner)
+            })
         }
         "grok" => {
             if lower_path.contains("/cursor-agent/versions/") {
@@ -55,6 +68,7 @@ pub fn matches_driver_identity(driver: &str, path: &Path) -> bool {
 
 fn is_grok_canonical_path(lower_path: &str, file_name: &str) -> bool {
     lower_path.contains("/.grok/")
+        || lower_path.contains("/caskroom/grok-build/")
         || file_name == "grok"
         || file_name == "grok.exe"
         || file_name == "agent-host"
@@ -95,15 +109,20 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
 }
 
 fn version_probe_command(path: &Path) -> Command {
+    version_command(path, &[])
+}
+
+fn version_command(path: &Path, lead: &[std::ffi::OsString]) -> Command {
     let mut cmd = Command::new(path);
-    cmd.arg("--version")
+    cmd.args(lead)
+        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .no_console_window();
     // A PATH binary of unknown origin: it never sees the host's identity or bridge tokens, and runs
     // in its own process group so a timed-out probe takes anything it started down with it.
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+    goat2_engine_api::process::scrub_inherited_env_for_child_tool(&mut cmd);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -113,6 +132,23 @@ fn version_probe_command(path: &Path) -> Command {
 }
 
 fn probe_version_line(path: &Path) -> Option<String> {
+    #[cfg(windows)]
+    let mut cmd = if path
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    {
+        let (program, lead) = goat2_engine_api::windows_shim::resolve_on_host(
+            path,
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("PATHEXT").as_deref(),
+        )?
+        .into_parts();
+        version_command(&program, &lead)
+    } else {
+        version_probe_command(path)
+    };
+    #[cfg(not(windows))]
     let mut cmd = version_probe_command(path);
     let mut child = spawn_locked(|| cmd.spawn()).ok()?;
     let stdout_rx = child.stdout.take().map(spawn_bounded_reader);
@@ -120,7 +156,8 @@ fn probe_version_line(path: &Path) -> Option<String> {
     let deadline = Instant::now() + VERSION_PROBE_TIMEOUT;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(15));
             }
@@ -143,6 +180,9 @@ fn probe_version_line(path: &Path) -> Option<String> {
     for rx in [stdout_rx, stderr_rx].into_iter().flatten() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if let Ok(chunk) = rx.recv_timeout(remaining.min(Duration::from_millis(250))) {
+            if !combined.is_empty() && combined.len() < MAX_VERSION_BYTES {
+                combined.push(b'\n');
+            }
             let space = MAX_VERSION_BYTES.saturating_sub(combined.len());
             if space > 0 {
                 combined.extend_from_slice(&chunk[..chunk.len().min(space)]);
@@ -168,6 +208,8 @@ mod tests {
         for key in [
             "GOAT2_PASSKEY_BRIDGE_TOKEN",
             "GOAT2_HOST_TOKEN",
+            "CURSOR_API_KEY",
+            "CURSOR_AUTH_TOKEN",
             "GOAT2_DATA_DIR",
             "ELECTRON_RUN_AS_NODE",
         ] {

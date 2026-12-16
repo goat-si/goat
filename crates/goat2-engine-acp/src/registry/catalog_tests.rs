@@ -1828,3 +1828,33 @@ async fn the_agent_process_gets_exactly_the_resolved_environment() {
         );
     }
 }
+
+#[tokio::test]
+async fn startup_path_omp_uses_later_agent_before_session_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start().await;
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    executable(&first.join("omp"), "#!/bin/sh\nexit 1\n");
+    executable(
+        &second.join("omp"),
+        r#"#!/bin/sh
+[ "$*" = 'acp --approval-mode always-ask' ] || exit 1
+IFS= read -r line
+case "$line" in *'"initialize"'*) echo received > initialized ;; esac
+"#,
+    );
+    let env = with_path(&with_path(&base_env(), &second), &first);
+    let c = catalog(dir.path(), &server, env);
+    let preset = LocalPreset::find("omp").unwrap().settings();
+    let launch = c.launch(&preset, dir.path(), None, false).await.unwrap();
+    let factory = crate::AcpEngineFactory::new(Arc::new(launch.flavor));
+    // Both processes exit without completing setup. Only the second checks args and initialize.
+    assert!(
+        factory
+            .start_acp(crate::probe::probe_spec(dir.path(), None))
+            .await
+            .is_err()
+    );
+    assert!(dir.path().join("initialized").exists());
+}

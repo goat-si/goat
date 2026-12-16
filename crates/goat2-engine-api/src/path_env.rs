@@ -76,18 +76,23 @@ pub fn posix_safe_executable_folders(raw: &str) -> Vec<PathBuf> {
 
 /// Executable files in trusted absolute PATH folders, preserving the first spelling of each file.
 pub fn executable_candidates(program: &Path, child_path: Option<&OsStr>) -> Vec<PathBuf> {
-    if program.file_name() != Some(program.as_os_str()) {
-        return Vec::new();
-    }
-    let default = std::ffi::OsString::from("/usr/bin:/bin");
+    candidate_iter(program, child_path).collect()
+}
+
+pub(crate) fn candidate_iter(
+    program: &Path,
+    child_path: Option<&OsStr>,
+) -> impl Iterator<Item = PathBuf> + use<> {
+    let bare = program.file_name() == Some(program.as_os_str());
+    let program = program.to_owned();
     let mut seen = std::collections::HashSet::new();
-    executable_folders(child_path.unwrap_or(&default))
-        .map(|dir| dir.join(program))
+    executable_folders(child_path.unwrap_or(OsStr::new("/usr/bin:/bin")))
+        .take_while(move |_| bare)
+        .map(move |dir| dir.join(&program))
         .filter(|candidate| runnable(candidate) == Some(true))
-        .filter(|candidate| {
+        .filter(move |candidate| {
             seen.insert(std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.clone()))
         })
-        .collect()
 }
 
 /// A Windows PATH value split on `;`. A piece with an odd number of quotes opens a span that runs to

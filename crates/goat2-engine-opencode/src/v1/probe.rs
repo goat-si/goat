@@ -4,15 +4,10 @@ use crate::{
     seam::{ProbeParams, ProbeReport, UsageReport},
 };
 use goat2_contracts::{ModelCapabilities, ProviderProbeResult};
-use goat2_engine_api::{EngineError, LaunchSpec, agent_memory_limit::MemoryLimit};
-use goat2_engine_sdk::{
-    catalog::ProbeCatalogUpdate,
-    process::{ChildProcess, Launch},
-};
-use regex::Regex;
+use goat2_engine_api::{EngineError, agent_memory_limit::MemoryLimit};
+use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use serde_json::{Value, json};
-use std::{path::PathBuf, time::Duration};
-use tokio::io::AsyncReadExt;
+use std::path::PathBuf;
 
 /// Port of `apps/engine-helper/src/engines/opencode/variant.ts:3-13`.
 pub(crate) fn variant_capabilities(
@@ -100,20 +95,40 @@ fn report(
     }
 }
 
+pub(crate) fn version_failure(failure: crate::select::Failure) -> ProbeReport {
+    let mut output = report(
+        failure.installed(),
+        None,
+        "error",
+        "unknown",
+        vec![],
+        Some(&failure.message("OpenCode could not be probed")),
+        Some(if failure.installed() {
+            "present"
+        } else {
+            "missing"
+        }),
+    );
+    if !failure.installed() {
+        output.usage = UsageReport::Clear;
+    }
+    output
+}
+
 /// Port of `apps/engine-helper/src/engines/opencode/index.ts:24-150`.
-pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineError> {
+pub(crate) async fn probe(mut params: ProbeParams) -> Result<ProbeReport, EngineError> {
     let external = params
         .external
         .as_ref()
         .is_some_and(|target| !target.url.trim().is_empty());
     let mut version = None;
     if !external {
-        match cli_version(params.launch.as_ref(), params.cwd.as_ref()).await {
-            Ok(found) if found.starts_with("1.") => version = Some(found),
+        match crate::select::local(&mut params.launch, params.cwd.as_deref()).await {
+            Ok(found) if found.version.starts_with("1.") => version = Some(found.version),
             Ok(found) => {
                 return Ok(report(
                     true,
-                    Some(found),
+                    Some(found.version),
                     "error",
                     "unknown",
                     vec![],
@@ -121,21 +136,7 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
                     None,
                 ));
             }
-            Err(installed) => {
-                let mut output = report(
-                    installed,
-                    None,
-                    "error",
-                    "unknown",
-                    vec![],
-                    Some("OpenCode could not be probed"),
-                    Some(if installed { "present" } else { "missing" }),
-                );
-                if !installed {
-                    output.usage = UsageReport::Clear;
-                }
-                return Ok(output);
-            }
+            Err(failure) => return Ok(version_failure(failure)),
         }
     }
     let cwd = params
@@ -146,7 +147,7 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
     // #5555: a server started on a missing or stale catalog lists OpenCode's built-in model snapshot.
     if !external {
         super::models_cache::refresh_if_stale(
-            params.launch.as_ref(),
+            params.launch.as_ref().map(|cli| &cli.spec),
             &cwd,
             super::models_cache::REFRESH_BOUND,
         )
@@ -165,6 +166,7 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
         Err(error) => {
             let detail = error.to_string();
             let auth = detail.contains("rejected authentication");
+            let local = crate::select::with_startup_cause("OpenCode could not be probed", &detail);
             let message = if auth {
                 "OpenCode server rejected authentication. Check the server URL and password."
             } else if detail.contains("The OpenCode server URL is not a valid") {
@@ -174,7 +176,7 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
             } else if external {
                 "Couldn't reach the configured OpenCode server. Check that the server is running and the URL is correct."
             } else {
-                "OpenCode could not be probed"
+                &local
             };
             return Ok(report(
                 true,
@@ -221,7 +223,7 @@ pub(crate) async fn probe(params: ProbeParams) -> Result<ProbeReport, EngineErro
                 result.usage = super::usage_limits::read(
                     &params.instance_id,
                     &result.probe.checked_at,
-                    params.launch.as_ref(),
+                    params.launch.as_ref().map(|cli| &cli.spec),
                 )
                 .await;
             }
@@ -295,49 +297,6 @@ fn inventory_models(inventory: &Value) -> Vec<Value> {
         }
     }
     models
-}
-
-async fn cli_version(spec: Option<&LaunchSpec>, cwd: Option<&PathBuf>) -> Result<String, bool> {
-    let mut launch = Launch::new(
-        spec.and_then(|s| s.binary.clone())
-            .unwrap_or_else(|| "opencode".into()),
-    )
-    .without_host_identity();
-    if let Some(spec) = spec {
-        launch.args.extend(spec.args.iter().map(Into::into));
-        launch
-            .env_set
-            .extend(spec.env.iter().map(|(k, v)| (k.into(), v.into())));
-    }
-    launch.args.push("--version".into());
-    launch.cwd = cwd.cloned();
-    let mut child = ChildProcess::spawn(&launch)
-        .map_err(|error| error.kind() != std::io::ErrorKind::NotFound)?;
-    let stdout = child.take_stdout().ok_or(true)?;
-    let run = async {
-        let mut bytes = Vec::new();
-        stdout
-            .take(65_537)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| true)?;
-        let status = child.wait().await.map_err(|_| true)?;
-        if !status.success() || bytes.len() > 65_536 {
-            return Err(true);
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    };
-    let timed = tokio::time::timeout(Duration::from_secs(10), run).await;
-    child.shutdown().await;
-    let text = timed.map_err(|_| true)??;
-    let regex = Regex::new(r"\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)").map_err(|_| true)?;
-    let stderr = child.stderr_tail();
-    regex
-        .captures(&text)
-        .or_else(|| regex.captures(&stderr))
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_owned())
-        .ok_or(true)
 }
 
 #[cfg(test)]

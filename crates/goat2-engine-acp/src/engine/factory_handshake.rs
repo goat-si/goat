@@ -7,6 +7,7 @@ impl AcpEngineFactory {
         &self,
         shared: &Arc<Shared>,
         spec: &SessionSpec,
+        deadline: tokio::time::Instant,
     ) -> Result<EngineRef, HandshakeFailure> {
         let flavor = &self.flavor;
         // A failed handshake usually means the agent exited: its stderr and reaped exit status are
@@ -103,7 +104,11 @@ impl AcpEngineFactory {
             }
         }
         let init_value = match shared
-            .request("initialize", init_params, self.timeouts.request)
+            .request(
+                "initialize",
+                init_params,
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            )
             .await
         {
             Ok(value) => value,
@@ -116,6 +121,7 @@ impl AcpEngineFactory {
                     )));
                 }
                 let (tail, exit_status) = exit_diagnostic().await;
+                let auth_required = is_auth_required(&error);
                 let has_protocol_failure =
                     shared.transport_failure.lock().expect("failure").is_some();
                 let err = handshake_error_with_exit(
@@ -125,7 +131,7 @@ impl AcpEngineFactory {
                     exit_status.as_deref(),
                     &shared.extra_secrets,
                 );
-                return Err(if has_protocol_failure {
+                return Err(if has_protocol_failure || auth_required {
                     HandshakeFailure::permanent(err)
                 } else {
                     HandshakeFailure::transient(err)
@@ -170,6 +176,7 @@ impl AcpEngineFactory {
             },
         );
         if let Some(run) = &self.sign_in {
+            let _ = run.program.set(shared.program.clone());
             self.sign_in_step(shared, &init, run).await?;
         }
 

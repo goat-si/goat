@@ -43,14 +43,17 @@ impl Child {
     fn options(&self, env: &[(&str, &str)], skill_dirs: &[&str]) -> Options {
         Options {
             cwd: self.dir.path().to_path_buf(),
-            launch: Some(goat2_engine_api::LaunchSpec {
-                binary: Some(self.dir.path().join("opencode")),
-                args: vec!["fixture-arg".into()],
-                env: env
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                    .collect(),
-            }),
+            launch: Some(
+                goat2_engine_api::LaunchSpec {
+                    binary: Some(self.dir.path().join("opencode")),
+                    args: vec!["fixture-arg".into()],
+                    env: env
+                        .iter()
+                        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                        .collect(),
+                }
+                .into(),
+            ),
             external: None,
             skill_dirs: skill_dirs.iter().map(|dir| (*dir).to_owned()).collect(),
             session: false,
@@ -64,6 +67,10 @@ impl Child {
     /// Wait (bounded) for the child to record its port, then serve the 2.x routes there for the
     /// password it was given and let it announce itself.
     async fn serve(&self) -> Mock {
+        self.serve_with_status(200).await
+    }
+
+    async fn serve_with_status(&self, status: u16) -> Mock {
         let port_file = self.dir.path().join("port");
         for _ in 0..400 {
             if port_file.exists() {
@@ -81,10 +88,76 @@ impl Child {
             let mut state = mock.state.lock().unwrap();
             state.password = Some(self.read("password"));
             state.version = "2.3.4".into();
+            state.info_status = status;
         }
         std::fs::write(self.dir.path().join("go"), "").unwrap();
         mock
     }
+}
+
+#[tokio::test]
+async fn cli_path_reaches_authenticated_info_once_and_stops_on_401() {
+    let child = Child::new();
+    let root = child.dir.path();
+    let first = root.join("first");
+    let last = root.join("last");
+    for (dir, body) in [
+        (
+            &first,
+            r#"if [ "$1" = --version ] && [ "$#" -eq 1 ]; then echo 2.0.3; exit 0; fi
+umask 077
+printf '%s\n' "$OPENCODE_PASSWORD" > first-password
+echo exited >> calls
+exit 1"#,
+        ),
+        (&last, "echo unexpected >> calls; exit 1"),
+    ] {
+        std::fs::create_dir(dir).unwrap();
+        let file = dir.join("opencode");
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let script = SCRIPT.replace(" fixture-arg ", " --fixture-arg ").replacen(
+        "#!/bin/sh",
+        r#"#!/bin/sh
+if [ "$1" = --version ] && [ "$#" -eq 1 ]; then echo checked >> calls; echo 2.3.4; exit 0; fi"#,
+        1,
+    );
+    std::fs::write(root.join("opencode"), script).unwrap();
+    let path = std::env::join_paths([
+        first.as_path(),
+        root,
+        last.as_path(),
+        std::path::Path::new("/bin"),
+    ])
+    .unwrap();
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "opencode".into(),
+        launch: Some(goat2_engine_api::LaunchSpec {
+            binary: None,
+            args: vec!["--fixture-arg".into()],
+            env: [("PATH".into(), path.into_string().unwrap())].into(),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let factory = crate::OpencodeFactory::new();
+    let (answer, mock) = tokio::join!(
+        factory.probe_instance_with_catalog(&target, Some(root)),
+        child.serve_with_status(401)
+    );
+    assert_eq!(
+        answer.unwrap().0.probe.status,
+        goat2_contracts::ServerProviderState::Error
+    );
+    let state = mock.state.lock().unwrap();
+    assert_eq!(state.requests, ["/api/info"]);
+    let password = child.read("password");
+    assert!(state.authorizations == [basic_auth_header(&password)]);
+    assert!(child.read("first-password").trim() != password);
+    assert_eq!(child.read("calls"), "exited\nchecked\n");
 }
 
 #[tokio::test]

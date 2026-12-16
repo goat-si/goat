@@ -192,7 +192,10 @@ pub(crate) async fn start_session(
         SESSION_INITIALIZE_TIMEOUT,
     )
     .await
-    .map_err(|error| start_failed(error.looks_like_auth()))?;
+    .map_err(|error| match error.startup_cause() {
+        Some(cause) => EngineError::StartFailed(format!("{START_FAILED}: {cause}")),
+        None => start_failed(error.looks_like_auth()),
+    })?;
     let id = resume.clone().unwrap_or_else(mint_command_id);
     let mut host = match open_session(&host, &spec, &id, resume.is_some(), full_access).await {
         Ok(()) => host,

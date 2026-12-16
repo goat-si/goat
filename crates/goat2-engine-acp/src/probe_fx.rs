@@ -16,9 +16,9 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use super::support::{
-    AUTH_PROBE_TIMEOUT_MS, SpawnFailure, auth_status, built_in_model, child_environment,
-    classify_spawn_failure, create_model_capabilities, instance_environment,
-    parse_cli_version_result, probe_homes, provider_models_from_settings, resolve_executable,
+    AUTH_PROBE_TIMEOUT_MS, SpawnFailure, auth_status, built_in_model, classify_spawn_failure,
+    cli_candidates, command_environments, create_model_capabilities, parse_cli_version_result,
+    probe_homes, probe_version, provider_models_from_settings, resolve_executable,
     resolve_provider_probe_timeout, safe_process_cwd, spawn_and_collect,
     spawn_failure_message_with_homes, with_login_shell_path_note,
 };
@@ -234,20 +234,18 @@ pub async fn check_fx_provider_status(
             );
         }
     };
-    let environment = instance_environment([command.env.as_slice()]);
-    let probe_env = child_environment([command.env.as_slice()]);
-    let program = command.program.clone();
-    let binary = program.to_string_lossy().into_owned();
-    let binary_path = resolve_executable(&program, spawn_cwd.as_deref(), &probe_env)
-        .map(|p| p.to_string_lossy().into_owned());
-    let version_result = spawn_and_collect(
-        &program,
-        &["--version".to_owned()],
+    let (environment, probe_env) = command_environments(&command);
+    let binary = command.program.to_string_lossy();
+    let (program, version_result) = probe_version(
+        cli_candidates(&command.program, &probe_env),
         &probe_env,
+        &config.sensitive_env,
         spawn_cwd.as_deref(),
         resolve_provider_probe_timeout("fx", VERSION_PROBE_TIMEOUT_MS, &environment),
     )
     .await;
+    let binary_path = resolve_executable(&program, spawn_cwd.as_deref(), &probe_env)
+        .map(|p| p.to_string_lossy().into_owned());
     let version_output = match version_result {
         Ok(Some(output)) => output,
         failed => {
@@ -288,7 +286,10 @@ pub async fn check_fx_provider_status(
             version,
             ServerProviderState::Error,
             unknown(),
-            Some("fx is installed but failed to run.".into()),
+            Some(
+                goat2_engine_api::cli::node_startup_cause(&version_output.stderr)
+                    .unwrap_or_else(|| "fx is installed but failed to run.".into()),
+            ),
             None,
             &[],
         );

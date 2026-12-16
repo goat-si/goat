@@ -45,44 +45,71 @@ pub(super) async fn fork_thread(
     .with_instance(Some(spec.target_instance.clone()));
     let (launch, redact) = launch_for(&options, &session)
         .map_err(|e| EngineError::Unsupported(format!("fork: {e}")))?;
-    let mut child = ChildProcess::spawn(&launch).map_err(|error| {
-        EngineError::Unsupported(redact.diagnostic(&format!(
-            "fork: spawn {}: {}",
-            launch.program.display(),
-            launch.spawn_error_detail(&error)
-        )))
-    })?;
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.kill_group();
-        return Err(EngineError::Unsupported(
-            "fork: codex stdio unavailable".into(),
-        ));
-    };
-    let (conn, inbound) = Connection::start_with(
-        stdin,
-        stdout,
-        options.tap.clone(),
-        options.transport.clone(),
-    );
-    let outcome = request_fork(&conn, &options, &spec).await;
-    // Closing stdin lets app-server finish writing the new thread before it exits.
-    conn.close_input();
-    let _ = child.terminate_group().await;
-    drop(inbound);
-    outcome.map_err(|e| redact_error(&redact, e))
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    loop {
+        let Some(candidate) = attempts.next() else {
+            unreachable!("first attempt always exists")
+        };
+        let mut child = match ChildProcess::spawn(&candidate) {
+            Ok(child) => child,
+            Err(error) => {
+                attempts.failed("could not start");
+                if attempts.has_more() {
+                    continue;
+                }
+                return Err(EngineError::Unsupported(redact.diagnostic(&format!(
+                    "fork: spawn {}: {}{}",
+                    launch.program.display(),
+                    candidate.spawn_error_detail(&error),
+                    attempts.tried_suffix(),
+                ))));
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+            child.kill_group();
+            return Err(EngineError::Unsupported(
+                "fork: codex stdio unavailable".into(),
+            ));
+        };
+        let (conn, inbound) = Connection::start_with(
+            stdin,
+            stdout,
+            options.tap.clone(),
+            options.transport.clone(),
+        );
+        // Only the read-only handshake may be repeated. Once initialized,
+        // a lost reply can mean the new thread already exists.
+        let init = conn
+            .request_value(
+                methods::INITIALIZE,
+                &InitializeParams::goat(&options.client_version),
+            )
+            .await;
+        let outcome = match &init {
+            Ok(_) => {
+                attempts.started();
+                request_fork(&conn, &spec).await
+            }
+            Err(error) => Err(EngineError::Unsupported(format!(
+                "fork: initialize: {error}"
+            ))),
+        };
+        // Closing stdin lets app-server finish writing the new thread before it exits.
+        conn.close_input();
+        let _ = child.terminate_group().await;
+        drop(inbound);
+        if matches!(init, Err(CallError::Closed)) {
+            let brief = crate::state_volume::brief_stderr_cause(&redact, &child.stderr_tail());
+            attempts.closed(brief.as_ref().map(|(cause, _)| cause.as_str()));
+            if !matches!(brief, Some((_, Some(_)))) && attempts.has_more() {
+                continue;
+            }
+        }
+        return outcome.map_err(|e| redact_error(&redact, e));
+    }
 }
 
-async fn request_fork(
-    conn: &Connection,
-    options: &CodexEngineOptions,
-    spec: &NativeForkSpec,
-) -> Result<EngineRef, EngineError> {
-    conn.request_value(
-        methods::INITIALIZE,
-        &InitializeParams::goat(&options.client_version),
-    )
-    .await
-    .map_err(|e| EngineError::Unsupported(format!("fork: initialize: {e}")))?;
+async fn request_fork(conn: &Connection, spec: &NativeForkSpec) -> Result<EngineRef, EngineError> {
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| EngineError::Unsupported(format!("fork: initialized: {e}")))?;
     let model = &spec.target_engine.model_selection.model;

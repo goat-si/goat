@@ -525,7 +525,7 @@ async fn run(
     request: TextGenerationRequest,
     require_isolation: bool,
 ) -> Result<Value, EngineError> {
-    let (launch_opts, _) = instance_launch(&options.launch, Some(target));
+    let (mut launch_opts, _) = instance_launch(&options.launch, Some(target));
     let schema_json = serde_json::to_string(&request.output_schema).map_err(|_| {
         EngineError::StartFailed("Failed to encode structured output schema.".into())
     })?;
@@ -545,6 +545,9 @@ async fn run(
     let work_dir = scratch.work_dir();
     let managed_mcp_config = has_managed_mcp_config();
 
+    crate::probe::preflight(&mut launch_opts)
+        .await
+        .map_err(EngineError::StartFailed)?;
     let first = run_attempt(
         &launch_opts,
         &work_dir,
@@ -585,6 +588,11 @@ async fn run(
     drop(scratch);
 
     if !output.success {
+        if let Some(cause) = goat2_engine_api::cli::node_startup_cause(&output.stderr) {
+            return Err(EngineError::Transport(format!(
+                "Claude CLI failed: {cause}"
+            )));
+        }
         let message = match output.code {
             Some(code) => format!("Claude CLI command failed (status {code})."),
             None => "Claude CLI command failed.".into(),

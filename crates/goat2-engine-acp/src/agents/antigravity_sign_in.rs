@@ -35,7 +35,7 @@ use crate::engine::AcpEngineFactory;
 use crate::flavor::ObservedAccount;
 use crate::probe::antigravity::{
     LOGIN_STATUS_TIMEOUT, RuntimeError, catalog_check, hold_catalog, instance_of,
-    probe_antigravity_login_status, runtime_and_command,
+    probe_antigravity_login_status, runtime_and_command, select_cli,
 };
 use crate::sign_in::{SIGN_OUT_TIMEOUT, SignInAction, SignInOutcome, SignInRun, run_on_agent};
 
@@ -183,8 +183,8 @@ pub fn start(
     if let Some(issue) = auth.issue() {
         return Err(EngineError::Unavailable(issue.to_owned()));
     }
-    let config = factory.probe_config().clone();
-    let (runtime, command) = match runtime_and_command(&factory, &config) {
+    let mut config = factory.probe_config().clone();
+    let (mut runtime, command) = match runtime_and_command(&factory, &config) {
         Ok(found) => found,
         Err(RuntimeError::Launch(error)) => return Err(error),
         Err(RuntimeError::Resolve(detail)) => {
@@ -208,6 +208,7 @@ pub fn start(
         Some(CredentialOwner::Provider),
         updates,
         move |flow| async move {
+            select_cli(&mut runtime, &command, &mut config, LOGIN_STATUS_TIMEOUT).await?;
             let profile = factory.flavor().account_profile();
             if uses_browser {
                 clear_stale_override_auth_state(&profile.join("antigravity-acp"));
@@ -272,14 +273,17 @@ pub async fn logout(
         .flavor()
         .antigravity_auth_config()
         .unwrap_or_default();
-    let config = factory.probe_config().clone();
-    let (runtime, command) = match runtime_and_command(&factory, &config) {
+    let mut config = factory.probe_config().clone();
+    let (mut runtime, command) = match runtime_and_command(&factory, &config) {
         Ok(found) => found,
         Err(RuntimeError::Launch(error)) => return Err(error),
         Err(RuntimeError::Resolve(detail)) => {
             return Err(EngineError::Unavailable(detail.to_owned()));
         }
     };
+    select_cli(&mut runtime, &command, &mut config, LOGIN_STATUS_TIMEOUT)
+        .await
+        .map_err(EngineError::Unavailable)?;
     let profile = factory.flavor().account_profile();
     let storage = factory.flavor().antigravity_credential_storage();
     let cwd = if profile.as_os_str().is_empty() {

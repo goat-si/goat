@@ -189,7 +189,13 @@ async fn local_version_retries_failures_and_reuses_success() {
     let mut command =
         goat2_engine_sdk::process::Launch::new(std::env::current_exe().unwrap()).arg("--version");
     command.cwd = Some(dir.path().to_owned());
-    let probe = || cached_local(&command, local(Some(&spec), Some(dir.path())));
+    let probe = || async {
+        cached_local(
+            &command,
+            local(&mut Some(spec.clone().into()), Some(dir.path())),
+        )
+        .await
+    };
     assert!(probe().await.is_err());
     std::fs::write(dir.path().join("ready"), "").unwrap();
     for _ in 0..2 {
@@ -216,7 +222,7 @@ async fn scripted_selector_rechecks_the_downstream_cli_generation() {
     for (version, expected) in [("1.2.3", Generation::V1), ("2.0.0", Generation::V2)] {
         std::fs::write(dir.path().join("current-version"), version).unwrap();
         assert_eq!(
-            local(Some(&spec), Some(dir.path()))
+            local(&mut Some(spec.clone().into()), Some(dir.path()))
                 .await
                 .unwrap()
                 .generation,

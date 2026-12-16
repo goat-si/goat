@@ -1,5 +1,6 @@
 use super::*;
 use axum::{Json, Router, routing::get};
+use goat2_engine_api::LaunchSpec;
 
 #[tokio::test]
 async fn external_inventory_maps_models_and_catalog() {
@@ -51,11 +52,14 @@ async fn missing_cli_reports_missing_and_clears_usage() {
     let result = probe(ProbeParams {
         instance_id: "opencode".into(),
         cwd: None,
-        launch: Some(LaunchSpec {
-            binary: Some("/nonexistent/goat-opencode-test".into()),
-            args: vec![],
-            env: Default::default(),
-        }),
+        launch: Some(
+            LaunchSpec {
+                binary: Some("/nonexistent/goat-opencode-test".into()),
+                args: vec![],
+                env: Default::default(),
+            }
+            .into(),
+        ),
         external: None,
     })
     .await
@@ -97,20 +101,23 @@ esac
         let _ = probe(ProbeParams {
             instance_id: "opencode".into(),
             cwd: Some(dir.path().to_path_buf()),
-            launch: Some(LaunchSpec {
-                binary: Some(binary),
-                args: vec![],
-                // Empty values hide the runner's own catalog settings, so only the cache folder decides.
-                env: [
-                    ("XDG_CACHE_HOME", cache.display().to_string()),
-                    ("OPENCODE_MODELS_PATH", String::new()),
-                    ("OPENCODE_MODELS_URL", String::new()),
-                    ("OPENCODE_DISABLE_MODELS_FETCH", String::new()),
-                ]
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-            }),
+            launch: Some(
+                LaunchSpec {
+                    binary: Some(binary),
+                    args: vec![],
+                    // Empty values hide the runner's own catalog settings, so only the cache folder decides.
+                    env: [
+                        ("XDG_CACHE_HOME", cache.display().to_string()),
+                        ("OPENCODE_MODELS_PATH", String::new()),
+                        ("OPENCODE_MODELS_URL", String::new()),
+                        ("OPENCODE_DISABLE_MODELS_FETCH", String::new()),
+                    ]
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+                }
+                .into(),
+            ),
             external: None,
         })
         .await

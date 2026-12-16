@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 
-use goat2_engine_api::{LaunchSpec, agent_memory_limit::MemoryLimit};
+use goat2_engine_api::agent_memory_limit::MemoryLimit;
 use serde_json::Value;
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
@@ -61,7 +61,7 @@ pub(super) const NOT_ACTIVE: &str = "OpenCode 2 event stream is not active";
 /// What one runtime starts.
 pub(super) struct Options {
     pub cwd: PathBuf,
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<crate::select::Cli>,
     pub external: Option<ExternalServer>,
     pub skill_dirs: Vec<String>,
     /// A session's server joins the session's memory scope; probes and text generation do not.
@@ -98,7 +98,7 @@ pub(super) async fn cancelled(cancel: Option<Cancel>) {
 #[cfg(test)]
 pub(super) struct LaunchRequest {
     pub cwd: PathBuf,
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<goat2_engine_api::LaunchSpec>,
     pub password: String,
 }
 
@@ -290,14 +290,13 @@ pub(super) async fn connect_with(
             Arc::new(ExternalHandle::new(url, external.password))
         }
         None => {
-            let password = server::random_password();
             #[cfg(test)]
             let launched = match &startup.launcher {
                 Some(launcher) => Some(
                     launcher(LaunchRequest {
                         cwd: options.cwd.clone(),
-                        launch: options.launch.clone(),
-                        password: password.clone(),
+                        launch: options.launch.as_ref().map(|cli| cli.spec.clone()),
+                        password: server::random_password(),
                     })
                     .await
                     .map_err(|_| START_FAILED.to_owned())?,
@@ -309,12 +308,17 @@ pub(super) async fn connect_with(
             match launched {
                 Some(server) => server,
                 None => {
-                    let launch = owned_launch(&options, password, deadline);
-                    Arc::new(
+                    let launch = owned_launch(&options, deadline);
+                    let server =
                         server::launch_owned_until(launch, stop())
                             .await
-                            .map_err(|_| START_FAILED.to_owned())?,
-                    )
+                            .map_err(|error| match error {
+                                server::LaunchError::Node(cause) => {
+                                    format!("{START_FAILED}\n{cause}")
+                                }
+                                _ => START_FAILED.to_owned(),
+                            })?;
+                    Arc::new(server)
                 }
             }
         }
@@ -331,13 +335,13 @@ pub(super) async fn connect_with(
 }
 
 /// runtime.ts:70-83: the owned server's environment.
-fn owned_launch(options: &Options, password: String, deadline: Instant) -> OwnedLaunch {
-    let mut env_set = vec![("OPENCODE_PASSWORD".to_owned(), password.clone())];
+fn owned_launch(options: &Options, deadline: Instant) -> OwnedLaunch {
+    let mut env_set = Vec::new();
     if options.skill_dirs.iter().any(|dir| !dir.trim().is_empty()) {
         let base = options
             .launch
             .as_ref()
-            .and_then(|launch| launch.env.get("OPENCODE_CONFIG_CONTENT"))
+            .and_then(|launch| launch.spec.env.get("OPENCODE_CONFIG_CONTENT"))
             .cloned()
             .or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok())
             .unwrap_or_else(|| "{}".into());
@@ -351,7 +355,8 @@ fn owned_launch(options: &Options, password: String, deadline: Instant) -> Owned
         launch: options.launch.clone(),
         env_remove: vec!["OPENCODE_SERVER_PASSWORD".into()],
         env_set,
-        password,
+        password: None,
+        password_env: "OPENCODE_PASSWORD",
         strict_announcement: true,
         startup_timeout: deadline.saturating_duration_since(Instant::now()),
         memory_limit: if options.session {

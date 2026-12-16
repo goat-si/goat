@@ -22,8 +22,8 @@ use goat2_engine_api::spawn_guard::ProcessTree;
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-#[path = "windows_shim.rs"]
-mod windows_shim;
+#[cfg(windows)]
+use goat2_engine_api::windows_shim;
 
 /// How to start a child.
 #[derive(Debug, Clone)]
@@ -69,6 +69,16 @@ impl Launch {
     /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
     fn child_path(&self) -> Option<OsString> {
         self.child_var("PATH")
+    }
+
+    /// Keep the shim path, not just its interpreter. Each spawn resolves it again
+    /// with this same child environment and supplies the npm script as argv[1].
+    pub fn cli_candidates(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        goat2_engine_api::cli::candidates_with_pathext(
+            &self.program,
+            self.child_path().as_deref(),
+            self.child_var("PATHEXT").as_deref(),
+        )
     }
 
     /// The value of `name` the child will see (see [Self::child_var_with]).
@@ -122,6 +132,21 @@ impl Launch {
         }
         #[cfg(windows)]
         {
+            // A selected npm shim can be replaced between discovery and spawn.
+            // Never let std hand an unrecognized batch file to cmd.exe.
+            if self
+                .program
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+                })
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the command is not a supported npm shim",
+                ));
+            }
             // std searches the host's PATH when the child has none.
             let search = child_path.clone().or_else(|| std::env::var_os("PATH"));
             let std_folders = goat2_engine_api::windows_installs::host_std_folders();
@@ -310,6 +335,10 @@ impl std::fmt::Display for ExitSummary {
 }
 
 pub use goat2_engine_api::StderrTail;
+
+#[path = "startup_output.rs"]
+mod startup_output;
+pub(crate) use startup_output::StartupOutput;
 
 #[cfg(test)]
 const STDERR_TAIL_BYTES: usize = goat2_engine_api::DEFAULT_STDERR_TAIL_BYTES;
@@ -765,6 +794,40 @@ mod child_env_tests {
 
     use super::Launch;
 
+    #[cfg(windows)]
+    #[test]
+    fn cli_path_revalidates_the_node_script_at_spawn() {
+        let dir = std::env::temp_dir().join(format!("sdk-cli-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let node = dir.join("node.exe");
+        let script = dir.join("cli.js");
+        let shim = dir.join("sdk-cli.cmd");
+        std::fs::write(&node, []).unwrap();
+        std::fs::write(&script, []).unwrap();
+        std::fs::write(
+            &shim,
+            r#"SET "_prog=node"
+"%_prog%" "%dp0%\cli.js" %*
+"#,
+        )
+        .unwrap();
+        let mut launch = Launch::new("sdk-cli");
+        launch.env_set.extend([
+            ("Path".into(), dir.clone().into_os_string()),
+            ("Pathext".into(), ".CMD".into()),
+        ]);
+        launch.program = launch.cli_candidates().next().unwrap();
+        let resolved = launch.program_and_lead_args().unwrap();
+        std::fs::write(&shim, "rem no longer an npm shim").unwrap();
+        let replaced = launch.program_and_lead_args();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(resolved, (node, vec![script.into_os_string()]));
+        assert_eq!(
+            replaced.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
     fn inherited(name: &str) -> Option<OsString> {
         (name == "PATH").then(|| OsString::from(r"C:\inherited"))
     }
@@ -901,3 +964,7 @@ fn is_text_busy(_: &io::Error) -> bool {
 #[cfg(all(test, unix))]
 #[path = "process_spawn_safety_tests.rs"]
 mod spawn_safety_tests;
+
+#[cfg(all(test, unix))]
+#[path = "cli_path_fixture.rs"]
+pub(crate) mod cli_path_fixture;

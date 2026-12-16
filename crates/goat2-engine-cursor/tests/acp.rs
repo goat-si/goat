@@ -691,3 +691,7 @@ async fn plan_interaction_selects_plan_then_returns_to_agent() {
         .collect();
     assert_eq!(writes, vec![json!("plan"), json!("agent")]);
 }
+
+#[cfg(unix)]
+#[path = "acp/path_shims.rs"]
+mod path_shims;

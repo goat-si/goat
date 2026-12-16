@@ -273,12 +273,19 @@ impl Inner {
         if self.state.lock().map(|s| s.shutting_down).unwrap_or(true) {
             return Err("Claude is shutting down".into());
         }
+        // Only the read-only version check may try another executable. Once
+        // selected, this process owns initialize and its frozen instructions.
+        let mut selected = self.launch.clone();
+        let checked_version = crate::probe::preflight(&mut selected).await?;
         // v1 reads the CLI version as each capped process opens (the binary can change); an older
         // or unreadable one ignores the cap, so the process opens without Agent instead
         // (ClaudeAdapterV2.ts:2213-2223, 8970-8974).
         let mut subagents = SubagentPolicy::for_limit(self.subagent_limit);
         if let SubagentPolicy::Cap(_) = subagents {
-            let version = crate::probe::session_version(&self.launch).await;
+            let version = match checked_version {
+                Some(version) => Some(version),
+                None => crate::probe::session_version(&selected).await,
+            };
             if crate::launch::ignores_subagent_cap(version.as_deref()) {
                 subagents = SubagentPolicy::Off;
             }
@@ -310,9 +317,9 @@ impl Inner {
         };
         let (mut launch, folds, effective_mode) =
             if let Some(allowed_tools) = &self.strict_mcp_only_tools {
-                crate::launch::build_strict_mcp_launch(&self.launch, &req, allowed_tools)?
+                crate::launch::build_strict_mcp_launch(&selected, &req, allowed_tools)?
             } else {
-                build_launch(&self.launch, &req)?
+                build_launch(&selected, &req)?
             };
         crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd.as_deref());
         if let Some(record) = &record {
@@ -352,6 +359,7 @@ impl Inner {
         let stdout = child.take_stdout().ok_or("claude stdout unavailable")?;
         let generation = self.bump_generation();
         self.pgid.store(child.pid(), Ordering::SeqCst);
+        let startup_stderr = child.stderr_handle();
         if let Ok(mut stderr) = self.stderr.lock() {
             *stderr = Some((generation, child.stderr_handle(), child.stderr_closed()));
         }
@@ -398,6 +406,8 @@ impl Inner {
             }
             *slot = Some(Process { child, generation });
         }
+        let initialized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let opened = Arc::clone(&initialized);
         let reader = Arc::clone(self);
         tokio::spawn(async move {
             let result = read_bounded_lines(
@@ -429,7 +439,9 @@ impl Inner {
                     "reading Claude stdout failed"
                 );
             }
-            reader.on_eof(generation).await;
+            reader
+                .on_eof(generation, opened.load(Ordering::Acquire))
+                .await;
         });
 
         let mut append: Vec<String> = Vec::new();
@@ -457,9 +469,15 @@ impl Inner {
             if is_send_refused(&error) {
                 error
             } else {
-                format!("Claude did not initialize: {error}")
+                let cause = startup_stderr
+                    .lock()
+                    .ok()
+                    .and_then(|tail| goat2_engine_api::cli::node_startup_cause(&tail.text()))
+                    .unwrap_or(error);
+                format!("Claude did not initialize: {cause}")
             }
         })?;
+        initialized.store(true, Ordering::Release);
         let (servers, requested) = build_mcp_set_servers_payload(
             &self.mcp_url,
             &self.mcp_token,
@@ -596,7 +614,7 @@ impl Inner {
         }
     }
 
-    pub(super) async fn on_eof(&self, generation: u64) {
+    pub(super) async fn on_eof(&self, generation: u64, initialized: bool) {
         if generation != self.generation.load(Ordering::SeqCst) {
             return;
         }
@@ -620,7 +638,11 @@ impl Inner {
             .unwrap_or_default()
             .trim()
             .to_string();
-        let reason = if last.is_empty() {
+        let reason = if !initialized {
+            goat2_engine_api::cli::node_startup_cause(&stderr)
+                .map(|cause| format!("Claude exited: {cause}"))
+                .unwrap_or_else(|| "Claude exited".into())
+        } else if last.is_empty() {
             "Claude exited".to_string()
         } else {
             format!(

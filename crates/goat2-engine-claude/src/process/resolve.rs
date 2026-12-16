@@ -1,5 +1,18 @@
 use super::*;
 
+pub(crate) fn command_parts(
+    program: &Path,
+    path: Option<&std::ffi::OsStr>,
+    pathext: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+) -> io::Result<(PathBuf, Vec<OsString>)> {
+    let program = resolve_program(program, path, cwd)?;
+    if cfg!(windows) {
+        return crate::windows_program::command_parts(&program, path, pathext);
+    }
+    Ok((program, Vec::new()))
+}
+
 /// The program to hand to std, always absolute on Unix: a name with a path separator joined to the
 /// child's working directory, a bare name resolved the way `execvp` would in the child, against
 /// `child_path` (None = `/usr/bin:/bin`) with relative entries joined to the child's working

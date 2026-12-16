@@ -420,7 +420,7 @@ impl AcpFlavor for Antigravity {
     /// v1 `buildAntigravityAcpSpawnInput` (antigravityAuthSupport.ts:513-554) with the credential
     /// source of the configured method; a configuration the method cannot use refuses to start
     /// (v1 `antigravityAuthConfigIssue`, AntigravityDriver.ts:666-672).
-    fn launch(&self, _: &SessionSpec) -> Result<LaunchCommand, EngineError> {
+    fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         if let Some(issue) = self.auth.issue() {
             return Err(EngineError::Unavailable(issue.to_owned()));
         }
@@ -470,21 +470,36 @@ impl AcpFlavor for Antigravity {
             launch.runtime_temp_directory.as_deref(),
         );
         let mut executable = launch.installation.executable_path.clone();
+        // Host startup records the first agy it finds. Leave an automatic PATH
+        // lookup open for the instance environment and the ACP handshake. A
+        // managed release, explicit installation or off-PATH CLI stays pinned.
         if !self.custom_binary
+            && !launch.installation.managed
             && launch.installation.harness_path.is_none()
-            && (executable == std::path::Path::new("agy") || !executable.is_file())
         {
-            let env_map: std::collections::BTreeMap<String, String> = base_env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            if let Ok(resolved) = crate::probe::antigravity::resolve_antigravity_runtime(
-                None,
-                &executable,
-                &env_map,
-                None,
-            ) {
-                executable = resolved.executable;
+            let agy = std::path::Path::new("agy");
+            let mut env: std::collections::BTreeMap<_, _> = base_env.into_iter().collect();
+            if executable == agy
+                || !executable.is_file()
+                || crate::probe::support::cli_candidates(agy, &env)
+                    .next()
+                    .as_ref()
+                    == Some(&executable)
+            {
+                if let Some(over) = spec.launch() {
+                    for (name, value) in &over.env {
+                        crate::probe::support::set_env(&mut env, name.clone(), value.clone());
+                    }
+                }
+                executable = if crate::probe::support::cli_candidates(agy, &env)
+                    .next()
+                    .is_some_and(|candidate| candidate.is_absolute())
+                {
+                    agy.to_owned()
+                } else {
+                    crate::probe::antigravity::resolve_antigravity_runtime(None, agy, &env, None)
+                        .map_or_else(|_| agy.to_owned(), |resolved| resolved.executable)
+                };
             }
         }
         let mut command = LaunchCommand::new(

@@ -214,11 +214,11 @@ async fn probe_distinguishes_broken_cli_shim_from_missing_binary() {
         // discipline-allow: test-fixed-sleep poll interval inside a bounded deadline loop (moved unchanged from probe.rs)
         std::thread::sleep(Duration::from_millis(20));
     }
-    let opts = LaunchOptions {
+    let mut opts = LaunchOptions {
         binary: broken_cli,
         ..LaunchOptions::default()
     };
-    let (result, _) = probe_core(&opts).await;
+    let (result, _) = probe_core(&mut opts).await;
     assert!(
         result.installed,
         "broken CLI shim must stay installed so RepairCard renders"
@@ -234,11 +234,11 @@ async fn probe_distinguishes_broken_cli_shim_from_missing_binary() {
         result.message
     );
 
-    let missing_opts = LaunchOptions {
+    let mut missing_opts = LaunchOptions {
         binary: dir.join("definitely-missing-claude"),
         ..LaunchOptions::default()
     };
-    let (missing_result, _) = probe_core(&missing_opts).await;
+    let (missing_result, _) = probe_core(&mut missing_opts).await;
     assert!(!missing_result.installed);
     assert_eq!(missing_result.cli, Some(ServerProviderCli::Missing));
     assert_eq!(missing_result.status, ServerProviderState::Error);

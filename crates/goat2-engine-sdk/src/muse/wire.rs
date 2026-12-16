@@ -17,7 +17,7 @@ use std::time::Duration;
 use goat2_engine_api::SendGate;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::process::{ChildStdin, ChildStdout};
+use tokio::process::ChildStdin;
 use tokio::sync::mpsc;
 
 use crate::jsonl::{
@@ -310,7 +310,7 @@ impl MspClient {
     /// receiver as [MspInbound] (server requests are answered here).
     pub(crate) fn start(
         stdin: ChildStdin,
-        stdout: ChildStdout,
+        stdout: crate::process::StartupOutput,
         requests: ServerRequests,
     ) -> (Self, mpsc::UnboundedReceiver<MspInbound>) {
         Self::start_io(stdin, stdout, requests)

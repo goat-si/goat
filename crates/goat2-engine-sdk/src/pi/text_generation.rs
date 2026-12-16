@@ -290,6 +290,7 @@ async fn run(
         .args
         .extend(["--no-extensions".into(), "--no-tools".into()]);
 
+    super::probe::preflight(&mut launch, profile, target.launch.as_ref(), None).await?;
     let (mut process, client, mut inbound) = spawn(&launch)?;
     let result = run_session(profile, &client, &mut inbound, &request).await;
     process.shutdown().await;

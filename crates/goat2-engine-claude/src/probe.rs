@@ -32,7 +32,10 @@ use crate::util;
 
 mod auth_status;
 mod child;
+mod select;
 mod version;
+
+pub(crate) use select::{command_parts, preflight, terminal_program};
 
 pub(crate) use auth_status::has_env_api_key;
 pub use auth_status::parse_auth_status;
@@ -117,13 +120,7 @@ pub(crate) async fn session_version(options: &LaunchOptions) -> Option<String> {
         .filter(|(key, _)| key != crate::launch::CLAUDE_TASK_LIST_ID_ENV)
         .collect();
     let resolve = || {
-        let path = options
-            .env
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "PATH")
-            .map(|(_, v)| std::ffi::OsString::from(v))
-            .or_else(|| std::env::var_os("PATH"));
+        let path = select::lookup_env(options, "PATH");
         crate::process::resolve_program(&options.binary, path.as_deref(), None).ok()
     };
     VERSIONS
@@ -287,24 +284,30 @@ async fn discover_skills(
     .ok()
 }
 
-async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
+async fn probe_core(options: &mut LaunchOptions) -> (ProviderProbeResult, bool) {
     let checked_at = util::now_rfc3339();
+    let result = select::select_version(options, true).await;
     let binary_path = {
         let display = options.binary.display().to_string();
         let trimmed = display.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     };
-    let version = match run_output_detailed(options, &["--version"], PROBE_TIMEOUT).await {
-        Ok((true, stdout, stderr)) => parse_version(&stdout).or_else(|| parse_version(&stderr)),
-        Err(ProbeRunError::NotFound(_)) => {
+    let version = match result {
+        Ok(version) => version,
+        Err(error) => {
+            let installed = !matches!(error, ProbeRunError::NotFound(_));
             return (
                 ProviderProbeResult {
                     slash_commands: None,
                     skills: None,
-                    installed: false,
+                    installed,
                     version: None,
                     installed_version: None,
-                    cli: Some(ServerProviderCli::Missing),
+                    cli: Some(if installed {
+                        ServerProviderCli::Present
+                    } else {
+                        ServerProviderCli::Missing
+                    }),
                     binary_path,
                     status: ServerProviderState::Error,
                     auth: auth(ServerProviderAuthStatus::Unknown),
@@ -312,69 +315,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
                     catalog_freshness: None,
                     catalog_fetched_at: None,
                     checked_at,
-                    message: Some(format!(
-                        "Claude Code CLI was not found at {}. Install it or set the binary path.",
-                        options.binary.display()
-                    )),
-                },
-                false,
-            );
-        }
-        other => {
-            let detail = match other {
-                Ok((false, stdout, stderr)) => {
-                    let snippet = stderr.trim();
-                    let snippet = if snippet.is_empty() {
-                        stdout.trim()
-                    } else {
-                        snippet
-                    };
-                    let first = snippet.lines().next().unwrap_or("").trim();
-                    let bounded: String = first.chars().take(180).collect();
-                    if bounded.is_empty() {
-                        format!(
-                            "Claude Code CLI at {} failed to run `--version`. Check its permissions and runtime PATH.",
-                            options.binary.display()
-                        )
-                    } else {
-                        format!(
-                            "Claude Code CLI at {} failed to run: {}",
-                            options.binary.display(),
-                            goat2_secret_redaction::redact_diagnostic(&bounded)
-                        )
-                    }
-                }
-                Err(ProbeRunError::PermissionDenied(_)) => format!(
-                    "Claude Code CLI at {} could not be executed (permission denied). Check file permissions.",
-                    options.binary.display()
-                ),
-                Err(ProbeRunError::TimedOut(_)) => format!(
-                    "Claude Code CLI at {} timed out while checking its version.",
-                    options.binary.display()
-                ),
-                Err(ProbeRunError::SpawnFailed(msg)) => format!(
-                    "Claude Code CLI at {} failed to start: {}",
-                    options.binary.display(),
-                    goat2_secret_redaction::redact_diagnostic(&msg)
-                ),
-                Ok((true, _, _)) | Err(ProbeRunError::NotFound(_)) => unreachable!(),
-            };
-            return (
-                ProviderProbeResult {
-                    slash_commands: None,
-                    skills: None,
-                    installed: true,
-                    version: None,
-                    installed_version: None,
-                    cli: Some(ServerProviderCli::Present),
-                    binary_path,
-                    status: ServerProviderState::Error,
-                    auth: auth(ServerProviderAuthStatus::Unknown),
-                    models: Vec::new(),
-                    catalog_freshness: None,
-                    catalog_fetched_at: None,
-                    checked_at,
-                    message: Some(detail),
+                    message: Some(error.startup_message()),
                 },
                 false,
             );
@@ -444,7 +385,7 @@ async fn probe_core(options: &LaunchOptions) -> (ProviderProbeResult, bool) {
 
 /// Probe the CLI (`--version` + `auth status`).
 pub async fn probe(options: &LaunchOptions) -> ProviderProbeResult {
-    probe_core(options).await.0
+    probe_core(&mut options.clone()).await.0
 }
 
 enum UsageProbeError {
@@ -518,12 +459,19 @@ pub async fn probe_workspace(
 ) -> goat2_engine_api::WorkspaceProbeResult {
     let path = std::path::Path::new(cwd);
     let missing = matches!(path.try_exists(), Ok(false));
-    let init = if missing {
+    let mut pinned = options.clone();
+    let started = Instant::now();
+    let init = if missing || preflight(&mut pinned).await.is_err() {
         None
     } else {
-        probe_control_initialize_and_usage(options, false, MAX_CONTROL_BUDGET, Some(path))
-            .await
-            .init
+        probe_control_initialize_and_usage(
+            &pinned,
+            false,
+            MAX_CONTROL_BUDGET.saturating_sub(started.elapsed()),
+            Some(path),
+        )
+        .await
+        .init
     };
     goat2_engine_api::WorkspaceProbeResult {
         slash_commands: Some(parse_initialization_commands(
@@ -549,7 +497,14 @@ async fn probe_control_initialize_and_usage(
     timeout: Duration,
     cwd: Option<&std::path::Path>,
 ) -> ControlProbeResult {
-    let mut command = Command::new(&options.binary);
+    let Ok((program, prefix)) = select::command_parts(options) else {
+        return ControlProbeResult {
+            init: None,
+            usage: include_usage.then_some(Err(UsageProbeError::Failed)),
+        };
+    };
+    let mut command = Command::new(program);
+    command.args(prefix);
     goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
     command
         .args(probe_args(crate::text_generation::has_managed_mcp_config()))
@@ -790,7 +745,8 @@ pub(crate) async fn probe_with_usage_budget(
     max_control_budget: Duration,
 ) -> ClaudeFullProbe {
     let started = Instant::now();
-    let (mut probe, mut supports_rate_limits) = probe_core(options).await;
+    let mut pinned = options.clone();
+    let (mut probe, mut supports_rate_limits) = probe_core(&mut pinned).await;
     if !probe.installed || probe.auth.status == ServerProviderAuthStatus::Unauthenticated {
         return ClaudeFullProbe {
             probe,
@@ -822,7 +778,7 @@ pub(crate) async fn probe_with_usage_budget(
     }
     let control_budget = remaining.min(max_control_budget);
     let control =
-        probe_control_initialize_and_usage(options, supports_rate_limits, control_budget, None)
+        probe_control_initialize_and_usage(&pinned, supports_rate_limits, control_budget, None)
             .await;
     probe.slash_commands = Some(parse_initialization_commands(
         control.init.as_ref().unwrap_or(&Value::Null),

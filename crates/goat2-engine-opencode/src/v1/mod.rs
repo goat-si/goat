@@ -18,7 +18,7 @@ mod text_generation;
 mod turn_usage;
 mod usage_limits;
 
-pub(crate) use probe::variant_capabilities;
+pub(crate) use probe::{variant_capabilities, version_failure};
 pub(crate) use usage_limits::read as read_go_usage;
 
 use std::sync::Arc;

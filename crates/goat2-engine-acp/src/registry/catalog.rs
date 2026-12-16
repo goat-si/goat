@@ -419,11 +419,18 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
     }
 
     /// v1 `AcpRegistrySupport.ts:1557-1566`.
-    fn validate_local_executable(&self, command: &Path) -> Result<(), RegistryError> {
+    fn validate_local_executable(
+        &self,
+        command: &Path,
+        env: &Environment,
+    ) -> Result<(), RegistryError> {
         let is_batch = regex::Regex::new(r"(?i)\.(?:cmd|bat)$")
             .expect("static regex")
             .is_match(&command.to_string_lossy());
-        if self.installer.platform == "win32" && is_batch {
+        if self.installer.platform == "win32"
+            && is_batch
+            && !command_path::is_npm_shim(command, env)
+        {
             return Err(RegistryError::new(
                 Reason::RunnerUnavailable,
                 "Local ACP commands launch without a shell. For a Windows batch wrapper, configure the underlying executable (for example node.exe) and pass the script path as an argument.",
@@ -453,7 +460,7 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
                     runner: None,
                 });
             };
-            self.validate_local_executable(&executable)?;
+            self.validate_local_executable(&executable, env)?;
             return Ok(Inspection::Ready {
                 agent_id: command.into(),
                 version: None,
@@ -595,7 +602,7 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
                     "Local ACP executable is not available on this environment's PATH.",
                 ));
             };
-            self.validate_local_executable(&command)?;
+            self.validate_local_executable(&command, effective)?;
             return Ok(ResolvedAgent {
                 agent: None,
                 distribution: LaunchKind::Local,
@@ -841,7 +848,7 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
         // in the thread log, and the configured path can sit under the home directory (v1
         // adapter.ts:213-215 uses "" and `local:${instanceId}`; round 7 part 6b.1). The agent
         // kind reads the command itself (agents::agent_kind), so detection is unchanged.
-        let flavor = RegistryAgentFlavor::new(
+        let mut flavor = RegistryAgentFlavor::new(
             if local {
                 super::agents::executable_name(settings.command_path.trim()).to_owned()
             } else {
@@ -858,6 +865,10 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
                 .map(|model| model.slug().to_owned())
                 .collect(),
         );
+        let program = Path::new(settings.command_path.trim());
+        if program.file_name() == Some(program.as_os_str()) {
+            flavor.path_command = Some(program.to_owned());
+        }
         Ok(RegistryLaunch {
             flavor,
             resolved: ResolvedAgent { spawn, ..resolved },

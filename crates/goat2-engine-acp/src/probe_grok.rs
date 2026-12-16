@@ -20,10 +20,10 @@ use tokio::io::AsyncWriteExt;
 
 use super::support::{
     AUTH_PROBE_TIMEOUT_MS, SpawnFailure, auth_status, built_in_model, classify_spawn_failure,
-    command_environments, create_model_capabilities, empty_capabilities, parse_cli_version_result,
-    probe_homes, provider_models_from_settings, resolve_executable, resolve_provider_probe_timeout,
-    safe_process_cwd, spawn_and_collect, spawn_failure_message_with_homes,
-    with_login_shell_path_note,
+    cli_candidates, command_environments, create_model_capabilities, empty_capabilities,
+    parse_cli_version_result, probe_homes, probe_version, provider_models_from_settings,
+    resolve_executable, resolve_provider_probe_timeout, safe_process_cwd, spawn_and_collect,
+    spawn_failure_message_with_homes, with_login_shell_path_note,
 };
 use super::{ProbeConfig, checked_at_now, effective_command};
 use crate::engine::AcpEngineFactory;
@@ -563,19 +563,17 @@ pub async fn check_grok_provider_status(
         .map(|k| k.trim())
         .filter(|k| !k.is_empty())
         .is_some();
-    let program: PathBuf = command.program.clone();
-    let binary = program.to_string_lossy().into_owned();
-    snapshot.binary_path = resolve_executable(&program, Some(&spawn_cwd), &probe_env)
-        .map(|p| p.to_string_lossy().into_owned());
-
-    let version_result = spawn_and_collect(
-        &program,
-        &["--version".to_owned()],
+    let binary = command.program.to_string_lossy();
+    let (program, version_result) = probe_version(
+        cli_candidates(&command.program, &probe_env),
         &probe_env,
+        &config.sensitive_env,
         Some(&spawn_cwd),
         resolve_provider_probe_timeout("grok", VERSION_PROBE_TIMEOUT_MS, &environment),
     )
     .await;
+    snapshot.binary_path = resolve_executable(&program, Some(&spawn_cwd), &probe_env)
+        .map(|p| p.to_string_lossy().into_owned());
     let version_output = match version_result {
         Err(error) => {
             let failure = classify_spawn_failure(&error, Some(&spawn_cwd), &binary, &probe_env);
@@ -624,7 +622,10 @@ pub async fn check_grok_provider_status(
             version,
             ServerProviderState::Error,
             unknown(),
-            Some("Grok CLI is installed but failed to run.".into()),
+            Some(
+                goat2_engine_api::cli::node_startup_cause(&version_output.stderr)
+                    .unwrap_or_else(|| "Grok CLI is installed but failed to run.".into()),
+            ),
             None,
         );
     }
@@ -711,13 +712,21 @@ pub async fn check_grok_provider_status(
 
     // Deduplicate grok / cursor-agent / agent symlinks by canonical realpath + SHA-256 and detect
     // stale `~/.grok/bin/grok` version drift without touching `acp_initialize_only`.
-    let drift_note = probe_grok_binary_drift(
-        snapshot.binary_path.as_deref(),
-        version.as_deref(),
-        &probe_env,
-        resolve_provider_probe_timeout("grok", VERSION_PROBE_TIMEOUT_MS, &environment),
-    )
-    .await;
+    // A configured path has no PATH contenders. A fallback already tested all
+    // earlier candidates. Never run those failed shims again with slot credentials.
+    let drift_note = if command.program.file_name() == Some(command.program.as_os_str())
+        && cli_candidates(&command.program, &probe_env).next().as_ref() == Some(&program)
+    {
+        probe_grok_binary_drift(
+            snapshot.binary_path.as_deref(),
+            version.as_deref(),
+            &super::support::version_environment(&probe_env, &config.sensitive_env),
+            resolve_provider_probe_timeout("grok", VERSION_PROBE_TIMEOUT_MS, &environment),
+        )
+        .await
+    } else {
+        None
+    };
 
     let acp = tokio::time::timeout(
         resolve_provider_probe_timeout("grok", GROK_ACP_INITIALIZE_TIMEOUT_MS, &environment),

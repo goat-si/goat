@@ -17,10 +17,13 @@ async fn the_dispatch_entry_uses_its_selection_and_start_time() {
     let params = ProbeParams {
         instance_id: "opencode".into(),
         cwd: None,
-        launch: Some(goat2_engine_api::LaunchSpec {
-            binary: Some(PathBuf::from("/nonexistent/goat2-opencode-probe-test")),
-            ..Default::default()
-        }),
+        launch: Some(
+            goat2_engine_api::LaunchSpec {
+                binary: Some(PathBuf::from("/nonexistent/goat2-opencode-probe-test")),
+                ..Default::default()
+            }
+            .into(),
+        ),
         external: None,
     };
     let selected = Probed {

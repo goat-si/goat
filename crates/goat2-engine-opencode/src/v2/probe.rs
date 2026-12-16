@@ -26,7 +26,7 @@ use goat2_contracts::{ProviderCapabilities, ProviderProbeResult};
 use goat2_engine_api::{EngineError, LaunchSpec};
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
 use serde_json::{Value, json};
-use tokio::{io::AsyncReadExt as _, sync::oneshot, time::Instant};
+use tokio::{sync::oneshot, time::Instant};
 
 use super::{
     capabilities::advertised_native_goals,
@@ -231,7 +231,7 @@ fn failed(known: &Known, external: bool, detail: &str) -> Result<ProbeReport, En
         "auth": {"status": "unknown"},
         "models": [],
         "checkedAt": crate::sink::iso_now(),
-        "message": NOT_PROBED,
+        "message": select::with_startup_cause(NOT_PROBED, detail),
     }))?;
     let usage = if known.installed {
         UsageReport::Unchanged
@@ -239,56 +239,6 @@ fn failed(known: &Known, external: bool, detail: &str) -> Result<ProbeReport, En
         UsageReport::Clear
     };
     Ok(report(probe, None, usage, ProbeCatalogUpdate::Unchanged))
-}
-
-/// probe.ts:43-57 `selectBinary`: `<binary> <args> --version` in the probe folder with the
-/// instance env, 10 s, 64 KiB of output. Err(false) = the binary is missing.
-async fn select_binary(launch: Option<&LaunchSpec>, cwd: Option<&Path>) -> Result<Probed, bool> {
-    use goat2_engine_sdk::process::{ChildProcess, Launch};
-    const MAX_OUTPUT: u64 = 64 * 1024;
-    let program = launch
-        .and_then(|spec| spec.binary.clone())
-        .filter(|binary| !binary.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("opencode"));
-    let mut command = Launch::new(program).without_host_identity();
-    if let Some(spec) = launch {
-        command.args.extend(spec.args.iter().map(Into::into));
-        command.env_set.extend(
-            spec.env
-                .iter()
-                .map(|(key, value)| (key.into(), value.into())),
-        );
-    }
-    command.args.push("--version".into());
-    command.cwd = cwd.map(Path::to_path_buf);
-    let mut child = ChildProcess::spawn(&command)
-        .map_err(|error| error.kind() != std::io::ErrorKind::NotFound)?;
-    let Some(stdout) = child.take_stdout() else {
-        child.shutdown().await;
-        return Err(true);
-    };
-    let run = async {
-        let mut bytes = Vec::new();
-        stdout
-            .take(MAX_OUTPUT + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|_| true)?;
-        if bytes.len() as u64 > MAX_OUTPUT {
-            return Err(true);
-        }
-        let status = child.wait().await.map_err(|_| true)?;
-        if !status.success() {
-            return Err(true);
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    };
-    let output = tokio::time::timeout(Duration::from_secs(10), run).await;
-    child.shutdown().await;
-    let stdout = output.map_err(|_| true)??;
-    select::classify_cli(&stdout)
-        .or_else(|| select::classify_cli(&child.stderr_tail()))
-        .ok_or(true)
 }
 
 /// Why an inventory read failed.
@@ -350,7 +300,7 @@ async fn follow(
 }
 
 /// The OpenCode 2 probe (probe.ts:214-386).
-pub(super) async fn probe(params: ProbeParams, deps: Deps) -> Result<ProbeReport, EngineError> {
+pub(super) async fn probe(mut params: ProbeParams, deps: Deps) -> Result<ProbeReport, EngineError> {
     let external = params
         .external
         .clone()
@@ -359,7 +309,7 @@ pub(super) async fn probe(params: ProbeParams, deps: Deps) -> Result<ProbeReport
         installed: external.is_some(),
         version: None,
     };
-    match run(&params, &deps, external.as_ref(), &mut known).await {
+    match run(&mut params, &deps, external.as_ref(), &mut known).await {
         Ok(Some(report)) => Ok(report),
         Ok(None) => pending(&known),
         Err(detail) => failed(&known, external.is_some(), &detail),
@@ -368,7 +318,7 @@ pub(super) async fn probe(params: ProbeParams, deps: Deps) -> Result<ProbeReport
 
 /// Ok(None) = the pending warning.
 async fn run(
-    params: &ProbeParams,
+    params: &mut ProbeParams,
     deps: &Deps,
     external: Option<&ExternalServer>,
     known: &mut Known,
@@ -378,11 +328,11 @@ async fn run(
     let selected = match (&deps.selected, external) {
         (Some(selected), _) => selected.clone(),
         (None, Some(server)) => select::external(server).await.map_err(str::to_owned)?,
-        (None, None) => select_binary(params.launch.as_ref(), params.cwd.as_deref())
+        (None, None) => select::local(&mut params.launch, params.cwd.as_deref())
             .await
-            .map_err(|installed| {
-                known.installed = installed;
-                "Invalid version".to_owned()
+            .map_err(|error| {
+                known.installed = error.installed();
+                error.message("Invalid version")
             })?,
     };
     known.installed = true;
@@ -583,7 +533,7 @@ async fn usage(
     let request = GoUsageRequest {
         instance_id: instance_id.to_owned(),
         checked_at: checked_at.to_owned(),
-        launch: params.launch.clone(),
+        launch: params.launch.as_ref().map(|cli| cli.spec.clone()),
         timeout: GO_USAGE_TIMEOUT.min(remaining),
     };
     match &deps.go_usage {

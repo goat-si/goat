@@ -96,7 +96,9 @@ impl EngineFactory for CursorFactory {
         session: &EngineRef,
         engine: &EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
-        self.inner.terminal_resume(target, session, engine)
+        let mut launch = self.inner.terminal_resume(target, session, engine)?;
+        crate::selection::pin_terminal(&mut launch, target, Path::new(&engine.cwd))?;
+        Ok(launch)
     }
     fn capabilities(&self) -> ProviderCapabilities {
         self.inner.capabilities()

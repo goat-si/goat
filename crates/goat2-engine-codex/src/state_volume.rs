@@ -707,9 +707,15 @@ pub fn brief_stderr_cause(
         .strip_prefix("Node.js v")
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
     {
-        meaningful()
-            .find_map(crate::program_fallback::dependency_error)
-            .unwrap_or(last_line)
+        if let Some(cause) = meaningful().find_map(crate::program_fallback::dependency_error) {
+            cause
+        } else if let Some(cause) = goat2_engine_api::cli::node_startup_cause(&scrubbed)
+            .filter(|s| s != "Error: Missing optional dependency")
+        {
+            return Some((cause, None));
+        } else {
+            last_line
+        }
     } else {
         last_line
     };

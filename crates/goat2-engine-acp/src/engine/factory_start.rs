@@ -53,12 +53,121 @@ impl AcpEngineFactory {
         spec: SessionSpec,
         session_gate: Option<Arc<dyn SendGate>>,
     ) -> Result<StartedAcp, StartFailure> {
+        let launch = launch_for(self.flavor.as_ref(), &spec)?;
+        let deadline = tokio::time::Instant::now() + self.timeouts.request;
+        let mut candidates = launch.program_candidates().peekable();
+        let first = candidates.next();
+        let alternatives = candidates.peek().is_some();
+        let candidates = first.into_iter().chain(candidates);
+        if alternatives && let Some(check) = self.credential_free_launch(&launch, &spec) {
+            // Initialize with metadata only. Hand the real environment to one
+            // verified program, once, even if its credentialed launch dies.
+            let run = Arc::new(crate::sign_in::SignInRun::new(
+                crate::sign_in::SignInAction::Discover,
+            ));
+            let probe = self
+                .clone()
+                .for_text_generation()
+                .with_sign_in(Arc::clone(&run));
+            let checked = Box::pin(probe.start_from_path(
+                &spec,
+                session_gate.clone(),
+                check,
+                deadline,
+                candidates,
+            ))
+            .await;
+            let Some(program) = run.program.get() else {
+                return checked;
+            };
+            let mut result = self
+                .start_from_path(
+                    &spec,
+                    session_gate,
+                    launch,
+                    deadline,
+                    std::iter::once(program.clone()),
+                )
+                .await;
+            if let Err(failure) = &mut result {
+                failure.retryable = false;
+            }
+            return result;
+        }
+        self.start_from_path(&spec, session_gate, launch, deadline, candidates)
+            .await
+    }
+
+    /// When credentials or the GOAT bridge are present, a launch for metadata
+    /// discovery cannot inherit those values or a fresh sign-in response.
+    fn credential_free_launch(&self, launch: &Launch, spec: &SessionSpec) -> Option<Launch> {
+        let mut sensitive = self.probe_config.sensitive_env.clone();
+        if let Some(keys) = self
+            .sign_in
+            .as_ref()
+            .and_then(|run| run.credential_names.get())
+        {
+            sensitive.extend(keys.iter().cloned());
+        }
+        let env = launch.child_environment().into_iter().collect();
+        let clean = crate::probe::support::version_environment(&env, &sensitive);
+        if spec.mcp.url.is_empty() && env.keys().all(|key| clean.contains_key(key)) {
+            return None;
+        }
+        let mut check = launch.clone();
+        check.remove_env([crate::process::REMOVE_INHERITED.to_owned()]);
+        check.env_set = clean
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        Some(check)
+    }
+
+    async fn start_from_path(
+        &self,
+        spec: &SessionSpec,
+        session_gate: Option<Arc<dyn SendGate>>,
+        launch: Launch,
+        deadline: tokio::time::Instant,
+        candidates: impl Iterator<Item = PathBuf>,
+    ) -> Result<StartedAcp, StartFailure> {
+        let mut candidates = candidates.peekable();
+        let search_path = launch.program.file_name() == Some(launch.program.as_os_str());
+        // Each candidate owns a fresh transport, process group and event stream. Only
+        // initialize (client metadata) may have been sent when advancing to the next.
+        while let Some(program) = candidates.next() {
+            let mut attempt = launch.clone();
+            attempt.program = program.clone();
+            let mut result = self
+                .start_candidate(spec, session_gate.clone(), attempt, deadline, search_path)
+                .await;
+            let Err(failure) = &mut result else {
+                return result;
+            };
+            failure.program = Some(program);
+            if !failure.try_next_program
+                || candidates.peek().is_none()
+                || tokio::time::Instant::now() >= deadline
+            {
+                return result;
+            }
+            if let Some(run) = &self.sign_in {
+                run.discard_initialize_failure();
+            }
+        }
+        Err(EngineError::Unavailable(launch.missing_program_message()).into())
+    }
+
+    async fn start_candidate(
+        &self,
+        spec: &SessionSpec,
+        session_gate: Option<Arc<dyn SendGate>>,
+        mut launch: Launch,
+        deadline: tokio::time::Instant,
+        search_path: bool,
+    ) -> Result<StartedAcp, StartFailure> {
         let flavor = Arc::clone(&self.flavor);
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        let mut launch = match launch_for(flavor.as_ref(), &spec) {
-            Ok(launch) => launch,
-            Err(error) => return Err(StartFailure::new(error, None, events_rx)),
-        };
         // A sign-in run keeps the inherited values that look secret out of its failures and
         // links (P2-B fix round 3).
         if let Some(run) = &self.sign_in {
@@ -89,7 +198,7 @@ impl AcpEngineFactory {
             .map(str::to_owned)
             .collect();
         if !spec.mcp.bearer_token.is_empty() {
-            extra_secrets.push(crate::mcp::authorization(&spec));
+            extra_secrets.push(crate::mcp::authorization(spec));
             if spec.mcp.bearer_token.len() >= 8 {
                 extra_secrets.push(spec.mcp.bearer_token.clone());
             }
@@ -207,13 +316,17 @@ impl AcpEngineFactory {
             gated: Arc::default(),
             session_gate: session_gate.clone(),
             send_refused: AtomicBool::new(false),
-            program_status_check: flavor.session_program_status_check(&spec),
+            program_status_check: flavor.session_program_status_check(spec),
             strict_mcp_only_tools: self.strict_mcp_only_tools.clone(),
             fork_points: Arc::clone(&self.fork_points),
             idle_reclaimed: Arc::clone(&self.idle_reclaimed),
         });
 
+        // Even a malformed response, client request or auth URL makes this an
+        // agent interaction. Never replay it on a different executable.
+        let interacted = Arc::new(AtomicBool::new(false));
         let stderr_hook = {
+            let interacted = Arc::clone(&interacted);
             let weak = Arc::downgrade(&shared);
             let flavor = Arc::clone(&flavor);
             let sign_in = self.sign_in.clone();
@@ -227,8 +340,26 @@ impl AcpEngineFactory {
                 };
                 let event = flavor.stderr_line_with_secrets(line, &shared.extra_secrets);
                 if event == StderrLine::Ignore {
+                    if shared.init.get().is_none() {
+                        let lower = line.to_ascii_lowercase();
+                        if [
+                            "authentication required",
+                            "unauthorized",
+                            "not logged in",
+                            "not authenticated",
+                            "login required",
+                            "sign in required",
+                            "invalid api key",
+                        ]
+                        .iter()
+                        .any(|hint| lower.contains(hint))
+                        {
+                            interacted.store(true, Ordering::Relaxed);
+                        }
+                    }
                     return;
                 }
+                interacted.store(true, Ordering::Relaxed);
                 match event {
                     StderrLine::Ignore => {}
                     StderrLine::AuthUrl(url) => shared.auth_required(Some(url), None),
@@ -264,7 +395,7 @@ impl AcpEngineFactory {
             set_env(crate::mcp::BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone());
             set_env(
                 crate::mcp::BRIDGE_AUTHORIZATION_ENV,
-                crate::mcp::authorization(&spec),
+                crate::mcp::authorization(spec),
             );
             if let Some(bridge) = self.mcp_bridge.as_ref()
                 && bridge.args.is_empty()
@@ -282,6 +413,20 @@ impl AcpEngineFactory {
         {
             return Err(StartFailure::new(refused(), None, events_rx));
         }
+        // Check ambiguous names (notably Cursor's agent) before exposing provider credentials.
+        if let Err(error) =
+            tokio::time::timeout_at(deadline, flavor.check_candidate(&launch.program, spec))
+                .await
+                .map_err(|_| EngineError::StartFailed("ACP program check timed out".into()))?
+        {
+            let skip = matches!(error, EngineError::Unavailable(_));
+            let mut failure = StartFailure::from(error);
+            failure.try_next_program = skip;
+            return Err(failure);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(EngineError::StartFailed("ACP initialize timed out".into()).into());
+        }
         // PERF-P1-07: a session's agent gets its own memory-limited scope; probes, text
         // generation and sign-in stay where the host is.
         if !self.probe && !self.text_generation && self.sign_in.is_none() {
@@ -291,7 +436,11 @@ impl AcpEngineFactory {
             ChildProcess::spawn_with_stderr_and_secrets(&launch, Some(stderr_hook), extra_secrets)
                 .map_err(|e| {
                     let homes = crate::stderr::home_directories();
-                    EngineError::Unavailable(launch.spawn_error_message(&e, &homes))
+                    let mut failure = StartFailure::from(EngineError::Unavailable(
+                        launch.spawn_error_message(&e, &homes),
+                    ));
+                    failure.try_next_program = true;
+                    failure
                 })?;
         // Commands the agent runs through terminal/create share its scope and budget, once the
         // agent is placed (in the background; the start does not wait for it).
@@ -327,10 +476,12 @@ impl AcpEngineFactory {
         ));
         let outgoing = crate::send_gate::sink(writer_tx, Arc::clone(&shared.gated));
         let incoming = {
+            let interacted = Arc::clone(&interacted);
             let weak = Arc::downgrade(&shared);
             let flavor = Arc::clone(&flavor);
             let reader = tokio::io::BufReader::new(stdout);
             futures::stream::unfold(reader, move |mut reader| {
+                let interacted = Arc::clone(&interacted);
                 let weak = weak.clone();
                 let flavor = Arc::clone(&flavor);
                 async move {
@@ -352,6 +503,7 @@ impl AcpEngineFactory {
                         if line.trim().is_empty() {
                             continue;
                         }
+                        interacted.store(true, Ordering::Relaxed);
                         match flavor.stdout_line(&line) {
                             StdoutLine::Json => {
                                 if line.trim_start().starts_with('{') {
@@ -477,6 +629,45 @@ impl AcpEngineFactory {
                 shared.teardown_done.send_replace(true);
             }
         });
+        let classify = |mut failure: StartFailure| {
+            if shared.init.get().is_some() || tokio::time::Instant::now() >= deadline {
+                failure.retryable = false;
+                return failure;
+            }
+            if interacted.load(Ordering::Relaxed)
+                || !shared
+                    .transport_failure
+                    .lock()
+                    .is_ok_and(|failure| failure.is_none())
+                || !shared
+                    .killer
+                    .get()
+                    .is_some_and(|child| child.exited_before_signal())
+            {
+                return failure;
+            }
+            failure.try_next_program = true;
+            // Do not append a failed PATH shim's stderr to the surfaced error. For
+            // explicit agents retain the existing non-Node exit diagnostics.
+            let cause = goat2_engine_api::cli::node_startup_cause(
+                &shared.last_stderr.lock().unwrap_or_else(|e| e.into_inner()),
+            );
+            if search_path || cause.is_some() {
+                let status = shared
+                    .last_exit
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .unwrap_or_default();
+                let mut message = format!("agent exited before initialize completed ({status})");
+                if let Some(cause) = cause {
+                    message.push('\n');
+                    message.push_str(&cause);
+                }
+                failure.error = EngineError::StartFailed(message);
+            }
+            failure
+        };
         let conn = match conn_rx.await {
             Ok(conn) => conn,
             Err(_) => {
@@ -494,7 +685,7 @@ impl AcpEngineFactory {
                 } else {
                     format!("{detail}\n{tail}")
                 };
-                return Err(StartFailure::new(
+                let failure = StartFailure::new(
                     EngineError::StartFailed(crate::stderr::redact_extra_secrets(
                         &message,
                         &shared.extra_secrets,
@@ -502,12 +693,13 @@ impl AcpEngineFactory {
                     None,
                     events_rx,
                 )
-                .retryable(true));
+                .retryable(true);
+                return Err(classify(failure));
             }
         };
         let _ = shared.conn.set(conn);
 
-        match self.handshake(&shared, &spec).await {
+        match self.handshake(&shared, spec, deadline).await {
             Ok(engine_ref) => Ok(StartedAcp {
                 session: AcpSession {
                     shared: Arc::clone(&shared),
@@ -517,11 +709,14 @@ impl AcpEngineFactory {
             }),
             Err(failure) => {
                 shared.stop("start failed".into()).await;
-                Err(
-                    StartFailure::new(failure.error, shared.init.get().cloned(), events_rx)
-                        .retryable(failure.retryable),
-                )
+                let start = StartFailure::new(failure.error, shared.init.get().cloned(), events_rx)
+                    .retryable(failure.retryable);
+                Err(classify(start))
             }
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "startup_path_tests.rs"]
+mod startup_path_tests;

@@ -53,6 +53,9 @@ use agents::kimi::KimiOutcomeWatch;
 pub struct RegistryAgentFlavor {
     pub agent_id: String,
     pub command: LaunchCommand,
+    /// The catalog retains the absolute inspection result in `command`. A configured
+    /// bare name must still be looked up on the final per-instance child PATH.
+    path_command: Option<std::path::PathBuf>,
     /// Local commands are identified by their executable name in v1.
     pub local: bool,
     /// v1 settings `authMethodId` (`adapter.ts:185`): the method to sign in with on -32000.
@@ -68,6 +71,7 @@ impl RegistryAgentFlavor {
         Self {
             agent_id: agent_id.into(),
             command,
+            path_command: None,
             local,
             auth_method_id: None,
             custom_models: Vec::new(),
@@ -135,6 +139,9 @@ impl AcpFlavor for RegistryAgentFlavor {
     }
     fn launch(&self, _spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mut command = self.command.clone();
+        if let Some(name) = &self.path_command {
+            command.program = name.clone();
+        }
         // v1 sessionEnvironmentKey.ts:13-22: claude-agent-acp runs its v2 protocol unless told not to.
         // A command with its complete environment says alone whether the variable is set.
         let name = agents::claude::CLAUDE_AGENT_ACP_EXPERIMENTAL_V2;

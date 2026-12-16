@@ -2,7 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use goat2_engine_api::{EngineError, LaunchSpec, agent_memory_limit::MemoryLimit};
+use goat2_engine_api::{EngineError, agent_memory_limit::MemoryLimit};
 use regex::Regex;
 
 use crate::{
@@ -10,7 +10,6 @@ use crate::{
         http::{Http, Request},
         server::{
             DEFAULT_STARTUP_TIMEOUT, ExternalHandle, OwnedLaunch, SharedServer, launch_owned,
-            random_password,
         },
     },
     seam::ExternalServer,
@@ -39,50 +38,51 @@ fn directory_header(value: &str) -> String {
 /// Port of `apps/engine-helper/src/engines/opencode/runtime.ts:74-239`.
 pub(crate) async fn open(
     cwd: PathBuf,
-    launch: Option<LaunchSpec>,
+    launch: Option<crate::select::Cli>,
     external: Option<ExternalServer>,
     skill_dirs: &[String],
     memory_limit: MemoryLimit,
 ) -> Result<V1Server, EngineError> {
-    let server: SharedServer = if let Some(target) =
-        external.filter(|target| !target.url.trim().is_empty())
-    {
-        let url = target.url.trim();
-        Http::new(url, None).map_err(|error| EngineError::StartFailed(error.to_string()))?;
-        Arc::new(ExternalHandle::new(url, target.password))
-    } else {
-        let from_launch = |key: &str| launch.as_ref().and_then(|spec| spec.env.get(key)).cloned();
-        let inherited_password = std::env::var("OPENCODE_SERVER_PASSWORD").ok();
-        let password = from_launch("OPENCODE_SERVER_PASSWORD")
-            .or(inherited_password)
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(random_password);
-        let config = from_launch("OPENCODE_CONFIG_CONTENT");
-        let inherited_config = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
-        let content = super::config::resolve_config_content(
-            config.as_deref(),
-            inherited_config.as_deref(),
-            skill_dirs,
-        );
-        let options = OwnedLaunch {
-            cwd: cwd.clone(),
-            launch,
-            env_remove: vec![],
-            env_set: vec![
-                ("OPENCODE_SERVER_PASSWORD".into(), password.clone()),
-                ("OPENCODE_CONFIG_CONTENT".into(), content),
-            ],
-            password,
-            strict_announcement: true,
-            startup_timeout: DEFAULT_STARTUP_TIMEOUT,
-            memory_limit,
+    let server: SharedServer =
+        if let Some(target) = external.filter(|target| !target.url.trim().is_empty()) {
+            let url = target.url.trim();
+            Http::new(url, None).map_err(|error| EngineError::StartFailed(error.to_string()))?;
+            Arc::new(ExternalHandle::new(url, target.password))
+        } else {
+            let from_launch = |key: &str| {
+                launch
+                    .as_ref()
+                    .and_then(|cli| cli.spec.env.get(key))
+                    .cloned()
+            };
+            let inherited_password = std::env::var("OPENCODE_SERVER_PASSWORD").ok();
+            let password = from_launch("OPENCODE_SERVER_PASSWORD")
+                .or(inherited_password)
+                .filter(|value| !value.is_empty());
+            let config = from_launch("OPENCODE_CONFIG_CONTENT");
+            let inherited_config = std::env::var("OPENCODE_CONFIG_CONTENT").ok();
+            let content = super::config::resolve_config_content(
+                config.as_deref(),
+                inherited_config.as_deref(),
+                skill_dirs,
+            );
+            let options = OwnedLaunch {
+                cwd: cwd.clone(),
+                launch,
+                env_remove: vec![],
+                env_set: vec![("OPENCODE_CONFIG_CONTENT".into(), content)],
+                password,
+                password_env: "OPENCODE_SERVER_PASSWORD",
+                strict_announcement: true,
+                startup_timeout: DEFAULT_STARTUP_TIMEOUT,
+                memory_limit,
+            };
+            Arc::new(
+                launch_owned(options)
+                    .await
+                    .map_err(|error| EngineError::StartFailed(error.to_string()))?,
+            )
         };
-        Arc::new(
-            launch_owned(options)
-                .await
-                .map_err(|error| EngineError::StartFailed(error.to_string()))?,
-        )
-    };
     let result = async {
         let http = Http::new(server.url(), Some(server.password()))
             .and_then(|http| {

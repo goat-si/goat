@@ -639,6 +639,15 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// The command line for this thread's runtime mode. `SessionSpec.launch` overrides are applied
     /// by the driver afterwards (binary replaces the program, args replace, env adds).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError>;
+    /// Check the identity of a candidate before it receives the session environment.
+    /// Flavors with a shared executable name can reject a collision as unavailable.
+    fn check_candidate<'a>(
+        &'a self,
+        _program: &'a std::path::Path,
+        _spec: &'a SessionSpec,
+    ) -> BoxFuture<'a, Result<(), EngineError>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Adjust the final command once `SessionSpec.launch` (or a probe's launch settings) has been
     /// merged in. Grok fills a blank merged `XAI_API_KEY` from the stored key here (v1
     /// `applyStoredGrokApiKey` on the merged environment, provider-grok auth.ts:57-64).

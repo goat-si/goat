@@ -210,9 +210,15 @@ pub(crate) async fn verify_cursor_status_with_timeout(
 }
 
 async fn verify_cursor_status(target: &ProviderTarget, candidate_api_key: Option<&str>) -> bool {
+    let deadline = tokio::time::Instant::now() + STATUS_VERIFY_TIMEOUT;
+    let Ok(pinned) = crate::selection::for_action(target).await else {
+        return false;
+    };
+    let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+        return false;
+    };
     matches!(
-        verify_cursor_status_with_timeout(target, candidate_api_key, STATUS_VERIFY_TIMEOUT, None)
-            .await,
+        verify_cursor_status_with_timeout(&pinned, candidate_api_key, remaining, None).await,
         VerifyOutcome::Authenticated
     )
 }
@@ -261,6 +267,9 @@ impl CursorAuth {
         if let Some(old) = active.remove(&instance) {
             stop_flow(old).await;
         }
+        // A successful login must be verified by this same executable.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let target = &crate::selection::for_action(target).await?;
         let mut launch =
             crate::args::instance_command(target, "login").map_err(EngineError::StartFailed)?;
         launch.env_set.push(("NO_OPEN_BROWSER".into(), "1".into()));
@@ -271,7 +280,7 @@ impl CursorAuth {
             EngineError::StartFailed("Could not read Cursor sign-in output.".into())
         })?;
         let mut lines = BufReader::new(stdout).lines();
-        let url = tokio::time::timeout(Duration::from_secs(30), async {
+        let url = tokio::time::timeout_at(deadline, async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Some(start) = line.find("https://") {
                     let candidate = line[start..]
@@ -812,8 +821,10 @@ impl CursorAuth {
                 EngineError::Transport("Could not clear the Cursor sign-in. Try again.".into())
             })?;
         }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let pinned = crate::selection::for_action(target).await?;
         let launch =
-            crate::args::instance_command(target, "logout").map_err(EngineError::StartFailed)?;
+            crate::args::instance_command(&pinned, "logout").map_err(EngineError::StartFailed)?;
         let mut child = ChildProcess::spawn(&launch)
             .map_err(|_| EngineError::StartFailed("Could not start Cursor sign-out.".into()))?;
         let stdout = child.take_stdout();
@@ -822,7 +833,7 @@ impl CursorAuth {
                 let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
             }
         });
-        let result = tokio::time::timeout(Duration::from_secs(30), child.wait()).await;
+        let result = tokio::time::timeout_at(deadline, child.wait()).await;
         if result.is_err() {
             child.kill_group();
             let _ = child.wait().await;

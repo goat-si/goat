@@ -28,7 +28,7 @@ use goat2_contracts::{
     ThreadId, ThreadTokenUsageSnapshot, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineError, Instructions, LaunchSpec, McpEndpoint, RequestAnswer, ResolvedExternalMcpServer,
+    EngineError, Instructions, McpEndpoint, RequestAnswer, ResolvedExternalMcpServer,
     SessionSkills, SteerResult, SteerStatus, TurnOutcome, TurnStartResult,
 };
 use goat2_engine_sdk::catalog::ProbeCatalogUpdate;
@@ -97,7 +97,7 @@ pub(crate) struct StartParams {
     pub mcp: McpEndpoint,
     pub instructions: Option<Instructions>,
     /// Binary, args and env (skills runtime env already merged as the helper got it).
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<crate::select::Cli>,
     pub external_mcp_servers: Vec<ResolvedExternalMcpServer>,
     pub native_subagent_limit: Option<u32>,
     pub skills: SessionSkills,
@@ -126,7 +126,7 @@ pub(crate) struct ProbeParams {
     pub instance_id: String,
     /// None = the machine lists; Some = that folder's skills and commands.
     pub cwd: Option<PathBuf>,
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<crate::select::Cli>,
     pub external: Option<ExternalServer>,
 }
 
@@ -137,7 +137,7 @@ pub(crate) struct TextParams {
     pub reasoning_effort: Option<String>,
     pub prompt: String,
     pub timeout: std::time::Duration,
-    pub launch: Option<LaunchSpec>,
+    pub launch: Option<crate::select::Cli>,
     pub instance_id: String,
     pub external: Option<ExternalServer>,
 }

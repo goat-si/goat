@@ -96,7 +96,7 @@ fn start_params_follow_the_helper_initialize_rules() {
         .map(|s| s.name.as_str())
         .collect();
     assert_eq!(names, ["docs"], "the reserved goat name is never forwarded");
-    let launch = params.launch.clone().unwrap();
+    let launch = params.launch.clone().unwrap().spec;
     assert_eq!(
         launch.env["GOAT_BROWSER_TOOLS"], "instance",
         "the instance env wins"
@@ -276,9 +276,10 @@ mod cli {
                 binary: Some(fake(dir.path(), line)),
                 ..LaunchSpec::default()
             };
-            let probed = OpencodeFactory::generation(Some(&launch), Some(dir.path()), None)
-                .await
-                .unwrap();
+            let probed =
+                OpencodeFactory::generation(&mut Some(launch.into()), Some(dir.path()), None)
+                    .await
+                    .unwrap();
             assert_eq!(probed.generation, expected, "{line}");
         }
         let launch = LaunchSpec {
@@ -286,7 +287,7 @@ mod cli {
             ..LaunchSpec::default()
         };
         assert!(
-            OpencodeFactory::generation(Some(&launch), Some(dir.path()), None)
+            OpencodeFactory::generation(&mut Some(launch.into()), Some(dir.path()), None)
                 .await
                 .is_err()
         );
@@ -341,4 +342,165 @@ async fn an_external_server_that_rejects_the_password_probes_unauthenticated_wit
         goat2_engine_sdk::capabilities::opencode(),
         "a failed probe keeps the static flags"
     );
+}
+
+#[cfg(unix)]
+mod cli_path {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn install(root: &Path, name: &str, body: &str) -> PathBuf {
+        let dir = root.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("opencode");
+        std::fs::write(&path, body).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn launch(root: &Path, names: &[&str]) -> LaunchSpec {
+        let path = std::env::join_paths(names.iter().map(|name| root.join(name))).unwrap();
+        LaunchSpec {
+            args: vec!["--custom".into()],
+            env: [
+                ("PATH".into(), path.into_string().unwrap()),
+                (
+                    "XDG_CACHE_HOME".into(),
+                    root.join("cache").display().to_string(),
+                ),
+                ("OPENCODE_MODELS_PATH".into(), String::new()),
+                ("OPENCODE_MODELS_URL".into(), String::new()),
+                ("OPENCODE_DISABLE_MODELS_FETCH".into(), String::new()),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    async fn check(root: &Path, launch: LaunchSpec) -> ProviderProbeResult {
+        OpencodeFactory::new()
+            .probe_instance_with_catalog(&target(None, None, Some(launch)), Some(root))
+            .await
+            .unwrap()
+            .0
+            .probe
+    }
+
+    const BROKEN: &str = r#"#!/bin/sh
+echo broken >> calls
+echo "Error: Cannot find module 'private-input' secret-suffix" >&2
+echo "Node.js v22.2.0" >&2
+exit 1
+"#;
+
+    #[tokio::test]
+    async fn version_pins_the_catalog_and_server_to_the_same_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(root, "missing", "#!/missing/opencode-interpreter\n");
+        let broken = install(root, "broken", BROKEN);
+        std::fs::create_dir(root.join("alias")).unwrap();
+        std::os::unix::fs::symlink(broken, root.join("alias/opencode")).unwrap();
+        install(
+            root,
+            "working",
+            r#"#!/bin/sh
+if [ "$1" = --version ] && [ "$#" -eq 1 ]; then echo version >> calls; echo 1.2.3; exit; fi
+[ "$1" = --custom ] || exit 2
+case "$2" in
+models) [ "$3" = --refresh ] && echo refresh >> calls ;;
+serve) echo serve >> calls; exit 3 ;;
+esac
+"#,
+        );
+        let probe = check(
+            root,
+            launch(root, &["missing", "broken", "alias", "working"]),
+        )
+        .await;
+        assert_eq!(probe.version.as_deref(), Some("1.2.3"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "broken\nversion\nrefresh\nserve\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_version_failure_keeps_only_a_safe_node_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut spec = launch(root, &["other"]);
+        spec.binary = Some(install(root, "pinned", BROKEN));
+        install(
+            root,
+            "other",
+            "#!/bin/sh\necho wrong >> calls\necho 2.0.3\n",
+        );
+        let probe = check(root, spec).await;
+        assert!(probe.installed);
+        let message = probe.message.unwrap();
+        assert!(message.contains("Cannot find module"));
+        assert!(!message.contains("private-input") && !message.contains("secret-suffix"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "broken\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn version_auth_failure_stops_before_the_next_candidate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(
+            root,
+            "one",
+            "#!/bin/sh\necho first >> calls; echo 'Unauthorized' >&2; exit 1\n",
+        );
+        install(root, "two", "#!/bin/sh\necho unexpected >> calls; exit 1\n");
+        let probe = check(root, launch(root, &["one", "two"])).await;
+        assert_eq!(probe.status, ServerProviderState::Error);
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "first\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn serve_death_selects_a_later_cli_and_preserves_safe_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        install(
+            root,
+            "first",
+            r#"#!/bin/sh
+case "$*" in
+--version) echo 2.0.3 ;;
+"--custom serve "*) echo first >> calls; exit 1 ;;
+esac
+"#,
+        );
+        install(
+            root,
+            "second",
+            r#"#!/bin/sh
+case "$*" in
+--version) echo checked >> calls; echo 2.0.4 ;;
+"--custom serve "*) echo second >> calls; echo "Error: Cannot find package 'private-input'" >&2; exit 1 ;;
+esac
+"#,
+        );
+        let mut session = spec(&root.to_string_lossy());
+        session.instance = Some(target(None, None, Some(launch(root, &["first", "second"]))));
+        let error = OpencodeFactory::new()
+            .start(session)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            std::fs::read_to_string(root.join("calls")).unwrap(),
+            "first\nchecked\nsecond\n"
+        );
+        assert!(error.contains("Cannot find package"));
+        assert!(!error.contains("private-input"));
+    }
 }

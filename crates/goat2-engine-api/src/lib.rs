@@ -10,6 +10,7 @@
 
 pub mod agent_memory_limit;
 pub mod brain_deadline;
+pub mod cli;
 #[cfg(windows)]
 pub mod conpty;
 pub mod fs_gate;
@@ -40,6 +41,7 @@ pub mod windows_job;
 pub mod windows_junction;
 #[cfg(windows)]
 pub mod windows_process;
+pub mod windows_shim;
 
 pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
 pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};

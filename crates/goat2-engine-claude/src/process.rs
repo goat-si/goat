@@ -95,22 +95,21 @@ impl Launch {
         self
     }
 
-    /// The `PATH` the child will see: `env_set`'s, else the inherited one unless it is removed
-    /// (None: no `PATH`, which `execvp` searches as `/usr/bin:/bin`).
-    fn child_path(&self) -> Option<OsString> {
-        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| name == "PATH") {
+    /// Effective PATH or PATHEXT, respecting removals and Windows key casing.
+    fn child_env(&self, key: &str) -> Option<OsString> {
+        let matches = |name: &OsString| {
+            name.to_str()
+                .is_some_and(|name| goat2_engine_api::process::env_name_matches(name, key))
+        };
+        if let Some((_, value)) = self.env_set.iter().rev().find(|(name, _)| matches(name)) {
             return Some(value.clone());
         }
-        let removed = self.env_remove.iter().any(|name| name == "PATH")
+        let removed = self.env_remove.iter().any(matches)
             || self
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| "PATH".starts_with(prefix.as_str()));
-        if removed {
-            None
-        } else {
-            std::env::var_os("PATH")
-        }
+                .any(|prefix| goat2_engine_api::process::env_prefix_matches(key, prefix));
+        if removed { None } else { std::env::var_os(key) }
     }
 
     /// The host's own agent identity and runtime wiring must not leak into a Claude child.
@@ -196,9 +195,10 @@ impl ChildProcess {
     /// Start the child with piped stdio in a new process group, `nice` lower than the host.
     pub fn spawn(launch: &Launch) -> io::Result<Self> {
         goat2_engine_api::process::check_working_folder(launch.cwd.as_deref())?;
-        let program = resolve_program(
+        let (program, prefix) = command_parts(
             &launch.program,
-            launch.child_path().as_deref(),
+            launch.child_env("PATH").as_deref(),
+            launch.child_env("PATHEXT").as_deref(),
             launch.cwd.as_deref(),
         )?;
         // No Node inspector in a child (goat2_engine_api::node_inspector).
@@ -212,6 +212,7 @@ impl ChildProcess {
         let mut command = Command::new(&program);
         goat2_engine_api::spawn_guard::NoConsoleWindow::no_console_window(&mut command);
         command
+            .args(prefix)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

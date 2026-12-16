@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 
 use super::launch::{MuseLaunch, ServeMode, spawn_and_initialize};
-use crate::process::ChildProcess;
+use crate::process::{ChildProcess, Launch};
 
 const VERSION_LIMIT: usize = 65536;
 
@@ -47,22 +47,106 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
         catalog_fetched_at: None,
         message: None,
     };
-    let mut child = match ChildProcess::spawn(&launch.command(None, &["--version"])) {
-        Ok(child) => child,
-        Err(error) => {
-            result.installed = error.kind() != std::io::ErrorKind::NotFound;
-            result.message = Some(
-                if result.installed {
-                    "Muse CLI version check failed"
-                } else {
-                    "Muse CLI was not found"
-                }
-                .into(),
-            );
+    let mut command = launch.command(None, &["--version"]);
+    goat2_engine_api::cli::scrub_probe_credentials(&mut command.env_set, &mut command.env_remove);
+    let mut candidates = command.cli_candidates().peekable();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(16);
+    let host = loop {
+        let Some(program) = candidates.next() else {
+            result.message = Some("Muse CLI was not found".into());
             return result;
+        };
+        command.program = program.clone();
+        result.version = None;
+        result.binary_path = program.to_str().map(str::to_owned);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        result.version = match check_version(&command, remaining.min(Duration::from_secs(8))).await
+        {
+            Ok(version) => version,
+            Err(error)
+                if matches!(error, VersionError::NotFound | VersionError::Failed(_))
+                    && candidates.peek().is_some() =>
+            {
+                continue;
+            }
+            Err(error) => {
+                result.installed = !matches!(error, VersionError::NotFound);
+                result.message = Some(match error {
+                    VersionError::NotFound => "Muse CLI was not found".into(),
+                    VersionError::Failed(Some(cause)) => {
+                        format!("Muse CLI version check failed: {cause}")
+                    }
+                    _ => "Muse CLI version check failed".into(),
+                });
+                return result;
+            }
+        };
+        result.installed = true;
+        let mut pinned = launch.clone();
+        pinned.binary = Some(program);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match spawn_and_initialize(
+            &pinned,
+            ServeMode::ReadOnly {
+                session_logging: false,
+            },
+            MemoryLimit::default(),
+            remaining.min(Duration::from_secs(8)),
+        )
+        .await
+        {
+            Ok(host) => break host,
+            Err(error) if error.can_try_next() && candidates.peek().is_some() => continue,
+            Err(error) => {
+                result.message = Some(match error.startup_cause() {
+                    Some(cause) => format!("Muse SDK could not read the model catalog: {cause}"),
+                    None => "Muse SDK could not read the model catalog".into(),
+                });
+                return result;
+            }
         }
     };
-    result.installed = true;
+    let catalog = host
+        .client
+        .request("model/list", Some(json!({})), Duration::from_secs(4))
+        .await;
+    host.close().await;
+    match catalog.ok().and_then(|value| models(&value)) {
+        Some(models) => {
+            result.status = if models.is_empty() {
+                result.message = Some("Muse returned no models".into());
+                ServerProviderState::Warning
+            } else {
+                ServerProviderState::Ready
+            };
+            result.models = models;
+        }
+        None => result.message = Some("Muse SDK could not read the model catalog".into()),
+    }
+    result
+}
+
+enum VersionError {
+    NotFound,
+    Authentication,
+    Failed(Option<String>),
+    Timeout,
+}
+
+async fn check_version(
+    command: &Launch,
+    timeout: Duration,
+) -> Result<Option<String>, VersionError> {
+    if timeout.is_zero() {
+        return Err(VersionError::Timeout);
+    }
+    let mut child = ChildProcess::spawn(command).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            VersionError::NotFound
+        } else {
+            VersionError::Failed(None)
+        }
+    })?;
     drop(child.take_stdin());
     let stdout = child.take_stdout();
     let run = async {
@@ -86,52 +170,23 @@ pub(crate) async fn probe(launch: &MuseLaunch) -> ProviderProbeResult {
         let (out, status) = tokio::join!(read, child.wait());
         Ok::<_, std::io::Error>((out?, status?))
     };
-    let completed = tokio::time::timeout(Duration::from_secs(8), run).await;
+    let completed = tokio::time::timeout(timeout, run).await;
     child.shutdown().await;
-    let (stdout, status) = match completed {
-        Ok(Ok(pair)) if pair.1.success() => pair,
-        _ => {
-            result.message = Some("Muse CLI version check failed".into());
-            return result;
+    match completed {
+        Ok(Ok((stdout, status))) if status.success() => Ok(version(&String::from_utf8_lossy(
+            &stdout,
+        ))
+        .or_else(|| version(&child.stderr_tail()))),
+        Err(_) => Err(VersionError::Timeout),
+        _ if super::failure::failure_category(None, None, &child.stderr_tail())
+            == Some(super::failure::FailureCategory::Auth) =>
+        {
+            Err(VersionError::Authentication)
         }
-    };
-    let _ = status;
-    result.version =
-        version(&String::from_utf8_lossy(&stdout)).or_else(|| version(&child.stderr_tail()));
-    let host = match spawn_and_initialize(
-        launch,
-        ServeMode::ReadOnly {
-            session_logging: false,
-        },
-        MemoryLimit::default(),
-        Duration::from_secs(8),
-    )
-    .await
-    {
-        Ok(host) => host,
-        Err(_) => {
-            result.message = Some("Muse SDK could not read the model catalog".into());
-            return result;
-        }
-    };
-    let catalog = host
-        .client
-        .request("model/list", Some(json!({})), Duration::from_secs(4))
-        .await;
-    host.close().await;
-    match catalog.ok().and_then(|value| models(&value)) {
-        Some(models) => {
-            result.status = if models.is_empty() {
-                result.message = Some("Muse returned no models".into());
-                ServerProviderState::Warning
-            } else {
-                ServerProviderState::Ready
-            };
-            result.models = models;
-        }
-        None => result.message = Some("Muse SDK could not read the model catalog".into()),
+        _ => Err(VersionError::Failed(
+            goat2_engine_api::cli::node_startup_cause(&child.stderr_tail()),
+        )),
     }
-    result
 }
 
 fn version(text: &str) -> Option<String> {
@@ -400,3 +455,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "cli_path_tests.rs"]
+mod cli_path_tests;

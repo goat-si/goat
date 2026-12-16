@@ -18,18 +18,14 @@ pub fn parse_version(output: &str) -> Option<String> {
     output.split_whitespace().find_map(|token| {
         let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
         let version = token.strip_prefix('v').unwrap_or(token);
-        let mut parts = version.split('.');
-        let major = parts.next()?;
-        let minor = parts.next()?;
-        if !major.is_empty()
-            && !minor.is_empty()
-            && major.bytes().all(|b| b.is_ascii_digit())
-            && minor.bytes().all(|b| b.is_ascii_digit())
-        {
-            Some(version.to_owned())
-        } else {
-            None
-        }
+        // A version is exposed in provider metadata. Never include an arbitrary
+        // suffix from a launcher diagnostic, even after a valid major.minor.
+        let dotted = version.len() <= 64
+            && version.contains('.')
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+        (dotted || goat2_engine_api::cli::is_cursor_version(version)).then(|| version.to_owned())
     })
 }
 
@@ -108,7 +104,6 @@ const MAX_OUTPUT: u64 = 1024 * 1024;
 const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install it from Settings > Providers or with Cursor's installer: https://cursor.com/cli";
 #[cfg(not(unix))]
 const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install it with Cursor's installer: https://cursor.com/cli";
-const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 const SIGN_IN_MESSAGE: &str = "Sign in with Cursor or add CURSOR_API_KEY in provider settings.";
@@ -119,29 +114,29 @@ pub const GROK_MESSAGE: &str =
 /// (one canonical path or SHA-256, crate::unified). Read after "Cursor can't start:" in the app.
 pub const UNIFIED_GROK_MESSAGE: &str = "The Cursor program is unified with Grok Build (the same binary as grok on this machine). Use the Grok Build provider, or install the standalone Cursor CLI (cursor-agent) for Cursor.";
 
-/// Run a short CLI command to its end: whether it exited 0, and its stdout (bounded). The process
+/// Run a short CLI command to its end: exit success and bounded stdout and stderr. The process
 /// group is ended when it runs over `timeout`; a spawn error comes back as it is (NotFound means
 /// not installed).
-pub(crate) async fn run(launch: &Launch, timeout: Duration) -> io::Result<(bool, String)> {
+pub(crate) async fn run(launch: &Launch, timeout: Duration) -> io::Result<(bool, String, String)> {
     let mut child = ChildProcess::spawn(launch)?;
     drop(child.take_stdin());
     let Some(stdout) = child.take_stdout() else {
         child.terminate_group().await;
         return Err(io::Error::other("stdout unavailable"));
     };
-    let read = async {
-        let mut bytes = Vec::new();
-        stdout
-            .take(MAX_OUTPUT)
-            .read_to_end(&mut bytes)
-            .await
-            .map(|_| bytes)
+    let mut bytes = Vec::new();
+    let read_and_wait = async {
+        stdout.take(MAX_OUTPUT).read_to_end(&mut bytes).await?;
+        child.wait().await
     };
-    match tokio::time::timeout(timeout, read).await {
-        Ok(Ok(bytes)) => {
-            let summary = child.shutdown().await;
-            let ok = summary.status.is_some_and(|status| status.success());
-            Ok((ok, String::from_utf8_lossy(&bytes).into_owned()))
+    match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok(Ok(status)) => {
+            child.shutdown().await;
+            Ok((
+                status.success(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+                child.stderr_tail(),
+            ))
         }
         Ok(Err(error)) => {
             child.terminate_group().await;
@@ -180,18 +175,18 @@ struct Outcome {
     status: ServerProviderState,
     auth: ServerProviderAuth,
     models: Vec<ServerProviderModel>,
-    message: Option<&'static str>,
+    message: Option<String>,
 }
 
 impl Outcome {
-    fn failed(installed: bool, version: Option<String>, message: &'static str) -> Self {
+    fn failed(installed: bool, version: Option<String>, message: impl Into<String>) -> Self {
         Self {
             installed,
             version,
             status: ServerProviderState::Error,
             auth: auth(ServerProviderAuthStatus::Unknown),
             models: Vec::new(),
-            message: Some(message),
+            message: Some(message.into()),
         }
     }
 
@@ -210,7 +205,7 @@ impl Outcome {
             slash_commands: None,
             skills: None,
             checked_at,
-            message: self.message.map(str::to_owned),
+            message: self.message,
         }
     }
 }
@@ -291,40 +286,39 @@ fn scoped_status(
 }
 
 async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Path>) -> Outcome {
-    let scope = crate::stored_sign_in::Scope::from_env(target, data_dir);
-    let command = |name: &str| instance_command(target, name);
-    let (version_launch, status_launch, models_launch) = match (
-        command("--version"),
-        command("status"),
-        command("--list-models"),
-    ) {
-        (Ok(version), Ok(status), Ok(models)) => {
-            (version, scoped(status, &scope), scoped(models, &scope))
+    let (target, version) = match crate::selection::select(target).await {
+        Ok(selected) => selected,
+        Err(crate::selection::Failure::Launch(kind)) => return version_failure(kind),
+        Err(crate::selection::Failure::Authentication) => {
+            return Outcome::failed(true, None, crate::selection::VERSION_AUTH);
         }
-        _ => {
-            return Outcome::failed(
-                true,
-                None,
-                "Cursor's private config folder for this instance could not be prepared.",
-            );
+        Err(crate::selection::Failure::Rejected(message)) => {
+            return Outcome::failed(true, None, message);
+        }
+        Err(crate::selection::Failure::Grok { program, version }) => {
+            // Only hash a rejected Grok binary when no working candidate followed it.
+            let mut launch = crate::args::base_launch(target.launch.as_ref(), None);
+            launch.program = program;
+            let message = if crate::unified::launch_shares_grok_build_binary(&launch).await {
+                UNIFIED_GROK_MESSAGE
+            } else {
+                GROK_MESSAGE
+            };
+            return Outcome::failed(true, version, message);
         }
     };
-    let version_text = match run(&version_launch, VERSION_TIMEOUT).await {
-        Ok((_, text)) => text,
-        Err(error) => return version_failure(error.kind()),
+    let scope = crate::stored_sign_in::Scope::from_env(&target, data_dir);
+    let command = |name: &str| instance_command(&target, name).map(|launch| scoped(launch, &scope));
+    let (Ok(status_launch), Ok(models_launch)) = (command("status"), command("--list-models"))
+    else {
+        return Outcome::failed(
+            true,
+            version,
+            "Cursor's private config folder for this instance could not be prepared.",
+        );
     };
-    let version = parse_version(&version_text);
-    if version_text.to_ascii_lowercase().contains("grok") {
-        // The installer's unified binary behind cursor-agent and grok alike gets its own notice.
-        let message = if crate::unified::launch_shares_grok_build_binary(&version_launch).await {
-            UNIFIED_GROK_MESSAGE
-        } else {
-            GROK_MESSAGE
-        };
-        return Outcome::failed(true, version, message);
-    }
     let (status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
-        Ok((_, text)) => parse_status(&text),
+        Ok((_, text, _)) => parse_status(&text),
         Err(_) => (ServerProviderAuthStatus::Unknown, None),
     };
     let api_key = scope.api_key.is_some();
@@ -365,7 +359,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         account.can_logout = Some(!api_key);
     }
     let models = match run(&models_launch, MODELS_TIMEOUT).await {
-        Ok((true, text)) => parse_models(&text),
+        Ok((true, text, _)) => parse_models(&text),
         _ => Vec::new(),
     };
     let (status, message) = if models.is_empty() {
@@ -387,7 +381,7 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         status,
         auth: account,
         models,
-        message,
+        message: message.map(str::to_owned),
     }
 }
 

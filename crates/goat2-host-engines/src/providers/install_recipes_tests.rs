@@ -778,3 +778,57 @@ async fn a_removal_past_its_deadline_is_stopped_and_fails() {
     assert!(message.contains("did not finish"), "{message}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_path_rejects_collisions_and_failed_banners_for_both_cursor_aliases() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let recipe = recipe_for("cursor").unwrap();
+    for name in ["agent", "cursor-agent"] {
+        let mut dirs = Vec::new();
+        for (i, script) in [
+            "echo 'Grok 2.0.21'",
+            "echo 'Cursor Agent 1.0'; exit 1",
+            "echo 'Other 2.0'",
+            "echo 2026.12.04-abc1234",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let dir = temp.path().join(format!("{name}-{i}"));
+            std::fs::create_dir(&dir).unwrap();
+            let file = dir.join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            dirs.push(dir);
+        }
+        assert_eq!(find_installed(recipe, &dirs), Some(dirs[3].join(name)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_path_discovery_skips_broken_shadows_without_claiming_a_fresh_install() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dirs = ["bad", "linked", "good"].map(|name| root.path().join(name));
+    for dir in &dirs {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let recipe = recipe_for("pi").unwrap();
+    for (dir, script) in [
+        (&dirs[0], "echo 'Node.js v26.0.0' >&2\nexit 1"),
+        (&dirs[2], "echo 1.0.0 >&2"),
+    ] {
+        let file = dir.join("pi");
+        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink(dirs[0].join("pi"), dirs[1].join("pi")).unwrap();
+    assert_eq!(
+        installed_files(recipe, &dirs).next(),
+        Some(dirs[0].join("pi"))
+    );
+    assert_eq!(find_installed(recipe, &dirs), Some(dirs[2].join("pi")));
+}

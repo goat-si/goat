@@ -94,12 +94,16 @@ async fn cursor_agent_identical_to_grok_reports_the_unified_grok_build_notice() 
 #[cfg(unix)]
 #[tokio::test]
 async fn cursor_agent_and_grok_symlinked_to_one_binary_report_the_unified_notice() {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let machine = Machine::new();
-    symlink(FIXTURE, machine.bin().join("cursor-agent")).unwrap();
-    symlink(FIXTURE, machine.bin().join("grok")).unwrap();
-    let result = probe(&machine.target(None, true)).await;
+    // Identity checks intentionally cannot inherit FAKE_CURSOR_IDENTITY.
+    let unified = machine.bin().join("agent-host");
+    std::fs::write(&unified, "#!/bin/sh\necho 'grok 2026.12.01'\n").unwrap();
+    std::fs::set_permissions(&unified, std::fs::Permissions::from_mode(0o700)).unwrap();
+    symlink(&unified, machine.bin().join("cursor-agent")).unwrap();
+    symlink(&unified, machine.bin().join("grok")).unwrap();
+    let result = probe(&machine.target(None, false)).await;
     assert!(result.installed);
     assert_eq!(result.status, ServerProviderState::Error);
     assert_eq!(result.message.as_deref(), Some(UNIFIED_GROK_MESSAGE));

@@ -38,16 +38,11 @@ impl Terminal {
             conpty::set_env(&mut env, key, value);
         }
         conpty::drop_inspector_node_options(&mut env);
-        let path = env
-            .iter()
-            .rev()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .map(|(_, v)| OsString::from(v));
-        let program = crate::process::resolve_program(&launch.binary, path.as_deref(), None)?;
-        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let (program, mut leading) = crate::probe::command_parts(launch)?;
+        leading.extend(args.iter().map(OsString::from));
         conpty::Terminal::spawn(&conpty::Spawn {
             program: &program,
-            args: &args,
+            args: &leading,
             env: &env,
             cwd: None,
             cols: 80,
