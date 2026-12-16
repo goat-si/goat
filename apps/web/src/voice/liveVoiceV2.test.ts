@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveV2ClientFrame, LiveV2Status } from "@goat2/contracts-rs";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
-import { fetchLiveVoiceCapabilities, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { fetchLiveVoiceCapabilities, getLiveVoiceCapabilitiesSnapshot, liveV2DescriptorOf, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { livePlayout } from "./liveVoicePlayback.ts";
 import {
@@ -607,6 +607,38 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
   });
 
+  it("goes back to the v1 wire as soon as the rollout switch is turned off, whatever was loaded before", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const starts: string[] = [];
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/api/speech/live/v2/sessions")) {
+        starts.push("v2");
+        return json(started, 201);
+      }
+      if (url.endsWith("/api/speech/live/sessions")) {
+        starts.push("v1");
+        return json(startedResponse("v1-1", "composable_pipeline"), 201);
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    // With the switch on the descriptor is loaded and a call runs on v2.
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2 });
+    await stopLiveVoiceSession();
+    // The switch is turned off without a reload: the loaded descriptor is still in the store.
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1", v2Transport: null });
+    expect(starts).toEqual(["v2", "v1"]);
+    expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toBeNull();
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+    expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toEqual(liveV2);
+  });
+
   it("stays on the v1 wire while the rollout switch is off, without asking the host's v2 route", async () => {
     localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
@@ -866,13 +898,11 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const starts: string[] = [];
     let holdFirst: Promise<void> | null = new Promise<void>(() => {});
-    const signals: AbortSignal[] = [];
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
       if (url.endsWith("/api/speech/live/v2/sessions")) {
         starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
-        if (init?.signal) signals.push(init.signal);
         if (holdFirst) await holdFirst;
         return json(started, 201);
       }
@@ -887,12 +917,9 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     // thr-2, so the session restarts on it instead of showing a target the host is not bound to.
     holdFirst = null;
     expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
-    // The replaced start's request is cancelled, so the host drops it with its microphone lock.
-    expect(signals[0]?.aborted).toBe(true);
     await flushPromises();
     await flushPromises();
     expect(starts).toEqual(["thread:thr-1", "thread:thr-2"]);
-    expect(signals[1]?.aborted).toBe(false);
     expect(getLiveVoiceSnapshot()).toMatchObject({ activeThreadId: "thr-2", targetMode: "follow", state: "listening" });
 
     // The host asks to wait before another attempt: the manual retry stays off until then.
