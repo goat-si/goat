@@ -144,6 +144,11 @@ fn npm_for_prefix(
             "{name} is an npm package under {prefix}, but GOAT could not check that prefix's npm."
         ));
     };
+    if !npm.writable {
+        return Err(format!(
+            "{name} cannot write {prefix}; npm would fail with EACCES because the folders belong to another user (often root); update as that owner, for example with sudo and that npm, or reinstall under a prefix this user owns."
+        ));
+    }
     // OpenCodex (strict, no PATH npm) runs `npm` itself without GOAT's `--prefix`, so its prefix's
     // npm must also report that prefix.
     if npm.npm_present && !path_npm_ok && npm.reported_prefix != prefix {
