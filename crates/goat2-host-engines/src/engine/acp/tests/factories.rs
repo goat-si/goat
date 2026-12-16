@@ -141,6 +141,199 @@ async fn antigravity_factory_wires_all_four_auth_modes_and_dynamic_updates() {
 }
 
 #[cfg(unix)]
+fn omp_fixture(path: &Path, models: &[&str]) -> BTreeMap<String, String> {
+    let script = format!(
+        r##"#!/usr/bin/env python3
+import json, sys
+models = {models}
+model = models[0]
+def options():
+    choices = lambda xs: [dict(value=x, name=x) for x in xs]
+    high = 'claude-only' if model.startswith('anthropic/') else 'xhigh' if model.startswith('openai-codex/') else model
+    return [dict(id='mode', name='Mode', category='mode', type='select', currentValue='default', options=choices(['default', 'plan'])),
+            dict(id='model', name='Model', category='model', type='select', currentValue=model, options=choices(models)),
+            dict(id='thinking', name='Thinking', category='thought_level', type='select', currentValue='low', options=choices(['low', high]))]
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    method = msg.get('method')
+    if method == 'initialize': result = dict(protocolVersion=1, agentCapabilities={{}}, agentInfo=dict(name='fake', version='1'), authMethods=[])
+    elif method == 'session/new': result = dict(sessionId='s', configOptions=options())
+    elif method == 'session/set_config_option':
+        value = msg['params']['value']
+        with open({log:?}, 'a') as f: f.write(value + '\n')
+        if value == 'refused':
+            print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], error=dict(code=-32602, message='refused'))), flush=True)
+            continue
+        model = value
+        result = dict(configOptions=options())
+    elif method == 'session/delete': result = {{}}
+    else: continue
+    print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=result)), flush=True)
+"##,
+        log = path.with_file_name("writes").to_string_lossy(),
+        models = serde_json::json!(models)
+    );
+    write_test_script(path, &script);
+    BTreeMap::from([
+        ("source".into(), "local".into()),
+        ("commandPath".into(), path.to_string_lossy().into_owned()),
+    ])
+}
+
+#[cfg(unix)]
+fn omp_target(id: &str) -> ProviderTarget {
+    ProviderTarget {
+        instance_id: id.into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn omp_host_probe_discovers_model_specific_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = counting_source(dir.path(), serde_json::json!([]));
+    let slugs = [
+        "anthropic/claude-opus-5-5",
+        "openai-codex/gpt-6.3-astra",
+        "refused",
+    ];
+    let generic = omp_fixture(&dir.path().join("custom-agent"), &slugs);
+    let other = source
+        .factory_for_instance("generic", None, &generic)
+        .unwrap();
+    let row = other.probe_instance(&omp_target("generic")).await.unwrap();
+    assert_eq!(row.models.len(), 3);
+    assert!(
+        !dir.path().join("writes").exists(),
+        "generic agent must not switch models"
+    );
+
+    let config = omp_fixture(&dir.path().join("omp"), &slugs);
+    let engine = source
+        .factory_for_instance("test", Some("omp"), &config)
+        .unwrap();
+    let row = engine.probe_instance(&omp_target("test")).await.unwrap();
+    let models = serde_json::to_value(&row.models).unwrap();
+    let models = models.as_array().unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| m["slug"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "anthropic/claude-opus-5-5",
+            "openai-codex/gpt-6.3-astra",
+            "refused"
+        ]
+    );
+    let descriptors = |model: &serde_json::Value| {
+        model["capabilities"]["optionDescriptors"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let expected_mode = serde_json::json!({"type":"select", "id":"mode", "label":"Mode", "options":[{"id":"default", "label":"default"},{"id":"plan", "label":"plan"}], "currentValue":"default"});
+    let expected_thinking = |second| serde_json::json!({"type":"select", "id":"thinking", "label":"Thinking", "options":[{"id":"low", "label":"low"},{"id":second, "label":second}], "currentValue":"low", "role":"reasoning"});
+    assert_eq!(
+        descriptors(&models[0]),
+        vec![expected_mode.clone(), expected_thinking("claude-only")]
+    );
+    assert_eq!(
+        descriptors(&models[1]),
+        vec![expected_mode.clone(), expected_thinking("xhigh")]
+    );
+    assert_eq!(descriptors(&models[2]), vec![expected_mode]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("writes"))
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "openai-codex/gpt-6.3-astra",
+            "refused",
+            "anthropic/claude-opus-5-5"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn omp_host_probe_follow_up_is_isolated_and_stops_after_completion() {
+    use futures_util::{FutureExt, StreamExt};
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("writes");
+    let (source, _) = counting_source(dir.path(), serde_json::json!([]));
+    let models: Vec<_> = (0..51).map(|i| format!("model-{i}")).collect();
+    let slugs: Vec<_> = models.iter().map(String::as_str).collect();
+    let config = omp_fixture(&dir.path().join("omp"), &slugs);
+    let engine = source
+        .factory_for_instance("a", Some("omp"), &config)
+        .unwrap();
+    let other = source
+        .factory_for_instance("b", Some("omp"), &config)
+        .unwrap();
+    let mut events = std::pin::pin!(
+        source
+            .probe_changes()
+            .filter(|id| futures_util::future::ready(id == "a" || id == "b"))
+    );
+    let mut next = || events.next().now_or_never().flatten();
+
+    let target = omp_target("a");
+    let mut row = engine.probe_instance(&target).await.unwrap();
+    let mut passes = 1;
+    while let Some(id) = next() {
+        assert_eq!(id, "a");
+        assert!(passes < 50);
+        row = engine.probe_instance(&target).await.unwrap();
+        passes += 1;
+    }
+    assert!(passes >= 3);
+    let rows = serde_json::to_value(&row.models).unwrap();
+    for (i, slug) in slugs.iter().enumerate() {
+        assert_eq!(
+            rows[i]["capabilities"]["optionDescriptors"][1]["options"][1]["id"],
+            *slug
+        );
+    }
+    let writes = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        writes
+            .lines()
+            .filter(|m| *m != slugs[0])
+            .collect::<Vec<_>>(),
+        &slugs[1..]
+    );
+    assert_eq!(writes.lines().filter(|m| *m == slugs[0]).count(), passes);
+    // The same binding reuses its completed sweep. A different instance or
+    // environment must start at the first candidate, even with identical slugs.
+    let cached = engine.probe_instance(&target).await.unwrap();
+    assert_eq!(cached.models, row.models);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), writes);
+    assert!(next().is_none());
+    let mut changed = target;
+    changed.launch = Some(goat2_engine_api::LaunchSpec {
+        env: BTreeMap::from([("OMP_TEST_PROFILE".into(), "different".into())]),
+        ..Default::default()
+    });
+    for (factory, target) in [(other, omp_target("b")), (engine, changed)] {
+        std::fs::write(&log, "").unwrap();
+        factory.probe_instance(&target).await.unwrap();
+        assert_eq!(next().as_deref(), Some(target.instance_id.as_str()));
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap().lines().next(),
+            Some(slugs[1])
+        );
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn local_presets_and_custom_local_acp_commands_wire_end_to_end() {
     // 1. Built-in presets map cleanly via registry_agent_settings and *_from_config.

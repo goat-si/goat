@@ -649,10 +649,41 @@ async fn model_discovery_resends_the_original_after_an_unseen_switch() {
     assert_eq!(model_writes(&log), ["mock-fast", "mock-default"]);
 }
 
-/// With `discover_all_model_options: true` (opt-in switch behind `ProbeConfig`, off by default
-/// until host learned-options caching lands), non-default models automatically receive their
-/// per-model `thought_level` options without requiring a pre-populated `discover_models` list,
-/// and the original default model is restored.
+/// A standalone probe uses its remaining time beyond the first batch.
+#[tokio::test]
+async fn auto_discovery_reaches_past_first_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log.jsonl");
+    let models = (0..30)
+        .map(|i| format!("model-{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let factory = registry_factory(
+        MOCK,
+        &[],
+        &[
+            ("GOAT_ACP_MODEL_VALUES", &models),
+            ("GOAT_ACP_THOUGHT_LEVEL", "1"),
+            ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        ],
+        false,
+    );
+    let result = probe(
+        factory,
+        ProbeConfig {
+            discover_all_model_options: true,
+            ..config(dir.path())
+        },
+    )
+    .await;
+    assert!(
+        descriptor_ids(&result, "model-29")
+            .iter()
+            .any(|id| id == "effort")
+    );
+    assert!(model_writes(&log).contains(&"model-29".to_owned()));
+}
+
 #[tokio::test]
 async fn registry_agent_auto_discovers_per_model_thinking_options() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,7 +1,11 @@
 //! [RegistryAgentEngine]: one registry agent as a provider driver (resolve, probe, sign-in,
 //! session list and sessions).
 
+use goat2_engine_acp::probe::registry::ModelDiscovery;
+
 use super::*;
+
+type BoundDiscovery = (String, Arc<ModelDiscovery>);
 
 /// One registry agent as a provider driver (v1 `acpRegistry` driver with `agentId`). Its launch
 /// is resolved through the catalog when it is first needed: a probe never installs (v1
@@ -38,6 +42,8 @@ pub struct RegistryAgentEngine {
     session_pages: Mutex<HashMap<String, BoundSessionPages>>,
     /// Per-instance Plan mode support observed during the latest probe session.
     plan_mode_supported: Mutex<HashMap<String, bool>>,
+    /// Per-instance options scoped to the exact launch settings and environment.
+    model_discovery: Mutex<HashMap<String, BoundDiscovery>>,
 }
 
 /// An instance's launch binding and the session pages listed under it.
@@ -66,6 +72,7 @@ impl RegistryAgentEngine {
             probing: Mutex::new(HashMap::new()),
             session_pages: Mutex::new(HashMap::new()),
             plan_mode_supported: Mutex::new(HashMap::new()),
+            model_discovery: Mutex::new(HashMap::new()),
         })
     }
 
@@ -115,10 +122,57 @@ impl RegistryAgentEngine {
         self.resolved.lock().await.clear();
         // Another version may advertise other sign-in methods.
         lock(&self.methods).clear();
+        lock(&self.model_discovery).clear();
     }
 
     pub(super) fn clear_instance_methods(&self, instance_id: &str) {
         lock(&self.methods).remove(instance_id);
+        lock(&self.model_discovery).remove(instance_id);
+    }
+
+    // Register before the first await so a settings or credential change can
+    // invalidate even a probe that is still resolving its launch.
+    fn probe_settings(
+        &self,
+        source: &SourceInner,
+        target: &ProviderTarget,
+    ) -> (RegistrySettings, Option<Arc<ModelDiscovery>>) {
+        let id = target.instance_id.as_str();
+        let settings_by_instance = lock(&source.instance_settings);
+        let settings = settings_by_instance
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| registry_agent_settings(&self.agent_id));
+        if settings.source != Source::Local {
+            return (settings, None);
+        }
+        let key = self.binding(source, &settings, &instance_env(target));
+        let mut states = lock(&self.model_discovery);
+        let entry = states
+            .entry(id.to_owned())
+            .or_insert_with(|| (key.clone(), Arc::default()));
+        if entry.0 != key {
+            *entry = (key, Arc::default());
+        }
+        (settings, Some(Arc::clone(&entry.1)))
+    }
+
+    fn follow_up_discovery(
+        &self,
+        source: &SourceInner,
+        instance: &str,
+        discovery: &Arc<ModelDiscovery>,
+        status: &RegistryStatus,
+    ) {
+        let states = lock(&self.model_discovery);
+        if status.probe.is_some()
+            && states
+                .get(instance)
+                .is_some_and(|(_, active)| Arc::ptr_eq(active, discovery))
+            && discovery.take_follow_up()
+        {
+            let _ = source.probe_done.send(instance.to_owned());
+        }
     }
 
     /// v1 `bindingFor` for this agent: its settings, the instance environment and the host's.
@@ -213,6 +267,7 @@ impl RegistryAgentEngine {
     pub fn clear_instance_setup(&self, instance_id: &str) {
         lock(&self.setup).per_instance.remove(instance_id);
         lock(&self.plan_mode_supported).remove(instance_id);
+        lock(&self.model_discovery).remove(instance_id);
     }
 
     /// Forget all cached per-instance setup, advertised methods, active flows, and detached probes.
@@ -350,15 +405,14 @@ impl EngineFactory for RegistryAgentEngine {
 
     /// A model refresh (`refresh_models`) first reloads the registry index
     /// ([SourceInner::reload_index], v1 `invalidateCaches`); otherwise as [Self::probe_instance].
-    /// v1's other per-instance caches cleared there (learned models, the last accepted catalog,
-    /// the enrichment cache, the coordinator's live configuration) have no GOAT 2 counterpart
-    /// on this probe path yet.
+    /// An explicit refresh also forgets learned options for this instance.
     async fn probe_instance_with(
         &self,
         target: &ProviderTarget,
         options: &goat2_engine_api::ProbeOptions,
     ) -> Result<ProviderProbeResult, EngineError> {
         if options.refresh_models {
+            lock(&self.model_discovery).remove(target.instance_id.as_str());
             self.source()?.reload_index(options.refresh()).await;
         }
         self.probe_instance(target).await
@@ -374,7 +428,8 @@ impl EngineFactory for RegistryAgentEngine {
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
         let source = self.source()?;
-        let settings = self.settings_for(&source, target.instance_id.as_str());
+        let instance_id = target.instance_id.as_str().to_owned();
+        let (settings, discovery) = self.probe_settings(&source, target);
         let snapshot = |inspection: &ProbeInspection| {
             checked_registry_snapshot(
                 true,
@@ -412,13 +467,18 @@ impl EngineFactory for RegistryAgentEngine {
                 }));
             }
         };
-        let factory = launch.factory.clone();
-        let instance_id = target.instance_id.as_str().to_owned();
+        let mut factory = launch.factory.clone();
         let turn = lock(&self.probing)
             .entry(instance_id.clone())
             .or_default()
             .clone();
         let _turn = turn.lock().await;
+        let discovery = discovery.filter(|_| factory.probe_config().discover_all_model_options);
+        if let Some(state) = &discovery {
+            let mut config = factory.probe_config().clone();
+            config.model_discovery = Some(Arc::clone(state));
+            factory = factory.with_probe_config(config);
+        }
         // A probe that went on waiting for consent: its result once it ended, else the row it
         // showed (one probe per instance at a time).
         {
@@ -429,11 +489,15 @@ impl EngineFactory for RegistryAgentEngine {
                     usage_epoch,
                 }) => {
                     drop(detached);
+                    let status = (*status)?;
+                    if let Some(discovery) = &discovery {
+                        self.follow_up_discovery(&source, &instance_id, discovery, &status);
+                    }
                     return Ok(self.checked_row(
                         &source,
                         &settings,
                         target,
-                        (*status)?,
+                        status,
                         documentation_url,
                         usage_epoch,
                     ));
@@ -516,6 +580,9 @@ impl EngineFactory for RegistryAgentEngine {
         tokio::select! {
             joined = &mut task => {
                 let status = joined.map_err(|_| stopped())??;
+                if let Some(discovery) = &discovery {
+                    self.follow_up_discovery(&source, &instance_id, discovery, &status);
+                }
                 Ok(self.checked_row(&source, &settings, target, status, documentation_url, usage_epoch))
             }
             () = asked => {
@@ -589,6 +656,7 @@ impl EngineFactory for RegistryAgentEngine {
             .me
             .upgrade()
             .ok_or_else(|| EngineError::Unavailable("the ACP registry has stopped".into()))?;
+        lock(&self.model_discovery).remove(target.instance_id.as_str());
         // A probe waiting for this instance's URL consent ends: the sign-in replaces it (v1
         // interrupts background probes for a foreground start, AcpRegistryRuntimeCoordinator.ts);
         // the host checks the instance again when the flow ends.
@@ -686,6 +754,7 @@ impl EngineFactory for RegistryAgentEngine {
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let source = self.source()?;
         let instance = target.instance_id.as_str();
+        lock(&self.model_discovery).remove(instance);
         self.flows.end(instance);
         // A probe waiting for URL consent runs on the agent as it was before the sign-out (with
         // the key being removed): it ends, as for a sign-in start, and the next check is fresh.
