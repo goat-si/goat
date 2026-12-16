@@ -151,13 +151,3 @@ pub(super) enum Detached {
         usage_epoch: u64,
     },
 }
-
-/// Aborts the task unless taken.
-pub(super) struct AbortOnDrop(pub(super) Option<tokio::task::AbortHandle>);
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(task) = self.0.take() {
-            task.abort();
-        }
-    }
-}

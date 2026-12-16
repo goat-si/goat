@@ -90,6 +90,10 @@ pub struct ProbeConfig {
     pub discover_all_model_options: bool,
     /// Per-instance, per-binding state for bounded automatic discovery passes.
     pub model_discovery: Option<Arc<registry::ModelDiscovery>>,
+    /// Optional outer deadline (for example the host's probe timeout, captured before waiting on
+    /// any per-instance probe lock) that bounds automatic model discovery so restoration and
+    /// session cleanup finish inside the caller's budget.
+    pub discovery_deadline: Option<tokio::time::Instant>,
     /// Antigravity credential settings (v1 `AntigravityAuthConfig`, without the key itself).
     pub antigravity: antigravity::AntigravityProbeSettings,
     /// Names of launch variables the instance marks sensitive (v1 environment variables'
@@ -117,6 +121,7 @@ impl Default for ProbeConfig {
             discover_models: Vec::new(),
             discover_all_model_options: false,
             model_discovery: None,
+            discovery_deadline: None,
             antigravity: antigravity::AntigravityProbeSettings::default(),
             sensitive_env: Vec::new(),
             instance_id: None,

@@ -691,7 +691,7 @@ async fn read_probe_session(
     // Runs in the probe session before it is deleted, outside the setup deadline.
     let agent_version = bounded_agent_version(init.agent_version.as_deref());
     let learned_model_options = if !config.discover_models.is_empty() {
-        discover_model_options(
+        discovery::discover_model_options_for_probe(
             session,
             live.current_model_id.as_deref(),
             &config.discover_models,
@@ -1058,8 +1058,11 @@ pub async fn check_registry_provider_status(
         }),
     );
     let timeout = resolve_provider_probe_timeout("acp_registry", PROBE_TIMEOUT_MS, &instance_env);
-    let discovery_deadline =
+    let local_deadline =
         tokio::time::Instant::now() + timeout.min(AUTO_MODEL_DISCOVERY_HOST_ENVELOPE);
+    let discovery_deadline = config
+        .discovery_deadline
+        .map_or(local_deadline, |outer| outer.min(local_deadline));
     let probe_factory = factory.clone().for_probe();
     let opened = probe_factory.open_probe_within(spec, timeout).await;
     match opened {

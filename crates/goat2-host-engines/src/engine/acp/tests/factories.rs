@@ -162,7 +162,7 @@ for line in sys.stdin:
     elif method == 'session/set_config_option':
         value = msg['params']['value']
         with open({log:?}, 'a') as f: f.write(value + '\n')
-        if value == 'refused':
+        if value == 'refused' or value.startswith('refused-'):
             print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], error=dict(code=-32602, message='refused'))), flush=True)
             continue
         model = value
@@ -331,6 +331,237 @@ async fn omp_host_probe_follow_up_is_isolated_and_stops_after_completion() {
             Some(slugs[1])
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn omp_host_probe_discovers_gpt_after_wholly_refused_first_batch() {
+    use futures_util::{FutureExt, StreamExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = counting_source(dir.path(), serde_json::json!([]));
+    let mut models = vec!["anthropic/claude-opus-5-5".to_owned()];
+    models.extend((0..24).map(|i| format!("refused-{i}")));
+    models.push("openai-codex/gpt-6.3-astra".to_owned());
+    let slugs: Vec<_> = models.iter().map(String::as_str).collect();
+    let config = omp_fixture(&dir.path().join("omp"), &slugs);
+    let engine = source
+        .factory_for_instance("omp-refused", Some("omp"), &config)
+        .unwrap();
+    let mut events = std::pin::pin!(
+        source
+            .probe_changes()
+            .filter(|id| futures_util::future::ready(id == "omp-refused"))
+    );
+    let mut next = || events.next().now_or_never().flatten();
+
+    let target = omp_target("omp-refused");
+    let first_row = engine.probe_instance(&target).await.unwrap();
+    assert_eq!(first_row.models.len(), 26);
+    // Batch 1 only saw 24 refused models, yet must still schedule follow-up for GPT at #25.
+    assert_eq!(next().as_deref(), Some("omp-refused"));
+    let row = engine.probe_instance(&target).await.unwrap();
+    assert!(next().is_none());
+
+    let serialized = serde_json::to_value(&row.models).unwrap();
+    let gpt = serialized
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["slug"] == "openai-codex/gpt-6.3-astra")
+        .expect("gpt model present");
+    let thinking = gpt["capabilities"]["optionDescriptors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "thinking")
+        .expect("gpt thinking descriptor discovered after refused batch");
+    assert_eq!(thinking["role"], "reasoning");
+    assert_eq!(thinking["options"][1]["id"], "xhigh");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn omp_host_probe_outer_deadline_and_cancellation_protect_model_restoration() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = counting_source(dir.path(), serde_json::json!([]));
+    let log = dir.path().join("writes");
+    let persisted = dir.path().join("current_model");
+    let stalled = dir.path().join("stalled");
+    let probe1_ready = dir.path().join("probe1_ready");
+    let probe1_release = dir.path().join("probe1_release");
+    std::fs::write(&persisted, "anthropic/claude-opus-5-5").unwrap();
+
+    // Fake OMP that persists active model on disk, stalls without replying on `slow-model`
+    // while still answering a subsequent restore write, and optionally pauses on `session/new`
+    // when OMP_HOLD_GATE=1.
+    let agent = dir.path().join("omp");
+    let script = format!(
+        r##"#!/usr/bin/env python3
+import json, os, pathlib, sys, time
+models = ["anthropic/claude-opus-5-5", "openai-codex/gpt-6.3-astra", "slow-model"]
+persisted = pathlib.Path({persisted:?})
+log = pathlib.Path({log:?})
+stalled = pathlib.Path({stalled:?})
+ready = pathlib.Path({probe1_ready:?})
+release = pathlib.Path({probe1_release:?})
+model = persisted.read_text().strip()
+def options():
+    choices = lambda xs: [dict(value=x, name=x) for x in xs]
+    high = 'claude-only' if model.startswith('anthropic/') else 'xhigh'
+    return [dict(id='mode', name='Mode', category='mode', type='select', currentValue='default', options=choices(['default', 'plan'])),
+            dict(id='model', name='Model', category='model', type='select', currentValue=model, options=choices(models)),
+            dict(id='thinking', name='Thinking', category='thought_level', type='select', currentValue='low', options=choices(['low', high]))]
+for line in sys.stdin:
+    msg = json.loads(line)
+    if 'id' not in msg: continue
+    method = msg.get('method')
+    if method == 'initialize':
+        result = dict(protocolVersion=1, agentCapabilities={{}}, agentInfo=dict(name='fake', version='1'), authMethods=[])
+    elif method == 'session/new':
+        if os.environ.get('OMP_HOLD_GATE') == '1':
+            ready.write_text('ready')
+            while not release.exists():
+                time.sleep(0.02)
+        model = persisted.read_text().strip()
+        with log.open('a') as f: f.write('open:' + model + '\n')
+        result = dict(sessionId='s', configOptions=options())
+    elif method == 'session/set_config_option':
+        value = msg['params']['value']
+        with log.open('a') as f: f.write('set:' + value + '\n')
+        if value == 'slow-model' and os.environ.get('OMP_STALL_SLOW') == '1':
+            stalled.write_text('stalled')
+            continue
+        model = value
+        persisted.write_text(model)
+        result = dict(configOptions=options())
+    elif method == 'session/delete':
+        result = {{}}
+    else:
+        continue
+    print(json.dumps(dict(jsonrpc='2.0', id=msg['id'], result=result)), flush=True)
+"##
+    );
+    write_test_script(&agent, &script);
+    let config = BTreeMap::from([
+        ("source".into(), "local".into()),
+        ("commandPath".into(), agent.to_string_lossy().into_owned()),
+    ]);
+    let engine = source
+        .factory_for_instance("omp-cancel", Some("omp"), &config)
+        .unwrap();
+
+    // Part 1: Cancel a probe mid-discovery after switching to GPT while `slow-model` is in-flight.
+    // RestoreGuard + ProbeCancelGuard must restore Claude BEFORE a queued second probe opens OMP.
+    let mut stalling = omp_target("omp-cancel");
+    stalling.launch = Some(goat2_engine_api::LaunchSpec {
+        env: BTreeMap::from([("OMP_STALL_SLOW".into(), "1".into())]),
+        ..Default::default()
+    });
+    let mut probe_fut = Box::pin(engine.probe_instance(&stalling));
+    // Poll until fake OMP confirms GPT was set and `slow-model` is in-flight.
+    let wait_stalled = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            tokio::select! {
+                _ = &mut probe_fut => panic!("stalling probe should not finish before cancellation"),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                    if stalled.exists() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await;
+    assert!(
+        wait_stalled.is_ok(),
+        "timed out waiting for slow-model stall"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&persisted).unwrap().trim(),
+        "openai-codex/gpt-6.3-astra"
+    );
+    // Drop (cancel) probe 1 mid-discovery, then immediately run probe 2.
+    drop(probe_fut);
+
+    // Part 2: Probe 2 with a tight outer deadline (< restore+delete+close reserve) must wait for
+    // probe 1's restoration, see Claude as the persisted model on open, and skip switching models.
+    let clean = omp_target("omp-cancel");
+    let tight_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(11);
+    let row = engine
+        .probe_instance_within(&clean, tight_deadline)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&persisted).unwrap().trim(),
+        "anthropic/claude-opus-5-5"
+    );
+    let events: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    // Exact order: open(claude) -> set(gpt) -> set(slow-model) -> restore set(claude) -> probe2 open(claude) with NO switches!
+    assert_eq!(
+        events,
+        vec![
+            "open:anthropic/claude-opus-5-5",
+            "set:openai-codex/gpt-6.3-astra",
+            "set:slow-model",
+            "set:anthropic/claude-opus-5-5",
+            "open:anthropic/claude-opus-5-5",
+        ]
+    );
+    assert_eq!(row.models[0].slug, "anthropic/claude-opus-5-5");
+
+    // Part 3: Verify a probe that waits on the per-instance lock accounts for lock wait against
+    // its outer deadline instead of computing a fresh budget after acquiring the lock.
+    std::fs::write(&log, "").unwrap();
+    let mut held = omp_target("omp-cancel");
+    held.launch = Some(goat2_engine_api::LaunchSpec {
+        env: BTreeMap::from([("OMP_HOLD_GATE".into(), "1".into())]),
+        ..Default::default()
+    });
+    let engine1 = Arc::clone(&engine);
+    let first = tokio::spawn(async move { engine1.probe_instance(&held).await });
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !probe1_ready.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "timed out waiting for probe 1 to hold turn");
+
+    // Start probe 2 while probe 1 holds the lock, with an outer deadline that leaves < 12s after
+    // probe 1 releases.
+    let engine2 = Arc::clone(&engine);
+    let second_target = omp_target("omp-cancel");
+    let second_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(11);
+    let second = tokio::spawn(async move {
+        engine2
+            .probe_instance_within(&second_target, second_deadline)
+            .await
+    });
+    // Yield briefly so probe 2 is queued on `turn`, then release probe 1.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    std::fs::write(&probe1_release, "go").unwrap();
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    // Probe 2 had no discovery budget left after waiting on the lock, so it opened cleanly
+    // without switching away from Claude.
+    let lock_wait_events: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        lock_wait_events.last().map(String::as_str),
+        Some("open:anthropic/claude-opus-5-5"),
+        "probe 2 must not switch models when outer deadline has no reserve left: {lock_wait_events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&persisted).unwrap().trim(),
+        "anthropic/claude-opus-5-5"
+    );
 }
 
 #[cfg(unix)]
