@@ -13,7 +13,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
@@ -24,6 +24,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
     : scene === "artifacts" || scene === "artifacts-gallery" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
+    : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
     : scene === "bot-file-links-remote" ? withBotFileLinks(demoWorld(), REMOTE_SCRIPTS_MACHINE)

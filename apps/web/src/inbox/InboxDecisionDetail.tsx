@@ -27,6 +27,7 @@ import { dockRequests } from "../dock/requests.ts";
 import { inboxCardRows, type InboxCardRow } from "./feed";
 import { DecisionCardBody } from "./InboxDecisionCard";
 import { ApprovalCardBody, HandoffCardBody, QuestionCardBody } from "./InboxRequestCards";
+import { CodexHooksInboxPanel, codexHooksInboxTarget } from "../codexHooks/CodexHooksInboxPanel.tsx";
 import {
   buildInboxEntries,
   decisionAge,
@@ -167,6 +168,20 @@ function SelectedItemDetail({
     decisionFreeText: live.decisionFreeText !== false,
   });
 
+  const codexHooks =
+    item.kind === "approval"
+      ? codexHooksInboxTarget({
+          threadId: meta.threadId,
+          machine: meta.machine,
+          card,
+          rawRequestKind:
+            effectiveDock?.approvals.find((a) => a.requestId === meta.requestId)?.requestKind ??
+            meta.hostItem?.pending?.approval?.kind,
+          summary: item.request.detail ?? meta.hostItem?.title,
+          truncated: meta.truncated,
+        })
+      : null;
+
   const submitToHost = async (
     body:
       | { readonly outcome: string }
@@ -288,6 +303,16 @@ function SelectedItemDetail({
               onSubmit={(body) => submitToHost(body)}
               onSkip={() => onSkip(item.id)}
               onOpenThread={() => onOpenThread(meta.threadId)}
+            />
+          ) : item.kind === "approval" && codexHooks ? (
+            <CodexHooksInboxPanel
+              key={item.id}
+              target={codexHooks}
+              requestId={meta.requestId}
+              createdAt={item.createdAt}
+              nowMs={nowMs}
+              submitting={submitting}
+              onDecline={() => void submitToHost({ outcome: "decline" })}
             />
           ) : item.kind === "approval" ? (
             <ApprovalCardBody

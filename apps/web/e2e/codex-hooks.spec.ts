@@ -81,3 +81,33 @@ test("Codex hooks banner, review modal, Settings section, and atomic Trust all w
   await expect(page.locator("[data-thread-frame]")).toBeVisible();
   await expect(page.locator("[data-codex-hooks-banner-trust-all]")).toHaveCount(0);
 });
+
+test("Decision Inbox lists the Codex hook trust notice and approves the hooks through codex_hooks update (Light and Dark)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/?fake=codex-hooks");
+
+  await page.locator("[data-rail-inbox]").getByRole("button").click();
+  await page.getByRole("list", { name: "Waiting on you" }).getByRole("button", { name: /^Windows release checks: Codex hooks/ }).click();
+
+  const panel = page.locator("[data-codex-hooks-inbox]");
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Codex hooks need approval");
+  await expect(panel.locator("[data-codex-hooks-inbox-hook]")).toHaveCount(3);
+  await expect(panel.locator("[data-codex-hooks-inbox-not-now]")).toBeVisible();
+  await expect(panel.locator("[data-inbox-approval-action]")).toHaveCount(0);
+
+  await page.waitForTimeout(400);
+  await maybeCapture(page, "codex-hooks-inbox-light.png");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await maybeCapture(page, "codex-hooks-inbox-dark.png");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForTimeout(150);
+
+  await panel.locator("[data-codex-hooks-inbox-approve-all]").click();
+  await expect(panel.locator("[data-codex-hooks-inbox-clear]")).toBeVisible();
+});
+

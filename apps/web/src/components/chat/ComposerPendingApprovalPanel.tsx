@@ -8,6 +8,7 @@ import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { cn } from "~/lib/utils";
+import { webT } from "../../i18n/index.ts";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
@@ -20,9 +21,13 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
   pendingCount,
   className,
 }: ComposerPendingApprovalPanelProps) {
-  const Detail = approval.requestKind === "mcp-elicitation" ? "span" : "code";
+  // GOAT 2: the Codex engine's hook trust notice (prose summary, approved through codex_hooks update).
+  const codexHooks = String(approval.requestKind) === "codex-hooks";
+  const Detail = approval.requestKind === "mcp-elicitation" || codexHooks ? "span" : "code";
   const fallbackLabel =
-    approval.requestKind === "mcp-elicitation"
+    codexHooks
+      ? webT("inbox.approval.codexHooks")
+      : approval.requestKind === "mcp-elicitation"
       ? "App access approval"
       : approval.requestKind === "command"
         ? "Command approval"
@@ -32,7 +37,9 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
             ? "App permission approval"
             : "File change approval";
   const detailAriaLabel =
-    approval.requestKind === "mcp-elicitation"
+    codexHooks
+      ? webT("inbox.kind.codexHooks")
+      : approval.requestKind === "mcp-elicitation"
       ? "App access request"
       : approval.requestKind === "command"
         ? "Command"

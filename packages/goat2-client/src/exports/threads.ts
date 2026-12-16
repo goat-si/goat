@@ -7,7 +7,7 @@ export {
   isPhoneCursorTargetId,
   selectPrimaryDesktopAgentCursor,
 } from "../agentCursor.ts";
-export { approvalRequestKind, type ApprovalRequestKind } from "../approvalKind.ts";
+export { approvalRequestKind, isCodexHooksApproval, CODEX_HOOKS_REQUEST_SUMMARY_PREFIX, type ApprovalRequestKind } from "../approvalKind.ts";
 export { askAnswer } from "../askAnswer.ts";
 export {
   withEmbeddedScripts,

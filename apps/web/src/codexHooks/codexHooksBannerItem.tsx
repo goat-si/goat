@@ -105,3 +105,34 @@ export function codexHooksBannerItem(input: CodexHooksBannerInput): ComposerBann
         }),
   };
 }
+
+export interface CodexHooksLoadFailedBannerInput {
+  readonly threadId: string;
+  readonly error: string;
+  readonly busy: boolean;
+  readonly onRetry: () => void;
+}
+
+/** Codex refused hooks for missing approval in this thread, but listing them failed: say so with Retry instead of
+ * showing nothing (owner report 2026-12-16, a Windows machine whose hooks probe could not start). */
+export function codexHooksLoadFailedBannerItem(input: CodexHooksLoadFailedBannerInput): ComposerBannerStackItem {
+  return {
+    id: `codex-hooks-load-failed:${input.threadId}`,
+    variant: "warning",
+    priority: "urgent",
+    icon: <TriangleAlertIcon />,
+    title: webT("codexHooks.banner.loadFailedTitle"),
+    description: <span role="alert">{input.error}</span>,
+    actions: (
+      <Button
+        size="xs"
+        variant="default"
+        disabled={input.busy}
+        data-codex-hooks-banner-retry=""
+        onClick={input.onRetry}
+      >
+        {webT("codexHooks.banner.retry")}
+      </Button>
+    ),
+  };
+}

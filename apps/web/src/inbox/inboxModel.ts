@@ -1,6 +1,7 @@
 // Pure inbox view-model helpers: category classification, search/filter, decision/approval/question
 // payload enrichment (merging SubscribeInbox with live watched thread data), and host command submission.
 import { previewPrefix } from "@goat2/client/goat-bot-preview-text";
+import { CODEX_HOOKS_REQUEST_SUMMARY_PREFIX } from "@goat2/client";
 import type { DecisionItem as HostDecisionItem, MachineRef } from "@goat2/contracts-rs";
 import type { DecisionItem } from "../lib/decisionInboxAtoms";
 import type { HostClient } from "../host/client.ts";
@@ -88,6 +89,10 @@ export function decisionAge(createdAt: string, t: WebTranslate, nowMs: number = 
 }
 
 export function itemKindLabel(item: DecisionItem, t: WebTranslate): string {
+  // The Codex engine's hook trust notice (its summary is the approval's detail here and on another machine).
+  if (item.kind === "approval" && item.request.detail?.startsWith(CODEX_HOOKS_REQUEST_SUMMARY_PREFIX) === true) {
+    return t("inbox.kind.codexHooks");
+  }
   if (item.kind === "user_input" && item.request.questions.length === 1) {
     const firstQuestion = item.request.questions[0];
     const key = firstQuestion ? DOCK_QUESTION_LABEL_KEY[firstQuestion.id] : undefined;

@@ -846,3 +846,24 @@ export function withBotNoReply(w: FakeWorld): FakeWorld {
   return w;
 }
 
+
+/** Scene "codex-hooks": Codex refused a changed plugin's hooks in a thread and opened its hook trust notice
+ * (crates/goat2-engine-codex/src/engine/hook_trust.rs), so the Inbox and the thread's dock show it. */
+export const CODEX_HOOKS_NOTICE_SUMMARY =
+  "Codex hooks need approval: 3 hooks from plugin codexclaw@codexclaw changed (sessionStart, stop, userPromptSubmit). Codex skips them until you approve. Approve them in GOAT on a computer: the thread's hook banner, the Inbox or Settings > Providers > Codex.";
+export function withCodexHooksNotice(w: FakeWorld): FakeWorld {
+  const id = "t-hooks-win";
+  const card = {
+    ...blankCard(id, "user", "Windows release checks", at(15, 39), { botId: null, parent: null, model: MODEL.model, cwd: "~/Developer/api-server", projectId: "api-server" }),
+    status: "needs_you" as const,
+    needsYou: { kind: "approval" as const, summary: CODEX_HOOKS_NOTICE_SUMMARY },
+  };
+  w.threads[id] = thread(card, [
+    [at(15, 38), { type: "run.started", runId: "run-h1", inputIds: [], generation: 1, engineRef: null }],
+    [at(15, 39), { type: "item.completed", runId: "run-h1", engineLocator: null, item: { ...item(id, "run-h1", "it-hooks", at(15, 39), { type: "approval_request", requestId: "codex:1:hooks:1", requestKind: "codex-hooks", prompt: CODEX_HOOKS_NOTICE_SUMMARY,
+      options: [{ decision: "decline", label: "Not now" }] }), status: "waiting" } }],
+    [at(15, 39), { type: "request.opened", requestId: "codex:1:hooks:1", runId: "run-h1", itemId: "it-hooks", kind: "approval", summary: CODEX_HOOKS_NOTICE_SUMMARY }],
+  ]);
+  return w;
+}
+

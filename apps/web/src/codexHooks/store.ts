@@ -46,6 +46,7 @@ interface ScopeRecord {
   snapshot: CodexHooksStoreSnapshot;
   inFlightList: Promise<void> | null;
   reqSeq: number;
+  refreshSignal: string | null;
 }
 
 interface ClientStore {
@@ -84,6 +85,7 @@ function getOrCreateRecord(client: HostClient, scope: CodexHooksCommandScope): S
     snapshot: EMPTY_SNAPSHOT,
     inFlightList: null,
     reqSeq: 0,
+    refreshSignal: null,
   };
   store.scopes.set(key, record);
   return record;
@@ -230,6 +232,19 @@ export function dismissCodexHooksBannerForScope(
 ): void {
   const record = getOrCreateRecord(client, scope);
   emitRecord(record, { dismissedSignature: signature });
+}
+
+export function signalCodexHooksRefresh(client: HostClient, scope: CodexHooksCommandScope, signal: string): void {
+  const record = getOrCreateRecord(client, scope);
+  if (record.refreshSignal === signal) return;
+  const previous = record.refreshSignal;
+  record.refreshSignal = signal;
+  if (previous === null) return;
+  queueMicrotask(() => {
+    if (record.refreshSignal === signal && record.listeners.size > 0) {
+      void refreshCodexHooksScope(client, scope, true);
+    }
+  });
 }
 
 export interface UseCodexHooksHandle {

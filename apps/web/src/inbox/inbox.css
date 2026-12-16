@@ -524,3 +524,41 @@
     transition: none;
   }
 }
+
+/* Codex hook trust notice (codexHooks/CodexHooksInboxPanel.tsx): the hooks Codex skips until approved. */
+.goat2-inbox-hook-list {
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, rgb(0 0 0 / 6.8%));
+  background-color: var(--surface-code-well, #F7F7F8);
+  max-height: 280px;
+  overflow: auto;
+}
+
+.goat2-inbox-hook-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 12px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.goat2-inbox-hook-event {
+  flex-shrink: 0;
+  color: var(--goat2-ink, #111215);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.goat2-inbox-hook-source {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--goat2-muted, #595D66);
+}
+

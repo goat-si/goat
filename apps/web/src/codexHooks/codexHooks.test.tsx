@@ -2,11 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ThreadCard } from "@goat2/contracts-rs";
+import type { LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { ThreadComposerBannerStack } from "../composer/ThreadComposerBannerStack.tsx";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { blankCard, FakeHost } from "../host/fakeHost.ts";
+import type { FakeCodexHooksState } from "../host/fake-host/codexHooks.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { CodexHooksSection } from "../providers/CodexHooksSection.tsx";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -99,6 +100,60 @@ async function waitForSelector<T extends Element = Element>(
   });
 }
 
+function fakeHooksState(fake: FakeHost): FakeCodexHooksState {
+  return (fake as unknown as { codexHooksState: FakeCodexHooksState }).codexHooksState;
+}
+
+function codexHookLists(fake: FakeHost) {
+  return fake.received.filter((f) => f.type === "codex_hooks" && f.request.op === "list");
+}
+
+function approvalNotice(seq: number): LogLine {
+  return {
+    v: 1,
+    seq,
+    at: AT,
+    type: "item.completed",
+    runId: "run-1",
+    item: {
+      id: `notice-${seq}`,
+      type: "system_notice",
+      message: "Codex hook (sessionStart) failed: plugin contents changed; hook approval required",
+    },
+  } as unknown as LogLine;
+}
+
+async function renderStack(fake: FakeHost, client: HostClient, card: ThreadCard, lines: LogLine[]) {
+  await act(async () => {
+    root.render(
+      createElement(HostProvider, {
+        value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
+        children: createElement(ThreadComposerBannerStack, {
+          threadId: card.id,
+          card,
+          cards: { [card.id]: card },
+          lines,
+          runningItems: {},
+          agents: [],
+          isRunning: false,
+          fenced: false,
+          parentAwaitingUser: false,
+          hasBlockingTopDrawer: false,
+          composerHasContent: false,
+          providerDriver: "codex",
+          stoppingBackgroundWork: false,
+          currentCheckoutBranch: null,
+          restoringBranch: false,
+          onOpenThread: vi.fn(),
+          onStopBackgroundWork: vi.fn(async () => {}),
+          onRestoreBranch: vi.fn(),
+        }),
+      }),
+    );
+  });
+  await flushMicrotasks();
+}
+
 describe("Codex hooks approval flow (Web UI)", () => {
   it("shows banner on Codex thread and atomically approves all pending hooks on Trust all", async () => {
     const { fake, client } = makeFakeClient();
@@ -161,6 +216,48 @@ describe("Codex hooks approval flow (Web UI)", () => {
 
     // Banner disappears once all pending hooks are trusted.
     expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+  });
+
+  it("lists a remote thread's hooks again after Codex refuses one for approval, and shows the changed hooks", async () => {
+    const { fake, client } = makeFakeClient();
+    const hooksState = fakeHooksState(fake);
+    for (const entry of hooksState.entries) for (const hook of entry.hooks) if (!hook.isManaged) hook.trustStatus = "trusted";
+    const card = makeCodexCard({ machine: { nodeId: "remote-node", name: "DESKTOP-WIN" } });
+    await renderStack(fake, client, card, []);
+    await flushMicrotasks();
+    expect(hostEl.querySelector("[data-codex-hooks-banner-trust-all]")).toBeNull();
+    const before = codexHookLists(fake).length;
+
+    // The plugin changed while GOAT ran: Codex refuses its hooks and the thread shows the notice.
+    const first = hooksState.entries[0]?.hooks[0];
+    if (first) first.trustStatus = "modified";
+    await renderStack(fake, client, card, [approvalNotice(1)]);
+    await waitForSelector(hostEl, "[data-codex-hooks-banner-trust-all]");
+    const lists = codexHookLists(fake);
+    expect(lists).toHaveLength(before + 1);
+    expect(lists.at(-1)).toMatchObject({ machine: card.machine, request: { op: "list", threadId: card.id, forceRefresh: true } });
+  });
+
+  it("shows a load failure with Retry when Codex refused hooks but listing them failed", async () => {
+    const { fake, client } = makeFakeClient();
+    // The hooks probe on that machine cannot start (a broken Codex launcher on PATH).
+    const realCommand = client.command.bind(client);
+    let failLists = true;
+    vi.spyOn(client, "command").mockImplementation(async (cmd) => {
+      if (failLists && cmd.type === "codex_hooks") {
+        return { ok: false, error: { code: "unavailable", reason: "driver_unavailable", message: "Could not initialize Codex app-server.", retryable: true } } as Awaited<ReturnType<HostClient["command"]>>;
+      }
+      return realCommand(cmd);
+    });
+    const card = makeCodexCard();
+    await renderStack(fake, client, card, [approvalNotice(1)]);
+    const retry = await waitForSelector<HTMLButtonElement>(hostEl, "[data-codex-hooks-banner-retry]");
+    expect(hostEl.textContent).toContain("Codex hooks need approval, but GOAT could not load them");
+    expect(hostEl.textContent).toContain("Could not initialize Codex app-server.");
+    failLists = false;
+    await act(async () => retry.click());
+    await waitForSelector(hostEl, "[data-codex-hooks-banner-trust-all]");
+    expect(hostEl.querySelector("[data-codex-hooks-banner-retry]")).toBeNull();
   });
 
   it("hides banner for non-Codex or strict-MCP threads", async () => {

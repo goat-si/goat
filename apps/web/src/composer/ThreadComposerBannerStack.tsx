@@ -30,7 +30,7 @@ import {
 } from "../components/chat/ThreadActivityBanners";
 import { Button } from "../components/ui/button";
 import { goalBannerItem } from "./goalBannerItem.tsx";
-import { useCodexHooksBanner } from "../codexHooks/useCodexHooksBanner.tsx";
+import { codexHooksRefreshSignal, useCodexHooksBanner } from "../codexHooks/useCodexHooksBanner.tsx";
 import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
 import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
@@ -163,6 +163,7 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const v1ThreadId = ThreadId.make(props.threadId);
   const codexHooks = useCodexHooksBanner({
     threadId: props.threadId,
+    refreshSignal: codexHooksRefreshSignal(props.lines),
     card: props.card,
     resolvedProviderDriver,
     fenced: props.fenced,
