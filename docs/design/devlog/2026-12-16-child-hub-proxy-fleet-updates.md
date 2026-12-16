@@ -67,6 +67,15 @@ Baseline: `goat2` at 1a4c72e018 (2026-12-16). Inferred from reading code at that
   Child by Hub-first rules; mixed Home/Child ordering through a member batch; alias routing; whole-Hub reply
   on a targeted retry; `needsPerson` on later rounds and in the hand-written client parser). The decisions
   above and the apply order below resolve them.
+- Code review (same reviewer, round 2 and last, on `b41e307240`): round-1 P1s confirmed fixed; two new P1s fixed
+  in the follow-up commit. (1) A Hub that answered `AlreadyCurrent` on an older release no longer lets this
+  machine's newer server run: the Hub's reported version must reach this row's version
+  (`fleet_hub.rs` `local_server_block`, test `a_hub_current_on_an_older_release_holds_this_childs_newer_server`,
+  failing before the fix). (2) A Child that is an OpenCodex Home also reads the activity of machines linked to
+  it but not yet to the Hub (`FleetUpdater::members_outside_hub_view`, used by `auto_update_runner.rs`), so a
+  busy Child missing from the Hub's view is never read as idle. P2s fixed forward: a Hub notice's Retry checks
+  the whole fleet again (`retryScope`), and the dialog's Hub-first guard follows the remote Hub on a Child
+  (`isHubUpdatePending`).
 
 Wiring (4 layers):
 
@@ -104,15 +113,45 @@ Apply order on a Child (`apply_via_hub`, one explicit sequence under the apply l
 |---|---|---|---|
 | `goat2_child_hub_proxy_fleet_updates` | child-hub-proxy-updates lane | this entry | (open) |
 
+Commit `b41e307240` carries the change (Rust by a gpt-6.3-astra worker, web, client and copy by the lane lead).
+
 ## Verification Proofs
 
-Pending.
+Observed on `b41e307240` unless noted (local, macOS):
+
+- RED before the fix: the new Rust tests (worker run, on the base behavior) failed on the base behavior (2 auto-update tests with the round
+  `Failed` and Cursor folded into the detail; the peer body rejecting `fleet`; 6 Child/SSH tests including
+  direct sibling calls from a Child and 2 unwanted SSH probes; a stale asker Home). The new web test file had 4 of
+  5 tests failing with the web fix reverted (the Hub notices and the `needsPerson` line); the fifth (Hub row shown
+  as the Hub) depends only on the host's new `isHome`.
+- `cargo fmt --check` -> ok. `cargo clippy -p goat2-contracts -p goat2-host-peer -p goat2-host-service
+  -p goat2-host-core -p goat2-host-ws --all-targets -- -D warnings` -> ok (worker run).
+- `cargo test -p goat2-contracts -p goat2-host-peer -p goat2-host-service` -> 1664 passed, 1 ignored (live dry
+  run) (worker run); lead rerun `cargo test -p goat2-host-service --lib -- fleet_hub fleet_member auto_update
+  fleet_updater` -> 158 passed; `cargo test -p goat2-host-peer --lib fleet` -> 4 passed.
+- `cargo test -p goat2-host-core fleet` -> 7 passed; `cargo test -p goat2-host-core
+  mcp::remote_dispatch::security_tests` -> 7 passed; `cargo test -p goat2-host-ws
+  phone_fleet_update_check_is_local_read_only` -> 1 passed (worker run).
+- `node scripts/check-ratchets.ts` -> pass; host-core production lines 91476 / 91495 (+8). No `.dSYM` under
+  `target/debug/deps`.
+- `ssh -G -- goat2-pen-<name>` on a Mac without the Pen 2 ssh include prints only `hostname goat2-pen-<name>`:
+  the route check reads that as no route, so no `ssh` process starts.
+- Web: `pnpm --filter @goat2/web typecheck`, `pnpm --filter @goat2/client typecheck`, `pnpm lint:oxlint`,
+  `pnpm check:i18n` (0 problems), `pnpm check:parity` (0 findings), `node scripts/check-discipline.ts`
+  (0 findings), `pnpm --filter @goat2/client test` -> ok; `vitest run src/updates/` -> 123 passed;
+  `node apps/web/scripts/check-entry-bundle.mjs` -> ok (first-frame with a terminal drawer 2,955,413 B gzip of
+  2,960,000).
+- Chromium (`apps/web/e2e/fleet-child-hub.spec.ts`, fake host): the Hub-proxied and Hub-offline dialogs in light
+  and dark -> 4 passed; screenshots inspected (Hub row with its Home badge and selectable, one muted Hub notice
+  with Retry on both tabs, `Waiting for you: Cursor ...` beside `Updated automatically`).
+
+NOT RUN: `cargo test --workspace`, goat2-host facade integration tests, a live Child/Hub fleet over Pen 2, the
+other OS, opt-in CI jobs (owner: Fast CI only for this PR).
 
 ## Open Gaps
 
-- The web's Hub-first guard still counts `This machine` as a Hub, so on a Child its own server row stays
+- On a Child the dialog follows the remote Hub for its Hub-first guard, and this machine's own server row stays
   selectable beside the Hub's; the host skips it with the Hub-first reason when the Hub is not ready (step 3).
-  Follow-up: treat `This machine` as a child server on the web when a remote `isHome` row is present.
+  Follow-up: hold that row on the web too while the Hub is behind.
 - The automatic updater on a Child reads the fleet through the Hub too (one snapshot, one cache): a Child whose
   Hub is offline finds no OpenCodex Home and waits, where it used to probe the Home directly.
-

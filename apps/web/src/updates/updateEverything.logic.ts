@@ -95,8 +95,11 @@ export function isHubUpdatePending(
 ): boolean {
   if (desktopAppNeedsUpdate) return true;
   if (!check) return false;
+  // A Child reads the fleet through its Hub (a remote `isHome` row): that Hub, not this machine, goes first.
+  const remoteHub = check.appAndServers.some((item) => item.isHome === true && !isThisMachineItem(item));
   return check.appAndServers.some((item) => {
     if (!isHubAppOrServerItem(item) || isDesktopManagedAppItem(item)) return false;
+    if (remoteHub && item.isHome !== true) return false;
     const progress = rowProgress[item.id];
     if (progress?.status === "succeeded" || progress?.status === "skipped") return false;
     return (
@@ -355,6 +358,12 @@ export function fleetMachineName(check: FleetUpdateCheckResult, host: string): s
  */
 /** Reasons a Child gives when the Hub it reads the fleet through could not answer (goat2-contracts FleetHostErrorReason). */
 const HUB_REASONS: ReadonlySet<string> = new Set(["hub_unreachable", "hub_too_old"]);
+
+/** What a machine's Retry checks again: the whole fleet for a Hub notice (the Hub answers for every other machine). */
+export function retryScope(check: FleetUpdateCheckResult | null, host: string): { readonly hosts?: ReadonlyArray<string> } {
+  const hub = (check?.errors ?? []).some((entry) => entry.host === host && HUB_REASONS.has(entry.reason ?? ""));
+  return hub ? {} : { hosts: [host] };
+}
 
 export function groupRuntimeItemsByMachine(
   check: FleetUpdateCheckResult | null,

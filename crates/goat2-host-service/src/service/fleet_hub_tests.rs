@@ -46,6 +46,8 @@ struct Link {
     role: FleetRole,
     answer: MemberReport,
     status: FleetApplyItemStatus,
+    /// The version the Hub reports for every row it ran (its own feed may be older than this machine's).
+    to_version: &'static str,
     backend: Arc<MockFleetBackend>,
 }
 #[async_trait]
@@ -83,7 +85,7 @@ impl MemberReader for Link {
             item.status = self.status;
             if self.status != Failed {
                 item.error = None;
-                item.to_version = Some("1.1.0".into());
+                item.to_version = Some(self.to_version.into());
             }
         }
         MemberApply::Applied(result)
@@ -94,6 +96,15 @@ fn setup(
     answer: MemberReport,
     status: FleetApplyItemStatus,
     local: OpenCodexRole,
+) -> (FleetUpdater, Arc<MockFleetBackend>) {
+    setup_on(role, answer, status, local, "1.1.0")
+}
+fn setup_on(
+    role: FleetRole,
+    answer: MemberReport,
+    status: FleetApplyItemStatus,
+    local: OpenCodexRole,
+    to_version: &'static str,
 ) -> (FleetUpdater, Arc<MockFleetBackend>) {
     let backend = Arc::new(MockFleetBackend::new(
         ["local", "hub", "a", "b"]
@@ -120,6 +131,7 @@ fn setup(
         role,
         answer,
         status,
+        to_version,
         backend: backend.clone(),
     }));
     (updater, backend)
@@ -245,6 +257,44 @@ async fn hub_must_be_running_its_new_server_before_this_child_updates() {
         u.apply(vec!["local:server".into()], vec![]).await.skipped,
         1
     );
+}
+#[tokio::test(start_paused = true)]
+async fn a_hub_current_on_an_older_release_holds_this_childs_newer_server() {
+    // The Hub's feed still names 1.0.5 and it answers AlreadyCurrent; this machine offers 1.1.0.
+    let (u, _) = setup_on(child(), view(Home), AlreadyCurrent, Child, "1.0.5");
+    let result = u
+        .apply(vec!["hub:server".into(), "local:server".into()], vec![])
+        .await;
+    let local = result
+        .servers
+        .iter()
+        .find(|s| s.id == "local:server")
+        .unwrap();
+    assert_eq!(local.status, Skipped);
+    assert!(
+        local
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("is on 1.0.5 and must reach 1.1.0")
+    );
+}
+#[tokio::test(start_paused = true)]
+async fn members_linked_here_but_missing_from_the_hub_view_are_named() {
+    let (u, _) = setup(child(), view(Home), Updated, Child);
+    let all = u.check(true, None).await;
+    assert!(u.members_outside_hub_view(&all).await.is_empty());
+    // The Hub has not bound `b` yet: its view leaves it out.
+    let MemberReport::Answered(mut partial) = view(Home) else {
+        unreachable!()
+    };
+    partial.app_and_servers.retain(|e| e.host != "box-b");
+    let (u, _) = setup(child(), MemberReport::Answered(partial), Updated, Child);
+    let all = u.check(true, None).await;
+    assert_eq!(u.members_outside_hub_view(&all).await, ["b"]);
+    let (u, _) = setup(FleetRole::Hub, view(Home), Updated, Child);
+    let all = u.check(true, None).await;
+    assert!(u.members_outside_hub_view(&all).await.is_empty());
 }
 #[tokio::test(start_paused = true)]
 async fn local_home_finishes_before_hub_batch_and_failure_stops_remote_children() {

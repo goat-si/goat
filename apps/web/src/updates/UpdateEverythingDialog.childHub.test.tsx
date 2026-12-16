@@ -156,8 +156,21 @@ describe("UpdateEverythingDialog on a Child that reads the fleet through its Hub
     );
     expect(notice.textContent).not.toContain("offline.");
     expect(el('[data-fleet-row="local:server"]').textContent).toContain("This machine");
+    // The Hub answers for every other machine: its Retry checks the whole fleet again.
     act(() => { notice.querySelector<HTMLButtonElement>("button")?.click(); });
-    expect(transport.checks().at(-1)).toMatchObject({ force: true, hosts: [HUB] });
+    expect(transport.checks().at(-1)).toMatchObject({ force: true });
+    expect(transport.checks().at(-1)?.["hosts"]).toBeUndefined();
+  });
+
+  it("lets a sibling be picked once the Hub is current, even while this machine is behind", async () => {
+    await openWith({
+      ...throughHub,
+      appAndServers: throughHub.appAndServers.map((item) =>
+        item.id === "dev-hub:server" ? { ...item, currentVersion: item.availableVersion, updateAvailable: false, selectable: false, reason: "up_to_date" } : item,
+      ),
+    }, "app_and_servers");
+    expect(el('[data-fleet-row="dev-lidge:server"]').querySelector("[data-hub-first-blocked]")).toBeNull();
+    expect(checkbox("dev-lidge:server").hasAttribute("disabled")).toBe(false);
   });
 
   it("says when the Hub runs an older GOAT 2, in the person's language", async () => {

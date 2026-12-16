@@ -154,6 +154,31 @@ impl FleetUpdater {
             .get()
             .map_or(FleetRole::Standalone, |r| r.fleet_role())
     }
+
+    /// On a Child: Pen members bound to this machine that the Hub's view in `check` does not cover (bound here but
+    /// not yet on the Hub). An OpenCodex Home reads their activity directly instead of reading them as idle.
+    pub async fn members_outside_hub_view(&self, check: &FleetUpdateCheckResult) -> Vec<String> {
+        let FleetRole::Child { hub_device_id, .. } = self.fleet_role() else {
+            return Vec::new();
+        };
+        let Ok(found) = self.discover_shared(None).await else {
+            return Vec::new();
+        };
+        let covered = |t: &FleetTarget| {
+            let prefix = format!("{}:", t.id);
+            let row = |host: &str, id: &str| host == t.host || id.starts_with(&prefix);
+            check.app_and_servers.iter().any(|r| row(&r.host, &r.id))
+                || check.runtimes.iter().any(|r| row(&r.host, &r.id))
+                || check.errors.iter().any(|e| e.host == t.host)
+                || check.timed_out_hosts.iter().any(|h| h == &t.host)
+        };
+        found
+            .into_iter()
+            .filter(|t| !t.is_local && Some(t.id.as_str()) != hub_device_id.as_deref())
+            .filter(|t| !covered(t))
+            .map(|t| t.id)
+            .collect()
+    }
     fn require_hub(&self) -> Result<(), String> {
         if self.fleet_role() == FleetRole::Hub {
             Ok(())
@@ -416,24 +441,25 @@ fn local_server_block(
         return Some("Hub server status is unavailable".into());
     };
     let id = server_entry_id(hub, FleetServerKind::HostServer);
-    let Some(answer) = answers.iter().find(|s| s.id == id) else {
-        return child_server_hub_block_reason(
-            row,
-            &HashSet::from([hub.host.clone()]),
-            None,
-            checked,
-            &HashMap::new(),
-        );
-    };
-    match answer.status {
-        FleetApplyItemStatus::AlreadyCurrent => None,
-        FleetApplyItemStatus::Updated => Some(restarting_hub_reason(&hub.host, &row.host)),
-        _ => Some(format!(
+    let answer = answers.iter().find(|s| s.id == id);
+    match answer.map(|a| a.status) {
+        // Not selected, or current on its own feed: the running Hub must still reach this row's version.
+        None | Some(FleetApplyItemStatus::AlreadyCurrent) => {
+            let ran = answer.map(|a| (a.id.clone(), a.to_version.clone()));
+            child_server_hub_block_reason(
+                row,
+                &HashSet::from([hub.host.clone()]),
+                None,
+                checked,
+                &ran.into_iter().collect(),
+            )
+        }
+        Some(FleetApplyItemStatus::Updated) => Some(restarting_hub_reason(&hub.host, &row.host)),
+        Some(_) => Some(format!(
             "Hub `{}` failed: {}",
             hub.host,
             answer
-                .error
-                .as_deref()
+                .and_then(|a| a.error.as_deref())
                 .unwrap_or("hub update did not complete")
         )),
     }

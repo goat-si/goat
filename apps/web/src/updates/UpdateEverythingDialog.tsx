@@ -54,6 +54,7 @@ import {
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
+  retryScope,
   selectAllState,
   selectableAppServerIds,
   selectableRuntimeIds,
@@ -686,7 +687,7 @@ export function UpdateEverythingDialog({
             <AutoUpdateSwitches local={check.autoUpdate?.find((entry) => entry.host === "local")?.state ?? null} />
           ) : null}
           {activeTab === "runtimes" || check === null ? null : (
-            <MachineCheckNotices check={check} disabled={loadingCheck} onRetry={(host) => void runCheck({ force: true, hosts: [host] })} />
+            <MachineCheckNotices check={check} disabled={loadingCheck} onRetry={(host) => void runCheck({ force: true, ...retryScope(check, host) })} />
           )}
           {unsupported ? (
             <div
@@ -841,7 +842,7 @@ export function UpdateEverythingDialog({
                       retrying={loadingCheck}
                       onToggleExpanded={handleToggleMachine}
                       onToggleMany={handleToggleMany}
-                      onRetryMachine={(host) => void runCheck({ force: true, hosts: [host] })}
+                      onRetryMachine={(host) => void runCheck({ force: true, ...retryScope(check, host) })}
                       waitingIds={rows.filter((item) => rowProgress[item.id]?.status === "waiting").map((item) => item.id)}
                       onForce={(ids) => setForceRequest(forceRequestFor(ids))}
                     >

@@ -184,7 +184,7 @@ impl AutoUpdateRunner {
             }
         } else if role == Some(Role::Home) && local.iter().any(|c| c.kind == ItemKind::OpenCodex) {
             check = self.updater.check_with_force(true, None, true).await;
-            let children: Vec<String> = check
+            let mut children: Vec<String> = check
                 .runtimes
                 .iter()
                 .filter(|e| {
@@ -194,6 +194,9 @@ impl AutoUpdateRunner {
                 })
                 .map(|e| target_id_of(&e.id, &e.runtime).to_owned())
                 .collect();
+            // A Child reads the fleet through its Hub: a machine linked to this Home but not yet to the Hub is not
+            // in that view, and may be one of its Children at work.
+            children.extend(self.updater.members_outside_hub_view(&check).await);
             children_busy = Some(0);
             for child in &children {
                 children_busy = match (children_busy, self.host.machine_busy(child).await) {
