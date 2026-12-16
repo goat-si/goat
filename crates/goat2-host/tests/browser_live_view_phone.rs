@@ -238,18 +238,34 @@ async fn a_default_mode_phone_watches_and_drives_the_owners_browser_tab() {
     );
     assert!(ops.iter().any(|op| op.contains("김병준")), "{ops:?}");
 
+    // The phone gives control back: the browser lets go of everything the person held.
+    send_json(
+        &mut ws,
+        json!({"type": "live_view_release_control", "reqId": "release", "clientRequestId": "c-release", "threadId": "t-1", "surface": "browser", "tabId": "tab-1"}),
+    )
+    .await;
+    let released = result(&mut ws, "release").await;
+    assert_eq!(released["ok"], true, "{released}");
+    assert_eq!(
+        port.ops.lock().unwrap().last().map(String::as_str),
+        Some("release")
+    );
+
     // Desktop (computer use) control stays opt-in.
     send_json(
         &mut ws,
         json!({"type": "live_view_take_control", "reqId": "take-desktop", "clientRequestId": "c-td", "threadId": "t-1", "surface": "desktop"}),
     )
     .await;
-    let refused = read_json(&mut ws).await;
-    let refused = if refused["type"] == "preview_frame" {
-        read_json(&mut ws).await
-    } else {
-        refused
-    };
+    let mut refused = Value::Null;
+    for _ in 0..32 {
+        let msg = read_json(&mut ws).await;
+        // Preview frames of the still-open subscription keep arriving in between.
+        if msg["type"] != "preview_frame" {
+            refused = msg;
+            break;
+        }
+    }
     assert_eq!(refused["type"], "error", "{refused}");
     assert_eq!(refused["code"], "not_authorized", "{refused}");
     drop(ws);

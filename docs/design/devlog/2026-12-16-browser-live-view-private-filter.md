@@ -61,9 +61,11 @@ that runs the thread (reported screenshot; Desktop refusal paths inferred from c
    `RecordingRedaction.ts`, the secret fence and the idle poster are unchanged.
 4. `PreviewFrameNoPicture::Private` and the worker mapping stay wire-compatible for older desktops; the new backends no
    longer produce those refusals for `live_frame`.
-5. Desktop reports `viewportWidth/Height` only when the control session read the CSS viewport. Each capture step is
-   bounded (one capturePage attempt 1 s, CDP 1 s, layout metrics 250 ms) so a frame fits the host's 2.5 s deadline, and
-   a timeout is `capture_timeout` (review round 1 P2).
+5. Desktop reports `viewportWidth/Height` only when the control session read the CSS viewport. A Desktop live frame
+   carries the relay deadline (the host's 2.5 s capture deadline): a frame still queued behind another capture of the
+   tab when it passes does not start, and the guest wake, the one capturePage attempt (1 s), the CDP capture (1 s) and
+   the layout metrics (250 ms) are each cut to the time left; a timeout is `capture_timeout` and a late wake's frame
+   capture is given back (review round 1 P2, round 2 P2).
 
 ## Change
 
@@ -87,6 +89,9 @@ Red first (new tests against the baseline code, then the fix):
 - `goat2-host` `browser_live_view_phone` (default-mode phone watches, takes control, types ASCII and Korean; desktop
   control refused): failed with the baseline `phone_live_view.rs` (`live_view_control` missing from the hello capabilities), passes now.
 
+Review round 2 P2: `LiveFrameCapture.test.ts` "does not start a frame queued past its deadline, and gives back a wake
+that answers late" failed with the round-1 `LiveFrameCapture.ts` and passes now.
+
 Agent boundary: `the_agent_screenshot_of_the_same_portal_stays_masked`, the Desktop agent-screenshot refusals
 (`redaction_refused`, `devtools_open`, fence after `fill_secret`), `agent_cells_cannot_reach_the_person_live_view_ops`
 and `batch_steps_cannot_name_the_person_live_view_ops`.
@@ -99,5 +104,7 @@ Gates: listed with results in the PR body.
 
 NOT RUN: an end-to-end GOAT Desktop build driving the right-panel Browser against a second machine (the reported setup),
 and a phone simulator run (`apps/mobile` is unchanged; the host now advertises the capability the app already uses).
-NOT RUN: `screen::upload_guard::tests::resolve_thread_upload_roots_allows_workspace_scratch_and_downloads_and_blocks_personal_and_sibling`
-fails on this machine in code this change does not touch.
+FAILED (not caused by this change): `cargo test -p goat2-host-screen --lib resolve_thread_upload_roots_allows` fails on
+this machine (`upload_guard_tests.rs:237`, `expected ".../home/projects/demo/input.csv" to be uploadable`); this change does
+not touch `screen/upload_guard*`, and the rest of `cargo test -p goat2-host-screen` passes with it skipped.
+NOT RUN: the same test on the base commit for comparison.

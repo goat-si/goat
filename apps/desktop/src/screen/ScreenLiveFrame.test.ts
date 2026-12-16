@@ -101,7 +101,8 @@ test("live_frame: the person's JPEG without CaptureRedaction, human-owner gating
   // 1. A bounded JPEG of the page with ZERO title/URL fields, taken without the screenshot's redaction.
   const ok = await serveRequest(port, reqId(501), { op: "live_frame", tabRef: ref, maxWidth: 720, quality: 65 }, 60_000, () => 0);
   assert.equal(ok.kind, "ok", JSON.stringify(ok));
-  assert.deepEqual(h.liveOptions.at(-1), { maxWidth: 720, quality: 65, maxBytes: 256 * 1024 });
+  // The relay's deadline travels with the capture (it bounds the wait behind another capture too).
+  assert.deepEqual(h.liveOptions.at(-1), { maxWidth: 720, quality: 65, maxBytes: 256 * 1024, deadlineAt: 60_000 });
   assert.equal(h.redactedCalls, 0, "live_frame must not run the agent screenshot's CaptureRedaction");
   const val = ok.value as Record<string, unknown>;
   assert.equal(val["mimeType"], "image/jpeg");

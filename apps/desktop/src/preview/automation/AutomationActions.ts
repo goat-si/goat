@@ -264,7 +264,13 @@ export function createAutomationActions(ctx: ActionContext): Pick<AutomationPort
     }
     const captureLiveJpeg = ctx.tabs.captureLiveJpeg;
     if (!captureLiveJpeg) return refusal("unavailable", "Live frame capture is not wired on this desktop build.");
-    const captured = await captureLiveJpeg(ref.tabId, { maxWidth, quality, maxBytes });
+    // The deadline also bounds the wait behind another capture of this tab and every step after it.
+    const captured = await captureLiveJpeg(ref.tabId, {
+      maxWidth,
+      quality,
+      maxBytes,
+      ...(options?.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
+    });
     if (captured === "image_too_large") return refusal("image_too_large", "The live frame exceeded the byte budget.");
     if (captured === "capture_timeout") return refusal("capture_timeout", "The live frame timed out waiting for a rendered frame; try again.");
     if (captured === "capture_surface_unavailable") return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for live capture; try again.");

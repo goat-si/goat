@@ -138,13 +138,18 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
   });
 
   it("bounds a capture that never answers and gives the frame capture back (review P2)", async () => {
-    const timers: Array<() => void> = [];
+    // Armed timers by id; a cleared one is gone.
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
     const port: PreviewPort = {
       fromId: () => null,
       platform: "darwin",
       now: () => 0,
-      setTimeout: (callback) => timers.push(callback),
-      clearTimeout: () => undefined,
+      setTimeout: (callback) => {
+        timers.set(++nextTimer, callback);
+        return nextTimer;
+      },
+      clearTimeout: (handle) => void timers.delete(handle as number),
       log: () => undefined,
     };
     const started: unknown[] = [];
@@ -160,14 +165,16 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
           startFrameCapture: async (_tabId, consumer) => void started.push(consumer),
           stopFrameCapture: async (_tabId, consumer) => void stopped.push(consumer),
         },
-        control: { get: () => (control ? ({ debugger: { sendCommand } } as never) : undefined) },
+        control: { get: () => (control ? ({ debugger: { sendCommand } } as never) : undefined) }, // justified: a fake ControlSession's CDP handle, not a debugger statement
         requireWebContents: () => wc,
         resolvePopup: () => (hidden ? { webContents: wc, hidden: true } : undefined),
       }).captureLiveJpeg("tab_hang", { maxWidth: 960, quality: 70, maxBytes: 256 * 1024 });
     const expectTimeout = async (pending: Promise<unknown>, operation: string) => {
       await flush();
-      assert.equal(timers.length, 1, "one bounded attempt is armed");
-      timers.shift()!();
+      assert.equal(timers.size, 1, "one bounded attempt is armed");
+      const [id, fire] = [...timers][0]!;
+      timers.delete(id);
+      fire();
       await assert.rejects(pending, (error: unknown) => {
         assert.ok(error instanceof PreviewOperationError);
         assert.equal(error.operation, operation);
@@ -182,5 +189,66 @@ describe("LiveFrameCapture: the paired person's live frame", () => {
     assert.equal(sendCommand.mock.callCount(), 1);
     assert.equal(started.length, 2);
     assert.deepEqual(stopped, started, "every frame capture it started is given back");
+  });
+
+  it("does not start a frame queued past its deadline, and gives back a wake that answers late (review round 2 P2)", async () => {
+    let clock = 0;
+    const timers: Array<() => void> = [];
+    const port: PreviewPort = {
+      fromId: () => null,
+      platform: "darwin",
+      now: () => 0,
+      setTimeout: (callback) => timers.push(callback),
+      clearTimeout: () => undefined,
+      log: () => undefined,
+    };
+    let releaseLock!: () => void;
+    const lockFree = new Promise<void>((resolve) => (releaseLock = resolve));
+    const started: unknown[] = [];
+    const stopped: unknown[] = [];
+    let wake: Promise<void> = Promise.resolve();
+    const capturePage = mock.fn(async () => {
+      throw new Error("an expired frame must not be captured");
+    });
+    const wc = { id: 8, isDestroyed: () => false, capturePage } as unknown as Electron.WebContents;
+    const frames = createLiveFrameCapture({
+      port,
+      now: () => clock,
+      screencast: {
+        withCaptureLock: async (_tabId, work) => {
+          await lockFree;
+          return work();
+        },
+        startFrameCapture: (_tabId, consumer) => {
+          started.push(consumer);
+          return wake;
+        },
+        stopFrameCapture: async (_tabId, consumer) => void stopped.push(consumer),
+      },
+      control: { get: () => undefined },
+      requireWebContents: () => wc,
+    });
+    const options = { maxWidth: 960, quality: 70, maxBytes: 256 * 1024 };
+    // 1. Another capture of the tab holds its lock until after this frame's deadline.
+    const queued = frames.captureLiveJpeg("tab_queued", { ...options, deadlineAt: 2_500 });
+    clock = 2_600;
+    releaseLock();
+    await assert.rejects(queued, (error: unknown) => error instanceof PreviewOperationError && error.operation === "liveFrame.queued");
+    assert.equal(started.length, 0, "an expired frame never starts a frame capture");
+    // 2. The guest's wake does not answer before the deadline: the frame fails then, and the capture the wake
+    // registered later is given back.
+    clock = 0;
+    let finishWake!: () => void;
+    wake = new Promise<void>((resolve) => (finishWake = resolve));
+    const waking = frames.captureLiveJpeg("tab_waking", { ...options, deadlineAt: 300 });
+    await flush();
+    assert.equal(timers.length, 1, "the wake is bounded by the deadline");
+    timers.shift()!();
+    await assert.rejects(waking, (error: unknown) => error instanceof PreviewOperationError && error.operation === "liveFrame.wake");
+    assert.equal(stopped.length, 0);
+    finishWake();
+    await flush();
+    assert.deepEqual(stopped, started, "the late wake's frame capture is given back");
+    assert.equal(capturePage.mock.callCount(), 0);
   });
 });
