@@ -147,14 +147,14 @@ jobs:
 
   # Cross-builds the Windows host binaries on GitHub-hosted ubuntu-24.04 (pinned cargo-xwin, static CRT) with the steps
   # of goat2-release.yml host_xbuild. With vars.GOAT2_WINDOWS_HOSTED_XBUILD 'off' the job is skipped and the Windows legs
-  # build natively instead (slower; the path the legs used before cross-builds).
+  # build the same Rust targets natively.
   host_xbuild:
     name: Cross-build host ${{ matrix.key }}
     needs: [prepare]
     if: needs.prepare.result == 'success' && vars.GOAT2_WINDOWS_HOSTED_XBUILD != 'off'
     runs-on: ubuntu-24.04
-    # Usually cold (the cache is saved only by a run on goat2, never by a tag run) on 4 cores; desktop_windows waits as long.
-    timeout-minutes: 90
+    # Cold ARM64 builds on four cores can exceed 90 minutes. Tag runs never save the Rust cache.
+    timeout-minutes: 110
     permissions:
       contents: read
     strategy:
@@ -388,9 +388,9 @@ jobs:
     needs: [prepare]
     if: needs.prepare.result == 'success'
     runs-on: ${{ matrix.runner }}
-    # Three SignPath requests (each step capped at 15 minutes), the second makensis (stable's solid lzma takes about 9
-    # minutes) and the uploads on top of an unsigned leg, which waits up to 90 minutes for its hosted cross-build.
-    timeout-minutes: 180
+    # Allow 120 minutes for the parallel cross-build, 3 x 15 for SignPath and 45 for setup, packaging
+    # (including the second makensis), verification and uploads.
+    timeout-minutes: 210
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild; the SignPath action downloads the artifact it signs.
@@ -427,7 +427,7 @@ jobs:
       # 'true' while host_xbuild cross-builds the host binaries (kept in step with its condition by
       # scripts/release/signpath-workflows.test.ts): the leg skips its own Rust build and packages those binaries.
       HOST_PREBUILT: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD != 'off' && 'true' || 'false' }}
-      XBUILD_WAIT_MINUTES: 90
+      XBUILD_WAIT_MINUTES: 120
       XBUILD_NATIVE_HINT: set GOAT2_WINDOWS_HOSTED_XBUILD=off to build the Windows legs natively
     defaults:
       run:
@@ -604,7 +604,7 @@ jobs:
           bash scripts/fetch-cua-driver.sh --platform "$cua_platform" "$RUNNER_TEMP/cua-driver" >/dev/null
 
       # host_xbuild runs beside this leg (no job-level needs, so legs without a cross-build never wait for one); the leg
-      # prepares everything else first and waits here, bounded by XBUILD_WAIT_MINUTES (its cross-build's timeout).
+      # prepares everything else first. The wait allows 10 minutes beyond the build for runner startup and polling.
       - name: Wait for the cross-built host binaries
         if: env.HOST_PREBUILT == 'true'
         env:

@@ -256,8 +256,6 @@ NodeTest.test("goat2-windows-release.yml: dispatch-only, and every job runs on a
     for (const leg of matrixInclude(desktop)) {
       NodeAssert.equal(evalWorkflowExpression(jobField(desktop, "      ", "HOST_PREBUILT"), { vars, matrix: leg }) === "true", scheduled, hosted);
     }
-    const xbuildTimeout = Number(jobField(xbuild, "    ", "timeout-minutes"));
-    NodeAssert.ok(Number(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES")) >= xbuildTimeout);
   }
 
   // The three SignPath requests, each pinned, and the evidence after them: count, handoff, uploads, then the gate.
@@ -334,6 +332,25 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
   for (const name of SHARED_STEP_EXCEPTIONS.keys()) {
     NodeAssert.ok(jobSteps(releaseJobs.get("desktop_other") ?? "").has(name) && jobSteps(windowsJobs.get("desktop_windows") ?? "").has(name), name);
   }
+});
+
+NodeTest.test("hosted Windows waits cover the cross-build, signing and parent handoff", () => {
+  const jobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
+  const desktop = jobs.get("desktop_windows") ?? "";
+  const parent = releaseJobBlock(NodeFS.readFileSync(RELEASE_YML_URL, "utf8"), "windows_signpath");
+  const timeout = (job: string) => Number(jobField(job, "    ", "timeout-minutes"));
+  const build = timeout(jobs.get("host_xbuild") ?? "");
+  const wait = Number(jobField(desktop, "      ", "XBUILD_WAIT_MINUTES"));
+  const signing = [...jobSteps(desktop).values()]
+    .filter((step) => step.includes("uses: " + SIGNPATH_SUBMIT_ACTION))
+    .reduce((sum, step) => sum + Number(jobField(step, "        ", "timeout-minutes")), 0);
+  const poll = jobSteps(parent).get("Wait for the Windows run") ?? "";
+  const parentWait = Number(/deadline=\$\(\(SECONDS \+ (\d+) \* 60\)\)/u.exec(poll)?.[1]);
+  NodeAssert.equal(build, 110);
+  NodeAssert.ok(wait >= build + 5, "allow for runner startup and polling");
+  NodeAssert.ok(timeout(desktop) >= wait + signing + 45, "leave time for setup, packaging and uploads");
+  NodeAssert.ok(parentWait > timeout(jobs.get("prepare") ?? "") + timeout(desktop), "allow for child queueing");
+  NodeAssert.ok(timeout(parent) > parentWait, "allow for dispatch and handoff");
 });
 
 NodeTest.test("goat2-release.yml: windows_signpath dispatches, checks and hands the Windows run to assemble", () => {

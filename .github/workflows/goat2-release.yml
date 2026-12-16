@@ -1376,8 +1376,8 @@ jobs:
     needs: [prepare]
     if: needs.prepare.result == 'success' && needs.prepare.outputs.windows_route == 'windows-run'
     runs-on: ubuntu-24.04
-    # The Windows run takes up to 15 + 180 minutes (its legs wait up to 90 of them for the cross-build); this job waits
-    # up to 300 and needs a few more for the checks and uploads, inside a hosted job's 360-minute limit.
+    # The 300-minute poll covers 15 for prepare and 210 for parallel Windows legs (including the 120-minute
+    # cross-build wait and signing), leaving 75 for queueing. Reserve another 30 for dispatch, checks and uploads.
     timeout-minutes: 330
     permissions:
       contents: read
