@@ -44,14 +44,29 @@ export function RosterSyncStatus() {
   );
 }
 
-export function RosterFailureNotice({ message, retry }: { message: string; retry: (() => void) | null }) {
+export function RosterRefreshNotice(props: {
+  failure: string | null | undefined;
+  retry: (() => void) | null;
+}) {
   const gt = useSafeGT();
   return (
-    <View testID="bots-roster-notice" accessibilityLiveRegion="polite" className="mx-5 flex-row items-center gap-2">
-      <Text className="flex-1 text-[13px] text-foreground-muted">{message}</Text>
-      {retry ? <Pressable accessibilityRole="button" accessibilityLabel={gt("Try again")} onPress={retry}
-        className="min-h-12 justify-center px-2"><Text className="text-foreground">{gt("Try again")}</Text></Pressable> : null}
-    </View>
+    <RosterWait delay={props.failure ? 0 : 200}>
+      <View testID="bots-roster-notice" accessibilityLiveRegion="polite" className="mx-5 flex-row items-center gap-2">
+        <Text className="flex-1 py-2 text-sm text-foreground-muted">
+          {props.failure ?? gt("Syncing your bots and recent activity.")}
+        </Text>
+        {props.retry ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Try again")}
+            onPress={props.retry}
+            className="min-h-12 min-w-12 justify-center px-2"
+          >
+            <Text className="text-sm text-foreground">{gt("Try again")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </RosterWait>
   );
 }
 

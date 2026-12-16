@@ -23,6 +23,12 @@ it("localizes each closed category in one line and omits unknown reasons", async
     );
     const caption = view.container.querySelector('[aria-label^="Reason:"]');
     expect(caption?.textContent ?? null).toBe(source ? `translated: ${source}` : null);
+    if (source) {
+      expect(caption?.getAttribute("data-lines")).toBe("1");
+      expect(caption?.getAttribute("data-ellipsis")).toBe("tail");
+      expect(caption?.getAttribute("data-class")).toContain("text-foreground-muted");
+      expect(view.container.textContent).toContain("Retry");
+    }
     expect(view.container.textContent).not.toContain("private secret");
     await view.unmount();
   }

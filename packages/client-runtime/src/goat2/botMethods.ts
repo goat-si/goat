@@ -131,6 +131,7 @@ class HubRoster {
   observeRefusal(frame: HostFrame | null) {
     if (frame?.type !== "error" || !denied(frame.code)) return;
     Deferred.doneUnsafe(this.refusal, Effect.void);
+    this.invalidatePreview();
     this.invalidateRetry();
     for (const wake of this.waiters) wake();
   }
@@ -239,7 +240,47 @@ class HubRoster {
     return { answer, cards };
   }
 
+  // A display snapshot never settles a list request. Compute only while a reader
+  // needs it, after ingress and the shell have both applied a profile.
+  private readonly previewListeners = new Set<() => void>();
+  private previewValue: { owner: PoolOwner; bots: readonly V1BotProfile[] } | null = null;
+
+  private invalidatePreview() {
+    this.previewValue = null;
+    for (const listener of this.previewListeners) listener();
+  }
+
+  preview(environmentId: string, bots: ReadonlyMap<string, Goat2BotProfile>) {
+    return {
+      subscribe: (listener: () => void) => {
+        this.previewListeners.add(listener);
+        return () => { this.previewListeners.delete(listener); };
+      },
+      getSnapshot: () => {
+        const { current, owner } = this;
+        if (!owner || owner.nodeId !== environmentId || this.refused || !current ||
+            current.closed || current.retired?.() || current.pending) return null;
+        if (this.previewValue) return this.previewValue;
+        const rows: V1BotProfile[] = [];
+        for (const id of this.ids) {
+          const bot = current.rows.get(id);
+          if (!bot || bots.get(id) !== bot || (!current.live && !current.early.has(bot)) ||
+            bot.archivedAt !== undefined || !localThread(bot.sessionThreadId) ||
+            (bot.role !== "main" && bot.role !== "member")) continue;
+          try {
+            rows.push(toV1BotProfile(bot, environmentId));
+          } catch {
+            // A malformed profile cannot be shown or establish membership.
+          }
+        }
+        this.previewValue = { owner, bots: rows };
+        return this.previewValue;
+      },
+    };
+  }
+
   private notify() {
+    this.invalidatePreview();
     const current = this.current;
     if (!current || (!current.pending && (current.live || this.ids.every(id => current.rows.has(id))))) {
       for (const wake of this.waiters) wake();
@@ -327,6 +368,11 @@ function notifyBotListeners(store: BotStoreState, rosterChanged = true): void {
 }
 
 export const goat2HubRoster = (wire: Goat2Wire) => botStoreFor(wire).hub;
+
+export function goat2BotPreview(wire: Goat2Wire, environmentId: string) {
+  const { hub, bots } = botStoreFor(wire);
+  return hub.preview(environmentId, bots);
+}
 
 export function beginGoat2BotsSync(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
@@ -718,6 +764,12 @@ export function readGoat2BotRoster(
     // Other traffic can keep the relay alive after the Hub has stopped responding.
     // Interrupt this read on expiry so a late reply cannot settle a subsequent request.
     const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } }).pipe(
+      // Closing during this read cannot make the outcome of a later send ambiguous.
+      Effect.mapError(error => {
+        if (error instanceof Goat2ResultUnknownError || error instanceof Goat2WireClosedError ||
+            error instanceof Goat2WireError) return new BotRosterError("unreachable");
+        return denied(error.code) ? new ChannelGatewayError({ reason: "forbidden" }) : new BotRosterError("unavailable");
+      }),
       Effect.timeoutOrElse({
         duration: snapshotWaitMs ?? DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
         orElse: () => Effect.fail(new BotRosterError("timeout")),

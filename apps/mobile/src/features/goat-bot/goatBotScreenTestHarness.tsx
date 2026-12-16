@@ -519,13 +519,18 @@ vi.mock("react-native", () => ({
     style,
     className,
     accessibilityLabel,
+    numberOfLines,
+    ellipsizeMode,
   }: {
     children?: ReactNode;
     style?: unknown;
     className?: string;
     accessibilityLabel?: string;
+    numberOfLines?: number;
+    ellipsizeMode?: string;
   }) => (
-    <span data-style={JSON.stringify(style)} data-class={className} aria-label={accessibilityLabel}>
+    <span data-style={JSON.stringify(style)} data-class={className} aria-label={accessibilityLabel}
+      data-lines={numberOfLines} data-ellipsis={ellipsizeMode}>
       {children}
     </span>
   ),

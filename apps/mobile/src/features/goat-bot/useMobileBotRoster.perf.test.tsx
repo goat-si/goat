@@ -1071,3 +1071,45 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
     }
   });
 });
+
+it("shows mapped live cards on cold open and on timeout, without allowing partial membership to act", async () => {
+  const registry = AtomRegistry.make();
+  const owner = { clusterId: "c", nodeId: env, generation: "1", rosterRevision: "1",
+    roster: { "a/goat": "main", "a/echo": "echo" } };
+  const snapshot = { owner, bots: seededBots.bots.slice(0, 2) };
+  fixture.poolRoute = { environmentId: env, sourceId: env, owner,
+    preview: { getSnapshot: () => snapshot, subscribe: () => () => {} } };
+  registry.set(catalogAtom, { isReady: true, entries: new Map([[env, { enabled: true }]]) });
+  registry.set(presentationsAtom, new Map([[env, {
+    connection: { phase: "connected" },
+    serverConfig: { environment: { capabilities: { goatBotProfiles: true, goatBotMembers: true } } },
+  }]]));
+  let grid!: ReturnType<typeof useMobileBotRoster>;
+  let management!: ReturnType<typeof useMobileBotRoster>;
+  function Reader() {
+    grid = useMobileBotRoster({ retainForDisplay: true });
+    management = useMobileBotRoster();
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<RegistryContext value={registry}><Reader /></RegistryContext>));
+    const query = [...fixture.listBotAtoms.values()][0]!;
+    expect(grid.bots.map(row => row.profile?.name)).toEqual(["GOAT"]);
+    expect(grid.displayOnlyRefresh).toBe(true);
+    expect(grid.listedBots).toBeNull();
+    expect(grid.isRosterCurrent()).toBe(false);
+    expect(management.bots).toEqual([]);
+    await act(async () => registry.set(query, AsyncResult.failure(Cause.fail(
+      Object.assign(new Error("Could not deliver the channel message."), { rosterProblem: "timeout" }),
+    ))));
+    expect(grid.bots.map(row => row.profile?.name)).toEqual(["GOAT"]);
+    expect(grid.error).toBe("Bots did not answer in time.");
+    expect(grid.canRetryBots).toBe(true);
+    await act(async () => refuseConnection(registry, env));
+    expect(grid.bots).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    registry.dispose();
+  }
+});

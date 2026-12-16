@@ -302,7 +302,7 @@ export function GoatBotPersonCaption(props: {
               accessibilityRole="button"
               disabled={!props.canSend}
               onPress={() => props.onRetry(delivery.clientKey)}
-              className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+              className="min-h-11 min-w-11 android:min-h-12 android:min-w-12 items-center justify-center px-3 active:opacity-70"
             >
               <Text className="text-sm text-foreground">{gt("Retry")}</Text>
             </Pressable>
@@ -311,7 +311,7 @@ export function GoatBotPersonCaption(props: {
             <Pressable
               accessibilityRole="button"
               onPress={() => props.onEdit?.(delivery.clientKey, props.row.text)}
-              className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+              className="min-h-11 min-w-11 android:min-h-12 android:min-w-12 items-center justify-center px-3 active:opacity-70"
             >
               <Text className="text-sm text-foreground">{gt("Edit")}</Text>
             </Pressable>
@@ -319,7 +319,7 @@ export function GoatBotPersonCaption(props: {
           <Pressable
             accessibilityRole="button"
             onPress={() => props.onDiscard?.(delivery.clientKey)}
-            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+            className="min-h-11 min-w-11 android:min-h-12 android:min-w-12 items-center justify-center px-3 active:opacity-70"
           >
             <Text className="text-sm text-foreground">{gt("Discard")}</Text>
           </Pressable>

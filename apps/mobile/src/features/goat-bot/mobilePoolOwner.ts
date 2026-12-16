@@ -1,10 +1,13 @@
+import type { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { decodeRemoteMachineThreadId, readyPoolOwner, type HostStatus, type OutboxTarget } from "@goat2/client";
 import type { GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, ChannelBotRef, EnvironmentId } from "@goat2/contracts";
 
 export type ExpectedPoolOwner = NonNullable<OutboxTarget["expectedPoolOwner"]>;
 type ReadyOwner = NonNullable<HostStatus["poolOwner"]>;
+type BotPreview = Parameters<NonNullable<EnvironmentSupervisor.PenSessionObserver["botPreview"]>>[0];
 export interface MobilePoolRoute {
+  readonly preview?: BotPreview;
   readonly environmentId: EnvironmentId;
   readonly sourceId: EnvironmentId;
   readonly owner: ReadyOwner;
@@ -33,7 +36,7 @@ export function sameOwner(a?: ExpectedPoolOwner, b?: ExpectedPoolOwner) {
   );
 }
 
-function sameRoster(a: ReadyOwner, b: ReadyOwner) {
+export function sameRoster(a: ReadyOwner, b: ReadyOwner) {
   return a === b || (sameOwner(a, b) &&
     Object.keys(a.roster).length === Object.keys(b.roster).length &&
     Object.entries(a.roster).every(([key, value]) => b.roster[key] === value));
@@ -54,7 +57,7 @@ function status(environmentId: string, frame: HostStatus): Status {
   return main ? { owner, mainId: main.botId, remoteBots: frame.remoteBots === true } : null;
 }
 
-type Readings = ReadonlyMap<string, { readonly session: symbol; readonly value: Status }>;
+type Readings = ReadonlyMap<string, { readonly session: symbol; readonly value: Status; readonly preview?: BotPreview }>;
 let readings: Readings = new Map();
 const listeners = new Set<() => void>();
 export function subscribePoolOwners(listener: () => void) {
@@ -86,6 +89,7 @@ export function mobilePoolObserver(expectedId?: string | null) {
   const session = Symbol();
   let environmentId: string | undefined;
   let value: Status = null;
+  let preview: BotPreview | undefined;
   let pooled = false;
   let applied = false;
   let retired = false;
@@ -94,11 +98,12 @@ export function mobilePoolObserver(expectedId?: string | null) {
     if (!environmentId || !applied || retired) return;
     const prior = readings.get(environmentId);
     if (prior?.session === session && sameStatus(prior.value, value)) return;
-    readings = new Map(readings).set(environmentId, { session, value });
+    readings = new Map(readings).set(environmentId, { session, value, ...(value && preview ? { preview } : {}) });
     changed();
   }
 
   return {
+    botPreview(store: BotPreview) { preview = store; },
     hello(actual: string) {
       if (!actual || (expectedId && actual !== expectedId) || environmentId || retired) return;
       environmentId = actual;
@@ -152,7 +157,9 @@ export function mobilePoolRoute(
   if (!target?.connected || target.refused || !target.supportsChannelLedger) return null;
   const applied = snapshot.get(target.environmentId)?.value;
   if (!applied || applied.mainId || !sameRoster(owner, applied.owner)) return null;
-  return { ...status, sourceId: source.environmentId, environmentId: target.environmentId };
+  const preview = snapshot.get(target.environmentId)?.preview;
+  return { ...status, sourceId: source.environmentId, environmentId: target.environmentId,
+    ...(preview ? { preview } : {}) };
 }
 
 export function logicalBot(owner: ReadyOwner, physicalId: string) {

@@ -272,7 +272,13 @@ function renderQueueScreen(registry: AtomRegistry.AtomRegistry, korean = false) 
     await act(async () => {
       root.render(
         <RegistryContext value={registry}>
-          <SafeGTContext value={(source, options) => korean ? ((ko as Record<string, string>)[hashSource({ source, dataFormat: "ICU" })] ?? fallbackTranslate(source, options)).replace(/\{(\w+)\}/g, (_, key: string) => String(options?.[key] ?? `{${key}}`)) : fallbackTranslate(source, options)}><Probe /></SafeGTContext>
+          <SafeGTContext value={(source, options) => {
+            const key = hashSource({ source, dataFormat: "ICU" });
+            const message = korean ? (ko as Record<string, string>)[key] : undefined;
+            return fallbackTranslate(message ?? source, options);
+          }}>
+            <Probe />
+          </SafeGTContext>
         </RegistryContext>,
       );
     });

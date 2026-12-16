@@ -422,6 +422,22 @@ it("channel.ingest carries closed host refusal categories into the retry queue",
   }
 });
 
+it("distinguishes a disconnected Hub lookup from losing a send acknowledgement", async () => {
+  const host = makeHostDouble({
+    command: () => undefined,
+    onSend: (frame, { drop }) => { if (frame.type === "list_bots") drop(1006, "private detail"); },
+  });
+  const error = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+    return yield* Effect.flip(session.client[CHANNEL_GATEWAY_WS_METHODS.ingest]({
+      ...ingestInput("goat2-remote:hub:t-bot-main", "k-remote"),
+      expectedPoolOwner: { nodeId: "hub", generation: "1", rosterRevision: "1", clusterId: "cluster" },
+    }));
+  })));
+  expect(host.sent.some(frame => frame.type === "send_input")).toBe(false);
+  expect(error).toMatchObject({ sendFailureCategory: "connection" });
+});
+
 it("channel.ingest maps a lost wire during send to an unconfirmed delivery", async () => {
   const host = makeHostDouble({
     onSend: (frame, { drop }) => { if (frame.type === "send_input") drop(1006, "private detail"); },

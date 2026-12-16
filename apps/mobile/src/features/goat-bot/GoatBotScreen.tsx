@@ -1380,7 +1380,13 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
             stopping={turnStop.stopping}
             mayStop={session.canSend}
           />
-          <GoatBotQueuedSendNow key={`${session.historyEnvironmentId}:${session.threadId}`} environmentId={session.historyEnvironmentId} threadId={session.threadId} shell={session.chatShell ?? null} onSendNow={props.onSendQueuedNow ?? null} maySend={session.canSend} />
+          <GoatBotQueuedSendNow
+            environmentId={session.historyEnvironmentId}
+            threadId={session.threadId}
+            shell={session.chatShell ?? null}
+            onSendNow={props.onSendQueuedNow ?? null}
+            maySend={session.canSend}
+          />
         </GoatBotComposerPane>
         {mediaPreview !== null ? (
           <Suspense fallback={null}>

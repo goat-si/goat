@@ -1,4 +1,4 @@
-import { BotsRosterPending, RosterWait, RosterFailureNotice, useRosterDeadline } from "./BotsRosterPending";
+import { BotsRosterPending, RosterWait, RosterRefreshNotice, useRosterDeadline } from "./BotsRosterPending";
 import { goatBotName, goatBotRefusedText, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
@@ -875,7 +875,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
 
         {/* The fleet can be online while the selected Bot Home is unreachable. */}
         {roster.displayOnlyRefresh && !demoEnabled && onScreen ? (
-          failure ? <RosterFailureNotice message={failure} retry={retryList ? roster.retryBots : null} /> : <RosterWait delay={200}><RosterFailureNotice message={gt("Syncing your bots and recent activity.")} retry={roster.connected ? roster.retryBots : null} /></RosterWait>
+          <RosterRefreshNotice failure={failure} retry={roster.canRetryBots ? roster.retryBots : null} />
         ) : null}
         {pending && hasAnyMachine && onScreen ? (
           <RosterWait delay={offerRecovery ? 0 : 8_000}>

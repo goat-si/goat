@@ -256,11 +256,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
     busyRef.current = false;
     setBusyRunId(null);
     if (action === "steer" && result?._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        gt("Could not send the queued message"),
-        error instanceof Error ? error.message : gt("Try again."),
-      );
+      Dialog.alert(gt("Could not send the queued message"), gt("Try again."));
     }
   };
 
