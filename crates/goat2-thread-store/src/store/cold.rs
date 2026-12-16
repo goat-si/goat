@@ -118,6 +118,7 @@ impl Store {
             let plan = self.cold_seal_plan(&mut slot, policy)?;
             (plan, slot.log_file_id, slot.card.applied_seq)
         };
+        let attempted_seal = plan.is_some();
         if let Some(plan) = plan {
             self.compact(&entry, plan);
         }
@@ -140,6 +141,11 @@ impl Store {
         }
         // V + LH: the same gate every write into a thread folder passes.
         self.write_gate(&mut slot)?;
+        if attempted_seal && !report.log_sealed {
+            report.skipped = Some("the hot log could not be replaced".into());
+            report.log_bytes_after = log_bytes(&slot.dir)?;
+            return Ok(report);
+        }
         self.pack_blobs_locked(&slot, &mut report)?;
         report.log_bytes_after = log_bytes(&slot.dir)?;
         if report.skipped.is_none() {

@@ -478,6 +478,7 @@ impl Store {
             full = taken >= limit as usize;
             Ok(!full)
         })?;
+        drop(file);
         slot.hints.extend(hints);
         // Nothing scanned because the cached offset of `before` (or a later line) is the hot file's
         // start: that line is the hot file's first.
@@ -709,6 +710,8 @@ impl Store {
         let slot_arc = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        #[cfg(windows)]
+        let (snapshots, snapshot);
         let (file, header_end, len, segments) = {
             let mut slot = lock(&slot_arc);
             self.ensure_ready(&mut slot)?;
@@ -720,8 +723,13 @@ impl Store {
                     scanned_through_seq: slot.card.applied_seq,
                 });
             }
+            #[cfg(windows)]
+            {
+                snapshots = slot.log_snapshots.clone();
+                snapshot = snapshots.read().unwrap_or_else(|p| p.into_inner());
+            }
             let file = self.open_log_read(&slot.log_path())?;
-            let (hot_first, _, _) = self.hot_lines(&slot.dir, &slot.id, None)?;
+            let (hot_first, _, _) = self.hot_lines_in(&file, &slot.id, None)?;
             let segments = if hot_first > 1 {
                 self.segments_for_read(&slot, hot_first)?
             } else {
@@ -788,6 +796,9 @@ impl Store {
             })?;
         }
 
+        drop(file);
+        #[cfg(windows)]
+        drop(snapshot);
         let scanned_through_seq = acc.scanned_through_seq;
         let mut sink = crate::find::FindCollectSink::new();
         acc.collect_matches(

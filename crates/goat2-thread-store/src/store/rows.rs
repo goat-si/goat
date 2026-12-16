@@ -37,6 +37,8 @@ impl Store {
             last_checkpoint: None,
             hot_checkpoint_bytes: 0,
             compacting: false,
+            #[cfg(windows)]
+            log_snapshots: Arc::default(),
             cold_seq: None,
             native_loaded: true,
             subs: Vec::new(),

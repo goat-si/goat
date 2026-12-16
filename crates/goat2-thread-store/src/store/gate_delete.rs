@@ -171,6 +171,8 @@ impl Store {
         lock(&self.shared).index.mark(id.as_str(), true, false)?;
         slot.durable_dirty = true;
         // Closed before the folder moves (Windows cannot move a folder with an open file in it).
+        #[cfg(windows)]
+        slot.wait_for_log_snapshots();
         self.drop_writer(&mut slot);
         let trash = self
             .threads_dir()
