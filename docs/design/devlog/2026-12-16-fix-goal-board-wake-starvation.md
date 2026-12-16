@@ -74,7 +74,25 @@ Baseline origin/goat2 b53ae30317 (2026-12-16).
 | goat2_fix_goal_board_wake_starvation | board wake lane | board wake steering, retry, coalescing, tests | (filled at PR) |
 
 ## Verification Proofs
-(filled at Check for the Option 1 head)
+On c36c8f991e (code identical to 3354ab27f7; the later commit adds devlog notes), observed 2026-12-16:
+- Red on base: with the production files of the merge base 56bd48cd95 and the new tests,
+  cargo test -p goat2-host --test board_actor_wake fails 9 of 26: routine wakes wait in one row per
+  board, both goal-run cases (Codex goal and a person's /goal turn), the urgent row upgrade, the
+  open-request, Stop-hold, decline, unowned-retry and no-steer cases.
+  an_urgent_board_wake_steers_into_a_normal_turn also passes on base, because urgent fast-path
+  steering already existed there. a_goal_command_from_another_thread_does_not_make_a_goal_run is a
+  guard added later.
+- cargo test -p goat2-host --test board_actor_wake: 27 passed (3 runs in a row).
+- cargo test -p goat2-host --test core_behaviour 360, bot_runtime 113, board_bot_collab 11, board_mcp
+  9, board_cycle08 4 (4 ignored), prd_part2_queue_goals_precompact 3: all passed.
+- cargo test -p goat2-engine-codex (all targets, goal suite included), -p goat2-host-core --lib 633,
+  -p goat2-host-ports 371+1, -p goat2-board: all passed.
+- cargo fmt --all --check exit 0. cargo clippy -p goat2-board -p goat2-host-ports -p goat2-host-core
+  -p goat2-host -p goat2-engine-codex --all-targets -- -D warnings exit 0.
+- node scripts/check-discipline.ts origin/goat2 HEAD: 0 findings. node scripts/check-ratchets.ts exit
+  0, host-core-src-lines 91468 / 91495.
+- NOT RUN: cargo test --workspace, opt-in CI suites (the owner asked for fast CI only), and a live
+  Antigravity or Codex session.
 
 ## Open Gaps
 - A routine board update reaches a normal 1-2 hour turn only when the turn ends, unless the agent
