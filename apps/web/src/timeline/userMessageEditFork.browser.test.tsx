@@ -99,27 +99,27 @@ async function mount() {
     (input.dryRun ? { status: "planned", plan: PLAN } : { status: "restored", redoId: "redo-1" }) as never);
   const rewind = vi.spyOn(client, "rewindBranch").mockResolvedValue({ ok: true, value: {} } as never);
   const command = vi.spyOn(client, "command");
-  await new Promise((r) => setTimeout(r, 20));
   await act(async () => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date(), desktop: false, build: null },
       children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: THREAD, lines: LINES, streaming: {}, cwd: "/repo", onOpenThread: () => {} }) }),
     } as Parameters<typeof HostProvider>[0]));
-    await new Promise((r) => setTimeout(r, 40));
   });
+  // Edit appears once the host answers conversationBranching; the file box once the checkpoint list is ready.
+  await vi.waitFor(() => expect(all("[data-user-message-edit]")).toHaveLength(3));
   return { client, restore, rewind, command };
 }
 
 const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T & HTMLElement>(selector);
 const all = (selector: string) => [...host.querySelectorAll<HTMLButtonElement>(selector)];
-const click = async (el: HTMLElement | null) => { expect(el).not.toBeNull(); await act(async () => { el!.click(); await new Promise((r) => setTimeout(r, 20)); }); };
+const click = async (el: HTMLElement | null) => { expect(el).not.toBeNull(); await act(async () => { el!.click(); }); };
 const editor = () => q<HTMLTextAreaElement>("[data-user-message-editor] textarea");
 async function openEditor(index: number) {
   await click(all("[data-user-message-edit]")[index]!);
   await vi.waitFor(() => expect(editor()).not.toBeNull());
 }
 async function key(target: HTMLElement, init: KeyboardEventInit) {
-  await act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); await new Promise((r) => setTimeout(r, 20)); });
+  await act(async () => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
 }
 
 beforeEach(() => {
@@ -157,6 +157,7 @@ describe("user message actions v2", () => {
   it("opens an inline editor with file restore off, guards IME on Cmd/Ctrl+Enter, cancels on Escape and resends without files", async () => {
     const { rewind, restore } = await mount();
     await openEditor(1);
+    await vi.waitFor(() => expect(q("[data-restore-files-toggle]")).not.toBeNull());
     const textarea = editor()!;
     expect(document.activeElement).toBe(textarea);
     expect(textarea.value).toBe("Refactor app.ts");
@@ -167,7 +168,7 @@ describe("user message actions v2", () => {
     expect(restore).not.toHaveBeenCalled();
 
     await key(textarea, { key: "Escape" });
-    expect(editor()).toBeNull();
+    await vi.waitFor(() => expect(editor()).toBeNull());
     expect(document.activeElement).toBe(all("[data-user-message-edit]")[1]);
 
     await openEditor(1);
@@ -186,6 +187,7 @@ describe("user message actions v2", () => {
   it("previews the restore plan with its external-edit warning when turned on and resends with the previewed plan", async () => {
     const { rewind, restore } = await mount();
     await openEditor(1);
+    await vi.waitFor(() => expect(q("[data-restore-files-toggle]")).not.toBeNull());
     await click(q("[data-restore-files-toggle]"));
     await vi.waitFor(() => expect(q("[data-checkpoint-restore-preview]")).not.toBeNull());
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ threadId: THREAD, checkpointId: "turn:1", dryRun: true }));
@@ -198,19 +200,21 @@ describe("user message actions v2", () => {
   it("restores files only from the editor, keeps the conversation and shows one Undo strip", async () => {
     const { rewind, restore } = await mount();
     await openEditor(1);
+    await vi.waitFor(() => expect(q("[data-restore-files-toggle]")).not.toBeNull());
     await click(q("[data-restore-files-toggle]"));
     await vi.waitFor(() => expect(q("[data-checkpoint-restore-preview]")).not.toBeNull());
     await click(q("[data-restore-files-only]"));
     await vi.waitFor(() => expect(restore).toHaveBeenCalledWith(expect.objectContaining({ checkpointId: "turn:1", dryRun: false, expectedPlanHash: "sha256:plan-1" })));
     await vi.waitFor(() => expect(host.querySelectorAll("[data-checkpoint-undo-banner]")).toHaveLength(1));
     expect(rewind).not.toHaveBeenCalled();
-    expect(editor()).toBeNull();
+    await vi.waitFor(() => expect(editor()).toBeNull());
     expect(all("[data-user-message-edit]")).toHaveLength(3);
   });
 
   it("asks for confirmation in the rollback dialog when Restore files only runs without a preview", async () => {
     const { rewind } = await mount();
     await openEditor(1);
+    await vi.waitFor(() => expect(q("[data-restore-files-only]")).not.toBeNull());
     await click(q("[data-restore-files-only]"));
     await vi.waitFor(() => expect(document.querySelector("[data-checkpoint-rollback-dialog]")).not.toBeNull());
     expect(rewind).not.toHaveBeenCalled();
@@ -222,8 +226,9 @@ describe("user message actions v2", () => {
     await click(all("[data-user-message-fork]")[0]!);
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread" }));
     await click(all("[data-user-message-fork]")[1]!);
-    const same = document.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]');
-    if (same) await click(same);
+    // This git repo can fork into a new worktree, so the destination menu asks first.
+    await vi.waitFor(() => expect(document.querySelector('[data-turn-fork-option="same"]')).not.toBeNull());
+    await click(document.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]'));
     await vi.waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread", threadId: THREAD, runId: "r-1" })));
     await vi.waitFor(() => expect(getComposerDraft(composerDraftKeyForThread("t-forked")).text).toContain("Refactor app.ts"));
   });
