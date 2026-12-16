@@ -43,24 +43,24 @@ export function GoatBotQueuedSendNow(props: {
     busyRef.current = true;
     setBusy(true);
     setFailed(false);
+    let result: unknown;
     try {
-      const result = await props.onSendNow({
+      result = await props.onSendNow({
         environmentId: props.environmentId,
         threadId: props.threadId,
       });
-      if (
-        typeof result === "object" &&
-        result !== null &&
-        "_tag" in result &&
-        result._tag === "Failure"
-      )
-        setFailed(true);
     } catch {
-      setFailed(true);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
+      result = { _tag: "Failure" };
     }
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      "_tag" in result &&
+      result._tag === "Failure"
+    )
+      setFailed(true);
+    busyRef.current = false;
+    setBusy(false);
   };
   return (
     <View
