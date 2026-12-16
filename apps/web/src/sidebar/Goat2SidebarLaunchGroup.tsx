@@ -184,7 +184,7 @@ export const Goat2SidebarLaunchGroup = memo(function Goat2SidebarLaunchGroup(pro
                 aria-hidden
                 aria-label={legend}
                 data-launch-dot-legend=""
-                className="ml-auto flex min-w-0 items-center justify-end gap-0.5 overflow-hidden pl-1"
+                className="ml-auto flex min-w-0 items-center justify-start gap-0.5 overflow-hidden pl-1"
               />
             }
           >
