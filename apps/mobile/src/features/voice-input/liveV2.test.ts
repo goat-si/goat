@@ -110,15 +110,17 @@ afterEach(() => {
   if (builtSwitch === undefined) delete process.env.EXPO_PUBLIC_LIVE_V2;
   else process.env.EXPO_PUBLIC_LIVE_V2 = builtSwitch;
 });
-it("is on unless the build says EXPO_PUBLIC_LIVE_V2=0", () => {
+it("is off unless the build says EXPO_PUBLIC_LIVE_V2=1", () => {
   delete process.env.EXPO_PUBLIC_LIVE_V2;
-  expect(liveV2Enabled()).toBe(true);
-  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
-  expect(liveV2Enabled()).toBe(true);
+  expect(liveV2Enabled()).toBe(false);
   process.env.EXPO_PUBLIC_LIVE_V2 = "";
-  expect(liveV2Enabled()).toBe(true);
+  expect(liveV2Enabled()).toBe(false);
   process.env.EXPO_PUBLIC_LIVE_V2 = "0";
   expect(liveV2Enabled()).toBe(false);
+  process.env.EXPO_PUBLIC_LIVE_V2 = "true";
+  expect(liveV2Enabled()).toBe(false);
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
+  expect(liveV2Enabled()).toBe(true);
 });
 
 it("accepts everything the host contract allows and nothing past its bounds", () => {

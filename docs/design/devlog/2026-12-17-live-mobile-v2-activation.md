@@ -1,11 +1,11 @@
-# Live v2 on the phone: tunnel route, host parity and the default
+# Live v2 on the phone: tunnel route, host parity and why it stays opt-in
 
 ## Scope
 
 Base `c83838b348de97fa5347fa48980bcabb3d487162` (PR 1 to PR 5 of the Live overhaul: #6164, #6165, #6166, #6167, #6168).
 #6168 left Live v2 on the phone behind `EXPO_PUBLIC_LIVE_V2=1` with four items open: the speech tunnel route, the
 bot tab target form, the phase label after a snapshot, and a paired run against a v2 host. This slice closes them
-and touches `apps/mobile` only. Class C2, with the paired-phone route check and wire parity treated as C4.
+and touches `apps/mobile` only. It set out to turn v2 on by default as well; that part is held (see Decisions). Class C2, with the paired-phone route check and wire parity treated as C4.
 
 ## What changed
 
@@ -55,23 +55,28 @@ and touches `apps/mobile` only. Class C2, with the paired-phone route check and 
   fallback: the call ends as unreachable.
 - After a snapshot the reducer holds no phase, so "thinking" cannot be told from "listening" until the next
   phase frame.
-- Open, owner decision: the landed v2 Codex path starts with no thread context (`v2.rs`, `initial_items: vec![]`,
-  a fresh ephemeral Codex thread in `crates/goat2-engine-codex/src/realtime.rs`), while the v1 route sends the title
-  and the last eight messages (`apps/mobile/src/features/voice-input/liveRtc.ts`). `LiveV2Start` has no context
-  field, so the phone cannot supply it. The exact-head review rated this P1 for a default-on phone.
+- The default stays off (owner decision, 2026-12-17, on this lane's decision request). The landed v2 Codex path
+  starts with no thread context (`v2.rs`, `initial_items: vec![]`, a fresh ephemeral Codex thread in
+  `crates/goat2-engine-codex/src/realtime.rs`), while the v1 route sends the title and the last eight messages
+  (`apps/mobile/src/features/voice-input/liveRtc.ts`). `LiveV2Start` has no context field, so the phone cannot
+  supply it, and the exact-head review rated a default-on phone P1 for that loss. `liveV2Enabled()` is therefore
+  still `EXPO_PUBLIC_LIVE_V2 === "1"`: unset, no v2 request is made. Follow-up: once the host builds the context
+  of a v2 start from the resolved target, the flip is that one line and its two tests.
 
 ## Evidence
 
 Red on the base: the new tunnel test fails at `penHttpTunnel.ts:677` with "Invalid speech path" for
 `/ws/speech/live/v2/<id>`; green after.
 
-Local code head `2fa21a3f254387f0a85060b9b98c285c7bb391a8` (later commits add this entry and one test):
+Final code (the commit that adds this line):
 
-- `pnpm --filter @goat/mobile test penHttpTunnel liveV2 liveConversation liveSpeech liveRtc LiveOrb liveMediaBridge startupModuleGraph`: 8 files, 274 tests, 0 failed (273 at that head, one test added after it).
+- `pnpm --filter @goat/mobile test penHttpTunnel liveV2 liveConversation liveSpeech liveRtc LiveOrb liveMediaBridge startupModuleGraph`: 8 files, 276 tests, 0 failed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`: exit 0.
 - Nineteen source mutations (one per rule above) each fail at least one test.
 
-Paired run, same head: Release Hermes build of the Dev variant on the shared `GOAT Dev iPhone` simulator (erased
+Paired run at `2fa21a3f254387f0a85060b9b98c285c7bb391a8`, where the code still had v2 on without the switch (the
+path a build with `EXPO_PUBLIC_LIVE_V2=1` takes now). The run of the final head, with and without the switch, is
+recorded on the pull request. Release Hermes build of the Dev variant on the shared `GOAT Dev iPhone` simulator (erased
 first), paired by `scripts/mobile-paired-e2e.ts` to a scratch `goat2-host` built from this checkout
 (`cargo build -p goat2-host -p goat2-acp-mcp-bridge`). The host has no request log, so the route is shown by what
 only the v2 host does:

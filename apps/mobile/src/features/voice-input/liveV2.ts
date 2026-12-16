@@ -14,11 +14,13 @@ import type { RtcBridge, RtcControls } from "./liveRtc";
 import { checkCall, LiveFailure, refusalCause, type SpeechIO, type SpeechSocket } from "./liveSpeech";
 
 /**
- * Live v2 is on by default. A computer that does not offer a usable v2 to this phone keeps the
- * v1 routes. EXPO_PUBLIC_LIVE_V2=0 is the rollback switch: with it no v2 request is made.
+ * Live v2 is opt-in for a build (EXPO_PUBLIC_LIVE_V2=1) until the host gives a v2 session the
+ * thread context the v1 route sends (title and recent messages): a v2 Codex session starts
+ * without it today. Off: no v2 request is made. On: a computer that does not offer a usable v2
+ * to this phone keeps the v1 routes.
  */
 export function liveV2Enabled() {
-  return process.env.EXPO_PUBLIC_LIVE_V2 !== "0";
+  return process.env.EXPO_PUBLIC_LIVE_V2 === "1";
 }
 
 // The host's own bounds (crates/goat2-contracts/src/live_voice_v2.rs). A tighter bound here

@@ -138,7 +138,7 @@ vi.mock("../../connection/penHttpTunnel", () => ({
 }));
 import { runLiveConversation } from "./liveConversation";
 
-// The real build switch: unset (v2 on) unless a test sets it. Restored after every test.
+// The real build switch: unset (v2 off) unless a test sets it. Restored after every test.
 const builtSwitch = process.env.EXPO_PUBLIC_LIVE_V2;
 delete process.env.EXPO_PUBLIC_LIVE_V2;
 
@@ -492,6 +492,7 @@ const v2Frame = (seq: number, payload: object, sessionId = "v2-1") => ({
 });
 /** A v2 call up to the attached socket. Each start gets the next session id. */
 function callV2(address: typeof target & { botId?: string } = target) {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Capabilities = v2Offer;
   let started = 0;
   mock.onPost = () => {
@@ -558,8 +559,7 @@ function callV2(address: typeof target & { botId?: string } = target) {
   };
 }
 
-it("lets the host be the only consumer of speech in a v2 session, with no build switch set", async () => {
-  expect(process.env.EXPO_PUBLIC_LIVE_V2).toBeUndefined();
+it("lets the host be the only consumer of speech in a v2 session", async () => {
   const h = callV2();
   await h.attach();
   expect(mock.asked).toEqual(["http://pen.invalid/api/speech/live/v2/capabilities"]);
@@ -590,8 +590,12 @@ it("addresses a bot call by the bot tab on screen", async () => {
   h.conversation.dispose();
 });
 
-it("never asks for v2 with EXPO_PUBLIC_LIVE_V2=0, even when the computer offers it", async () => {
-  process.env.EXPO_PUBLIC_LIVE_V2 = "0";
+it.each([
+  ["unset", undefined],
+  ["0", "0"],
+  ["empty", ""],
+])("never asks for v2 unless the build turns it on (switch %s), even when the computer offers it", async (_name, value) => {
+  if (value !== undefined) process.env.EXPO_PUBLIC_LIVE_V2 = value;
   mock.v2Capabilities = { ...v2Offer, canType: true, workScopes: [] };
   const h = connect();
   await h.first.promise;
@@ -614,6 +618,7 @@ it.each([
     { status: 200, body: { ...v2Offer, unavailableReason: "transport_unavailable" } },
   ],
 ])("keeps the v1 routes for %s", async (_name, reply) => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Reply = reply;
   const h = connect();
   await h.first.promise;
@@ -627,6 +632,7 @@ it.each([
 });
 
 it("still reports the v1 route's own refusal after v2 discovery was refused", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Reply = { status: 403 };
   mock.v1Status = 403;
   const h = connect();
@@ -637,6 +643,7 @@ it("still reports the v1 route's own refusal after v2 discovery was refused", as
 });
 
 it("ends as unreachable when v2 discovery cannot be sent, without trying another route", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Reply = { throws: true };
   const h = connect();
   await vi.waitFor(() => expect(h.feedback.failed).toHaveBeenCalledWith("host_offline"));
@@ -645,6 +652,7 @@ it("ends as unreachable when v2 discovery cannot be sent, without trying another
 });
 
 it("checks the call again before it falls back from v2 discovery", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   const asked = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<void>();
   mock.onAsk = () => {
@@ -690,6 +698,7 @@ it("starts one fresh v2 session after an established one silently drops", async 
 });
 
 it("uses composable speech on a phone without WebRTC, decided before any offer", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Capabilities = v2Offer;
   // The v1 realtime route is offered too; the same media document would answer the same.
   mock.capabilities = {
@@ -726,6 +735,7 @@ it("never moves an established v2 call to another route", async () => {
 });
 
 it("does not reroute a refused v2 start", async () => {
+  process.env.EXPO_PUBLIC_LIVE_V2 = "1";
   mock.v2Capabilities = v2Offer;
   mock.start = { status: 403, body: JSON.stringify({ code: "not_allowed", recoverable: false }) };
   openLiveCall(target);
