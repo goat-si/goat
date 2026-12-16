@@ -47,6 +47,18 @@ fn enrollment_never_accepts_a_redirect_to_another_record() {
     assert_ne!(pinned.digest().unwrap(), other.digest().unwrap());
 }
 
+// A follower can call the leader, which calls the replica back. Give
+// each peer its own task as on the wire, instead of stacking all three
+// dispatchers on the caller's test thread.
+pub(super) fn serve(
+    host: Host,
+    mesh: Mesh,
+    peer: String,
+    request: Value,
+) -> futures_util::future::BoxFuture<'static, Result<Value>> {
+    Box::pin(async move { dispatch(&host, &mesh, &peer, request).await })
+}
+
 /// The application handshake uses the same typed request dispatcher. Only the authenticated
 /// delivery and Raft stream transport are in process. Each host owns its real disk and OpenRaft.
 struct Route {

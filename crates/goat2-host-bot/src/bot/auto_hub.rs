@@ -178,7 +178,14 @@ impl Mesh {
                 .or_else(|| req.get("kind"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let response = Box::pin(dispatch(destination, &other, &self.me, req)).await?;
+            let response = tokio::spawn(tests::serve(
+                destination.clone(),
+                other,
+                self.me.clone(),
+                req,
+            ))
+            .await
+            .expect("in-process Hub peer stopped")?;
             let mut loss = host.bot_services().auto_hub.lose_reply.lock().unwrap();
             if loss.is_some() && *loss == kind.as_deref() {
                 *loss = None;
