@@ -17,6 +17,8 @@ export interface MachineProviders {
 }
 
 const NONE: MachineProviders = { entries: null, error: null };
+/** A machine whose list could not be read (offline, unreachable) is asked again this often while it is shown. */
+export const MACHINE_PROVIDERS_RETRY_MS = 15_000;
 
 export function useMachineProviders(machine: MachineRef | null | undefined): MachineProviders {
   const client = useClient();
@@ -28,12 +30,21 @@ export function useMachineProviders(machine: MachineRef | null | undefined): Mac
   useEffect(() => {
     if (!machine || !connected) return;
     let active = true;
-    const done = (value: MachineProviders) => { if (active) setHeld({ client, nodeId: machine.nodeId, value }); };
-    client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
-      const providers = result.ok ? result.value?.machineNewThreadOptions?.providers : undefined;
-      done(providers ? { entries: sanitizeProviderEntries(providers), error: null } : { entries: null, error: result.error?.message ?? webT("providers.machineModelsFailed") });
-    }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : webT("providers.machineModelsFailed") }));
-    return () => { active = false; };
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // A failed read keeps its reason shown and is read again, so a machine that comes back unlocks what it locked.
+    const done = (value: MachineProviders) => {
+      if (!active) return;
+      setHeld({ client, nodeId: machine.nodeId, value });
+      if (value.error !== null) retry = setTimeout(read, MACHINE_PROVIDERS_RETRY_MS);
+    };
+    const read = () => {
+      client.command({ type: "get_machine_new_thread_options", machine }).then((result) => {
+        const providers = result.ok ? result.value?.machineNewThreadOptions?.providers : undefined;
+        done(providers ? { entries: sanitizeProviderEntries(providers), error: null } : { entries: null, error: result.error?.message ?? webT("providers.machineModelsFailed") });
+      }, (reason: unknown) => done({ entries: null, error: reason instanceof Error ? reason.message : webT("providers.machineModelsFailed") }));
+    };
+    read();
+    return () => { active = false; clearTimeout(retry); };
   }, [client, nodeId, connected]);
   return held && held.client === client && held.nodeId === nodeId ? held.value : NONE;
 }

@@ -144,24 +144,6 @@ it.effect("shows a saved bot name in the list the settings row reads", () =>
       );
       expect(AsyncResult.isSuccess(saved)).toBe(true);
       expect(yield* names).toEqual(["Jarvis"]);
-
-      const expectedPoolOwner = { nodeId: "hub", clusterId: "fleet", generation: "1", rosterRevision: "2" };
-      const hub = atoms.listBots({ environmentId: target.environmentId, input: { includeDeleted: true, expectedPoolOwner } });
-      const stop = registry.mount(hub);
-      yield* Effect.addFinalizer(() => Effect.sync(stop));
-      const hubName = AtomRegistry.getResult(registry, hub, { suspendOnWaiting: true }).pipe(
-        Effect.map(result => result.bots[0]?.name),
-      );
-      expect(yield* hubName).toBe("Jarvis");
-      const changed = yield* Effect.promise(() =>
-        atoms.updateBot.run(registry, {
-          environmentId: target.environmentId,
-          input: { botId: BotId.make("main"), name: "Hub", expectedPoolOwner },
-        }),
-      );
-      expect(AsyncResult.isSuccess(changed)).toBe(true);
-      expect(yield* hubName).toBe("Hub");
-      expect(yield* names).toEqual(["Jarvis"]);
     }),
   ),
 );

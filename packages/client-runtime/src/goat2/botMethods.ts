@@ -746,18 +746,6 @@ export function currentRefreshedRoster(wire: Goat2Wire, owner: ExpectedPoolOwner
   return rows && rows.every(bot => bots.get(bot.botId) === bot) ? rows : null;
 }
 
-function remoteBotProfile(nodeId: string, bot: Goat2BotProfile): Goat2BotProfile {
-  return {
-    ...bot,
-    sessionThreadId: encodeRemoteMachineThreadId(nodeId, bot.sessionThreadId),
-    ...(bot.chatTabs ? {
-      chatTabs: bot.chatTabs.map(tab => ({
-        ...tab, threadId: encodeRemoteMachineThreadId(nodeId, tab.threadId),
-      })),
-    } : {}),
-  };
-}
-
 /** Remote profiles belong to this read only. Never merge them into the paired host's bot map. */
 export function readGoat2BotRoster(
   wire: Goat2Wire,
@@ -791,7 +779,15 @@ export function readGoat2BotRoster(
       return yield* Effect.fail(new BotRosterError("unavailable"));
     }
     // Use the runtime's existing machine-scoped identity for history, live streams and input.
-    return value.bots.map(bot => remoteBotProfile(nodeId, bot));
+    return value.bots.map((bot): Goat2BotProfile => ({
+      ...bot,
+      sessionThreadId: encodeRemoteMachineThreadId(nodeId, bot.sessionThreadId),
+      ...(bot.chatTabs ? {
+        chatTabs: bot.chatTabs.map((tab) => ({
+          ...tab, threadId: encodeRemoteMachineThreadId(nodeId, tab.threadId),
+        })),
+      } : {}),
+    }));
   });
 }
 
@@ -1058,15 +1054,7 @@ export function updateGoat2Bot(
 ): Effect.Effect<ChannelUpdateBotResult, ChannelGatewayError> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
-    const nodeId = input.expectedPoolOwner?.nodeId;
-    const machine = nodeId !== undefined && nodeId !== hello.environmentId ? { nodeId, name: nodeId } : undefined;
-    if (machine && wire.remoteCapabilities()?.remoteBots !== true) {
-      return yield* Effect.fail(new ChannelGatewayError({
-        reason: "adapter_unavailable",
-        deliverableProblem: "The paired computer has not enabled remote bot updates.",
-      }));
-    }
-    const existing = machine ? undefined : botStoreFor(wire).bots.get(input.botId);
+    const existing = botStoreFor(wire).bots.get(input.botId);
     const face =
       input.avatar !== undefined ||
       input.color !== undefined ||
@@ -1089,7 +1077,6 @@ export function updateGoat2Bot(
         : undefined;
     const value = yield* wire.command({
       type: "update_bot",
-      ...(machine ? { machine } : {}),
       botId: input.botId,
       ...(input.name !== undefined ? { name: input.name } : {}),
       ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
@@ -1101,22 +1088,11 @@ export function updateGoat2Bot(
         ? { excludeSharedMemory: input.excludeSharedMemory }
         : {}),
       ...(input.finalConfirm !== undefined ? { finalConfirm: input.finalConfirm } : {}),
-    }).pipe(Effect.mapError(error => {
-      if (machine && error instanceof Goat2CommandError &&
-          (error.reason === "remote_outdated" || error.reason === "remote_unreachable")) {
-        return new ChannelGatewayError({
-          reason: "adapter_unavailable",
-          deliverableProblem: error.reason === "remote_outdated"
-            ? "Update GOAT on the remote computer." : "Could not reach the remote computer.",
-        });
-      }
-      return error;
-    }));
+    });
     const bot = value?.bot;
     if (!bot) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
     }
-    if (machine) return { bot: toV1BotProfile(remoteBotProfile(machine.nodeId, bot), hello.environmentId) };
     applyGoat2BotChanged(wire, bot);
     return { bot: toV1BotProfile(bot, hello.environmentId) };
   }).pipe(Effect.mapError(mapBotError));

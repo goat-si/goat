@@ -392,12 +392,11 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
   );
   // The header's model menu is the bot's default model (update_bot): a chat tab (#4246) keeps its own
   // model, so the menu stays on the bot's first chat.
-  const mainModelMenu = useMobileGoatBotModelMenu();
   const memberModelMenu = useMobileGoatBotMemberModelMenu(
     chatTabs?.chatThreadId ? null : member,
     goatBotName(props.main ?? null),
-    mainModelMenu?.relay,
   );
+  const mainModelMenu = useMobileGoatBotModelMenu();
   // What the list last reported about its scroll, size and footer; the progress line moves only
   // while enough of it shows. Kept in a ref so scroll events re-render only when that answer flips.
   const listMetrics = useRef<ListMetrics>({

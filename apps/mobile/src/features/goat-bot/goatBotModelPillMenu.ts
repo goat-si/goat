@@ -1,6 +1,5 @@
 import type { EnvironmentId, ModelSelection, ProviderDriverKind } from "@goat2/contracts";
 
-import type { MobileBotModelRelay } from "./useMobilePoolBotModel";
 import type { GoatBotNextModel } from "./deferredProviderSwitch";
 import type { useMobileGoatBotModelMenu } from "./useMobileGoatBotModel";
 import type { MobileGoatBotMemberModelMenu } from "./useMobileGoatBotMemberModel";
@@ -9,7 +8,6 @@ type MainMenu = NonNullable<ReturnType<typeof useMobileGoatBotModelMenu>>;
 
 /** The model menu the composer's pill opens, the same for the main bot and a member. */
 export interface GoatBotModelPillMenu {
-  readonly relay?: MobileBotModelRelay;
   readonly label: string;
   readonly accessibilityLabel: string;
   /** The provider the label's model runs on, drawn as its icon; null when it is not known. */

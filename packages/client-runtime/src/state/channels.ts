@@ -5,7 +5,6 @@ import {
   type BotId,
   type ChannelIngestInput,
   type ChannelListBotThreadsInput,
-  type ChannelListBotsInput,
   type ChannelQuestionId,
   type ChannelSubscribeTaskChangesInput,
   type ChannelTaskId,
@@ -193,19 +192,14 @@ export function createChannelEnvironmentAtoms<R, E>(
         : rosterSignal(environmentId),
   });
   // The roster lists deleted members too; settings list only the others.
-  const refreshRoster = (
-    environmentId: EnvironmentId,
-    input: ChannelListBotsInput,
-    registry: AtomRegistry.AtomRegistry,
-  ) =>
-    Effect.sync(() => {
-      registry.refresh(listBots({ environmentId, input }));
-      registry.refresh(listBots({ environmentId, input: { includeDeleted: true, ...input } }));
-    });
   const refreshBots = (
     { environmentId }: { readonly environmentId: EnvironmentId },
     registry: AtomRegistry.AtomRegistry,
-  ) => refreshRoster(environmentId, {}, registry);
+  ) =>
+    Effect.sync(() => {
+      registry.refresh(listBots({ environmentId, input: {} }));
+      registry.refresh(listBots({ environmentId, input: { includeDeleted: true } }));
+    });
   const childWorkQuery = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:channel:list-child-work",
     tag: CHANNEL_GATEWAY_WS_METHODS.listChildWork,
@@ -470,9 +464,7 @@ export function createChannelEnvironmentAtoms<R, E>(
     updateBot: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:channel:update-bot",
       tag: CHANNEL_GATEWAY_WS_METHODS.updateBot,
-      onSuccess: ({ environmentId, input: { expectedPoolOwner } }, registry) =>
-        refreshRoster(environmentId, expectedPoolOwner && expectedPoolOwner.nodeId !== environmentId
-          ? { expectedPoolOwner } : {}, registry),
+      onSuccess: refreshBots,
     }),
     /** A member bot with its own conversation; a retry with the same clientRequestId returns it. */
     createBot: createEnvironmentRpcCommand(runtime, {

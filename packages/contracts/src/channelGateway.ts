@@ -441,7 +441,6 @@ export const ChannelBotSummary = Schema.Struct({
  * `goatBotProfileColor`; older servers drop either key.
  */
 export const ChannelUpdateBotInput = Schema.Struct({
-  expectedPoolOwner: Schema.optionalKey(ChannelPoolOwner),
   botId: BotId,
   name: Schema.optionalKey(BotProfile.fields.name),
   avatar: Schema.optionalKey(BotProfile.fields.avatar),

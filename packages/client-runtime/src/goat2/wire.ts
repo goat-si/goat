@@ -435,7 +435,6 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     }, close: e => resume(Effect.fail(new Goat2ResultUnknownError({ code: e.code, reason: e.reason }))) });
     switch (body.type) {
       case "create_bot": case "update_bot": case "archive_bot": case "restore_bot": case "bot_chat_tab":
-        if (body.type === "update_bot" && body.machine) break;
         activeBotWrites.add(reqId);
         botWriteRevision++;
     }

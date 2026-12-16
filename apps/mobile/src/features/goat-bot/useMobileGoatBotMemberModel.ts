@@ -12,7 +12,6 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
 import { goatBotComputerConnectedNow, useGoatBotComputerConnected } from "./goatBotComputerLink";
 import { goatBotMemberModelChoice, goatBotMemberModelMenu } from "./goatBotModelMenu";
-import type { MobileBotModelRelay } from "./useMobilePoolBotModel";
 
 const NO_PERMISSION = Atom.make(false);
 
@@ -32,7 +31,6 @@ export function useMobileGoatBotMemberModelEditable(environmentId: EnvironmentId
   );
   return {
     supported,
-    permitted,
     editable: supported && permitted && connected,
     offline: supported && permitted && !connected,
   };
@@ -56,14 +54,11 @@ export type MobileGoatBotMemberModelMenu = NonNullable<
 export function useMobileGoatBotMemberModelMenu(
   member: Pick<BotProfile, "botId" | "environmentId" | "name" | "defaultModelSelection"> | null,
   mainName: string,
-  relay?: MobileBotModelRelay,
 ) {
   const environmentId = member?.environmentId ?? null;
-  const localConfig = useEnvironmentServerConfig(environmentId);
-  const config = relay?.config ?? localConfig;
+  const config = useEnvironmentServerConfig(environmentId);
   const { environments } = useEnvironments();
-  const access = useMobileGoatBotMemberModelEditable(environmentId);
-  const { supported, offline } = access;
+  const { supported, editable, offline } = useMobileGoatBotMemberModelEditable(environmentId);
   const [saving, setSaving] = useState(false);
   if (member === null || !config) return null;
   const computer =
@@ -73,50 +68,38 @@ export function useMobileGoatBotMemberModelMenu(
     providers: config.providers,
     hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
   });
-  // The ordinary connection check deliberately rejects a secondary. For a relay,
-  // the applied route and the owner-qualified roster prove connectivity instead.
-  const problem = relay && relay.environmentId !== environmentId ? "Waiting for Hub bots" : relay?.problem;
-  const editable = relay ? supported && access.permitted && !problem : access.editable;
   const canChange = editable && !saving;
   const saveSelection = (next: ModelSelection | null) => {
     if (!canChange) return;
-    if (relay) {
-      if (!next || !relay.canSave(member.botId)) return;
-    } else if (!goatBotComputerConnectedNow(member.environmentId)) {
+    if (!goatBotComputerConnectedNow(member.environmentId)) {
       Alert.alert(`Couldn't change ${member.name}'s model`, `${member.name}'s computer isn't connected.`);
       return;
     }
     setSaving(true);
     void runAtomCommand(appAtomRegistry, channelEnvironment.updateBot, {
       environmentId: member.environmentId,
-      input: {
-        botId: member.botId, defaultModelSelection: next,
-        ...(relay ? { expectedPoolOwner: relay.expectedPoolOwner } : {}),
-      },
+      input: { botId: member.botId, defaultModelSelection: next },
     }).then((result) => {
       setSaving(false);
       if (result._tag === "Failure")
         Alert.alert(`Couldn't change ${member.name}'s model`, botManageFailure(squashAtomCommandFailure(result)));
     });
   };
-  const menu = goatBotMemberModelMenu(state, member, mainName, config.settings.providerInstances);
   return {
-    ...menu,
-    ...(relay ? { relay, items: menu.items.filter(item => item.id !== "same") } : {}),
-    ...(problem ? { label: problem, accessibilityLabel: problem } : {}),
+    ...goatBotMemberModelMenu(state, member, mainName, config.settings.providerInstances),
     environmentId: member.environmentId,
     selection: member.defaultModelSelection,
     canChange,
     saving,
     selectSelection: saveSelection,
     // The menu opens even when it cannot change anything, so it says why.
-    title: problem ?? (editable
+    title: editable
       ? `${member.name}'s model`
-      : offline && !relay
+      : offline
         ? `Last read from ${computer}, so ${member.name}'s model may be out of date. Changes need it connected.`
         : supported
           ? `You can't change ${member.name}'s model`
-          : `Update GOAT on ${member.name}'s computer to change its model`),
+          : `Update GOAT on ${member.name}'s computer to change its model`,
     select: (id: string) => {
       const next = goatBotMemberModelChoice(state, member.defaultModelSelection, id);
       if (next !== undefined) saveSelection(next);

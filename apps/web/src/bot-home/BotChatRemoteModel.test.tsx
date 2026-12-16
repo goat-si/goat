@@ -18,6 +18,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import type { BotProfile, ClientFrame, HostFrame, ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { __resetFavoritesCacheForTests } from "../providers/favorites.ts";
+import { MACHINE_PROVIDERS_RETRY_MS } from "../providers/machineProviders.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import { botRow, connectedClient, installTimelineDomShims, makeBotCard, mountWithHost, type BotChatTestTransport } from "./botChatTestHarness.tsx";
 import { poolMainReaderFor, poolMainRows } from "./poolMainBot.ts";
@@ -157,13 +158,22 @@ describe("BotChat model picker for the Hub's bot on another machine", () => {
     })]);
   });
 
-  it("stays locked with the Hub's refusal while its models cannot be read, and sends nothing", async () => {
+  it("stays locked with the Hub's refusal while its models cannot be read, sends nothing, and unlocks once it answers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    teardown.push(() => vi.useRealTimers());
     const { transport, host } = await openHubBot({ catalog: "offline" });
     const chip = trigger(host);
     expect(chip?.disabled).toBe(true);
     act(() => chip!.click());
     expect(document.querySelector("[data-model-chip-popup]")).toBeNull();
     expect(sentOf(transport, "update_bot")).toHaveLength(0);
+    // The Hub is back: the list is read again and the picker unlocks without a reconnect.
+    act(() => { vi.advanceTimersByTime(MACHINE_PROVIDERS_RETRY_MS); });
+    const reads = sentOf(transport, "get_machine_new_thread_options");
+    expect(reads).toHaveLength(2);
+    reply(transport, reads[1]!.reqId, { machineNewThreadOptions: { providers: hubCatalog(), projects: [], worktreeProjectIds: [] } });
+    await flush();
+    expect(trigger(host)?.disabled).toBe(false);
   });
 
   it("stays locked when this host does not forward update_bot (no host_status.remoteBots): never changes a same-id local bot", async () => {
