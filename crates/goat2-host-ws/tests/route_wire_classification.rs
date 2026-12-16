@@ -54,6 +54,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws/control/media", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
     ("/ws/speech/live/{session_id}", Wire::Stream),
+    ("/ws/speech/live/v2/{session_id}", Wire::Stream),
     ("/mesh/cards", Wire::Stream),
     ("/mesh/thread", Wire::Stream),
     ("/mesh/panel_stream", Wire::Stream),
@@ -178,6 +179,12 @@ const ROUTES: &[(&str, Wire)] = &[
         "/api/speech/live/capabilities",
         Wire::Exempt(
             "live voice transport capabilities for the Live button and voice settings, small JSON; not behind http_wire yet",
+        ),
+    ),
+    (
+        "/api/speech/live/v2/capabilities",
+        Wire::Exempt(
+            "small media readiness response checked before Live v2 negotiation on the UI and phone routers",
         ),
     ),
 ];
