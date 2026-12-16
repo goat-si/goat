@@ -18,6 +18,14 @@ pub const BOARD_WAKE_TEXT_PREFIX: &str = "[board wake] ";
 /// Starts the request id of every board wake input.
 pub const BOARD_WAKE_REQUEST_PREFIX: &str = "board-wake:";
 
+/// The board a board wake's text names (every wake text above names its board), so a wake still
+/// queued for a board is found from the queued entry alone, also after a restart.
+pub fn wake_text_board(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(BOARD_WAKE_TEXT_PREFIX)?;
+    rest.split_whitespace()
+        .find(|word| word.starts_with(goat2_contracts::BOARD_ID_PREFIX))
+}
+
 /// Internal policy; the parent policy wire format is unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,5 +300,41 @@ impl crate::store::PostOutcome {
         let waiters = (woken.into_iter())
             .map(|(waiter, thread)| BoardWake::waiter(board_id, waiter, thread, event));
         merge_wakes(deliveries.chain(waiters).collect())
+    }
+}
+
+#[cfg(test)]
+mod wake_text_tests {
+    use super::*;
+
+    #[test]
+    fn every_wake_text_names_its_board() {
+        let board = BoardId::for_owner(&ThreadId::new("thr_owner"));
+        let thread = ThreadId::new("thr_member");
+        let waiter: BoardWaiterView = serde_json::from_value(serde_json::json!({
+            "waiterId": "bwt_1", "memberId": "bmb_1", "afterSeq": 4,
+            "membershipGeneration": 1, "expiresAtMs": 9
+        }))
+        .unwrap();
+        let delivery = DeliveryIntent {
+            event_id: serde_json::from_value(serde_json::json!("bev_1")).unwrap(),
+            member_id: waiter.member_id.clone(),
+            thread_key: thread.clone(),
+            urgent: false,
+        };
+        for wake in [
+            BoardWake::delivery(&board, &delivery),
+            BoardWake::waiter(&board, &waiter, &thread, None),
+            BoardWake::timeout(&board, &waiter, &thread),
+        ] {
+            assert_eq!(
+                wake_text_board(&wake.text),
+                Some(board.as_str()),
+                "{}",
+                wake.text
+            );
+        }
+        assert_eq!(wake_text_board("Board brd_thr_owner has event"), None);
+        assert_eq!(wake_text_board("[board wake] no board named"), None);
     }
 }

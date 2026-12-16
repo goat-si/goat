@@ -563,9 +563,7 @@ impl Actor {
                     let result = self.admit_with_ceiling(input, ceiling).await;
                     let _ = reply.send(result);
                 }
-                Msg::BoardWake(input, urgent, reply) => {
-                    drop(reply.send(self.board_wake(input, urgent).await))
-                }
+                Msg::BoardWake(input, reply) => drop(reply.send(self.board_wake(input).await)),
                 Msg::ApprovedInput(delivery, reply) => {
                     let result = self.accept_approved(delivery).await;
                     let _ = reply.send(result);

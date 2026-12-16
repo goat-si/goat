@@ -371,6 +371,13 @@ pub fn is_board_wake(input: &QueuedInput) -> bool {
         && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
 }
 
+/// Whether a board wake with `text` joins `queued`, a board wake still waiting for the same board:
+/// one `board.read` reads every new event of a board, so a board keeps at most one waiting row.
+pub fn same_board_wake(queued: &QueuedInput, text: &str) -> bool {
+    let board = goat2_board::wake::wake_text_board;
+    is_board_wake(queued) && board(&queued.text).is_some_and(|b| board(text) == Some(b))
+}
+
 /// v1 `settlementAdmission`. `running`: a run is going, starting or waiting for a slot (v1
 /// `preparing | starting | running | waiting`). `pending`: inputs still queued;
 /// `continuations`: which of them are engine continuations; `engine_requests`: open requests
@@ -425,4 +432,28 @@ pub enum BoardWakeAdmit {
     Deliver(Option<Box<dyn BoardWakeTicket>>),
     Hold,
     Drop,
+}
+
+#[cfg(test)]
+mod board_wake_tests {
+    use super::*;
+
+    #[test]
+    fn a_board_wake_joins_only_a_queued_wake_for_the_same_board() {
+        let queued = |text: &str, source: InputSource| -> QueuedInput {
+            serde_json::from_value(serde_json::json!({
+                "inputId": "in_1", "text": text, "mode": "followup", "source": source,
+                "creationSource": "server"
+            }))
+            .unwrap()
+        };
+        let a1 = "[board wake] Board brd_thr_a has event bev_1 for you. Read it with board.read.";
+        let a2 = "[board wake] Your board.wait on board brd_thr_a has a matching event after seq 3. Read it with board.read.";
+        let b1 = "[board wake] Board brd_thr_b has event bev_2 for you. Read it with board.read.";
+        assert!(same_board_wake(&queued(a1, InputSource::System), a2));
+        assert!(!same_board_wake(&queued(a1, InputSource::System), b1));
+        // A person's message that only looks like a wake is never joined.
+        assert!(!same_board_wake(&queued(a1, InputSource::User), a2));
+        assert!(!same_board_wake(&queued("hello", InputSource::System), a2));
+    }
 }

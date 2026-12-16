@@ -47,6 +47,8 @@ pub mod queue_revision;
 pub mod redaction;
 /// Pure repository-key cache and folder probes (moved from goat2-host-core, host free).
 pub mod repository_keys;
+/// Questions recovered after a restart: copy, supersede and answer text (moved from goat2-host-core, host free).
+pub mod restart_recovery_helpers;
 /// Run admission scheduler with priority queue (moved from goat2-host-core, host free).
 pub mod sched;
 /// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).

@@ -5,7 +5,17 @@ use super::*;
 impl Actor {
     #[inline(never)]
     pub(super) fn on_engine(&mut self, event: EngineEvent) -> BoxFuture<'_, ()> {
-        Box::pin(self.on_engine_inner(event))
+        // A finished item or usage report of a running turn retries the board wakes it queued.
+        let tick = matches!(
+            event,
+            EngineEvent::ItemCompleted { .. } | EngineEvent::TokenUsage { .. }
+        );
+        Box::pin(async move {
+            self.on_engine_inner(event).await;
+            if tick && matches!(self.phase, Phase::Running(_)) {
+                self.steer_board_wakes().await;
+            }
+        })
     }
 
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{BoardId, CreationSource, InputMode};
 use goat2_host_ports::board::{BoardEffects, BoardService, PostOutcome, TombstoneOutcome};
-use goat2_host_ports::thread_rules::{BoardWake, ChildResult};
+use goat2_host_ports::thread_rules::{self, BoardWake, ChildResult};
 
 use super::*;
 
@@ -104,7 +104,7 @@ async fn hand_over(h: &Host, wakes: Vec<BoardWake>) {
             creation_source: Some(CreationSource::Server),
             ..NewInput::system(wake.text.clone(), wake.request_id.clone())
         };
-        let make = |reply| Msg::BoardWake(input, wake.urgent, reply);
+        let make = |reply| Msg::BoardWake(input, reply);
         let asked = crate::core::commands::ask(h, &wake.thread.clone(), make).await;
         if let Ok(ack) = asked {
             if let Some(ticket) = ticket {
@@ -140,25 +140,58 @@ impl BoardEffects for Listener {
 
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
-    /// hold. Only the typed fast path steers a running turn, and only with no hold or open request.
-    pub(super) async fn board_wake(
-        &mut self,
-        mut input: NewInput,
-        urgent: bool,
-    ) -> Result<InputAck, Refusal> {
+    /// hold. It steers into a running turn when [Self::wake_may_steer] (urgent or not: one turn can
+    /// work for hours); waiting, it joins a wake already queued for its board (one row per board).
+    pub(super) async fn board_wake(&mut self, mut input: NewInput) -> Result<InputAck, Refusal> {
         if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
             return Ok(ack);
         }
-        let open =
-            (self.host.inner.store.fold(&self.id)).is_none_or(|f| !f.open_requests.is_empty());
-        let steer =
-            urgent && !self.held && !self.has_open_usage_limit() && !open && self.wake_steers_now();
+        let steer = self.wake_may_steer();
+        let mut queued = self.pending().into_iter();
+        let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
+        if let Some(q) = joins.filter(|_| !steer && !self.bot_conversation) {
+            return Ok(InputAck {
+                input_id: q.input_id,
+                run_id: None,
+            });
+        }
         input.mode = Some(if steer {
             InputMode::Steer
         } else {
             InputMode::Followup
         });
-        self.accept_with(input, Vec::new(), true).await
+        // As for a watch wake: a steer the engine refuses as unowned goes back to the queue.
+        self.steering_watch_wake = steer;
+        let accepted = self.accept_with(input, Vec::new(), true).await;
+        self.steering_watch_wake = false;
+        accepted
+    }
+
+    /// A board wake steers only into a started turn that steers ([Self::wake_steers_now]: not a
+    /// bot, not stopping), with no Stop hold, usage limit or open request.
+    fn wake_may_steer(&self) -> bool {
+        !self.held
+            && !self.has_open_usage_limit()
+            && self.wake_steers_now()
+            && (self.host.inner.store.fold(&self.id)).is_some_and(|f| f.open_requests.is_empty())
+    }
+
+    /// At each finished item or usage report of the running turn: board wakes still queued (behind
+    /// a hold or request that is gone, or declined) are steered in, oldest first.
+    pub(super) async fn steer_board_wakes(&mut self) {
+        let mut wakes = Vec::new();
+        if self.wake_may_steer() {
+            wakes = self.pending();
+        }
+        for wake in wakes.iter().filter(|q| thread_rules::is_board_wake(q)) {
+            self.steering_watch_wake = true;
+            let steered = self.wake_may_steer()
+                && (self.steer_now(wake, false).await).is_ok_and(|r| r.is_some());
+            self.steering_watch_wake = false;
+            if !steered {
+                break;
+            }
+        }
     }
 
     /// The ack of an input already accepted under `request`: concurrent sweeps can find the same

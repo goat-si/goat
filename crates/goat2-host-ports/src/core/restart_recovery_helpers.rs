@@ -7,7 +7,7 @@ use goat2_contracts::{
 use serde_json::{Map, Value};
 
 /// Copy only source questions the engine explicitly marked as safe for message recovery.
-pub(super) fn restart_questions(item: Option<&TurnItem>) -> Option<Vec<UserInputQuestion>> {
+pub fn restart_questions(item: Option<&TurnItem>) -> Option<Vec<UserInputQuestion>> {
     let TurnItemBody::UserInputRequest {
         questions,
         restart_message_eligible: Some(true),
@@ -42,7 +42,7 @@ pub fn supersede_message_questions(open_requests: &[RequestOpened]) -> Vec<LogEv
 }
 
 /// Preserve the question and its choices alongside the person's answer in the new turn.
-pub(super) fn message_answer(
+pub fn message_answer(
     questions: &[UserInputQuestion],
     answers: Option<&Map<String, Value>>,
     note: Option<&str>,

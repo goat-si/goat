@@ -72,7 +72,7 @@ pub mod peer_tools;
 pub use peer_tools::PeerToolSurface;
 pub mod queue_ops;
 pub mod repository_keys;
-pub mod restart_recovery_helpers;
+pub use goat2_host_ports::core::restart_recovery_helpers;
 pub use goat2_host_ports::core::sched;
 pub mod schedule_writes;
 pub mod secret_ledger;

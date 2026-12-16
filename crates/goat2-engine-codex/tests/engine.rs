@@ -7311,6 +7311,38 @@ async fn a_goal_continuation_turn_joins_the_run_under_its_turn_id() {
 }
 
 #[tokio::test]
+async fn steer_between_goal_turns_waits_for_the_continuation() {
+    let (mut entries, thread, turn) = goal_turn_prefix();
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    entries.push(marker(1));
+    let mut started = foreign_started(&thread, "goal-turn-2");
+    if let Entry::EmitInbound { after_ms, .. } = &mut started[0] {
+        *after_ms = Some(600);
+    }
+    entries.extend(started);
+    entries.push(expect(json!({"id": 5, "method": "turn/steer", "params": {
+        "threadId": thread, "expectedTurnId": "goal-turn-2", "clientUserMessageId": "goat-input-2",
+        "input": [{"type": "text", "text": "more", "text_elements": []}]}})));
+    entries.push(steer_taken(5, "goal-turn-2"));
+    entries.push(goal_updated(&thread, "complete"));
+    entries.push(thread_idle(&thread));
+    entries.push(turn_completed(&thread, "goal-turn-2", "completed"));
+    let t = synthetic("goal-steer-between-turns", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let run_turn = started_goal_turn(&mut h).await;
+    until_marker(&mut h).await;
+    assert!(matches!(
+        h.session
+            .steer(&run_turn, input("goat-input-2", "more"))
+            .await,
+        SteerResult::Accepted
+    ));
+    until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn a_goal_continuation_that_never_comes_pauses_the_goal_and_ends_the_run() {
     // v1 CODEX_GOAL_CONTINUATION_GRACE (CodexAdapterV2.ts:360, 5562-5620): no turn within the
     // grace pauses the goal and settles the run completed.
