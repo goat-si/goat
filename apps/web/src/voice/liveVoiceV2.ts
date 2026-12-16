@@ -17,7 +17,7 @@ import type {
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
-import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
 import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
@@ -586,6 +586,8 @@ export interface LiveV2SessionDeps {
   readonly onSocketClosed: () => void;
   /** A session of this call was released a moment ago: the host may still hold its microphone for it. */
   readonly retryBusy: boolean;
+  /** The rollout switch was turned off while this session ran: the caller ends the call. */
+  readonly onSwitchedOff: () => void;
 }
 
 export interface LiveV2Session {
@@ -616,6 +618,8 @@ async function releaseLiveV2Session(deps: Pick<LiveV2SessionDeps, "base" | "wsAu
  * shows it and never restarts on another wire by itself.
  */
 export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2Session | null> {
+  // The switch may have been turned off while the microphone or the peer was being opened: nothing is posted.
+  if (!isLiveV2Enabled()) throw new LiveVoiceStartError("transport_unavailable", "Live v2 is switched off in this browser.");
   const response = await postLiveVoiceStart(deps.base + "/api/speech/live/v2/sessions", deps.headers, JSON.stringify(deps.start), deps);
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
@@ -649,10 +653,16 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
       socket.close();
       return null;
     }
+    // With the switch off nothing travels on this wire in either direction, and the call is ended.
+    const live = () => {
+      if (isLiveV2Enabled()) return true;
+      deps.onSwitchedOff();
+      return false;
+    };
     const channel = new LiveV2Channel(started, {
       ...deps.channel,
       send: (text) => {
-        if (socket.readyState !== WebSocket.OPEN) return false;
+        if (!live() || socket.readyState !== WebSocket.OPEN) return false;
         try {
           socket.send(text);
           return true;
@@ -662,7 +672,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
       },
     });
     socket.onmessage = (msg: MessageEvent) => {
-      if (!deps.isCurrent()) return;
+      if (!deps.isCurrent() || !live()) return;
       if (typeof msg.data === "string") channel.receive(msg.data);
       else if (msg.data instanceof ArrayBuffer) deps.onAudio(msg.data);
     };
@@ -791,7 +801,7 @@ export async function connectLiveV2(deps: LiveV2ConnectDeps): Promise<void> {
     const limited = answer.kind === "local_stt";
     await deps.startCapture(
       (frame) => {
-        if (session.socket.readyState === WebSocket.OPEN) session.socket.send(frame);
+        if (session.socket.readyState === WebSocket.OPEN && isLiveV2Enabled()) session.socket.send(frame);
       },
       limited ? LIVE_CAPTURE_LIMIT_SECONDS : 3_600,
       limited,

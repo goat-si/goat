@@ -738,6 +738,11 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     },
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
+    onSwitchedOff: () => {
+      if (gen !== activeGeneration) return;
+      terminalLatched = true;
+      failLiveVoiceCall("transport_unavailable", null);
+    },
     retryBusy: justReleased(),
     startCapture: (send, maxSeconds, limited) => startPcmCapture(gen, send, maxSeconds, limited),
     adopt: (session, pcm) => {

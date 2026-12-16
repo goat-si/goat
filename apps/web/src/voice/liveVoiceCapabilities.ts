@@ -292,8 +292,14 @@ export function liveVoiceSessionsPath(protocol: 1 | 2): string {
   return protocol === 2 ? "/api/speech/live/v2/sessions" : "/api/speech/live/sessions";
 }
 
-const LIVE_START_BUSY_RETRIES = 4;
-const LIVE_START_BUSY_RETRY_MS = 250;
+const LIVE_START_BUSY_RETRY_MS = 500;
+/**
+ * How long the host may take to let go of a session this page ended. Its teardown is bounded (a pending context
+ * update, then the provider bridge: 3 s and 5 s in crates/goat2-host-speech realtime/mod.rs), and no answer
+ * marks its end: a stop sent over the socket removes the session first, so the HTTP stop that follows answers
+ * "not found" while the microphone is still held.
+ */
+const LIVE_TEARDOWN_WAIT_MS = 10_000;
 const LIVE_START_BUSY_WAIT_MS = 20_000;
 
 /**
@@ -329,9 +335,9 @@ function settledWithin(work: readonly Promise<unknown>[], ms: number): Promise<v
  * its session can be stopped by id. When the host refuses a start as busy (409) while this page is still
  * waiting on an earlier start or on a stop, that is the reason: the start waits for them (their own answers,
  * not a guess at how long they take) and asks again, for as long as it is still wanted and within the bound.
- * With nothing pending, a start that follows a teardown of this page (retryBusy) asks again a few times, a
- * second in all, for the wire whose stop has no answer to wait for. Otherwise another capture holds the
- * microphone and the refusal is returned as it is, like any other answer.
+ * With nothing pending, a start that follows a teardown of this page (retryBusy) keeps asking for as long as
+ * that teardown can take on the host. Otherwise another capture holds the microphone and the refusal is
+ * returned as it is, like any other answer.
  */
 export async function postLiveVoiceStart(
   url: string,
@@ -339,13 +345,14 @@ export async function postLiveVoiceStart(
   body: string,
   options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean },
 ): Promise<Response> {
-  const deadline = Date.now() + LIVE_START_BUSY_WAIT_MS;
-  for (let blind = 0; ; ) {
+  const askedAt = Date.now();
+  const deadline = askedAt + LIVE_START_BUSY_WAIT_MS;
+  for (;;) {
     const response = await trackHostWork(fetch(url, { method: "POST", headers, body }));
     if (response.status !== 409 || !options.isCurrent()) return response;
     const pending = [...pendingHostWork];
     if (pending.length > 0) await settledWithin(pending, deadline - Date.now());
-    else if (!options.retryBusy || (blind += 1) > LIVE_START_BUSY_RETRIES) return response;
+    else if (!options.retryBusy || Date.now() - askedAt >= LIVE_TEARDOWN_WAIT_MS) return response;
     // Work that just answered may issue its stop only now: give it the moment it needs to be seen.
     await settledWithin([], LIVE_START_BUSY_RETRY_MS);
     if (!options.isCurrent() || Date.now() >= deadline) return response;
