@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "Ab hier abzweigen & bearbeiten",
+  "editFromHere.edit": "Bearbeiten",
+  "editFromHere.editorLabel": "Nachricht bearbeiten",
+  "editFromHere.fork": "Abzweigen",
+  "editFromHere.forkTooltip": "Mit diesem Prompt in einen neuen Thread abzweigen",
   "editFromHere.forkUnavailableFirstMessage": "Bei der ersten Nachricht nicht verfügbar",
   "editFromHere.forking": "Wird abgezweigt…",
-  "editFromHere.menuLabel": "Ab hier bearbeiten",
-  "editFromHere.restoreAndEdit": "Dateien wiederherstellen und Eingabe bearbeiten",
-  "editFromHere.restoreFiles": "Dateien in diesem Thread wiederherstellen",
-  "editFromHere.restoreFilesSubtitle": "Schreibt nur Dateien neu, das Gespräch bleibt erhalten",
-  "editFromHere.revert": "Bis hierher zurücksetzen"
+  "editFromHere.resend": "Erneut senden",
+  "editFromHere.restoreAndResend": "Dateien wiederherstellen und erneut senden",
+  "editFromHere.restoreFilesOnly": "Nur Dateien wiederherstellen",
+  "editFromHere.restoreFilesToggle": "Auch geänderte Dateien auf diesen Stand zurücksetzen"
 }

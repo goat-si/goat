@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "Bifurcar e editar a partir daqui",
+  "editFromHere.edit": "Editar",
+  "editFromHere.editorLabel": "Editar mensagem",
+  "editFromHere.fork": "Bifurcar",
+  "editFromHere.forkTooltip": "Bifurcar em uma nova conversa com esta instrução",
   "editFromHere.forkUnavailableFirstMessage": "Indisponível na primeira mensagem",
   "editFromHere.forking": "Bifurcando…",
-  "editFromHere.menuLabel": "Editar a partir daqui",
-  "editFromHere.restoreAndEdit": "Restaura os arquivos e abre o prompt para edição",
-  "editFromHere.restoreFiles": "Restaurar arquivos nesta conversa",
-  "editFromHere.restoreFilesSubtitle": "Reescreve apenas os arquivos; mantém a conversa",
-  "editFromHere.revert": "Reverter até aqui"
+  "editFromHere.resend": "Reenviar",
+  "editFromHere.restoreAndResend": "Restaurar arquivos e reenviar",
+  "editFromHere.restoreFilesOnly": "Restaurar apenas os arquivos",
+  "editFromHere.restoreFilesToggle": "Restaurar também os arquivos alterados para este ponto"
 }

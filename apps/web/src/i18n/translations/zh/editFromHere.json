@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "从此处分叉并编辑",
-  "editFromHere.forkUnavailableFirstMessage": "第一条消息不可用",
+  "editFromHere.edit": "编辑",
+  "editFromHere.editorLabel": "编辑消息",
+  "editFromHere.fork": "分叉",
+  "editFromHere.forkTooltip": "使用此提示词分叉到新线程",
+  "editFromHere.forkUnavailableFirstMessage": "第一条消息无法分叉",
   "editFromHere.forking": "正在分叉…",
-  "editFromHere.menuLabel": "从此处编辑",
-  "editFromHere.restoreAndEdit": "恢复文件并载入提示词以供编辑",
-  "editFromHere.restoreFiles": "在此线程中恢复文件",
-  "editFromHere.restoreFilesSubtitle": "仅改写文件，保留对话",
-  "editFromHere.revert": "恢复到此处"
+  "editFromHere.resend": "重新发送",
+  "editFromHere.restoreAndResend": "恢复文件并重新发送",
+  "editFromHere.restoreFilesOnly": "仅恢复文件",
+  "editFromHere.restoreFilesToggle": "同时将已更改的文件恢复到此时的状态"
 }

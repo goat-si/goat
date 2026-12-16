@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "Создать ответвление и изменить отсюда",
+  "editFromHere.edit": "Изменить",
+  "editFromHere.editorLabel": "Изменить сообщение",
+  "editFromHere.fork": "Ответвить",
+  "editFromHere.forkTooltip": "Создать новый тред с этим промптом",
   "editFromHere.forkUnavailableFirstMessage": "Недоступно для первого сообщения",
   "editFromHere.forking": "Создание ответвления…",
-  "editFromHere.menuLabel": "Изменить отсюда",
-  "editFromHere.restoreAndEdit": "Восстановить файлы и открыть запрос для правки",
-  "editFromHere.restoreFiles": "Восстановить файлы в этом треде",
-  "editFromHere.restoreFilesSubtitle": "Перезаписывает только файлы, разговор сохраняется",
-  "editFromHere.revert": "Вернуться к этому месту"
+  "editFromHere.resend": "Отправить снова",
+  "editFromHere.restoreAndResend": "Восстановить файлы и отправить снова",
+  "editFromHere.restoreFilesOnly": "Восстановить только файлы",
+  "editFromHere.restoreFilesToggle": "Также вернуть изменённые файлы к состоянию на этот момент"
 }

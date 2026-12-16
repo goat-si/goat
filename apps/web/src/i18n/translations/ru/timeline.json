@@ -5,7 +5,6 @@
   "timeline.botSessionReset": "Сессия бота сброшена",
   "timeline.compactingFor": "Сжатие идёт {duration}",
   "timeline.contextCleared": "Контекст очищен",
-  "timeline.copyToComposer": "Скопировать в поле ввода",
   "timeline.fork.here": "Ответвить отсюда",
   "timeline.fork.menuAria": "Ответвить от этого ответа",
   "timeline.fork.newWorktree": "Ответвить отсюда в новом рабочем дереве",

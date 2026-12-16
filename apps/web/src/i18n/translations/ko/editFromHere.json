@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "분기해서 여기부터 수정",
-  "editFromHere.forkUnavailableFirstMessage": "첫 메시지에서는 사용할 수 없어요",
+  "editFromHere.edit": "수정",
+  "editFromHere.editorLabel": "메시지 수정",
+  "editFromHere.fork": "분기",
+  "editFromHere.forkTooltip": "이 프롬프트로 새 스레드에 분기",
+  "editFromHere.forkUnavailableFirstMessage": "첫 메시지에서는 사용할 수 없습니다",
   "editFromHere.forking": "분기하는 중…",
-  "editFromHere.menuLabel": "여기부터 수정",
-  "editFromHere.restoreAndEdit": "파일을 복원하고 수정할 프롬프트를 불러와요",
-  "editFromHere.restoreFiles": "이 스레드에서 파일 복원",
-  "editFromHere.restoreFilesSubtitle": "파일만 되돌리고 대화 기록은 유지해요",
-  "editFromHere.revert": "여기까지 되돌리기"
+  "editFromHere.resend": "다시 보내기",
+  "editFromHere.restoreAndResend": "파일 복원 후 다시 보내기",
+  "editFromHere.restoreFilesOnly": "파일만 복원",
+  "editFromHere.restoreFilesToggle": "변경된 파일도 이 시점으로 복원"
 }

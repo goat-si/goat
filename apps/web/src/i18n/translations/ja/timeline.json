@@ -5,7 +5,6 @@
   "timeline.botSessionReset": "ボットセッションをリセットしました",
   "timeline.compactingFor": "{duration} 圧縮中",
   "timeline.contextCleared": "コンテキストをクリアしました",
-  "timeline.copyToComposer": "メッセージ入力欄にコピー",
   "timeline.fork.here": "ここからフォーク",
   "timeline.fork.menuAria": "この応答からフォーク",
   "timeline.fork.newWorktree": "新しいワークツリーでここからフォーク",

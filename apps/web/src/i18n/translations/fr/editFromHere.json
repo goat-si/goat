@@ -1,10 +1,12 @@
 {
-  "editFromHere.forkAndEdit": "Dupliquer et modifier à partir d’ici",
-  "editFromHere.forkUnavailableFirstMessage": "Indisponible sur le premier message",
+  "editFromHere.edit": "Modifier",
+  "editFromHere.editorLabel": "Modifier le message",
+  "editFromHere.fork": "Dupliquer",
+  "editFromHere.forkTooltip": "Dupliquer dans un nouveau fil avec cette consigne",
+  "editFromHere.forkUnavailableFirstMessage": "Indisponible pour le premier message",
   "editFromHere.forking": "Duplication…",
-  "editFromHere.menuLabel": "Modifier à partir d’ici",
-  "editFromHere.restoreAndEdit": "Restaurer les fichiers et modifier le message",
-  "editFromHere.restoreFiles": "Restaurer les fichiers de ce fil",
-  "editFromHere.restoreFilesSubtitle": "Réécrit uniquement les fichiers, conserve la conversation",
-  "editFromHere.revert": "Revenir ici"
+  "editFromHere.resend": "Renvoyer",
+  "editFromHere.restoreAndResend": "Restaurer les fichiers et renvoyer",
+  "editFromHere.restoreFilesOnly": "Restaurer uniquement les fichiers",
+  "editFromHere.restoreFilesToggle": "Rétablir aussi les fichiers modifiés dans leur état à ce stade"
 }
