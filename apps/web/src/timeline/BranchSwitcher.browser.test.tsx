@@ -105,7 +105,7 @@ function mountEditor() {
   const onConfirm = vi.fn().mockResolvedValue(undefined);
   const onRestoreFilesOnly = vi.fn().mockResolvedValue(undefined);
   const onCancel = vi.fn();
-  const request = { threadId: "t1", targetRunId: "r2", messageText: "Original prompt", checkpointTurn: 1 };
+  const request = { threadId: "t1", targetRunId: "r2", messageId: "u2", messageText: "Original prompt", checkpointTurn: 1 };
   root.render(
     <UserMessageInlineEditor
       request={request}

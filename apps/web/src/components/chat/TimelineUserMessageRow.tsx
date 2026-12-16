@@ -510,7 +510,10 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const branchDisabled = activity.isWorking || (branchCtx?.switching ?? false);
   const canForkThisRow = !isSteerRow && !folded && userMessage.attribution !== "t3code" && userMessage.attribution !== "guest";
   // Edit replaces the bubble with the inline editor (owner v2 spec 2026-12-16); the hover bar stays for focus return.
-  const editing = canRewindThisRow && branchCtx.editing?.targetRunId === runId ? branchCtx.editing : null;
+  const editing =
+    canRewindThisRow && branchCtx.editing?.messageId === row.message.id && branchCtx.editing.targetRunId === runId
+      ? branchCtx.editing
+      : null;
   return (
     <div
       className="group flex flex-col items-end gap-1"
@@ -554,6 +557,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       ) : null}
       {editing !== null && branchCtx !== null ? (
         <DeferredUserMessageInlineEditor
+          key={editing.messageId}
           request={editing}
           isWorking={activity.isWorking}
           busy={branchCtx.editBusy}
@@ -755,7 +759,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             </Tooltip>
             <div className="flex items-center gap-0.5">
               {canRewindThisRow ? (
-                <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageText: plainText })} />
+                <EditUserMessageButton disabled={branchDisabled} editing={editing !== null} onClick={() => branchCtx.onOpenRewind({ runId, messageId: row.message.id, messageText: plainText })} />
               ) : null}
               {canForkThisRow ? <ForkUserMessageButton messageId={row.message.id} itemId={row.projectedItem ? String(row.projectedItem.item.id) : null} /> : null}
               {copyText && (

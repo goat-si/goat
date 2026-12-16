@@ -86,13 +86,15 @@ function checkpoints(): TurnCheckpoint[] {
 let host: HTMLDivElement;
 let root: Root;
 
-async function mount() {
+async function mount(options: { readonly lines?: LogLine[]; readonly checkpoints?: Promise<TurnCheckpoint[]> } = {}) {
+  const lines = options.lines ?? LINES;
   const world = demoWorld();
   const base = Object.values(world.threads)[0]!.card;
   const card = { ...base, id: THREAD, kind: "user", projectId: "proj-1", sideChatOf: undefined } as unknown as ThreadCard;
-  world.threads[THREAD] = { card, lines: LINES };
+  world.threads[THREAD] = { card, lines };
   const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
-  vi.spyOn(client, "vcsDiff").mockResolvedValue({ scope: "turn", state: "ready", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: checkpoints() } as never);
+  const turns = options.checkpoints ?? Promise.resolve(checkpoints());
+  vi.spyOn(client, "vcsDiff").mockImplementation(async () => ({ scope: "turn", state: "ready", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: await turns }) as never);
   vi.spyOn(client, "conversationBranching").mockReturnValue(true);
   vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(true);
   const restore = vi.spyOn(client, "checkpointRestore").mockImplementation(async (input: { dryRun?: boolean }) =>
@@ -102,11 +104,11 @@ async function mount() {
   await act(async () => {
     root.render(createElement(HostProvider, {
       value: { client, now: () => new Date(), desktop: false, build: null },
-      children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: THREAD, lines: LINES, streaming: {}, cwd: "/repo", onOpenThread: () => {} }) }),
+      children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: THREAD, lines, streaming: {}, cwd: "/repo", onOpenThread: () => {} }) }),
     } as Parameters<typeof HostProvider>[0]));
   });
   // Edit appears once the host answers conversationBranching; the file box once the checkpoint list is ready.
-  await vi.waitFor(() => expect(all("[data-user-message-edit]")).toHaveLength(3));
+  await vi.waitFor(() => expect(all("[data-user-message-edit]").length).toBeGreaterThan(0));
   return { client, restore, rewind, command };
 }
 
@@ -231,5 +233,32 @@ describe("user message actions v2", () => {
     await click(document.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]'));
     await vi.waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread", threadId: THREAD, runId: "r-1" })));
     await vi.waitFor(() => expect(getComposerDraft(composerDraftKeyForThread("t-forked")).text).toContain("Refactor app.ts"));
+  });
+
+  it("edits the right message when one run carries two queued messages", async () => {
+    const queued: LogLine[] = [
+      makeLine(1, at(1), { type: "input.accepted", inputId: "u-a", text: "alpha", from: { kind: "user" }, mode: "followup", clientRequestId: "" } as unknown as LinePayload),
+      makeLine(2, at(1), { type: "input.accepted", inputId: "u-b", text: "beta", from: { kind: "user" }, mode: "followup", clientRequestId: "" } as unknown as LinePayload),
+      makeLine(3, at(2), { type: "run.started", runId: "r-1", inputIds: ["u-a", "u-b"], generation: 1, engineRef: null }),
+      makeLine(4, at(3), { type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem(THREAD, "r-1", "a-1", at(3), { type: "assistant_message", messageId: "a-1", text: "Both done", streaming: false }) }),
+      makeLine(5, at(4), { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    ];
+    const { rewind } = await mount({ lines: queued });
+    await vi.waitFor(() => expect(all("[data-user-message-edit]")).toHaveLength(2));
+    await openEditor(1);
+    expect(host.querySelectorAll("[data-user-message-editor]")).toHaveLength(1);
+    expect(editor()!.value).toBe("beta");
+    await key(editor()!, { key: "Enter", metaKey: true });
+    await vi.waitFor(() => expect(rewind).toHaveBeenCalledWith({ threadId: THREAD, targetRunId: "r-1", newText: "beta" }));
+  });
+
+  it("offers the file restore once checkpoints finish loading while the editor is open", async () => {
+    let ready!: (turns: TurnCheckpoint[]) => void;
+    await mount({ checkpoints: new Promise<TurnCheckpoint[]>((resolve) => { ready = resolve; }) });
+    await openEditor(1);
+    expect(q("[data-restore-files-toggle]")).toBeNull();
+    await act(async () => ready(checkpoints()));
+    await vi.waitFor(() => expect(q("[data-restore-files-toggle]")).not.toBeNull());
+    expect(editor()).not.toBeNull();
   });
 });

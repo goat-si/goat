@@ -42,13 +42,22 @@ export function UserMessageInlineEditor({
   const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   const [text, setText] = useState(request.messageText);
   const [restoreFiles, setRestoreFiles] = useState(false);
-  const [preview, setPreview] = useState<CheckpointPreview | "loading" | null>(null);
+  const [preview, setPreview] = useState<{ readonly turn: number; readonly value: CheckpointPreview | "loading" } | null>(null);
   const [stale, setStale] = useState(false);
 
+  // The checkpoint this message pairs with can change while the editor is open (checkpoints finish loading, a turn's
+  // checkpoint goes away): a plan previewed for another turn no longer applies, so the box turns off and asks again.
   const turn = request.checkpointTurn;
+  if (restoreFiles && preview !== null && preview.turn !== turn) {
+    setRestoreFiles(false);
+    setPreview(null);
+    setStale(false);
+  }
   const canRestoreFiles = turn !== null && client !== null;
-  const plan = restoreFiles && preview !== null && preview !== "loading" && preview.status === "ready" ? preview.plan : null;
-  const filesReady = !restoreFiles || (plan !== null && !plan.restoreBlocked);
+  const shown = restoreFiles && preview !== null && preview.turn === turn ? preview.value : null;
+  const plan = shown !== null && shown !== "loading" && shown.status === "ready" ? shown.plan : null;
+  const withFiles = restoreFiles && canRestoreFiles;
+  const filesReady = !withFiles || (plan !== null && !plan.restoreBlocked);
   const idle = !isWorking && !busy;
   const canSend = idle && filesReady && text.trim().length > 0;
   const canRestoreOnly = idle && filesReady;
@@ -56,11 +65,12 @@ export function UserMessageInlineEditor({
   const loadPreview = (isStale: boolean) => {
     if (turn === null || !client) return;
     const seq = ++previewSeqRef.current;
+    const previewTurn = turn;
     setRestoreFiles(true);
-    setPreview("loading");
+    setPreview({ turn: previewTurn, value: "loading" });
     setStale(isStale);
-    void previewCheckpointRestore(client, request.threadId, turn).then((next) => {
-      if (previewSeqRef.current === seq) setPreview(next);
+    void previewCheckpointRestore(client, request.threadId, previewTurn).then((next) => {
+      if (previewSeqRef.current === seq) setPreview({ turn: previewTurn, value: next });
     });
   };
 
@@ -84,7 +94,7 @@ export function UserMessageInlineEditor({
     if (!canSend) return;
     void onConfirm({
       newText: text,
-      ...(restoreFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
+      ...(withFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
     }).then(afterOutcome);
   };
 
@@ -136,14 +146,14 @@ export function UserMessageInlineEditor({
           <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
             <Checkbox
               data-restore-files-toggle=""
-              checked={restoreFiles}
+              checked={withFiles}
               disabled={busy}
               onCheckedChange={(checked) => toggleRestoreFiles(checked === true)}
             />
             <span>{tr("editFromHere.restoreFilesToggle")}</span>
           </label>
-          {restoreFiles && preview !== null ? (
-            <CheckpointRestorePreview preview={preview} stale={stale} onRetry={() => loadPreview(false)} flat />
+          {shown !== null ? (
+            <CheckpointRestorePreview preview={shown} stale={stale} onRetry={() => loadPreview(false)} flat />
           ) : null}
         </div>
       ) : checkpointPending === "checking" || checkpointPending === "error" ? (
@@ -170,7 +180,7 @@ export function UserMessageInlineEditor({
             {tr("rollback.dialog.cancel")}
           </Button>
           <Button type="button" size="xs" variant="default" disabled={!canSend} data-user-message-resend="" onClick={send}>
-            {busy ? tr("rollback.branch.sending") : tr(restoreFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
+            {busy ? tr("rollback.branch.sending") : tr(withFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
           </Button>
         </div>
       </div>

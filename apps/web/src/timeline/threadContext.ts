@@ -23,8 +23,8 @@ export interface TimelineBranchContextValue {
   /** Maps a projected row `runId` (which may be fork-qualified) back to a current-thread raw runId, or null if inherited. */
   readonly resolveLocalRunId: (projectedRunId: string) => string | null;
   readonly onSwitchBranch: (targetRunId: string) => void;
-  /** Opens the inline editor on the user message of `runId`. */
-  readonly onOpenRewind: (target: { readonly runId: string; readonly messageText: string }) => void;
+  /** Opens the inline editor on user message `messageId`, which rewinds to its run `runId`. */
+  readonly onOpenRewind: (target: { readonly runId: string; readonly messageId: string; readonly messageText: string }) => void;
   /** The user message being edited in place, or null. */
   readonly editing: RewindBranchDialogRequest | null;
   readonly editBusy: boolean;

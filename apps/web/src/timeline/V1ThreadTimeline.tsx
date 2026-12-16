@@ -600,7 +600,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       });
       return;
     }
-    await forkFromTimeline(forkInFlightRef, setForking, () => forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
+    // A thread on another machine forks there: its raw ids (its own or an inherited parent's) take its machine key.
+    const forkSource = card?.machine && threadKeyParts(sourceThreadId) === null ? machineThreadKey(sourceThreadId, card.machine) : sourceThreadId;
+    await forkFromTimeline(forkInFlightRef, setForking, () => forkOperation({ client, threadId: forkSource, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
       onCreated: (forkedId) => {
         setForkMenu(null);
         if (initialDraft !== undefined) setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);

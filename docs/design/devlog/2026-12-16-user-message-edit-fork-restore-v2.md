@@ -66,4 +66,3 @@ Baseline `054e7b82d2` (goat2). Observed by reading code at that commit:
   old head (no Edit or Fork on the hover bar); green after `4075e0c995`.
 
 ## Open
-
