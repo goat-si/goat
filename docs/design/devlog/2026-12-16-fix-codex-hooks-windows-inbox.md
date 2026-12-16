@@ -147,3 +147,71 @@ The audit is accepted. Changes to the plan:
   request summary and the item prompt ("Approve them in GOAT on a computer").
 - **P2 options.** Rendered tests cover the decline-only option set on the local Inbox card and the dock.
 
+
+## Build (B)
+
+The two delegated Terra build tasks each stopped after one small step (E2 and W1, then the banner signal and one red
+test). The lead finished the rest in this worktree and kept the children's partial work after review.
+
+- Engine: `crates/goat2-engine-codex/src/hooks.rs` (E1 ProgramAttempts startup fallback, E2 `config_home_from_env`,
+  E5 `HooksGenerations::subscribe`, `list_thread_hooks_on_conn`), `src/engine/hook_trust.rs` (E4 notice; wiring in
+  `engine.rs`, `actor_loop.rs`, `actor_control.rs`, `actor_internal.rs`, `actor_notifications.rs`, `start.rs`).
+- Contract: `ProviderRequestKind::CodexHooks` (`crates/goat2-contracts/src/turn_item/types.rs`), regenerated
+  `packages/contracts-rs` (schemas and `ProviderRequestKind.ts`).
+- Web: banner re-list and Retry (`apps/web/src/codexHooks/{store.ts,useCodexHooksBanner.tsx,codexHooksBannerItem.tsx}`),
+  Inbox panel (`apps/web/src/codexHooks/CodexHooksInboxPanel.tsx`, `apps/web/src/inbox/{InboxDecisionDetail.tsx,inboxModel.ts,inbox.css}`),
+  dock title (`apps/web/src/components/chat/ComposerPendingApprovalPanel.tsx`), 9-locale strings, demo scene
+  (`apps/web/src/host/{demoWorld.ts,demoHost.ts}`), e2e (`apps/web/e2e/codex-hooks.spec.ts`).
+- `@goat2/client`: `CODEX_HOOKS_REQUEST_SUMMARY_PREFIX`, `isCodexHooksApproval`. The shared `approvalRequestKind`
+  keeps `codex-hooks` a plain permission: the phone's typed title map would otherwise get an unknown key. Mobile is
+  unchanged and shows the notice as a permission card whose only option is "Not now".
+- Not done: a "Review hooks" action inside the composer dock card (W4). The dock shows the notice with its title and
+  "Not now"; the hook banner in the same composer offers Trust all and Review.
+
+## Code review round 1 (Terra, FAIL, 2 P1 + 1 P2), fixed
+
+- P1: a trust write during an in-flight list was dropped (`spawn_hook_listing` returned while listing). Fixed with a
+  `relist` flag that lists once more after the answer. Test `a_trust_write_during_an_in_flight_list_still_closes_the_notice`
+  holds the session's list answer back while `codex_hooks update` lands; red with the flag disabled.
+- P1: the summary prefix alone could put the hook panel in place of another approval. The real request kind now
+  decides whenever it is known; a shortened remote item needs the thread's live requests to show an open
+  `codex-hooks` notice, whose real request id "Not now" then answers. Test
+  `keeps the plain approval card for a look-alike title` is red on the previous logic.
+- P2: the 500 ms quiet window was replaced by an ordering proof: after Not now, the next notice must be the changed
+  set of the third turn.
+
+## Verification (C)
+
+Red-first evidence (each run on the code before its fix):
+
+| Test | Red output |
+|---|---|
+| `tests/hooks_probe.rs` broken shim | `Unavailable("Could not initialize Codex app-server.")` |
+| `hooks_tests.rs` Windows profile home | `/c/Users/user/.codex` instead of `C:\Users\user\.codex` |
+| `tests/hook_trust_notice.rs` (trigger unhooked) | both notice tests time out waiting for the notice |
+| `tests/hook_trust_notice.rs` in-flight write (relist off) | notice never closes |
+| `codexHooks.test.tsx` remote re-list, load failure Retry | waiting for `[data-codex-hooks-banner-trust-all]` / `-retry` |
+| `codexHooksInbox.test.tsx` local and remote panel | `expected null not to be null` |
+| `codexHooksInbox.test.tsx` look-alike title | panel rendered where the plain card belongs |
+
+Regression (green before and after): Windows-style plugin key, `C:\Users` source path and declaration/content hash
+discovery with one atomic `hooks.state` upsert keyed by the raw backslash key.
+
+Gates on the branch head: `cargo fmt --all --check`; `cargo clippy --locked -p goat2-contracts -p goat2-engine-codex
+--all-targets -- -D warnings`; `cargo test --locked -p goat2-engine-codex --no-fail-fast` (34 test binaries, 0
+failures); `cargo test --locked -p goat2-contracts --test generated --test roundtrip`; `pnpm -r typecheck`;
+`pnpm --filter @goat2/web exec vitest run src/codexHooks src/inbox src/composer/ThreadComposerBannerStack.test.tsx`;
+`pnpm --filter @goat2/client exec vitest run src/approvalKind.test.ts src/codexHooks.test.ts`; `pnpm check:i18n`
+(0 missing, 0 hard-coded); `pnpm check:ratchets` (0 violations; host-core 91,492 / 91,495, all from the merged
+`origin/goat2`, this branch adds 0 lines to `crates/goat2-host-core` and `crates/goat2-host`); `pnpm lint:oxlint`;
+`node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings); Playwright `e2e/codex-hooks.spec.ts` with Light
+and Dark captures of the banner, review modal, Settings and the Inbox detail.
+
+- NOT RUN: native Windows execution (the fallback and Windows path tests run on macOS with platform-independent
+  helpers).
+- NOT RUN: live two-machine Pen 2 run of the remote Inbox path (covered by the Web tests with a remote card and the
+  existing thread-panel routing).
+- NOT RUN: `apps/mobile` build or simulator (no mobile file changed).
+- NOT RUN: live Codex 0.178 turn producing the refusal (the wire text is from the 0.178 binary and the fake session
+  mirrors it).
+

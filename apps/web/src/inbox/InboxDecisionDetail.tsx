@@ -174,9 +174,9 @@ function SelectedItemDetail({
           threadId: meta.threadId,
           machine: meta.machine,
           card,
-          rawRequestKind:
-            effectiveDock?.approvals.find((a) => a.requestId === meta.requestId)?.requestKind ??
-            meta.hostItem?.pending?.approval?.kind,
+          requestId: meta.requestId,
+          hostRequestKind: meta.hostItem?.pending?.approval?.kind,
+          liveApprovals: effectiveDock?.approvals ?? [],
           summary: item.request.detail ?? meta.hostItem?.title,
           truncated: meta.truncated,
         })
@@ -188,13 +188,14 @@ function SelectedItemDetail({
       | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
       | { readonly outcome: "answered"; readonly text: string }
       | { readonly outcome: "decided"; readonly optionId: string },
+    requestIdOverride?: string,
   ) => {
     if (submitting) return;
     setSubmitting(true);
     setError(null);
     const result = await resolveInboxSubmission({
       threadId: meta.threadId,
-      requestId: decisionView?.requestId ?? meta.requestId,
+      requestId: requestIdOverride ?? decisionView?.requestId ?? meta.requestId,
       machine: meta.machine,
       body,
       hostClient,
@@ -308,11 +309,13 @@ function SelectedItemDetail({
             <CodexHooksInboxPanel
               key={item.id}
               target={codexHooks}
-              requestId={meta.requestId}
+              requestId={codexHooks.requestId ?? meta.requestId}
               createdAt={item.createdAt}
               nowMs={nowMs}
               submitting={submitting}
-              onDecline={() => void submitToHost({ outcome: "decline" })}
+              onDecline={() => {
+                if (codexHooks.requestId !== null) void submitToHost({ outcome: "decline" }, codexHooks.requestId);
+              }}
             />
           ) : item.kind === "approval" ? (
             <ApprovalCardBody

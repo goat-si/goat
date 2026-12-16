@@ -6,7 +6,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { loadDeferredSurfaces } from "../surfaces.ts";
-import { blankCard, FakeHost } from "../host/fakeHost.ts";
+import { blankCard, FakeHost, item as turnItem } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
@@ -69,6 +69,27 @@ function hostItem(threadId: string, extra: Record<string, unknown>) {
     humanRequired: true,
     routedTo: "person" as const,
     ...extra,
+  };
+}
+
+/** The thread's live requests as the Inbox bridge or the detail's thread watch holds them. */
+function liveThread(threadId: string, requestId: string, requestKind: string) {
+  const itemId = `approval:${requestId}`;
+  return {
+    open: [{ type: "request.opened", requestId, runId: null, itemId, kind: "approval", summary: SUMMARY, at: AT }],
+    items: {
+      [requestId]: {
+        ...turnItem(threadId, "", itemId, AT, {
+          type: "approval_request",
+          requestId,
+          requestKind,
+          prompt: SUMMARY,
+          options: [{ decision: "decline", label: "Not now" }],
+        }),
+        status: "waiting",
+      },
+    },
+    caughtUp: true,
   };
 }
 
@@ -163,7 +184,9 @@ describe("Codex hook approvals in the Decision Inbox", () => {
     }
   });
 
-  it("recognises another machine's shortened notice, approves through that machine, and leaves when the feed drops it", async () => {
+  it("confirms another machine's shortened notice from the thread's live requests, approves there, and leaves when the feed drops it", async () => {
+    const resolved: Goat2InboxResolve[] = [];
+    uninstallPort = installGoat2InboxPort({ resolve: async (body) => (resolved.push(body), { ok: true }) });
     const card = codexCard("t-remote", MACHINE);
     const key = threadKey(card.id, MACHINE);
     const item = hostItem("t-remote", {
@@ -175,15 +198,18 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       connected: true,
       waiting: [],
       cards: { [key]: card },
-      threads: {},
+      threads: { [key]: liveThread("t-remote", "codex:7:hooks:2", "codex-hooks") },
       inbox: { loaded: true, items: [item], unavailable: null },
     } as unknown as Source);
     try {
       await settle();
       expect(container.querySelector("[data-codex-hooks-inbox]")).not.toBeNull();
       expect(container.querySelector("[data-inbox-approval-action]")).toBeNull();
-      // The notice's own request id is unknown here, so only Approve all, Review and Open thread are offered.
-      expect(container.querySelector("[data-codex-hooks-inbox-not-now]")).toBeNull();
+      // Not now answers the notice's real request (from the live thread), not the feed's shortened id.
+      await act(async () => {
+        (container.querySelector("[data-codex-hooks-inbox-not-now]") as HTMLButtonElement).click();
+      });
+      expect(resolved).toEqual([{ threadId: key, requestId: "codex:7:hooks:2", outcome: "decline" }]);
       expect(codexHookFrames(fake, "list").at(-1)).toMatchObject({
         machine: MACHINE,
         request: { op: "list", threadId: "t-remote", instanceId: "codex" },
@@ -215,5 +241,25 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       client.close();
     }
   });
+  it("keeps the plain approval card for a look-alike title that the thread's requests do not confirm", async () => {
+    const card = codexCard("t-spoof", MACHINE);
+    const key = threadKey(card.id, MACHINE);
+    const shortened = hostItem("t-spoof", { id: "pending:t-spoof:remote-node-desktop-win-approval", machine: MACHINE, truncated: true });
+    // Unconfirmed: the thread's live requests hold a command approval, not a hook notice.
+    const { client, container, root } = await setup({
+      connected: true,
+      waiting: [],
+      cards: { [key]: card },
+      threads: { [key]: liveThread("t-spoof", "codex:7:41", "command") },
+      inbox: { loaded: true, items: [shortened], unavailable: null },
+    } as unknown as Source);
+    try {
+      await settle();
+      expect(container.querySelector("[data-codex-hooks-inbox]")).toBeNull();
+      expect(container.querySelector("[data-inbox-approval-card]")).not.toBeNull();
+    } finally {
+      act(() => root.unmount());
+      client.close();
+    }
+  });
 });
-

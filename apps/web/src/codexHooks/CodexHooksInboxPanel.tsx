@@ -27,8 +27,14 @@ const GROUP_LABEL_KEYS: Readonly<Record<ReturnType<typeof codexHookSourceGroup>,
 
 export interface CodexHooksInboxTarget {
   readonly scope: CodexHooksCommandScope;
-  /** The notice's own request id is known (an item of this machine's feed): "Not now" can answer it. */
-  readonly canDecline: boolean;
+  /** The notice's own request id when it is known ("Not now" answers it), else null. */
+  readonly requestId: string | null;
+}
+
+/** An open approval of the selected thread as the dock lists it (raw request kind, never narrowed). */
+export interface CodexHooksInboxApproval {
+  readonly requestId: string;
+  readonly requestKind: string;
 }
 
 /** The thread's Codex driver the way the composer resolves it (card engine ref, else the instance id). */
@@ -40,21 +46,33 @@ function cardDriver(card: ThreadCard | undefined): string | null {
 }
 
 /**
- * The hook notice behind an Inbox approval, or null for any other approval. A local item names its kind
- * (`codex-hooks`); another machine's item arrives shortened to its title, so a Codex thread's approval titled with the
- * notice's fixed summary start counts too.
+ * The hook notice behind an Inbox approval, or null for any other approval. The request's own kind decides whenever
+ * it is known (the thread's live requests or this machine's feed). Another machine's feed shortens its items to a
+ * title, so a shortened Codex approval titled with the notice's summary counts only when the thread's live requests
+ * confirm an open `codex-hooks` notice; until then it keeps the plain approval card.
  */
 export function codexHooksInboxTarget(input: {
   readonly threadId: string;
   readonly machine: MachineRef | undefined;
   readonly card: ThreadCard | undefined;
-  readonly rawRequestKind: string | null | undefined;
+  readonly requestId: string;
+  readonly hostRequestKind: string | null | undefined;
+  readonly liveApprovals: ReadonlyArray<CodexHooksInboxApproval>;
   readonly summary: string | null | undefined;
   readonly truncated: boolean;
 }): CodexHooksInboxTarget | null {
-  const summary = input.summary?.trim() ?? null;
-  if (!isCodexHooksApproval({ requestKind: input.rawRequestKind, summary, driver: cardDriver(input.card) })) {
-    return null;
+  const own = input.liveApprovals.find((approval) => approval.requestId === input.requestId);
+  const ownKind = own?.requestKind ?? input.hostRequestKind ?? null;
+  let requestId: string | null;
+  if (ownKind !== null) {
+    if (!isCodexHooksApproval({ requestKind: ownKind })) return null;
+    requestId = own?.requestId ?? (input.truncated ? null : input.requestId);
+  } else {
+    const summary = input.summary?.trim() ?? null;
+    if (!input.truncated || !isCodexHooksApproval({ summary, driver: cardDriver(input.card) })) return null;
+    const live = input.liveApprovals.find((approval) => isCodexHooksApproval({ requestKind: approval.requestKind }));
+    if (!live) return null;
+    requestId = live.requestId;
   }
   const rawThreadId = input.card?.id ?? threadKeyParts(input.threadId)?.threadId ?? input.threadId;
   return {
@@ -63,7 +81,7 @@ export function codexHooksInboxTarget(input: {
       threadId: rawThreadId,
       machine: input.machine ?? null,
     },
-    canDecline: !input.truncated,
+    requestId,
   };
 }
 
@@ -159,7 +177,7 @@ export function CodexHooksInboxPanel({
         className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3"
       >
         <div className="flex flex-wrap items-center gap-2">
-          {target.canDecline ? (
+          {target.requestId !== null ? (
             <Button
               type="button"
               size="sm"

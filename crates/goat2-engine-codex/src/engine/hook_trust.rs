@@ -32,6 +32,9 @@ pub(super) struct HookTrust {
     pub(super) changes: tokio::sync::watch::Receiver<u64>,
     open: Option<OpenNotice>,
     listing: bool,
+    /// Asked to list again while a list was out (a trust write or refusal it may predate): list once
+    /// more when it answers, so a stale answer never keeps a notice open.
+    relist: bool,
     /// The Codex turn (or none) whose approval failure last started a list: one list per turn.
     listed_for: Option<Option<String>>,
     next_seq: u64,
@@ -52,6 +55,7 @@ impl HookTrust {
             changes,
             open: None,
             listing: false,
+            relist: false,
             listed_for: None,
             next_seq: 0,
             declined: HashSet::new(),
@@ -166,7 +170,11 @@ impl Actor {
     }
 
     fn spawn_hook_listing(&mut self) {
-        if self.hook_trust.listing || self.exited {
+        if self.exited {
+            return;
+        }
+        if self.hook_trust.listing {
+            self.hook_trust.relist = true;
             return;
         }
         self.hook_trust.listing = true;
@@ -187,6 +195,13 @@ impl Actor {
     /// A listing came back: open, replace or close the notice.
     pub(super) fn on_hooks_listed(&mut self, result: Result<CodexHooksResult, EngineError>) {
         self.hook_trust.listing = false;
+        self.apply_hook_listing(result);
+        if std::mem::take(&mut self.hook_trust.relist) {
+            self.spawn_hook_listing();
+        }
+    }
+
+    fn apply_hook_listing(&mut self, result: Result<CodexHooksResult, EngineError>) {
         let Ok(result) = result else {
             return;
         };
