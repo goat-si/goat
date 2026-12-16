@@ -409,6 +409,17 @@ pub trait PhysicalIosBackend: Send + Sync {
         bundle_id: &str,
         control_epoch: u64,
     ) -> Result<(), PhysicalIosError>;
+    /// [Self::launch_app] for an explicit caller. Backends that enforce agent-only refusals
+    /// (sensitive apps, lock, wait_auth holds) override it; the default keeps agent behavior.
+    async fn launch_app_for(
+        &self,
+        udid: &str,
+        bundle_id: &str,
+        control_epoch: u64,
+        _source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
+        self.launch_app(udid, bundle_id, control_epoch).await
+    }
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError>;
     async fn ax_elements(&self, udid: &str) -> Result<serde_json::Value, PhysicalIosError>;
     async fn release_hid(&self, udid: &str) -> Result<(), PhysicalIosError>;
@@ -1103,7 +1114,9 @@ impl PhysicalIosService {
             request.control_lease_id.as_deref(),
             now,
         )?;
-        let block_sensitive = self.block_sensitive_apps();
+        // Sensitive-app blocking guards agents. The person may open and use any app, banking and
+        // authenticator apps included (owner mandate 2026-12-16).
+        let block_sensitive = source == InputSource::Agent && self.block_sensitive_apps();
         let requested_orientation = request.orientation;
         let (mut command, orientation) = {
             let observations = self.observations.lock().unwrap();
@@ -1144,13 +1157,13 @@ impl PhysicalIosService {
         if source == InputSource::Agent && fg.as_ref().is_some_and(|f| f.locked) {
             return Err(PhysicalIosError::DeviceLocked);
         }
-        // Always fail closed on incoming calls (never caller-disableable).
-        if fg.as_ref().is_some_and(|f| f.incoming_call_detected) {
+        // Agents always fail closed on incoming calls; the person may answer or decline them.
+        if source == InputSource::Agent && fg.as_ref().is_some_and(|f| f.incoming_call_detected) {
             return Err(PhysicalIosError::IncomingCallActive);
         }
         // Sensitive-app blocking is opt-in (default false for hands-free execution); when enabled,
-        // enforce blocked-bundle refusal on reported foreground bundles and app launches.
-        if self.block_sensitive_apps()
+        // enforce blocked-bundle refusal on reported foreground bundles and app launches by agents.
+        if block_sensitive
             && let Some(bundle) = fg.as_ref().and_then(|f| f.bundle_id.as_deref())
             && is_bundle_blocked(bundle, &self.extra_blocked)
         {
@@ -1203,12 +1216,11 @@ impl PhysicalIosService {
         match command {
             PhysicalInputCommand::LaunchApp { bundle_id } => {
                 let canonical = validate_bundle_id(&bundle_id)?;
-                if self.block_sensitive_apps() && is_bundle_blocked(&canonical, &self.extra_blocked)
-                {
+                if block_sensitive && is_bundle_blocked(&canonical, &self.extra_blocked) {
                     return Err(PhysicalIosError::BlockedBundle);
                 }
                 self.backend
-                    .launch_app(&id, &canonical, start_epoch)
+                    .launch_app_for(&id, &canonical, start_epoch, source)
                     .await?
             }
             other => {

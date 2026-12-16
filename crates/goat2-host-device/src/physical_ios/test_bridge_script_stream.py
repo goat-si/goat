@@ -1232,6 +1232,8 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
             await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5})
         self.assertEqual(ctx_call.exception.status, 409)
         self.assertEqual(ctx_call.exception.code, "incoming_call_active")
+        # The authenticated person (operator input) may answer or decline the call.
+        await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5}, operator_input=True)
 
         # 4. Opt-in block_sensitive_apps guard remains active under AX fallback.
         current["items"] = [
@@ -1241,6 +1243,10 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
             await mgr.send_input(UDID, {"type": "tap", "x": 0.5, "y": 0.5}, block_sensitive_apps=True)
         self.assertEqual(ctx_blocked.exception.status, 403)
         self.assertEqual(ctx_blocked.exception.code, "blocked_bundle")
+        # The host never asks to block sensitive apps for the person's own input.
+        await mgr.send_input(
+            UDID, {"type": "tap", "x": 0.5, "y": 0.5}, block_sensitive_apps=False, operator_input=True
+        )
 
     async def test_pios273_unexpected_lockstate_error_remains_fail_closed(self):
         adapter = self._make_adapter()

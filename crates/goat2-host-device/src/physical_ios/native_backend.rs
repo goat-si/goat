@@ -361,11 +361,11 @@ impl NativeRustIosBackend {
         self.ready().await?;
         let dev_id = self.resolve_device_id(udid).await;
         let input = ServiceInput::begin(self.adapter.clone(), self.fences.clone(), &dev_id);
-        // The person can answer a pending authentication challenge. A lost challenge
-        // outcome still requires recovery for both callers.
+        // The person can answer a pending authentication challenge, and an unknown challenge
+        // outcome holds agents only: the person sees the screen and may keep going.
         if match source {
             InputSource::Agent => self.auth_refuses_mutation(&dev_id),
-            InputSource::Operator => self.auth_blocked(&dev_id),
+            InputSource::Operator => false,
         } {
             return Err(PhysicalIosError::ControlDisabled);
         }
@@ -1004,9 +1004,20 @@ impl PhysicalIosBackend for NativeRustIosBackend {
         bundle_id: &str,
         control_epoch: u64,
     ) -> Result<(), PhysicalIosError> {
+        self.launch_app_for(udid, bundle_id, control_epoch, InputSource::Agent)
+            .await
+    }
+
+    async fn launch_app_for(
+        &self,
+        udid: &str,
+        bundle_id: &str,
+        control_epoch: u64,
+        source: InputSource,
+    ) -> Result<(), PhysicalIosError> {
         let canonical = validate_bundle_id(bundle_id)?;
         let (dev_id, adapter_epoch, _input) = self
-            .ensure_adapter_control(udid, control_epoch, InputSource::Agent)
+            .ensure_adapter_control(udid, control_epoch, source)
             .await?;
         let target = CommandTarget::with_epoch(&dev_id, adapter_epoch);
         let cmd = PhoneCommand::OpenApp {

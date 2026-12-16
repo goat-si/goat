@@ -1211,7 +1211,10 @@ impl PhysicalIosBackend for SidecarBackend {
         };
         let command = serde_json::to_value(normalized)
             .map_err(|_| PhysicalIosError::InvalidInput("Invalid input".into()))?;
-        let body = json!({"command": command, "operatorInput": source == super::InputSource::Operator, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire), "orientation": orientation.hid_rotation()});
+        let operator = source == super::InputSource::Operator;
+        // Sensitive-app blocking guards agents only; the person may use any app.
+        let block_sensitive = !operator && self.block_sensitive_apps.load(Ordering::Acquire);
+        let body = json!({"command": command, "operatorInput": operator, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "orientation": orientation.hid_rotation()});
         self.post_device(udid, "input", Some(body)).await
     }
     async fn send_live_touch(
@@ -1297,7 +1300,19 @@ impl PhysicalIosBackend for SidecarBackend {
         bundle_id: &str,
         control_epoch: u64,
     ) -> SidecarResult<()> {
-        let body = json!({"bundleId": validate_bundle_id(bundle_id)?, "controlEpoch": control_epoch, "blockSensitiveApps": self.block_sensitive_apps.load(Ordering::Acquire)});
+        self.launch_app_for(udid, bundle_id, control_epoch, super::InputSource::Agent)
+            .await
+    }
+    async fn launch_app_for(
+        &self,
+        udid: &str,
+        bundle_id: &str,
+        control_epoch: u64,
+        source: super::InputSource,
+    ) -> SidecarResult<()> {
+        let operator = source == super::InputSource::Operator;
+        let block_sensitive = !operator && self.block_sensitive_apps.load(Ordering::Acquire);
+        let body = json!({"bundleId": validate_bundle_id(bundle_id)?, "controlEpoch": control_epoch, "blockSensitiveApps": block_sensitive, "operatorInput": operator});
         self.post_device(udid, "launch", Some(body)).await
     }
     async fn revoke_control(&self, udid: &str, epoch: u64) -> Result<(), PhysicalIosError> {

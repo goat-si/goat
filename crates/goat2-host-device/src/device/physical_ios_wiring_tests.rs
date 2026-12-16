@@ -2813,19 +2813,29 @@ async fn phone_relay_local_act_uses_the_authenticated_principal_on_a_locked_phon
         .unwrap()
         .foreground
         .incoming_call_detected = true;
+    // The person may answer or decline a call (or finish a verification call); agents may not.
+    let tap = json!({"command":{"type":"tap","x":0.5,"y":0.5}});
     expect_code(
-        f.post(&act, UI, tap).await,
+        f.post(&act, &agent, tap.clone()).await,
+        StatusCode::CONFLICT,
+        "device_locked",
+    )
+    .await;
+    f.backend.state.lock().unwrap().foreground.locked = false;
+    expect_code(
+        f.post(&act, &agent, tap.clone()).await,
         StatusCode::CONFLICT,
         "incoming_call_active",
     )
     .await;
+    assert_eq!(f.post(&act, UI, tap).await.status(), StatusCode::OK);
     assert_eq!(
         f.backend
             .calls()
             .iter()
             .filter(|call| matches!(call, BackendCall::SendInput { .. }))
             .count(),
-        1
+        2
     );
     f.finish().await;
 }

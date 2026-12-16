@@ -4145,3 +4145,109 @@ async fn without_a_usb_default_devices_start_read_only() {
     let listed = service.list_devices().await.unwrap();
     assert!(listed.iter().all(|d| !d.allow_control), "{listed:?}");
 }
+
+/// Owner mandate 2026-12-16: the person can finish any authentication on their own phone (lock
+/// screen, passcode, OTP, banking or authenticator apps, an incoming verification call) from the
+/// Device tab, while an agent in the same state stays refused.
+#[tokio::test]
+async fn operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agents_stay_refused() {
+    let backend = FakePhysicalIosBackend::new();
+    let service = PhysicalIosService::new(backend.clone());
+    service.set_control_mode(UDID, true).await.unwrap();
+    service.set_block_sensitive_apps(true);
+
+    let states = [
+        (
+            "locked passcode screen",
+            ForegroundState {
+                bundle_id: Some("com.apple.springboard".into()),
+                locked: true,
+                incoming_call_detected: false,
+                top_banner_detected: false,
+            },
+            PhysicalIosError::DeviceLocked,
+        ),
+        (
+            "incoming verification call",
+            ForegroundState {
+                bundle_id: Some("com.apple.InCallService".into()),
+                locked: false,
+                incoming_call_detected: true,
+                top_banner_detected: false,
+            },
+            PhysicalIosError::IncomingCallActive,
+        ),
+        (
+            "banking app OTP prompt",
+            ForegroundState {
+                bundle_id: Some("com.vivarepublica.cash".into()),
+                locked: false,
+                incoming_call_detected: false,
+                top_banner_detected: false,
+            },
+            PhysicalIosError::BlockedBundle,
+        ),
+    ];
+    for (label, fg, agent_refusal) in states {
+        backend.set_foreground(fg);
+        assert_eq!(
+            service
+                .send_input(UDID, "agent", PhysicalInputCommand::Tap { x: 0.5, y: 0.5 })
+                .await
+                .unwrap_err(),
+            agent_refusal,
+            "agent must stay refused on {label}"
+        );
+        backend.clear_calls();
+        for command in [
+            PhysicalInputCommand::Tap { x: 0.5, y: 0.6 },
+            PhysicalInputCommand::TypeText {
+                text: "123456".into(),
+                strategy: None,
+            },
+        ] {
+            service
+                .send_operator_input(UDID, command)
+                .await
+                .unwrap_or_else(|e| panic!("operator input refused on {label}: {e:?}"));
+        }
+        assert_eq!(
+            backend
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, BackendCall::SendInput { .. }))
+                .count(),
+            2,
+            "both operator inputs reach the device on {label}"
+        );
+    }
+
+    // The person may open a banking or authenticator app; an agent may not while blocking is on.
+    backend.set_foreground(ForegroundState {
+        bundle_id: Some("com.apple.springboard".into()),
+        locked: false,
+        incoming_call_detected: false,
+        top_banner_detected: false,
+    });
+    assert_eq!(
+        service
+            .launch_app(UDID, "agent", "com.kakaobank.channel")
+            .await
+            .unwrap_err(),
+        PhysicalIosError::BlockedBundle
+    );
+    backend.clear_calls();
+    service
+        .send_operator_input(
+            UDID,
+            PhysicalInputCommand::LaunchApp {
+                bundle_id: "com.kakaobank.channel".into(),
+            },
+        )
+        .await
+        .expect("operator may open a banking app");
+    assert!(backend.calls().contains(&BackendCall::LaunchApp {
+        udid: UDID.into(),
+        bundle_id: "com.kakaobank.channel".into(),
+    }));
+}

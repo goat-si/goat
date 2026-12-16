@@ -98,3 +98,30 @@ cua-driver, packaged app, GOAT Dev iPhone simulator (no `apps/mobile` production
    it has no owner-only argument. Next: a driver option for owner input, then a host flag.
 3. Android may blank protected layers and external iPhone services may decline capture or HID while
    locked: OS behavior, shown honestly as "no picture" with buttons still usable.
+
+## Update 2026-12-16 (owner reinforcement: the person completes any authentication on the phone)
+
+Owner: "사람이 휴대폰에서 뭐 인증하거나 이런거 다 할 수 있게 해줘야 한다". Remaining operator-path refusals found
+by reading `crates/goat2-host-device/src/physical_ios/` and the Python bridge, and opened for operator
+input only (agents unchanged):
+
+- `mod.rs` `execute_action_at_epoch`: incoming call (`IncomingCallActive`) and opt-in sensitive-app
+  blocking (foreground bundle, `LaunchApp`, command resolution) now apply to `InputSource::Agent` only, so
+  the person can answer a verification call and use banking, wallet and authenticator apps.
+- `sidecar.rs`: `blockSensitiveApps` is sent only for agent input and agent launches; new
+  `launch_app_for` carries `operatorInput`. `native_backend.rs`: an unknown wait_auth outcome holds
+  agents only; operator launches use the operator control path.
+- `bridge_script.py`: operator input skips the incoming-call refusal (it already skipped the lock refusal);
+  the launch route passes `operatorInput`.
+- Mobile `apps/mobile/src/features/devices` hides nothing on lock or secure state and posts the person's
+  input to the authenticated `/act` route, which now takes the operator path.
+
+Proof: `operator_input_passes_lock_incoming_call_and_sensitive_apps_while_agents_stay_refused` failed on
+the previous head (`operator input refused on incoming verification call: IncomingCallActive`) and passes
+now; `cargo test -p goat2-host-device` 341 passed (includes `test_bridge_script_stream.py` with new
+operator cases and the updated `phone_relay_local_act_uses_the_authenticated_principal_on_a_locked_phone`);
+`cargo test -p goat2-host --test remote_devices` 16 passed; clippy `-D warnings` and fmt clean.
+
+Open: physical Android has no relay input from another machine (`phone_relay.rs` answers `unsupported`;
+control rides operator grants on that machine's own screen). That is a missing transport, not a privacy
+gate; next step is an adb input path for the relay.
