@@ -149,11 +149,14 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   }
   const warm = useKeptPoolRoster(poolRoute, selection, settled && !incomplete ? mapped : undefined,
     settled ? result.timestamp : undefined, isHomeCurrent);
-  const retained = refreshing && !remote && !incomplete ? mapped
+  const retainedChat = refreshing && !remote && !incomplete ? mapped
     : (profiles.error !== null || (profiles.isPending && accepted === null)) ? warm : undefined;
+  const retained = refreshing && !remote && !incomplete ? mapped
+    : !queryDenied(profiles.cause) && (profiles.error !== null || profiles.isPending || incomplete || staleResult)
+      ? warm : undefined;
   const bots = supportsProfiles === false || poolRoute === null ? undefined
     : !poolRoute ? listed?.bots
-    : incomplete || retained ? undefined : mapped;
+    : incomplete || retainedChat ? undefined : mapped;
   const isReadCurrent = useCallback(() => {
     if (environmentId === null || poolRoute === null || !isHomeCurrent() ||
         !isComputerReadable(registry, environmentId, false, owner)) return false;
@@ -222,6 +225,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     kept,
     bots,
     retained,
+    retainedChat,
     rosterSession,
     isRosterCurrent,
     staleResult,
@@ -372,7 +376,7 @@ export function useMobileBotRoster(options?: {
   return {
     ...display,
     rosterSession,
-    isRosterCurrent,
+    isRosterCurrent: () => !displayOnlyRefresh && isRosterCurrent(),
     displayOnlyRefresh,
     rosterPending,
     refusedBy: refusal ? refusal.label ?? refusal.environmentId
@@ -423,7 +427,7 @@ export function useMobileGoatBotMember(
 ) {
   const {
     selected, environmentId, capabilities, profiles, bots, connected, poolRoute, refusal,
-    incomplete, staleResult, retained, isRosterCurrent,
+    incomplete, staleResult, retainedChat, isRosterCurrent,
   } = useMobileBotProfiles(botId, rosterEnvironmentId);
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
@@ -448,8 +452,8 @@ export function useMobileGoatBotMember(
   // Keep only the already-open conversation. The model menu also reads main,
   // but it never opts in. A new bot request has no prior settlement.
   const keepChat = botId === undefined ? options?.keepMainChat === true : !unsupported;
-  const conversation = !moved && keepChat && retained
-    ? retained : listedBots;
+  const conversation = !moved && keepChat && retainedChat
+    ? retainedChat : listedBots;
   const member =
     botId === undefined || unsupported
       ? null
@@ -457,7 +461,7 @@ export function useMobileGoatBotMember(
   return {
     member,
     directRoster: poolRoute?.owner.nodeId === environmentId
-      ? { refreshing: retained !== undefined, isCurrent: isRosterCurrent }
+      ? { refreshing: retainedChat !== undefined, isCurrent: isRosterCurrent }
       : undefined,
     retryMember: connected && !moved && !refused && !refusal && !unsupported &&
       !profiles.isPending && (incomplete || staleResult || profiles.error != null) ? profiles.refresh : null,
