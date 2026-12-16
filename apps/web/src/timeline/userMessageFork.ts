@@ -1,7 +1,6 @@
 // GOAT 2 seam: Fork on a user message (owner v2 spec 2026-12-16) forks the conversation before that message into a new
 // thread whose composer draft is the message's prompt. A message can fork when a visible run comes before it; the first
 // message cannot. Steered messages sit inside a run, so they have no "before" to fork at and offer no Fork.
-import { useMemo } from "react";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { collapseCapabilityContextForDraft } from "../composer/composerCapabilityContext.ts";
@@ -40,16 +39,21 @@ export function useMessageForkContext(input: {
   readonly busy: boolean;
   readonly onFork: (target: MessageForkTarget, anchor: { readonly x: number; readonly y: number }) => void;
 }): TimelineMessageForkContextValue | null {
+  // React Compiler memoizes each step on its inputs: streaming replaces `items` on every delta, but the rows only
+  // re-render when the set of forkable messages (its signature) or the busy flag changes.
   const { enabled, items, busy } = input;
-  const targets = useMemo(() => deriveMessageForkTargets(items), [items]);
-  // Streaming replaces the items on every delta; the rows only re-render when the set of forkable messages changes.
+  const targets = deriveMessageForkTargets(items);
   const signature = [...targets.keys()].join("\n");
-  const forkable = useMemo(() => new Set(signature === "" ? [] : signature.split("\n")), [signature]);
+  const forkable = forkableSet(signature);
   const latestTargets = useStableCallback(() => targets);
   const handleFork = useStableCallback(input.onFork);
   const onFork = useStableCallback((messageId: string, anchor: { readonly x: number; readonly y: number }) => {
     const target = latestTargets().get(messageId);
     if (target) handleFork(target, anchor);
   });
-  return useMemo(() => (enabled ? { forkable, busy, onFork } : null), [enabled, forkable, busy, onFork]);
+  return enabled ? { forkable, busy, onFork } : null;
+}
+
+function forkableSet(signature: string): ReadonlySet<string> {
+  return new Set(signature === "" ? [] : signature.split("\n"));
 }
