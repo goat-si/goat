@@ -69,3 +69,25 @@ The PR records final-head commands and review.
 
 NOT RUN: credentialed calls, physical audio latency, native clients, cross-OS
 and release CI. Local fixtures exercise protocol behavior and isolation.
+
+## Independent review corrections
+
+Review of `fe4ab9e10c3561ae31851f40345e619b56d0a276` found three blockers
+and two follow-ups. Four additional tests failed before correction and
+passed in the 56-test realtime rerun.
+
+- Ordinary OpenAI speech after a completed reply preserves its final.
+  An explicit cut can still address queued output. A later part of the same
+  response may resume playback unless that generation was cut.
+- Gemini tool calls have no originating scope revision. Selecting a scope
+  closes that provider session with `scope_changed`. Start a new session for
+  the new target. An old tool request can never inherit the new binding.
+- Dropped ingress PCM closes the epoch with `overloaded`. Continuing across
+  a lost silence boundary could join unrelated utterances.
+- Gemini seals output transcription at turn completion and accepts trailing
+  text after generation completion.
+
+Spoken Codex notices remain deferred. Before enabling them, the client and
+host need an explicit playback policy and a way to associate a notice with
+actual playback. The transport records notices and detects RPC support when
+called. It does not infer consent or read job content aloud automatically.

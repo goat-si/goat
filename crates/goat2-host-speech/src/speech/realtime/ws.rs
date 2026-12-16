@@ -821,5 +821,26 @@ pub(super) async fn client(wire: &mut Option<Wire>) -> Option<Message> {
 }
 
 #[cfg(test)]
-#[path = "v2_tests.rs"]
-mod v2_tests;
+mod ticket_tests {
+    use super::*;
+    use crate::auth::ws_ticket::WsTicketPrincipal;
+    #[test]
+    fn only_single_use_ui_ws_tickets_for_the_presented_origin_are_accepted() {
+        let tickets = WsTicketStore::default();
+        let origin = "http://localhost:1234";
+        for principal in [
+            WsTicketPrincipal::new("phone", "ws"),
+            WsTicketPrincipal::new("ui", "other"),
+            WsTicketPrincipal::ui().with_origin("http://localhost:4321"),
+        ] {
+            let ticket = tickets.mint(principal).unwrap().ticket;
+            assert!(!v2_ui_ticket(&tickets, &ticket, Some(origin)));
+        }
+        let ticket = tickets
+            .mint(WsTicketPrincipal::ui().with_origin(origin))
+            .unwrap()
+            .ticket;
+        assert!(v2_ui_ticket(&tickets, &ticket, Some(origin)));
+        assert!(!v2_ui_ticket(&tickets, &ticket, Some(origin)));
+    }
+}

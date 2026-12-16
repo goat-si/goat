@@ -466,7 +466,16 @@ impl Call {
                     }
                     Ok(())
                 }
-                msg = client(&mut self.wire) => self.message(msg),
+                msg = client(&mut self.wire) => {
+                    // Never splice PCM around a dropped chunk. It could contain
+                    // the only silence boundary separating two utterances.
+                    let pcm = matches!(msg, Some(Message::Binary(_)));
+                    match self.message(msg) {
+                        Err(Code::Overloaded) if pcm => return Code::Overloaded,
+                        Err(Code::ScopeChanged) if self.kind == Transport::GeminiPcm && self.switching => return Code::ScopeChanged,
+                        result => result,
+                    }
+                },
                 ready = self.actions.join_next(), if !self.actions.is_empty() => match ready {
                     Some(Ok(done)) => self.complete(done),
                     Some(Err(err)) if err.is_cancelled() => Ok(()),
@@ -722,7 +731,7 @@ impl Call {
             } => (item_id, response_id, role, Op::Final, text),
             ProviderEvent::SpeechStart { item_id } => {
                 let mut rec = lock(&self.recorder);
-                rec.interrupt(None);
+                rec.interrupt_streaming();
                 rec.speech(true);
                 rec.caption(
                     Role::User,
@@ -798,6 +807,11 @@ impl Call {
         self.actions.abort_all();
         self.pending.clear();
         self.binding.take();
+        // Gemini function calls carry no scope revision. Never rebind a live
+        // provider stream. A changed target needs a fresh, explicit start.
+        if kind == Transport::GeminiPcm {
+            return Err(Code::ScopeChanged);
+        }
         self.actions.spawn(async move {
             let result = timeout(
                 RPC_TIMEOUT,
@@ -958,3 +972,7 @@ impl Request {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "v2_tests.rs"]
+mod v2_tests;

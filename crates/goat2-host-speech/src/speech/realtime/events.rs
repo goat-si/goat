@@ -299,6 +299,14 @@ impl Recorder {
         }
     }
 
+    // WebRTC VAD alone is not evidence that a completed reply was cut.
+    // An explicit device cut can still address the queued generation.
+    pub(super) fn interrupt_streaming(&mut self) {
+        if self.output.phase().1 == goat2_contracts::LiveV2OutputPhase::Playing {
+            self.interrupt(None);
+        }
+    }
+
     pub(super) fn interrupt(&mut self, expected: Option<&LiveV2Id>) -> bool {
         if self.closed.is_some() {
             return false;
@@ -435,11 +443,16 @@ impl Recorder {
         if c.op == LiveV2Op::Final && before == full && echo.is_none() {
             return;
         }
-        // Codex has no separate turn-complete message. A delayed final for
-        // a retired item must not signal idle for its successor.
+        // WebRTC has no separate turn-complete control. Only finish after
+        // the last open part. Gemini supplies an explicit turn boundary.
         let finish_output = key.role == LiveV2Role::Assistant
-            && key.response.is_none()
+            && (key.response.is_none() || echo.is_some())
             && matches!(op, LiveV2Op::Final | LiveV2Op::Discard)
+            && !self.parts.iter().any(|part| {
+                part.open()
+                    && part.key != key
+                    && part.segment.caption.output_generation == c.output_generation
+            })
             && c.op != LiveV2Op::Final
             && c.output_generation == self.current_generation();
         c.op = op;

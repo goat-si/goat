@@ -358,7 +358,6 @@ struct Cancellation {
 #[serde(default, rename_all = "camelCase")]
 struct Content {
     interrupted: bool,
-    generation_complete: bool,
     turn_complete: bool,
     input_transcription: Option<Transcript>,
     interim_input_transcription: Option<Transcript>,
@@ -458,7 +457,7 @@ impl State {
             self.output(
                 content.model_turn,
                 content.output_transcription,
-                content.generation_complete || content.turn_complete,
+                content.turn_complete,
                 tx,
             )?;
         }

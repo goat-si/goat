@@ -78,8 +78,17 @@ impl Playout {
             return Ok(None);
         }
         if self.source.as_ref() == Some(&source) && !(flat && self.ended) {
-            if self.current().is_none() || (self.ended && op != Some(LiveV2Op::Final)) {
+            if self.current().is_none() {
                 return Ok(None);
+            }
+            if self.ended {
+                // A further WebRTC part can share the response. The recorder
+                // rejects replays of old item IDs before this point.
+                if op.is_some() && matches!(source, Source::Response(_)) {
+                    self.ended = false;
+                    return Ok(Some(true));
+                }
+                return Ok((op == Some(LiveV2Op::Final)).then_some(false));
             }
             return Ok(Some(false));
         }

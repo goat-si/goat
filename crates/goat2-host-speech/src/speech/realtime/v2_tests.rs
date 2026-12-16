@@ -353,33 +353,14 @@ async fn slow_action_does_not_stall_media_and_each_provider_call_has_one_owner()
 }
 
 mod local_v2_tests {
+    use super::super::ws::local_v2;
     use super::super::*;
-    use crate::auth::ws_ticket::WsTicketPrincipal;
     use crate::speech::{
         AccelerationPreference, AccelerationStateMachine, ActiveAccelerator, SpeechBackend,
         SpeechBackendError,
     };
+    use goat2_contracts::{LiveV2Code, LiveV2Op};
     use std::sync::Mutex;
-
-    #[test]
-    fn only_single_use_ui_ws_tickets_for_the_presented_origin_are_accepted() {
-        let tickets = WsTicketStore::default();
-        let origin = "http://localhost:1234";
-        for principal in [
-            WsTicketPrincipal::new("phone", "ws"),
-            WsTicketPrincipal::new("ui", "other"),
-            WsTicketPrincipal::ui().with_origin("http://localhost:4321"),
-        ] {
-            let ticket = tickets.mint(principal).unwrap().ticket;
-            assert!(!v2_ui_ticket(&tickets, &ticket, Some(origin)));
-        }
-        let ticket = tickets
-            .mint(WsTicketPrincipal::ui().with_origin(origin))
-            .unwrap()
-            .ticket;
-        assert!(v2_ui_ticket(&tickets, &ticket, Some(origin)));
-        assert!(!v2_ui_ticket(&tickets, &ticket, Some(origin)));
-    }
 
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum Pause {
@@ -763,7 +744,7 @@ async fn binary_playout_discards_queued_cut_audio_and_precedes_new_audio_with_ph
                     LiveV2Id::new("call").unwrap(),
                     LiveV2Id::new("epoch").unwrap(),
                 )));
-                let mut wire = super::Wire::attach(socket, rec.clone());
+                let wire = super::Wire::attach(socket, rec.clone());
                 {
                     let mut r = rec.lock().unwrap();
                     let old = r.audio("old").unwrap();
@@ -773,7 +754,7 @@ async fn binary_playout_discards_queued_cut_audio_and_precedes_new_audio_with_ph
                     let new = r.audio("new").unwrap();
                     wire.audio.try_send((new, vec![3, 4])).unwrap();
                 }
-                let _ = wire.input.next().await;
+                let _ = super::client(&mut Some(wire)).await;
             })
         }),
     );
@@ -878,5 +859,139 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
         matches!(next(&mut ws).await.payload,LiveV2Payload::Error(s) if s.code==LiveV2Code::NotAllowed)
     );
     service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn review_openai_final_then_next_speech_preserves_the_finished_reply() {
+    let (_dir, service, base, server) = spawn_test_server(false).await;
+    let started = begin(&base, &service).await;
+    let mut ws = connect(&base, &service, &started).await.unwrap();
+    let _ = next(&mut ws).await;
+    send(&mut ws,&started,1,"provider_event",json!({"type":"final","role":"assistant","itemId":"answer","responseId":"one","text":"complete reply"})).await;
+    let reply = caption(&mut ws).await;
+    assert_eq!(reply.op, LiveV2Op::Final);
+    send(
+        &mut ws,
+        &started,
+        2,
+        "provider_event",
+        json!({"type":"speech_start","itemId":"in"}),
+    )
+    .await;
+    loop {
+        let LiveV2Payload::Phase(p) = next(&mut ws).await.payload else {
+            panic!("unexpected interruption")
+        };
+        assert_eq!(p.output, LiveV2OutputPhase::Idle);
+        if p.input == LiveV2InputPhase::Speech {
+            break;
+        }
+    }
+    send(&mut ws, &started, 3, "resync", json!({"afterSeq":0})).await;
+    loop {
+        if let LiveV2Payload::Snapshot(s) = next(&mut ws).await.payload {
+            assert!(!s.generations[0].cut);
+            assert_eq!(s.recent_finals[0].caption.op, LiveV2Op::Final);
+            break;
+        }
+    }
+    service.shutdown().await;
+    server.abort();
+}
+
+async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
+    use super::{Recorder, id, unique};
+    let principal = LivePrincipal {
+        subject: unique().unwrap(),
+        connection: unique().unwrap(),
+        session: unique().unwrap(),
+        epoch: unique().unwrap(),
+    };
+    let port: super::Port = port;
+    let binding = super::resolve(&port, &principal, 1, &id("a").unwrap(), kind)
+        .await
+        .unwrap();
+    super::Call {
+        recorder: Arc::new(Mutex::new(Recorder::new(
+            principal.session.clone(),
+            principal.epoch.clone(),
+        ))),
+        principal,
+        kind,
+        features: binding.features.clone(),
+        binding: Some(binding),
+        port: Some(port),
+        revision: 1,
+        media: Default::default(),
+        actions: Default::default(),
+        calls: Default::default(),
+        seen: Default::default(),
+        pending: Default::default(),
+        switching: false,
+        wire: None,
+    }
+}
+
+#[tokio::test]
+async fn review_gemini_delayed_tool_never_retargets_across_threads() {
+    let port = Arc::new(TestPort::default());
+    let mut call = test_call(LiveV2Transport::GeminiPcm, port.clone()).await;
+    let transition = call.select_scope(super::id("b").unwrap());
+    if transition.is_ok() {
+        let done = call.actions.join_next().await.unwrap().unwrap();
+        call.complete(done).unwrap();
+    }
+    let _ = call.gemini(super::gemini::Event::Tool {
+        call_id: super::id("late").unwrap(),
+        goal: LiveV2Input::new("old context").unwrap(),
+    });
+    while let Some(done) = call.actions.join_next().await {
+        call.complete(done.unwrap()).unwrap();
+    }
+    assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(transition, Err(LiveV2Code::ScopeChanged));
+}
+
+#[tokio::test]
+async fn review_losing_pcm_ends_the_epoch_instead_of_splicing_utterances() {
+    use axum::{Router, extract::WebSocketUpgrade, routing::get};
+    let mut call = test_call(LiveV2Transport::LocalStt, Arc::new(TestPort::default())).await;
+    let (pcm, _stalled_worker) = mpsc::channel(1);
+    pcm.try_send(vec![1, 2]).unwrap();
+    call.media.pcm = Some(pcm);
+    let (attach, rx) = tokio::sync::oneshot::channel();
+    let attach = Arc::new(Mutex::new(Some(attach)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let route = Router::new().route(
+        "/",
+        get(move |upgrade: WebSocketUpgrade| async move {
+            upgrade.on_upgrade(move |socket| async move {
+                let _ = attach
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .send(super::Attachment {
+                        socket,
+                        cancel: None,
+                    });
+            })
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, route).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/"))
+        .await
+        .unwrap();
+    ws.send(Message::Binary(vec![0, 0].into())).await.unwrap();
+    ws.close(None).await.unwrap();
+    let reason = timeout(
+        Duration::from_secs(3),
+        call.drive(rx, Duration::from_secs(3), None, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reason, LiveV2Code::Overloaded);
     server.abort();
 }

@@ -443,3 +443,27 @@ async fn duplex_live_session_streams_pcm_text_and_one_transcript_per_generation(
     .unwrap();
     assert_eq!(result, Err(Code::Disconnected));
 }
+
+#[test]
+fn review_output_tail_after_generation_complete_precedes_final() {
+    let mut state = State::default();
+    let (tx, mut rx) = mpsc::channel(8);
+    for content in [
+        json!({"outputTranscription":{"text":"one"}}),
+        json!({"generationComplete":true}),
+        json!({"outputTranscription":{"text":" two"}}),
+        json!({"turnComplete":true}),
+    ] {
+        receive(&mut state, &tx, json!({"serverContent":content}), false).unwrap();
+    }
+    let generation = caption(&mut rx, (Role::Assistant, Op::Append, "one"));
+    assert_eq!(
+        caption(&mut rx, (Role::Assistant, Op::Append, " two")),
+        generation
+    );
+    assert_eq!(
+        caption(&mut rx, (Role::Assistant, Op::Final, "")),
+        generation
+    );
+    assert!(matches!(rx.try_recv(), Ok(Event::TurnComplete)));
+}
