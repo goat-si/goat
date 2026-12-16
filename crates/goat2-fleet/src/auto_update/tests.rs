@@ -433,3 +433,50 @@ fn a_childs_server_waits_for_a_home_that_is_behind_but_never_for_good() {
         ["local:server"]
     );
 }
+
+#[test]
+fn a_target_given_up_at_once_is_held_until_a_newer_release() {
+    let cursor = candidate(
+        "local:cursor",
+        ItemKind::ProviderCli,
+        "2026.09.18-9a7762b",
+        "2026.12.15-99da7c2",
+    );
+    let mut memory = Memory::default();
+    record_round(&mut memory, &[(cursor.clone(), false)], 1_000);
+    give_up(&mut memory, &cursor);
+    let later = 1_000 + MAX_BACKOFF_MS;
+    let held = plan_round(
+        ON,
+        Some(0),
+        None,
+        None,
+        std::slice::from_ref(&cursor),
+        &memory,
+        later,
+    );
+    assert!(held.apply.is_empty());
+    assert_eq!(
+        held.held[0].1,
+        Held::GaveUp {
+            attempts: MAX_ATTEMPTS_PER_TARGET
+        }
+    );
+
+    let newer = candidate(
+        "local:cursor",
+        ItemKind::ProviderCli,
+        "2026.09.18-9a7762b",
+        "2026.12.20-aaaaaaa",
+    );
+    let plan = plan_round(
+        ON,
+        Some(0),
+        None,
+        None,
+        std::slice::from_ref(&newer),
+        &memory,
+        later,
+    );
+    assert_eq!(ids(&plan), ["local:cursor"]);
+}

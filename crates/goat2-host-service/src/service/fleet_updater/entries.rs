@@ -14,7 +14,10 @@ pub(super) async fn execute_runtime_apply_with_timeout(
     let apply = within(apply_timeout, backend.apply_runtime_update(target, entry));
     match tokio::time::timeout(apply_timeout, apply).await {
         Ok(Ok(outcome)) => runtime_outcome_to_result(entry, outcome),
-        Ok(Err(err)) => failed_runtime_result(entry, err),
+        // A failure the person must fix first says what to do before the raw output.
+        Ok(Err(err)) => {
+            failed_runtime_result(entry, crate::service::runtime_update_failure::explain(err))
+        }
         Err(_) => failed_runtime_result(
             entry,
             format!(

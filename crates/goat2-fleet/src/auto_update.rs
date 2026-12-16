@@ -93,7 +93,9 @@ pub struct Memory {
     pub not_before_ms: u64,
 }
 
-fn target_key(candidate: &Candidate) -> String {
+/// The key [Memory::failures] counts a candidate's target under: `<id>@<to version>`.
+#[must_use]
+pub fn target_key(candidate: &Candidate) -> String {
     format!("{}@{}", candidate.id, candidate.to_version)
 }
 
@@ -405,6 +407,14 @@ pub fn record_round(memory: &mut Memory, outcomes: &[(Candidate, bool)], now_ms:
     } else {
         memory.not_before_ms
     };
+}
+
+/// Leaves `candidate`'s target to a person at once: a failure no retry can fix (a signed-out CLI,
+/// a folder this user cannot write) is not tried [MAX_ATTEMPTS_PER_TARGET] times. A newer release
+/// is a new target and runs again, as after any give-up.
+pub fn give_up(memory: &mut Memory, candidate: &Candidate) {
+    let attempts = memory.failures.entry(target_key(candidate)).or_insert(0);
+    *attempts = (*attempts).max(MAX_ATTEMPTS_PER_TARGET);
 }
 
 #[cfg(test)]
