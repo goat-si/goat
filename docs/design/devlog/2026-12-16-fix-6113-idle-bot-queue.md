@@ -36,3 +36,11 @@ At `bb63a67f5c` with the next regressions added, the host-core test binary faile
 Terra high reviewed `6dd28c9977..f5c1afd56e` locally. No P0 or P1 findings. Both P2 notes were addressed in `20435516d6`. A timer refused during write admission also consumes its three-attempt budget. An unbound input at the fixed deadline waits for binding without a false working line. The regression also drives a fresh mailbox from its real idle timer to a fake-engine turn without another user send.
 
 The receipt contract here is local input acceptance. The separate #6135 change owns the duration of the ordinary Hub finish itself. No client or Hub implementation changes are included.
+
+## Combined checks
+
+The first combined bot suite had 305 passes and two failures in the three-voter tests. After a successful send and RunFinished those tests immediately attempted an exclusive seal while the actor still held the write. `781538f10d` makes that fixture wait for the admission tickets to drain, with its existing bounded wait. The assertions on lost acknowledgments, revisions and replicas are unchanged. This adjustment is test-only.
+
+The local gate covers the four affected library suites, the host admission, bot runtime, provider switch and queue/receipt integration tests, workspace formatting, affected-crate Clippy with warnings denied, pnpm ratchets and the added-line discipline check. This checkout provides `scripts/check-discipline.ts`. Verification results are attached to the PR for its exact head.
+
+NOT RUN: live customer data reproduction, Windows smoke or mobile UI. The regressions use isolated hosts and fake engines.
