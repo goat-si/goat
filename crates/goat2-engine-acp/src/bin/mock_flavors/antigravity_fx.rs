@@ -369,6 +369,15 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                     id,
                     json!({"sessionId": session_id, "configOptions": antigravity_config_options()}),
                 );
+                if flag("GOAT_ACP_EMIT_COMMANDS") {
+                    agent.update(
+                        &session_id,
+                        json!({
+                            "sessionUpdate": "available_commands_update",
+                            "availableCommands": [{"name": "review", "description": "Review the diff"}]
+                        }),
+                    );
+                }
             }
             "session/resume" | "session/load" => {
                 if flag("GOAT_ACP_ANTIGRAVITY_STALE_RESUME") {

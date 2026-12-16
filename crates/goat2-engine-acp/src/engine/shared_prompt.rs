@@ -25,11 +25,26 @@ impl Shared {
         let init = self.init.get().cloned().unwrap_or_default();
         let resolve =
             |a: &ChatAttachment| self.resolver.as_ref().and_then(|r| r(&self.thread_id, a));
-        let mut text = inputs
-            .iter()
-            .map(|i| i.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n");
+        let slash_commands = self.flavor.defuses_untrusted_slash_commands().then(|| {
+            let state = self.state.lock().expect("state");
+            slash_defuse::collect_command_names(
+                state.available_commands.as_deref(),
+                self.flavor.untrusted_slash_command_fallbacks(),
+            )
+        });
+        let mut text = if let Some(commands) = slash_commands.as_ref() {
+            inputs
+                .iter()
+                .map(|i| slash_defuse::defuse_engine_input(i, commands))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        } else {
+            inputs
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
         text = self.flavor.rewrite_user_text(text);
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
@@ -53,6 +68,10 @@ impl Shared {
                     attachment.name, attachment.id
                 ),
             };
+            let context = match slash_commands.as_ref() {
+                Some(commands) => slash_defuse::defuse_text(&context, commands),
+                None => context,
+            };
             text = if text.is_empty() {
                 context
             } else {
@@ -68,12 +87,20 @@ impl Shared {
         if let Some(preamble) = preamble.filter(|p| !p.trim().is_empty())
             && !is_slash
         {
+            let preamble = match slash_commands.as_ref() {
+                Some(commands) => slash_defuse::defuse_text(&preamble, commands),
+                None => preamble,
+            };
             blocks.push(ContentBlock::Text(TextContent::new(preamble)));
             sent_preamble = true;
         }
         if let Some(clarification) = resume_clarification.filter(|c| !c.trim().is_empty())
             && !is_slash
         {
+            let clarification = match slash_commands.as_ref() {
+                Some(commands) => slash_defuse::defuse_text(&clarification, commands),
+                None => clarification,
+            };
             blocks.push(ContentBlock::Text(TextContent::new(clarification)));
             sent_clarification = true;
         }

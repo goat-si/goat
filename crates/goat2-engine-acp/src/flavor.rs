@@ -878,6 +878,19 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn rewrite_user_text(&self, text: String) -> String {
         text
     }
+    /// Whether this agent executes slash commands (e.g. `/goal`, `/compact`, `/swarm`) found
+    /// anywhere inside a `session/prompt` text block, so untrusted host-composed text (outside
+    /// `EngineInput::verified_authored_range()`, preambles, clarifications, and attachment notes)
+    /// must have matching command tokens defused before sending.
+    fn defuses_untrusted_slash_commands(&self) -> bool {
+        false
+    }
+    /// Static fallback slash-command names (without leading `/`) to defuse in untrusted prompt
+    /// text when [Self::defuses_untrusted_slash_commands] is `true`, unioned with live
+    /// `available_commands_update` entries.
+    fn untrusted_slash_command_fallbacks(&self) -> &'static [&'static str] {
+        &[]
+    }
     /// Whether this ACP flavor enforces strict MCP-only sandboxing (disables all native tools
     /// via session metadata and relies strictly on the driver's allowlisted `goat` MCP tools).
     /// Defaults to `false` (fail-closed).

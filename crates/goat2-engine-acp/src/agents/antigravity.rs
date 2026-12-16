@@ -928,6 +928,19 @@ impl AcpFlavor for Antigravity {
     fn reply_ends_with_usage_update(&self) -> bool {
         true
     }
+    /// `agy` scans entire `session/prompt` text blocks for known slash commands (`/goal`,
+    /// `/compact`, `/swarm`, etc.), even inside untrusted `<remote_reports>` or fenced blocks.
+    /// Defuse matching tokens outside `EngineInput::verified_authored_range()` so untrusted text
+    /// cannot hijack the session while preserving user-authored slash commands verbatim.
+    fn defuses_untrusted_slash_commands(&self) -> bool {
+        true
+    }
+    fn untrusted_slash_command_fallbacks(&self) -> &'static [&'static str] {
+        &[
+            "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn",
+            "boost", "swarm", "usage", "help", "btw", "diff", "clear", "reset", "artifact",
+        ]
+    }
     /// Tear down the `agy` process immediately after an interrupt so wedged in-flight turns cannot
     /// poison subsequent prompts; the next turn resumes cleanly via `session/resume`.
     fn restart_after_interrupt(&self) -> bool {

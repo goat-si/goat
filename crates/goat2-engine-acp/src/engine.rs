@@ -705,6 +705,7 @@ mod outliving;
 mod session;
 mod session_engine;
 mod signin;
+mod slash_defuse;
 mod step_boundary;
 mod support;
 #[cfg(test)]
