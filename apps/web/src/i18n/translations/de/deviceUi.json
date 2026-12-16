@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Android-Emulator",
   "deviceUi.remoteKindIosDevice": "iOS-Gerät",
   "deviceUi.remoteKindIosSimulator": "iOS-Simulator",
+  "deviceUi.remoteNoPicture": "{machine} hat gerade kein Bild dieses Geräts gesendet. Die Tasten unten funktionieren weiterhin.",
   "deviceUi.remoteNoSession": "Dieser Thread hat auf {machine} kein Gerät geöffnet.",
   "deviceUi.remoteOutdated": "Dieser Thread läuft auf {machine}. Um seine Geräte hier zu zeigen, braucht dieses Gerät ein neueres GOAT.",
   "deviceUi.remotePlatformAndroid": "Android",

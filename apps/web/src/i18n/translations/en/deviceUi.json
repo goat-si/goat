@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Android Emulator",
   "deviceUi.remoteKindIosDevice": "iOS device",
   "deviceUi.remoteKindIosSimulator": "iOS Simulator",
+  "deviceUi.remoteNoPicture": "{machine} sent no picture of this device right now. The buttons below still work.",
   "deviceUi.remoteNoSession": "This thread has no device open on {machine}.",
   "deviceUi.remoteOutdated": "This thread runs on {machine}. Showing its devices here needs a newer GOAT on this machine.",
   "deviceUi.remotePlatformAndroid": "Android",

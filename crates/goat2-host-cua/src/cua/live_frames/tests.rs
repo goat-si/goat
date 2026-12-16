@@ -956,11 +956,30 @@ done
         "helper must receive explicit GOAT2_CUA_PRIVATE_MODE=1"
     );
     let logged = std::fs::read_to_string(&log_file).expect("read log");
-    assert!(logged.contains("\"method\":\"frames\""), "{logged}");
-    // A helper without framesOwnerView ignores the opt-in and retains its old safety checks.
-    assert!(logged.contains("\"ownerView\":true"), "{logged}");
-    assert!(logged.contains("\"privateMode\":true"), "{logged}");
-    assert!(logged.contains("\"targets\":[]"), "{logged}");
+    let requests: Vec<serde_json::Value> = logged
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("logged request is JSON"))
+        .collect();
+    // A helper without framesOwnerView ignores the opt-in and retains its old safety checks:
+    // the populated capture request itself carries ownerView and the legacy privateMode.
+    let capture = requests
+        .iter()
+        .find(|req| {
+            req["method"] == "frames"
+                && req["params"]["framesId"] == 1
+                && req["params"]["targets"]
+                    .as_array()
+                    .is_some_and(|targets| !targets.is_empty())
+        })
+        .unwrap_or_else(|| panic!("no populated frames request in {logged}"));
+    assert_eq!(capture["params"]["ownerView"], true, "{capture}");
+    assert_eq!(capture["params"]["privateMode"], true, "{capture}");
+    assert!(
+        requests.iter().any(|req| req["method"] == "frames"
+            && req["params"]["framesId"] == 2
+            && req["params"]["targets"] == serde_json::json!([])),
+        "{logged}"
+    );
 }
 
 #[cfg(unix)]

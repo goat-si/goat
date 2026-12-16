@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Эмулятор Android",
   "deviceUi.remoteKindIosDevice": "Устройство iOS",
   "deviceUi.remoteKindIosSimulator": "Симулятор iOS",
+  "deviceUi.remoteNoPicture": "{machine} сейчас не прислал изображение этого устройства. Кнопки ниже по-прежнему работают.",
   "deviceUi.remoteNoSession": "У этого треда нет открытых устройств на {machine}.",
   "deviceUi.remoteOutdated": "Этот тред выполняется на {machine}. Чтобы показать его устройства здесь, на этой машине нужна более новая версия GOAT.",
   "deviceUi.remotePlatformAndroid": "Android",

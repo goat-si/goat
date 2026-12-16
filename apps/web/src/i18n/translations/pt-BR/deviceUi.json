@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Emulador Android",
   "deviceUi.remoteKindIosDevice": "Dispositivo iOS",
   "deviceUi.remoteKindIosSimulator": "Simulador iOS",
+  "deviceUi.remoteNoPicture": "{machine} não enviou nenhuma imagem deste dispositivo agora. Os botões abaixo continuam funcionando.",
   "deviceUi.remoteNoSession": "Esta conversa não tem nenhum dispositivo aberto em {machine}.",
   "deviceUi.remoteOutdated": "Esta conversa roda em {machine}. Mostrar os dispositivos dela aqui exige um GOAT mais novo nesta máquina.",
   "deviceUi.remotePlatformAndroid": "Android",

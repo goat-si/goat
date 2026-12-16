@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Émulateur Android",
   "deviceUi.remoteKindIosDevice": "Appareil iOS",
   "deviceUi.remoteKindIosSimulator": "Simulateur iOS",
+  "deviceUi.remoteNoPicture": "{machine} n’a envoyé aucune image de cet appareil pour le moment. Les boutons ci-dessous fonctionnent toujours.",
   "deviceUi.remoteNoSession": "Ce fil n’a aucun appareil ouvert sur {machine}.",
   "deviceUi.remoteOutdated": "Ce fil s’exécute sur {machine}. Afficher ses appareils ici nécessite un GOAT plus récent sur cette machine.",
   "deviceUi.remotePlatformAndroid": "Android",

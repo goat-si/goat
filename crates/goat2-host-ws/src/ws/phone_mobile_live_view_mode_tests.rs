@@ -109,7 +109,10 @@ fn default_mode_lets_paired_phones_watch_and_control_browser_and_desktop() {
         "live_view_control",
         "desktop_live_view_control",
     ] {
-        assert!(caps.contains(&cap.to_owned()), "default must advertise {cap}");
+        assert!(
+            caps.contains(&cap.to_owned()),
+            "default must advertise {cap}"
+        );
     }
 
     // GOAT2_MOBILE_LIVE_VIEW=browser: browser view, control and navigation; no desktop.
@@ -117,7 +120,13 @@ fn default_mode_lets_paired_phones_watch_and_control_browser_and_desktop() {
     for f in [&browser, &take, &input_browser, &nav] {
         assert!(browser_only.admits(f), "browser mode must admit {f:?}");
     }
-    for f in [&desktop, &unspecified, &take_desktop, &release_desktop, &input_desktop] {
+    for f in [
+        &desktop,
+        &unspecified,
+        &take_desktop,
+        &release_desktop,
+        &input_desktop,
+    ] {
         assert!(!browser_only.admits(f), "browser mode must refuse {f:?}");
     }
     let caps = phone_mesh_hello_for_mode(&services, browser_only).capabilities;
@@ -153,8 +162,14 @@ fn default_mode_lets_paired_phones_watch_and_control_browser_and_desktop() {
 
     // Takeover, input and navigation still need orchestration:operate on top of admission.
     for f in [&take_desktop, &input_desktop, &nav] {
-        assert!(!phone_frame_allowed_for_scopes(f, &["orchestration:read"]), "{f:?}");
-        assert!(phone_frame_allowed_for_scopes(f, &["orchestration:operate"]), "{f:?}");
+        assert!(
+            !phone_frame_allowed_for_scopes(f, &["orchestration:read"]),
+            "{f:?}"
+        );
+        assert!(
+            phone_frame_allowed_for_scopes(f, &["orchestration:operate"]),
+            "{f:?}"
+        );
     }
 }
 

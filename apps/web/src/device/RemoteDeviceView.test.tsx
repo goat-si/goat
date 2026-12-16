@@ -168,13 +168,16 @@ describe("RemoteDeviceView live phone relay", () => {
       }));
     }
 
-    // A previous host or the device may return only status. Drop stale pixels and keep polling.
+    // A previous host or the device may return only status. Drop stale pixels, say so plainly and
+    // keep the hardware buttons usable so the person can still press Home or unlock.
     hasFrame = false;
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Home"]')?.click());
     await flushMicrotasks();
     expect(container.querySelector("[data-remote-device-screen] img")).toBeNull();
     expect(container.querySelector("[data-remote-device-secure]")).toBeNull();
-    expect(container.textContent).toContain("Reading devices on Mac Studio");
+    expect(container.querySelector("[data-remote-device-no-picture]")?.textContent).toContain("Mac Studio");
+    expect(container.textContent).not.toContain("Reading devices on Mac Studio");
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Home"]')?.disabled).toBe(false);
   });
 
   it("clears stale pixels fail-closed and shows frameError when a subsequent phoneFrame fails", async () => {

@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Android エミュレーター",
   "deviceUi.remoteKindIosDevice": "iOS デバイス",
   "deviceUi.remoteKindIosSimulator": "iOS シミュレーター",
+  "deviceUi.remoteNoPicture": "{machine} から現在このデバイスの画面が届いていません。下のボタンは引き続き使えます。",
   "deviceUi.remoteNoSession": "このスレッドは {machine} でデバイスを開いていません。",
   "deviceUi.remoteOutdated": "このスレッドは {machine} で実行されています。ここでデバイスを表示するには、このマシンの GOAT を更新する必要があります。",
   "deviceUi.remotePlatformAndroid": "Android",

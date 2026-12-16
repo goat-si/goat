@@ -55,6 +55,7 @@
   "deviceUi.remoteKindAndroidEmulator": "Android 模拟器",
   "deviceUi.remoteKindIosDevice": "iOS 设备",
   "deviceUi.remoteKindIosSimulator": "iOS 模拟器",
+  "deviceUi.remoteNoPicture": "{machine} 目前没有发送此设备的画面。下方按钮仍可使用。",
   "deviceUi.remoteNoSession": "此线程在 {machine} 上没有打开的设备。",
   "deviceUi.remoteOutdated": "此线程在 {machine} 上运行。要在这里显示其设备，需要更新本机上的 GOAT。",
   "deviceUi.remotePlatformAndroid": "Android",

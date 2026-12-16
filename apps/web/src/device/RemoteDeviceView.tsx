@@ -363,6 +363,10 @@ function RemoteDeviceState(props: {
                 <p role="alert" className="py-6 text-center text-destructive">
                   {frameError}
                 </p>
+              ) : currentFrame ? (
+                <p role="status" data-remote-device-no-picture="" className="py-6 text-center text-muted-foreground [html:lang(ko)_&]:break-keep">
+                  {t("deviceUi.remoteNoPicture", { machine })}
+                </p>
               ) : (
                 <p role="status" className="py-6 text-center text-muted-foreground">
                   {t("deviceUi.remoteReading", { machine })}

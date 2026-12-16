@@ -212,7 +212,10 @@ impl FakeHubState {
 
     /// Run once after the relay has been admitted but before its input socket can send.
     pub fn before_next_input_upgrade(&self, hook: impl FnOnce() + Send + 'static) {
-        *self.before_input_upgrade.lock().unwrap() = Some(Box::new(hook));
+        *self
+            .before_input_upgrade
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
     }
 
     /// Input sockets drop the connection on a close without answering it (a hub that died).
@@ -656,7 +659,11 @@ async fn hub_input_ws(
     uri: axum::http::Uri,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let hook = state.before_input_upgrade.lock().unwrap().take();
+    let hook = state
+        .before_input_upgrade
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     if let Some(hook) = hook {
         hook();
     }
