@@ -50,7 +50,7 @@ use tokio_tungstenite::{
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn offer() -> Value {
-    json!({"targetRef":"thread-a","media":{"kind":"openai_webrtc","offer":"v=0"}})
+    json!({"targetRef":"thread:a","media":{"kind":"openai_webrtc","offer":"v=0"}})
 }
 async fn begin(base: &str, service: &SpeechService) -> LiveV2Started {
     let response = reqwest::Client::new()
@@ -134,7 +134,7 @@ async fn openai_socket_preserves_v1_isolation_and_cuts_only_the_named_generation
         &started,
         2,
         "propose",
-        json!({"targetRef":"thread-a","goal":"test"}),
+        json!({"targetRef":"thread:a","goal":"test"}),
     )
     .await;
     assert!(
@@ -184,6 +184,9 @@ async fn openai_socket_preserves_v1_isolation_and_cuts_only_the_named_generation
 
 #[derive(Default)]
 struct TestPort {
+    bindings: Mutex<Vec<LiveScope>>,
+    host: Option<LiveV2Id>,
+    ended: Mutex<Vec<LivePrincipal>>,
     calls: AtomicUsize,
     subscribed: Mutex<Option<mpsc::Sender<LiveUpdate>>>,
     entered: Notify,
@@ -197,15 +200,24 @@ impl LiveActionPort for TestPort {
         revision: u32,
         target: &LiveV2Id,
     ) -> LiveResult<LiveScope> {
-        Ok(LiveScope {
+        let scope = LiveScope {
             principal: p.clone(),
             revision,
             selected: target.clone(),
             target: target.clone(),
-            host: LiveV2Id::new("host").unwrap(),
+            host: self
+                .host
+                .clone()
+                .unwrap_or_else(|| LiveV2Id::new("local").unwrap()),
             project: None,
-            kind: LiveV2Scope::Thread,
-        })
+            kind: if target.as_str().starts_with("bot:") {
+                LiveV2Scope::Bot
+            } else {
+                LiveV2Scope::Thread
+            },
+        };
+        self.bindings.lock().unwrap().push(scope.clone());
+        Ok(scope)
     }
     async fn authorize(&self, _: &LiveScope, permission: LivePermission) -> LiveResult<()> {
         if matches!(
@@ -231,7 +243,8 @@ impl LiveActionPort for TestPort {
         *self.subscribed.lock().unwrap() = Some(tx);
         Ok(rx)
     }
-    async fn disconnect(&self, _: &LivePrincipal) {
+    async fn disconnect(&self, principal: &LivePrincipal) {
+        self.ended.lock().unwrap().push(principal.clone());
         self.disconnected.notify_one();
     }
     async fn propose(
@@ -288,7 +301,7 @@ async fn slow_action_does_not_stall_media_and_each_provider_call_has_one_owner()
         next(&mut ws).await.payload,
         LiveV2Payload::Snapshot(_)
     ));
-    let tool = |call: &str, goal: &str| json!({"type":"tool_proposal","callId":call,"targetRef":"thread-a","goal":goal});
+    let tool = |call: &str, goal: &str| json!({"type":"tool_proposal","callId":call,"targetRef":"thread:a","goal":goal});
     send(&mut ws, &started, 1, "provider_event", tool("a", "slow")).await;
     timeout(Duration::from_secs(3), port.entered.notified())
         .await
@@ -330,11 +343,20 @@ async fn slow_action_does_not_stall_media_and_each_provider_call_has_one_owner()
         &started,
         6,
         "select_scope",
-        json!({"targetRef":"thread-b"}),
+        json!({"targetRef":"thread:b"}),
     )
     .await;
     let changed = next(&mut ws).await;
     assert_eq!(changed.scope_revision, 2);
+    {
+        let bindings = port.bindings.lock().unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert_eq!(bindings[0].revision, 1);
+        assert_eq!(bindings[0].selected.as_str(), "thread:a");
+        assert_eq!(bindings[1].revision, 2);
+        assert_eq!(bindings[1].selected.as_str(), "thread:b");
+        assert_eq!(bindings[0].principal, bindings[1].principal);
+    }
     assert!(matches!(changed.payload,LiveV2Payload::Snapshot(s) if s.jobs.is_empty()));
     send(&mut ws, &started, 7, "provider_event", tool("c", "stale")).await;
     assert!(
@@ -658,7 +680,7 @@ async fn rejected_offers_do_not_reserve_a_slot_or_select_another_provider() {
         let response = reqwest::Client::new()
             .post(format!("{base}{}", v2::SESSIONS_PATH))
             .bearer_auth(service.ui_token())
-            .json(&json!({"targetRef":"a","media":media}))
+            .json(&json!({"targetRef":"thread:a","media":media}))
             .send()
             .await
             .unwrap();
@@ -823,7 +845,7 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
     let started = reqwest::Client::new()
         .post(format!("{base}{}", v2::SESSIONS_PATH))
         .bearer_auth(service.ui_token())
-        .json(&json!({"targetRef":"a","media":{"kind":"codex_webrtc","offer":"v=0"}}))
+        .json(&json!({"targetRef":"thread:a","media":{"kind":"codex_webrtc","offer":"v=0"}}))
         .send()
         .await
         .unwrap()
@@ -909,7 +931,7 @@ async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
         epoch: unique().unwrap(),
     };
     let port: super::Port = port;
-    let binding = super::resolve(&port, &principal, 1, &id("a").unwrap(), kind)
+    let binding = super::resolve(&port, &principal, 1, &id("thread:a").unwrap(), kind)
         .await
         .unwrap();
     super::Call {
@@ -937,7 +959,7 @@ async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
 async fn review_gemini_delayed_tool_never_retargets_across_threads() {
     let port = Arc::new(TestPort::default());
     let mut call = test_call(LiveV2Transport::GeminiPcm, port.clone()).await;
-    let transition = call.select_scope(super::id("b").unwrap());
+    let transition = call.select_scope(super::id("thread:b").unwrap());
     if transition.is_ok() {
         let done = call.actions.join_next().await.unwrap().unwrap();
         call.complete(done).unwrap();
@@ -994,4 +1016,120 @@ async fn review_losing_pcm_ends_the_epoch_instead_of_splicing_utterances() {
     .unwrap();
     assert_eq!(reason, LiveV2Code::Overloaded);
     server.abort();
+}
+
+#[tokio::test]
+async fn seam_binds_authenticated_owners_and_releases_the_exact_principal() {
+    let (_dir, service, base, server) = spawn_test_server(false).await;
+    let port = Arc::new(TestPort::default());
+    assert!(service.attach_live_action_port(port.clone()).is_ok());
+    let started = begin(&base, &service).await;
+    let owner = port.bindings.lock().unwrap()[0].principal.clone();
+    assert_eq!(owner.subject.as_str(), "local:owner");
+    assert!(owner.connection.as_str().starts_with("conn:"));
+    assert_eq!(owner.epoch.as_str(), "1");
+    assert_eq!(owner.session, started.session_id);
+    assert_eq!(owner.epoch, started.epoch);
+    let mut ws = connect(&base, &service, &started).await.unwrap();
+    let _ = next(&mut ws).await;
+    send(&mut ws, &started, 1, "stop", json!({})).await;
+    timeout(Duration::from_secs(3), port.disconnected.notified())
+        .await
+        .unwrap();
+    assert!(
+        port.subscribed
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_closed()
+    );
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let request = serde_json::from_value(
+        json!({"targetRef":"bot:bot1:thread:t1","media":{"kind":"openai_webrtc","offer":"v=0"}}),
+    )
+    .unwrap();
+    let mobile = v2::start(
+        service.clone(),
+        v2::Owner::phone("dev1", "noise-a"),
+        request,
+        Some(rx),
+    )
+    .await
+    .unwrap();
+    let scope = port.bindings.lock().unwrap()[1].clone();
+    assert_eq!(scope.kind, LiveV2Scope::Bot);
+    assert_eq!(scope.selected.as_str(), "bot:bot1:thread:t1");
+    assert_eq!(scope.principal.subject.as_str(), "phone:dev1");
+    assert_eq!(scope.principal.session, mobile.session_id);
+    assert_eq!(scope.principal.epoch.as_str(), "2");
+    assert_ne!(scope.principal.connection, owner.connection);
+    tx.send_replace(true);
+    timeout(Duration::from_secs(3), port.disconnected.notified())
+        .await
+        .unwrap();
+    assert_eq!(*port.ended.lock().unwrap(), [owner, scope.principal]);
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn seam_never_resolves_untyped_or_malformed_targets() {
+    let (_dir, service, _base, server) = spawn_test_server(false).await;
+    let port = Arc::new(TestPort::default());
+    assert!(service.attach_live_action_port(port.clone()).is_ok());
+    for bad in [
+        "raw",
+        "thread:",
+        "thread: ",
+        "bot:b:thread:",
+        "bot::thread:t",
+        "bot:b:host:h",
+        "host:a",
+    ] {
+        let mut request = offer();
+        request["targetRef"] = json!(bad);
+        let result = v2::start(
+            service.clone(),
+            v2::Owner::local(),
+            serde_json::from_value(request).unwrap(),
+            None,
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), LiveV2Code::InvalidFrame);
+    }
+    assert!(port.bindings.lock().unwrap().is_empty());
+    service.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn seam_accepts_peer_hosts_and_denies_unqualified_hosts() {
+    for (host, allowed) in [("peer:node1", true), ("peer:", false), ("node1", false)] {
+        let port: super::Port = Arc::new(TestPort {
+            host: LiveV2Id::new(host),
+            ..TestPort::default()
+        });
+        let principal = LivePrincipal {
+            subject: super::id("local:owner").unwrap(),
+            connection: super::id("conn:1").unwrap(),
+            session: super::unique().unwrap(),
+            epoch: super::id("1").unwrap(),
+        };
+        let result = super::resolve(
+            &port,
+            &principal,
+            1,
+            &super::id("bot:bot1").unwrap(),
+            LiveV2Transport::OpenaiWebrtc,
+        )
+        .await;
+        if allowed {
+            let scope = result.unwrap().scope;
+            assert_eq!(scope.kind, LiveV2Scope::Bot);
+            assert_eq!(scope.host.as_str(), host);
+        } else {
+            assert!(matches!(result, Err(LiveV2Code::NotAllowed)));
+        }
+    }
 }

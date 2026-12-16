@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) use super::http::Registry;
-use super::http::{Attachment, Entry, cancelled, inactive};
+use super::http::{Attachment, Entry, cancelled, inactive, target_kind};
 pub use super::http::{Owner, capabilities, start_http, upgrade};
 use super::ws::{Wire, client};
 use axum::extract::ws::Message;
@@ -89,9 +89,15 @@ async fn resolve(
     target: &Id,
     transport: Transport,
 ) -> LiveResult<Binding> {
+    let expected = target_kind(target)?;
     let scope = port.resolve(principal, revision, target).await?;
     scope.check(principal, revision)?;
-    if &scope.selected != target {
+    let host = scope.host.as_str();
+    let valid_host = host == "local"
+        || host
+            .strip_prefix("peer:")
+            .is_some_and(|node| !node.trim().is_empty());
+    if &scope.selected != target || scope.kind != expected || !valid_host {
         return Err(Code::NotAllowed);
     }
     let mut features = port.capabilities(&scope).await?;
@@ -280,7 +286,7 @@ pub(super) async fn start(
         .try_acquire_owned()
         .map_err(|_| Code::Overloaded)?;
     let session = id(format!("live-{}", Uuid::new_v4().simple()))?;
-    let audio_lock = if owner.remote {
+    let audio_lock = if owner.remote() {
         None
     } else {
         let owner = AudioLockOwner::current_process(session.as_str(), AudioCaptureKind::LiveVoice);
@@ -291,9 +297,9 @@ pub(super) async fn start(
     };
     let principal = LivePrincipal {
         subject: id(&owner.subject)?,
-        connection: unique()?,
+        connection: id(format!("conn:{}", Uuid::new_v4()))?,
         session: session.clone(),
-        epoch: unique()?,
+        epoch: manager.v2.next_epoch()?,
     };
     let mut lease = Lease {
         port: service.live_action_port(),
@@ -349,7 +355,7 @@ pub(super) async fn start(
         wire: None,
     };
     {
-        let mut entries = lock(&manager.v2.0);
+        let mut entries = lock(&manager.v2.entries);
         if service.is_shutting_down() || manager.slots.is_closed() {
             return Err(Code::HostOffline);
         }
@@ -364,12 +370,12 @@ pub(super) async fn start(
     }
     tokio::spawn(async move {
         let reason = call.drive(rx, window, cancel, Some(stop_rx.clone())).await;
-        lock(&manager.v2.0).remove(session.as_str());
+        lock(&manager.v2.entries).remove(session.as_str());
         stop.send_replace(true);
         // Invalidate queued output before waiting for any task to unwind.
         lock(&call.recorder).close(reason);
         call.binding.take();
-        call.actions.shutdown().await;
+        call.actions.abort_all();
         drop(audio_lock);
         let disconnect = async {
             if let Some(port) = lease.port.take() {
@@ -381,7 +387,7 @@ pub(super) async fn start(
                 wire.finish().await;
             }
         };
-        tokio::join!(finish, disconnect, call.media.shutdown());
+        tokio::join!(biased; disconnect, finish, call.media.shutdown(), call.actions.shutdown());
         drop(permit);
         drop(stop_rx);
     });
@@ -796,6 +802,7 @@ impl Call {
     }
 
     fn select_scope(&mut self, target: Id) -> LiveResult<()> {
+        target_kind(&target)?;
         let port = self.port.clone().ok_or(Code::NotAllowed)?;
         if self.switching {
             return Err(Code::ScopeChanged);

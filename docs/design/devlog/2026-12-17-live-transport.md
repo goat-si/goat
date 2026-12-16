@@ -12,8 +12,9 @@ Host port implementation and application media ownership remain with PRs 3–5.
   permissions with the selected adapter. Without a port all action features
   remain off. A change in granted features requires a new negotiation.
 - `crates/goat2-host-speech/src/speech/realtime/http.rs` binds local UI bearer
-  and origin-bound UI tickets to the UI subject. On Pen, the subject binds
-  device ID and Noise key. The grant watcher in
+  and origin-bound UI tickets to `local:owner`. Pen uses the authenticated
+  `phone:<device_id>` subject. Socket attachment also checks a separate Noise
+  key fingerprint. The grant watcher in
   `crates/goat2-host-ws/src/ws/phone_live_voice.rs` starts at POST. Remote
   audio skips the local capture lock. Both versions reserve one of four slots
   before negotiation. Their session maps are separate.
@@ -91,3 +92,21 @@ Spoken Codex notices remain deferred. Before enabling them, the client and
 host need an explicit playback policy and a way to associate a notice with
 actual playback. The transport records notices and detects RPC support when
 called. It does not infer consent or read job content aloud automatically.
+
+## Action port interoperability
+
+The coordinator supplied the PR 3 binding conventions after
+`a1d80a56d275d0d604f306c4439d6a35e15156c4`. Two regression tests on
+that implementation reproduced a mismatched UI subject and an untyped
+target reaching the resolver. Both passed after correction.
+
+The transport mints a `conn:<uuid>` connection, a session ID and increasing
+decimal epochs within each manager. The port receives `thread:<id>`,
+`bot:<id>` or `bot:<id>:thread:<id>` at revision 1, then the next revision
+on each supported switch. It supplies the resolved host as `local` or
+`peer:<node_id>`. Teardown drops the subscription and starts disconnect
+without waiting for in-flight actions to drain. The attached port owns
+approval invalidation and the lifetime of accepted jobs.
+
+NOT RUN: combined PR 2 and PR 3 host execution. The transport tests use a
+recording port against the unchanged PR 1 interface.

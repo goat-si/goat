@@ -213,13 +213,17 @@ use super::{
 use axum::extract::ws::WebSocket;
 use axum::extract::{Query, WebSocketUpgrade};
 use goat2_contracts::{
-    LIVE_V2_CLIENT_MAX_BYTES, LiveV2Capabilities, LiveV2Code as Code, LiveV2Features,
-    LiveV2Provider, LiveV2Start, LiveV2Status, LiveV2Transport as Transport, LiveVoiceByokProvider,
+    LIVE_V2_CLIENT_MAX_BYTES, LiveV2Capabilities, LiveV2Code as Code, LiveV2Features, LiveV2Id,
+    LiveV2Provider, LiveV2Scope, LiveV2Start, LiveV2Status, LiveV2Transport as Transport,
+    LiveVoiceByokProvider,
 };
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -275,20 +279,25 @@ pub(crate) async fn upgrade_v2(
 #[derive(Clone, PartialEq, Eq)]
 pub struct Owner {
     pub(super) subject: String,
-    pub(super) remote: bool,
+    // The action port gets a stable authenticated subject. The socket
+    // additionally has to prove the same Noise identity used at POST.
+    phone_key: Option<[u8; 32]>,
 }
 impl Owner {
     pub(super) fn local() -> Self {
         Self {
-            subject: "ui".to_owned(),
-            remote: false,
+            subject: "local:owner".to_owned(),
+            phone_key: None,
         }
     }
+    pub(super) fn remote(&self) -> bool {
+        self.phone_key.is_some()
+    }
+
     pub fn phone(device: &str, key: &str) -> Self {
-        let fingerprint = Sha256::digest(format!("{}:{device}{key}", device.len()));
         Self {
-            subject: format!("phone:{fingerprint:x}"),
-            remote: true,
+            subject: format!("phone:{device}"),
+            phone_key: Some(Sha256::digest(key.as_bytes()).into()),
         }
     }
 }
@@ -303,10 +312,21 @@ pub(super) struct Entry {
     pub(super) stop: watch::Sender<bool>,
 }
 #[derive(Default)]
-pub(super) struct Registry(pub(super) Mutex<HashMap<String, Entry>>);
+pub(super) struct Registry {
+    pub(super) entries: Mutex<HashMap<String, Entry>>,
+    last_epoch: AtomicU64,
+}
 impl Registry {
+    pub(super) fn next_epoch(&self) -> Result<LiveV2Id, Code> {
+        let previous = self
+            .last_epoch
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| Code::Limit)?;
+        LiveV2Id::new((previous + 1).to_string()).ok_or(Code::Limit)
+    }
+
     pub(super) async fn shutdown(&self) {
-        let entries = std::mem::take(&mut *lock(&self.0));
+        let entries = std::mem::take(&mut *lock(&self.entries));
         for entry in entries.values() {
             entry.stop.send_replace(true);
         }
@@ -316,6 +336,22 @@ impl Registry {
             }
         })
         .await;
+    }
+}
+
+pub(super) fn target_kind(target: &LiveV2Id) -> Result<LiveV2Scope, Code> {
+    let valid = |s: &str| !s.is_empty() && s.trim() == s && !s.contains(':');
+    match target.as_str().split_once(':') {
+        Some(("thread", name)) if valid(name) => Ok(LiveV2Scope::Thread),
+        Some(("bot", name)) if valid(name) => Ok(LiveV2Scope::Bot),
+        Some(("bot", tab))
+            if tab
+                .split_once(":thread:")
+                .is_some_and(|(b, t)| valid(b) && valid(t)) =>
+        {
+            Ok(LiveV2Scope::Bot)
+        }
+        _ => Err(Code::InvalidFrame),
     }
 }
 
@@ -452,7 +488,7 @@ pub fn upgrade(
 ) -> Response {
     let manager = service.live_voice().clone();
     {
-        let sessions = lock(&manager.v2.0);
+        let sessions = lock(&manager.v2.entries);
         let Some(entry) = sessions.get(&session_id).filter(|e| e.owner == owner) else {
             return StatusCode::NOT_FOUND.into_response();
         };
@@ -463,7 +499,7 @@ pub fn upgrade(
     ws.max_message_size(LIVE_V2_CLIENT_MAX_BYTES)
         .max_frame_size(LIVE_V2_CLIENT_MAX_BYTES)
         .on_upgrade(move |socket| async move {
-            let mut sessions = lock(&manager.v2.0);
+            let mut sessions = lock(&manager.v2.entries);
             if let Some(tx) = sessions
                 .get_mut(&session_id)
                 .filter(|e| e.owner == owner)
