@@ -808,7 +808,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} panelThreadId={sideChatOf ? threadKey(sideChatOf.id, sideChatOf.machine) : undefined} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             // A bot conversation (a bot's chat or one of its Slack conversations) beside the bot chat reads as the bot chat:
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: botChatRows } : {})}
@@ -819,7 +819,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
-            cwd={effectiveThreadCwd(card) ?? undefined} isCompacting={compaction.compacting} awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null} awaitingRequestId={dock.activeRequestId}
+            cwd={effectiveThreadCwd(card) ?? effectiveThreadCwd(sideChatOf) ?? undefined} isCompacting={compaction.compacting} awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null} awaitingRequestId={dock.activeRequestId}
             history={timelineHistory}
             foldedTurns={view.foldedTurns} foldPages={view.foldPages} onExpandFoldedTurn={expandFoldedTurn}
             pending={pending}

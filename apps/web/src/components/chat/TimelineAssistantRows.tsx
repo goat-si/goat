@@ -76,6 +76,7 @@ function SentMessageTimelineRow({ text }: { text: string }) {
           text={text}
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
+          panelThreadRef={ctx.panelThreadRef ?? undefined}
           lineBreaks={shouldPreserveAssistantLineBreaks(text)}
           skills={ctx.skills}
           headingLevelOffset={MESSAGE_HEADING_LEVEL}
@@ -157,6 +158,7 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 revealStreamingTail
                 cwd={ctx.markdownCwd}
                 threadRef={ctx.threadRef ?? undefined}
+                panelThreadRef={ctx.panelThreadRef ?? undefined}
                 isStreaming={isStreaming}
                 streamingId={row.message.id}
                 lineBreaks={lineBreaks}
@@ -499,6 +501,7 @@ export function ProposedPlanTimelineRow({
           planMarkdown={row.proposedPlan.planMarkdown}
           environmentId={ctx.activeThreadEnvironmentId}
           threadRef={ctx.threadRef ?? undefined}
+          panelThreadRef={ctx.panelThreadRef ?? undefined}
           cwd={ctx.markdownCwd}
           workspaceRoot={ctx.workspaceRoot}
           findActive={ctx.findActive}

@@ -42,6 +42,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
   environmentId,
   threadRef,
+  panelThreadRef,
   cwd,
   workspaceRoot,
   findActive = false,
@@ -49,6 +50,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown: string;
   environmentId: EnvironmentId;
   threadRef?: ScopedThreadRef | undefined;
+  panelThreadRef?: ScopedThreadRef | undefined;
   cwd: string | undefined;
   workspaceRoot: string | undefined;
   findActive?: boolean;
@@ -201,6 +203,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
+              panelThreadRef={panelThreadRef}
               isStreaming={false}
               headingLevelOffset={3}
             />
@@ -210,6 +213,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
+              panelThreadRef={panelThreadRef}
               isStreaming={false}
               headingLevelOffset={3}
             />
