@@ -1,3 +1,4 @@
+export { noProjectStartLocation, rememberNewTaskStartLocation, NO_PROJECT_START_LOCATION_ID } from "./new-task-start-locations";
 import { isRepositoryRootProject } from "@goat2/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId } from "@goat2/contracts";
@@ -289,4 +290,15 @@ export function newTaskDestination(options: {
         },
       }
     : { draft: { requestId: options.requestId } };
+}
+
+/** Default an empty machine catalog to the connected machine the person is viewing. */
+export function newTaskNoProjectDefault(input: {
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly connectedEnvironments: ReadonlyArray<{ readonly environmentId: string; readonly connectionState: string }>;
+  readonly preferredEnvironmentId: string | null;
+}): string | null {
+  if (input.projects.some((project) => !project.isScratch && project.archivedAt == null)) return null;
+  const connected = input.connectedEnvironments.filter((environment) => environment.connectionState === "connected");
+  return connected.find((environment) => environment.environmentId === input.preferredEnvironmentId)?.environmentId ?? connected[0]?.environmentId ?? null;
 }

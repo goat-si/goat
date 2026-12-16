@@ -1,3 +1,4 @@
+import { GOAT2_NO_PROJECT_ROOT } from "@goat2/contracts-rs";
 import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
@@ -327,7 +328,7 @@ function resolveProjectTarget(
   const trimmedCwd = explicitCwd?.trim();
   if (isGoat2FolderProjectId(projectId)) {
     const folderCwd = projectId.slice(FOLDER_PROJECT_PREFIX.length).trim();
-    const cwd = trimmedCwd || folderCwd || undefined;
+    const cwd = trimmedCwd || (folderCwd === GOAT2_NO_PROJECT_ROOT ? undefined : folderCwd) || undefined;
     return cwd !== undefined ? { cwd } : {};
   }
   return {

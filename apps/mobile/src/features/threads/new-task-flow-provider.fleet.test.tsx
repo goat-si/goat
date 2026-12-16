@@ -578,3 +578,32 @@ it("offers no fleet machine while a queued task is edited (it starts from the ou
   expect(outcome).toBe("failed");
   expect(mocks.readFleetOptions).not.toHaveBeenCalled();
 });
+
+it("moves a draft to No project on a fleet machine without projects", async () => {
+  using screen = setup();
+  mocks.readFleetOptions.mockResolvedValueOnce(AsyncResult.success({ projects: [], providers: remoteProviders, addProject: false }));
+  await screen.render();
+  let outcome: string | undefined;
+  await act(async () => { outcome = await screen.current.switchToFleetMachine(MAC_STUDIO); });
+  expect(outcome).toBe("switched");
+  expect(mocks.alert).not.toHaveBeenCalled();
+  expect(screen.current.selectedProject).toMatchObject({ environmentId: MAC_STUDIO, id: "goat2-folder:~" });
+});
+
+it.each([["goat2-folder:~", "~"], ["goat2-folder:/srv/work", "/srv/work"]])("builds fleet start for %s through the paired host", async (id, path) => {
+  using screen = setup();
+  await screen.render();
+  await act(async () => { await screen.current.switchToFleetMachine(MAC_STUDIO); });
+  await act(async () => screen.current.setProject({ ...project(MAC_STUDIO, id, path), ...(path === "~" ? { isScratch: true } : {}) }));
+  act(() => screen.current.setPrompt("Start"));
+  act(() => mocks.writeSettings(screen.current.draftKey!, { modelSelection: { instanceId: "codex", model: "gpt-5" } }));
+  expect(screen.current.buildFleetThreadStart({ threadId: "thread-1", commandId: "command-1", messageId: "message-1", createdAt: "2026-12-12T00:00:00Z" })).toMatchObject({ transportEnvironmentId: HOME, input: { bootstrap: { createThread: { projectId: id } } } });
+});
+
+it("keeps No project when switching to a fleet machine with projects", async () => {
+  using screen = setup();
+  await screen.render();
+  await act(async () => screen.current.setProject({ ...project(HOME, "goat2-folder:~", "~"), isScratch: true }));
+  await act(async () => { expect(await screen.current.switchToFleetMachine(MAC_STUDIO)).toBe("switched"); });
+  expect(screen.current.selectedProject).toMatchObject({ environmentId: MAC_STUDIO, id: "goat2-folder:~" });
+});

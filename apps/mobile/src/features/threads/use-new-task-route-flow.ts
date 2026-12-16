@@ -1,3 +1,4 @@
+import { startLocationFromRef } from "./new-task-start-locations";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -48,7 +49,7 @@ export function useNewTaskRouteFlow(
       routeDraftId: props.routeDraftId,
       draftsLoaded,
       stamp,
-      projects,
+      projects: stamp && startLocationFromRef(stamp) ? [...projects, startLocationFromRef(stamp)!] : projects,
       stampedEnvironmentLoading,
     });
   const resolution = resolve(stored, loaded, routeDraft.project);

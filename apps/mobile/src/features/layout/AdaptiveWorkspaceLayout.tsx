@@ -60,7 +60,7 @@ import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { HomeListOptionsProvider } from "../home/home-list-options";
 import { workspaceConnections } from "../../state/workspace";
 import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "../home/homeThreadList";
-import { newTaskDestination, newTaskFilteredProject } from "../threads/new-task-project-selection";
+import { newTaskDestination, newTaskFilteredProject, newTaskNoProjectDefault, noProjectStartLocation, rememberNewTaskStartLocation, NO_PROJECT_START_LOCATION_ID } from "../threads/new-task-project-selection";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
@@ -540,6 +540,12 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
       lastProject: saved?.lastThreadProject,
     });
     if (destination.draft.projectId === undefined) {
+      const environment = newTaskNoProjectDefault({ projects, connectedEnvironments: appAtomRegistry.get(workspaceConnections.environmentsAtom), preferredEnvironmentId: listEnvironmentId });
+      if (environment !== null) {
+        rememberNewTaskStartLocation(noProjectStartLocation(environment));
+        handleSelectThreadRoute({ draft: { requestId: destination.draft.requestId, environmentId: environment, projectId: NO_PROJECT_START_LOCATION_ID } });
+        return;
+      }
       current.navigation.dispatch(CommonActions.navigate("NewTaskProject"));
       return;
     }

@@ -1788,3 +1788,24 @@ describe("remote ops behind remoteSideChatFork, remoteMoreThreadCommands and rem
     ]);
   });
 });
+
+describe("folder project launch targets", () => {
+  it.each([
+    ["local No project", "goat2-folder:~", false, undefined],
+    ["remote No project", "goat2-folder:~", true, undefined],
+    ["remote folder", "goat2-folder:/srv/work", true, "/srv/work"],
+    ["Windows folder", "goat2-folder:C:\\Users\\me\\proj", false, "C:\\Users\\me\\proj"],
+  ])("maps %s", async (_name, projectId, remote, cwd) => {
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true, value: { threadId: "created" } }) });
+    const sent = await run(scoped((h, wire) => Effect.map(launchGoat2Thread(wire, {
+      commandId: cid("folder-launch"), projectId: ProjectId.make(projectId),
+      ...(remote ? { threadId: tid("goat2-remote:node:thread") } : {}),
+      title: "New thread", modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access", interactionMode: "default", workspaceStrategy: { type: "root" },
+    }), () => h.sent), host));
+    expect(sent[0]).not.toHaveProperty("projectId");
+    if (cwd === undefined) expect(sent[0]).not.toHaveProperty("cwd");
+    else expect(sent[0]).toHaveProperty("cwd", cwd);
+    if (remote) expect(sent[0]).toMatchObject({ machine: { nodeId: "node" } });
+  });
+});

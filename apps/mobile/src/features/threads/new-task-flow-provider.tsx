@@ -1,3 +1,4 @@
+import { noProjectStartLocation, rememberNewTaskStartLocation, startLocationFromRef } from "./new-task-start-locations";
 import { persistenceEnabled } from "@goat2/client/persistence";
 import { ActiveNewTaskContext } from "../../state/active-new-task";
 import * as Dialog from "../../components/ui/Dialog";
@@ -77,7 +78,6 @@ import {
   useRemoteConnectionStatus,
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
-import { availableScratchWorkspaceRoot } from "@goat2/client-runtime/operations/projects";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -164,7 +164,7 @@ export function NewTaskFlowProvider(
           (project) =>
             project.environmentId === draftStamp.environmentId &&
             project.id === draftStamp.projectId,
-        );
+        ) ?? startLocationFromRef(draftStamp) ?? undefined;
   const selectedEnvironmentId =
     stampedProject?.environmentId ??
     selectedEnvironmentIdOverride ??
@@ -522,6 +522,7 @@ export function NewTaskFlowProvider(
     if (readFlow().switchingToEnvironmentId !== null) setSwitchingToEnvironmentId(null);
   };
   const setProject = (project: EnvironmentProject) => {
+    if (startLocationFromRef({ environmentId: project.environmentId, projectId: project.id })) rememberNewTaskStartLocation(project);
     cancelPendingSwitch();
     carryDraftContentTo(project);
     updateFlow({
@@ -529,7 +530,6 @@ export function NewTaskFlowProvider(
       projectKey: scopedProjectKey(project.environmentId, project.id),
     });
   };
-
   const selectEnvironment = (environmentId: EnvironmentId) => {
     cancelPendingSwitch();
     const match = resolveEnvironmentProjectMatch(
@@ -545,7 +545,6 @@ export function NewTaskFlowProvider(
     setSelectedEnvironmentId(environmentId);
     setSelectedProjectKey(match ? scopedProjectKey(match.environmentId, match.id) : null);
   };
-
   // A fleet machine's one copy of the draft's project takes the draft (its PR checkout cannot be prepared there); without
   // one the draft stays and the person picks a project there. Not while a queued task is edited (it starts from the outbox).
   const switchToFleetMachine = async (
@@ -564,6 +563,13 @@ export function NewTaskFlowProvider(
     latestSwitchRef.current = null;
     setSwitchingToEnvironmentId(null);
     if (opened === null) return "failed";
+    if (isScratchDraft || opened.length === 0) {
+      const project = noProjectStartLocation(environmentId);
+      rememberNewTaskStartLocation(project);
+      carryDraftContentTo(project);
+      updateFlow({ environmentId, projectKey: scopedProjectKey(project.environmentId, project.id) });
+      return "switched";
+    }
     const match = matchCarriedFleetProject(opened, selectedProject);
     if (match === null) return "chooseProject";
     carryDraftContentTo(match);
@@ -581,6 +587,10 @@ export function NewTaskFlowProvider(
     }
     if (!isScratchDraft) {
       selectEnvironment(environmentId);
+      return true;
+    }
+    if (!serverConfigs.get(environmentId)?.scratchWorkspaceRoot) {
+      setProject(noProjectStartLocation(environmentId));
       return true;
     }
     const request = {};
@@ -605,7 +615,6 @@ export function NewTaskFlowProvider(
     }
     return false;
   };
-
   const setWorkspaceMode = (mode: WorkspaceMode) => {
     if (!selectedProjectDraftKey) {
       return;
@@ -894,13 +903,7 @@ export function NewTaskFlowProvider(
   useEffect(() => {
     return () => editor.flush.current?.();
   }, [editor]);
-  const scratchEnvironments = connectedEnvironments.filter(
-    (environment) =>
-      availableScratchWorkspaceRoot(
-        environment.connectionState,
-        serverConfigs.get(environment.environmentId),
-      ) !== null,
-  );
+  const scratchEnvironments = connectedEnvironments.filter((environment) => environment.connectionState === "connected");
 
   const environments = newTaskEnvironmentOptions({
     projects,

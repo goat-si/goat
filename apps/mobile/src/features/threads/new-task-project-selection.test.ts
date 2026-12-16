@@ -514,3 +514,13 @@ describe("new task project choice", () => {
     );
   });
 });
+
+it("defaults to No project only when no pickable projects exist", async () => {
+  const { newTaskNoProjectDefault } = await import("./new-task-project-selection");
+  const connected = [{ environmentId: "home", connectionState: "connected" }, { environmentId: "other", connectionState: "connected" }];
+  expect(newTaskNoProjectDefault({ projects: [], connectedEnvironments: connected, preferredEnvironmentId: "other" })).toBe("other");
+  expect(newTaskNoProjectDefault({ projects: [], connectedEnvironments: connected, preferredEnvironmentId: "missing" })).toBe("home");
+  expect(newTaskNoProjectDefault({ projects: [], connectedEnvironments: [], preferredEnvironmentId: null })).toBeNull();
+  expect(newTaskNoProjectDefault({ projects: [makeProject("registered")], connectedEnvironments: connected, preferredEnvironmentId: "other" })).toBeNull();
+  expect(newTaskNoProjectDefault({ projects: [{ ...makeProject("scratch"), isScratch: true }], connectedEnvironments: connected, preferredEnvironmentId: "other" })).toBe("other");
+});

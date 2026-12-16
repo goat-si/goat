@@ -1,3 +1,4 @@
+import { mergeNewTaskStartLocations, startLocationFromRef, useNewTaskStartLocations } from "./new-task-start-locations";
 import { scopedProjectKey } from "../../lib/scopedEntities";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { DraftCompactContextControls } from "./DraftCompactContextControls";
@@ -127,7 +128,10 @@ export function NewTaskDraftScreen(props: {
   readonly incomingShareId?: string;
 }) {
   const [creationMetadata] = useState(makeTurnCommandMetadata);
-  const projects = useProjects();
+  const shellProjects = useProjects();
+  const locations = useNewTaskStartLocations();
+  const initialLocation = props.initialProjectRef?.environmentId && props.initialProjectRef.projectId ? startLocationFromRef({ environmentId: props.initialProjectRef.environmentId, projectId: props.initialProjectRef.projectId }) : null;
+  const projects = mergeNewTaskStartLocations(shellProjects, initialLocation ? [...locations, initialLocation] : locations);
   const flow = useNewTaskFlow();
   const servesRoute = props.flowKey === flow.flowKey;
   const navigation = useNavigation();

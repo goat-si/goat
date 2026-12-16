@@ -6,8 +6,8 @@ import type { NewTaskEnvironmentOption } from "./new-task-flow-types";
 import { projectMatchTitle, workspaceFolderName } from "./new-task-project-selection";
 
 /**
- * The machines New Thread's "on <machine>" picker offers. A draft without a project: the machines with a folder for
- * it. Otherwise the paired machines with a copy of the selected project's repository (every paired machine while a
+ * The machines New Thread's "on <machine>" picker offers. A draft without a project: all connected paired
+ * machines and fleet machines. Otherwise the paired machines with a copy of the selected project's repository (every paired machine while a
  * fleet machine runs the draft, whose repository may be on none of them), then every machine of the paired hosts'
  * fleets, whatever projects it has (they load when it is picked).
  */
@@ -27,10 +27,12 @@ export function newTaskEnvironmentOptions(input: {
 }): ReadonlyArray<NewTaskEnvironmentOption> {
   const { selectedProject, fleetTarget, fleetMachines } = input;
   if (input.scratchEnvironments !== null) {
-    return input.scratchEnvironments.map((environment) => ({
+    const paired = input.scratchEnvironments.map((environment) => ({
       environmentId: environment.environmentId,
       environmentLabel: environment.environmentLabel,
     }));
+    const listed = fleetTarget && !fleetMachines.some((machine) => machine.environmentId === fleetTarget.environmentId) ? [...fleetMachines, fleetTarget] : fleetMachines;
+    return [...paired, ...listed.map((machine) => ({ environmentId: machine.environmentId, environmentLabel: machine.label, fleet: machine }))];
   }
   const selectedRepositoryKey = selectedProject?.repositoryIdentity
     ? repositoryGroupingKeyOf(selectedProject.repositoryIdentity)

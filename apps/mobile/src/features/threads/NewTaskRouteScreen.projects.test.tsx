@@ -33,6 +33,7 @@ const harness = vi.hoisted(() => ({
   environments: [] as ReadonlyArray<unknown>,
   flowEnvironments: [] as ReadonlyArray<unknown>,
   alerts: [] as unknown[][],
+  prompts: [] as any[],
   selectedEnvironmentId: "env-mac",
   selectedEnvironmentChosen: false,
   dispatched: [] as unknown[],
@@ -145,6 +146,7 @@ vi.mock("../../components/ui/Button", () => ({
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({
   alert: (...args: unknown[]) => void harness.alerts.push(args),
+  prompt: (options: unknown) => void harness.prompts.push(options),
 }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, mediumIconSize: 18 }),
@@ -281,7 +283,7 @@ function rows(): string[] {
   const list = container.querySelector('[data-testid="project-list"]')!;
   return [...list.querySelectorAll("button[aria-label]")]
     .map((button) => button.getAttribute("aria-label")!)
-    .filter((label) => label !== "No project" && !label.startsWith("Clear"));
+    .filter((label) => label !== "No project" && label !== "Folder path" && !label.startsWith("Clear"));
 }
 
 function rowText(title: string): string {
@@ -307,6 +309,7 @@ beforeEach(() => {
   harness.environments = ENVIRONMENTS;
   harness.flowEnvironments = [];
   harness.alerts = [];
+  harness.prompts = [];
   harness.selectedEnvironmentId = "env-mac";
   harness.selectedEnvironmentChosen = false;
   harness.scopes = buildHomeProjectScopes({
@@ -333,6 +336,8 @@ describe("Choose project (phone new-thread flow)", () => {
     await render();
 
     expect(rows()).toEqual(["goat2", "goat2_review", "cpa"]);
+    expect(container.querySelector('button[aria-label="No project"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Folder path"]')).not.toBeNull();
     expect(container.textContent).not.toContain("goat2_p1_spawn_cua");
     expect(container.textContent).not.toContain("goat2_no_pre_exec");
     expect(container.textContent).not.toContain("goat2_feature_x");
@@ -416,8 +421,9 @@ describe("Choose project (phone new-thread flow)", () => {
     expect(rows()).toEqual(["goat2", "dotfiles"]);
     expect(harness.appBarProps?.subtitle).toBe("Projects on mac-studio");
     expect(rowText("goat2")).toContain("mac-studio");
-    // Neither the paired machine's folder for threads without a project nor its Add project is offered here.
-    expect(container.querySelector('button[aria-label="No project"]')).toBeNull();
+    // Fleet machines offer both start locations; adding a registered project still needs a computer.
+    expect(container.querySelector('button[aria-label="No project"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Folder path"]')).not.toBeNull();
     const actions = harness.appBarProps!.actions as ReadonlyArray<{ onPress: () => void }>;
     await act(async () => actions[0]!.onPress());
     expect(harness.alerts).toEqual([
@@ -565,4 +571,50 @@ describe("Choose project (phone new-thread flow)", () => {
       ]);
     }
   });
+});
+
+
+it("offers No project and folder path on a paired machine with zero projects", async () => {
+  harness.selectedEnvironmentId = "env-lidge";
+  harness.projects = []; harness.scopes = [];
+  await render();
+  expect(container.querySelector('button[aria-label="Folder path"]')).not.toBeNull();
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="No project"]');
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+  expect(selected).toMatchObject([{ params: { draft: { environmentId: "env-lidge", projectId: "goat2-folder:~" } } }]);
+});
+
+it.each([["/home/lidgeai/Developer/goat2", null], ["", "Enter a folder path"], ["src", "Enter a full folder path"]])("validates folder path %s", async (path, error) => {
+  harness.selectedEnvironmentId = "env-lidge"; harness.projects = []; harness.scopes = [];
+  await render();
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Folder path"]');
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+  await act(async () => harness.prompts[0].onConfirm(path));
+  if (error) { expect(harness.alerts[0]?.[0]).toBe(error); expect(selected).toEqual([]); }
+  else expect(selected).toMatchObject([{ params: { draft: { environmentId: "env-lidge", projectId: "goat2-folder:/home/lidgeai/Developer/goat2" } } }]);
+});
+
+it("selects No project on a fleet machine", async () => {
+  const studio = "goat2-fleet-remote:env-mac:mac-studio";
+  harness.flowEnvironments = [{ environmentId: studio, environmentLabel: "mac-studio", fleet: { environmentId: studio, label: "mac-studio", status: "online" } }];
+  harness.projects = []; harness.scopes = [];
+  await renderWith({ machine: studio });
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="No project"]');
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+  expect(selected).toMatchObject([{ params: { draft: { environmentId: studio, projectId: "goat2-folder:~" } } }]);
+});
+
+it("selects a typed folder on a fleet machine", async () => {
+  const studio = "goat2-fleet-remote:env-mac:mac-studio";
+  harness.flowEnvironments = [{ environmentId: studio, environmentLabel: "mac-studio", fleet: { environmentId: studio, label: "mac-studio", status: "online" } }];
+  harness.projects = []; harness.scopes = [];
+  await renderWith({ machine: studio });
+  const button = container.querySelector<HTMLButtonElement>('button[aria-label="Folder path"]');
+  expect(button).not.toBeNull();
+  await act(async () => button!.click());
+  await act(async () => harness.prompts[0].onConfirm("/srv/work"));
+  expect(selected).toMatchObject([{ params: { draft: { environmentId: studio, projectId: "goat2-folder:/srv/work" } } }]);
 });

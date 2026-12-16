@@ -1,3 +1,4 @@
+import { mergeNewTaskStartLocations, useNewTaskStartLocations } from "./new-task-start-locations";
 // New Thread on a machine of a paired host's Pen 2 fleet (owner P0 2026-12-12). The provider keeps its draft and
 // project rules; this hook holds what is the fleet's: the machines New Thread lists, the one it targets, that machine's
 // projects and models, the relaying host's link to it while New Thread shows it, and its thread start.
@@ -58,7 +59,8 @@ const readNoFleetSnapshots = () => NO_FLEET_SNAPSHOTS;
 export function useNewTaskProjects(): ReadonlyArray<EnvironmentProject> {
   const shellProjects = useProjects();
   const fleetProjects = newTaskFleetMachineProjects(useNewTaskFleetMachineOptions());
-  return fleetProjects.length === 0 ? shellProjects : [...shellProjects, ...fleetProjects];
+  const locations = useNewTaskStartLocations();
+  return mergeNewTaskStartLocations([...shellProjects, ...fleetProjects], locations);
 }
 
 /** A fleet machine's checkout, from its refs (no git_status of another machine without a thread there). */
@@ -147,16 +149,6 @@ export function useNewTaskFleet(input: {
       return null;
     }
     const projects = newTaskFleetMachineProjectsFrom(machine.environmentId, result.value.projects);
-    if (projects.length === 0) {
-      Dialog.alert(
-        gt("{machine} has no projects yet", { machine: machine.label }),
-        gt(
-          "Add a project on {machine} from GOAT on a computer, or pair this phone with {machine}, then start the thread here.",
-          { machine: machine.label },
-        ),
-      );
-      return null;
-    }
     setNewTaskFleetMachineOptions(machine.environmentId, {
       projects,
       providers: result.value.providers,
