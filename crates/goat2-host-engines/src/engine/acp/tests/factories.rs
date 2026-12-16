@@ -421,6 +421,7 @@ for line in sys.stdin:
         if os.environ.get('OMP_HOLD_GATE') == '1':
             ready.write_text('ready')
             while not release.exists():
+                # discipline-allow: test-fixed-sleep bounded poll tick in fake child waiting for release gate
                 time.sleep(0.02)
         model = persisted.read_text().strip()
         with log.open('a') as f: f.write('open:' + model + '\n')
@@ -463,6 +464,7 @@ for line in sys.stdin:
         loop {
             tokio::select! {
                 _ = &mut probe_fut => panic!("stalling probe should not finish before cancellation"),
+                // discipline-allow: test-fixed-sleep bounded poll tick waiting for fake child stalled marker
                 _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
                     if stalled.exists() {
                         break;
@@ -525,6 +527,7 @@ for line in sys.stdin:
     let first = tokio::spawn(async move { engine1.probe_instance(&held).await });
     let waited = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while !probe1_ready.exists() {
+            // discipline-allow: test-fixed-sleep bounded poll tick waiting for fake child ready marker
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     })
@@ -541,8 +544,8 @@ for line in sys.stdin:
             .probe_instance_within(&second_target, second_deadline)
             .await
     });
-    // Yield briefly so probe 2 is queued on `turn`, then release probe 1.
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // Yield so probe 2 starts waiting on `turn`, then release probe 1.
+    tokio::task::yield_now().await;
     std::fs::write(&probe1_release, "go").unwrap();
     first.await.unwrap().unwrap();
     second.await.unwrap().unwrap();
