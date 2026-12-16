@@ -1,3 +1,5 @@
+import { it as effectIt } from "@effect/vitest";
+import * as TestClock from "effect/testing/TestClock";
 import {
   BotId,
   CHANNEL_GATEWAY_WS_METHODS,
@@ -78,6 +80,36 @@ const BOT_CARD: ThreadCard = {
   cardSeq: 1,
   openAsks: 2,
 };
+
+effectIt.effect("bounds a silent remote roster and ignores its late answer during a different Hub read", () =>
+  Effect.gen(function* () {
+    const requests = yield* Queue.unbounded<string>();
+    const host = makeHostDouble({
+      command(frame) {
+        if (frame.type === "list_bots") Queue.offerUnsafe(requests, frame.reqId);
+        return undefined;
+      },
+    });
+    const wire = yield* makeGoat2Wire(host.socket);
+    const read = (nodeId: string) => listGoat2Bots(wire, {
+      expectedPoolOwner: { nodeId, clusterId: "cluster", generation: "1", rosterRevision: "2" },
+    }).pipe(Effect.forkScoped);
+    const first = yield* read("old");
+    const before = yield* Queue.take(requests);
+    yield* TestClock.adjust("3 seconds");
+    expect(first.pollUnsafe()?._tag).toBe("Failure");
+    expect(yield* Effect.flip(Fiber.join(first))).toMatchObject({ rosterProblem: "timeout" });
+    expect(wire.awaitingReply).toBe(false);
+    const second = yield* read("new");
+    const after = yield* Queue.take(requests);
+    const reply = (reqId: string, name: string) => host.push({
+      type: "command_result", reqId, ok: true, value: { bots: [{ ...MAIN_BOT, name }] },
+    });
+    reply(before, "Stale");
+    reply(after, "Current");
+    expect((yield* Fiber.join(second)).bots.map(bot => bot.name)).toEqual(["Current"]);
+    expect(getGoat2CachedBots(wire)).toEqual([]);
+  }));
 
 describe("GOAT 2 bot frames and channel bot methods", () => {
   it("rejects a stale initial roster overtaken by an update_bot reply before its first row", async () => {

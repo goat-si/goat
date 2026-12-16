@@ -715,7 +715,14 @@ export function readGoat2BotRoster(
       return current ?? getGoat2CachedBots(wire);
     }
     const { nodeId } = owner;
-    const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } });
+    // Other traffic can keep the relay alive after the Hub has stopped responding.
+    // Interrupt this read on expiry so a late reply cannot settle a subsequent request.
+    const value = yield* wire.command({ type: "list_bots", machine: { nodeId, name: nodeId } }).pipe(
+      Effect.timeoutOrElse({
+        duration: snapshotWaitMs ?? DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+        orElse: () => Effect.fail(new BotRosterError("timeout")),
+      }),
+    );
     if (!Array.isArray(value?.bots)) {
       return yield* Effect.fail(new BotRosterError("unavailable"));
     }
