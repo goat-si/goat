@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -36,6 +36,8 @@ import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost, item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { __resetComposerDraftStoreForTests, composerDraftKeyForThread, getComposerDraft } from "../composer/composerDraftStore.ts";
 import { OfflineTransport } from "../host/transport.ts";
 import type { LogLine } from "../host/wire.ts";
 import { toastManager } from "../components/ui/toast.tsx";
@@ -443,6 +445,66 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     await act(async () => { buttons[0]!.click(); });
     expect(onForkFromRun).toHaveBeenCalledWith(expect.objectContaining({ sourceThreadId: "parent", runId: "r-1" }));
     stop();
+  });
+
+  it.each([
+    { path: "directly", isGitRepo: false },
+    { path: "through the same-worktree menu", isGitRepo: true },
+  ])("forks a remote child's first prompt from its inherited parent run $path", async ({ isGitRepo }) => {
+    const world = demoWorld();
+    const machine = { nodeId: "node-remote", name: "Remote Mac" };
+    const parent = makeCard("parent", { machine });
+    const child = makeCard("child", {
+      machine,
+      forkedFrom: { threadId: parent.id, epoch: world.epoch, seq: 8, runId: "r-2" },
+    });
+    const threadId = threadKey(child.id, machine);
+    const prompt = "Continue from the second answer";
+    const at = "2026-12-01T00:00:20.000Z";
+    const lines = [
+      makeLine(1, at, { type: "input.accepted", inputId: "in-3", text: prompt, from: { kind: "user" }, mode: "followup", clientRequestId: "in-3" }),
+      makeLine(2, at, { type: "run.started", runId: "r-3", inputIds: ["in-3"], generation: 1, engineRef: null }),
+      makeLine(3, at, { type: "run.finished", runId: "r-3", outcome: "completed" }),
+    ];
+    world.threads[parent.id] = { card: parent, lines: twoTurnLines(parent.id) };
+    world.threads[child.id] = { card: child, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    fake.serveRemoteCheckpoints();
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const onOpenThread = vi.fn();
+    await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open"));
+    const stop = client.watchThread(threadId);
+    onTestFinished(() => {
+      stop();
+      __resetComposerDraftStoreForTests({ clearStorage: true });
+    });
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads[threadId]?.caughtUp).toBe(true));
+    await act(async () => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+          <V1ThreadTimeline threadId={threadId} lines={lines} streaming={{}} cwd="/repo" isGitRepo={isGitRepo} onOpenThread={onOpenThread} />
+        </HostProvider>,
+      );
+    });
+    expect(container.textContent).toContain("Second answer");
+    const row = [...container.querySelectorAll('[data-message-role="user"]')].find((el) => el.textContent?.includes(prompt));
+    const fork = row?.querySelector<HTMLButtonElement>("[data-user-message-fork]");
+    expect(fork).toBeTruthy();
+    const command = vi.spyOn(client, "command");
+    await act(async () => { fork!.click(); });
+    if (isGitRepo) {
+      const same = container.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]');
+      expect(same).not.toBeNull();
+      expect(command).not.toHaveBeenCalled();
+      await act(async () => { same!.click(); });
+    } else {
+      expect(container.querySelector("[data-turn-fork-menu]")).toBeNull();
+    }
+    expect.soft(command).toHaveBeenCalledExactlyOnceWith({ type: "fork_thread", threadId: threadKey(parent.id, machine), runId: "r-2" });
+    const forkId = (await command.mock.results[0]!.value).value!.threadId!;
+    const forkKey = threadKey(forkId, machine);
+    expect.soft(onOpenThread).toHaveBeenCalledExactlyOnceWith(forkKey);
+    expect(getComposerDraft(composerDraftKeyForThread(forkKey)).text).toBe(prompt);
   });
 
   it("announces missing inherited history", async () => {
