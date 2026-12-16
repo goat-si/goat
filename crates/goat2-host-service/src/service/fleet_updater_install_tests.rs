@@ -1780,3 +1780,44 @@ async fn a_version_printed_only_on_stderr_is_read_before_and_after_an_update() {
     let outcome = live.apply_runtime_update(&local(), row).await.unwrap();
     assert_eq!(outcome.to_version.as_deref(), Some("1.5.24"));
 }
+
+/// Review round 1 (P2): a first copy on PATH that exits 0 and prints nothing has no version, so
+/// the probe goes on to the later working copy.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_first_copy_that_prints_nothing_falls_back_to_a_later_working_copy() {
+    let m = Machine::new();
+    let quiet = m.home.join("shims/agy");
+    exe(&quiet, "#!/bin/sh\nexit 0\n");
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[quiet.parent().unwrap(), agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
+}
+
+/// Review round 1 (P2): the version comes from one `--version` run; a second run that fails with
+/// version-shaped text is never read as the installed version.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_second_version_run_is_never_read_as_the_version() {
+    let m = Machine::new();
+    let flaky = m.home.join("shims/agy");
+    let ran = flaky.with_extension("ran");
+    exe(
+        &flaky,
+        &format!(
+            "#!/bin/sh\nif [ -e '{r}' ]; then echo 'error: needs 9.9.9' >&2; exit 1; fi\n: > '{r}'\nexit 0\n",
+            r = ran.display()
+        ),
+    );
+    let agy = m.home.join(".local/bin/agy");
+    m.runtime(&agy, "agy", "1.5.22", OnUpdate::Bump("1.5.24"));
+    m.record(&[flaky.parent().unwrap(), agy.parent().unwrap()]);
+    let live = backend(&m).await;
+    let rows = rows(&live).await;
+    let row = entry(&rows, "agy");
+    assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
+}
