@@ -132,7 +132,13 @@ fn setup(req: &LiveV2Start, model: &str, tools: bool) -> Result<Value> {
     if tools {
         let mut work = json!({
             "name":WORK,
-            "description":"Propose work in the current scope. Acceptance is not completion.",
+            "description":concat!(
+                "Propose work in the current scope. For a read, begin goal with the exact tool path ",
+                "and include only the necessary query. Use thread.list, thread.read, repo.map, ",
+                "host.status, memory.search, pull_request.list, pull_request.read or mcp_server.list. ",
+                "For a requested device screen observation use device.screenshot. ",
+                "The host checks permissions. Only host results establish what happened."
+            ),
             "parameters":{"type":"OBJECT","properties":{"goal":{"type":"STRING"}},"required":["goal"]}
         });
         if matches!(

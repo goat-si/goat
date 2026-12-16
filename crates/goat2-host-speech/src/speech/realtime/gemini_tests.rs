@@ -467,3 +467,31 @@ fn review_output_tail_after_generation_complete_precedes_final() {
     );
     assert!(matches!(rx.try_recv(), Ok(Event::TurnComplete)));
 }
+
+#[test]
+fn read_paths_are_explicit_proposals_without_new_wire_commands() {
+    let setup = setup(&request(), MODEL, true).unwrap();
+    let declaration = &setup["setup"]["tools"][0]["functionDeclarations"][0];
+    let description = declaration["description"].as_str().unwrap();
+    let mut state = State::default();
+    let (tx, mut rx) = mpsc::channel(1);
+    for path in [
+        "thread.list",
+        "repo.map",
+        "host.status",
+        "memory.search",
+        "pull_request.list",
+        "device.screenshot",
+        "mcp_server.list",
+    ] {
+        assert!(
+            description.contains(path),
+            "missing read example for {path}"
+        );
+        let call = json!({"toolCall":{"functionCalls":[{"id":path,"name":"request_work","args":{"goal":path}}]}});
+        receive(&mut state, &tx, call, true).unwrap();
+        assert!(
+            matches!(rx.try_recv(),Ok(Event::Tool{call_id,goal}) if call_id.as_str()==path && goal.as_str()==path)
+        );
+    }
+}

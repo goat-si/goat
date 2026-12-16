@@ -110,3 +110,25 @@ approval invalidation and the lifetime of accepted jobs.
 
 NOT RUN: combined PR 2 and PR 3 host execution. The transport tests use a
 recording port against the unchanged PR 1 interface.
+
+## Per-call phone authority and read proposals
+
+Follow-up to `02fa64d388f5c8c9a2a18b1a0050fd046e33f105`. A loopback test
+first showed that a spawned proposal had no phone authority. Tokio task
+locals do not propagate into the actor and its independent action tasks.
+The phone router now wraps the registered port once at POST. Every operation
+enters the remote origin and a fresh scope using the call's live authority.
+The check covers the gate, current device and key, and both orchestration
+read and operate grants. Disconnect invalidates the call and runs cleanup
+even after permission loss. The local port and v1 routes stay unchanged.
+
+The frozen PR 1 proposal carries one bounded goal. Read requests keep the
+explicit tool path in that goal through `LiveActionPort::propose`. The Gemini
+tool declaration now explains this convention. A test first reproduced the
+missing guidance. A phone WebSocket test sends seven paths through the
+registered port and verifies that a proposed job only becomes successful
+from a host update. The authority and Gemini regression tests passed after
+the changes. The transport grants no permission based on a tool name.
+
+NOT RUN: PR 3 classification and actual provider tool execution. The
+transport tests exercise a recording port and synthetic provider frames.

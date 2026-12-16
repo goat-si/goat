@@ -274,6 +274,7 @@ pub(super) async fn start(
     owner: Owner,
     req: LiveV2Start,
     cancel: Cancel,
+    port: Option<Port>,
 ) -> LiveResult<LiveV2Started> {
     let kind = transport(&req)?;
     if !capabilities(&service).transports.contains(&kind) {
@@ -302,7 +303,7 @@ pub(super) async fn start(
         epoch: manager.v2.next_epoch()?,
     };
     let mut lease = Lease {
-        port: service.live_action_port(),
+        port,
         principal: principal.clone(),
     };
     let binding = match &lease.port {
@@ -773,6 +774,8 @@ impl Call {
         Ok(())
     }
 
+    // Read paths travel verbatim in goal through the same proposal as other
+    // work. Only the port decides if a read is allowed or requires consent.
     // PR1 only accepts fully assembled data-channel proposals. Provider IDs
     // never share the client's event-id namespace or authorize a decision.
     fn tool(&mut self, call: Id, target: Id, goal: LiveV2Input) -> LiveResult<()> {

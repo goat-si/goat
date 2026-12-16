@@ -250,7 +250,14 @@ pub(crate) async fn start_v2(
     body: Body,
 ) -> Response {
     let mut response = if is_bearer_authorized(&state.service, &headers) {
-        v2::start_http(state.service, Owner::local(), body, None).await
+        v2::start_http(
+            state.service,
+            Owner::local(),
+            body,
+            None,
+            std::convert::identity,
+        )
+        .await
     } else {
         StatusCode::UNAUTHORIZED.into_response()
     };
@@ -449,11 +456,16 @@ pub(super) async fn cancelled(rx: &mut Cancel) {
     }
 }
 
+/// Bind the registered port once per authenticated call, before handing it
+/// to the recorder and any independent action tasks it spawns.
 pub async fn start_http(
     service: Arc<SpeechService>,
     owner: Owner,
     body: Body,
     mut cancel: Cancel,
+    bind: impl FnOnce(
+        Arc<dyn crate::live_action::LiveActionPort>,
+    ) -> Arc<dyn crate::live_action::LiveActionPort>,
 ) -> Response {
     let Ok(bytes) = axum::body::to_bytes(body, super::MAX_LIVE_CONTROL_BODY_BYTES).await else {
         return error_response(Code::Limit);
@@ -462,12 +474,13 @@ pub async fn start_http(
         return error_response(Code::InvalidFrame);
     };
     let mut shutdown = Some(service.subscribe_shutdown());
+    let port = service.live_action_port().map(bind);
     let retained = cancel.clone();
     let result = tokio::select! {
         biased;
         _ = cancelled(&mut cancel) => Err(Code::Revoked),
         _ = cancelled(&mut shutdown) => Err(Code::HostOffline),
-        result = timeout(Duration::from_secs(35), v2::start(service, owner, req, retained)) => {
+        result = timeout(Duration::from_secs(35), v2::start(service, owner, req, retained, port)) => {
             result.unwrap_or(Err(Code::StartFailed))
         }
     };

@@ -611,7 +611,7 @@ impl PhoneSpeechServer {
             .post(format!("http://{}/api/speech/live/v2/sessions", self.addr))
             .header("x-test-phone", who)
             .json(&json!({
-                "targetRef": "thr-mobile-live",
+                "targetRef": "thread:thr-mobile-live",
                 "media": {"kind":"openai_webrtc", "offer":"v=0\r\na=phone-offer\r\n"}
             }))
             .send()
@@ -1202,5 +1202,228 @@ fn phones_read_the_appearance_and_answer_a_review_only_under_their_scopes() {
             PhoneFramePolicy::LocalUiOnly
         );
         assert!(!phone_frame_allowed_for_scopes(&desktop_only, &full));
+    }
+}
+
+mod live_port {
+    use super::*;
+    use crate::speech::live_action::*;
+    use goat2_contracts::{
+        LiveV2Code, LiveV2Features, LiveV2Id, LiveV2Input, LiveV2Scope, LiveV2Work, LiveV2WorkState,
+    };
+    use goat2_host_mesh::caller_authority::{self, CallerAuthority, CallerOrigin};
+    use std::sync::Mutex;
+    use tokio::time::timeout;
+
+    #[derive(Default)]
+    struct TestPort {
+        calls: Mutex<Vec<(String, bool)>>,
+        authority: Mutex<Option<CallerAuthority>>,
+        updates: Mutex<Option<mpsc::Sender<LiveUpdate>>>,
+        ended: Mutex<Option<LivePrincipal>>,
+    }
+    impl TestPort {
+        fn record(&self, name: &str) {
+            let scoped = caller_authority::current().is_some()
+                && caller_authority::origin() == CallerOrigin::Remote;
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), scoped && caller_authority::still_allowed()));
+        }
+    }
+    #[async_trait::async_trait]
+    impl LiveActionPort for TestPort {
+        async fn resolve(
+            &self,
+            principal: &LivePrincipal,
+            revision: u32,
+            target: &LiveV2Id,
+        ) -> LiveResult<LiveScope> {
+            self.record("resolve");
+            Ok(LiveScope {
+                principal: principal.clone(),
+                revision,
+                selected: target.clone(),
+                target: target.clone(),
+                host: LiveV2Id::new("local").unwrap(),
+                project: None,
+                kind: LiveV2Scope::Thread,
+            })
+        }
+        async fn authorize(&self, _: &LiveScope, _: LivePermission) -> LiveResult<()> {
+            self.record("authorize");
+            Ok(())
+        }
+        async fn capabilities(&self, _: &LiveScope) -> LiveResult<LiveV2Features> {
+            self.record("capabilities");
+            Ok(LiveV2Features {
+                work_scopes: vec![LiveV2Scope::Thread],
+                can_type: false,
+                can_save_summary: false,
+                observations: vec![],
+                playback_feedback: false,
+            })
+        }
+        async fn subscribe(&self, _: &LiveScope) -> LiveResult<LiveSubscription> {
+            self.record("subscribe");
+            let (tx, rx) = LiveSubscription::channel();
+            *self.updates.lock().unwrap() = Some(tx);
+            Ok(rx)
+        }
+        async fn read(&self, _: &LiveScope, _: LiveRead) -> LiveResult<LiveV2Work> {
+            panic!("read proposals use propose")
+        }
+        async fn propose(
+            &self,
+            scope: &LiveScope,
+            event: &LiveV2Id,
+            goal: &LiveV2Input,
+        ) -> LiveResult<LiveV2Work> {
+            tokio::task::yield_now().await;
+            self.record(goal.as_str());
+            *self.authority.lock().unwrap() = caller_authority::current();
+            Ok(LiveV2Work {
+                job_id: event.clone(),
+                revision: 1,
+                state: LiveV2WorkState::Proposed,
+                target_ref: scope.target.clone(),
+                title: goal.clone(),
+                activity: None,
+                summary: None,
+                links: vec![],
+                request_id: None,
+                actions: vec![],
+                notice_id: None,
+                result_code: None,
+            })
+        }
+        async fn decide(
+            &self,
+            _: &LiveScope,
+            _: &LiveV2Id,
+            _: &LiveV2Id,
+            _: bool,
+        ) -> LiveResult<LiveV2Work> {
+            Err(LiveV2Code::NotAllowed)
+        }
+        async fn cancel(
+            &self,
+            _: &LiveScope,
+            _: &LiveV2Id,
+            _: &LiveV2Id,
+        ) -> LiveResult<LiveV2Work> {
+            Err(LiveV2Code::NotAllowed)
+        }
+        async fn disconnect(&self, p: &LivePrincipal) {
+            self.record("disconnect");
+            *self.ended.lock().unwrap() = Some(p.clone());
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_live_authority_follows_spawned_proposals_and_revokes_on_read_loss() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let server = phone_speech_server().await;
+        let port = Arc::new(TestPort::default());
+        assert!(server.speech.attach_live_action_port(port.clone()).is_ok());
+        let started = server.start_v2("owner").await;
+        use goat2_contracts::{LiveV2Notice, LiveV2Payload, LiveV2ServerFrame};
+        let mut socket = server.attach_owner(&started).await;
+        for (n, path) in [
+            "thread.list",
+            "repo.map",
+            "host.status",
+            "memory.search",
+            "pull_request.list",
+            "device.screenshot",
+            "mcp_server.list",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = json!({"sessionId":started.session_id,"epoch":started.epoch,"scopeRevision":1,"clientEventId":format!("event-{n}"),
+                "kind":"provider_event","args":{"type":"tool_proposal","targetRef":"thread:thr-mobile-live","goal":path,"callId":format!("call-{n}")}});
+            socket.send(Message::text(frame.to_string())).await.unwrap();
+            let msg = timeout(Duration::from_secs(3), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let frame = LiveV2ServerFrame::decode(&msg.into_data()).unwrap();
+            let LiveV2Payload::Work(mut work) = frame.payload else {
+                panic!("expected a work proposal")
+            };
+            assert_eq!(work.state, LiveV2WorkState::Proposed);
+            assert_eq!(work.title.as_str(), path);
+            if path == "host.status" {
+                // Only a port update may mark this proposal successful.
+                let updates = port.updates.lock().unwrap().clone().unwrap();
+                work.revision += 1;
+                work.state = LiveV2WorkState::Succeeded;
+                updates.send(LiveUpdate::Work(work.clone())).await.unwrap();
+                let notice = LiveV2Notice {
+                    notice_id: LiveV2Id::new("notice").unwrap(),
+                    job_id: work.job_id.clone(),
+                    text: LiveV2Input::new("status ready").unwrap(),
+                };
+                updates
+                    .send(LiveUpdate::Notice(notice.clone()))
+                    .await
+                    .unwrap();
+                for n in 0..2 {
+                    let data = timeout(Duration::from_secs(3), socket.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap()
+                        .into_data();
+                    let payload = LiveV2ServerFrame::decode(&data).unwrap().payload;
+                    if n == 0 {
+                        assert_eq!(payload, LiveV2Payload::Work(work.clone()));
+                    } else {
+                        assert!(
+                            matches!(payload, LiveV2Payload::Snapshot(s) if s.notices.as_slice() == std::slice::from_ref(&notice) && s.jobs.contains(&work))
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            port.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, allowed)| *allowed)
+        );
+        let authority = port
+            .authority
+            .lock()
+            .unwrap()
+            .take()
+            .expect("scoped proposal");
+        server.phones.add_phone_with_grant_for_test(
+            OWNER.0,
+            OWNER.1,
+            PhoneTrustLevel::Owner,
+            vec!["orchestration:operate".into()],
+        );
+        assert!(
+            !authority
+                .clone()
+                .sync_scope(caller_authority::still_allowed)
+        );
+        server.wait_for_teardown().await;
+        assert!(port.updates.lock().unwrap().as_ref().unwrap().is_closed());
+        let principal = port.ended.lock().unwrap().clone().unwrap();
+        assert_eq!(principal.subject.as_str(), format!("phone:{}", OWNER.0));
+        assert_eq!(principal.session, started.session_id);
+        assert_eq!(
+            port.calls.lock().unwrap().last(),
+            Some(&("disconnect".to_owned(), false))
+        );
+        server.phones.add_phone_for_test(OWNER.0, OWNER.1);
+        assert!(!authority.sync_scope(caller_authority::still_allowed));
     }
 }

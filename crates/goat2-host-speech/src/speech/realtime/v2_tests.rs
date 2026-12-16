@@ -634,6 +634,7 @@ async fn phone_start(service: &Arc<SpeechService>, device: &str) -> axum::respon
         v2::Owner::phone(device, "synthetic"),
         axum::body::Body::from(offer().to_string()),
         None,
+        std::convert::identity,
     )
     .await
 }
@@ -1054,6 +1055,7 @@ async fn seam_binds_authenticated_owners_and_releases_the_exact_principal() {
         v2::Owner::phone("dev1", "noise-a"),
         request,
         Some(rx),
+        service.live_action_port(),
     )
     .await
     .unwrap();
@@ -1094,6 +1096,7 @@ async fn seam_never_resolves_untyped_or_malformed_targets() {
             v2::Owner::local(),
             serde_json::from_value(request).unwrap(),
             None,
+            service.live_action_port(),
         )
         .await;
         assert_eq!(result.unwrap_err(), LiveV2Code::InvalidFrame);
