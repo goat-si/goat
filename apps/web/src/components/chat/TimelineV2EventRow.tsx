@@ -114,6 +114,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
                 text={presentation.detail}
                 cwd={ctx.markdownCwd}
                 threadRef={ctx.threadRef ?? undefined}
+                panelThreadRef={ctx.panelThreadRef ?? undefined}
                 skills={ctx.skills}
                 lineBreaks
               />
@@ -190,6 +191,7 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
                 text={presentation.detail}
                 cwd={ctx.markdownCwd}
                 threadRef={ctx.threadRef ?? undefined}
+                panelThreadRef={ctx.panelThreadRef ?? undefined}
                 skills={ctx.skills}
                 lineBreaks
               />

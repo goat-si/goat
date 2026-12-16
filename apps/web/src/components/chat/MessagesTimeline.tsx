@@ -220,6 +220,8 @@ interface MessagesTimelineProps {
   runningRunId?: RunId | null;
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
+  /** Scoped key of the thread that owns the mounted right panel (e.g. parent thread for a Side Chat). */
+  panelThreadKey?: string;
   displayThreadKey?: string;
   paintOnly?: boolean;
   /** Off where another region already speaks the thread's status, like a subagent's bar. */
@@ -340,6 +342,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   runningRunId = null,
   turnDiffSummaries,
   routeThreadKey,
+  panelThreadKey,
   displayThreadKey,
   paintOnly = false,
   announceTurnStatus = true,
@@ -476,7 +479,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setExpandedAttemptIds(paintedExpandedAttemptIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
-  const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
+  const panelThreadRef = panelThreadKey ? parseScopedThreadKey(panelThreadKey) : citationThreadRef;
+  const openPullRequest = useOpenPrLink(panelThreadRef ?? undefined);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
   const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
   const disclosureAnchorKeyRef = useRef<string | null>(null);
@@ -1124,6 +1128,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
+    panelThreadRef,
     markdownCwd,
     resolvedTheme,
     workspaceRoot,

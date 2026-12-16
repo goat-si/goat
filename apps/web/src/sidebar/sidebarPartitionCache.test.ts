@@ -398,3 +398,132 @@ it("excludes out-of-scope pinned cards from allSortedPins during incremental del
   expect(keysOf(delta.allSortedPins)).toEqual([keyOf(inShell)]);
   expect(keysOf(delta.allSortedPins)).toEqual(keysOf(rebuilt.allSortedPins));
 });
+
+it("keeps pinned threads in Pinned (above Priority) while running, unread, or with unread children, and returns them to Priority on unpin", () => {
+  const example = demoWorld().threads["t-copy"]?.card;
+  if (!example) throw new Error("Missing ordinary card fixture");
+  const at = "2026-12-16T08:00:00Z";
+  const childAt = "2026-12-16T08:05:00Z";
+  const runningCard: Goat2SidebarCard = {
+    ...example,
+    id: "pin-running",
+    projectId: "proj-a",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "running",
+    activeRunId: "run_1",
+    settledOverride: null,
+    needsYou: null,
+    pinnedAt: undefined,
+    pinOrderKey: undefined,
+    snoozedUntil: null,
+  };
+  const parentWithUnreadChild: Goat2SidebarCard = {
+    ...example,
+    id: "pin-parent",
+    projectId: "proj-a",
+    createdAt: at,
+    updatedAt: at,
+    machine: null,
+    parent: null,
+    launchedBy: null,
+    status: "idle",
+    activeRunId: null,
+    settledOverride: null,
+    needsYou: null,
+    pinnedAt: at,
+    pinOrderKey: "a0",
+    snoozedUntil: null,
+  };
+  const unreadChild: Goat2SidebarCard = {
+    ...example,
+    id: "pin-child",
+    projectId: "proj-a",
+    createdAt: childAt,
+    updatedAt: childAt,
+    latestRunCompletedAt: childAt,
+    lastVisitedAt: at,
+    unread: true,
+    machine: null,
+    parent: null,
+    launchedBy: { kind: "launch", threadId: "pin-parent", environmentId: null, environmentLabel: null, threadTitle: "Parent", via: "thread_launch" },
+    status: "idle",
+    activeRunId: null,
+    settledOverride: null,
+    needsYou: null,
+    pinnedAt: undefined,
+    pinOrderKey: undefined,
+    snoozedUntil: null,
+  } as Goat2SidebarCard;
+
+  const base = {
+    scopedKeys: null,
+    projectScopeKey: null,
+    sidebarThreadSortOrder: "updated_at",
+    releaseVersion: 0,
+    keyOf,
+    ownRank,
+  } as const;
+  const marks = () => ({
+    holds: { current: new Map<string, EnvironmentThreadShell["settledOverride"]>() },
+    releasedKeys: { current: new Set<string>() },
+    releasingKeys: { current: new Map<string, number>() },
+  });
+  const refs = marks();
+
+  let cards: Record<string, Goat2SidebarCard> = {
+    [threadKey("pin-running", null)]: runningCard,
+    [threadKey("pin-parent", null)]: parentWithUnreadChild,
+    [threadKey("pin-child", null)]: unreadChild,
+  };
+  const firstShells = deriveSidebarShells(cards, keyOf);
+  const runningShellKey = keyOf(firstShells.shells.find((s) => s.id === "pin-running")!);
+  const parentShellKey = keyOf(firstShells.shells.find((s) => s.id === "pin-parent")!);
+
+  const initial = deriveSidebarPartition({ ...base, ...refs, previous: null, shellsData: firstShells });
+  // Pinned parent with unread child sits in Pinned (not Priority); unpinned running thread sits in Priority.
+  expect(keysOf(initial.sortedPins)).toEqual([parentShellKey]);
+  expect(keysOf(initial.priorityRows)).toEqual([runningShellKey]);
+  expect(initial.sectionByKey.get(parentShellKey)).toBe("pinned");
+
+  // Pinning the running thread (incremental delta) immediately moves it from Priority to Pinned while keeping its live rank.
+  cards = {
+    ...cards,
+    [threadKey("pin-running", null)]: { ...runningCard, pinnedAt: childAt, pinOrderKey: "a1" },
+  };
+  const pinnedShells = deriveSidebarShells(cards, keyOf);
+  expect(pinnedShells.delta?.previousGeneration).toBe(initial.inputsKey.shellsData.generation);
+  const afterPin = deriveSidebarPartition({ ...base, ...refs, previous: initial, shellsData: pinnedShells });
+  expect(keysOf(afterPin.sortedPins)).toEqual([parentShellKey, runningShellKey]);
+  expect(keysOf(afterPin.priorityRows)).toEqual([]);
+  expect(afterPin.rankOf.get(runningShellKey)).toBe(1);
+  expect(afterPin.urgentKeys.has(runningShellKey)).toBe(true);
+  expect(summary(afterPin)).toEqual(summary(deriveSidebarPartition({ ...base, ...marks(), previous: null, shellsData: deriveSidebarShells(cards, keyOf, { incremental: false }) })));
+
+  // Unpinning while still running moves it cleanly back into Priority.
+  cards = {
+    ...cards,
+    [threadKey("pin-running", null)]: { ...runningCard, pinnedAt: undefined, pinOrderKey: undefined },
+  };
+  const unpinnedShells = deriveSidebarShells(cards, keyOf);
+  const afterUnpin = deriveSidebarPartition({ ...base, ...refs, previous: afterPin, shellsData: unpinnedShells });
+  expect(keysOf(afterUnpin.sortedPins)).toEqual([parentShellKey]);
+  expect(keysOf(afterUnpin.priorityRows)).toEqual([runningShellKey]);
+
+  // Snoozing a pinned thread still puts it in Snoozed until wake.
+  cards = {
+    ...cards,
+    [threadKey("pin-running", null)]: {
+      ...runningCard,
+      pinnedAt: childAt,
+      pinOrderKey: "a1",
+      snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    },
+  };
+  const snoozedResult = deriveSidebarPartition({ ...base, ...refs, previous: afterUnpin, shellsData: deriveSidebarShells(cards, keyOf) });
+  expect(keysOf(snoozedResult.snoozedRows)).toEqual([runningShellKey]);
+  expect(keysOf(snoozedResult.sortedPins)).toEqual([parentShellKey]);
+});

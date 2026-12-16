@@ -97,6 +97,8 @@ import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
   readonly onOpenThread: (threadId: string) => void;
+  /** Thread owning the mounted right panel (parent thread for Side Chats); defaults to card.sideChatOf or threadId. */
+  readonly panelThreadId?: string | undefined;
   readonly parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   readonly forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   /** Visual variant: "thread" (full coding timeline) or "bot" (calm bot prose presentation). */
@@ -193,7 +195,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     botName,
     locale,
     onResumeComputerUse,
-    composerArea = null, scrollToEndDock = null, threadMachineProviders = null, replyCaptions,
+    composerArea = null, scrollToEndDock = null, threadMachineProviders = null, replyCaptions, panelThreadId,
   } = props;
   const webT = useWebT();
   const webLocale = useWebLocale();
@@ -452,6 +454,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   reportUndecodableItems(threadId, projected.undecodable);
   const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(threadId) === null ? machineThreadKey(threadId, card.machine) : threadId)); // A remote bot's panel, file links and Finder actions use its machine-keyed id.
   const threadKey = scopedThreadKey(threadRef);
+  const panelRawId = panelThreadId ?? (card?.sideChatOf ? (card.machine ? machineThreadKey(card.sideChatOf, card.machine) : card.sideChatOf) : null);
+  const panelThreadRef = panelRawId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(card?.machine && threadKeyParts(panelRawId) === null ? machineThreadKey(panelRawId, card.machine) : panelRawId)) : threadRef;
+  const panelThreadKey = scopedThreadKey(panelThreadRef);
 
   // Kept as a memo: checkpointRollback.test.tsx (plain unit project, no compiler) holds the context's consumers at one
   // render across streamed deltas, which a new map per render would break.
@@ -543,13 +548,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       onOpenTurnDiffProp(hostRunId, filePath);
       return;
     }
-    useChangesScopeStore.getState().setThreadScope(threadKey, false);
+    useChangesScopeStore.getState().setThreadScope(panelThreadKey, false);
     if (sourceItem) {
-      useDiffPanelStore.getState().selectToolCall(threadRef, sourceItem, filePath);
+      useDiffPanelStore.getState().selectToolCall(panelThreadRef, sourceItem, filePath);
     } else {
-      useDiffPanelStore.getState().selectTurn(threadRef, hostRunId, filePath);
+      useDiffPanelStore.getState().selectTurn(panelThreadRef, hostRunId, filePath);
     }
-    useRightPanelStore.getState().open(threadRef, "diff");
+    useRightPanelStore.getState().open(panelThreadRef, "diff");
     onShowTurnDiff?.();
   });
   const effectiveOpenTurnDiff = onOpenTurnDiffProp !== undefined || ((variant === "thread" || onShowTurnDiff !== undefined) && Boolean(cwd))
@@ -774,7 +779,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       effectiveOpenTurnDiff(RunId.make(runId));
       return;
     }
-    useRightPanelStore.getState().open(threadRef, "diff");
+    useRightPanelStore.getState().open(panelThreadRef, "diff");
   };
 
   const handleUndoRollback = () => {
@@ -865,6 +870,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             // v1 MessagesTimeline.tsx:1119-1132 @ 916b5ccc1b2 renders the parent divider.
             parentThreadLink={parentThreadLink ? { threadId: ThreadId.make(parentThreadLink.threadId), title: parentThreadLink.title } : null}
             routeThreadKey={threadKey}
+            panelThreadKey={panelThreadKey}
             onOpenThread={onOpenThread}
             onRollbackCheckpoint={handleRollbackCheckpoint}
             supportsConversationRollback={supportsConversationRollback}

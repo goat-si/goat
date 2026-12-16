@@ -278,28 +278,39 @@ function placeRoot(
 ): { readonly rank: ThreadPriorityRank | null; readonly section: SidebarSection } {
   const rowCard = ctx.cardByKey.get(key);
   const isSnoozed = rowCard !== undefined && cardSnoozed(rowCard, ctx.nowMs);
+  const isPinned = thread.pinnedAt != null;
   const lifted = liftedPriorityRank(ctx.ownRank(thread), ctx.lift);
   if (lifted !== null && !ctx.releasingKeys.current.has(key)) ctx.releasedKeys.current.delete(key);
+  // Pinned threads live in Pinned (above Priority), so Priority's post-read hold does not apply to them;
+  // they keep only their live rank (lifted) so urgentKeys/badges stay accurate without leaking stale holds.
   const rank = isSnoozed
     ? null
-    : holdThreadPriorityRank({
-        rank: lifted,
-        key,
-        settledOverride: thread.settledOverride,
-        holds: ctx.holds.current,
-        released: ctx.releasedKeys.current.has(key),
-      });
-  const isPinned = thread.pinnedAt != null;
+    : isPinned
+      ? lifted
+      : holdThreadPriorityRank({
+          rank: lifted,
+          key,
+          settledOverride: thread.settledOverride,
+          holds: ctx.holds.current,
+          released: ctx.releasedKeys.current.has(key),
+        });
   const isSettled =
     !isPinned &&
     !isSnoozed &&
     (thread.settledOverride === "settled" || (thread.settledOverride !== "active" && rank === null));
-  const section = resolveThreadListSection({
-    snoozed: isSnoozed,
-    settled: isSettled,
-    pinned: isPinned,
-    priority: rank !== null,
-  });
+  // Pinned renders at the very top of the web sidebar (above Priority in Activity, and isolated at
+  // the top of Projects / Status / Flat), so non-snoozed pinned threads always stay in Pinned even
+  // while active, running, unread, or holding a Priority rank (rankOf/urgentKeys still preserve their status).
+  const section = isSnoozed
+    ? "snoozed"
+    : isPinned
+      ? "pinned"
+      : resolveThreadListSection({
+          snoozed: false,
+          settled: isSettled,
+          pinned: false,
+          priority: rank !== null,
+        });
   return { rank, section };
 }
 

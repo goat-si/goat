@@ -804,6 +804,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;
   threadId: string;
+  /** Thread owning the mounted right panel (parent thread for Side Chats). */
+  panelThreadId?: string | undefined;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;

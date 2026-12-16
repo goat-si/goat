@@ -124,7 +124,7 @@ import {
   FileSurfaceFailure,
   FileSurfaceLoading,
 } from "./fileSurfaceChrome";
-import SourceFilePreview from "./ReadOnlySourcePreview";
+const SourceFilePreview = lazy(() => import("./ReadOnlySourcePreview"));
 import { clampFileLine, resolveCenteredFileLineScrollTop } from "./fileLineReveal";
 import { updateFileLinkReveal } from "./fileLinkReveal";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
@@ -1670,13 +1670,15 @@ export default function FilePreviewPanel({
               !canWriteFiles ||
               file.data.textFormat?.encoding === "unsupported" ||
               file.data.textFormat?.lineEnding === "mixed" ? (
-              <SourceFilePreview
-                name={relativePath}
-                text={file.data.contents}
-                cacheKey={projectFileCacheKey(cwd, relativePath, file.data.contents)}
-                onPostRender={onFilePostRender}
-                wordWrap={wordWrap}
-              />
+              <Suspense fallback={<FileSurfaceLoading />}>
+                <SourceFilePreview
+                  name={relativePath}
+                  text={file.data.contents}
+                  cacheKey={projectFileCacheKey(cwd, relativePath, file.data.contents)}
+                  onPostRender={onFilePostRender}
+                  wordWrap={wordWrap}
+                />
+              </Suspense>
             ) : (
               <DiffWorkerPoolProvider>
                 <EditableFileSurface

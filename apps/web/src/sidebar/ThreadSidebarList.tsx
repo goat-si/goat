@@ -67,7 +67,7 @@ import { useRemoteThreadCommandsFlag } from "../host/remoteThreadCommands.ts";
 import { openSubagent } from "./subagentIndex.ts";
 import { ThreadSidebarProjectsView } from "./ThreadSidebarProjectsView.tsx";
 import { SidebarOrganizeRow, SidebarOrganizeUiScope } from "./SidebarOrganizePopover.tsx";
-import { ThreadSidebarArchivedView, ThreadSidebarFlatView, ThreadSidebarStatusView } from "./ThreadSidebarGroupedViews.tsx";
+import { DeferredSidebarArchivedView, DeferredSidebarFlatView, DeferredSidebarStatusView } from "./deferredGroupedViews.ts";
 import { useStatusFleet } from "./sidebarLiveHeads.ts";
 import { resolveSidebarGroupMode, useSidebarArchivedOnly, useSidebarExtraGroupMode } from "./sidebarOrganizeState.ts";
 import { SidebarRowItem } from "./SidebarRowItem.tsx";
@@ -802,7 +802,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ) : (
       <SortableContext items={pinnedSortable} strategy={verticalListSortingStrategy}>
         {archivedOnly ? (
-          <ThreadSidebarArchivedView
+          <DeferredSidebarArchivedView
             hostClient={hostClient}
             fallbackCards={cards}
             activeThreadId={activeThreadId}
@@ -851,7 +851,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             onOpenBoard={openOrchestrationBoard}
           />
         ) : effectiveGroupMode === "status" ? (
-          <ThreadSidebarStatusView
+          <DeferredSidebarStatusView
             pager={pager} pages={memberPages}
             roots={fold.roots}
             pinnedRows={pinnedRows}
@@ -870,7 +870,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             liveHeadRows={liveHeadRows} onOpenLiveHead={props.onOpenThread} activeThreadKey={activeThreadId}
           />
         ) : effectiveGroupMode === "none" ? (
-          <ThreadSidebarFlatView
+          <DeferredSidebarFlatView
             pager={pager} pages={memberPages}
             roots={fold.roots}
             pinnedRows={pinnedRows}
