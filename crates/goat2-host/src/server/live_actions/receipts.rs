@@ -162,6 +162,8 @@ pub(super) struct Receipt {
     record: Record,
     pub input: Option<InputId>,
     cursor: u64,
+    admitted_mode: Option<InputMode>,
+    queue_blocked: bool,
     watch: Option<ReplyWatch>,
     done: bool,
 }
@@ -170,6 +172,8 @@ impl Receipt {
     pub fn new(record: Record) -> Self {
         Self {
             cursor: record.after,
+            admitted_mode: None,
+            queue_blocked: false,
             record,
             input: None,
             watch: None,
@@ -180,26 +184,30 @@ impl Receipt {
     pub fn matches_queue(&self, row: &goat2_contracts::QueuedInput) -> bool {
         !self.done
             && Some(&row.input_id) == self.input.as_ref()
-            && digest(&[row.mode.as_str(), &row.text]) == self.record.delivery
+            && self.admitted_mode.as_ref() == Some(&row.mode)
+            && digest(&[&row.text]) == self.record.delivery
             && row.attachments.is_empty()
             && row.context_records.is_empty()
             && row.model_override.is_none()
     }
 
     fn feed(&mut self, id: &ThreadId, line: &LogLine) -> Option<(State, &'static str)> {
-        if self.done || line.seq <= self.cursor {
+        // A replay can finish after a second, older job joins the call.
+        // A tail starting beyond that job must never advance its cursor.
+        if self.done || self.cursor.checked_add(1) != Some(line.seq) {
             return None;
         }
         self.cursor = line.seq;
         if let LogEvent::InputAccepted(a) = &line.event
             && a.client_request_id == self.record.command()
         {
-            if digest(&[a.mode.as_str(), &a.text]) != self.record.delivery
+            if digest(&[&a.text]) != self.record.delivery
                 || self.input.as_ref().is_some_and(|i| i != &a.input_id)
             {
                 self.done = true;
                 return Some((State::Unknown, "Input changed"));
             }
+            self.admitted_mode = Some(a.mode.clone());
             self.input = Some(a.input_id.clone());
             self.watch = Some(ReplyWatch::new(line.seq, self.input.clone()));
         }
@@ -251,6 +259,8 @@ impl Receipt {
             .is_some()
         {
             Some((State::Running, "Turn running"))
+        } else if self.queue_blocked {
+            Some((State::NeedsInput, "Answer in thread"))
         } else {
             Some((State::Accepted, "Message accepted"))
         }
@@ -281,20 +291,29 @@ impl Call {
     // The accepted input can be behind a question opened before our log
     // cursor. Query the current fold, never copy the question into Live.
     fn blocked_queue(&mut self, fold: &goat2_contracts::Fold) {
-        if fold.open_requests.is_empty() {
-            return;
-        }
         let mut changed = false;
         for j in self.jobs.values_mut() {
-            if j.work.state == State::Accepted
-                && j.receipt
-                    .as_ref()
-                    .is_some_and(|r| fold.queued_inputs.iter().any(|q| r.matches_queue(q)))
-            {
-                j.transition(State::NeedsInput, "Answer in thread");
-                j.work.actions = vec![Action::Open, Action::Cancel];
-                changed = true;
+            let Some(r) = j.receipt.as_mut() else {
+                continue;
+            };
+            let blocked = !fold.open_requests.is_empty()
+                && fold.queued_inputs.iter().any(|q| r.matches_queue(q));
+            if r.queue_blocked == blocked {
+                continue;
             }
+            r.queue_blocked = blocked;
+            if blocked && j.work.state == State::Accepted {
+                j.transition(State::NeedsInput, "Answer in thread");
+            } else if !blocked
+                && j.work.state == State::NeedsInput
+                && r.watch.as_ref().is_none_or(|w| w.needs_human().is_none())
+            {
+                j.transition(State::Accepted, "Message accepted");
+            } else {
+                continue;
+            }
+            j.work.actions = vec![Action::Open, Action::Cancel];
+            changed = true;
         }
         if changed {
             self.notify()

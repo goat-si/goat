@@ -13,12 +13,16 @@ fn input(text: &str) -> Input {
 }
 
 async fn bridge(dir: &std::path::Path) -> (Bridge, LivePrincipal, Id) {
+    with_engine(dir, FakeEngine::new(FakeScript::default())).await
+}
+
+async fn with_engine(dir: &std::path::Path, fake: FakeEngine) -> (Bridge, LivePrincipal, Id) {
     let (store, _) = LaneAStore::open(dir).unwrap();
     let options = HostOptions::new(dir.into(), 1, "test".into(), dir.display().to_string());
     let host = Host::open(
         options,
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        Arc::new(fake),
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
@@ -326,7 +330,12 @@ async fn bot_followup_cannot_silently_steer() {
         Err(Code::NotAllowed)
     );
     let w = b.propose(&s, &fresh(), &input("example")).await.unwrap();
-    assert_eq!(w.title.as_str(), "thread.send:steer");
+    assert_eq!(w.title.as_str(), "thread.send:bot");
+    assert!(
+        b.propose(&s, &fresh(), &input("thread.send:steer example"))
+            .await
+            .is_err()
+    );
     b.host.shutdown().await;
 }
 
@@ -341,7 +350,7 @@ async fn uncertain_receipts_and_overflow_are_isolated() {
             job: j.work.job_id.clone(),
             key: format!("key-{seq}"),
             args: receipts::digest(&["task"]),
-            delivery: receipts::digest(&["followup", "task"]),
+            delivery: receipts::digest(&["task"]),
             target: t.as_str().into(),
             delegated: false,
             after: seq,
@@ -391,5 +400,88 @@ async fn uncertain_receipts_and_overflow_are_isolated() {
         Ok(())
     })
     .unwrap();
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn active_bot_negotiates_delivery_with_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    fake.without_steering();
+    let caps = crate::engine::codex::codex_capabilities();
+    assert!(caps.turns.supports_active_steering);
+    fake.set_live_capabilities(Some(caps));
+    let (b, p, _) = with_engine(dir.path(), fake.clone()).await;
+    let bot = b
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.archived_at.is_none())
+        .unwrap();
+    let s = b
+        .resolve(&p, 1, &Id::new(bot.bot_id.as_str()).unwrap())
+        .await
+        .unwrap();
+    let start = b.propose(&s, &fresh(), &input("first")).await.unwrap();
+    b.decide(&s, &fresh(), &start.request_id.unwrap(), true)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fake.active_turn(&bot.session_thread_id).is_none() {
+            tokio::task::yield_now().await
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        b.propose(&s, &fresh(), &input("thread.send:queue test"))
+            .await
+            .is_err()
+    );
+    let send = b.propose(&s, &fresh(), &input("second")).await.unwrap();
+    b.decide(&s, &fresh(), &send.request_id.unwrap(), true)
+        .await
+        .unwrap();
+    let status = b.read(&s, LiveRead::CheckWork(send.job_id)).await.unwrap();
+    assert!(matches!(status.state, State::Accepted | State::Running));
+    b.disconnect(&p).await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn replay_for_a_newer_input_does_not_skip_an_older_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let proposed = b.propose(&s, &fresh(), &input("test")).await.unwrap();
+    let accepted = b
+        .decide(&s, &fresh(), &proposed.request_id.unwrap(), true)
+        .await
+        .unwrap();
+    b.with_call(&s,|c|{
+        // A refresh begun on a later job completes after this older job joins.
+        let later=goat2_contracts::LogLine::new(101,"2026-12-17T00:00:00Z",
+            serde_json::from_value(serde_json::json!({"type":"run.finished","runId":"unrelated","outcome":"completed"})).unwrap());
+        c.line(&later)?;
+        assert!(c.missed(&later));
+        Ok(())
+    }).unwrap();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LiveUpdate::Work(w) = sub.recv().await.unwrap()
+                && w.job_id == accepted.job_id
+                && w.state == State::Succeeded
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    b.disconnect(&p).await;
     b.host.shutdown().await;
 }

@@ -56,13 +56,6 @@ impl Call {
 }
 
 impl Bridge {
-    fn bot_mode(&self, s: &LiveScope) -> LiveResult<InputMode> {
-        let card = self.target(&s.selected)?.0;
-        let steers = goat2_host_core::bot::engine_steers(&self.host, &card);
-        goat2_host_core::bot::input_mode(steers, &card, &goat2_contracts::InputSource::User, None)
-            .ok_or(Code::NotAllowed)
-    }
-
     fn check_worker(&self, s: &LiveScope, goal: &str) -> LiveResult<()> {
         let (path, activity, _, delegated) = route(goal);
         if !delegated {
@@ -121,25 +114,22 @@ impl Bridge {
         {
             return Err(Code::InvalidFrame);
         }
-        let (mut title, activity, mut mode, delegated) = route(goal);
-        let requested = mode.clone();
-        if s.kind == Kind::Bot {
-            mode = self.bot_mode(s)?;
-            if matches!(
-                goal.split_whitespace().next(),
-                Some("thread.send:queue" | "thread.send:steer")
-            ) && mode != requested
-            {
-                return Err(Code::NotAllowed);
-            }
-            if !delegated && mode == InputMode::Steer {
-                title = "thread.send:steer";
-            }
-        }
-        let text = if matches!(
+        let (mut title, activity, mode, delegated) = route(goal);
+        let explicit = matches!(
             goal.split_whitespace().next(),
             Some("thread.send:queue" | "thread.send:steer")
-        ) {
+        );
+        // A bot's actor decides using live steering support and deferred
+        // provider changes. The UI command cannot pin an explicit mode.
+        if s.kind == Kind::Bot {
+            if explicit {
+                return Err(Code::NotAllowed);
+            }
+            if !delegated {
+                title = "thread.send:bot";
+            }
+        }
+        let text = if explicit {
             goal[title.len()..].trim()
         } else {
             goal
@@ -149,7 +139,7 @@ impl Bridge {
         }
         let key = digest(&[s.principal.subject.as_str(), event.as_str()]);
         let args = digest(&[goal]);
-        let delivery = digest(&[mode.as_str(), text]);
+        let delivery = digest(&[text]);
         let target = self.with_call(s, |c| Ok(Record::target(s, &c.binding.epoch)))?;
         if let Some(old) = self.journal(key.clone(), false, None).await? {
             if old.args != args || old.target != target || old.delegated != delegated {
@@ -274,9 +264,6 @@ impl Bridge {
             }
             Ok((c.binding.owner.clone(), c.authority.clone()))
         })?;
-        if s.kind == Kind::Bot && self.bot_mode(s)? != p.mode {
-            return Err(Code::NotAllowed);
-        }
         let command = ClientFrame::SendInput {
             machine: None,
             context_records: None,
@@ -331,6 +318,7 @@ impl Bridge {
         let Some(input_id) = queued else {
             return Ok(work);
         };
+        self.refresh(s).await?;
         let thread_id = ThreadId::new(s.target.as_str());
         let queue = self
             .host

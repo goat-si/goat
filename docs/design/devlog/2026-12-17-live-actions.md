@@ -64,8 +64,8 @@ use the bound workspace. Memory searches are scoped to the thread.
 Expensive reads return the running card after a 650 ms foreground budget.
 PR 1 has no standalone read wire frame. Transport routing is PR 2's boundary.
 
-A plain goal queues a message on a user thread. Bots use their engine’s delivery mode. An explicit `thread.send:steer` or
-`thread.send:queue` selects delivery. The full reviewed message must fit
+A plain goal queues a message on a user thread. Bots use their engine’s delivery mode. For non-bot targets, `thread.send:steer` or
+`thread.send:queue` selects the requested delivery mode. The full reviewed message must fit
 five lines and 240 characters. Delegations such as `task.create`,
 `thread.launch`, board, screen, GOAT tools or `mcp.call <server> <tool> …`
 are requests to the existing engine. The bridge has no direct worker grant.
@@ -103,6 +103,26 @@ question. After the changes 11 unit tests and 4 integration tests passed.
   Only an observed thread triggers board resynchronization.
 - The extra ratchet run found two production assertions, a raw working
   directory lookup and the host facade line budget. The first two now
-  propagate errors and use the thread workspace resolver. The facade was
-  at the 14,339-line ceiling before this addition. Its ceiling and crate
+  propagate errors and use the thread workspace resolver. The base had
+  14,314 lines against the 14,339-line ceiling. Its ceiling and crate
   boundaries are outside the assigned paths. No ceiling was changed.
+
+
+## Corrections after 2748fc39154ee3e90555923d57041ca0664709b2
+
+Round two found two blocking cases. On the reviewed head an explicit
+queue on a bot with steering negotiated after startup was accepted. A
+late replay for a newer receipt also advanced a concurrently loaded older
+receipt. Both regression tests failed before correction.
+
+- `dispatch.rs` refuses both explicit bot modes. The actor chooses how
+  to deliver a bot message, including any deferred provider switch. The
+  proposal identifies a bot send. `receipts.rs` binds the delivered text
+  and records the admitted mode from the authoritative input event.
+- Each receipt accepts only the next log sequence. A batch starting beyond
+  its cursor cannot advance it. Remember a queue blocker until the fold
+  changes so unrelated updates cannot repeat the same request.
+- The two focused host commands passed 13 unit and 4 integration tests
+  with these changes. The repository's two review rounds have been used.
+  Publication requires a clean independent verification of the corrected
+  head. The host facade ceiling remains unchanged.
