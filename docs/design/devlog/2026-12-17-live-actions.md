@@ -1,0 +1,84 @@
+# Live action bridge
+
+## C4 plan and boundaries
+
+Base 6a01df57431cafa9908ceaa6bd498a211e43f74f. In
+`crates/goat2-host/src/server.rs:623`, attach one host adapter to the shared
+speech service. The authenticated transport owns principal construction, media
+termination and disconnect. The adapter owns target validation, admission,
+one-use decisions and bounded observations. Unknown principals fail closed.
+
+- `server/live_actions/scope.rs` checks the principal and local target against
+  host state on each operation. Drop senders and unapproved requests on switch
+  or disconnect. Keep accepted inputs on their original threads.
+- `reads.rs` projects small summaries from host services. Move slow reads off
+  the request path. Never interpret results as commands.
+- `dispatch.rs` routes only confirmed messages through the regular user command
+  path. Tool and worker requests belong to the ordinary engine turn with its
+  own grants and policy. No direct MCP caller construction, raw screen access,
+  automatic resend or summary send.
+- `receipts.rs` and `notices.rs` reconcile a stable request key with the accepted
+  input and its actual run. GOAT 1 at bd37d35b333b06b79ef3de8c69716730300e1510,
+  `apps/server/src/cli/thread.ts:578-604`, follows a specific run and checks
+  blocking requests. Reuse GOAT 2's input-aware ReplyWatch for queued sends
+  and steering. No LiveActionPort equivalent was found in v1.
+- Verify the adapter and a real host with a synthetic engine, including denied
+  target changes, conflicting keys, request expiry, observation teardown and
+  reconnect. Run host Clippy, MCP pipeline tests, formatting, manifest layers,
+  discipline and diff checks, then independent exact-head review before push.
+  Rollback removes the registration and returns to PR 1's disabled capabilities.
+
+## Implementation and evidence
+
+Implementation 384d66c866c1322245183445ad1ad2cf008c919b. The registration test
+failed on the base at the missing speech port. The missing-server case then
+failed until external proposals required an enabled, explicitly named server.
+The synthetic engine exercises a real host and store. Eight unit tests and
+three integration tests passed with the following commands during development.
+
+- `cargo test --locked -p goat2-host --lib live_actions`
+- `cargo test --locked -p goat2-host --test live_action_bridge`
+
+The plan audit identified two boundaries. First, the transport must supply
+a trusted UI decision, call disconnect on revocation, and construct the
+principal itself. The loopback subject is `loopback`. A `phone:<id>` subject
+requires a live task-scoped CallerAuthority at resolve, covering the device,
+connection gate and orchestration read and operate permissions. No authority
+means no phone actions. Target refs are local thread or bot IDs, optionally
+prefixed by `thread:` or `bot:`. Revisions start at 1 and advance by one.
+The service does not advertise screen capture or non-turn summary storage.
+
+Second, the public UI input API accepts a local thread ID and optional pool
+owner. Approval covers that message to that thread only. The adapter checks
+project, engine, epoch, workspace and managed owner before handing it to the
+host. The actor checks the pool owner at admission. There is no atomic project
+or workspace precondition on the UI command. No project-specific authority
+is accepted here. A switch drops observations and pending decisions. The
+original job is queryable in its original scope after reconnect.
+
+`LiveRead::Find` accepts a projection name and optional space-separated search
+text or path. Plain text searches local card titles and answer excerpts.
+Thread, linked PR and MCP configuration summaries are snapshots. Enabled
+configuration does not imply a connected server. Desktop file projections
+use the bound workspace. Memory searches are scoped to the thread.
+Expensive reads return the running card after a 650 ms foreground budget.
+PR 1 has no standalone read wire frame. Transport routing is PR 2's boundary.
+
+A plain goal queues a message. An explicit `thread.send:steer` or
+`thread.send:queue` selects delivery. The full reviewed message must fit
+five lines and 240 characters. Delegations such as `task.create`,
+`thread.launch`, board, screen, GOAT tools or `mcp.call <server> <tool> …`
+are requests to the existing engine. The bridge has no direct worker grant.
+A finished agent turn without a correlated tool receipt leaves the tool
+outcome unknown. Cancel only removes the specific queued input or proposal.
+Requests for input are answered on the thread. Board changes trigger resync.
+
+The host-local SQLite journal stores argument and owner digests, opaque
+job and request keys, a delegation flag and the pre-send log cursor.
+A reservation without a matching input remains uncertain. The adapter never
+reissues it. Removing the adapter leaves the journal inert. Keep the journal
+when rolling forward to preserve deduplication.
+
+NOT RUN: live provider, device, screen, external service and cross-OS trials.
+These require the other lanes or a configured operator session. The PR records
+the final head checks and review.
