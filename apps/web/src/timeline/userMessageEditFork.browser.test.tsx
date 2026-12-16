@@ -145,7 +145,9 @@ describe("user message actions v2", () => {
     expect(host.querySelectorAll("[data-copy-to-composer]")).toHaveLength(0);
     expect(host.querySelectorAll("[data-rewind-branch-trigger]")).toHaveLength(0);
     const meta = all("[data-user-message-edit]")[1]!.closest("[data-user-message-meta]")!;
-    expect(meta.querySelector('button[aria-label="Copy"], button[aria-label="Copy message"], [data-message-copy]') ?? meta.querySelectorAll("button").length >= 3).toBeTruthy();
+    const order = [...meta.querySelectorAll("[data-user-message-edit], [data-user-message-fork], [data-message-copy]")].map((el) =>
+      el.hasAttribute("data-user-message-edit") ? "edit" : el.hasAttribute("data-user-message-fork") ? "fork" : "copy");
+    expect(order).toEqual(["edit", "fork", "copy"]);
     // The first message has nothing before it to fork from.
     expect(all("[data-user-message-fork]")[0]!.getAttribute("aria-disabled")).toBe("true");
     expect(all("[data-user-message-fork]")[1]!.getAttribute("aria-disabled")).toBeNull();
@@ -158,8 +160,8 @@ describe("user message actions v2", () => {
     const textarea = editor()!;
     expect(document.activeElement).toBe(textarea);
     expect(textarea.value).toBe("Refactor app.ts");
-    const toggle = q<HTMLInputElement>("[data-restore-files-toggle]")!;
-    expect(toggle.checked).toBe(false);
+    const toggle = q("[data-restore-files-toggle]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(q("[data-user-message-resend]")!.textContent).toBe("Resend");
     expect(q("[data-restore-files-only]")).not.toBeNull();
     expect(restore).not.toHaveBeenCalled();
@@ -223,6 +225,6 @@ describe("user message actions v2", () => {
     const same = document.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]');
     if (same) await click(same);
     await vi.waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread", threadId: THREAD, runId: "r-1" })));
-    await vi.waitFor(() => expect(getComposerDraft(composerDraftKeyForThread("t-forked"))?.prompt ?? "").toContain("Refactor app.ts"));
+    await vi.waitFor(() => expect(getComposerDraft(composerDraftKeyForThread("t-forked")).text).toContain("Refactor app.ts"));
   });
 });

@@ -1,40 +1,9 @@
-// GOAT 2 seam: Monochrome inline sibling branch switcher (< 1 / 2 >), rewind button, and rewound-state banner.
+// GOAT 2 seam: Monochrome inline sibling branch switcher (< 1 / 2 >) and rewound-state banner.
 import type { BranchSiblingInfo } from "@goat2/client";
-import { ChevronLeftIcon, ChevronRightIcon, PencilIcon, RotateCcwIcon } from "../components/solar";
+import { ChevronLeftIcon, ChevronRightIcon, RotateCcwIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useWebT } from "../i18n/index.ts";
-
-export function RewindUserMessageButton({
-  disabled,
-  onClick,
-}: {
-  readonly disabled: boolean;
-  readonly onClick: () => void;
-}) {
-  const tr = useWebT();
-  const label = tr("rollback.branch.editRewind");
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            data-rewind-branch-trigger=""
-            disabled={disabled}
-            aria-label={label}
-            onClick={onClick}
-          />
-        }
-      >
-        <PencilIcon className="size-3" />
-      </TooltipTrigger>
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
-  );
-}
 
 export interface BranchSwitcherProps {
   readonly info: BranchSiblingInfo;

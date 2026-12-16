@@ -60,7 +60,7 @@ import { installTimelineHost, installTimelineThreadScope } from "./hostItems.ts"
 import { type ConversationSubagentCandidate } from "./conversationLinks.ts";
 import { timelineBodyPropsEqual, useStableTimelineProps, type V1ThreadTimelineBodyProps } from "./stableTimelineProps.ts";
 import {
-  TimelineBranchContext, TimelineConversationLinkContext, TimelineCheckpointPendingContext, TimelineCopyToComposerContext,
+  TimelineBranchContext, TimelineConversationLinkContext, TimelineCheckpointPendingContext, TimelineMessageForkContext,
   TimelineIsGitRepoContext, TimelineProjectedItemsContext, TimelineThreadContext, TimelineWorkspaceContext, TurnMemoryHiddenContext,
 } from "./threadContext.ts";
 import { hostFoldedTurnsByRunId, projectGoat2Lines, threadFindHistory, qualifyHistoryId, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
@@ -77,10 +77,10 @@ import { SCROLL_TO_END_GAP_PX, useScrollToEndClearance } from "./useScrollToEndC
 import { useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { V1Boundary } from "../V1Boundary.tsx";
 import type { TurnForkMenuState } from "./TurnForkMenu.tsx";
-import type { EditFromHereMenuState } from "./EditFromHereMenu.tsx";
 import type { CheckpointRollbackDialogRequest } from "./CheckpointRollbackDialog.tsx";
 import { RewoundBranchBanner } from "./BranchSwitcher.tsx";
-import { DeferredCheckpointRollbackDialog, DeferredEditFromHereMenu, DeferredRewindBranchDialog, DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
+import { DeferredCheckpointRollbackDialog, DeferredTurnForkMenu } from "./deferredRewindBranchDialog.ts";
+import { useMessageForkContext } from "./userMessageFork.ts";
 import { resolveLocalBranchRunId, useTimelineBranchController } from "./branchActions.ts";
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
@@ -243,7 +243,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   );
   const tr = webT;
   const [forkMenu, setForkMenu] = useState<TurnForkMenuState | null>(null);
-  const [editFromHereMenu, setEditFromHereMenu] = useState<EditFromHereMenuState | null>(null);
   const [forking, setForking] = useState(false);
   const forkInFlightRef = useRef(false);
   const [rollbackDialog, setRollbackDialog] = useState<CheckpointRollbackDialogRequest | null>(null);
@@ -264,13 +263,12 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const handleCiteAssistantText = (citation: AssistantCitation): boolean =>
     composerHandleRef.current?.replyToResponse(citation) ?? false;
 
-  // Close the fork popover, edit-from-here popover, and rollback dialog when switching threads (in the render that sees
+  // Close the fork popover and rollback dialog when switching threads (in the render that sees
   // the new thread, so the old thread's popover never paints over it).
   const [menusThreadId, setMenusThreadId] = useState(threadId);
   if (menusThreadId !== threadId) {
     setMenusThreadId(threadId);
     setForkMenu(null);
-    setEditFromHereMenu(null);
     setRollbackDialog(null);
   }
 
@@ -605,7 +603,6 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     await forkFromTimeline(forkInFlightRef, setForking, () => forkOperation({ client, threadId: card?.machine && card.id === sourceThreadId ? machineThreadKey(card.id, card.machine) : sourceThreadId, runId, ...(worktree ? { worktree } : {}), open: onOpenThread,
       onCreated: (forkedId) => {
         setForkMenu(null);
-        setEditFromHereMenu(null);
         if (initialDraft !== undefined) setComposerDraftText(composerDraftKeyForThread(forkedId), initialDraft);
       },
     }));
@@ -658,67 +655,28 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     composerHandleRef.current?.focusAtEnd();
   };
 
-  const handleRevertToTurnCount = (targetTurnCount: number, messageId: MessageId) => {
-    if (!supportsConversationRollback) return;
-    let messageText = "";
-    let rewindRunId: string | null = null;
-    for (const projectedItem of projected.visibleTurnItems) {
-      const item = projectedItem.item;
-      if (item.type === "user_message" && (item.messageId === messageId || String(item.id) === String(messageId))) {
-        messageText = collapseCapabilityContextForDraft(item.text);
-        if (item.inputIntent !== "steer" && item.inputIntent !== "promoted_queued_to_steer") {
-          rewindRunId = resolveLocalBranchRunId(threadId, item.runId, composed?.runs ?? null);
-        }
-        break;
+  // Fork on a user message: fork at the run before it with its prompt as the new thread's draft (TurnForkMenu offers a
+  // new worktree where one is possible).
+  const messageFork = useMessageForkContext({
+    enabled: defaultForkEnabled,
+    items: projected.visibleTurnItems,
+    busy: forking,
+    onFork: (target, anchor) => {
+      const address = composed ? composed.runs.get(target.runId) : { sourceThreadId: threadId, originalRunId: target.runId };
+      if (!address) return;
+      if (canForkIntoWorktree) {
+        setForkMenu({ sourceThreadId: address.sourceThreadId, runId: address.originalRunId, anchor, inWorktree, initialDraft: target.draft });
+        return;
       }
-    }
-    const summary =
-      targetTurnCount > 0
-        ? turnDiffSummaries.find((s) => s.checkpointTurnCount === targetTurnCount)
-        : undefined;
-    const hostTurn = hostCheckpoints.turns.find((t) => t.turn === targetTurnCount);
-    const resolvedRunId = targetTurnCount >= 1 ? (summary?.runId ?? hostTurn?.runId ?? null) : null;
-    const filesSummary =
-      hostTurn?.files ??
-      (summary?.filesTotal && summary.filesTotal.count > 0 && summary.filesTotal.additions !== undefined && summary.filesTotal.deletions !== undefined
-        ? { count: summary.filesTotal.count, additions: summary.filesTotal.additions, deletions: summary.filesTotal.deletions } : null);
-    const request: CheckpointRollbackDialogRequest = {
-      threadId,
-      turn: targetTurnCount,
-      runId: resolvedRunId,
-      source: "user-message",
-      messageText,
-      filesSummary,
-      restoreSafety: hostCheckpoints.restoreSafety,
-    };
-    const activeRect =
-      typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement.getBoundingClientRect()
-        : null;
-    const anchor =
-      activeRect && (activeRect.width > 0 || activeRect.height > 0)
-        ? { x: activeRect.left, y: activeRect.bottom }
-        : { x: 180, y: 180 };
-    setEditFromHereMenu({
-      request,
-      anchor,
-      canFork: defaultForkEnabled && resolvedRunId !== null,
-      rewindRunId,
-    });
-  };
+      void executeFork(address.sourceThreadId, address.originalRunId, undefined, target.draft);
+    },
+  });
 
-  const handleEditFromHereFork = () => {
-    const runId = editFromHereMenu?.request.runId;
-    if (!supportsConversationRollback || !editFromHereMenu || !editFromHereMenu.canFork || !runId) return;
-    const req = editFromHereMenu.request;
-    void executeFork(req.threadId, runId, undefined, req.messageText);
-  };
-
-  const handleEditFromHereRestore = (req: CheckpointRollbackDialogRequest) => {
-    if (!supportsConversationRollback || !editFromHereMenu || isWorking || isRevertingCheckpoint) return;
-    setEditFromHereMenu(null);
-    if (req.threadId !== threadId || !readyHostTurns.some((t) => t.turn === req.turn && t.runId === req.runId)) return;
-    setRollbackDialog(req);
+  // "Restore files only" in the inline editor with no previewed plan: the rollback dialog checks external edits and asks.
+  const confirmRestoreFiles = (turn: number) => {
+    if (!supportsConversationRollback || isWorking || isRevertingCheckpoint) return;
+    const hostTurn = hostCheckpoints.turns.find((t) => t.turn === turn);
+    setRollbackDialog({ threadId, turn, runId: hostTurn?.runId ?? null, source: "user-message", filesSummary: hostTurn?.files ?? null, restoreSafety: hostCheckpoints.restoreSafety });
   };
 
   const handleRollbackCheckpoint = (input: { readonly checkpointId: string; readonly scopeId: string }) => {
@@ -809,7 +767,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const timelineRuns = runsProp ?? deriveHandoffTimelineRuns(projected.runs, lines, card?.engine);
   const branchCtrl = useTimelineBranchController({
     client, threadId, isRemoteThread, stopped, isWorking, isRevertingCheckpoint, composedRuns: composed?.runs ?? null, branches: projectedLines.branches, runs: projectedLines.runs,
-    readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, applyMessageToComposer,
+    readyHostTurns, supportsConversationRollback, threadStartCheckpointAvailable, completedRunCount, onConfirmRestoreFiles: confirmRestoreFiles,
   });
 
   return (
@@ -818,7 +776,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
         <TimelineCheckpointPendingContext.Provider value={checkpointPending}>
         <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded && !checkpointLoadError ? hostCheckpoints.isGitRepo : null}>
-        <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit || checkpointPending === "checking" || checkpointPending === "error" ? applyMessageToComposer : null}>
+        <TimelineMessageForkContext.Provider value={messageFork}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <SetupRefusalContext.Provider value={setupRefusal}>
         <ScreenCellImagesContext value={historyScreenCellImages}>
@@ -876,7 +834,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             supportsConversationRollback={supportsConversationRollback}
             threadStartCheckpointAvailable={threadStartCheckpointAvailable}
             availableRevertTurnCounts={availableRevertTurnCounts}
-            onRevertToTurnCount={handleRevertToTurnCount}
+            // The user message rows edit, restore and fork through TimelineBranchContext and TimelineMessageForkContext.
+            onRevertToTurnCount={noop}
             isRevertingCheckpoint={isRevertingCheckpoint}
             onImageExpand={setExpandedImage}
             activeThreadEnvironmentId={GOAT2_ENVIRONMENT_ID}
@@ -955,26 +914,13 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             <DeferredTurnForkMenu
               state={forkMenu}
               busy={forking}
-              onForkCurrent={() => void executeFork(forkMenu.sourceThreadId, forkMenu.runId)}
+              onForkCurrent={() => void executeFork(forkMenu.sourceThreadId, forkMenu.runId, undefined, forkMenu.initialDraft)}
               onForkNewWorktree={() =>
-                void executeFork(forkMenu.sourceThreadId, forkMenu.runId, { includeUncommitted: true })
+                void executeFork(forkMenu.sourceThreadId, forkMenu.runId, { includeUncommitted: true }, forkMenu.initialDraft)
               }
               onClose={() => { if (!forking) setForkMenu(null); }}
             />
           ) : null}
-          {editFromHereMenu?.request.threadId === threadId ? (
-            <DeferredEditFromHereMenu
-              state={editFromHereMenu}
-              busy={forking || isWorking || isRevertingCheckpoint}
-              onRewindAndEdit={branchCtrl.enabled && editFromHereMenu.rewindRunId ? () => { const runId = editFromHereMenu.rewindRunId; const messageText = editFromHereMenu.request.messageText ?? ""; setEditFromHereMenu(null); if (runId) branchCtrl.openRewind({ runId, messageText }); } : undefined}
-              onForkAndEdit={handleEditFromHereFork}
-              onRestoreFiles={handleEditFromHereRestore}
-              checkpointPending={checkpointPending} onRetry={retryCheckpoints}
-              onCopyPrompt={() => { applyMessageToComposer(editFromHereMenu.request.messageText ?? ""); setEditFromHereMenu(null); }}
-              onClose={() => { if (!forking) setEditFromHereMenu(null); }}
-            />
-          ) : null}
-          <DeferredRewindBranchDialog request={branchCtrl.dialog} isWorking={isWorking} busy={branchCtrl.busy} onClose={branchCtrl.closeDialog} onConfirm={branchCtrl.confirmRewind} />
           <DeferredCheckpointRollbackDialog
             request={rollbackDialog?.threadId === threadId ? rollbackDialog : null}
             isWorking={isWorking}
@@ -990,7 +936,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
         </ScreenCellImagesContext>
         </SetupRefusalContext.Provider>
         </TimelineProjectedItemsContext.Provider>
-        </TimelineCopyToComposerContext.Provider>
+        </TimelineMessageForkContext.Provider>
         </TimelineIsGitRepoContext.Provider>
         </TimelineCheckpointPendingContext.Provider>
       </TimelineWorkspaceContext.Provider>

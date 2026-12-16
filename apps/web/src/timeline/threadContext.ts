@@ -6,6 +6,16 @@ import { createContext, useContext } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { ConversationSubagentCandidate } from "./conversationLinks.ts";
+import type { RewindBranchDialogRequest } from "./branchActions.ts";
+
+export interface RewindEditParams {
+  readonly newText: string;
+  readonly restoreCheckpointTurn?: number | undefined;
+  readonly expectedPlanHash?: string | undefined;
+}
+
+/** What a rewind or file restore answered: a plan the working tree no longer matches says `stale` and is previewed again. */
+export type RewindEditOutcome = { readonly stale?: boolean } | void;
 
 export interface TimelineBranchContextValue {
   readonly branches: ThreadBranchProjection;
@@ -13,7 +23,24 @@ export interface TimelineBranchContextValue {
   /** Maps a projected row `runId` (which may be fork-qualified) back to a current-thread raw runId, or null if inherited. */
   readonly resolveLocalRunId: (projectedRunId: string) => string | null;
   readonly onSwitchBranch: (targetRunId: string) => void;
+  /** Opens the inline editor on the user message of `runId`. */
   readonly onOpenRewind: (target: { readonly runId: string; readonly messageText: string }) => void;
+  /** The user message being edited in place, or null. */
+  readonly editing: RewindBranchDialogRequest | null;
+  readonly editBusy: boolean;
+  readonly onCancelEdit: () => void;
+  /** Rewinds to the edited message and sends the new text, restoring files to the previewed plan when asked. */
+  readonly onConfirmEdit: (params: RewindEditParams) => Promise<RewindEditOutcome>;
+  /** Restores files to the edited message's checkpoint and keeps the conversation; without a plan hash it asks first. */
+  readonly onRestoreFilesOnly: (planHash?: string) => Promise<RewindEditOutcome>;
+}
+
+export interface TimelineMessageForkContextValue {
+  /** User message ids (and item ids) with a visible run before them to fork from. */
+  readonly forkable: ReadonlySet<string>;
+  readonly busy: boolean;
+  /** Forks the conversation before the message into a new thread whose draft is the message's prompt. */
+  readonly onFork: (messageId: string, anchor: { readonly x: number; readonly y: number }) => void;
 }
 
 export interface TimelineConversationLinkContextValue {
@@ -27,13 +54,13 @@ export const TimelineWorkspaceContext = createContext<string | null>(null);
 export const TimelineConversationLinkContext = createContext<TimelineConversationLinkContextValue | null>(null);
 /** Map from projected `sourceItemId` to its decoded turn item (for `useV2ItemSupport` checkpoint/item lookup). */
 export const TimelineProjectedItemsContext = createContext<ReadonlyMap<string, OrchestrationV2ProjectedTurnItem> | null>(null);
-/** Non-git workspaces hide checkpoint rollback and offer "Copy to composer" on user messages. */
-export const TimelineCopyToComposerContext = createContext<((text: string) => void) | null>(null);
 /** Optional known git-repository status for the active timeline workspace. */
 export const TimelineIsGitRepoContext = createContext<boolean | null>(null);
 export const TimelineCheckpointPendingContext = createContext<"hidden" | "checking" | "error" | null>(null);
 /** In-thread conversation rewind & branch switching (< 1/2 >); null when unavailable or remote. */
 export const TimelineBranchContext = createContext<TimelineBranchContextValue | null>(null);
+/** Fork from a user message; null where the timeline cannot fork (guest, bot, stopped). */
+export const TimelineMessageForkContext = createContext<TimelineMessageForkContextValue | null>(null);
 /**
  * True where the timeline shows no turn memory: the bot chat (V1ThreadTimeline variant "bot", owner 2026-12-06: the
  * "Recalled N memories" bar is not shown in the web bot chat; the bot's Library keeps its Memory card). Coding threads
@@ -55,10 +82,6 @@ export function useTimelineConversationLink(): TimelineConversationLinkContextVa
 
 export function useTimelineProjectedItems(): ReadonlyMap<string, OrchestrationV2ProjectedTurnItem> | null {
   return useContext(TimelineProjectedItemsContext);
-}
-
-export function useTimelineCopyToComposer(): ((text: string) => void) | null {
-  return useContext(TimelineCopyToComposerContext);
 }
 
 export function useTimelineIsGitRepo(): boolean | null {

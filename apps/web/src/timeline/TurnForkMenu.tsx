@@ -10,6 +10,8 @@ export interface TurnForkMenuState {
   readonly runId: string;
   readonly anchor: { readonly x: number; readonly y: number };
   readonly inWorktree: boolean;
+  /** Draft placed in the new thread's composer (Fork on a user message forks before it with its prompt). */
+  readonly initialDraft?: string | undefined;
 }
 
 export interface TurnForkMenuProps {

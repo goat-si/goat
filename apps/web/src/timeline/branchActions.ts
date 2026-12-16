@@ -1,4 +1,5 @@
-// GOAT 2 seam: In-thread conversation rewind & branch switching actions + timeline controller.
+// GOAT 2 seam: In-thread conversation rewind & branch switching actions + timeline controller. The controller also
+// owns the inline user-message editor (Edit on the hover bar): resend through rewind_branch, or restore files only.
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { ThreadBranchProjection } from "@goat2/client";
 import { useLatestRef } from "../lib/useLatest.ts";
@@ -14,9 +15,9 @@ import {
   refreshThreadCheckpoints,
   useCheckpointRollbackStore,
 } from "../state/checkpointRollback.ts";
-import { checkpointPlanSupported } from "../state/checkpointPlanRestore.ts";
+import { applyCheckpointPlan, checkpointPlanSupported } from "../state/checkpointPlanRestore.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";
-import type { TimelineBranchContextValue } from "./threadContext.ts";
+import type { RewindEditOutcome, RewindEditParams, TimelineBranchContextValue } from "./threadContext.ts";
 
 export interface RewindBranchDialogRequest {
   readonly threadId: string;
@@ -164,7 +165,8 @@ export function useTimelineBranchController(input: {
   readonly supportsConversationRollback: boolean;
   readonly threadStartCheckpointAvailable: boolean;
   readonly completedRunCount: number;
-  readonly applyMessageToComposer: (text: string) => void;
+  /** Asks before restoring files to `turn` (CheckpointRollbackDialog) when no previewed plan was confirmed inline. */
+  readonly onConfirmRestoreFiles: (turn: number) => void;
 }) {
   const {
     client,
@@ -180,7 +182,7 @@ export function useTimelineBranchController(input: {
     supportsConversationRollback,
     threadStartCheckpointAvailable,
     completedRunCount,
-    applyMessageToComposer,
+    onConfirmRestoreFiles,
   } = input;
   const [dialog, setDialog] = useState<RewindBranchDialogRequest | null>(null);
   const [busy, setBusy] = useState(false);
@@ -225,12 +227,21 @@ export function useTimelineBranchController(input: {
     });
   };
 
-  const confirmRewind = (params: {
-    readonly newText?: string | undefined;
-    readonly draftText?: string | undefined;
-    readonly restoreCheckpointTurn?: number | undefined;
-    readonly expectedPlanHash?: string | undefined;
-  }): Promise<{ readonly stale?: boolean } | void> => {
+  const settle = (requestThreadId: string, outcome: { readonly ok: boolean; readonly stale?: boolean }): RewindEditOutcome => {
+    inFlightRef.current = false;
+    setBusy(false);
+    if (outcome.ok) {
+      if (currentThreadIdRef.current === requestThreadId) setDialog(null);
+      return;
+    }
+    return outcome.stale ? { stale: true } : undefined;
+  };
+  const release = () => {
+    inFlightRef.current = false;
+    setBusy(false);
+  };
+
+  const confirmRewind = (params: RewindEditParams): Promise<RewindEditOutcome> => {
     if (!activeDialog || !client || isWorking || isRevertingCheckpoint || inFlightRef.current) return Promise.resolve();
     const requestThreadId = activeDialog.threadId;
     inFlightRef.current = true;
@@ -243,42 +254,55 @@ export function useTimelineBranchController(input: {
       restoreCheckpointTurn: params.restoreCheckpointTurn,
       expectedPlanHash: params.expectedPlanHash,
       completedRunCount,
-    }).then(
-      (outcome) => {
-        inFlightRef.current = false;
-        setBusy(false);
-        if (outcome.ok) {
-          setDialog(null);
-          if (
-            params.newText === undefined &&
-            params.draftText !== undefined &&
-            currentThreadIdRef.current === requestThreadId
-          ) {
-            applyMessageToComposer(params.draftText);
-          }
-          return;
-        }
-        return outcome.stale ? { stale: true } : undefined;
-      },
-      () => {
-        inFlightRef.current = false;
-        setBusy(false);
-      },
+    }).then((outcome) => settle(requestThreadId, outcome), release);
+  };
+
+  // Files only: the plan the editor previewed is applied as is; with no preview the rollback dialog checks and asks.
+  const restoreFilesOnly = (planHash?: string): Promise<RewindEditOutcome> => {
+    if (!activeDialog || activeDialog.checkpointTurn === null || !client || isWorking || isRevertingCheckpoint || inFlightRef.current) {
+      return Promise.resolve();
+    }
+    const turn = activeDialog.checkpointTurn;
+    if (planHash === undefined) {
+      setDialog(null);
+      onConfirmRestoreFiles(turn);
+      return Promise.resolve();
+    }
+    const requestThreadId = activeDialog.threadId;
+    inFlightRef.current = true;
+    setBusy(true);
+    return applyCheckpointPlan({ client, threadId: requestThreadId, turn, planHash, completedRunCount }).then(
+      (outcome) => settle(requestThreadId, outcome),
+      release,
     );
   };
 
+  const cancelEdit = () => { if (!busy) setDialog(null); };
+
   const contextValue: TimelineBranchContextValue | null = enabled
-    ? { branches, switching: busy || isRevertingCheckpoint, resolveLocalRunId, onSwitchBranch: switchBranch, onOpenRewind: openRewind }
+    ? {
+        branches,
+        switching: busy || isRevertingCheckpoint,
+        resolveLocalRunId,
+        onSwitchBranch: switchBranch,
+        onOpenRewind: openRewind,
+        editing: activeDialog,
+        editBusy: busy || isRevertingCheckpoint,
+        onCancelEdit: cancelEdit,
+        onConfirmEdit: confirmRewind,
+        onRestoreFilesOnly: restoreFilesOnly,
+      }
     : null;
 
   return {
     enabled,
     busy,
     dialog: activeDialog,
-    closeDialog: () => { if (!busy) setDialog(null); },
+    closeDialog: cancelEdit,
     openRewind,
     switchBranch,
     confirmRewind,
+    restoreFilesOnly,
     contextValue,
   };
 }

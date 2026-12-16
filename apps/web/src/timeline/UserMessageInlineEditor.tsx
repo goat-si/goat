@@ -1,0 +1,179 @@
+// GOAT 2 seam: inline editor that replaces a user message bubble when Edit is pressed on its hover bar (owner v2 spec
+// 2026-12-16). Resend rewinds the thread to this message and sends the edited text as a new branch (< 1 / 2 >). When the
+// message has a ready checkpoint, an opt-in checkbox (default off) previews the file restore plan and resends with it,
+// and "Restore files only" restores the files and keeps the conversation. Loaded as its own chunk on first open.
+import { useRef, useState } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
+import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
+import { RotateCcwIcon } from "../components/solar";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { previewCheckpointRestore, type CheckpointPreview } from "../state/checkpointPlanRestore.ts";
+import { CheckpointRestorePreview } from "./CheckpointRestorePreview.tsx";
+import type { RewindBranchDialogRequest } from "./branchActions.ts";
+import type { RewindEditOutcome, RewindEditParams } from "./threadContext.ts";
+
+export interface UserMessageInlineEditorProps {
+  readonly request: RewindBranchDialogRequest;
+  readonly isWorking: boolean;
+  readonly busy: boolean;
+  /** Checkpoints still loading or failed: the file restore is not offered yet and the editor says why. */
+  readonly checkpointPending: "hidden" | "checking" | "error" | null;
+  readonly onCancel: () => void;
+  readonly onConfirm: (params: RewindEditParams) => Promise<RewindEditOutcome>;
+  readonly onRestoreFilesOnly: (planHash?: string) => Promise<RewindEditOutcome>;
+}
+
+export function UserMessageInlineEditor({
+  request,
+  isWorking,
+  busy,
+  checkpointPending,
+  onCancel,
+  onConfirm,
+  onRestoreFilesOnly,
+}: UserMessageInlineEditorProps) {
+  const tr = useWebT();
+  const client = useOptionalHostClient();
+  const previewSeqRef = useRef(0);
+  const focusedRef = useRef(false);
+  // The Edit button that opened the editor gets focus back on Cancel or Escape.
+  const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
+  const [text, setText] = useState(request.messageText);
+  const [restoreFiles, setRestoreFiles] = useState(false);
+  const [preview, setPreview] = useState<CheckpointPreview | "loading" | null>(null);
+  const [stale, setStale] = useState(false);
+
+  const turn = request.checkpointTurn;
+  const canRestoreFiles = turn !== null && client !== null;
+  const plan = restoreFiles && preview !== null && preview !== "loading" && preview.status === "ready" ? preview.plan : null;
+  const filesReady = !restoreFiles || (plan !== null && !plan.restoreBlocked);
+  const idle = !isWorking && !busy;
+  const canSend = idle && filesReady && text.trim().length > 0;
+  const canRestoreOnly = idle && filesReady;
+
+  const loadPreview = (isStale: boolean) => {
+    if (turn === null || !client) return;
+    const seq = ++previewSeqRef.current;
+    setRestoreFiles(true);
+    setPreview("loading");
+    setStale(isStale);
+    void previewCheckpointRestore(client, request.threadId, turn).then((next) => {
+      if (previewSeqRef.current === seq) setPreview(next);
+    });
+  };
+
+  const toggleRestoreFiles = (checked: boolean) => {
+    if (busy) return;
+    if (checked) {
+      loadPreview(false);
+      return;
+    }
+    previewSeqRef.current += 1;
+    setRestoreFiles(false);
+    setPreview(null);
+    setStale(false);
+  };
+
+  const afterOutcome = (outcome: RewindEditOutcome) => {
+    if (outcome && outcome.stale) loadPreview(true);
+  };
+
+  const send = () => {
+    if (!canSend) return;
+    void onConfirm({
+      newText: text,
+      ...(restoreFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
+    }).then(afterOutcome);
+  };
+
+  const restoreOnly = () => {
+    if (!canRestoreOnly) return;
+    void onRestoreFilesOnly(plan?.planHash).then(afterOutcome);
+  };
+
+  const cancel = () => {
+    if (busy) return;
+    onCancel();
+    if (returnFocus?.isConnected) returnFocus.focus();
+  };
+
+  return (
+    <div
+      data-user-message-editor=""
+      className="flex w-full max-w-[80%] flex-col gap-2 rounded-2xl border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3 pt-2.5 pb-2 focus-within:border-ring"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || isImeComposingEvent(event.nativeEvent)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      }}
+    >
+      <textarea
+        ref={(element) => {
+          if (!element || focusedRef.current) return;
+          focusedRef.current = true;
+          element.focus();
+          element.setSelectionRange(element.value.length, element.value.length);
+        }}
+        aria-label={tr("editFromHere.editorLabel")}
+        placeholder={tr("rollback.branch.promptPlaceholder")}
+        rows={2}
+        disabled={busy}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
+          if (isImeComposingEvent(event.nativeEvent)) return;
+          event.preventDefault();
+          send();
+        }}
+        className="field-sizing-content max-h-72 min-h-12 w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+      />
+      {canRestoreFiles ? (
+        <div className="flex flex-col gap-2 border-t border-[var(--goat2-overlay-divider)] pt-2">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none">
+            <Checkbox
+              data-restore-files-toggle=""
+              checked={restoreFiles}
+              disabled={busy}
+              onCheckedChange={(checked) => toggleRestoreFiles(checked === true)}
+            />
+            <span>{tr("editFromHere.restoreFilesToggle")}</span>
+          </label>
+          {restoreFiles && preview !== null ? (
+            <CheckpointRestorePreview preview={preview} stale={stale} onRetry={() => loadPreview(false)} />
+          ) : null}
+        </div>
+      ) : checkpointPending === "checking" || checkpointPending === "error" ? (
+        <p data-user-message-editor-checkpoints={checkpointPending} className="border-t border-[var(--goat2-overlay-divider)] pt-2 text-xs text-muted-foreground">
+          {tr(checkpointPending === "error" ? "rollback.checkpoints.failed" : "rollback.checkpoints.checking")}
+        </p>
+      ) : null}
+      {isWorking ? (
+        <p role="alert" className="text-xs text-foreground">{tr("rollback.warning.activeTurnDescription")}</p>
+      ) : (
+        <p className="text-2xs text-muted-foreground">{tr("rollback.branch.sideEffectsNotice")}</p>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          {canRestoreFiles ? (
+            <Button type="button" size="xs" variant="ghost-muted" data-restore-files-only="" disabled={!canRestoreOnly} onClick={restoreOnly}>
+              <RotateCcwIcon className="size-3" />
+              {tr("editFromHere.restoreFilesOnly")}
+            </Button>
+          ) : null}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button type="button" size="xs" variant="ghost" disabled={busy} data-user-message-cancel="" onClick={cancel}>
+            {tr("rollback.dialog.cancel")}
+          </Button>
+          <Button type="button" size="xs" variant="default" disabled={!canSend} data-user-message-resend="" onClick={send}>
+            {busy ? tr("rollback.branch.sending") : tr(restoreFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
