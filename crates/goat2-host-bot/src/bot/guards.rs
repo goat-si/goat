@@ -722,6 +722,17 @@ enum Committed {
 /// (unbind) and a run's end take, so a line never goes out for a run the message already left:
 /// it is written either before the unbind (true then) or not at all.
 fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: String) -> Committed {
+    // RunStarted precedes bind. During that window the active run may be this input's own.
+    let blocker = if p.run.is_none() {
+        host.store().fold(&p.thread).and_then(|fold| {
+            fold.active_run_id.filter(|_| {
+                !fold.active_run_input_ids.contains(input)
+                    && fold.queued_inputs.iter().any(|q| &q.input_id == input)
+            })
+        })
+    } else {
+        None
+    };
     let mut guards = host
         .bot_services()
         .guards
@@ -744,12 +755,12 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
     // Decided under the thread's publication order: a cancel appended first has been published
     // (and noted) by then, so the line never follows the cancel in the log.
     let mut cancelled = false;
-    let mut idle = false;
+    let mut stale = false;
     let appended = host.append_decided(&p.thread, |card| {
         cancelled = is_cancelled(host, input);
         // Decide against the same card the line will land on, even if a run just ended.
-        idle = p.run.is_none() && card.active_run_id.is_none();
-        if cancelled || idle {
+        stale = p.run.is_none() && (blocker.is_none() || blocker != card.active_run_id);
+        if cancelled || stale {
             Vec::new()
         } else {
             vec![event.clone()]
@@ -760,7 +771,7 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         return Committed::Cancelled;
     }
     match appended {
-        Ok(None) if idle => return Committed::Stale,
+        Ok(None) if stale => return Committed::Stale,
         Ok(Some(_)) => {}
         Ok(None) => {
             tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, "bot receipt not written: thread missing");

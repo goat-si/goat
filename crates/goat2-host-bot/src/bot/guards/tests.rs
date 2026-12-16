@@ -941,13 +941,16 @@ async fn stranded_input_does_not_get_queued_fallback() {
             queued(&first),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: RunId::new("other-run"),
-                input_ids: vec![first],
+                input_ids: vec![first.clone()],
                 generation: 1,
                 engine_ref: None,
             }),
         ],
     )
     .unwrap();
+    queued_guard(&host, &thread, &first);
+    assert!(matches!(check(&host, &first).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
     assert!(matches!(check(&host, &input).await, Checked::Done));
     assert!(
         host_lines(&host, &thread)

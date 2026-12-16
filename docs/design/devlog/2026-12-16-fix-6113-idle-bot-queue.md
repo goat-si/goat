@@ -44,3 +44,5 @@ The first combined bot suite had 305 passes and two failures in the three-voter 
 The local gate covers the four affected library suites, the host admission, bot runtime, provider switch and queue/receipt integration tests, workspace formatting, affected-crate Clippy with warnings denied, pnpm ratchets and the added-line discipline check. This checkout provides `scripts/check-discipline.ts`. Verification results are attached to the PR for its exact head.
 
 NOT RUN: live customer data reproduction, Windows smoke or mobile UI. The regressions use isolated hosts and fake engines.
+
+The first full `bot_runtime` run also reproduced the misleading line during a slow start, including the Korean case. At `6dd28c9977`, `crates/goat2-host-core/src/core/actor/begin_run.rs:142-150,339` writes RunStarted before binding the receipt guard. That run already carries the input. Checking only for an active run mistook it for a blocker. The guard now requires a queued input outside the active run's batch and rechecks the same blocker at publication. The regression holds the binding gap open explicitly.
