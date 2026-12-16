@@ -757,8 +757,14 @@ describe("ThreadQueueControl GOAT 2 queued input projection", () => {
       await view.render();
       const sendNow = [...view.container.querySelectorAll("button")].find((button) => button.textContent === "지금 보내기");
       expect(sendNow).toBeDefined();
-      await act(async () => sendNow?.click());
+      let finish!: (value: { _tag: "Success"; value: object }) => void;
+      mocks.resumeSpy.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      await act(async () => { sendNow?.click(); sendNow?.click(); });
+      expect(sendNow?.disabled).toBe(true);
       expect(mocks.resumeSpy).toHaveBeenCalledWith({ environmentId: ENV, threadId: THREAD, input: { threadId: THREAD, runId: "in-held-1" } });
+      expect(mocks.resumeSpy).toHaveBeenCalledTimes(1);
+      await act(async () => finish({ _tag: "Success", value: {} }));
+      expect(sendNow?.disabled).toBe(false);
       mocks.resumeSpy.mockClear();
       expect(view.container.textContent).toContain("Queue paused");
       const resumeButton = [...view.container.querySelectorAll("button")].find(

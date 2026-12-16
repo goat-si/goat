@@ -1,8 +1,5 @@
 // @vitest-environment jsdom
 
-// Part 9 done-condition 10 on the phone: a bot switched to another provider while its turn runs keeps that turn (the
-// host defers the switch to the next turn); the chat says so above the message box and offers Switch now, which stops
-// the running turn so the switch applies at once. Red-first: written before GoatBotScreen showed the line.
 import "./goatBotScreenTestHarness";
 import type { BotProfile } from "@goat2/contracts";
 import { act } from "react";
@@ -12,17 +9,14 @@ vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => und
 
 import {
   composer,
-  models,
   render,
   screenSession,
   setupComposer,
   setupTaskNavigation,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
+import { GoatBotQueuedSendNow } from "./GoatBotQueuedSendNow";
 
-const commands = vi.hoisted(() => ({
-  calls: [] as Array<unknown>,
-}));
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => true,
@@ -57,35 +51,73 @@ function botThread(status: "running" | "idle" | "queued", instanceId: string) {
   } as never;
 }
 
-const stopTurn = async (target: unknown) => {
-  commands.calls.push(target);
-};
-const line = (c: HTMLElement) =>
-  c.querySelector<HTMLElement>('[data-testid="goat-bot-deferred-switch"]');
-
 beforeEach(() => {
   setupTaskNavigation();
   setupComposer();
-  commands.calls = [];
   screenSession.environmentId = "env";
   screenSession.threadId = "scout-thread";
-  models.member = {
-    label: "Claude Sonnet 4.6",
-    accessibilityLabel: "Scout model: Claude Sonnet 4.6",
-    title: "Scout's model",
-    canChange: true,
-    items: [],
-    select: vi.fn(),
-    next: {
-      selection: { instanceId: "claudeAgent", model: "claude-sonnet-4-6" },
-      providerLabel: "Claude",
-    },
-  };
+});
+
+it("does not carry an in-flight failure or busy state to a different target", async () => {
+  vi.useFakeTimers();
+  let reject!: (error: Error) => void;
+  const send = vi.fn(
+    () =>
+      new Promise((_resolve, fail) => {
+        reject = fail;
+      }),
+  );
+  const notice = (threadId: string) => (
+    <GoatBotQueuedSendNow
+      environmentId={"env" as never}
+      threadId={threadId}
+      shell={botThread("queued", "codex")}
+      onSendNow={send}
+      maySend
+    />
+  );
+  const view = await render(notice("first"));
+  await act(async () => vi.advanceTimersByTime(1500));
+  await act(async () => view.container.querySelector("button")?.click());
+  await view.rerender(notice("second"));
+  await act(async () => vi.advanceTimersByTime(1500));
+  expect(view.container.querySelector("button")?.disabled).toBe(false);
+  await act(async () => reject(new Error("old failure")));
+  expect(view.container.textContent).toContain("Waiting in the queue");
+  await view.unmount();
+  vi.useRealTimers();
+});
+
+it.each(["running", "idle"] as const)("does not offer Send now when %s", async (status) => {
+  vi.useFakeTimers();
+  screenSession.chatShell = botThread(status, "codex");
+  const view = await render(<GoatBotScreen visible member={scout} onSendQueuedNow={vi.fn()} />);
+  await act(async () => vi.advanceTimersByTime(1500));
+  expect(view.container.querySelector('[data-testid="goat-bot-queued-send-now"]')).toBeNull();
+  await view.unmount();
+  vi.useRealTimers();
+});
+
+it("does not offer Send now while a queued shell has an active run", async () => {
+  vi.useFakeTimers();
+  const shell = { runtime: { status: "queued", activeRunId: "run-1" } } as never;
+  const view = await render(
+    <GoatBotQueuedSendNow
+      environmentId={"env" as never}
+      threadId="thread"
+      shell={shell}
+      onSendNow={vi.fn()}
+      maySend
+    />,
+  );
+  await act(async () => vi.advanceTimersByTime(1500));
+  expect(view.container.querySelector('[data-testid="goat-bot-queued-send-now"]')).toBeNull();
+  await view.unmount();
+  vi.useRealTimers();
 });
 
 afterEach(() => {
   screenSession.chatShell = null;
-  models.member = null;
   screenSession.environmentId = null;
   screenSession.threadId = null;
 });

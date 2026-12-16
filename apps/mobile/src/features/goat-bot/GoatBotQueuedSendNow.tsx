@@ -10,13 +10,19 @@ export type SendQueuedBotMessage = (target: {
 }) => Promise<unknown> | void;
 export const QUEUED_SEND_NOW_GRACE_MS = 1500;
 
-export function GoatBotQueuedSendNow(props: {
+type Props = {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: string | null;
   readonly shell: BotThreadShellLike | null;
   readonly onSendNow: SendQueuedBotMessage | null;
   readonly maySend: boolean;
-}) {
+};
+
+export function GoatBotQueuedSendNow(props: Props) {
+  return <QueuedSendNow key={JSON.stringify([props.environmentId, props.threadId])} {...props} />;
+}
+
+function QueuedSendNow(props: Props) {
   const gt = useSafeGT();
   const waiting = props.shell?.runtime?.status === "queued" && !props.shell.runtime.activeRunId;
   const [ready, setReady] = useState(false);
@@ -66,7 +72,7 @@ export function GoatBotQueuedSendNow(props: {
     <View
       testID="goat-bot-queued-send-now"
       accessibilityLiveRegion="polite"
-      className="min-h-[44px] flex-row flex-wrap items-center gap-1.5 rounded-lg border border-border bg-subtle px-2.5 py-1"
+      className="min-h-12 flex-row flex-wrap items-center gap-1.5 rounded-lg border border-border bg-subtle px-2.5 py-1"
     >
       <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
         {failed ? gt("Could not send the queued message") : gt("Waiting in the queue")}
@@ -86,7 +92,7 @@ export function GoatBotQueuedSendNow(props: {
             accessibilityState={{ disabled: busy, busy }}
             disabled={busy}
             onPress={() => void send()}
-            className="min-h-[44px] justify-center px-1 active:opacity-70"
+            className="min-h-12 min-w-12 justify-center px-1 active:opacity-70"
           >
             <Text className="text-xs font-medium text-foreground">{gt("Send now")}</Text>
           </Pressable>
