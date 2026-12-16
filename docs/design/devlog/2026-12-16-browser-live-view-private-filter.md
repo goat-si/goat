@@ -8,8 +8,8 @@ Owner direction: lower the private-content filter a lot so the owner can sign in
 
 Done means: every authenticated owner viewer (local Desktop/Web, a Desktop/Web on another of the owner's machines, the
 owner's paired phones) sees sign-in pages, portals, cross-origin frames, heavy pages and pages an agent filled as they
-are, without the page being paused, on both browser backends (headless Chromium in Rust, Desktop Electron); the owner's
-phone can also take control of the browser tab and type. Every agent capture path (`screenshot`, `observe`, `read_page`,
+are, without the page being paused, on both browser backends (headless Chromium in Rust, Desktop Electron). Every agent
+capture path (`screenshot`, `observe`, `read_page`,
 `evaluate`, `fetch`, `pdf`, delivery sessions, `fill_*` fences) stays as strict as before, and no agent can reach
 `live_frame`.
 
@@ -54,9 +54,9 @@ that runs the thread (reported screenshot; Desktop refusal paths inferred from c
    조작할수 있어야됨"), which overrides review round 1's P1 (send unredacted frames only to viewers who may take control;
    GOAT 1 withheld private frames from non-controllers). A round-2 implementation of that split (an opt-in `unredacted`
    flag and a relay capability) was dropped before push.
-2. Paired phones' default live-view mode now includes browser takeover and input (`live_view_control`); desktop
-   (computer use) frames and control stay opt-in (`GOAT2_MOBILE_LIVE_VIEW=full`), URL navigation stays off for paired
-   phones (Rule 6), and control still needs `orchestration:operate` and remote live access allowing control.
+2. Phone takeover and the default `MobileLiveView` mode (`ws/phone_live_view.rs`) belong to a companion lane
+   (coordinator scope split, 2026-12-16); this change does not touch them. Phones in any mode that admits browser
+   frames get the same unredacted frames as every other owner viewer.
 3. Agent capture stays untouched: `masked_viewport_png_with_dpr`, `captureRedactedPng`, `CaptureRedaction.ts`,
    `RecordingRedaction.ts`, the secret fence and the idle poster are unchanged.
 4. `PreviewFrameNoPicture::Private` and the worker mapping stay wire-compatible for older desktops; the new backends no
@@ -71,8 +71,6 @@ that runs the thread (reported screenshot; Desktop refusal paths inferred from c
 
 - `goat2-host-screen`: `direct_cdp/ops_live.rs` `live_frame` = `Page.captureScreenshot` -> `encode_live_jpeg`;
   `screen/live_frames.rs` docs; tests for `tab_batch` steps (round 1 P3).
-- `goat2-host-ws`: `ws/phone_live_view.rs` `MobileLiveView::BrowserView` admits browser take/release/input and
-  advertises `live_view_control`.
 - `goat2-contracts`: `ScreenTabRequest::LiveFrame` doc only (generated schema description).
 - Desktop: new `preview/LiveFrameCapture.ts` (`captureLiveJpeg` in `Manager.ts`); `AutomationActions.captureLiveFrame`
   uses it without the fence.
@@ -86,8 +84,6 @@ Red first (new tests against the baseline code, then the fix):
   `a_person_signs_in_while_live_frames_stream` failed (`Rgb([128, 128, 128])`).
 - Desktop `LiveFrameCapture.test.ts`, `ScreenLiveFrame.test.ts` and `PopupScreenshot.test.ts` failed with the baseline
   `AutomationActions.ts` and `Manager.ts` (`redaction_refused`, `devtools_open`, CaptureRedaction calls).
-- `goat2-host` `browser_live_view_phone` (default-mode phone watches, takes control, types ASCII and Korean; desktop
-  control refused): failed with the baseline `phone_live_view.rs` (`live_view_control` missing from the hello capabilities), passes now.
 
 Review round 2 P2: `LiveFrameCapture.test.ts` "does not start a frame queued past its deadline, and gives back a wake
 that answers late" failed with the round-1 `LiveFrameCapture.ts` and passes now.
@@ -103,7 +99,7 @@ screenshot masked; real Electron 45 `capturePage` + `encodeLiveJpeg` on naver.co
 Gates: listed with results in the PR body.
 
 NOT RUN: an end-to-end GOAT Desktop build driving the right-panel Browser against a second machine (the reported setup),
-and a phone simulator run (`apps/mobile` is unchanged; the host now advertises the capability the app already uses).
+and a phone simulator run (`apps/mobile` is unchanged).
 FAILED (not caused by this change): `cargo test -p goat2-host-screen --lib resolve_thread_upload_roots_allows` fails on
 this machine (`upload_guard_tests.rs:237`, `expected ".../home/projects/demo/input.csv" to be uploadable`); this change does
 not touch `screen/upload_guard*`, and the rest of `cargo test -p goat2-host-screen` passes with it skipped.
