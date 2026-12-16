@@ -676,7 +676,7 @@ impl PhoneSpeechServer {
                 || self.gate.closed.receiver_count() != 0
                 || self.phones.rows().iter().any(|p| p.connected)
             {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await

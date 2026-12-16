@@ -1,0 +1,71 @@
+# Live v2 transport
+
+Base `6a01df57431cafa9908ceaa6bd498a211e43f74f`, implementation
+`398260e1562b6370770176119a3b1256d05fad57`. PR 2 consumes the PR 1 contracts.
+Host port implementation and application media ownership remain with PRs 3–5.
+
+## Negotiation and trust
+
+- Both speech routers expose `GET /api/speech/live/v2/capabilities`,
+  `POST /api/speech/live/v2/sessions` and `/ws/speech/live/v2/{session_id}`.
+  Discovery lists ready media only. Start resolves the target, then intersects
+  permissions with the selected adapter. Without a port all action features
+  remain off. A change in granted features requires a new negotiation.
+- `crates/goat2-host-speech/src/speech/realtime/http.rs` binds local UI bearer
+  and origin-bound UI tickets to the UI subject. On Pen, the subject binds
+  device ID and Noise key. The grant watcher in
+  `crates/goat2-host-ws/src/ws/phone_live_voice.rs` starts at POST. Remote
+  audio skips the local capture lock. Both versions reserve one of four slots
+  before negotiation. Their session maps are separate.
+- `realtime/v2.rs` owns the actor, admission lifetime and bounded concurrent
+  port calls. The port rechecks permissions and owns durable job semantics.
+  Scope switches invalidate pending actions and observations. A closed
+  subscription ends the call. No transcript automatically executes a job.
+  Playback feedback is elapsed audio only. No character alignment is inferred.
+- `realtime/events.rs` and `realtime/playout.rs` preserve first sequence,
+  complete snapshot text, keyed corrections and interrupted generations.
+  `realtime/ws.rs` refreshes on lag, checks current generation before binary
+  sends and runs local VAD and STT outside the socket loop. There is no
+  five-minute host timer. Per-epoch identity limits and queue bounds still apply.
+
+## Provider boundaries
+
+- `crates/goat2-engine-codex/src/realtime/items.rs` locks one transcript
+  family. The bridge retains startup events and reports overflow. The
+  appendSpeech RPC caches method absence. A successful RPC does not establish
+  that a user heard a notice. Notices remain in the snapshot.
+- OpenAI uses the host SDP broker. PR 1 only accepts completed structured
+  tool proposals. The data-channel owner assembles arguments, sends cancel
+  and output clear, and owns any data-channel reply. The host deduplicates
+  call IDs, binds the target and publishes work from the action port. There
+  is no outbound call-ID result frame. A client cannot infer acceptance
+  from forwarding a proposal.
+- Gemini requires explicit `GEMINI_API_KEY` and `GEMINI_LIVE_MODEL`. The key
+  stays in a sensitive header on the fixed Google HTTPS upgrade. The host
+  uses WebSocket framing after validating the upgrade. Send binary mono
+  little-endian PCM16 at 16 kHz. The answer advertises the 24 kHz return
+  stream. The output generation is announced before its binary frames.
+  Clients flush on cut. Tool responses report acceptance only from a receipt.
+- To disable individual v2 offers, set `GOAT2_LIVE_DISABLED_TRANSPORTS` to
+  comma-separated wire names on the host. Revert the slice together to
+  roll back the shared admission pool and Codex changes.
+
+## Evidence
+
+Initial unauthenticated v2 discovery returned 404 instead of 401. The new
+loopback tests observe 401, authenticated discovery, single attachment, epoch
+and revision checks, and a coded end. A fake action pending for 30 seconds
+of Tokio time allowed a caption and another tool proposal through. Replaying
+the first call ID gave two invocations total for two distinct calls. Other
+tests inspect queued PCM across a cut and a pre-attach Codex final.
+
+During implementation the Codex realtime suite passed 13 tests, the speech
+suite passed 141 and the phone filter passed 74. Two additional loopback
+cases then passed in the 14-test v2 subset. Ratchets first flagged file size
+and four production unwraps. Splitting HTTP, WS and the actor and handling
+bounds cleared those checks. The discipline check identified fixed-delay
+polling in the new teardown assertion. It now yields until observable release.
+The PR records final-head commands and review.
+
+NOT RUN: credentialed calls, physical audio latency, native clients, cross-OS
+and release CI. Local fixtures exercise protocol behavior and isolation.
