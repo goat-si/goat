@@ -35,3 +35,26 @@ Observed before the respective fixes on 2026-12-16
 - The injected Windows lookup returned no launch for a POSIX shim and dead npm wrapper followed by a working npm pair. The shared resolver subsequently passed all nine injected Windows shim cases.
 - The Codex stderr regression returned only the Node version. The host discovery regression selected a nonzero Cursor banner over a later working install. Both failed in the focused Cargo run.
 - The isolated host discovery fixture selected the broken Pi wrapper over a later working copy. The post-change check runs both Cursor aliases and Pi, including stderr-only output.
+
+## Implementation and review
+
+The implementation landed locally in `a046293ae46262c787ebd935bdfe950d75ceafe3`. Follow-up `1caf1acbf1496caf92a078cb101d95c62a51019d` records the verified binary in the Cursor probe and keeps Grok diagnostics on the invocation path. OmO uses the SDK Pi profile. OMP is the local ACP preset. There is no separate host-providers crate in this tree.
+
+The implementation review found three P1 issues. A bare miss could re-enter an unsafe relative search, a Cursor version refusal could fall through, and successive OpenCode launches could receive the same credentials. The fix omits unsafe PATH entries from automatic selection, treats Cursor auth refusal as terminal and isolates OpenCode version checks when there are multiple candidates. Each owned server attempt gets a new generated password. A configured password, credential-bearing environment, config override or argument value pins the launch after a process has run. No change to update ownership or retry policy.
+
+The Codex fork regression failed with a closed connection during initialize before the change. The new test verifies the working child sees exactly one fork request. The bare-miss regression failed with the original program name returned for a relative-only PATH. The shared resolver now returns no candidate in that POSIX case.
+
+## Verification
+
+The first combined run encountered an existing Grok sign-in FIFO timeout hang, a Pi fake child missing its 500 ms deadline and missing or superseded Rust artifacts in the documentation-test phase during competing builds. The two library suites passed serially (759 ACP and 165 SDK). The final verification uses one Cargo job at a time. No assertions, ratchet ceilings or ignore attributes were relaxed.
+
+Observed on code commit `1caf1acbf1496caf92a078cb101d95c62a51019d`, macOS, 2026-12-16. The package list for both Cargo commands is `-p goat2-engine-api -p goat2-engine-acp -p goat2-engine-claude -p goat2-engine-codex -p goat2-engine-cursor -p goat2-engine-opencode -p goat2-engine-sdk -p goat2-host-engines`.
+
+- `scripts/disk-preflight.sh` passed before builds. The debug dependency directory contained zero dSYM bundles.
+- `cargo test --locked --no-fail-fast <packages> -- --test-threads=1` exited 0. Across 130 top-level target summaries, including the eight doc-test invocations, 3,179 passed, 0 failed and 9 were ignored. The count excludes nested filtered child summaries. Both earlier timeout cases passed in this run.
+- `cargo clippy --locked <packages> --all-targets -- -D warnings` exited 0.
+- `cargo fmt --all --check`, `pnpm check:ratchets` and `git diff --check` exited 0. `node scripts/check-discipline.ts 413e24d5c4 HEAD` reported zero findings. The checker in this tree is TypeScript.
+- NOT RUN: execution on native Windows or Linux. The Windows lookup and launcher tests use injected files on macOS.
+- NOT RUN: the nine ignored real-provider checks for Claude, Codex and OpenCode. No live sign-in, paid turn or package repair was attempted.
+
+Rollback is a revert of the change. It requires no settings or data migration.
