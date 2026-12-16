@@ -744,9 +744,12 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
     // Decided under the thread's publication order: a cancel appended first has been published
     // (and noted) by then, so the line never follows the cancel in the log.
     let mut cancelled = false;
-    let appended = host.append_decided(&p.thread, |_| {
+    let mut idle = false;
+    let appended = host.append_decided(&p.thread, |card| {
         cancelled = is_cancelled(host, input);
-        if cancelled {
+        // Decide against the same card the line will land on, even if a run just ended.
+        idle = p.run.is_none() && card.active_run_id.is_none();
+        if cancelled || idle {
             Vec::new()
         } else {
             vec![event.clone()]
@@ -757,6 +760,7 @@ fn commit(host: &Host, p: &Pending, input: &InputId, source: Source, text: Strin
         return Committed::Cancelled;
     }
     match appended {
+        Ok(None) if idle => return Committed::Stale,
         Ok(Some(_)) => {}
         Ok(None) => {
             tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, "bot receipt not written: thread missing");
@@ -801,14 +805,6 @@ async fn check(host: &Host, input: &InputId) -> Checked {
     if p.receipt.is_some() {
         return Checked::Done;
     }
-    // #6113: "after the one before it" is false when no run is active; the fixed line still applies.
-    if p.run.is_none()
-        && host
-            .runtime_of(&p.thread)
-            .is_none_or(|rt| rt.active_run.is_none())
-    {
-        return Checked::Later;
-    }
     match p.lang.progress_line(&progress(host, &p)) {
         Some(text) => match commit(host, &p, input, Source::Fallback, text) {
             Committed::Written | Committed::Cancelled => Checked::Done,
@@ -830,7 +826,7 @@ async fn fixed(host: &Host, input: &InputId) {
             let fence = host.fence_lock(&p.thread);
             let _fenced = fence.lock().await;
             match pending_of(host, input) {
-                Some(p) if p.receipt.is_none() => {
+                Some(p) if p.receipt.is_none() && p.run.is_some() => {
                     match commit(
                         host,
                         &p,

@@ -344,9 +344,11 @@ impl Actor {
                         return;
                     }
                     // #6113: retry stranded inputs; maybe_start preserves all other holds.
-                    let stranded = !self.held && !self.pending().is_empty();
-                    if self.stranded.due(self.id.as_str(), stranded) {
+                    if !self.held && self.stranded.due(self.host.store().fold(&self.id)) {
                         self.maybe_start();
+                        if matches!(self.phase, Phase::WaitingPermit) {
+                            self.stranded.attempted(self.id.as_str());
+                        }
                     }
                     if matches!(self.phase, Phase::Idle) && self.session.is_some() {
                         self.prune_ended_subagents();

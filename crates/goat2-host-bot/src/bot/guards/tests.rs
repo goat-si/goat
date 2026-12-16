@@ -924,7 +924,26 @@ async fn stranded_input_does_not_get_queued_fallback() {
     queued_guard(&host, &thread, &input);
     assert!(matches!(check(&host, &input).await, Checked::Later));
     assert!(host_lines(&host, &thread).is_empty());
+    fixed(&host, &input).await;
+    assert!(host_lines(&host, &thread).is_empty());
+    // A stale runtime row must not win over the durable run end.
     host.runtime_update(&thread, |rt| rt.active_run = Some(RunId::new("other-run")));
+    assert!(matches!(check(&host, &input).await, Checked::Later));
+    assert!(host_lines(&host, &thread).is_empty());
+    let first = InputId::new("first");
+    host.append(
+        &thread,
+        vec![
+            queued(&first),
+            LogEvent::RunStarted(goat2_contracts::RunStarted {
+                run_id: RunId::new("other-run"),
+                input_ids: vec![first],
+                generation: 1,
+                engine_ref: None,
+            }),
+        ],
+    )
+    .unwrap();
     assert!(matches!(check(&host, &input).await, Checked::Done));
     assert!(
         host_lines(&host, &thread)

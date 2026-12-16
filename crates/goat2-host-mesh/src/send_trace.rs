@@ -12,7 +12,6 @@ struct Trace {
     request_digest: String,
     started: Instant,
     stages: Mutex<Vec<(&'static str, u64)>>,
-    rejection: Mutex<Option<(String, String)>>,
     lock_holder: Mutex<Option<&'static str>>,
     slow_lock_holder: Mutex<Option<(&'static str, u64)>>,
 }
@@ -29,7 +28,6 @@ impl SendTrace {
             request_digest: format!("{:x}", Sha256::digest(id.as_bytes())),
             started: Instant::now(),
             stages: Mutex::new(Vec::new()),
-            rejection: Mutex::new(None),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
         })))
@@ -44,35 +42,14 @@ impl SendTrace {
             .push((stage, elapsed));
     }
 
-    /// Records only bounded wire identifiers, never the refusal message.
-    pub fn reject(&self, code: &str, reason: &str) {
-        fn sanitize(value: &str) -> String {
-            value
-                .chars()
-                .filter(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '.' | '-')
-                })
-                .take(64)
-                .collect()
+    fn finish(
+        &self,
+        diagnostics: Option<&HostDiagnostics>,
+        error: Option<&goat2_contracts::CommandError>,
+    ) {
+        if error.is_some() {
+            self.mark("command_rejected");
         }
-        self.mark("command_rejected");
-        *self
-            .0
-            .rejection
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((sanitize(code), sanitize(reason)));
-    }
-
-    /// Record the wire code and reason from a command error, without its message.
-    pub fn reject_error(&self, error: &goat2_contracts::CommandError) {
-        match serde_json::to_string(&error.code) {
-            Ok(code) => self.reject(&code, &error.reason),
-            Err(error) => tracing::error!(%error, "could not serialize command rejection code"),
-        }
-    }
-
-    pub fn finish(&self, diagnostics: Option<&HostDiagnostics>) {
         self.mark("command_done");
         if let Some(diagnostics) = diagnostics {
             let elapsed = self.0.started.elapsed();
@@ -88,19 +65,46 @@ impl SendTrace {
                 "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
                 "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
             });
-            if let Some((code, reason)) = &*self
-                .0
-                .rejection
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-            {
-                fields["rejectCode"] = code.clone().into();
-                fields["rejectReason"] = reason.clone().into();
+            if let Some(error) = error {
+                fields["rejectCode"] = serde_json::json!(error.code);
+                // Peers may return free-form reasons. Keep only known send failures.
+                fields["rejectReason"] = match error.reason.as_str() {
+                    "brain_fenced"
+                    | "not_available"
+                    | "unknown_outcome"
+                    | "not_allowed"
+                    | "not_queued"
+                    | "steer_refused"
+                    | "invalid_request"
+                    | "invalid_params"
+                    | "payload_too_large"
+                    | "idempotency_conflict"
+                    | "thread_not_found"
+                    | "bot_not_found"
+                    | "thread_running"
+                    | "resend_held"
+                    | "internal"
+                    | "attachment_not_uploaded"
+                    | "model_unavailable"
+                    | "provider_not_found"
+                    | "driver_unavailable"
+                    | "runtime_mode_escalation_denied"
+                    | "capability_denied"
+                    | "workspace_not_responding" => error.reason.as_str(),
+                    _ => "unknown",
+                }
+                .into();
             }
             diagnostics
                 .host_log()
                 .record(level, "send_path", "send_input timing", Some(fields));
         }
+    }
+}
+
+pub fn finish_command(diagnostics: Option<&HostDiagnostics>, reply: &goat2_host_api::CommandReply) {
+    if let Some(trace) = current() {
+        trace.finish(diagnostics, reply.as_ref().err());
     }
 }
 
@@ -142,17 +146,16 @@ mod tests {
         let fast = SendTrace::new("abcdefgh-1-abc123".into()).unwrap();
         fast.mark("frame_decoded");
         fast.mark("mailbox_enqueue_attempt");
-        fast.finish(Some(&diagnostics));
+        fast.finish(Some(&diagnostics), None);
         let slow = SendTrace(Arc::new(Trace {
             request_digest: "digest".into(),
             started: Instant::now() - Duration::from_millis(600),
             stages: Mutex::new(Vec::new()),
-            rejection: Mutex::new(None),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
         }));
         slow.mark("frame_decoded");
-        slow.finish(Some(&diagnostics));
+        slow.finish(Some(&diagnostics), None);
         let entries = diagnostics.host_log().recent(10, None, Some("send_path"));
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].level, HostLogLevel::Debug);
@@ -178,11 +181,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
         let trace = SendTrace::new("request".into()).unwrap();
-        trace.reject("unknown_outcome!", "brain_fenced SECRET");
-        trace.finish(Some(&diagnostics));
+        let error =
+            goat2_host_api::command_error(goat2_host_api::Reason::BrainFenced, "private reason");
+        trace.finish(Some(&diagnostics), Some(&error));
         let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
         let fields = entries[0].fields.as_ref().unwrap();
-        assert_eq!(fields["rejectCode"], "unknown_outcome");
+        assert_eq!(fields["rejectCode"], "failed_precondition");
         assert_eq!(fields["rejectReason"], "brain_fenced");
         assert_eq!(fields["stages"][0][0], "command_rejected");
     }
@@ -192,18 +196,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
         let trace = SendTrace::new("request".into()).unwrap();
-        trace.reject_error(&goat2_contracts::CommandError {
+        let error = goat2_contracts::CommandError {
             code: goat2_contracts::AgentSurfaceErrorCode::UnknownOutcome,
-            reason: "a".repeat(80),
+            reason: "private_key_123".into(),
             message: "private-message".into(),
             retryable: false,
             details: None,
-        });
-        trace.finish(Some(&diagnostics));
+        };
+        trace.finish(Some(&diagnostics), Some(&error));
         let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
         let fields = entries[0].fields.as_ref().unwrap();
         assert_eq!(fields["rejectCode"], "unknown_outcome");
-        assert_eq!(fields["rejectReason"], "a".repeat(64));
+        assert_eq!(fields["rejectReason"], "unknown");
+        assert!(!fields.to_string().contains("private_key_123"));
         assert!(!fields.to_string().contains("private-message"));
     }
 
@@ -234,7 +239,7 @@ mod tests {
                 slow_lock_holder(Some(("StopThread", 650)));
             })
             .await;
-        trace.finish(Some(&diagnostics));
+        trace.finish(Some(&diagnostics), None);
         let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
         let fields = entries[0].fields.as_ref().unwrap();
         assert_eq!(fields["commandLockHolderAtWait"], "StopThread");

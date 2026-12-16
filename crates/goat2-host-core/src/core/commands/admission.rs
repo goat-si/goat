@@ -468,11 +468,18 @@ pub(super) async fn locked_admission<'a>(
             });
         }
     }
-    // Poll these commands while holding admission so their actor message is enqueued in
-    // command order. Once the actor is waiting, other threads must not wait for it.
+    // Poll these commands under admission to preserve their ordering, then detach any wait.
     if matches!(
         frame,
-        Command::ChangeThread { .. } | Command::SendInput { .. }
+        Command::ChangeThread { .. }
+            | Command::SendInput { .. }
+            | Command::UpdateBot { .. }
+            | Command::ResetBotMemory { .. }
+            | Command::WriteBotNotes { .. }
+            | Command::BotChatTab { .. }
+            | Command::ArchiveBot { .. }
+            | Command::RestoreBot { .. }
+            | Command::DeleteBot { .. }
     ) && !is_remote_control(host, &frame)
     {
         return *hand_on(
@@ -752,48 +759,19 @@ pub(super) async fn locked_admission<'a>(
             // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
             let issue_mutation =
                 matches!(&frame, Command::IssueWrite { input, .. } if input.is_mutation());
+            let forge_write = crate::core::command_receipts::is_pr_write(&frame);
             let mut finish = FinishInFlight {
                 host,
                 key: &key,
                 answered,
                 issue_write: issue_mutation,
-                persist_unknown_on_drop: issue_mutation
-                    || matches!(
-                        &frame,
-                        Command::PullRequestRunAction { .. }
-                            // A dropped caller leaves the removal running under its lease (P5-09).
-                            | Command::CleanWorktreeBuildArtifacts { .. }
-                            | Command::PullRequestUpdate { .. }
-                            | Command::PullRequestComment { .. }
-                            | Command::PullRequestUpdateComment { .. }
-                            | Command::PullRequestSubmitReview { .. }
-                            | Command::PullRequestReplyThread { .. }
-                            | Command::PullRequestSetThreadResolution { .. }
-                            | Command::PullRequestSetReaction { .. }
-                            | Command::PullRequestSetFileViewed { .. }
-                            | Command::PullRequestRequestReviewers { .. }
-                            | Command::PullRequestSetLabels { .. }
-                            | Command::PullRequestSetMilestone { .. }
-                            | Command::PullRequestSetAssignees { .. }
-                    ),
+                persist_unknown_on_drop: forge_write
+                    || matches!(frame, Command::CleanWorktreeBuildArtifacts { .. }),
                 unknown_on_drop: remote_control
-                    || issue_mutation
+                    || forge_write
                     || matches!(
                         frame,
                         Command::GitRunAction { .. }
-                            | Command::PullRequestRunAction { .. }
-                            | Command::PullRequestUpdate { .. }
-                            | Command::PullRequestComment { .. }
-                            | Command::PullRequestUpdateComment { .. }
-                            | Command::PullRequestSubmitReview { .. }
-                            | Command::PullRequestReplyThread { .. }
-                            | Command::PullRequestSetThreadResolution { .. }
-                            | Command::PullRequestSetReaction { .. }
-                            | Command::PullRequestSetFileViewed { .. }
-                            | Command::PullRequestRequestReviewers { .. }
-                            | Command::PullRequestSetLabels { .. }
-                            | Command::PullRequestSetMilestone { .. }
-                            | Command::PullRequestSetAssignees { .. }
                             | Command::GitPull { .. }
                             | Command::GitCreateBranch { .. }
                             | Command::GitCheckoutBranch { .. }

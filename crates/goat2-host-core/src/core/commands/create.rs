@@ -75,15 +75,14 @@ where
     // brain deadline to the actor, which checks it when it takes the message and right before
     // its effect.
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
-    let (msg, receipt) = if host.is_bot_conversation(id) {
+    // A UI send acknowledges the actor's durable acceptance, not the end of its turn.
+    let msg = make(tx);
+    let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && host.is_bot_conversation(id) {
         let (done, receipt) = oneshot::channel();
         let outer = crate::bot::runtime::BotWrite::current(host);
-        (
-            Msg::BotReceipt(done, outer, Box::new(make(tx))),
-            Some(receipt),
-        )
+        (Msg::BotReceipt(done, outer, Box::new(msg)), Some(receipt))
     } else {
-        (make(tx), None)
+        (msg, None)
     };
     let msg = with_call_deadline(msg);
     if !host.enqueue_actor(id, msg) {

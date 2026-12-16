@@ -242,9 +242,6 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
                 }
                 _ => None,
             };
-            if let Some(trace) = &trace {
-                trace.mark("mailbox_dequeue");
-            }
             // `Actor::handle` is a `#[inline(never)]` dispatcher returning a boxed per-partition
             // future, so neither this loop task nor `tokio::spawn`'s caller stack ever holds the
             // combined debug state machine of every `Msg` arm.

@@ -16,6 +16,16 @@ pub(super) async fn execute(
     conn_alive: Option<&Arc<std::sync::atomic::AtomicBool>>,
     restrict_workspace: bool,
 ) -> Executed {
+    // Serialize same-bot changes before taking a Hub write, through its finish.
+    let _lifecycle = match &frame {
+        Command::UpdateBot { bot_id, .. }
+        | Command::ResetBotMemory { bot_id, .. }
+        | Command::WriteBotNotes { bot_id, .. }
+        | Command::BotChatTab { bot_id, .. } => {
+            Some(crate::bot::commands::lock_bot_lifecycle(bot_id).await)
+        }
+        _ => None,
+    };
     let part = execute_part(&frame);
     let protected = bot_writes::protected(host, &frame)?;
     let effect = execute_boxed(
