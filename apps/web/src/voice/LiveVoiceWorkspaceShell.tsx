@@ -17,6 +17,8 @@ export interface LiveVoiceWorkspaceShellProps {
   readonly activeBotName: string | null;
   readonly workspaceBlocked: boolean;
   readonly onOpenVoiceSettings?: (() => void) | undefined;
+  /** Opens a thread from a Live card. The call continues. */
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
 export function LiveVoiceWorkspaceShell(props: LiveVoiceWorkspaceShellProps) {

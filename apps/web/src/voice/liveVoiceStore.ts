@@ -3,22 +3,15 @@
 // and Canvas Orb completely out of the entry and first-frame route bundles until Live Voice is activated.
 import { useSyncExternalStore } from "react";
 import type {
+  LiveV2InputPhase,
+  LiveV2OutputPhase,
   LiveVoiceMode,
   LiveVoiceSessionState,
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import type { LiveVoicePendingToolConfirmation } from "./liveVoiceContext.ts";
+import type { LiveVoiceErrorCause } from "./liveVoiceRecovery.ts";
 import type { LiveVoicePresentation } from "./liveVoiceStateMachine.ts";
-
-export interface LiveVoiceCaption {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly turnId: number;
-  readonly final: boolean;
-  readonly timestampMs: number;
-}
 
 export interface LiveVoiceUiSnapshot {
   readonly scopeKey: string | null;
@@ -35,12 +28,35 @@ export interface LiveVoiceUiSnapshot {
   readonly activeThreadId: string | null;
   readonly activeBotId: string | null;
   readonly botName: string | null;
-  readonly preview: string;
-  readonly previewRole: "user" | "assistant" | null;
-  readonly captions: readonly LiveVoiceCaption[];
-  readonly pendingToolConfirmation: LiveVoicePendingToolConfirmation | null;
   readonly lastBargeInTurnId: number | null;
+  /** The raw message of a failure, shown under Details only. */
   readonly error: string | null;
+  /** Why the call failed; null while it runs. */
+  readonly errorCause: LiveVoiceErrorCause | null;
+  /** Counts the calls the person started; a reconnect or a target change keeps it. */
+  readonly callId: number;
+  /** The wire the session runs on. */
+  readonly protocol: 1 | 2;
+  /** Whether typed text can go into the live conversation. */
+  readonly canType: boolean;
+  /** Set when the call ended and its transcript stays on screen (state is "closed"). */
+  readonly endedAtMs: number | null;
+  readonly reconnecting: boolean;
+  readonly switching: boolean;
+  readonly interruptedAtMs: number | null;
+  readonly speakerMuted: boolean;
+  /** Wall-clock time at which the on-device capture limit ends the call, or null. */
+  readonly limitAtMs: number | null;
+  /** follow: the call looks at the thread the person opens. pinned: it stays on the chosen target. */
+  readonly targetMode: "follow" | "pinned";
+  /** A reply was interrupted and the transport has not shown where the next one begins. */
+  readonly replyPaused: boolean;
+  /** The v2 host's phase, when the session runs on the v2 wire. */
+  readonly phase: { readonly input: LiveV2InputPhase; readonly output: LiveV2OutputPhase } | null;
+  /** A recoverable problem the host reported; the call continues. */
+  readonly noticeCause: LiveVoiceErrorCause | null;
+  /** The dock shows the typed-input field instead of the controls. */
+  readonly typing: boolean;
 }
 
 export interface StartLiveVoiceInput {
@@ -51,6 +67,7 @@ export interface StartLiveVoiceInput {
   readonly botName?: string | undefined;
   readonly contextLabel?: string | undefined;
   readonly initialPresentation?: LiveVoicePresentation | undefined;
+  readonly targetMode?: "follow" | "pinned" | undefined;
 }
 
 export interface LiveVoiceShellContext {
@@ -84,7 +101,8 @@ export function isLiveVoiceSessionActive(snap: LiveVoiceUiSnapshot | null = live
 }
 
 function isLiveVoiceHostMounted(): boolean {
-  return liveSnapshot !== null && liveSnapshot.state !== "idle" && liveSnapshot.state !== "closed";
+  // An ended call (closed with endedAtMs) keeps its transcript on screen until the person closes it.
+  return liveSnapshot !== null && liveSnapshot.state !== "idle" && (liveSnapshot.state !== "closed" || liveSnapshot.endedAtMs !== null);
 }
 
 export function subscribeLiveVoiceSnapshot(listener: () => void): () => void {

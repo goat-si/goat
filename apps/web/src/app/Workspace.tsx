@@ -991,7 +991,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         />
       ) : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
-      <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
+      <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sharedSidebarWidth.probe}
       </V1Boundary>

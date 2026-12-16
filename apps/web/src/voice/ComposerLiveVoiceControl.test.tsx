@@ -6,12 +6,8 @@ import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "./useComposerLiveAction.ts";
 import { LiveVoiceOrbHost } from "./LiveVoiceOrbHost.tsx";
-import {
-  getLiveVoiceSnapshot,
-  resetLiveVoiceCapabilitiesForTest,
-  startLiveVoiceSession,
-  stopLiveVoiceSession,
-} from "./liveVoiceSession.ts";
+import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { getLiveVoiceSnapshot, startLiveVoiceSession, stopLiveVoiceSession } from "./liveVoiceSession.ts";
 import {
   DEFAULT_LIVE_VOICE_PREFERENCES,
   writeLiveVoicePreferences,
@@ -85,6 +81,7 @@ describe("Unified Live Voice composer action & persistent Orb", () => {
       wsUrl: "ws://127.0.0.1:47123/ws",
       token: "ui-token",
     };
+    FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);
   });
 
@@ -194,10 +191,13 @@ describe("Unified Live Voice composer action & persistent Orb", () => {
     await tick();
     await tick();
 
-    const orbStage = host.querySelector("[data-live-voice-orb-stage]");
-    expect(orbStage).not.toBeNull();
-    expect(orbStage?.getAttribute("data-live-voice-mode")).toBe("bot_live");
-    expect(orbStage?.textContent).toContain("Bot Live");
+    const panel = host.querySelector("[data-live-voice-panel]");
+    expect(panel).not.toBeNull();
+    expect(panel?.getAttribute("data-live-voice-mode")).toBe("bot_live");
+    // A side panel, not a dialog: nothing modal sits over the workspace.
+    expect(panel?.tagName).toBe("ASIDE");
+    expect(panel?.getAttribute("aria-modal")).toBeNull();
+    expect(host.querySelector("[data-live-voice-stop]")?.textContent).toContain("End");
     expect(getLiveVoiceSnapshot().turnId).toBe(1);
 
     // 3. Switching to another thread/draft keeps the Live session alive and morphs primary button to Send
@@ -214,8 +214,15 @@ describe("Unified Live Voice composer action & persistent Orb", () => {
     expect(getLiveVoiceSnapshot().sessionId).toBe("live-session-1");
     expect(host.querySelector("[data-composer-primary-action]")?.getAttribute("data-action-state")).toBe("send-ready");
 
-    // 4. Barge-in advances turnId monotonically
+    // 4. Stop speaking is offered only while there is a reply to stop, and advances turnId monotonically
     const bargeBtn = host.querySelector<HTMLButtonElement>("[data-live-voice-barge-in]");
+    expect(bargeBtn?.getAttribute("aria-disabled")).toBe("true");
+    act(() => bargeBtn?.click());
+    await tick();
+    expect(getLiveVoiceSnapshot().turnId).toBe(1);
+    act(() => FakeSocket.instances.at(-1)?.emit({ type: "state_changed", sessionId: "live-session-1", turnId: 1, state: "speaking" }));
+    await tick();
+    expect(bargeBtn?.getAttribute("aria-disabled")).toBe("false");
     act(() => bargeBtn?.click());
     await tick();
     expect(getLiveVoiceSnapshot().turnId).toBe(2);
@@ -325,7 +332,10 @@ describe("Live captions, barge-in audio and a dropped socket", () => {
   }
   const emit = async (socket: FakeSocket, event: object) => {
     act(() => socket.emit({ sessionId: "live-byos-1", ...event }));
-    await tick();
+    // The transcript commits to React at most every 50 ms.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
   };
   const captions = () => host.querySelector("[data-live-voice-captions]")?.textContent ?? "";
 
@@ -359,6 +369,13 @@ describe("Live captions, barge-in audio and a dropped socket", () => {
     act(() => socket.onclose?.());
     await tick();
     expect(captions()).toContain("What failed in CI?");
+    // One automatic reconnect on the same target; the call was never idle in between.
+    expect(getLiveVoiceSnapshot().state).not.toBe("idle");
+    expect(FakeSocket.instances.length).toBe(2);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(host.querySelector("[data-live-marker='reconnected']")).not.toBeNull();
   });
 });
 

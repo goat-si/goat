@@ -1,15 +1,16 @@
-// Workspace-level Live Voice coordinator & lazy Orb host mount.
-// Lives in Workspace.tsx (outside per-thread/per-bot composers) so Live Voice calls persist
-// across thread/bot/tab navigation, auto-stop when the workspace is blocked, and stay fed with
-// bounded active-thread context updates — with zero React `useEffect` hooks and stable mount refs.
+// Workspace-level Live Voice coordinator & lazy Live host mount.
+// Lives in Workspace.tsx (outside per-thread/per-bot composers) so a Live call persists across thread/bot/tab
+// navigation, auto-stops when the workspace is blocked, and stays fed with bounded context updates of the
+// thread it is bound to, with zero React useEffect hooks and stable mount refs.
 import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
-import { buildLiveVoiceContextDelta } from "./liveVoiceContext.ts";
+import { buildLiveVoiceContextDelta, redactVoiceContextText } from "./liveVoiceContext.ts";
 import {
-  enqueueLiveVoiceWorkNotice,
+  followLiveVoiceThread,
   getLiveVoiceSnapshot,
   isLiveVoiceSessionActive,
+  noteLiveVoiceThreadFinished,
   pushLiveVoiceContextUpdate,
   registerLiveVoiceWorkspaceBridge,
   stopLiveVoiceSession,
@@ -25,6 +26,7 @@ export interface LiveVoiceWorkspaceHostProps {
   readonly activeBotName: string | null;
   readonly workspaceBlocked: boolean;
   readonly onOpenVoiceSettings?: (() => void) | undefined;
+  readonly onOpenThread?: ((threadId: string) => void) | undefined;
 }
 
 const CONTEXT_SYNC_DEBOUNCE_MS = 450;
@@ -35,6 +37,7 @@ export function LiveVoiceWorkspaceHost({
   activeBotName,
   workspaceBlocked,
   onOpenVoiceSettings,
+  onOpenThread,
 }: LiveVoiceWorkspaceHostProps) {
   const client = useClient();
   const snap = useLiveVoiceSnapshot();
@@ -57,7 +60,8 @@ export function LiveVoiceWorkspaceHost({
       const live = getLiveVoiceSnapshot();
       if (!isLiveVoiceSessionActive(live) || !live.mode) return;
       const cur = propsRef.current;
-      const threadId = cur.activeThreadId ?? live.activeThreadId;
+      // The call's own binding decides which thread it hears about; a pinned call ignores navigation.
+      const threadId = live.activeThreadId;
       const seq = threadId ? (cur.client.getSnapshot().state.cards[threadId]?.appliedSeq ?? 0) : 0;
       const key = `${live.sessionId ?? ""}:${threadId ?? "none"}:${seq}`;
       if (key === lastPushedKeyRef.current) return;
@@ -66,8 +70,8 @@ export function LiveVoiceWorkspaceHost({
           client: cur.client,
           mode: live.mode,
           activeThreadId: threadId,
-          activeBotId: cur.activeBotId ?? live.activeBotId,
-          activeBotName: cur.activeBotName ?? live.botName,
+          activeBotId: live.activeBotId ?? cur.activeBotId,
+          activeBotName: live.botName ?? cur.activeBotName,
         },
         reason,
       );
@@ -96,7 +100,7 @@ export function LiveVoiceWorkspaceHost({
       dispatchConfirmedMessage: async (threadId, text) => {
         const curClient = propsRef.current.client;
         const card = curClient.getSnapshot().state.cards[threadId];
-        if (!card) return { ok: false, error: "Thread not found." };
+        if (!card) return { ok: false, code: "thread_not_found" };
         const result = await curClient.command({
           type: "send_input",
           threadId: card.id,
@@ -104,9 +108,7 @@ export function LiveVoiceWorkspaceHost({
           mode: "followup",
           ...(card.machine ? { machine: card.machine } : {}),
         });
-        return result.ok
-          ? { ok: true }
-          : { ok: false, error: result.error?.message ?? "Failed to send message." };
+        return result.ok ? { ok: true } : { ok: false, code: "send_failed", ...(result.error?.message ? { detail: result.error.message } : {}) };
       },
     });
 
@@ -114,7 +116,7 @@ export function LiveVoiceWorkspaceHost({
       const live = getLiveVoiceSnapshot();
       if (!isLiveVoiceSessionActive(live)) return;
       const cur = propsRef.current;
-      const threadId = cur.activeThreadId ?? live.activeThreadId;
+      const threadId = live.activeThreadId;
       const cards = cur.client.getSnapshot().state.cards;
       const prevRunning = runningCardsRef.current;
       const nextRunning = new Set<string>();
@@ -122,10 +124,13 @@ export function LiveVoiceWorkspaceHost({
         if (card.status === "running") {
           nextRunning.add(card.id);
         } else if (prevRunning.has(card.id) && card.id !== threadId) {
-          enqueueLiveVoiceWorkNotice(
-            `${card.id}:${card.appliedSeq}`,
-            `Thread "${card.title || card.id}" finished (${card.status}).`,
-          );
+          // A sibling thread finished: one card in the transcript, spoken when the line is quiet.
+          noteLiveVoiceThreadFinished({
+            id: card.id,
+            title: redactVoiceContextText(card.title || card.id).slice(0, 64),
+            status: card.status,
+            seq: card.appliedSeq,
+          });
         }
       }
       runningCardsRef.current = nextRunning;
@@ -148,7 +153,7 @@ export function LiveVoiceWorkspaceHost({
   });
 
   // Post-commit prop sync (no cleanup returned, so it never tears down the bridge or cancels
-  // a live debounce timer when `updateLiveVoiceContextMeta` triggers a re-render).
+  // a live debounce timer when a snapshot change triggers a re-render).
   const syncNavigation = (node: HTMLSpanElement | null) => {
     if (!node) return;
     if (workspaceBlocked && isLiveVoiceSessionActive()) {
@@ -165,27 +170,23 @@ export function LiveVoiceWorkspaceHost({
       }
       return;
     }
-    const activeTitle = activeThreadId
-      ? (client.getSnapshot().state.cards[activeThreadId]?.title ?? null)
-      : null;
-    const label = activeTitle ?? activeBotName ?? null;
-    const threadChanged =
-      activeThreadId !== null &&
-      activeThreadId !== lastObservedThreadRef.current &&
-      activeThreadId !== live.activeThreadId;
-    lastObservedThreadRef.current = activeThreadId;
-    if (threadChanged) {
-      schedulePush("thread_switched");
+    const cards = client.getSnapshot().state.cards;
+    if (activeThreadId !== null && activeThreadId !== lastObservedThreadRef.current) {
+      lastObservedThreadRef.current = activeThreadId;
+      // Follow mode moves the call to the thread the person opened, by id. The transcript records the move.
+      if (followLiveVoiceThread(activeThreadId, cards[activeThreadId]?.title ?? null)) {
+        schedulePush("thread_switched");
+        return;
+      }
     }
-    if (label && label !== live.contextLabel) {
-      updateLiveVoiceContextMeta({
-        contextLabel: label,
-        activeThreadId: activeThreadId ?? live.activeThreadId,
-      });
-    }
+    lastObservedThreadRef.current = activeThreadId ?? lastObservedThreadRef.current;
+    // The bound thread was renamed: the header shows its current title.
+    const boundTitle = live.mode === "thread_live" && live.activeThreadId ? (cards[live.activeThreadId]?.title ?? null) : null;
+    if (boundTitle && boundTitle !== live.contextLabel) updateLiveVoiceContextMeta({ contextLabel: boundTitle });
   };
 
-  const shouldMountOrb = isLiveVoiceSessionActive(snap) || snap.state === "error";
+  // A failed call and an ended call keep their panel (and transcript) until the person closes it.
+  const shouldMountOrb = isLiveVoiceSessionActive(snap) || snap.state === "error" || (snap.state === "closed" && snap.endedAtMs !== null);
 
   return (
     <>
@@ -193,7 +194,7 @@ export function LiveVoiceWorkspaceHost({
       <span ref={syncNavigation} hidden aria-hidden="true" />
       {shouldMountOrb ? (
         <Suspense fallback={null}>
-          <LazyLiveVoiceOrbHost onOpenVoiceSettings={onOpenVoiceSettings} />
+          <LazyLiveVoiceOrbHost onOpenVoiceSettings={onOpenVoiceSettings} onOpenThread={onOpenThread} />
         </Suspense>
       ) : null}
     </>

@@ -1,17 +1,23 @@
 // External store and preference resolver for `GET /api/speech/live/capabilities`.
 // Separated from `liveVoiceSession.ts` so capability polling and endpoint invalidation stay focused.
 import { useSyncExternalStore } from "react";
-import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
+import type { LiveV2Capabilities, LiveVoiceBargeInResponse, LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
+import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
 export type LiveVoiceCapabilitiesStoreState =
   | { readonly phase: "idle" }
   | { readonly phase: "loading"; readonly previous: LiveVoiceCapabilitiesSnapshot | null }
   | { readonly phase: "offline" }
-  | { readonly phase: "loaded"; readonly capabilities: LiveVoiceCapabilitiesSnapshot }
+  | {
+      readonly phase: "loaded";
+      readonly capabilities: LiveVoiceCapabilitiesSnapshot;
+      /** The host's validated Live v2 descriptor, or null on a host that speaks only v1. */
+      readonly liveV2?: LiveV2Capabilities | null | undefined;
+    }
   | { readonly phase: "error"; readonly message: string; readonly previous: LiveVoiceCapabilitiesSnapshot | null };
 
 let capSnapshot: LiveVoiceCapabilitiesStoreState = { phase: "idle" };
@@ -28,9 +34,11 @@ export function registerLiveVoiceEndpointResetHook(hook: () => void): () => void
 }
 
 function notifyCapListeners(): void {
+  // A host that offers Live only on the v2 wire still has a way to start a call.
   const unavailable =
     capSnapshot.phase === "loaded" &&
-    !capSnapshot.capabilities.transports.some((entry) => entry.available);
+    !capSnapshot.capabilities.transports.some((entry) => entry.available) &&
+    !liveV2Usable(capSnapshot.liveV2 ?? null);
   setLiveVoiceNoTransportAvailable(unavailable);
   for (const listener of capListeners) listener();
 }
@@ -46,13 +54,20 @@ function isLiveCapabilitiesPayload(value: unknown): value is LiveVoiceCapabiliti
   );
 }
 
+function liveV2Usable(descriptor: LiveV2Capabilities | null): boolean {
+  return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.length > 0;
+}
+
 export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreState {
   return capSnapshot;
 }
 
 export async function fetchLiveVoiceCapabilities(
   fetchImpl: typeof fetch = fetch,
-): Promise<{ readonly kind: "offline" } | { readonly kind: "ok"; readonly capabilities: LiveVoiceCapabilitiesSnapshot }> {
+): Promise<
+  | { readonly kind: "offline" }
+  | { readonly kind: "ok"; readonly capabilities: LiveVoiceCapabilitiesSnapshot; readonly liveV2: LiveV2Capabilities | null }
+> {
   const base = hostHttpBase();
   if (!base) return { kind: "offline" };
   const token = hostAuthToken();
@@ -69,7 +84,8 @@ export async function fetchLiveVoiceCapabilities(
   if (!isLiveCapabilitiesPayload(json)) {
     throw new Error("Invalid live voice capabilities payload");
   }
-  return { kind: "ok", capabilities: json };
+  // Live v2 is negotiated separately: an optional descriptor beside the v1 fields. Malformed means "v1 only".
+  return { kind: "ok", capabilities: json, liveV2: parseLiveV2Capabilities((json as unknown as Record<string, unknown>)["liveV2"]) };
 }
 
 export function refreshLiveVoiceCapabilities(fetchImpl: typeof fetch = fetch): Promise<void> {
@@ -88,7 +104,7 @@ export function refreshLiveVoiceCapabilities(fetchImpl: typeof fetch = fetch): P
       capSnapshot =
         result.kind === "offline"
           ? { phase: "offline" }
-          : { phase: "loaded", capabilities: result.capabilities };
+          : { phase: "loaded", capabilities: result.capabilities, liveV2: result.liveV2 };
     })
     .catch((err: unknown) => {
       capSnapshot = {
@@ -102,6 +118,13 @@ export function refreshLiveVoiceCapabilities(fetchImpl: typeof fetch = fetch): P
       notifyCapListeners();
     });
   return capRefreshInFlight;
+}
+
+/** Capabilities for a start: loads them when they were never asked for and waits for a load in flight. */
+export async function awaitLiveVoiceCapabilities(): Promise<LiveVoiceCapabilitiesStoreState> {
+  if (capSnapshot.phase === "idle") await refreshLiveVoiceCapabilities();
+  else if (capRefreshInFlight !== null) await capRefreshInFlight;
+  return capSnapshot;
 }
 
 export function resetLiveVoiceCapabilitiesForTest(): void {
@@ -194,5 +217,68 @@ export class LiveVoiceTurnGuard {
 
   shouldAccept(turnId: number): boolean {
     return turnId >= this.#activeTurnId;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Host HTTP helpers shared by the v1 and v2 Live session paths
+// ---------------------------------------------------------------------------
+
+export function liveVoiceAuthHeaders(): Record<string, string> {
+  const token = hostAuthToken();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  return headers;
+}
+
+/** The query string that authenticates a Live event socket: a one-use ticket, or the token on hosts without tickets. */
+export async function fetchLiveVoiceWsAuthQuery(httpBase: string): Promise<string | null> {
+  const token = hostAuthToken();
+  if (!token) return null;
+  const response = await fetch(`${httpBase}/auth/ws-ticket`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (response.ok) {
+    const payload = (await response.json().catch(() => null)) as { ticket?: unknown } | null;
+    return typeof payload?.ticket === "string" && payload.ticket
+      ? `ticket=${encodeURIComponent(payload.ticket)}`
+      : null;
+  }
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return `token=${encodeURIComponent(token)}`;
+  }
+  return null;
+}
+
+export function liveVoiceSessionsPath(protocol: 1 | 2): string {
+  return protocol === 2 ? "/api/speech/live/v2/sessions" : "/api/speech/live/sessions";
+}
+
+/** Asks the host to stop a session. Resolves when the host answered or could not be reached. */
+export function postLiveVoiceStop(base: string, sessionId: string, protocol: 1 | 2): Promise<void> {
+  return fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
+    method: "POST",
+    headers: liveVoiceAuthHeaders(),
+  }).then(
+    () => undefined,
+    () => undefined, // The host also stops a session whose socket closes or never attaches.
+  );
+}
+
+/** The HTTP form of "stop speaking", for a session whose event socket cannot carry it. Null when the host did not confirm. */
+export async function postLiveVoiceBargeIn(base: string, sessionId: string, expectedTurnId: number, reason: string): Promise<LiveVoiceBargeInResponse | null> {
+  try {
+    const resp = await fetch(`${base}/api/speech/live/sessions/${encodeURIComponent(sessionId)}/barge-in`, {
+      method: "POST",
+      headers: liveVoiceAuthHeaders(),
+      body: JSON.stringify({ expectedTurnId, reason }),
+    });
+    return resp.ok ? ((await resp.json()) as LiveVoiceBargeInResponse) : null;
+  } catch {
+    return null; // Local playback is already cut.
   }
 }

@@ -1,0 +1,860 @@
+/* Live panel, cards, dock and pill. Semantic tokens only: light and dark come from the tokens, and this file has
+   no theme-specific rule. Hue appears in three places: the needs-you dot, the error glyph and text, and the focus
+   ring. Everything else is ink. Motion is transform and opacity only; nothing moves in silence. */
+
+.goat2-live-panel,
+.goat2-live-pill,
+.goat2-live-preview {
+  --live-needs: var(--signal-needs, var(--goat2-accent-blue));
+  --live-danger: var(--signal-danger, var(--goat2-danger));
+  --live-danger-text: var(--signal-danger-text, var(--goat2-danger-text));
+  font-family: var(--font-sans, inherit);
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: var(--fg-primary);
+}
+
+.goat2-live-panel,
+.goat2-live-panel *,
+.goat2-live-pill,
+.goat2-live-pill *,
+.goat2-live-preview,
+.goat2-live-preview * {
+  box-sizing: border-box;
+}
+
+.goat2-live-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------- Panel ---------- */
+
+.goat2-live-panel {
+  position: fixed;
+  top: calc(var(--workspace-topbar-height, 40px) + 8px);
+  right: 8px;
+  bottom: 8px;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  width: min(400px, calc(100vw - 16px));
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 14px;
+  background-color: var(--surface-popover);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-highlight),
+    var(--goat2-shadow-dialog);
+  overflow: clip;
+  animation: goat2-live-panel-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes goat2-live-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+/* While the panel is open, wide windows give the main well room so nothing is covered. Narrower windows are
+   overlaid and the pill is one click away. The margin changes without a transition. */
+@media (min-width: 1280px) {
+  html[data-live-panel="open"] [data-main-well=""] {
+    margin-right: 408px;
+  }
+}
+
+.goat2-live-panel :focus-visible,
+.goat2-live-pill :focus-visible,
+.goat2-live-preview :focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+/* ---------- Header ---------- */
+
+.goat2-live-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.goat2-live-header-spacer {
+  flex: 1;
+}
+.goat2-live-context {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+.goat2-live-context[data-static] {
+  cursor: default;
+}
+.goat2-live-context:not([data-static]):hover {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+.goat2-live-context-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat2-live-context > svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+.goat2-live-icon-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+.goat2-live-icon-btn:hover {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.goat2-live-icon-btn[aria-pressed="true"] {
+  background-color: var(--surface-row-selected);
+  color: var(--fg-primary);
+}
+
+/* ---------- Transcript ---------- */
+
+.goat2-live-canvas {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.goat2-live-scroller {
+  flex: 1;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: 16px 16px 8px;
+}
+.goat2-live-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 100%;
+}
+.goat2-live-utterance {
+  min-inline-size: 0;
+  font-size: 14px;
+  line-height: 22px;
+  letter-spacing: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: stable;
+  color: var(--fg-primary);
+}
+/* Korean wraps by eojeol. Scoped to ko, never global. */
+.goat2-live-utterance:lang(ko) {
+  word-break: keep-all;
+  line-break: strict;
+}
+.goat2-live-utterance[data-role="user"] {
+  align-self: flex-end;
+  max-width: 85%;
+  padding: 8px 12px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 14px;
+  background-color: var(--surface-user-bubble);
+}
+.goat2-live-utterance[data-state="interim"] {
+  color: var(--fg-muted);
+}
+.goat2-live-utterance[data-state="interrupted"] {
+  color: var(--fg-secondary);
+}
+.goat2-live-utterance-paragraph {
+  display: block;
+}
+.goat2-live-utterance-paragraph + .goat2-live-utterance-paragraph {
+  margin-top: 8px;
+}
+.goat2-live-streaming-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 6px;
+  border-radius: 9999px;
+  background-color: var(--fg-primary);
+  opacity: 0.55;
+  vertical-align: middle;
+  animation: goat2-live-pulse 1.2s ease-in-out infinite;
+}
+@keyframes goat2-live-pulse {
+  50% {
+    opacity: 0.2;
+  }
+}
+.goat2-live-utterance-waiting {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 22px;
+}
+.goat2-live-utterance-waiting > i {
+  width: 4px;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: var(--fg-faint);
+}
+.goat2-live-cut-chip {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9999px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  vertical-align: 1px;
+}
+.goat2-live-link {
+  display: block;
+  margin-bottom: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.goat2-live-marker {
+  align-self: center;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+.goat2-live-jump {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 9999px;
+  background-color: var(--surface-popover);
+  box-shadow: var(--goat2-shadow-popover);
+  color: var(--fg-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+/* ---------- Empty state ---------- */
+
+.goat2-live-empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px 0;
+}
+.goat2-live-empty-title {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 24px;
+}
+.goat2-live-empty-examples {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.goat2-live-empty-example {
+  display: block;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  text-align: center;
+}
+button.goat2-live-empty-example {
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+button.goat2-live-empty-example:hover {
+  background-color: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+
+/* ---------- Activity cards ---------- */
+
+.goat2-live-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background-color: var(--surface-code-well);
+}
+.goat2-live-card + .goat2-live-card,
+.goat2-live-card + .goat2-live-act-group,
+.goat2-live-act-group + .goat2-live-card,
+.goat2-live-act-group > .goat2-live-card + .goat2-live-card {
+  margin-top: -6px;
+}
+.goat2-live-act-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.goat2-live-act-row {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+button.goat2-live-card.goat2-live-act-row {
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-code-well);
+}
+.goat2-live-act-row:disabled {
+  cursor: default;
+}
+.goat2-live-act-row > svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+.goat2-live-act-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat2-live-act-title[data-failed] {
+  color: var(--live-danger-text);
+}
+.goat2-live-act-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat2-live-act-state[data-failed] {
+  color: var(--live-danger);
+}
+.goat2-live-act-state[data-needs] {
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+/* A card that finishes within 300 ms never shows a spinner; only the newest running card turns. */
+.goat2-live-card[data-live-activity-state="running"] .goat2-live-act-state {
+  opacity: 0;
+  animation: goat2-live-appear 1ms linear 300ms forwards;
+}
+.goat2-live-act-state[data-spin] > svg {
+  animation: goat2-live-spin 0.9s linear infinite;
+}
+.goat2-live-act-state[data-spin] circle {
+  stroke-dasharray: 34 17;
+}
+@keyframes goat2-live-appear {
+  to {
+    opacity: 1;
+  }
+}
+@keyframes goat2-live-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.goat2-live-act-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--fg-muted);
+  transition: transform 90ms ease-out;
+}
+[data-open] > .goat2-live-act-row > .goat2-live-act-chevron,
+.goat2-live-act-group[data-open] > .goat2-live-act-row > .goat2-live-act-chevron {
+  transform: rotate(90deg);
+}
+.goat2-live-act-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 10px 10px;
+}
+.goat2-live-act-meta {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat2-live-act-payload {
+  max-height: 160px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background-color: var(--surface-popover);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goat2-live-act-payload:lang(ko) {
+  word-break: keep-all;
+}
+.goat2-live-act-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.goat2-live-act-thread {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+.goat2-live-act-thread:hover {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+.goat2-live-act-thread-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat2-live-act-thread-status {
+  flex: none;
+  color: var(--fg-muted);
+}
+.goat2-live-act-line {
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.goat2-live-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.goat2-live-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 8px;
+  background-color: var(--surface-bevel-inner);
+  color: var(--fg-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 90ms ease-out;
+}
+.goat2-live-btn:hover {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+.goat2-live-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.goat2-live-btn-primary,
+.goat2-live-btn-primary:hover {
+  border-color: var(--fg-primary);
+  background-color: var(--fg-primary);
+  color: var(--fg-on-primary);
+}
+.goat2-live-btn-primary:hover {
+  opacity: 0.88;
+}
+.goat2-live-needs-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--live-needs);
+}
+
+/* ---------- Dock ---------- */
+
+.goat2-live-dock,
+.goat2-live-terminal {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.goat2-live-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.goat2-live-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background-color: var(--surface-code-well);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat2-live-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+.goat2-live-notice > svg {
+  flex: none;
+}
+.goat2-live-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 20px;
+}
+.goat2-live-status > svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+.goat2-live-status-label {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat2-live-status-time {
+  flex: none;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.goat2-live-controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.goat2-live-control {
+  display: flex;
+  min-width: 56px;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.goat2-live-control-face {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 9999px;
+  background-color: var(--surface-bevel-inner);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-highlight),
+    var(--goat2-shadow-pill);
+  transition: background-color 90ms ease-out;
+}
+.goat2-live-control:hover > .goat2-live-control-face {
+  background-color: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+.goat2-live-control[aria-pressed="true"] > .goat2-live-control-face {
+  background-color: var(--surface-row-selected);
+}
+.goat2-live-control[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+.goat2-live-control-label {
+  max-width: 88px;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+}
+.goat2-live-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  margin-top: 2px;
+  margin-inline-start: auto;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--fg-primary);
+  color: var(--fg-on-primary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.goat2-live-end:hover {
+  opacity: 0.88;
+}
+.goat2-live-type {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+}
+.goat2-live-type > input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 8px;
+  background-color: var(--surface-bevel-inner);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 14px;
+}
+.goat2-live-type > input::placeholder {
+  color: var(--fg-faint);
+}
+@container (max-width: 359px) {
+  .goat2-live-control-label {
+    display: none;
+  }
+}
+.goat2-live-dock {
+  container-type: inline-size;
+}
+
+/* ---------- Ended and error ---------- */
+
+.goat2-live-terminal-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 500;
+}
+.goat2-live-terminal-line > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.goat2-live-terminal-line[data-failed] > svg {
+  color: var(--live-danger);
+}
+.goat2-live-terminal-line[data-failed] {
+  color: var(--live-danger-text);
+}
+.goat2-live-terminal-details {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat2-live-terminal-details > summary {
+  cursor: pointer;
+}
+.goat2-live-terminal-details > div {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Thread preview ---------- */
+
+.goat2-live-preview {
+  position: fixed;
+  right: calc(min(400px, 100vw - 16px) + 16px);
+  z-index: 66;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, calc(100vw - 32px));
+  padding: 12px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 12px;
+  background-color: var(--surface-popover);
+  box-shadow: var(--goat2-shadow-popover);
+}
+@media (max-width: 760px) {
+  .goat2-live-preview {
+    right: 16px;
+  }
+}
+.goat2-live-preview-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.goat2-live-preview-meta {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat2-live-preview-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--fg-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+/* ---------- Pill ---------- */
+
+.goat2-live-pill {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 240px;
+  max-width: 340px;
+  height: 44px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 9999px;
+  background-color: var(--surface-popover);
+  box-shadow:
+    inset 0 1px 0 var(--bevel-highlight),
+    var(--goat2-shadow-popover);
+  will-change: transform;
+}
+.goat2-live-pill-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.goat2-live-pill-main[data-dragging] {
+  cursor: grabbing;
+}
+/* One line that keeps its end: when the newest words do not fit, the start is clipped, never the end. */
+.goat2-live-pill-line {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  justify-content: flex-end;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.goat2-live-pill[data-needs-ok] .goat2-live-pill-line {
+  font-weight: 500;
+}
+.goat2-live-pill-end {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 9999px;
+  background-color: var(--fg-primary);
+  color: var(--fg-on-primary);
+  cursor: pointer;
+}
+.goat2-live-pill-end:hover {
+  opacity: 0.88;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat2-live-panel,
+  .goat2-live-streaming-dot,
+  .goat2-live-act-state[data-spin] > svg {
+    animation: none;
+  }
+}
+html[data-reduced-motion="true"] .goat2-live-panel,
+html[data-reduced-motion="true"] .goat2-live-streaming-dot,
+html[data-reduced-motion="true"] .goat2-live-act-state[data-spin] > svg {
+  animation: none;
+}

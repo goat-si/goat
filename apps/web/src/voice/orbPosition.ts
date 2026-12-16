@@ -18,6 +18,9 @@ export interface OrbViewportBounds {
 }
 
 const STORAGE_KEY = "goat2:live-voice-orb-pos:v1";
+/** The Live pill at its widest (44px high, 240 to 340px wide by its one line of text): positions are clamped
+ * against this, so the pill never leaves the viewport when its line grows. */
+export const LIVE_PILL_SIZE: OrbSize = Object.freeze({ width: 340, height: 44 });
 export const DEFAULT_ORB_SAFE_MARGIN = 16;
 const DEFAULT_NUDGE_STEP = 16;
 const SHIFT_NUDGE_STEP = 40;

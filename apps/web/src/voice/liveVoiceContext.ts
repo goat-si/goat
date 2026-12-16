@@ -4,6 +4,7 @@
 import { isKnownTurnItem, type LiveVoiceInitialItem, type LiveVoiceMode } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import type { ThreadCard } from "../host/wire.ts";
+import { readLiveVoiceShellContext } from "./liveVoiceStore.ts";
 
 const MAX_INITIAL_ITEMS = 12;
 const MAX_HISTORY_TURNS = 8;
@@ -263,12 +264,35 @@ export interface LiveVoicePendingToolConfirmation {
   readonly threadId: string;
   readonly threadTitle: string;
   readonly machineName: string | null;
+  /** The exact text that will be sent when the person approves. */
   readonly text: string;
 }
 
+/** What a tool call looks like on screen: one card in the Live timeline. Names are data, already bounded and redacted. */
+export interface LiveVoiceToolCard {
+  readonly activity: "thread_search" | "thread_read" | "thread_send" | "tool";
+  readonly state: "done" | "failed" | "needs_approval";
+  readonly title: { readonly key: string; readonly params?: Readonly<Record<string, string | number>> };
+  readonly target?: { readonly threadId: string; readonly title: string };
+  readonly rows?: readonly { readonly threadId?: string; readonly label: string; readonly status?: string }[];
+  readonly machineName?: string;
+}
+
 export type LiveVoiceToolExecutionOutcome =
-  | { readonly kind: "output"; readonly output: string; readonly endCall?: boolean }
-  | { readonly kind: "confirm"; readonly pending: LiveVoicePendingToolConfirmation };
+  | { readonly kind: "output"; readonly output: string; readonly endCall?: boolean; readonly card: LiveVoiceToolCard | null }
+  | { readonly kind: "confirm"; readonly pending: LiveVoicePendingToolConfirmation; readonly card: LiveVoiceToolCard };
+
+const MAX_CARD_ROWS = 5;
+
+function failedCard(activity: LiveVoiceToolCard["activity"], reason: "not_found" | "invalid" | "scope"): LiveVoiceToolCard {
+  const key =
+    reason === "not_found"
+      ? "liveVoiceOrb.cardThreadNotFound"
+      : reason === "scope"
+        ? "liveVoiceOrb.cardOutOfScope"
+        : "liveVoiceOrb.cardInvalidRequest";
+  return { activity, state: "failed", title: { key } };
+}
 
 export function evaluateLiveVoiceToolCall(
   callId: string,
@@ -283,16 +307,16 @@ export function evaluateLiveVoiceToolCall(
       args = parsed as Record<string, unknown>;
     }
   } catch {
-    return { kind: "output", output: JSON.stringify({ error: "Invalid JSON tool arguments." }) };
+    return { kind: "output", output: JSON.stringify({ error: "Invalid JSON tool arguments." }), card: failedCard("tool", "invalid") };
   }
 
   const snap = source.client.getSnapshot();
 
   if (toolName === "stay_silent") {
-    return { kind: "output", output: JSON.stringify({ ok: true, silent: true }) };
+    return { kind: "output", output: JSON.stringify({ ok: true, silent: true }), card: null };
   }
   if (toolName === "end_call") {
-    return { kind: "output", output: JSON.stringify({ ok: true, ending: true }), endCall: true };
+    return { kind: "output", output: JSON.stringify({ ok: true, ending: true }), endCall: true, card: null };
   }
   if (toolName === "list_active_threads") {
     const limit = typeof args["limit"] === "number"
@@ -305,6 +329,16 @@ export function evaluateLiveVoiceToolCall(
         formatSiblingSummary(cards, source.activeThreadId),
         MAX_TOOL_OUTPUT_CHARS,
       ),
+      card: {
+        activity: "thread_search",
+        state: "done",
+        title: { key: "liveVoiceOrb.cardThreadsChecked", params: { n: cards.length } },
+        rows: cards.slice(0, MAX_CARD_ROWS).map((card) => ({
+          threadId: card.id,
+          label: truncateText(card.title || card.id, 64),
+          status: card.status,
+        })),
+      },
     };
   }
   if (toolName === "peek_current_thread" || toolName === "read_thread_status") {
@@ -315,11 +349,11 @@ export function evaluateLiveVoiceToolCall(
           ? args["threadId"].trim()
           : source.activeThreadId;
     if (!targetId) {
-      return { kind: "output", output: JSON.stringify({ error: "No active thread is currently open." }) };
+      return { kind: "output", output: JSON.stringify({ error: "No active thread is currently open." }), card: failedCard("thread_read", "not_found") };
     }
     const card = snap.state.cards[targetId];
     if (!card) {
-      return { kind: "output", output: JSON.stringify({ error: "Thread not found in current workspace." }) };
+      return { kind: "output", output: JSON.stringify({ error: "Thread not found in current workspace." }), card: failedCard("thread_read", "not_found") };
     }
     const recent = extractRecentTurns(source.client, targetId);
     const body = [
@@ -329,9 +363,16 @@ export function evaluateLiveVoiceToolCall(
     ]
       .filter(Boolean)
       .join("\n");
+    const title = truncateText(card.title || card.id, 64);
     return {
       kind: "output",
       output: wrapUntrustedWorkspaceContext(body, MAX_TOOL_OUTPUT_CHARS),
+      card: {
+        activity: "thread_read",
+        state: "done",
+        title: { key: "liveVoiceOrb.cardThreadRead", params: { thread: title } },
+        target: { threadId: card.id, title },
+      },
     };
   }
   if (toolName === "steer_current_thread" || toolName === "delegate_to_thread") {
@@ -343,31 +384,119 @@ export function evaluateLiveVoiceToolCall(
           : "";
     const text = typeof args["text"] === "string" ? args["text"].trim() : "";
     if (!targetId || !text) {
-      return { kind: "output", output: JSON.stringify({ error: "Both threadId and non-empty text are required." }) };
+      return { kind: "output", output: JSON.stringify({ error: "Both threadId and non-empty text are required." }), card: failedCard("thread_send", "invalid") };
     }
     // Enforce mode boundary: Thread Live can only propose sends to the focused thread.
     if (source.mode === "thread_live" && targetId !== source.activeThreadId) {
       return {
         kind: "output",
         output: JSON.stringify({ error: "Thread Live can only propose steering the currently bound thread." }),
+        card: failedCard("thread_send", "scope"),
       };
     }
     const card = snap.state.cards[targetId];
     if (!card) {
-      return { kind: "output", output: JSON.stringify({ error: "Target thread not found." }) };
+      return { kind: "output", output: JSON.stringify({ error: "Target thread not found." }), card: failedCard("thread_send", "not_found") };
     }
+    const threadTitle = truncateText(card.title || card.id, 80);
+    const machineName = card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : null;
     return {
       kind: "confirm",
       pending: {
         callId,
         toolName,
         threadId: card.id,
-        threadTitle: truncateText(card.title || card.id, 80),
-        machineName: card.machine ? card.machine.name || card.machine.nodeId : null,
+        threadTitle,
+        machineName,
         text: text.slice(0, 1_500),
+      },
+      card: {
+        activity: "thread_send",
+        state: "needs_approval",
+        title: { key: "liveVoiceOrb.approveSendTitle", params: { thread: threadTitle } },
+        target: { threadId: card.id, title: threadTitle },
+        ...(machineName ? { machineName } : {}),
       },
     };
   }
 
-  return { kind: "output", output: JSON.stringify({ error: `Unsupported tool: ${toolName}` }) };
+  return { kind: "output", output: JSON.stringify({ error: `Unsupported tool: ${toolName}` }), card: failedCard("tool", "invalid") };
+}
+
+/** What the thread preview shows: bounded, redacted workspace data, rendered as text only. */
+export interface LiveVoiceThreadPreviewData {
+  readonly threadId: string;
+  readonly title: string;
+  readonly status: string;
+  readonly machineName: string | null;
+  readonly branch: string | null;
+  readonly excerpt: string | null;
+}
+
+export function readLiveVoiceThreadPreview(client: HostClient, threadId: string): LiveVoiceThreadPreviewData | null {
+  const card = client.getSnapshot().state.cards[threadId];
+  if (!card) return null;
+  return {
+    threadId: card.id,
+    title: truncateText(card.title || card.id, 80),
+    status: card.status,
+    machineName: card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : null,
+    branch: card.workspace?.branch ? truncateText(card.workspace.branch, 64) : null,
+    excerpt: card.latestAnswerExcerpt ? truncateText(card.latestAnswerExcerpt, 240) : null,
+  };
+}
+
+/** The five most recent threads for the target menu. */
+export function recentLiveVoiceTargets(client: HostClient, limit = 5): readonly { readonly threadId: string; readonly title: string }[] {
+  return sortedWorkspaceCards(client)
+    .slice(0, limit)
+    .map((card) => ({ threadId: card.id, title: truncateText(card.title || card.id, 64) }));
+}
+
+// ---------------------------------------------------------------------------
+// Workspace bridge: how a running call reaches the workspace it lives in
+// ---------------------------------------------------------------------------
+
+export interface LiveVoiceContextTarget {
+  readonly mode: LiveVoiceMode;
+  readonly threadId: string | null;
+  readonly botId: string | null;
+  readonly botName: string | null;
+}
+
+export interface LiveVoiceWorkspaceBridge {
+  readonly getContextSource: (input: LiveVoiceContextTarget) => LiveVoiceWorkspaceContextSource | null;
+  /** Sends an approved message. A failure carries a code; the raw detail is never the headline. */
+  readonly dispatchConfirmedMessage: (
+    threadId: string,
+    text: string,
+  ) => Promise<{ readonly ok: boolean; readonly code?: "thread_not_found" | "send_failed"; readonly detail?: string }>;
+}
+
+let workspaceBridge: LiveVoiceWorkspaceBridge | null = null;
+
+export function registerLiveVoiceWorkspaceBridge(bridge: LiveVoiceWorkspaceBridge | null): () => void {
+  workspaceBridge = bridge;
+  return () => {
+    if (workspaceBridge === bridge) workspaceBridge = null;
+  };
+}
+
+/** The context source of a call: the workspace bridge when it is mounted, else the shell's lightweight getter. */
+export function resolveLiveVoiceContextSource(input: LiveVoiceContextTarget): LiveVoiceWorkspaceContextSource | null {
+  const fromBridge = workspaceBridge?.getContextSource(input) ?? null;
+  if (fromBridge) return fromBridge;
+  const shell = readLiveVoiceShellContext();
+  if (!shell) return null;
+  return {
+    client: shell.client,
+    mode: input.mode,
+    activeThreadId: input.threadId ?? shell.activeThreadId,
+    activeBotId: input.botId ?? shell.activeBotId,
+    activeBotName: input.botName ?? shell.activeBotName,
+  };
+}
+
+export function dispatchConfirmedLiveVoiceMessage(threadId: string, text: string): ReturnType<LiveVoiceWorkspaceBridge["dispatchConfirmedMessage"]> {
+  return workspaceBridge ? workspaceBridge.dispatchConfirmedMessage(threadId, text) : Promise.resolve({ ok: false, code: "send_failed" as const });
 }

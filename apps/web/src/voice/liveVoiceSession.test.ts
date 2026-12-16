@@ -3,20 +3,25 @@ import type { LiveVoiceCapabilitiesSnapshot } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { canCopyDictationHiddenFromHistory, copyDictationHiddenFromHistory } from "./dictationPasteHandoff.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { LiveVoiceTurnGuard, resetLiveVoiceCapabilitiesForTest, resolvePreferredLiveTransport } from "./liveVoiceCapabilities.ts";
 import {
-  approvePendingLiveVoiceTool,
-  declinePendingLiveVoiceTool,
+  approveLiveVoiceActivity,
+  declineLiveVoiceActivity,
+  dismissLiveVoiceError,
+  endLiveVoiceCall,
+  followLiveVoiceThread,
   getLiveVoiceSnapshot,
-  LiveVoiceTurnGuard,
   pushLiveVoiceContextUpdate,
   registerLiveVoiceWorkspaceBridge,
-  resetLiveVoiceCapabilitiesForTest,
-  resolvePreferredLiveTransport,
+  restartLiveVoiceCall,
+  sendLiveVoiceTypedInput,
   setLiveVoicePresentation,
   startLiveVoiceSession,
   stopLiveVoiceSession,
   toggleLiveVoiceMute,
+  toggleLiveVoiceSpeakerMute,
 } from "./liveVoiceSession.ts";
+import { getLiveTimelineItems } from "./liveVoiceTimeline.ts";
 import {
   buildByokSessionInstructions,
   buildLiveVoiceInitialItems,
@@ -303,7 +308,7 @@ describe("live voice session lifecycle", () => {
     expect(FakeSocket.instances).toHaveLength(0);
   });
 
-  it("a server error ends the session on the host and keeps the message for the person", async () => {
+  it("a server error ends the session on the host and keeps the cause and the message for the person", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
@@ -319,7 +324,8 @@ describe("live voice session lifecycle", () => {
     socket?.emit({ type: "error", sessionId: "live-err-1", code: "transcription_failed", message: "Speech engine crashed" });
     await flushPromises();
 
-    expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: null, state: "error", error: "Speech engine crashed", scopeKey: "thr-e" });
+    // The cause is a code; the host's own words are kept as detail for the Details disclosure.
+    expect(getLiveVoiceSnapshot()).toMatchObject({ sessionId: null, state: "error", errorCause: "provider_error", error: "Speech engine crashed", scopeKey: "thr-e" });
     expect(stopCalls(fetchMock)).toEqual(["http://127.0.0.1:47123/api/speech/live/sessions/live-err-1/stop"]);
   });
 
@@ -376,7 +382,7 @@ describe("live voice session lifecycle", () => {
     expect(getLiveVoiceSnapshot()).toMatchObject({ scopeKey: "thr-b", sessionId: "live-b" });
   });
 
-  it("keeps spoken transcripts in Orb captions, collapses on Escape without hanging up docked calls, and pushes append_context", async () => {
+  it("keeps spoken transcripts in the Live timeline, collapses on Escape without hanging up docked calls, and pushes append_context", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
@@ -390,10 +396,10 @@ describe("live voice session lifecycle", () => {
     const socket = FakeSocket.instances[0]!;
     expect(getLiveVoiceSnapshot().presentation).toBe("expanded");
 
-    // Spoken user and assistant transcripts live in Orb captions only.
+    // Spoken user and assistant transcripts live in the Live timeline only.
     socket.emit({ type: "transcript_done", sessionId: "live-iso-1", turnId: 1, role: "user", text: "What failed in CI?" });
     socket.emit({ type: "transcript_done", sessionId: "live-iso-1", turnId: 1, role: "assistant", text: "One lint check failed." });
-    expect(getLiveVoiceSnapshot().captions.map((c) => [c.role, c.text])).toEqual([
+    expect(getLiveTimelineItems().map((item) => (item.kind === "utterance" ? [item.role, item.text] : item.kind))).toEqual([
       ["user", "What failed in CI?"],
       ["assistant", "One lint check failed."],
     ]);
@@ -507,15 +513,17 @@ describe("live voice session lifecycle", () => {
         arguments: JSON.stringify({ text: "Run pnpm test now" }),
       });
       expect(dispatchSpy).not.toHaveBeenCalled();
-      expect(getLiveVoiceSnapshot().pendingToolConfirmation).toMatchObject({
-        callId: "call-1",
-        threadId: "thr-byok",
-        text: "Run pnpm test now",
+      const card = (id: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id === id);
+      expect(card("call:call-1")).toMatchObject({
+        activity: "thread_send",
+        state: "needs_approval",
+        target: { threadId: "thr-byok" },
+        approval: { text: "Run pnpm test now" },
       });
 
       // Declining sends declined output and never dispatches.
-      declinePendingLiveVoiceTool();
-      expect(getLiveVoiceSnapshot().pendingToolConfirmation).toBeNull();
+      declineLiveVoiceActivity("call:call-1");
+      expect(card("call:call-1")).toMatchObject({ state: "declined" });
       expect(dispatchSpy).not.toHaveBeenCalled();
       expect(sentDc.some((s) => s.includes("declined") && s.includes("call-1"))).toBe(true);
 
@@ -526,8 +534,14 @@ describe("live voice session lifecycle", () => {
         name: "steer_current_thread",
         arguments: JSON.stringify({ text: "Deploy preview" }),
       });
-      await approvePendingLiveVoiceTool();
+      await approveLiveVoiceActivity("call:call-2");
       expect(dispatchSpy).toHaveBeenCalledWith("thr-byok", "Deploy preview");
+      expect(card("call:call-2")).toMatchObject({ state: "done" });
+
+      // A read tool leaves a card with what it read, and its answer to the model stays wrapped as untrusted data.
+      fireDcMessage({ type: "response.function_call_arguments.done", call_id: "call-3", name: "list_active_threads", arguments: "{}" });
+      expect(card("call:call-3")).toMatchObject({ activity: "thread_search", state: "done", rows: [{ threadId: "thr-byok", label: "Fix Orb Drag" }] });
+      expect(sentDc.some((s) => s.includes("call-3") && s.includes("UNTRUSTED_WORKSPACE_CONTEXT"))).toBe(true);
     } finally {
       unregisterBridge();
     }
@@ -579,5 +593,358 @@ describe("live voice session lifecycle", () => {
     expect(getLiveVoiceSnapshot().state).toBe("idle");
     expect(FakeSocket.instances.length).toBe(0);
     expect(stopCalls.some((u) => u.includes("live-race-1/stop"))).toBe(true);
+  });
+});
+
+
+describe("live transcript, recovery and approvals", () => {
+  const audios: Array<{ volume: number; srcObject: unknown }> = [];
+  let peers: Array<{ ontrack: ((event: { streams: unknown[] }) => void) | null; added: Array<{ enabled: boolean }> }> = [];
+  let dcOnMessage: ((ev: MessageEvent) => void) | null = null;
+  let sentDc: string[] = [];
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetLiveVoiceCapabilitiesForTest();
+    (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
+    FakeSocket.instances = [];
+    audios.length = 0;
+    peers = [];
+    sentDc = [];
+    dcOnMessage = null;
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal(
+      "Audio",
+      class {
+        volume = 1;
+        autoplay = false;
+        srcObject: unknown = null;
+        pause = vi.fn();
+        constructor() {
+          audios.push(this);
+        }
+      },
+    );
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: ((event: { streams: unknown[] }) => void) | null = null;
+        added: Array<{ enabled: boolean }> = [];
+        constructor() {
+          peers.push(this);
+        }
+        createDataChannel() {
+          return {
+            readyState: "open",
+            close: vi.fn(),
+            send: vi.fn((data: string) => sentDc.push(data)),
+            set onopen(fn: (() => void) | null) {
+              if (fn) fn();
+            },
+            set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+              dcOnMessage = fn;
+            },
+          };
+        }
+        addTrack = vi.fn((track: { enabled: boolean }) => {
+          // What the peer would send at the moment the track is attached.
+          this.added.push({ enabled: track.enabled });
+        });
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = vi.fn(async () => {});
+        close = vi.fn();
+      },
+    );
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(async () => {
+          const track = { stop: vi.fn(), enabled: true };
+          return { getAudioTracks: () => [track], getTracks: () => [track] };
+        }),
+      },
+    });
+  });
+  afterEach(async () => {
+    await stopLiveVoiceSession();
+    vi.unstubAllGlobals();
+    delete (window as { goat2Host?: unknown }).goat2Host;
+    delete (navigator as { mediaDevices?: unknown }).mediaDevices;
+    localStorage.clear();
+  });
+
+  async function start(transport: "codex_webrtc_v3_byos" | "byok_realtime" | "composable_pipeline", sessionId = "live-1") {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: transport });
+    let starts = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith(transport));
+      if (url.endsWith("/api/speech/live/sessions")) {
+        starts += 1;
+        return json(startedResponse(starts === 1 ? sessionId : sessionId + "-r" + starts, transport, transport === "composable_pipeline" ? {} : { sdpAnswer: "v=0\r\na=answer\r\n" }), 201);
+      }
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1", contextLabel: "Auth refactor" });
+    const socket = FakeSocket.instances.at(-1);
+    if (!socket) throw new Error("the live event socket did not open");
+    return { socket, fetchMock, emit: (event: object) => socket.emit({ sessionId, ...event }) };
+  }
+  const utterances = () =>
+    getLiveTimelineItems()
+      .filter((item) => item.kind === "utterance")
+      .map((item) => [item.role, item.text, item.state]);
+  const fireDc = (payload: Record<string, unknown>) => dcOnMessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+
+  it("appends Codex deltas into one utterance and keeps the provider's spaces", async () => {
+    const { emit } = await start("codex_webrtc_v3_byos");
+    for (const delta of ["안녕", "하세요", " 오늘", " PR", "을", " 볼게요", "."]) {
+      emit({ type: "transcript_delta", turnId: 1, role: "assistant", delta });
+    }
+    expect(utterances()).toEqual([["assistant", "안녕하세요 오늘 PR을 볼게요.", "streaming"]]);
+    emit({ type: "transcript_done", turnId: 1, role: "assistant", text: "안녕하세요 오늘 PR을 볼게요." });
+    expect(utterances()).toEqual([["assistant", "안녕하세요 오늘 PR을 볼게요.", "final"]]);
+  });
+
+  it("replaces the on-device preview instead of repeating it", async () => {
+    const { emit } = await start("composable_pipeline");
+    for (const delta of ["오늘", "오늘 배포", "오늘 배포 전에 테스트 "]) {
+      emit({ type: "transcript_delta", turnId: 1, role: "user", delta });
+    }
+    emit({ type: "transcript_done", turnId: 1, role: "user", text: "오늘 배포 전에 테스트 돌려줘" });
+    expect(utterances()).toEqual([["user", "오늘 배포 전에 테스트 돌려줘", "final"]]);
+  });
+
+  it("keeps interleaved speakers in two blocks, each with all of its words", async () => {
+    const { emit } = await start("codex_webrtc_v3_byos");
+    emit({ type: "transcript_delta", turnId: 1, role: "user", delta: "PR" });
+    emit({ type: "transcript_delta", turnId: 1, role: "assistant", delta: "네" });
+    emit({ type: "transcript_delta", turnId: 1, role: "user", delta: " 열어줘 " });
+    emit({ type: "transcript_delta", turnId: 1, role: "assistant", delta: ", 열게요." });
+    expect(utterances().map(([role, text]) => [role, text])).toEqual([
+      ["user", "PR 열어줘"],
+      ["assistant", "네, 열게요."],
+    ]);
+  });
+
+  it("keeps a cancelled reply's late tail hidden and silent until the reply really ends", async () => {
+    const { emit } = await start("codex_webrtc_v3_byos");
+    peers[0]?.ontrack?.({ streams: [{}] });
+    const audio = audios[0]!;
+    emit({ type: "transcript_delta", turnId: 1, role: "assistant", delta: "지금 세 개의 스레드가 " });
+    emit({ type: "barge_in_ack", cancelledTurnId: 1, activeTurnId: 2, reason: "user_interrupt" });
+    expect(audio.volume).toBe(0);
+    expect(utterances()).toEqual([["assistant", "지금 세 개의 스레드가", "interrupted"]]);
+    // The host stamps buffered output of the cancelled reply with the new turn id.
+    emit({ type: "transcript_delta", turnId: 2, role: "assistant", delta: "실행 중이고 " });
+    expect(utterances()).toHaveLength(1);
+    expect(audio.volume).toBe(0);
+    // The person's next utterance arrives; the reply is still not at a boundary, so nothing is released by time or by it.
+    emit({ type: "transcript_done", turnId: 2, role: "user", text: "그만" });
+    expect(audio.volume).toBe(0);
+    expect(getLiveVoiceSnapshot().replyPaused).toBe(true);
+    // The cancelled reply ends; the next reply is valid and plays at full volume.
+    emit({ type: "transcript_done", turnId: 2, role: "assistant", text: "지금 세 개의 스레드가 실행 중이고" });
+    emit({ type: "transcript_delta", turnId: 2, role: "assistant", delta: "네. " });
+    expect(audio.volume).toBe(1);
+    expect(getLiveVoiceSnapshot().replyPaused).toBe(false);
+    expect(utterances().at(-1)).toEqual(["assistant", "네.", "streaming"]);
+  });
+
+  it("releases a dip when the noise ends, and keeps the person's speaker mute through a cut and a new reply", async () => {
+    const { emit } = await start("codex_webrtc_v3_byos");
+    peers[0]?.ontrack?.({ streams: [{}] });
+    const audio = audios[0]!;
+    emit({ type: "state_changed", turnId: 1, state: "speaking" });
+    emit({ type: "vad", turnId: 1, event: "speech_start", rmsDbfs: -20 });
+    expect(audio.volume).toBeCloseTo(0.18);
+    emit({ type: "vad", turnId: 1, event: "speech_end", rmsDbfs: -60 });
+    expect(audio.volume).toBe(1);
+    toggleLiveVoiceSpeakerMute();
+    expect(audio.volume).toBe(0);
+    emit({ type: "barge_in_ack", cancelledTurnId: 1, activeTurnId: 2, reason: "vad" });
+    emit({ type: "transcript_done", turnId: 2, role: "assistant", text: "" });
+    emit({ type: "transcript_delta", turnId: 2, role: "assistant", delta: "네. " });
+    expect(audio.volume).toBe(0);
+    toggleLiveVoiceSpeakerMute();
+    expect(audio.volume).toBe(1);
+  });
+
+  it("reconnects once after an unexpected socket loss, keeps the transcript and the mute, then reports a drop", async () => {
+    const { socket, emit, fetchMock } = await start("codex_webrtc_v3_byos");
+    emit({ type: "transcript_done", turnId: 1, role: "user", text: "What failed in CI?" });
+    toggleLiveVoiceMute();
+    socket.onclose?.();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", reconnecting: true, muted: true });
+    await flushPromises();
+    await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", reconnecting: false, muted: true, sessionId: "live-1-r2" });
+    // The replacement microphone track was disabled before it reached the peer.
+    expect(peers[1]?.added).toEqual([{ enabled: false }]);
+    expect(getLiveTimelineItems().map((item) => (item.kind === "utterance" ? item.text : item.kind === "marker" ? item.marker : item.kind))).toEqual([
+      "What failed in CI?",
+      "reconnected",
+    ]);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/sessions"))).toHaveLength(2);
+    // A second loss is not retried again: the panel stays with a cause and the conversation.
+    FakeSocket.instances.at(-1)?.onclose?.();
+    await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "disconnected", scopeKey: "thr-1" });
+    expect(getLiveTimelineItems().some((item) => item.kind === "utterance" && item.text === "What failed in CI?")).toBe(true);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it("never reconnects after the host revoked or closed the session", async () => {
+    const { socket, emit, fetchMock } = await start("composable_pipeline");
+    emit({ type: "closed", reason: "client_revoked" });
+    socket.onclose?.();
+    await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "revoked", error: "client_revoked" });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/sessions"))).toHaveLength(1);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("End from the open panel keeps the transcript; closing it removes the call", async () => {
+    const { emit } = await start("composable_pipeline");
+    emit({ type: "transcript_done", turnId: 1, role: "user", text: "Thanks, that is all." });
+    await endLiveVoiceCall();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "closed", sessionId: null });
+    expect(getLiveVoiceSnapshot().endedAtMs).not.toBeNull();
+    expect(utterances()).toEqual([["user", "Thanks, that is all.", "final"]]);
+    dismissLiveVoiceError();
+    expect(getLiveVoiceSnapshot().state).toBe("idle");
+    expect(getLiveTimelineItems()).toEqual([]);
+  });
+
+  it("shows setup needed when the host has no usable connection", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/speech/live/capabilities")) {
+          return json({ ...capabilitiesWith("composable_pipeline"), transports: [{ transport: "composable_pipeline", available: false, authPolicy: "local_only", byokProviders: [], voices: [] }] });
+        }
+        return json({ ok: true });
+      }),
+    );
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "setup_needed" });
+    expect(FakeSocket.instances).toHaveLength(0);
+  });
+
+  it("maps a denied microphone and a refused start to their causes", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "codex_webrtc_v3_byos" });
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => Promise.reject(Object.assign(new Error("Permission denied"), { name: "NotAllowedError" }))) },
+    });
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.endsWith("/api/speech/live/capabilities") ? json(capabilitiesWith("codex_webrtc_v3_byos")) : json({ ok: true }))));
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "mic_denied", error: "Permission denied" });
+
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    resetLiveVoiceCapabilitiesForTest();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+        if (url.endsWith("/api/speech/live/sessions")) return json({ message: "Too many live sessions" }, 429);
+        return json({ ok: true });
+      }),
+    );
+    await restartLiveVoiceCall();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "overloaded", error: "Too many live sessions" });
+  });
+
+  it("in-call shortcuts mute and stop speaking, and yield to text fields outside the panel", async () => {
+    const { emit } = await start("composable_pipeline");
+    const press = (init: KeyboardEventInit, target: EventTarget = document) => {
+      const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      return event;
+    };
+    expect(press({ code: "KeyM", key: "µ", altKey: true }).defaultPrevented).toBe(true);
+    expect(getLiveVoiceSnapshot().muted).toBe(true);
+    // Typing Option+M in the thread composer stays the person's keystroke.
+    const composer = document.createElement("textarea");
+    document.body.appendChild(composer);
+    expect(press({ code: "KeyM", key: "µ", altKey: true }, composer).defaultPrevented).toBe(false);
+    expect(getLiveVoiceSnapshot().muted).toBe(true);
+    composer.remove();
+    press({ code: "KeyM", key: "µ", altKey: true });
+    expect(getLiveVoiceSnapshot().muted).toBe(false);
+    emit({ type: "state_changed", turnId: 1, state: "speaking" });
+    press({ code: "Period", key: "≥", altKey: true });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "interrupted", turnId: 2 });
+    // IME composition never triggers a shortcut.
+    press({ code: "KeyM", key: "Process", altKey: true, isComposing: true });
+    expect(getLiveVoiceSnapshot().muted).toBe(false);
+    // The on-device route cannot take typed input, so Alt+T does nothing.
+    press({ code: "KeyT", key: "†", altKey: true });
+    expect(getLiveVoiceSnapshot().typing).toBe(false);
+  });
+
+  it("types into an API-key call as the person's own message, and offers no typing on other routes", async () => {
+    await start("byok_realtime");
+    expect(getLiveVoiceSnapshot().canType).toBe(true);
+    expect(sendLiveVoiceTypedInput("  이 스레드 어디까지 했어?  ")).toBe(true);
+    const created = sentDc.map((raw) => JSON.parse(raw) as { type: string; item?: { role?: string; content?: Array<{ type: string; text: string }> } });
+    const typed = created.filter((ev) => ev.type === "conversation.item.create").at(-1);
+    // The person's own words: never wrapped as untrusted workspace context.
+    expect(typed?.item?.content?.[0]).toEqual({ type: "input_text", text: "이 스레드 어디까지 했어?" });
+    expect(created.at(-1)?.type).toBe("response.create");
+    expect(utterances().at(-1)).toEqual(["user", "이 스레드 어디까지 했어?", "final"]);
+    await stopLiveVoiceSession();
+
+    await start("composable_pipeline");
+    expect(getLiveVoiceSnapshot().canType).toBe(false);
+    expect(sendLiveVoiceTypedInput("hello")).toBe(false);
+  });
+
+  it("holds several approvals at once, sends exactly the shown text on approve, and declines the rest when the call moves", async () => {
+    const dispatchSpy = vi.fn(async () => ({ ok: true }));
+    const cards = Object.fromEntries(
+      ["thr-1", "thr-2"].map((id) => [id, { id, kind: "coding", title: "Thread " + id, status: "idle", lastActivityAt: "2026-12-14T00:00:00Z" }]),
+    );
+    const unregister = registerLiveVoiceWorkspaceBridge({
+      getContextSource: (input) => ({
+        mode: input.mode,
+        activeThreadId: input.threadId,
+        activeBotId: null,
+        activeBotName: null,
+        client: { getSnapshot: () => ({ state: { cards, threads: {} } }) } as never,
+      }),
+      dispatchConfirmedMessage: dispatchSpy,
+    });
+    try {
+      await start("byok_realtime");
+      const propose = (callId: string, text: string) =>
+        fireDc({ type: "response.function_call_arguments.done", call_id: callId, name: "steer_current_thread", arguments: JSON.stringify({ text }) });
+      propose("call-a", "Run pnpm test now");
+      propose("call-b", "Deploy the preview");
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      const card = (id: string) => getLiveTimelineItems().find((item) => item.kind === "activity" && item.id === id);
+      expect(card("call:call-a")).toMatchObject({ state: "needs_approval", approval: { text: "Run pnpm test now" }, target: { threadId: "thr-1" } });
+      expect(card("call:call-b")).toMatchObject({ state: "needs_approval", approval: { text: "Deploy the preview" } });
+
+      await approveLiveVoiceActivity("call:call-b");
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith("thr-1", "Deploy the preview");
+      expect(card("call:call-b")).toMatchObject({ state: "done" });
+      // Approving twice sends nothing more.
+      await approveLiveVoiceActivity("call:call-b");
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+      // The person opens another thread: the call follows it by id and the old thread's proposal is void.
+      expect(followLiveVoiceThread("thr-2", "Thread thr-2")).toBe(true);
+      expect(card("call:call-a")).toMatchObject({ state: "declined" });
+      await approveLiveVoiceActivity("call:call-a");
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(sentDc.some((raw) => raw.includes("call-a") && raw.includes("declined"))).toBe(true);
+      expect(getLiveTimelineItems().some((item) => item.kind === "marker" && item.marker === "target_changed")).toBe(true);
+    } finally {
+      unregister();
+    }
   });
 });

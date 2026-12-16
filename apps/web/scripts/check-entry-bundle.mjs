@@ -27,7 +27,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(webRoot, "../..");
 
-export const LAZY_FACADE_BUDGETS = Object.freeze([{ id: "board-handoff-detail", entryPath: "apps/web/src/slot-features/bot-inspector/BoardHandoffDetail.tsx", chunkGzipMax: 26_000 }]);
+export const LAZY_FACADE_BUDGETS = Object.freeze([
+  { id: "board-handoff-detail", entryPath: "apps/web/src/slot-features/bot-inspector/BoardHandoffDetail.tsx", chunkGzipMax: 26_000 },
+  // Live voice stays lazy behind two steps (session on the first press of Live, panel when the call starts):
+  // ceilings are the heads of devlog 2026-12-17-live-web plus about 15%.
+  { id: "live-voice-panel", entryPath: "apps/web/src/voice/LiveVoiceOrbHost.tsx", chunkGzipMax: 24_000 },
+  { id: "live-voice-session", entryPath: "apps/web/src/voice/liveVoiceSession.ts", chunkGzipMax: 21_000 },
+]);
 
 /** Entry closure on origin/goat2 before P14-4a (vite build, final written code). */
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
