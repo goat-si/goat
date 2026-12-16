@@ -24,7 +24,7 @@ import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { foldedUnseenUnder, launchRootKey, liftedChildAttention } from "@goat2/client-runtime/state/launch-fold";
 import { markPriorityRead, resolveThreadPriorityRank, selectPriorityClear, selectPriorityMarkReadTargets, withFoldedUnseen, type ThreadPriorityRank, type ThreadPriorityReadPlan } from "@goat2/client-runtime/state/thread-list-priority";
-import { SidebarSearchResultRow, SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
+import { SidebarSearchResultRow, SortableThreadRow, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarOpenSubagent } from "../components/sidebar/SidebarOpenSubagent.tsx";
 import { createLaunchScrollAnchor } from "./launchScrollAnchor.ts";
 import { useLaunchGroupShowMore } from "./launchGroupShowMore.ts";
@@ -472,7 +472,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
 
   const canStopTaskChild = (card: Goat2SidebarCard) => card.parent != null && card.fenced == null && card.workspace?.preparation !== "failed" && (card.status === "running" || card.status === "queued" || card.status === "needs_you");
   const navigate = useNavigate();
-  const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
+  // section: started from a top section row (#6109), whose own editor shows it instead of the project row's.
+  const [renaming, setRenaming] = useState<{ key: string; title: string; section?: true } | null>(null);
   const forkingRef = useRef(false);
   const stoppingDelegatedChildKeyRef = useRef<string | null>(null);
   const [stoppingDelegatedChildKey, setStoppingDelegatedChildKey] = useState<string | null>(null);
@@ -517,11 +518,11 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     else void navigate({ to: "/settings/projects", search: projectId ? { projectId } : {} });
   };
   const [newSectionMember, setNewSectionMember] = useState<string | null>(null);
-  const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
+  const openMenu = (key: string, position: { x: number; y: number }, from: boolean | "section" = false) => {
     const card = cardByKey.get(key);
     if (!card) return;
     openSidebarThreadMenu({
-      card, position, fromSearch, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
+      card, position, fromSearch: from === true, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
       threadParent: threadParent.menu(key, card),
       onNewTopSection: setNewSectionMember,
@@ -530,7 +531,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       pinOrderKey: () => topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)),
       onPin: props.onPin, onUnpin: props.onUnpin, onSettle: props.onSettle, onUnsettle: props.onUnsettle,
       onSnooze: props.onSnooze, onUnsnooze: props.onUnsnooze, onSetAutoSettle: props.onSetAutoSettle,
-      onRenameStart: () => setRenaming({ key, title: card.title }),
+      onRenameStart: () => setRenaming({ key, title: card.title, ...(from === "section" ? { section: true as const } : {}) }),
       onRegenerateTitle: props.onRegenerateTitle, onMarkUnread: props.onMarkUnread,
       onDelete: props.onDelete, onArchive: props.onArchive,
       onError: props.onError,
@@ -619,8 +620,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           onRenameTitleChange={handleRenameTitleChange}
           onCommitRename={handleCommitRename}
           onCancelRename={handleCancelRename}
-          isRenaming={renaming?.key === key}
-          renamingTitle={renaming?.key === key ? renaming.title : ""}
+          isRenaming={renaming?.key === key && !renaming.section}
+          renamingTitle={renaming?.key === key && !renaming.section ? renaming.title : ""}
           onContextMenu={handleRowContextMenu}
           onSettle={handleSettle}
           onActionSweepStart={noop}
@@ -819,6 +820,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
               projectName: (thread, card) => rowProject(thread, card).projectDisplayName,
               open: props.onOpenThread,
               menu: openMenu,
+              renaming: renaming?.section ? renaming : null, childAttention: childAttentionOf,
+              rename: { Input: ThreadRenameInput, change: handleRenameTitleChange, cancel: handleCancelRename, commit: (thread, title) => handleCommitRename(scopeThreadRef(thread.environmentId, thread.id), title) },
             }}
             pager={pager} pages={pages} budgets={budgets}
             roots={fold.roots}

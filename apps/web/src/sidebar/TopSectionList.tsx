@@ -1,10 +1,11 @@
 import { cardProjectLabel } from "@goat2/contracts-rs";
-import { useRef, useState, type MouseEvent } from "react";
+import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
-import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow.tsx";
-import { ChevronRightIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon } from "../components/solar/index.tsx";
+import type { SidebarProviderEntry, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
+import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
+import { ChevronRightIcon, EllipsisIcon, EyeIcon, EyeOffIcon, PlusIcon, Rows3Icon } from "../components/solar/index.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { Dialog, DialogAction, DialogFooter, DialogHeader, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { Input } from "../components/ui/input.tsx";
@@ -16,6 +17,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { TopSectionRowStatus } from "./TopSectionRowStatus.tsx";
 import { changeTopSections, type TopSection, type TopSections } from "./topSections.ts";
 
 export interface TopSectionDialogProps {
@@ -58,7 +60,19 @@ export interface ShortcutActions {
   providers: ReadonlyMap<string, SidebarProviderEntry>;
   projectName: (thread: EnvironmentThreadShell, card: Goat2SidebarCard) => string | null;
   open: (id: string) => void;
-  menu: (key: string, position: { x: number; y: number }, fromSearch: boolean) => void;
+  /** The row menu, opened from a section row: Rename edits the title on this row (#6109). */
+  menu: (key: string, position: { x: number; y: number }, from: "section") => void;
+  /** A delegated child's pending approval or question, lifted onto its owner as on the project rows. */
+  childAttention?: (key: string) => SidebarChildAttention | undefined;
+  /** A rename started from a section row (the project list keeps its own). */
+  renaming?: { readonly key: string; readonly title: string } | null;
+  rename?: {
+    change: (title: string) => void;
+    commit: (thread: EnvironmentThreadShell, title: string) => void;
+    cancel: () => void;
+    /** The project rows' rename field, handed in so this deferred list adds no chunk split. */
+    Input: (props: ComponentProps<typeof ThreadRenameInput>) => ReactNode;
+  };
 }
 
 interface Props {
@@ -68,10 +82,12 @@ interface Props {
   cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
   actions: ShortcutActions | undefined;
   active: string | null;
+  /** + on a section header: a new thread that joins this section once it starts (#6109). */
+  onNewThread?: ((section: TopSection) => void) | undefined;
 }
 const iconButton = "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
-export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active }: Props) {
+export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active, onNewThread }: Props) {
   const t = useWebT();
   const [editing, setEditing] = useState<TopSection | null | undefined>(undefined);
   const rows = new Map<string, { card: Goat2SidebarCard; thread: EnvironmentThreadShell }>();
@@ -103,37 +119,11 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
   function shortcut(id: string) {
     const row = rows.get(id);
     if (!row) return null;
-    const { thread, card } = row;
-    const provider = actions?.providers.get(thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId);
-    const project = actions?.projectName(thread, card) || cardProjectLabel(card) || t("sidebar.projects.noProject");
-    const openMenu = (event: MouseEvent) => {
-      event.preventDefault();
-      actions?.menu(keyOf(thread), { x: event.clientX, y: event.clientY }, true);
-    };
-    return (
-      <li key={id} className="group/sidebar-row mx-0.5 flex min-w-0 list-none items-center rounded-md hover:bg-sidebar-accent">
-        <button type="button" data-top-member={id} aria-current={active === id ? "page" : undefined}
-          onClick={() => actions?.open(id)} onContextMenu={openMenu}
-          className={"min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-1 text-left text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring" + (active === id ? " bg-sidebar-row-active" : "")}>
-          <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
-            {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
-              accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
-              acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
-            <span dir="auto" className={card.unread ? "truncate font-semibold" : "truncate"}>{thread.title}</span>
-            {card.needsYou ? <span className="size-1.5 shrink-0 rounded-full bg-info" /> : null}
-          </span>
-          <span className="block truncate text-xs text-sidebar-muted-foreground">{project}{card.machine ? " · " + card.machine.name : ""}</span>
-        </button>
-        <button type="button" aria-label={t("orchestration.section.moreActionsFor", { title: thread.title })}
-          className={iconButton + " opacity-0 group-hover/sidebar-row:opacity-100 focus-visible:opacity-100"}
-          onClick={event => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            actions?.menu(keyOf(thread), { x: rect.right, y: rect.bottom }, true);
-          }}><EllipsisIcon className="size-3.5" /></button>
-      </li>
-    );
+    return <SectionRow key={id} id={id} thread={row.thread} card={row.card} keyOf={keyOf} actions={actions}
+      active={active === id} compact={state.compact} />;
   }
   const visibility = t("sidebar.sections.hide");
+  const compact = t("sidebar.sections.compact");
   return (
     <>
       <li className="mx-0.5 flex h-8 list-none items-center justify-between pr-1">
@@ -141,13 +131,22 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
           className="flex h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground">
           <PlusIcon className="size-3.5 shrink-0" /><span className="truncate">{t("sidebar.sections.new")}</span>
         </button>
-        {state.sections.length > 0 ? <Tooltip>
-          <TooltipTrigger render={<button type="button" data-top-visibility="" aria-label={visibility}
-            className={iconButton} aria-pressed={state.hideInProjects} onClick={() => changeTopSections({ type: "visibility" })}>
-            {state.hideInProjects ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-          </button>} />
-          <TooltipPopup side="right">{visibility}</TooltipPopup>
-        </Tooltip> : null}
+        {state.sections.length > 0 ? <span className="flex items-center">
+          <Tooltip>
+            <TooltipTrigger render={<button type="button" data-top-compact="" aria-label={compact}
+              className={iconButton} aria-pressed={state.compact} onClick={() => changeTopSections({ type: "compact" })}>
+              <Rows3Icon className="size-3.5" />
+            </button>} />
+            <TooltipPopup side="right">{compact}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<button type="button" data-top-visibility="" aria-label={visibility}
+              className={iconButton} aria-pressed={state.hideInProjects} onClick={() => changeTopSections({ type: "visibility" })}>
+              {state.hideInProjects ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
+            </button>} />
+            <TooltipPopup side="right">{visibility}</TooltipPopup>
+          </Tooltip>
+        </span> : null}
       </li>
       {state.sections.map((section, index) => {
         const members = section.members.filter(id => rows.has(id));
@@ -161,6 +160,13 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
                 <span className="flex-1 truncate">{section.title}</span>
                 <span className="text-xs tabular-nums text-sidebar-muted-foreground">{members.length}</span>
               </button>
+              {onNewThread ? <Tooltip>
+                <TooltipTrigger render={<button type="button" data-top-new-thread="" className={iconButton}
+                  aria-label={t("sidebar.sections.newThread", { title: section.title })} onClick={() => onNewThread(section)}>
+                  <PlusIcon className="size-3.5" />
+                </button>} />
+                <TooltipPopup side="right">{t("sidebar.sections.newThread", { title: section.title })}</TooltipPopup>
+              </Tooltip> : null}
               <button type="button" data-top-menu="" className={iconButton} onClick={event => void menu(event, section, index)}
                 aria-label={t("orchestration.section.moreActionsFor", { title: section.title })}><EllipsisIcon className="size-3.5" /></button>
             </div>
@@ -172,5 +178,70 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       })}
       {editing !== undefined && <TopSectionDialog {...(editing ? { section: editing } : {})} close={() => setEditing(undefined)} />}
     </>
+  );
+}
+
+interface SectionRowProps {
+  id: string;
+  thread: EnvironmentThreadShell;
+  card: Goat2SidebarCard;
+  keyOf: (thread: EnvironmentThreadShell) => string;
+  actions: ShortcutActions | undefined;
+  active: boolean;
+  compact: boolean;
+}
+
+/** One thread in a top section: the project row's status language, inline rename and, when compact, one line. */
+function SectionRow({ id, thread, card, keyOf, actions, active, compact }: SectionRowProps) {
+  const t = useWebT();
+  const key = keyOf(thread);
+  const provider = actions?.providers.get(thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId);
+  const project = (actions?.projectName(thread, card) || cardProjectLabel(card) || t("sidebar.projects.noProject"))
+    + (card.machine ? " · " + card.machine.name : "");
+  const menuAt = (position: { x: number; y: number }) => actions?.menu(key, position, "section");
+  const renaming = actions?.renaming?.key === key && actions.rename ? actions.rename : null;
+  const more = (
+    <button type="button" aria-label={t("orchestration.section.moreActionsFor", { title: thread.title })}
+      className={iconButton + " opacity-0 group-hover/sidebar-row:opacity-100 focus-visible:opacity-100"}
+      onClick={event => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        menuAt({ x: rect.right, y: rect.bottom });
+      }}><EllipsisIcon className="size-3.5" /></button>
+  );
+  if (renaming) {
+    return (
+      <li data-top-renaming={id} className="mx-0.5 flex min-w-0 list-none items-center rounded-md bg-sidebar-accent px-2.5 py-1">
+        <renaming.Input title={actions?.renaming?.title ?? ""} onTitleChange={renaming.change}
+          onCommit={() => renaming.commit(thread, actions?.renaming?.title ?? "")} onCancel={renaming.cancel} />
+      </li>
+    );
+  }
+  const button = (
+    <button type="button" data-top-member={id} aria-current={active ? "page" : undefined}
+      aria-description={compact ? project : undefined}
+      onClick={() => actions?.open(id)}
+      onContextMenu={(event: MouseEvent) => {
+        event.preventDefault();
+        menuAt({ x: event.clientX, y: event.clientY });
+      }}
+      className={"min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-1 text-left text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring" + (active ? " bg-sidebar-row-active" : "")}>
+      <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
+        {provider ? <ProviderInstanceIcon driverKind={provider.driverKind} displayName={provider.displayName}
+          accentColor={provider.accentColor} acpRegistryAgentId={provider.acpRegistryAgentId}
+          acpRegistryIconUrl={provider.acpRegistryIconUrl} iconClassName="size-3.5 shrink-0 opacity-60" /> : null}
+        <span dir="auto" className={"min-w-0 flex-1 truncate" + (card.unread ? " font-semibold" : "")}>{thread.title}</span>
+        <TopSectionRowStatus thread={thread} card={card} threadKey={key} childAttention={actions?.childAttention?.(key)} />
+      </span>
+      {compact ? null : <span data-top-project="" className="block truncate text-xs text-sidebar-muted-foreground">{project}</span>}
+    </button>
+  );
+  return (
+    <li className="group/sidebar-row mx-0.5 flex min-w-0 list-none items-center rounded-md hover:bg-sidebar-accent">
+      {compact ? <Tooltip>
+        <TooltipTrigger render={button} />
+        <TooltipPopup side="right">{project}</TooltipPopup>
+      </Tooltip> : button}
+      {more}
+    </li>
   );
 }

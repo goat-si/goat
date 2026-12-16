@@ -13,7 +13,7 @@ import { withManyThreads } from "./demoManyThreads.ts";
 import { applyDemoPresets } from "./demoPresets.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
-import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
+import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
@@ -32,6 +32,7 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
+    : scene === "sidebar-sections" ? withUnreadCompletion(demoWorld())
     : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
   // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
   const frozen = fakeScene !== null;

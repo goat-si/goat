@@ -607,15 +607,14 @@ impl Actor {
         let person_on_bot = card.kind == ThreadKind::Bot
             && input.from.is_human()
             && input.created_by != Some(goat2_contracts::Actor::Agent);
-        let suppress_retry_start = is_retry_admission && self.has_open_usage_limit();
-        let starts_run = !suppress_retry_start
-            && self.admits_start(
-                &input.from,
-                &mode,
-                self.held && !releases_hold,
-                person_on_bot,
-                person,
-            );
+        let starts_run = self.admits_start(
+            is_retry_admission && self.has_open_usage_limit(),
+            &input.from,
+            &mode,
+            self.held && !releases_hold,
+            person_on_bot,
+            person,
+        );
         let accepted = InputAccepted {
             created_by: input.created_by,
             sender_thread_id: input.sender_thread_id,

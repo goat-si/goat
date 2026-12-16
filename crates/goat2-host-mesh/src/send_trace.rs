@@ -14,6 +14,7 @@ struct Trace {
     stages: Mutex<Vec<(&'static str, u64)>>,
     lock_holder: Mutex<Option<&'static str>>,
     slow_lock_holder: Mutex<Option<(&'static str, u64)>>,
+    queued_reason: Mutex<Option<&'static str>>,
 }
 
 tokio::task_local! { pub static ACTIVE: SendTrace; }
@@ -30,6 +31,7 @@ impl SendTrace {
             stages: Mutex::new(Vec::new()),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
+            queued_reason: Mutex::new(None),
         })))
     }
 
@@ -65,6 +67,14 @@ impl SendTrace {
                 "commandLockHolderAtWait": *self.0.lock_holder.lock().expect("send trace holder"),
                 "commandLockHolderAt500ms": *self.0.slow_lock_holder.lock().expect("send trace slow holder"),
             });
+            if let Some(reason) = *self
+                .0
+                .queued_reason
+                .lock()
+                .unwrap_or_else(|_| panic!("send trace queued reason"))
+            {
+                fields["queuedReason"] = reason.into();
+            }
             if let Some(error) = error {
                 fields["rejectCode"] = serde_json::json!(error.code);
                 // Peers may return free-form reasons. Keep only known send failures.
@@ -124,6 +134,40 @@ pub fn slow_lock_holder(holder: Option<(&'static str, u64)>) {
     }
 }
 
+/// The first known reason wins; unrecognized labels never enter the log.
+pub fn queued(reason: &'static str) {
+    if matches!(
+        reason,
+        "not_person_source"
+            | "collect"
+            | "held"
+            | "fork_hold"
+            | "fenced"
+            | "collect_window"
+            | "disk_retry"
+            | "resend_held"
+            | "usage_limit_retry"
+            | "usage_limit_open"
+            | "preparation_failed"
+            | "older_queued"
+            | "run_active"
+            | "scheduler_full"
+            | "start_slot_busy"
+            | "permit_not_admitted"
+            | "starting"
+            | "permit_wait"
+            | "workspace_restore"
+    ) && let Some(trace) = current()
+    {
+        trace
+            .0
+            .queued_reason
+            .lock()
+            .unwrap_or_else(|_| panic!("send trace queued reason"))
+            .get_or_insert(reason);
+    }
+}
+
 pub fn current() -> Option<SendTrace> {
     ACTIVE.try_with(Clone::clone).ok()
 }
@@ -137,6 +181,25 @@ pub fn mark(stage: &'static str) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn queued_reason_is_allowlisted_and_first_known_reason_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let diagnostics = HostDiagnostics::open(dir.path().to_path_buf(), "test".into()).unwrap();
+        let trace = SendTrace::new("request".into()).unwrap();
+        ACTIVE
+            .scope(trace.clone(), async {
+                queued("private payload");
+                queued("held");
+                queued("run_active");
+            })
+            .await;
+        trace.finish(Some(&diagnostics), None);
+        let entries = diagnostics.host_log().recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["queuedReason"], "held");
+        assert!(!fields.to_string().contains("private payload"));
+    }
 
     #[test]
     fn records_bounded_metadata_and_promotes_slow_commands() {
@@ -153,6 +216,7 @@ mod tests {
             stages: Mutex::new(Vec::new()),
             lock_holder: Mutex::new(None),
             slow_lock_holder: Mutex::new(None),
+            queued_reason: Mutex::new(None),
         }));
         slow.mark("frame_decoded");
         slow.finish(Some(&diagnostics), None);

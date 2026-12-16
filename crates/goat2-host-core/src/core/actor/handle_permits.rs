@@ -343,11 +343,16 @@ impl Actor {
                     if gen_ != self.idle_gen || !matches!(self.phase, Phase::Idle) {
                         return;
                     }
-                    // #6113: retry stranded inputs; maybe_start preserves all other holds.
-                    if !self.held && self.stranded.due(self.host.store().fold(&self.id)) {
+                    // #6113: retry a stranded head; holds and open requests spend no attempts.
+                    let now = std::time::Instant::now();
+                    let held = self.held || !self.session_requests.is_empty();
+                    if self
+                        .stranded
+                        .due(self.host.store().fold(&self.id), held, now)
+                    {
                         self.maybe_start();
                         if matches!(self.phase, Phase::WaitingPermit) {
-                            self.stranded.attempted(self.id.as_str());
+                            self.stranded.attempted(self.id.as_str(), now);
                         }
                     }
                     if matches!(self.phase, Phase::Idle) && self.session.is_some() {
@@ -362,6 +367,13 @@ impl Actor {
                             // Only finished items are still on the way: look again later.
                             self.arm_idle();
                         }
+                    }
+                    // A stranded head keeps a timer even when reclaim armed none (Keep).
+                    if matches!(self.phase, Phase::Idle)
+                        && self.idle_gen == gen_
+                        && let Some(delay) = self.stranded.retry_in(now)
+                    {
+                        self.arm_idle_in(delay);
                     }
                 }
                 _ => unreachable!(

@@ -424,6 +424,7 @@ impl Actor {
         // The worktree folder is gone (a cleanup removed it while work was queued): restore it
         // first, as GOAT 1 does before every turn start; the start waits for it.
         if self.workspace_restoring || self.restore_missing_worktree() {
+            crate::send_trace::queued("workspace_restore");
             return;
         }
         // A queued start runs its input now; a collect window waits only for the queue.
@@ -453,6 +454,7 @@ impl Actor {
             return;
         }
         self.start_admitted = false;
+        crate::send_trace::queued("permit_wait");
         self.withdraw_starts();
         let wait = tokio::spawn(async move {
             if let Ok(permit) = rx.await {

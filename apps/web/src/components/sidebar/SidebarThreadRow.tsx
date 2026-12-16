@@ -461,8 +461,8 @@ type SidebarThreadRowProps = {
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 };
 
-// Mounted only while renaming, so each rename starts uncommitted.
-function ThreadRenameInput(props: {
+// Mounted only while renaming, so each rename starts uncommitted (also the top sections' rows, #6109).
+export function ThreadRenameInput(props: {
   title: string;
   onTitleChange: (title: string) => void;
   onCommit: () => void;

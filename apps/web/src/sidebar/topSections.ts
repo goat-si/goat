@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { newId } from "../host/client.ts";
 import { useOptionalHostClient, useOptionalHostSelector } from "../host/HostProvider.tsx";
 import { cardsSettled } from "../host/store.ts";
+import { setTopSectionJoin } from "./newThreadSection.ts";
 
 // Device-local shortcuts. Members use HostClient thread keys, including the machine for remote cards.
 export interface TopSection {
@@ -13,9 +14,11 @@ export interface TopSection {
 export interface TopSections {
   readonly sections: readonly TopSection[];
   readonly hideInProjects: boolean;
+  /** One-line rows: the project line moves into the row's hover tooltip (#6109). Stored only when on. */
+  readonly compact: boolean;
 }
 const storageKey = "goat2:sidebar:top-sections:v1";
-const empty: TopSections = { sections: [], hideInProjects: false };
+const empty: TopSections = { sections: [], hideInProjects: false, compact: false };
 const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 
 function decode(raw: string | null): TopSections {
@@ -37,7 +40,7 @@ function decode(raw: string | null): TopSections {
       }
       sections.push({ id: section.id, title: section.title, collapsed: section.collapsed === true, members });
     }
-    return { sections, hideInProjects: parsed.hideInProjects === true };
+    return { sections, hideInProjects: parsed.hideInProjects === true, compact: parsed.compact === true };
   } catch {
     return empty;
   }
@@ -80,7 +83,7 @@ type Action =
   | { type: "move"; id: string; delta: -1 | 1 }
   | { type: "collapse" | "delete"; id: string }
   | { type: "add" | "remove"; id: string; member: string }
-  | { type: "visibility" };
+  | { type: "visibility" | "compact" };
 
 export function changeTopSections(action: Action) {
   const state = readTopSections();
@@ -91,6 +94,8 @@ export function changeTopSections(action: Action) {
   if ("title" in action && !action.title.trim()) return;
   if (action.type === "visibility") {
     current = { ...state, hideInProjects: !state.hideInProjects };
+  } else if (action.type === "compact") {
+    current = { ...state, compact: !state.compact };
   } else {
     if (action.type === "create") {
       sections.push({ id: newId(), title: action.title.trim(), collapsed: false, members: [] });
@@ -119,7 +124,8 @@ export function changeTopSections(action: Action) {
     current = { ...state, sections };
   }
   try {
-    const raw = JSON.stringify(current);
+    const { compact, ...stored } = current;
+    const raw = JSON.stringify(compact ? current : stored);
     globalThis.localStorage.setItem(storageKey, raw);
     lastRaw = raw;
   } catch {
@@ -127,6 +133,9 @@ export function changeTopSections(action: Action) {
   }
   notify();
 }
+
+// #6109: a thread started from a section's + joins that section.
+setTopSectionJoin((id, member) => changeTopSections({ type: "add", id, member }));
 
 // A new synchronized subscription (including reconnect) restores shortcuts beyond the first
 // project page. HostClient skips loaded cards and groups the rest by owning machine.

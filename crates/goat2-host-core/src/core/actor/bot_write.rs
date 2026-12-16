@@ -140,12 +140,19 @@ impl Writes {
                     }
                 }
                 if matches!(msg, Msg::IdleCheck(g) if g == actor.idle_gen)
-                    && !actor.held
                     && matches!(actor.phase, Phase::Idle)
-                    && actor.stranded.due(actor.host.store().fold(&actor.id))
                 {
-                    actor.stranded.attempted(actor.id.as_str());
-                    actor.arm_idle();
+                    let now = std::time::Instant::now();
+                    let held = actor.held || !actor.session_requests.is_empty();
+                    if actor
+                        .stranded
+                        .due(actor.host.store().fold(&actor.id), held, now)
+                    {
+                        actor.stranded.attempted(actor.id.as_str(), now);
+                    }
+                    if let Some(delay) = actor.stranded.retry_in(now) {
+                        actor.arm_idle_in(delay);
+                    }
                 }
                 let why = if matches!(msg, Msg::UiInput(..)) {
                     "The Hub could not accept this message. Check the connection and retry.".into()
@@ -239,6 +246,7 @@ mod tests {
     #[tokio::test]
     async fn ui_send_ack_does_not_wait_for_protected_turn_completion() {
         use crate::api::WsHost;
+        use crate::send_trace::{ACTIVE, SendTrace};
         use tokio::time::{Duration, timeout};
 
         let (host, _dir, fake) = make_host_with(
@@ -273,7 +281,25 @@ mod tests {
             "threadId":bot, "text":"next", "mode":"followup"
         }))
         .unwrap();
-        let ack = timeout(Duration::from_secs(3), host.command(followup)).await;
+        let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let ack = timeout(
+            Duration::from_secs(3),
+            ACTIVE.scope(
+                SendTrace::new("second".into()).unwrap(),
+                host.command_from_connection(1, live, followup),
+            ),
+        )
+        .await;
+        let entries =
+            host.inner
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .host_log()
+                .recent(1, None, Some("send_path"));
+        let fields = entries[0].fields.as_ref().unwrap();
+        assert_eq!(fields["queuedReason"], "run_active");
+        assert!(!fields.to_string().contains("next"));
         let queue = host.store().fold(&bot).unwrap().queued_inputs;
         assert!(fake.active_turn(&bot).is_some());
         assert!(fake.finish_turn(&bot, "done"));
@@ -286,6 +312,83 @@ mod tests {
                 .input_id,
             Some(queue[0].input_id.clone())
         );
+    }
+
+    #[tokio::test]
+    async fn idle_bot_ws_sends_start_without_queue_reason() {
+        use crate::api::WsHost;
+        use crate::send_trace::{ACTIVE, SendTrace};
+        use tokio::time::{Duration, timeout};
+
+        let (host, _dir, fake) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        let thread = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        send(&host, &thread, "first").await.unwrap();
+        for mode in ["steer", "followup"] {
+            timeout(Duration::from_secs(10), async {
+                while fake.active_turn(&thread).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(fake.finish_turn(&thread, "done"));
+            timeout(Duration::from_secs(10), async {
+                while host.store().fold(&thread).unwrap().active_run_id.is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let frame = serde_json::from_value(serde_json::json!({
+                "type":"send_input", "reqId":mode, "clientRequestId":mode,
+                "threadId":thread, "text":"private payload", "mode":mode
+            }))
+            .unwrap();
+            let live = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            ACTIVE
+                .scope(
+                    SendTrace::new(mode.into()).unwrap(),
+                    host.command_from_connection(1, live, frame),
+                )
+                .await
+                .unwrap();
+            let lines = host.store().read_after(&thread, 0).unwrap();
+            assert!(lines.iter().any(|line| matches!(&line.event,
+                LogEvent::InputAccepted(input) if input.client_request_id == mode && input.starts_run)));
+            let entries = host.inner.diagnostics.as_ref().unwrap().host_log().recent(
+                1,
+                None,
+                Some("send_path"),
+            );
+            let fields = entries[0].fields.as_ref().unwrap();
+            assert!(fields.get("queuedReason").is_none());
+            assert!(
+                !fields["stages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s[0] == "command_rejected")
+            );
+        }
+        timeout(Duration::from_secs(10), async {
+            while fake.active_turn(&thread).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(fake.finish_turn(&thread, "done"));
+        host.shutdown().await;
     }
 
     #[tokio::test]
@@ -417,6 +520,29 @@ mod tests {
         assert!(matches!(actor.phase, Phase::Idle));
         assert!(rx.try_recv().is_err());
         actor.held = false;
+        let request: goat2_contracts::RequestOpened = serde_json::from_value(serde_json::json!({
+            "requestId": "waiting", "runId": null, "itemId": null,
+            "kind": "approval", "summary": "approve"
+        }))
+        .unwrap();
+        host.append(&thread, vec![LogEvent::RequestOpened(request)])
+            .unwrap();
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::Idle));
+        assert!(rx.try_recv().is_err());
+        host.append(
+            &thread,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: goat2_contracts::RequestId::new("waiting"),
+                    outcome: goat2_contracts::RequestOutcome::Cancel,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
         actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
         assert!(matches!(actor.phase, Phase::WaitingPermit));
         assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
@@ -427,9 +553,25 @@ mod tests {
             assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
         }
         actor.phase = Phase::Idle;
+        let generation = actor.idle_gen;
         actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
         assert!(matches!(actor.phase, Phase::Idle));
         assert!(rx.try_recv().is_err());
+        assert_ne!(
+            actor.idle_gen, generation,
+            "stranded head must keep an idle timer"
+        );
+        // Set the three attempts in the past to exercise the next deadline without sleeping.
+        actor.stranded = Default::default();
+        let past = std::time::Instant::now() - Duration::from_secs(61);
+        assert!(actor.stranded.due(host.store().fold(&thread), false, past));
+        for _ in 0..3 {
+            actor.stranded.attempted(thread.as_str(), past);
+        }
+        actor.handle(Msg::IdleCheck(actor.idle_gen)).await;
+        assert!(matches!(actor.phase, Phase::WaitingPermit));
+        assert!(matches!(rx.try_recv(), Ok(Msg::Permit(_))));
+        actor.phase = Phase::Idle;
         // Admission can reject the timer itself, before handle runs.
         host.bot_admission().freeze(dir.path()).unwrap();
         actor.stranded = Default::default();
@@ -442,7 +584,7 @@ mod tests {
                     .await
                     .is_none()
             );
-            assert_eq!(actor.idle_gen != generation, n < 3);
+            assert_ne!(actor.idle_gen, generation, "attempt {n} must rearm");
         }
         host.bot_admission().thaw(dir.path()).unwrap();
         drop(actor);

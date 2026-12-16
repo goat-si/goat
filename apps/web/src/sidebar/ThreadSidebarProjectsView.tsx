@@ -29,7 +29,7 @@ import type { SidebarSection } from "../components/Sidebar.logic.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
-import { targetNewThread } from "../newThreadDraft.ts";
+import { newThreadDraftSession, targetNewThread } from "../newThreadDraft.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 import { folderPlacementOf, projectHoldingCard } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -43,6 +43,7 @@ import type { ThreadGroup } from "@goat2/contracts-rs";
 import { projectSections } from "../features/orchestration/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { useTopSections } from "./topSections.ts";
+import { setPendingTopSection } from "./newThreadSection.ts";
 import type { ShortcutActions } from "./TopSectionList.tsx";
 import { DeferredTopSectionList, DeferredThreadGroupSections } from "../orchestration/lazy.ts";
 import type { SectionCommandPort } from "../orchestration/sectionMenu.ts";
@@ -326,8 +327,16 @@ export function ThreadSidebarProjectsView({
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
   const top = useTopSections();
+  // + on a top section (#6109): the new-thread composer keeps the project the draft already targets (its picker stays
+  // below the composer), and the thread it starts joins the section.
+  const startNewThreadInSection = (section: { id: string; title: string }) => {
+    setPendingTopSection(section);
+    if (!onNewThreadInProject) return currentPalettePort()?.openNewThread();
+    const draft = newThreadDraftSession();
+    onNewThreadInProject(draft.projectId, draft.logicalProjectKey);
+  };
   const topList = <DeferredTopSectionList state={top} threads={shortcutThreads ?? roots} keyOf={keyOf}
-    cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} />;
+    cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} onNewThread={startNewThreadInSection} />;
   const hiddenKeys = top.hideInProjects ? new Set(top.sections.flatMap(section => section.members)) : null;
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [savedKeys, setCollapsedKeys] = useState(readCollapsedProjects);
@@ -362,6 +371,7 @@ export function ThreadSidebarProjectsView({
   };
 
   const startNewThreadInBucket = (bucket: ProjectFolderBucket) => {
+    setPendingTopSection(null);
     if (bucket.primaryProjectRef !== null) {
       targetNewThread(bucket.primaryProjectRef, bucket.key);
     }

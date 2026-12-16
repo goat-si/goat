@@ -206,56 +206,74 @@ impl Actor {
     /// On a bot thread the person's message goes before queued child reports and routines
     /// ([crate::core::queue_policy::take_batch]), so only an older message of the person keeps it waiting.
     /// Under an open usage-limit hold only a person's own message (`person`) may start a run.
+    /// #6113: when it does not, `send_input timing` records why (an allowlisted `queuedReason`).
     pub(super) fn admits_start(
         &self,
+        suppress_retry: bool,
         from: &InputSource,
         mode: &InputMode,
         held: bool,
         person_on_bot: bool,
         person: bool,
     ) -> bool {
-        if !(from.is_human() || matches!(from, InputSource::System))
-            || matches!(mode, InputMode::Collect)
-            || held
-            || !self.fork_holds.is_empty()
-            || self.is_fenced()
-            || self.not_before.is_some_and(|t| Instant::now() < t)
-            || self.disk_retry_until.is_some_and(|t| Instant::now() < t)
-            || self.resend_blocked()
-            || self.usage_limit_retry_pending()
-            || (!person && self.has_open_usage_limit())
-            || self.preparation_failed()
-        {
-            return false;
-        }
-        // A person's input runs alone (take_batch): it starts the next run only when nothing
-        // older is waiting for it, or as the first interrupt, which goes first.
-        let pending = self.pending();
-        let first = match mode {
-            InputMode::Interrupt => !pending.iter().any(|q| q.mode == InputMode::Interrupt),
-            _ if person_on_bot => !pending
-                .iter()
-                .any(|q| q.mode == InputMode::Interrupt || crate::bot::from_person(q)),
-            _ => pending.is_empty(),
+        let block = 'block: {
+            let early = match () {
+                () if suppress_retry => Some("usage_limit_open"),
+                () if !(from.is_human() || matches!(from, InputSource::System)) => {
+                    Some("not_person_source")
+                }
+                () if matches!(mode, InputMode::Collect) => Some("collect"),
+                () if held => Some("held"),
+                () if !self.fork_holds.is_empty() => Some("fork_hold"),
+                () if self.is_fenced() => Some("fenced"),
+                () if self.not_before.is_some_and(|t| Instant::now() < t) => Some("collect_window"),
+                () if self.disk_retry_until.is_some_and(|t| Instant::now() < t) => {
+                    Some("disk_retry")
+                }
+                () if self.resend_blocked() => Some("resend_held"),
+                () if self.usage_limit_retry_pending() => Some("usage_limit_retry"),
+                () if !person && self.has_open_usage_limit() => Some("usage_limit_open"),
+                () if self.preparation_failed() => Some("preparation_failed"),
+                () => None,
+            };
+            if early.is_some() {
+                break 'block early;
+            }
+            // A person's input runs alone (take_batch): it starts the next run only when nothing
+            // older is waiting for it, or as the first interrupt, which goes first.
+            let pending = self.pending();
+            let first = match mode {
+                InputMode::Interrupt => !pending.iter().any(|q| q.mode == InputMode::Interrupt),
+                _ if person_on_bot => !pending
+                    .iter()
+                    .any(|q| q.mode == InputMode::Interrupt || crate::bot::from_person(q)),
+                _ => pending.is_empty(),
+            };
+            if !first {
+                break 'block Some("older_queued");
+            }
+            let sched = &self.host.inner.sched;
+            match &self.phase {
+                // A thread without a live engine also needs a process-start slot now. Under
+                // critical pressure a send heads the next run when the one critical slot is free
+                // for it, and otherwise waits queued (G15): its start is withdrawn, the input kept.
+                Phase::Idle if !sched.admits_new_run(priority_of(from)) => Some("scheduler_full"),
+                Phase::WaitingPermit if !self.start_admitted => Some("permit_not_admitted"),
+                Phase::Idle | Phase::WaitingPermit
+                    if self.session.is_none() && !sched.start_slot_free() =>
+                {
+                    Some("start_slot_busy")
+                }
+                Phase::Starting(_) if !self.start_admitted => Some("starting"),
+                Phase::Running(run) if !run.stopping && !matches!(mode, InputMode::Interrupt) => {
+                    Some("run_active")
+                }
+                _ => None,
+            }
         };
-        if !first {
-            return false;
-        }
-        match &self.phase {
-            // A thread without a live engine also needs a process-start slot now. Under critical
-            // pressure a send heads the next run when the one critical slot is free for it, and
-            // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
-            Phase::Idle => {
-                self.host.inner.sched.admits_new_run(priority_of(from))
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
-            }
-            Phase::WaitingPermit => {
-                self.start_admitted
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
-            }
-            Phase::Starting(_) => self.start_admitted,
-            Phase::Running(run) => run.stopping || matches!(mode, InputMode::Interrupt),
-        }
+        block
+            .inspect(|reason| crate::send_trace::queued(reason))
+            .is_none()
     }
 
     /// Withdraw every admission to start that is still waiting (`input.changed startsRun: false`):

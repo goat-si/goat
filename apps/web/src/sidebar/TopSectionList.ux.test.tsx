@@ -1,0 +1,110 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it, vi } from "vitest";
+import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { threadKey } from "../host/threadIdentity.ts";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { makeCard } from "./testing/projectViewFixtures.ts";
+import { TopSectionList, type ShortcutActions } from "./TopSectionList.tsx";
+import { ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
+import { changeTopSections, readTopSections } from "./topSections.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+const storageKey = "goat2:sidebar:top-sections:v1";
+const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => thread.environmentId + "::" + thread.id;
+let cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups) cleanup();
+  cleanups = [];
+  localStorage.clear();
+  readTopSections();
+});
+
+function mount(node: React.ReactElement) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  act(() => root.render(node));
+  const unmount = () => { act(() => root.unmount()); host.remove(); };
+  cleanups.push(() => { if (host.isConnected) unmount(); });
+  return { host, rerender: (next: React.ReactElement) => act(() => root.render(next)), unmount };
+}
+
+function setup(cards: Goat2SidebarCard[], actions: Partial<ShortcutActions> = {}, extra: { onNewThread?: (section: { id: string; title: string }) => void } = {}) {
+  setWebLocaleForTest("en");
+  const byId = Object.fromEntries(cards.map(card => [card.id, card]));
+  const threads = cards.map(card => cardShell(card, byId)!);
+  const cardByKey = new Map(threads.map((thread, index) => [keyOf(thread), cards[index]!]));
+  localStorage.setItem(storageKey, JSON.stringify({ sections: [{ id: "rel", title: "Release", collapsed: false, members: cards.map(card => threadKey(card.id, card.machine)) }], hideInProjects: false }));
+  const full: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn(), ...actions };
+  const props = { state: readTopSections(), threads, keyOf, cardByKey, actions: full, active: null, ...extra };
+  return { ...mount(createElement(TopSectionList, props)), props, threads, actions: full };
+}
+
+it("persists compact mode and omits the flag again when disabled", () => {
+  expect(readTopSections().compact).toBe(false);
+  changeTopSections({ type: "compact" });
+  expect(readTopSections().compact).toBe(true);
+  expect(JSON.parse(localStorage.getItem(storageKey)!).compact).toBe(true);
+  changeTopSections({ type: "compact" });
+  expect(readTopSections().compact).toBe(false);
+  expect(JSON.parse(localStorage.getItem(storageKey)!)).not.toHaveProperty("compact");
+});
+
+it("compact rows drop the project line and keep the project for hover and assistive tech", () => {
+  const { host, rerender, props } = setup([makeCard("a")]);
+  const row = () => host.querySelector<HTMLElement>('[data-top-member="a"]')!;
+  expect(row().querySelector("[data-top-project]")?.textContent).toBe("Alpha");
+  const toggle = host.querySelector<HTMLButtonElement>("[data-top-compact]")!;
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  act(() => toggle.click());
+  rerender(createElement(TopSectionList, { ...props, state: readTopSections() }));
+  expect(host.querySelector("[data-top-compact]")!.getAttribute("aria-pressed")).toBe("true");
+  expect(row().querySelector("[data-top-project]")).toBeNull();
+  expect(row().getAttribute("aria-description")).toBe("Alpha");
+});
+
+it("shows running, unread completion and needs-input as three distinct indicators", () => {
+  const { host } = setup([
+    makeCard("run", { status: "running", activeRunId: "r1" } as Partial<Goat2SidebarCard>),
+    makeCard("done", { unread: true, latestRunOutcome: "completed", latestRunCompletedAt: "2026-12-01T10:00:00.000Z" }),
+    makeCard("ask", { status: "needs_you", needsYou: { kind: "question", summary: "Which columns?" } }),
+    makeCard("quiet"),
+  ]);
+  const status = (id: string) => host.querySelector('[data-top-member="' + id + '"] [data-top-status]');
+  expect(status("run")?.getAttribute("data-top-status")).toBe("working");
+  expect(status("run")?.querySelector("[data-sidebar-spinner]")).not.toBeNull();
+  expect(status("done")?.getAttribute("data-top-status")).toBe("done");
+  expect(status("ask")?.getAttribute("data-top-status")).toBe("input");
+  expect(status("ask")?.textContent).toContain("Needs input");
+  expect(status("quiet")).toBeNull();
+});
+
+it("lifts a delegated child's pending question onto the section row like the project row", () => {
+  const { host } = setup([makeCard("owner")], { childAttention: key => key.endsWith("::owner") ? "input" : undefined });
+  expect(host.querySelector('[data-top-member="owner"] [data-top-status]')?.getAttribute("data-top-status")).toBe("input");
+});
+
+it("opens the row menu from a section row with rename available and renames inline there", () => {
+  const commit = vi.fn();
+  const menu = vi.fn();
+  const { host, rerender, props, threads } = setup([makeCard("a", { title: "Old title" })], { menu });
+  const row = host.querySelector<HTMLElement>('[data-top-member="a"]')!;
+  act(() => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 4, clientY: 5 })); });
+  expect(menu).toHaveBeenCalledWith(keyOf(threads[0]!), { x: 4, y: 5 }, "section");
+  const change = vi.fn();
+  rerender(createElement(TopSectionList, { ...props, actions: { ...props.actions, renaming: { key: keyOf(threads[0]!), title: "New title" }, rename: { change, commit, cancel: vi.fn(), Input: ThreadRenameInput } } }));
+  const input = host.querySelector<HTMLInputElement>('[data-top-section] input[aria-label]')!;
+  expect(input.value).toBe("New title");
+  act(() => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+  expect(commit).toHaveBeenCalledWith(threads[0], "New title");
+});
+
+it("+ on a section header starts a new thread for that section", () => {
+  const onNewThread = vi.fn();
+  const { host } = setup([makeCard("a")], {}, { onNewThread });
+  act(() => host.querySelector<HTMLButtonElement>('[data-top-section="rel"] [data-top-new-thread]')!.click());
+  expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "rel", title: "Release" }));
+});
