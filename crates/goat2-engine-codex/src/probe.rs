@@ -131,35 +131,62 @@ pub async fn probe_workspace(
         layout.as_ref(),
     );
     launch.kill_grace = FORCE_KILL_AFTER;
-    let mut child = ChildProcess::spawn(&launch)
-        .map_err(|_| EngineError::Unavailable("Could not start Codex workspace probe.".into()))?;
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let answer = loop {
+        let Some(candidate) = attempts.next() else {
+            unreachable!("first attempt always exists")
+        };
+        let mut child = match ChildProcess::spawn(&candidate) {
+            Ok(child) => child,
+            Err(_) => {
+                attempts.failed("could not start");
+                if attempts.has_more() {
+                    continue;
+                }
+                return Err(EngineError::Unavailable(format!(
+                    "Could not start Codex workspace probe.{}",
+                    attempts.tried_suffix()
+                )));
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+            child.terminate_group().await;
+            return Err(EngineError::Unavailable(
+                "Codex workspace probe has no stdio.".into(),
+            ));
+        };
+        let (conn, mut inbound) =
+            Connection::start_with(stdin, stdout, None, options.transport.clone());
+        let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
+        let mut closed = false;
+        let exchange = async {
+            probe_initialize(&conn, &options, &mut closed)
+                .await
+                .map_err(|_| ())?;
+            attempts.started();
+            conn.notify(methods::INITIALIZED, &Value::Null)
+                .map_err(|_| ())?;
+            conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true}))
+                .await
+                .map_err(|_| ())
+        };
+        let answer = timeout_at(deadline, exchange).await;
+        conn.close_input();
         child.terminate_group().await;
-        return Err(EngineError::Unavailable(
-            "Codex workspace probe has no stdio.".into(),
-        ));
+        drain.abort();
+        if closed {
+            attempts.closed(None);
+            if attempts.has_more() {
+                continue;
+            }
+            return Err(EngineError::Unavailable(format!(
+                "Codex workspace discovery failed.{}",
+                attempts.tried_suffix()
+            )));
+        }
+        break answer;
     };
-    let (conn, mut inbound) =
-        Connection::start_with(stdin, stdout, None, options.transport.clone());
-    let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
-    let exchange = async {
-        let _: Value = conn
-            .request_value(
-                methods::INITIALIZE,
-                &InitializeParams::goat(&options.client_version),
-            )
-            .await
-            .map_err(|_| ())?;
-        conn.notify(methods::INITIALIZED, &Value::Null)
-            .map_err(|_| ())?;
-        conn.request_value("skills/list", &json!({"cwds": [cwd], "forceReload": true}))
-            .await
-            .map_err(|_| ())
-    };
-    let answer = tokio::time::timeout(PROBE_TIMEOUT, exchange).await;
-    conn.close_input();
-    child.terminate_group().await;
-    drain.abort();
     let response = answer
         .map_err(|_| EngineError::Unavailable("Codex workspace discovery timed out.".into()))?
         .map_err(|_| EngineError::Unavailable("Codex workspace discovery failed.".into()))?;
@@ -440,7 +467,7 @@ async fn probe_layout_full(
 ) -> ProbeOutcome {
     let checked_at = rfc3339_now();
     let program = options.program.clone();
-    let binary_path = resolve_binary(&program, options);
+    let mut binary_path = resolve_binary(&program, options);
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
     let volume_key = instance_id.map_or("codex", |id| id.as_str());
     if let Some(issue) = crate::state_volume::preflight_codex_state_volume(options, layout).await {
@@ -462,22 +489,51 @@ async fn probe_layout_full(
     let spawned_at_ms = now_ms();
     let mut launch = base_launch(options, &program, cwd.clone(), layout);
     launch.kill_grace = FORCE_KILL_AFTER;
-    let mut child = match ChildProcess::spawn(&launch) {
-        Ok(child) => child,
-        Err(error) if command_missing(&error, binary_path.as_deref(), &cwd) => {
-            return ProbeOutcome {
-                probe: failed(
-                    checked_at,
-                    false,
-                    Some(ServerProviderCli::Missing),
-                    None,
-                    binary_path,
-                    could_not_start(&program),
-                ),
-                usage: ProbeUsageUpdate::Unchanged,
-            };
-        }
-        Err(error) => {
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let (outcome, stderr_brief) = loop {
+        let Some(candidate) = attempts.next() else {
+            unreachable!("first attempt always exists")
+        };
+        let mut child = match ChildProcess::spawn(&candidate) {
+            Err(_) if attempts.has_more() => {
+                attempts.failed("could not start");
+                continue;
+            }
+            Ok(child) => child,
+            Err(error) if command_missing(&error, binary_path.as_deref(), &cwd) => {
+                return ProbeOutcome {
+                    probe: failed(
+                        checked_at,
+                        false,
+                        Some(ServerProviderCli::Missing),
+                        None,
+                        binary_path,
+                        could_not_start(&program),
+                    ),
+                    usage: ProbeUsageUpdate::Unchanged,
+                };
+            }
+            Err(error) => {
+                attempts.failed("could not start");
+                return ProbeOutcome {
+                    probe: failure_after_version(
+                        options,
+                        &program,
+                        &cwd,
+                        checked_at,
+                        binary_path,
+                        format!(
+                            "Codex app-server provider probe failed: {error}.{}",
+                            attempts.tried_suffix()
+                        ),
+                    )
+                    .await,
+                    usage: ProbeUsageUpdate::Unchanged,
+                };
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+            child.kill_group();
             return ProbeOutcome {
                 probe: failure_after_version(
                     options,
@@ -485,49 +541,46 @@ async fn probe_layout_full(
                     &cwd,
                     checked_at,
                     binary_path,
-                    format!("Codex app-server provider probe failed: {error}."),
+                    "Codex app-server provider probe failed: no stdio.".into(),
                 )
                 .await,
                 usage: ProbeUsageUpdate::Unchanged,
             };
-        }
-    };
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.kill_group();
-        return ProbeOutcome {
-            probe: failure_after_version(
-                options,
-                &program,
-                &cwd,
-                checked_at,
-                binary_path,
-                "Codex app-server provider probe failed: no stdio.".into(),
-            )
-            .await,
-            usage: ProbeUsageUpdate::Unchanged,
         };
+        let (conn, mut inbound) =
+            Connection::start_with(stdin, stdout, None, options.transport.clone());
+        // Notifications during the probe carry nothing the probe reports.
+        let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
+        let mut closed = false;
+        let outcome = timeout_at(deadline, async {
+            let initialized = probe_initialize(&conn, options, &mut closed).await?;
+            if let Some(path) = attempts.started() {
+                binary_path = Some(path.display().to_string());
+            }
+            discover(
+                &conn,
+                initialized,
+                options,
+                &cwd,
+                spawned_at_ms,
+                deadline - DISCOVERY_MARGIN,
+                redact,
+            )
+            .await
+        })
+        .await;
+        conn.close_input();
+        child.terminate_group().await;
+        drain.abort();
+        let stderr_brief = crate::state_volume::brief_stderr_cause(redact, &child.stderr_tail());
+        if closed {
+            attempts.closed(stderr_brief.as_ref().map(|(cause, _)| cause.as_str()));
+            if !matches!(stderr_brief, Some((_, Some(_)))) && attempts.has_more() {
+                continue;
+            }
+        }
+        break (outcome, stderr_brief);
     };
-    let (conn, mut inbound) =
-        Connection::start_with(stdin, stdout, None, options.transport.clone());
-    // Notifications during the probe carry nothing the probe reports.
-    let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
-    let outcome = timeout_at(
-        deadline,
-        discover(
-            &conn,
-            options,
-            &cwd,
-            spawned_at_ms,
-            deadline - DISCOVERY_MARGIN,
-            redact,
-        ),
-    )
-    .await;
-    conn.close_input();
-    child.terminate_group().await;
-    drain.abort();
-    let stderr = child.stderr_tail();
-    let stderr_brief = crate::state_volume::brief_stderr_cause(redact, &stderr);
     match outcome {
         Err(_) => {
             if let Some((_, Some(issue))) = &stderr_brief {
@@ -540,7 +593,14 @@ async fn probe_layout_full(
                 None => "Timed out while checking Codex app-server provider status.".into(),
             };
             ProbeOutcome {
-                probe: failed(checked_at, true, None, None, binary_path, message),
+                probe: failed(
+                    checked_at,
+                    true,
+                    None,
+                    None,
+                    binary_path,
+                    format!("{message}{}", attempts.tried_suffix()),
+                ),
                 usage: ProbeUsageUpdate::Unchanged,
             }
         }
@@ -555,6 +615,7 @@ async fn probe_layout_full(
                 }
                 None => format!("Codex app-server provider probe failed: {error}."),
             };
+            let message = format!("{message}{}", attempts.tried_suffix());
             ProbeOutcome {
                 probe: failure_after_version(
                     options,
@@ -669,8 +730,7 @@ use models::{
     preferred_default,
 };
 pub use models::{format_model_name, model_from_codex};
-#[cfg(all(test, unix))]
-use version::cli_version;
+pub(crate) use version::cli_version;
 pub use version::version_from_cli_output;
 use version::{could_not_start, failed, failure_after_version};
 pub(crate) use version::{resolve_binary, version_from_user_agent};
@@ -679,23 +739,35 @@ use wire::{
     decodes_as, read_config,
 };
 
+// Only a transport loss before the initialize answer can trigger another start.
+// A refusal or a later catalog error belongs to the responding server.
+async fn probe_initialize(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    closed: &mut bool,
+) -> Result<Value, String> {
+    conn.request_value(
+        methods::INITIALIZE,
+        &InitializeParams::goat(&options.client_version),
+    )
+    .await
+    .map_err(|error| {
+        *closed = matches!(error, crate::transport::CallError::Closed);
+        error.to_string()
+    })
+}
+
 async fn discover(
     conn: &Connection,
+    initialized: Value,
     options: &CodexEngineOptions,
     cwd: &Path,
     spawned_at_ms: i64,
     discovery_deadline: Instant,
     redact: &Redactor,
 ) -> Result<Snapshot, String> {
-    let Obj(init): Obj<InitializeResponse> = serde_json::from_value(
-        conn.request_value(
-            methods::INITIALIZE,
-            &InitializeParams::goat(&options.client_version),
-        )
-        .await
-        .map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("initialize answered an unreadable response: {e}"))?;
+    let Obj(init): Obj<InitializeResponse> = serde_json::from_value(initialized)
+        .map_err(|e| format!("initialize answered an unreadable response: {e}"))?;
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| e.to_string())?;
     let version = version_from_user_agent(&init.user_agent);

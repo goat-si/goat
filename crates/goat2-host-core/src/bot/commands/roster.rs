@@ -268,7 +268,7 @@ async fn run_edit<E: From<CommandError>>(
         // published its exact mapping already.
         prepare(host, view, edit, &mut next)?;
         if matches!(edit, Edit::Delete(_)) || next != view.hub.roster {
-            begin().await?.finish(host).await.map_err(uncertain)?;
+            begin().await?.seal(host).await.map_err(uncertain)?;
             commit(host, view, next.clone()).await?;
         }
     }
@@ -295,7 +295,7 @@ async fn run_edit<E: From<CommandError>>(
             effect.await
         })
         .await;
-    write.finish(host).await.map_err(uncertain)?;
+    write.seal(host).await.map_err(uncertain)?;
     let result = staged?;
     let Some(view) = view else { return Ok(result) };
     if publish_first {
@@ -325,7 +325,7 @@ async fn run_edit<E: From<CommandError>>(
         .begin_bot_write(host)
         .await
         .map_err(uncertain)?;
-    seal.finish(host).await.map_err(uncertain)?;
+    seal.seal(host).await.map_err(uncertain)?;
     Ok(result)
 }
 

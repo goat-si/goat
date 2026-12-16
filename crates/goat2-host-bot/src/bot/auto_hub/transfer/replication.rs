@@ -92,7 +92,17 @@ pub(super) async fn probe(
     Ok(features)
 }
 
-fn sole_owner(v: &View) -> bool {
+pub(super) fn solo(v: &View) -> bool {
+    // A reserved invitation does not add a Raft member.
+    v.member_count == 1
+        && v.me == v.hub.owner
+        && v.hub.ready()
+        && v.hub.grant.is_none()
+        && v.hub.clean.is_none()
+        && v.hub.dirty.is_none()
+}
+
+pub(super) fn sole_owner(v: &View) -> bool {
     v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count == 2
 }
 
@@ -158,7 +168,12 @@ pub(super) fn local_reservation(v: &View, sealed: bool) -> Outcome<HubDirty> {
     if sealed && v.hub.dirty.as_ref().is_some_and(|d| d.replicas == replicas) {
         // OUT is immutable. A different nonempty set forces a new revision
         // under the existing CAS, fencing even a delayed complete receipt.
-        require(replicas.len() > 1, "Hub copy awaiting acknowledgment")?;
+        // The sole voter of a two-machine fleet can also commit an
+        // unprotected revision. It cannot use that revision for a move.
+        require(
+            replicas.len() > 1 || sole_owner(v),
+            "Hub copy awaiting acknowledgment",
+        )?;
         replicas.pop_last();
     }
     Ok(reservation(v, fence, replicas))
@@ -224,11 +239,7 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
         reachable(host, v, None).await?
     };
     if replicas.is_empty() {
-        if v.members.len() == 1
-            && v.hub.clean.is_none()
-            && v.hub.dirty.is_none()
-            && v.hub.reservations.len() == 1
-        {
+        if solo(v) {
             return live(v, fence).await.map(|()| None);
         }
         require(sole_owner(v), "no independent Hub replica available")?;
@@ -279,6 +290,8 @@ pub(super) async fn incoming(
     request: Request,
 ) -> Outcome<Reply> {
     let g = gates(host)?;
+    #[cfg(test)]
+    g.offered.notify_one();
     let _lock = g.incoming.lock().await;
     let v = View::read(host).await?;
     require(
@@ -445,7 +458,11 @@ async fn send_copy(
     Ok(())
 }
 
-async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
+async fn seal_once(
+    host: &Host,
+    v: &View,
+    background: Option<OwnedRwLockWriteGuard<()>>,
+) -> Outcome<Reply> {
     let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
     if v.hub.transfer.is_none() {
         live(v, dirty.fence).await?
@@ -465,13 +482,17 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
         return replace_receivers(v, dirty, replicas).await;
     }
     let (manifest, body, boards) = snapshot(host, v).await?;
+    // OUT is immutable. New writes must commit a different revision, and
+    // current() and the Clean CAS both reject receipts for this one then.
+    drop(background);
     for to in &dirty.replicas {
         // A lost final reply may still have left a complete durable copy.
         // The leader independently checks every receipt before deciding.
-        if let Err(error) = send_copy(host, v, to, &manifest, &body, boards).await
-            && v.hub.transfer.is_some()
-        {
-            return Err(error);
+        if let Err(error) = send_copy(host, v, to, &manifest, &body, boards).await {
+            if v.hub.transfer.is_some() {
+                return Err(error);
+            }
+            tracing::debug!(%error, replica = %to, revision = v.hub.revision, "Hub copy did not finish");
         }
     }
     current(host, v, &manifest, None).await?;
@@ -531,7 +552,7 @@ async fn seal_once(host: &Host, v: &View) -> Outcome<Reply> {
 
 // An indexed quorum check orders this read after any committed RPC whose
 // response was lost. A follower must apply through that index before reading.
-async fn confirmed_owner(host: &Host, v: &View) -> Outcome<(View, u64)> {
+pub(super) async fn confirmed_owner(host: &Host, v: &View) -> Outcome<(View, u64)> {
     let fence = v.fence.ok_or("Hub needs a live lease")?;
     let budget = std::time::Duration::from_millis(v.node.raft().config().election_timeout_max);
     let check = goat2_control::Command::PoolBrainCheck {
@@ -585,17 +606,21 @@ async fn confirm_pending(host: &Host, v: &View) -> Outcome<()> {
     )
 }
 
-pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
-    let reply = if local_owner(v) && v.me != v.leader {
+async fn replicate_once(
+    host: &Host,
+    v: &View,
+    background: Option<OwnedRwLockWriteGuard<()>>,
+) -> Outcome<Reply> {
+    if local_owner(v) && v.me != v.leader {
         // Only a leader has caught-up metrics. Check its scoped RPC instead.
         if leader_rpc(host, v, Request::Probe {})
             .await
             .and_then(expect_ok)
             .is_err()
         {
-            return confirm_pending(host, v).await;
+            return confirm_pending(host, v).await.map(|()| Reply::Ok {});
         }
-        seal_once(host, v).await?
+        seal_once(host, v, background).await
     } else if local_owner(v) {
         let dirty = v.hub.dirty.as_ref().ok_or("no pending Hub write")?;
         let replicas = reachable(host, v, None).await?;
@@ -608,23 +633,34 @@ pub(super) async fn replicate(host: &Host, v: &View) -> Outcome<()> {
                 revision = v.hub.revision,
                 "Hub replica unavailable, retaining dirty revision"
             );
-            return Ok(());
+            return Ok(Reply::Ok {});
         }
         if replicas != dirty.replicas {
-            replace_receivers(v, dirty, replicas).await?
+            replace_receivers(v, dirty, replicas).await
         } else {
-            seal_once(host, v).await?
+            seal_once(host, v, background).await
         }
     } else {
-        seal_once(host, v).await?
-    };
+        seal_once(host, v, background).await
+    }
+}
+
+pub(super) async fn replicate(
+    host: &Host,
+    v: &View,
+    background: Option<OwnedRwLockWriteGuard<()>>,
+) -> Outcome<()> {
+    // Explicit seal callers retain the drain through receipt verification.
+    let release = background.is_some();
+    let reply = replicate_once(host, v, background).await?;
     let Reply::Reserved { dirty, index } = reply else {
         return expect_ok(reply);
     };
     // One bounded retry under the exclusive writer gate. Further churn
     // stays pending for tick and cannot confer a clean receipt.
+    let guard = release.then(|| gates(host)?.drain()).transpose()?;
     let now = applied_replacement(host, v, dirty, index).await?;
-    match seal_once(host, &now).await? {
+    match seal_once(host, &now, guard).await? {
         Reply::Reserved { dirty, index } if local_owner(&now) => {
             let pending = applied_replacement(host, &now, dirty, index).await?;
             confirm_pending(host, &pending).await

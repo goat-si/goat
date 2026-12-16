@@ -56,6 +56,34 @@ fn script(path: &str) -> Result<PathBuf, WindowsLookupError> {
 }
 
 #[test]
+fn fallback_enumeration_skips_relative_and_refused_scripts_and_deduplicates() {
+    let files = [
+        r"C:\one\codex.exe",
+        r"C:\bad\codex.cmd",
+        r"C:\two\codex.exe",
+    ];
+    let paths = super::fallback_candidates_windows(
+        "codex",
+        Some(OsStr::new(r#".;"C:\one";C:\bad;C:\one;C:\two"#)),
+        Some(OsStr::new(PATHEXT)),
+        "x86_64",
+        &|p| {
+            files
+                .iter()
+                .any(|f| p.to_string_lossy().eq_ignore_ascii_case(f))
+        },
+        &|_| None,
+    );
+    assert_eq!(
+        paths,
+        [
+            PathBuf::from(r"C:\one\codex.EXE"),
+            PathBuf::from(r"C:\two\codex.EXE")
+        ]
+    );
+}
+
+#[test]
 fn bare_name_uses_pathext_in_path_order() {
     let mut files = npm_install(NPM);
     files.push(r"C:\tools\codex.exe".into());
@@ -551,5 +579,35 @@ fn a_hoisted_platform_package_is_found_and_a_comment_is_not_a_shim() {
     assert_eq!(
         super::npm_native_codex(&shim, "x86_64", &read(comment), &is_file),
         None
+    );
+}
+
+#[test]
+fn only_a_verified_broken_npm_install_can_fall_through_a_first_script() {
+    let files = [at(NPM, "codex.cmd"), at(r"C:\native", "codex.exe")];
+    let path = format!(r"{NPM};C:\native");
+    let find = |body: &str| {
+        super::fallback_candidates_windows(
+            "codex",
+            Some(OsStr::new(&path)),
+            None,
+            "x86_64",
+            &|p| files.iter().any(|file| p == Path::new(file)),
+            &|p| {
+                Some(
+                    if p == Path::new(&files[0]) {
+                        body
+                    } else {
+                        r#"{"name":"@openai/codex"}"#
+                    }
+                    .into(),
+                )
+            },
+        )
+    };
+    assert!(find("unknown wrapper").is_empty());
+    assert_eq!(
+        find(r#""%dp0%\node_modules\@openai\codex\bin\codex.js" %*"#),
+        [PathBuf::from(&files[1])]
     );
 }

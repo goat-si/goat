@@ -167,7 +167,7 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
             }
             if let Some(write) = write {
                 write
-                    .finish(host)
+                    .seal(host)
                     .await
                     .map_err(|e| command_error(Reason::NotAvailable, e))?;
             }

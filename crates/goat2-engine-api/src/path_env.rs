@@ -74,6 +74,22 @@ pub fn posix_safe_executable_folders(raw: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Executable files in trusted absolute PATH folders, preserving the first spelling of each file.
+pub fn executable_candidates(program: &Path, child_path: Option<&OsStr>) -> Vec<PathBuf> {
+    if program.file_name() != Some(program.as_os_str()) {
+        return Vec::new();
+    }
+    let default = std::ffi::OsString::from("/usr/bin:/bin");
+    let mut seen = std::collections::HashSet::new();
+    executable_folders(child_path.unwrap_or(&default))
+        .map(|dir| dir.join(program))
+        .filter(|candidate| runnable(candidate) == Some(true))
+        .filter(|candidate| {
+            seen.insert(std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.clone()))
+        })
+        .collect()
+}
+
 /// A Windows PATH value split on `;`. A piece with an odd number of quotes opens a span that runs to
 /// the next piece with an odd number (so `"C:\a;b"` and `C:\tools"semi;colon"` stay one folder),
 /// stopping where a piece starts a quoted entry of its own; a span that never closes keeps its
@@ -202,8 +218,8 @@ pub(crate) fn runnable(path: &Path) -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-fn runnable(_: &Path) -> Option<bool> {
-    None
+fn runnable(path: &Path) -> Option<bool> {
+    Some(path.is_file())
 }
 
 #[cfg(all(test, unix))]
@@ -216,6 +232,28 @@ mod resolve_tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn candidates_keep_order_deduplicate_and_ignore_relative_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        script(&first.join("tool"), 0o755);
+        script(&second.join("tool"), 0o755);
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&first, &alias).unwrap();
+        let path = std::env::join_paths([
+            first.as_path(),
+            alias.as_path(),
+            Path::new("relative"),
+            second.as_path(),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::executable_candidates(Path::new("tool"), Some(&path)),
+            [first.join("tool"), second.join("tool")]
+        );
     }
 
     /// The first runnable hit wins; a non-runnable earlier hit turns a miss into EACCES; a name

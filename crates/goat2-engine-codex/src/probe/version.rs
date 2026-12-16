@@ -71,7 +71,7 @@ pub(super) async fn failure_after_version(
 
 /// `codex --version` in its own process group, ended on every outcome (v1 runs it scoped with
 /// a forced kill). `Err(())` = the command is missing; `Ok(None)` = no usable answer.
-pub(super) async fn cli_version(
+pub(crate) async fn cli_version(
     options: &CodexEngineOptions,
     program: &Path,
     cwd: &Path,
@@ -168,7 +168,7 @@ pub(crate) fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Op
             .env_set
             .iter()
             .rev()
-            .find(|(k, _)| k == "PATH")
+            .find(|(k, _)| crate::process::path_key(k))
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var_os("PATH"))
     };

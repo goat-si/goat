@@ -200,8 +200,15 @@ async fn read_all(stdout: Option<tokio::process::ChildStdout>) -> String {
 }
 
 /// v1 `listEnabledMcpServers` (:380-438): the names of the person's enabled MCP servers, so the
-/// call can turn them off. Any failure (exit, decode, timeout) keeps them, as v1 does.
-async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> Vec<String> {
+/// call can turn them off. A launch failure is distinct from a CLI without MCP discovery.
+/// Never reuse one installation's server settings on another.
+enum McpList {
+    Servers(Vec<String>),
+    StartFailed(String),
+    Unavailable,
+}
+
+async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> McpList {
     let mut launch = base.clone();
     launch.args.extend(
         mcp_list_launch_args(exec_args)
@@ -215,21 +222,43 @@ async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> Vec<String>
         .args
         .extend(["mcp", "list", "--json"].map(OsString::from));
     let run = async {
-        let mut child = ChildProcess::spawn(&launch).ok()?;
+        let mut child = match ChildProcess::spawn(&launch) {
+            Ok(child) => child,
+            Err(error) => return McpList::StartFailed(launch.spawn_error_detail(&error)),
+        };
         child.take_stdin();
         let stdout = read_stdout(&mut child).await;
-        let status = child.wait().await?;
+        let status = child.wait().await;
         child.terminate_group().await;
+        let Some(status) = status else {
+            return McpList::Unavailable;
+        };
         if !status.success() {
-            return None;
+            let stderr = child.stderr_tail();
+            // Node's optional platform package can be missing even when the shim itself spawns.
+            // Only recognize runtime startup errors here; ordinary MCP errors retain v1 behavior.
+            if stderr.contains("Missing optional dependency @openai/codex-")
+                || stderr.contains("Cannot find module")
+                || stderr.lines().any(|line| line.starts_with("Node.js v"))
+                || matches!(status.code(), Some(126 | 127))
+            {
+                let cause = stderr
+                    .lines()
+                    .find_map(crate::program_fallback::dependency_error)
+                    .unwrap_or("Codex launcher exited during startup");
+                return McpList::StartFailed(cause.to_owned());
+            }
+            return McpList::Unavailable;
         }
         #[derive(serde::Deserialize)]
         struct Server {
             name: String,
             enabled: bool,
         }
-        let servers: Vec<Server> = serde_json::from_str(&stdout).ok()?;
-        Some(
+        let Ok(servers): Result<Vec<Server>, _> = serde_json::from_str(&stdout) else {
+            return McpList::Unavailable;
+        };
+        McpList::Servers(
             servers
                 .into_iter()
                 .filter(|s| s.enabled)
@@ -239,9 +268,7 @@ async fn enabled_mcp_servers(base: &Launch, exec_args: &[String]) -> Vec<String>
     };
     tokio::time::timeout(MCP_LIST_TIMEOUT, run)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+        .unwrap_or(McpList::Unavailable)
 }
 
 /// [goat2_engine_api::EngineFactory::generate_text] for Codex.
@@ -298,8 +325,6 @@ async fn run(
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let exec_args = exec_launch_args(&launch_args);
-    let mcp = enabled_mcp_servers(&base, &exec_args).await;
-    let mcp_off = mcp_servers_off(&mcp);
     // A launch-arg mcp_servers={...} table replaces ours and can re-enable dotted names (:578).
     let sets_mcp_table = exec_args.iter().any(|a| {
         a.find("mcp_servers")
@@ -321,73 +346,130 @@ async fn run(
         .reasoning_effort
         .as_deref()
         .unwrap_or(DEFAULT_REASONING_EFFORT);
-    let mut args: Vec<String> = vec!["exec".into()];
-    // Before launch args: a later table would replace servers their -c flags define.
-    if let Some(off) = &mcp_off {
-        args.extend(["--config".into(), off.clone()]);
-    }
-    args.extend(exec_args.iter().cloned());
-    args.extend(NO_PLUGIN_ARGS.iter().map(|a| a.to_string()));
-    if let (Some(off), true) = (&mcp_off, sets_mcp_table) {
-        args.extend(["--config".into(), off.clone()]);
-    }
-    // After launch args, so a launch arg's enabled=true cannot turn a server back on.
-    args.extend(mcp_server_off_flags(&mcp));
-    args.extend(
-        [
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "-s",
-            "read-only",
-            "--model",
-        ]
-        .map(String::from),
-    );
-    args.push(request.model.clone());
-    args.extend([
-        "--config".into(),
-        format!("model_reasoning_effort=\"{effort}\""),
-    ]);
-    args.extend(
-        [
-            "--config",
-            "features.codex_hooks=false",
-            "--config",
-            "features.hooks=false",
-        ]
-        .map(String::from),
-    );
-    let mut launch = base;
-    launch.args.extend(args.into_iter().map(OsString::from));
-    launch.args.extend([
-        OsString::from("--output-schema"),
-        schema_path.clone().into_os_string(),
-        OsString::from("--output-last-message"),
-        output_path.clone().into_os_string(),
-        OsString::from("-"),
-    ]);
-
-    let mut child = ChildProcess::spawn(&launch).map_err(|e| {
-        EngineError::StartFailed(
-            redact.diagnostic(&format!("Failed to spawn Codex CLI process: {e}")),
-        )
-    })?;
-    // Written while stdout is read, so a codex that prints before reading all of stdin cannot
-    // fill the pipe and stall until the deadline.
-    let stdin = child.take_stdin();
-    let stdout_pipe = child.take_stdout();
-    let write = async {
-        if let Some(mut stdin) = stdin {
-            let _ = stdin.write_all(request.prompt.as_bytes()).await;
-            let _ = stdin.shutdown().await;
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&base);
+    let (status, stdout, stderr) = loop {
+        let Some(candidate) = attempts.next() else {
+            unreachable!("first attempt always exists")
+        };
+        let mcp = match enabled_mcp_servers(&candidate, &exec_args).await {
+            McpList::Servers(servers) => servers,
+            // An older CLI may lack mcp list. Only check its version on a failed
+            // discovery with another candidate available, before writing any prompt.
+            McpList::Unavailable
+                if !attempts.skipped()
+                    && (!attempts.has_more()
+                        || matches!(
+                            crate::probe::cli_version(
+                                &instance,
+                                &candidate.program,
+                                &request.cwd,
+                                None
+                            )
+                            .await,
+                            Ok(Some(_))
+                        )) =>
+            {
+                Vec::new()
+            }
+            failure => {
+                let cause = match failure {
+                    McpList::StartFailed(detail) => redact.diagnostic(&detail),
+                    _ => "MCP discovery failed on fallback Codex".to_string(),
+                };
+                if crate::program_fallback::dependency_error(&cause).is_some() {
+                    attempts.closed(Some(&cause));
+                } else {
+                    attempts.failed("could not start MCP discovery");
+                }
+                if attempts.has_more() {
+                    continue;
+                }
+                return Err(EngineError::StartFailed(format!(
+                    "Unable to start Codex for MCP discovery: {cause}.{}",
+                    attempts.tried_suffix()
+                )));
+            }
+        };
+        let mcp_off = mcp_servers_off(&mcp);
+        let mut args: Vec<String> = vec!["exec".into()];
+        // Before launch args: a later table would replace servers their -c flags define.
+        if let Some(off) = &mcp_off {
+            args.extend(["--config".into(), off.clone()]);
         }
+        args.extend(exec_args.iter().cloned());
+        args.extend(NO_PLUGIN_ARGS.iter().map(|a| a.to_string()));
+        if let (Some(off), true) = (&mcp_off, sets_mcp_table) {
+            args.extend(["--config".into(), off.clone()]);
+        }
+        // After launch args, so a launch arg's enabled=true cannot turn a server back on.
+        args.extend(mcp_server_off_flags(&mcp));
+        args.extend(
+            [
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "-s",
+                "read-only",
+                "--model",
+            ]
+            .map(String::from),
+        );
+        args.push(request.model.clone());
+        args.extend([
+            "--config".into(),
+            format!("model_reasoning_effort=\"{effort}\""),
+        ]);
+        args.extend(
+            [
+                "--config",
+                "features.codex_hooks=false",
+                "--config",
+                "features.hooks=false",
+            ]
+            .map(String::from),
+        );
+        let mut launch = candidate;
+        launch.args.extend(args.into_iter().map(OsString::from));
+        launch.args.extend([
+            OsString::from("--output-schema"),
+            schema_path.clone().into_os_string(),
+            OsString::from("--output-last-message"),
+            output_path.clone().into_os_string(),
+            OsString::from("-"),
+        ]);
+
+        let mut child = match ChildProcess::spawn(&launch) {
+            Ok(child) => child,
+            Err(e) => {
+                attempts.failed("could not start");
+                if attempts.has_more() {
+                    continue;
+                }
+                return Err(EngineError::StartFailed(redact.diagnostic(&format!(
+                    "Failed to spawn Codex CLI process: {e}{}",
+                    attempts.tried_suffix()
+                ))));
+            }
+        };
+        // Read concurrently while writing so a full output pipe cannot deadlock the child.
+        let stdin = child.take_stdin();
+        let stdout_pipe = child.take_stdout();
+        let write = async {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(request.prompt.as_bytes()).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        let (_, stdout) = tokio::join!(write, read_all(stdout_pipe));
+        let status = child.wait().await;
+        child.terminate_group().await;
+        let stderr = child.stderr_tail();
+        let status = status
+            .ok_or_else(|| EngineError::Transport("Failed to read Codex CLI exit code".into()))?;
+        if status.success() {
+            attempts.started();
+        }
+        break (status, stdout, stderr);
     };
-    let (_, stdout) = tokio::join!(write, read_all(stdout_pipe));
-    let status = child.wait().await;
-    child.terminate_group().await;
-    let stderr = child.stderr_tail();
-    let status = status
-        .ok_or_else(|| EngineError::Transport("Failed to read Codex CLI exit code".into()))?;
     if !status.success() {
         // Owner rule for this crate: Codex's stderr (which can echo the prompt or the answer) never
         // reaches an error; it goes scrubbed to the host's local diagnostics log and the error

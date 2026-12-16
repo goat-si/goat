@@ -47,12 +47,8 @@ impl Writes {
             Msg::Permit(_) | Msg::PlanPermit { .. } | Msg::DiskPermit { .. }
         );
         // #6113: an immediate permit uses the write that admitted its input.
-        let outer = outer.or_else(|| {
-            self.turn
-                .as_ref()
-                .filter(|_| permit && actor.start_admitted)
-                .map(BotWrite::shared)
-        });
+        let immediate = permit && actor.start_admitted;
+        let outer = outer.or_else(|| self.turn.as_ref().filter(|_| immediate).cloned());
         if !actor.bot_conversation || actor.deleted {
             return Some((msg, entry));
         }
@@ -103,9 +99,7 @@ impl Writes {
                 Some(_) => return Err("Hub writes are frozen".to_owned()),
                 None => host.bot_runtime().begin_bot_write(host).await?,
             };
-            // A concurrent seal can outlive the short permit while the
-            // keeper renews the same lease. Never renew a caller's deadline
-            // or a revoked authority stamp on its behalf.
+            // A seal can outlive a short permit. Never renew a caller's deadline or revoked fence.
             if check_owner {
                 if !fenced_call
                     && matches!(permit(), Err(crate::bot::pool_brain::BrainRefusal::Expired))
@@ -178,8 +172,7 @@ impl Writes {
             message.borrowed = false;
         }
         if let Some(turn) = &self.turn {
-            // Never block the actor behind its own engine completion. The
-            // caller waits off the mailbox until the dirty revision seals.
+            // Non-UI callers wait off the mailbox for the retained turn to finish.
             drop(message.write);
             if let Some(done) = message.receipt {
                 if !turn.protected() || message.borrowed {

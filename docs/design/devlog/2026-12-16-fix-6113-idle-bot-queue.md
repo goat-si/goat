@@ -48,3 +48,9 @@ NOT RUN: live customer data reproduction, Windows smoke or mobile UI. The regres
 The first full `bot_runtime` run also reproduced the misleading line during a slow start, including the Korean case. At `6dd28c9977`, `crates/goat2-host-core/src/core/actor/begin_run.rs:142-150,339` writes RunStarted before binding the receipt guard. That run already carries the input. Checking only for an active run mistook it for a blocker. The guard now requires a queued input outside the active run's batch and rechecks the same blocker at publication. The regression holds the binding gap open explicitly.
 
 The same Terra reviewer found one further P1 on the second and final round. A steer can remove the queued input between the snapshot and the receipt append while the run ID stays the same. The final check uses the atomic card-and-fold snapshot and verifies its epoch and applied sequence inside the existing publication transaction. A deterministic test appends InputSteering between those steps and expects no receipt. A stale observation retries on the normal guard cadence.
+
+## Base update
+
+At `1a785f2e57` the four Rust library suites passed 1,540 tests with two external-binary smoke tests ignored. All 150 focused host integration tests passed serially after the parallel silent-session test hit its timing assertion. Formatting, Clippy, discipline and ratchets passed (91,493 host-core lines).
+
+PR #6141 conflicted when #6139 landed on `goat2` at `b53ae30317`. Merged that base into the PR branch. Kept the new BotWrite Clone implementation and separate finish/seal paths from #6139, using Clone at the immediate permit. The three-voter test now waits for release after both the main and the new member turn. No Hub transfer internals changed in this PR.

@@ -154,6 +154,38 @@ describe("subscribeGoat2Thread", () => {
     expect(resumedHost.sent.find((f) => f.type === "subscribe_thread")).toMatchObject({ threadId: "t-1", machine: { nodeId: "peer-1" }, after: { epoch: "remote", seq: 2 } });
   });
 
+  it("advances past skipped branch events when the first readable seq is above 1", async () => {
+    const input = (seq: number): LogLine => ({
+      v: 1, seq, at: AT, type: "input.accepted", inputId: `i${seq}`, from: { kind: "user" },
+      mode: "followup", text: "hello", clientRequestId: `c${seq}`,
+    });
+    const host = makeHostDouble({
+      subscriptions: { subscribe_thread: [
+        { type: "thread_event", threadId: TID, line: input(5) },
+        { type: "thread_event", threadId: TID, line: {
+          v: 1, seq: 20, at: AT, type: "branch.switched", activeHeadRunId: null, executionMode: "fresh_root",
+        } },
+        { type: "thread_event", threadId: TID, line: input(21) },
+        { type: "thread_caught_up", threadId: TID, cursor: { epoch: "e", seq: 21 } },
+      ] },
+      read: (frame) => frame.type === "read_page" ? {
+        type: "page", reqId: frame.reqId, threadId: TID,
+        lines: frame.before === 5 ? [input(3)] : [], hasMore: frame.before === 20,
+      } : undefined,
+    });
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }), (item) => Queue.offer(queue, item)));
+      expect(yield* Queue.take(queue)).toMatchObject({ historyCursor: "goat2:before:5" });
+      expect(yield* Queue.take(queue)).toMatchObject({ kind: "synchronized" });
+      expect(yield* loadEarlierGoat2ThreadHistory(wire, { threadId: TID })).toEqual({ _tag: "loaded" });
+      expect(yield* Queue.take(queue)).toMatchObject({ historyCursor: "goat2:before:20" });
+      expect(yield* loadEarlierGoat2ThreadHistory(wire, { threadId: TID })).toEqual({ _tag: "loaded" });
+      expect(yield* Queue.take(queue)).toMatchObject({ hasMoreHistory: false, historyCursor: null });
+    })));
+  });
+
   it("loads earlier remote history on the active subscription", async () => {
     const remoteId = ThreadId.make("goat2-remote:peer-1:t-1");
     const machine = { nodeId: "peer-1", name: "Peer" };

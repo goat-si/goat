@@ -733,10 +733,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           prior === undefined
             ? (v.pageBeforeSeq ?? newestSeqGapBefore(v.lines, v.foldedTurns, v.clearedGapBefores) ?? undefined)
             : undefined;
-        const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores);
+        const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, v.clearedGapBefores, frame.hasMore);
         const hasGap = newestSeqGapBefore(merged, v.foldedTurns, clearedGapBefores) !== null;
-        const childStuck = prior === undefined && frame.hasMore && frame.lines.length === 0 && !hasGap;
-        const childMore = !childStuck && (frame.hasMore || hasGap);
+        // For an internal gap, hasMore can refer to lines we already hold below it.
+        const internal = requestedBefore !== undefined && v.lines[0] !== undefined && requestedBefore > v.lines[0].seq;
+        const childStuck = !internal && prior === undefined && frame.hasMore && frame.lines.length === 0 && !hasGap;
+        const childMore = hasGap || (!internal && !childStuck && frame.hasMore);
         return {
           ...v, lines: merged,
           ...(clearedGapBefores !== undefined ? { clearedGapBefores } : {}),

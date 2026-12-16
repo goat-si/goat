@@ -760,27 +760,99 @@ struct Codex {
 
 impl Codex {
     async fn open(options: &CodexEngineOptions, target: &ProviderTarget) -> Result<Self, String> {
-        let codex = Self::spawn(options, target)?;
-        match codex.initialize(options).await {
-            Ok(()) => Ok(codex),
-            Err(message) => {
-                codex.close().await;
-                Err(message)
-            }
-        }
+        Self::open_watching(options, target, None, None, |_| {}).await
     }
 
-    /// The instance's home laid out and its app-server started; the caller owns the process
-    /// from here (initialize can be cancelled without losing it).
-    fn spawn(options: &CodexEngineOptions, target: &ProviderTarget) -> Result<Self, String> {
+    async fn open_watching(
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+        deadline: Option<Instant>,
+        mut stopped: Option<&mut oneshot::Receiver<()>>,
+        mut watch: impl FnMut(u32),
+    ) -> Result<Self, String> {
+        let (launch, effective) = Self::launch(options, target)?;
+        let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+        while let Some(candidate) = attempts.next() {
+            if let Some(stop) = stopped.as_mut()
+                && !matches!(stop.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+            {
+                return Err(CANCELLED.into());
+            }
+            if deadline.is_some_and(|until| Instant::now() >= until) {
+                return Err(EXPIRED.into());
+            }
+            let codex = match Self::spawn_launch(&effective, &candidate) {
+                Ok(codex) => codex,
+                Err(_) => {
+                    attempts.failed("could not start");
+                    continue;
+                }
+            };
+            watch(codex.pgid());
+            // The credential writer stays fenced during cleanup, including cancellation.
+            // Never replace its watched group until the previous one is gone.
+            let until = Instant::now() + CALL_TIMEOUT;
+            let until = deadline.map_or(until, |d| d.min(until));
+            let params = InitializeParams::goat(&effective.client_version);
+            let init = tokio::select! {
+                biased;
+                _ = async {
+                    if let Some(stop) = stopped.as_mut() { (&mut **stop).await.ok(); }
+                    else { std::future::pending::<()>().await; }
+                } => {
+                    codex.close().await;
+                    return Err(CANCELLED.into());
+                },
+                answer = timeout_at(until, codex.conn.request_value(methods::INITIALIZE, &params)) => answer,
+            };
+            if matches!(init, Ok(Ok(_))) {
+                attempts.started();
+                if codex
+                    .conn
+                    .notify(methods::INITIALIZED, &Value::Null)
+                    .is_ok()
+                {
+                    return Ok(codex);
+                }
+            }
+            let ended = codex.close().await;
+            if matches!(init, Ok(Err(CallError::Closed))) {
+                attempts.failed("connection closed during startup");
+                if ended {
+                    continue;
+                }
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return Err(EXPIRED.into());
+            }
+            return Err(format!("{FAILED}{}", attempts.tried_suffix()));
+        }
+        Err(format!("{FAILED}{}", attempts.tried_suffix()))
+    }
+
+    fn launch(
+        options: &CodexEngineOptions,
+        target: &ProviderTarget,
+    ) -> Result<(crate::process::Launch, CodexEngineOptions), String> {
         let layout = instance_layout(options, Some(target));
         if let Some(layout) = &layout {
             materialize(layout)?;
         }
-        let options = instance_options(options, target.launch.as_ref());
-        let cwd = std::env::temp_dir();
-        let launch = base_launch(&options, &options.program, cwd, layout.as_ref());
-        let mut child = ChildProcess::spawn(&launch).map_err(|_| FAILED.to_string())?;
+        let effective = instance_options(options, target.launch.as_ref());
+        let launch = base_launch(
+            &effective,
+            &effective.program,
+            std::env::temp_dir(),
+            layout.as_ref(),
+        );
+        Ok((launch, effective))
+    }
+
+    fn spawn_launch(
+        options: &CodexEngineOptions,
+        launch: &crate::process::Launch,
+    ) -> Result<Self, String> {
+        let mut child = ChildProcess::spawn(launch).map_err(|_| FAILED.to_string())?;
         let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
             child.kill_group();
             return Err(FAILED.into());
@@ -792,27 +864,6 @@ impl Codex {
             conn,
             inbound,
         })
-    }
-
-    /// v1's handshake: initialize, then initialized.
-    async fn initialize(&self, options: &CodexEngineOptions) -> Result<(), String> {
-        let initialized = timeout_at(
-            Instant::now() + CALL_TIMEOUT,
-            self.conn.request_value(
-                methods::INITIALIZE,
-                &InitializeParams::goat(&options.client_version),
-            ),
-        )
-        .await;
-        if !matches!(initialized, Ok(Ok(_)))
-            || self
-                .conn
-                .notify(methods::INITIALIZED, &Value::Null)
-                .is_err()
-        {
-            return Err(FAILED.into());
-        }
-        Ok(())
     }
 
     async fn call(&self, method: &str, params: Value) -> Option<Value> {
@@ -860,9 +911,10 @@ impl Codex {
             .unwrap_or(false)
     }
 
-    async fn close(mut self) {
+    async fn close(mut self) -> bool {
         self.conn.close_input();
         self.child.terminate_group().await;
+        !self.child.group_alive()
     }
 
     fn pgid(&self) -> u32 {
@@ -1121,43 +1173,24 @@ impl AuthFlows {
                         }
                     }
                 };
-                let mut codex = match Codex::spawn(&options, &target) {
+                let mut change = rejected.begin_change(instance.as_str());
+                let mut codex = match Codex::open_watching(
+                    &options,
+                    &target,
+                    Some(deadline),
+                    Some(&mut stopped),
+                    |pgid| {
+                        group.store(pgid, std::sync::atomic::Ordering::SeqCst);
+                        change.watch(pgid);
+                    },
+                )
+                .await
+                {
                     Ok(codex) => codex,
+                    Err(message) if message == CANCELLED => return,
+                    Err(message) if message == EXPIRED => return slot.finish(&id, expired()),
                     Err(message) => return slot.finish(&id, failed(&message)),
                 };
-                // From here Codex may write the instance's credentials: turns overlapping this
-                // count for nothing (Rejections). The change closes once this Codex's process
-                // group is gone, whichever way the flow ends (also when it is aborted).
-                group.store(codex.pgid(), std::sync::atomic::Ordering::SeqCst);
-                let mut change = rejected.begin_change(instance.as_str());
-                change.watch(codex.pgid());
-                enum Opened {
-                    Ready,
-                    Stopped,
-                    Expired,
-                    Failed(String),
-                }
-                let opened = tokio::select! {
-                    biased;
-                    _ = &mut stopped => Opened::Stopped,
-                    _ = tokio::time::sleep_until(deadline) => Opened::Expired,
-                    ready = codex.initialize(&options) => match ready {
-                        Ok(()) => Opened::Ready,
-                        Err(message) => Opened::Failed(message),
-                    },
-                };
-                match opened {
-                    Opened::Ready => {}
-                    Opened::Stopped => return codex.close().await,
-                    Opened::Expired => {
-                        codex.close().await;
-                        return slot.finish(&id, expired());
-                    }
-                    Opened::Failed(message) => {
-                        codex.close().await;
-                        return slot.finish(&id, failed(&message));
-                    }
-                }
                 let end = tokio::select! {
                     biased;
                     _ = &mut stopped => None,
@@ -1391,23 +1424,18 @@ impl AuthFlows {
         // Codex may remove the credentials: turns overlapping this count for nothing. Its Codex
         // is always ended and reaped, also after a timeout, before the change closes.
         let mut change = self.rejected.begin_change(instance.as_str());
-        let signed_out = match Codex::spawn(options, target) {
+        let deadline = Instant::now() + LOGOUT_TIMEOUT;
+        let signed_out = match Codex::open_watching(options, target, Some(deadline), None, |pgid| {
+            change.watch(pgid)
+        })
+        .await
+        {
             Err(_) => false,
             Ok(codex) => {
-                change.watch(codex.pgid());
-                let done = tokio::time::timeout(LOGOUT_TIMEOUT, async {
-                    codex.initialize(options).await.ok()?;
-                    Some(
-                        codex
-                            .call(methods::ACCOUNT_LOGOUT, json!({}))
-                            .await
-                            .is_some(),
-                    )
-                })
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(false);
+                let done = matches!(
+                    timeout_at(deadline, codex.call(methods::ACCOUNT_LOGOUT, json!({}))).await,
+                    Ok(Some(_))
+                );
                 codex.close().await;
                 done
             }
@@ -1476,45 +1504,44 @@ impl AuthFlows {
         let redact = redactor(options, target);
         let scrub = |raw: &str| goat2_secret_redaction::redact_text(&redact.apply(raw));
         let mut change = self.rejected.begin_change(instance.as_str());
-        let codex = match Codex::spawn(options, target) {
+        let codex = match Codex::open_watching(options, target, None, None, |pgid| {
+            change.watch(pgid)
+        })
+        .await
+        {
             Ok(codex) => codex,
             Err(message) => {
                 change.finish(false);
                 return Err((RefreshErrorKind::Transient, scrub(&message)));
             }
         };
-        change.watch(codex.pgid());
-        let init_res = codex.initialize(options).await;
-        let result = match init_res {
-            Err(message) => Err((RefreshErrorKind::Transient, scrub(&message))),
-            Ok(()) => match codex
-                .call_result(methods::ACCOUNT_READ, json!({"refreshToken": true}))
-                .await
-            {
-                Ok(answer) => match answer.get("account") {
-                    Some(account) if account.is_object() => {
-                        if account.get("type").and_then(Value::as_str) == Some("chatgpt") {
-                            let email = account
-                                .get("email")
-                                .and_then(Value::as_str)
-                                .filter(|e| !e.is_empty())
-                                .map(|e| redact.apply(e));
-                            Ok(RefreshOutcome::Refreshed { email })
-                        } else {
-                            Ok(RefreshOutcome::NotChatGpt)
-                        }
+        let result = match codex
+            .call_result(methods::ACCOUNT_READ, json!({"refreshToken": true}))
+            .await
+        {
+            Ok(answer) => match answer.get("account") {
+                Some(account) if account.is_object() => {
+                    if account.get("type").and_then(Value::as_str) == Some("chatgpt") {
+                        let email = account
+                            .get("email")
+                            .and_then(Value::as_str)
+                            .filter(|e| !e.is_empty())
+                            .map(|e| redact.apply(e));
+                        Ok(RefreshOutcome::Refreshed { email })
+                    } else {
+                        Ok(RefreshOutcome::NotChatGpt)
                     }
-                    _ => Err((RefreshErrorKind::Permanent, REFRESH_FAILED.into())),
-                },
-                Err(CallFailure::Timeout) => {
-                    Err((RefreshErrorKind::Transient, "refresh timeout".into()))
                 }
-                Err(CallFailure::Transport(msg)) => Err((RefreshErrorKind::Transient, scrub(&msg))),
-                Err(CallFailure::Rpc { code, message }) => {
-                    let kind = classify_refresh_error(Some(code), &message);
-                    Err((kind, REFRESH_FAILED.into()))
-                }
+                _ => Err((RefreshErrorKind::Permanent, REFRESH_FAILED.into())),
             },
+            Err(CallFailure::Timeout) => {
+                Err((RefreshErrorKind::Transient, "refresh timeout".into()))
+            }
+            Err(CallFailure::Transport(msg)) => Err((RefreshErrorKind::Transient, scrub(&msg))),
+            Err(CallFailure::Rpc { code, message }) => {
+                let kind = classify_refresh_error(Some(code), &message);
+                Err((kind, REFRESH_FAILED.into()))
+            }
         };
         codex.close().await;
         let confirmed = matches!(result, Ok(RefreshOutcome::Refreshed { .. }));

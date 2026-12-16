@@ -330,7 +330,7 @@ pub async fn claim_before_emit(
     log.updated_at_ms = now_ms;
     write_claim_log_atomic(&path, &log)?;
     if let Some(write) = write {
-        write.finish(host).await?;
+        write.seal(host).await?;
         verify_fence_now(host, main_bot_thread)?;
     }
 

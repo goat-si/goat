@@ -167,7 +167,7 @@ pub fn installed(node: &ControlNode, local: &str) -> Option<HubState> {
     {
         return None;
     }
-    node.try_read(|state| {
+    node.read_applied(|state| {
         let hub = state.hub.as_ref()?;
         let claim = state.pool.main.as_ref()?;
         (hub.ready()
@@ -183,7 +183,6 @@ pub fn installed(node: &ControlNode, local: &str) -> Option<HubState> {
             && hub.roster.get(&hub.main) == Some(&claim.bot_id))
         .then(|| hub.clone())
     })
-    .flatten()
 }
 
 pub fn unavailable() -> CommandError {

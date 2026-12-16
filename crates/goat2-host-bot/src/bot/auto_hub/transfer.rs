@@ -14,14 +14,14 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 mod adoption;
 mod migration;
 mod replication;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod wire;
 
 pub(super) use adoption::{Adoption, grant, seal, verify_grant};
@@ -200,6 +200,9 @@ struct Gates {
     writes: Arc<RwLock<()>>,
     admission: tokio::sync::Mutex<()>,
     incoming: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    offered: tokio::sync::Notify,
+    copying: tokio::sync::Mutex<()>,
 }
 fn gates(host: &Host) -> Outcome<Arc<Gates>> {
     static HOMES: Mutex<BTreeMap<PathBuf, Weak<Gates>>> = Mutex::new(BTreeMap::new());
@@ -236,14 +239,18 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
         // Read authority only after the exclusive guard is released.
         writes.read_owned().await
     };
-    let admission = g.admission.lock().await;
+    reserve_write(host, &g, producer.is_some()).await?;
+    Ok(WriteGuard { _gates: g, _active })
+}
+
+async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
+    let _admission = g.admission.lock().await;
     let mut v = View::read(host).await?;
     // A first local command can arrive between Initialize and the coordinator's
     // first keeper pass. Only bootstrap a never-leased solo via the usual keeper.
     if v.fence.is_none()
-        && v.me == v.hub.owner
+        && solo(&v)
         && v.hub.generation == 1
-        && v.hub.reservations.len() == 1
         && v.node.read(|s| s.pool.brain_lease.is_none()).await
     {
         crate::bot::pool_brain::keep_auto(host, v.node.clone()).await;
@@ -256,7 +263,7 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
     } else {
         false
     };
-    let local = producer.is_some() && local_owner(&v);
+    let local = ordinary && (local_owner(&v) || (sealed && sole_owner(&v)));
     require(!sealed || local, "Hub copy awaiting acknowledgment")?;
     if v.me == v.leader {
         if local {
@@ -298,11 +305,10 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
             .await;
         require(applied, "waiting for committed Hub write reservation")?;
     }
-    if producer.is_none() {
+    if !ordinary {
         verify_roster_write(&v, false).await?;
     }
-    drop(admission);
-    Ok(WriteGuard { _gates: g, _active })
+    Ok(())
 }
 
 // An unprotected dirty revision can accept ordinary writes, but cannot
@@ -327,26 +333,72 @@ async fn verify_roster_write(v: &View, sealed: bool) -> Outcome<()> {
     require(valid, "Hub roster requires a sealable revision")
 }
 
-pub(super) async fn flush(host: &Host) -> Outcome<()> {
-    let producer = host.roster_writer()?;
-    let gates = gates(host)?;
-    let _guard = gates
-        .writes
-        .try_write()
-        .map_err(|_| "Hub writes still active")?;
-    let v = View::read(host).await?;
-    require(v.me == v.hub.owner, "Hub owner changed")?;
-    if v.hub.dirty.is_some() {
-        replicate(host, &v).await?;
-        if producer.is_none() {
-            verify_roster_write(&v, true).await?;
-        }
+impl Gates {
+    fn drain(&self) -> Outcome<OwnedRwLockWriteGuard<()>> {
+        self.writes
+            .clone()
+            .try_write_owned()
+            .map_err(|_| "Hub writes still active".into())
+    }
+}
+
+// A timer advances its durable watermark in claim(). Establish exclusive
+// admission first. A solo Hub needs only the regular shared lease check.
+pub(super) async fn claim_timers(host: &Host, claim: &mut (dyn FnMut() + Send)) -> Outcome<()> {
+    let _producer = host.roster_writer()?;
+    let g = gates(host)?;
+    let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
+    if solo(&View::read(host).await?) {
+        let _writer = begin(host).await?;
+        require(solo(&View::read(host).await?), "Hub membership changed")?;
+        claim();
         return Ok(());
     }
-    require(
-        v.hub.clean.is_some() || v.members.len() == 1,
-        "Hub has no durable replica",
-    )
+    let _guard = g.drain()?;
+    reserve_write(host, &g, false).await?;
+    let v = View::read(host).await?;
+    require(v.hub.dirty.is_some(), "Hub timer has no reserved revision")?;
+    claim();
+    seal_pending(host, &v).await
+}
+
+// A confirmed pending revision suffices for background work only. Neither
+// a timer nor a channel delivery may claim success on that evidence.
+async fn seal_pending(host: &Host, v: &View) -> Outcome<()> {
+    if v.hub.dirty.is_some() {
+        replicate(host, v, None).await?;
+    }
+    if v.me == v.leader {
+        live(v, v.fence.ok_or("Hub needs a live lease")?).await?;
+    } else {
+        // The leader can commit both Clean and the check before this
+        // follower applies either. Read only after the ordered check.
+        confirmed_owner(host, v).await?;
+    }
+    if !solo(v) {
+        verify_roster_write(v, true).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn flush(host: &Host) -> Outcome<()> {
+    flush_pending(host, false).await
+}
+
+async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
+    let _producer = host.roster_writer()?;
+    let gates = gates(host)?;
+    let _copy = gates
+        .copying
+        .try_lock()
+        .map_err(|_| "Hub copy in progress")?;
+    let guard = gates.drain()?;
+    let v = View::read(host).await?;
+    require(v.me == v.hub.owner, "Hub owner changed")?;
+    if background && v.hub.dirty.is_some() {
+        return replicate(host, &v, Some(guard)).await;
+    }
+    seal_pending(host, &v).await
 }
 
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
@@ -392,7 +444,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         }
     }
     if v.me == v.hub.owner && v.hub.dirty.is_some() {
-        flush(host).await?;
+        flush_pending(host, true).await?;
         v = View::read(host).await?;
     }
     if v.me == v.leader && !v.hub.ready() && v.hub.dirty.is_none() {
