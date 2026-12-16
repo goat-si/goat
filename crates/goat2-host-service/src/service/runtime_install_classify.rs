@@ -62,7 +62,9 @@ fn foreign_manager(name: &str, command: &str, real: &str) -> Option<String> {
             "{name} at {command} is a nodenv shim; GOAT cannot tell which Node's install it runs."
         ));
     }
-    if real.contains("/.vite-plus/") {
+    // Vite+'s home: `~/.vite-plus`, or the XDG data folder (`~/.local/share/vite-plus`) where its
+    // `js_runtime` Node keeps the globals `vp install -g` tracks.
+    if real.contains("/.vite-plus/") || real.contains("/.local/share/vite-plus/") {
         return Some(format!(
             "{name} at {command} is managed by Vite+; update it with vp."
         ));
@@ -146,7 +148,7 @@ fn npm_for_prefix(
     };
     if !npm.writable {
         return Err(format!(
-            "{name} cannot write {prefix}; npm would fail with EACCES because the folders belong to another user (often root); update as that owner, for example with sudo and that npm, or reinstall under a prefix this user owns."
+            "{name} is an npm package under {prefix}, but this user cannot write {prefix}, so npm would fail with EACCES (its folders belong to another user, often root). Update it as that owner, for example with sudo and that npm, or reinstall it under a prefix this user owns."
         ));
     }
     // OpenCodex (strict, no PATH npm) runs `npm` itself without GOAT's `--prefix`, so its prefix's
