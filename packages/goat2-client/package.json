@@ -8,6 +8,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./live-transcript": {
+      "types": "./src/liveTranscript/index.ts",
+      "import": "./src/liveTranscript/index.ts"
+    },
     "./fleet-text": {
       "types": "./src/shared/fleetText.ts",
       "import": "./src/shared/fleetText.ts"

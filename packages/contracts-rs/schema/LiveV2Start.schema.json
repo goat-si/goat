@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "LiveV2Format": {
+      "enum": [
+        "pcm16"
+      ],
+      "type": "string"
+    },
+    "LiveV2Id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2Offer": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "codex_webrtc",
+              "type": "string"
+            },
+            "offer": {
+              "$ref": "#/$defs/LiveV2Sdp"
+            }
+          },
+          "required": [
+            "kind",
+            "offer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "openai_webrtc",
+              "type": "string"
+            },
+            "offer": {
+              "$ref": "#/$defs/LiveV2Sdp"
+            }
+          },
+          "required": [
+            "kind",
+            "offer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/LiveV2Format"
+            },
+            "kind": {
+              "const": "gemini_pcm",
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "format",
+            "sampleRateHz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/LiveV2Format"
+            },
+            "kind": {
+              "const": "local_stt",
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "format",
+            "sampleRateHz"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveV2Sdp": {
+      "maxLength": 65536,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "locale": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "media": {
+      "$ref": "#/$defs/LiveV2Offer"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "targetRef": {
+      "$ref": "#/$defs/LiveV2Id"
+    },
+    "voice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "targetRef",
+    "media"
+  ],
+  "title": "LiveV2Start",
+  "type": "object"
+}

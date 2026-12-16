@@ -1,0 +1,794 @@
+{
+  "$defs": {
+    "LiveV2Action": {
+      "enum": [
+        "approve",
+        "decline",
+        "open",
+        "preview",
+        "cancel",
+        "reply"
+      ],
+      "type": "string"
+    },
+    "LiveV2Activity": {
+      "enum": [
+        "thread_search",
+        "thread_read",
+        "thread_send",
+        "thread_dispatch",
+        "mcp_call",
+        "computer_use",
+        "browser",
+        "memory",
+        "notice",
+        "tool"
+      ],
+      "type": "string"
+    },
+    "LiveV2Caption": {
+      "additionalProperties": false,
+      "properties": {
+        "clientEventId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "heardChars": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "heardMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/LiveV2Op"
+        },
+        "outputGeneration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rev": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "role": {
+          "$ref": "#/$defs/LiveV2Role"
+        },
+        "segmentId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "turnId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "utteranceId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "turnId",
+        "role",
+        "segmentId",
+        "utteranceId",
+        "rev",
+        "op"
+      ],
+      "type": "object"
+    },
+    "LiveV2Code": {
+      "enum": [
+        "mic_denied",
+        "mic_busy",
+        "host_offline",
+        "transport_unavailable",
+        "revoked",
+        "limit",
+        "user_end",
+        "disconnected",
+        "start_failed",
+        "host_outdated",
+        "not_allowed",
+        "provider_error",
+        "invalid_frame",
+        "scope_changed",
+        "overloaded"
+      ],
+      "type": "string"
+    },
+    "LiveV2Generation": {
+      "additionalProperties": false,
+      "properties": {
+        "cut": {
+          "type": "boolean"
+        },
+        "outputGeneration": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "turnId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "turnId",
+        "outputGeneration",
+        "cut"
+      ],
+      "type": "object"
+    },
+    "LiveV2Id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2Input": {
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2InputPhase": {
+      "enum": [
+        "listening",
+        "speech",
+        "muted"
+      ],
+      "type": "string"
+    },
+    "LiveV2Link": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/LiveV2LinkKind"
+        },
+        "label": {
+          "$ref": "#/$defs/LiveV2Input"
+        },
+        "targetRef": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "targetRef",
+        "label"
+      ],
+      "type": "object"
+    },
+    "LiveV2LinkKind": {
+      "enum": [
+        "thread",
+        "job",
+        "preview"
+      ],
+      "type": "string"
+    },
+    "LiveV2Notice": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "noticeId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "text": {
+          "$ref": "#/$defs/LiveV2Input"
+        }
+      },
+      "required": [
+        "noticeId",
+        "jobId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "LiveV2Op": {
+      "enum": [
+        "append",
+        "replace",
+        "final",
+        "interrupt",
+        "discard"
+      ],
+      "type": "string"
+    },
+    "LiveV2OutputPhase": {
+      "enum": [
+        "idle",
+        "thinking",
+        "playing",
+        "cut"
+      ],
+      "type": "string"
+    },
+    "LiveV2Payload": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "clientEventId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "heardChars": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "heardMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "caption",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/LiveV2Op"
+            },
+            "outputGeneration": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rev": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "role": {
+              "$ref": "#/$defs/LiveV2Role"
+            },
+            "segmentId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turnId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "utteranceId": {
+              "$ref": "#/$defs/LiveV2Id"
+            }
+          },
+          "required": [
+            "kind",
+            "turnId",
+            "role",
+            "segmentId",
+            "utteranceId",
+            "rev",
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "input": {
+              "$ref": "#/$defs/LiveV2InputPhase"
+            },
+            "kind": {
+              "const": "phase",
+              "type": "string"
+            },
+            "output": {
+              "$ref": "#/$defs/LiveV2OutputPhase"
+            },
+            "outputGeneration": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "turnId": {
+              "$ref": "#/$defs/LiveV2Id"
+            }
+          },
+          "required": [
+            "kind",
+            "turnId",
+            "input",
+            "output"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Action"
+              },
+              "type": "array"
+            },
+            "activity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Activity"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "jobId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "kind": {
+              "const": "work",
+              "type": "string"
+            },
+            "links": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Link"
+              },
+              "type": "array"
+            },
+            "noticeId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "requestId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resultCode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "revision": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "state": {
+              "$ref": "#/$defs/LiveV2WorkState"
+            },
+            "summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Text"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "targetRef": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "title": {
+              "$ref": "#/$defs/LiveV2Input"
+            }
+          },
+          "required": [
+            "kind",
+            "jobId",
+            "revision",
+            "state",
+            "targetRef",
+            "title",
+            "links",
+            "actions"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "activeSegments": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Segment"
+              },
+              "type": "array"
+            },
+            "generations": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Generation"
+              },
+              "type": "array"
+            },
+            "jobs": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Work"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "snapshot",
+              "type": "string"
+            },
+            "notices": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Notice"
+              },
+              "type": "array"
+            },
+            "recentFinals": {
+              "items": {
+                "$ref": "#/$defs/LiveV2Segment"
+              },
+              "type": "array"
+            },
+            "throughSeq": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "throughSeq",
+            "activeSegments",
+            "recentFinals",
+            "generations",
+            "jobs",
+            "notices"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/LiveV2Code"
+            },
+            "kind": {
+              "const": "error",
+              "type": "string"
+            },
+            "recoverable": {
+              "type": "boolean"
+            },
+            "retryAfterMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "recoverable"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/LiveV2Code"
+            },
+            "kind": {
+              "const": "closed",
+              "type": "string"
+            },
+            "recoverable": {
+              "type": "boolean"
+            },
+            "retryAfterMs": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "code",
+            "recoverable"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveV2Role": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
+    },
+    "LiveV2Segment": {
+      "additionalProperties": false,
+      "properties": {
+        "caption": {
+          "$ref": "#/$defs/LiveV2Caption"
+        },
+        "firstSeq": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "firstSeq",
+        "caption"
+      ],
+      "type": "object"
+    },
+    "LiveV2Text": {
+      "maxLength": 8192,
+      "minLength": 0,
+      "type": "string"
+    },
+    "LiveV2Work": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/LiveV2Action"
+          },
+          "type": "array"
+        },
+        "activity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Activity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "jobId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "links": {
+          "items": {
+            "$ref": "#/$defs/LiveV2Link"
+          },
+          "type": "array"
+        },
+        "noticeId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resultCode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/LiveV2WorkState"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveV2Text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targetRef": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "title": {
+          "$ref": "#/$defs/LiveV2Input"
+        }
+      },
+      "required": [
+        "jobId",
+        "revision",
+        "state",
+        "targetRef",
+        "title",
+        "links",
+        "actions"
+      ],
+      "type": "object"
+    },
+    "LiveV2WorkState": {
+      "enum": [
+        "proposed",
+        "needs_confirmation",
+        "accepted",
+        "running",
+        "needs_input",
+        "succeeded",
+        "failed",
+        "declined",
+        "expired",
+        "cancelled",
+        "unknown"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "epoch": {
+      "$ref": "#/$defs/LiveV2Id"
+    },
+    "payload": {
+      "$ref": "#/$defs/LiveV2Payload"
+    },
+    "scopeRevision": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "seq": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessionId": {
+      "$ref": "#/$defs/LiveV2Id"
+    },
+    "v": {
+      "const": 2,
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "v",
+    "sessionId",
+    "epoch",
+    "seq",
+    "scopeRevision",
+    "payload"
+  ],
+  "title": "LiveV2ServerFrame",
+  "type": "object"
+}

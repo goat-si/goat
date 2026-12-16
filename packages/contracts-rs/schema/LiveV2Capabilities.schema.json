@@ -1,0 +1,117 @@
+{
+  "$defs": {
+    "LiveV2Code": {
+      "enum": [
+        "mic_denied",
+        "mic_busy",
+        "host_offline",
+        "transport_unavailable",
+        "revoked",
+        "limit",
+        "user_end",
+        "disconnected",
+        "start_failed",
+        "host_outdated",
+        "not_allowed",
+        "provider_error",
+        "invalid_frame",
+        "scope_changed",
+        "overloaded"
+      ],
+      "type": "string"
+    },
+    "LiveV2Observation": {
+      "enum": [
+        "screen",
+        "browser",
+        "thread"
+      ],
+      "type": "string"
+    },
+    "LiveV2Provider": {
+      "enum": [
+        "codex",
+        "openai",
+        "gemini",
+        "local"
+      ],
+      "type": "string"
+    },
+    "LiveV2Scope": {
+      "enum": [
+        "thread",
+        "bot",
+        "project",
+        "host"
+      ],
+      "type": "string"
+    },
+    "LiveV2Transport": {
+      "enum": [
+        "codex_webrtc",
+        "openai_webrtc",
+        "gemini_pcm",
+        "local_stt"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "canSaveSummary": {
+      "type": "boolean"
+    },
+    "canType": {
+      "type": "boolean"
+    },
+    "observations": {
+      "items": {
+        "$ref": "#/$defs/LiveV2Observation"
+      },
+      "type": "array"
+    },
+    "playbackFeedback": {
+      "type": "boolean"
+    },
+    "providers": {
+      "items": {
+        "$ref": "#/$defs/LiveV2Provider"
+      },
+      "type": "array"
+    },
+    "transports": {
+      "items": {
+        "$ref": "#/$defs/LiveV2Transport"
+      },
+      "type": "array"
+    },
+    "unavailableReason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveV2Code"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "workScopes": {
+      "items": {
+        "$ref": "#/$defs/LiveV2Scope"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "canType",
+    "canSaveSummary",
+    "workScopes",
+    "playbackFeedback",
+    "observations",
+    "transports",
+    "providers"
+  ],
+  "title": "LiveV2Capabilities",
+  "type": "object"
+}

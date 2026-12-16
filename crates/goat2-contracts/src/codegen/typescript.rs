@@ -472,6 +472,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<LiveVoiceTransportCapability>(&cfg)?;
         export::<LiveVoiceCapabilitiesSnapshot>(&cfg)?;
         export::<LiveVoiceServerEvent>(&cfg)?;
+        export::<LiveV2Capabilities>(&cfg)?;
+        export::<LiveV2Start>(&cfg)?;
+        export::<LiveV2Started>(&cfg)?;
+        export::<LiveV2ClientFrame>(&cfg)?;
+        export::<LiveV2ServerFrame>(&cfg)?;
         export::<DictationStealthHandoffResult>(&cfg)?;
         export::<SkillApprovalScope>(&cfg)?;
         export::<SkillMutationOperation>(&cfg)?;

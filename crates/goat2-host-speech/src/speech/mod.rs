@@ -4,6 +4,7 @@ pub mod audio_lock;
 pub mod catalog;
 pub mod fallback;
 pub mod helper;
+pub mod live_action;
 pub mod management;
 pub mod models;
 pub mod realtime;
@@ -282,6 +283,7 @@ pub struct SpeechService {
     active_backend_ops: AtomicUsize,
     /// Unified Realtime Live Voice manager (`Thread Live` vs `Bot Live`).
     live_voice: Arc<realtime::LiveVoiceManager>,
+    live_action: std::sync::OnceLock<Arc<dyn live_action::LiveActionPort>>,
 }
 
 /// How to start a speech worker process: normally `<goat2-host> --speech-worker`, the engine folder appended.
@@ -529,6 +531,7 @@ impl SpeechService {
             model_removal_active: AtomicBool::new(false),
             active_backend_ops: AtomicUsize::new(0),
             live_voice,
+            live_action: std::sync::OnceLock::new(),
         })
     }
 

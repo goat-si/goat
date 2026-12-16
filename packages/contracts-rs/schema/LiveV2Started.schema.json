@@ -1,0 +1,195 @@
+{
+  "$defs": {
+    "LiveV2Features": {
+      "additionalProperties": false,
+      "properties": {
+        "canSaveSummary": {
+          "type": "boolean"
+        },
+        "canType": {
+          "type": "boolean"
+        },
+        "observations": {
+          "items": {
+            "$ref": "#/$defs/LiveV2Observation"
+          },
+          "type": "array"
+        },
+        "playbackFeedback": {
+          "type": "boolean"
+        },
+        "workScopes": {
+          "items": {
+            "$ref": "#/$defs/LiveV2Scope"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "canType",
+        "canSaveSummary",
+        "workScopes",
+        "playbackFeedback",
+        "observations"
+      ],
+      "type": "object"
+    },
+    "LiveV2Format": {
+      "enum": [
+        "pcm16"
+      ],
+      "type": "string"
+    },
+    "LiveV2Id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2Media": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/LiveV2Sdp"
+            },
+            "kind": {
+              "const": "codex_webrtc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
+              "$ref": "#/$defs/LiveV2Sdp"
+            },
+            "kind": {
+              "const": "openai_webrtc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/LiveV2Format"
+            },
+            "kind": {
+              "const": "gemini_pcm",
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "format",
+            "sampleRateHz"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/LiveV2Format"
+            },
+            "kind": {
+              "const": "local_stt",
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "format",
+            "sampleRateHz"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveV2Observation": {
+      "enum": [
+        "screen",
+        "browser",
+        "thread"
+      ],
+      "type": "string"
+    },
+    "LiveV2Scope": {
+      "enum": [
+        "thread",
+        "bot",
+        "project",
+        "host"
+      ],
+      "type": "string"
+    },
+    "LiveV2Sdp": {
+      "maxLength": 65536,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "acceptedFeatures": {
+      "$ref": "#/$defs/LiveV2Features"
+    },
+    "epoch": {
+      "$ref": "#/$defs/LiveV2Id"
+    },
+    "expiresAt": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "media": {
+      "$ref": "#/$defs/LiveV2Media"
+    },
+    "scopeRevision": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "sessionId": {
+      "$ref": "#/$defs/LiveV2Id"
+    }
+  },
+  "required": [
+    "sessionId",
+    "epoch",
+    "scopeRevision",
+    "acceptedFeatures",
+    "media",
+    "expiresAt"
+  ],
+  "title": "LiveV2Started",
+  "type": "object"
+}

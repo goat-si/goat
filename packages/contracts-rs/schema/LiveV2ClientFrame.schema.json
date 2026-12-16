@@ -1,0 +1,693 @@
+{
+  "$defs": {
+    "LiveV2CancelJob": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "LiveV2Decide": {
+      "additionalProperties": false,
+      "properties": {
+        "approve": {
+          "type": "boolean"
+        },
+        "requestId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "requestId",
+        "approve"
+      ],
+      "type": "object"
+    },
+    "LiveV2Id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2Input": {
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+    },
+    "LiveV2Interrupt": {
+      "additionalProperties": false,
+      "properties": {
+        "outputGeneration": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "outputGeneration"
+      ],
+      "type": "object"
+    },
+    "LiveV2Playback": {
+      "additionalProperties": false,
+      "properties": {
+        "heardMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outputGeneration": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "outputGeneration",
+        "heardMs"
+      ],
+      "type": "object"
+    },
+    "LiveV2Propose": {
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "$ref": "#/$defs/LiveV2Input"
+        },
+        "targetRef": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "targetRef",
+        "goal"
+      ],
+      "type": "object"
+    },
+    "LiveV2ProviderEvent": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "type": {
+              "const": "speech_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "type": {
+              "const": "speech_end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "delta": {
+              "$ref": "#/$defs/LiveV2Text"
+            },
+            "itemId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "responseId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "role": {
+              "$ref": "#/$defs/LiveV2Role"
+            },
+            "type": {
+              "const": "delta",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId",
+            "role",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "responseId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveV2Id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "role": {
+              "$ref": "#/$defs/LiveV2Role"
+            },
+            "text": {
+              "$ref": "#/$defs/LiveV2Text"
+            },
+            "type": {
+              "const": "final",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "itemId",
+            "role",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "callId": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "goal": {
+              "$ref": "#/$defs/LiveV2Input"
+            },
+            "targetRef": {
+              "$ref": "#/$defs/LiveV2Id"
+            },
+            "type": {
+              "const": "tool_proposal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "targetRef",
+            "goal"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveV2Resync": {
+      "additionalProperties": false,
+      "properties": {
+        "afterSeq": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "afterSeq"
+      ],
+      "type": "object"
+    },
+    "LiveV2Role": {
+      "enum": [
+        "user",
+        "assistant"
+      ],
+      "type": "string"
+    },
+    "LiveV2SaveSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/LiveV2Input"
+        },
+        "targetRef": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "targetRef",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "LiveV2SelectScope": {
+      "additionalProperties": false,
+      "properties": {
+        "targetRef": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "targetRef"
+      ],
+      "type": "object"
+    },
+    "LiveV2Stop": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "LiveV2Text": {
+      "maxLength": 8192,
+      "minLength": 0,
+      "type": "string"
+    },
+    "LiveV2TypedInput": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/LiveV2Input"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2TypedInput"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "typed_input",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2SaveSummary"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "save_summary",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Interrupt"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "interrupt",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2SelectScope"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "select_scope",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Propose"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "propose",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Decide"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "decide",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2CancelJob"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "cancel_job",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Playback"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "playback",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Resync"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "resync",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2Stop"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "stop",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "$ref": "#/$defs/LiveV2ProviderEvent"
+        },
+        "clientEventId": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "epoch": {
+          "$ref": "#/$defs/LiveV2Id"
+        },
+        "kind": {
+          "const": "provider_event",
+          "type": "string"
+        },
+        "scopeRevision": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/LiveV2Id"
+        }
+      },
+      "required": [
+        "kind",
+        "sessionId",
+        "epoch",
+        "scopeRevision",
+        "clientEventId",
+        "args"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "LiveV2ClientFrame"
+}
