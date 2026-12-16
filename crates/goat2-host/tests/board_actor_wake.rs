@@ -1397,18 +1397,25 @@ async fn a_stop_hold_keeps_board_wakes_held_in_one_row_per_board() {
 async fn a_declined_board_wake_stays_queued_and_is_steered_at_the_next_usage_report() {
     use goat2_host::engine::SteerResult;
     let (t, owner, member, member_id) = wake_fixture(false).await;
-    let reason = "busy".into();
-    t.fake
-        .push_steer_result(&member, SteerResult::Declined { reason });
+    for _ in 0..2 {
+        let reason = "busy".into();
+        t.fake
+            .push_steer_result(&member, SteerResult::Declined { reason });
+    }
     post_wake(&t, &owner, &member, &member_id, "declined").await;
     eventually("declined back to the queue", || {
         steers(&t, &member) == 1 && queued_wakes(&t, &member).len() == 1
     })
     .await;
     assert_eq!(queued_wakes(&t, &member)[0].mode, InputMode::Followup);
+    // A second wake for the board joins the queued row, which is tried again (declined again).
+    post_wake(&t, &owner, &member, &member_id, "declined-2").await;
+    eventually("joined and retried", || steers(&t, &member) == 2).await;
+    assert_eq!(queued_wakes(&t, &member).len(), 1, "one row for the board");
+    assert_eq!(accepted(&t, &member, "board-wake:").len(), 1);
     usage_tick(&t, &member);
     eventually("wake retried", || {
-        steers(&t, &member) == 2 && queued_wakes(&t, &member).is_empty()
+        steers(&t, &member) == 3 && queued_wakes(&t, &member).is_empty()
     })
     .await;
 }

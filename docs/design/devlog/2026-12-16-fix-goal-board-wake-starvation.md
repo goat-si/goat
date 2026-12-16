@@ -1,64 +1,70 @@
-# Board wakes during an active Codex /goal
+# Board wakes reach long-running turns (Codex /goal, Antigravity, any engine)
 
 ## Goal
-A `[board wake]` (a `board.wait` match or timeout, a routine or answer wake, or an urgent wake that
-could not steer when it arrived) reaches a thread whose Codex `/goal` is running while that goal
-works. Before this change it waited in the queue until the goal ended or paused, which can be hours.
-Normal threads, Stop holds, usage-limit holds and open requests keep their behavior.
+A [board wake] (a board.wait match or timeout, a routine or urgent board event) reaches a thread while
+its current turn is still working, on every engine. Before this change a non-urgent wake waited in
+Queued until the run ended. A Codex /goal run, an Antigravity /goal prompt, or any single turn can work
+for one to two hours, and the owner saw "Queued (3): Board update" stacked on an Antigravity thread.
+Wakes that must wait (Stop hold, usage limit, open request, an engine that cannot steer) keep at most
+one queued row per board.
 
 ## Baseline & Audit Evidence
-Baseline `origin/goat2` b53ae30317 (2026-12-16).
+Baseline origin/goat2 b53ae30317 (2026-12-16).
 
-- Inferred from code: `crates/goat2-host-core/src/core/actor/board_wake.rs:154-160` steers only
-  `urgent` wakes; every other wake is `InputMode::Followup` in `queued_inputs`.
-- Inferred from code: Codex `/goal` keeps one GOAT run across goal turns. The engine holds the run
-  when a turn completes with the goal active and adopts the next goal turn under the same host turn
-  id (`crates/goat2-engine-codex/src/engine/actor_notifications.rs:90-115, 217-241`). The host's
-  `run.turn_id` is set once at `TurnStartResult::Accepted` (`begin_run.rs:655-705`,
-  `started.rs:457-494`) and is not cleared between goal turns. Queued follow-ups start only from an
-  idle actor (`switch.rs:380` `maybe_start`), so they wait for the goal to end.
-- Inferred from code: a steer sent while the run waits between goal turns is held by the engine and
-  sent when the next goal turn starts (`actor_dispatch.rs:763-779`, `actor_notifications.rs:105-114`;
-  `steer_start_wait` 10 s, `goal_continuation_grace` 5 s). No test covered it before this change.
-- Inferred from code: only the Codex engine reports a provider goal (`EngineEvent::GoalUpdated`).
-  Claude runs `/goal` as one prompt in one turn
-  (`crates/goat2-engine-claude/src/engine/inner_control.rs:425-431`), so it behaves as any long
-  turn. The Antigravity `goat_goal_*` names are GOAT tools, and ACP has no native goal loop.
-- Observed (openai/codex main, `codex-rs/ext/goal/src`): `thread/goal/updated` follows goal
-  accounting on tool finish, turn stop and turn abort, but not after every tool outcome or a
-  zero-delta accounting, so it cannot serve as the retry signal.
+- Inferred from code: crates/goat2-host-core/src/core/actor/board_wake.rs:154-160 (b53ae30317) steered
+  only urgent wakes. Every other wake was InputMode::Followup in queued_inputs, and queued follow-ups
+  start only from an idle actor (switch.rs:380 maybe_start).
+- Inferred from code: Codex /goal keeps one GOAT run across goal turns. The engine holds the run when a
+  turn completes with the goal active and adopts the next goal turn under the same host turn id
+  (crates/goat2-engine-codex/src/engine/actor_notifications.rs:90-115, 217-241). The host's run.turn_id
+  is set once at TurnStartResult::Accepted (begin_run.rs:655-705, started.rs:457-494).
+- Inferred from code: a steer sent while a Codex run waits between goal turns is held by the engine
+  and sent when the next goal turn starts (actor_dispatch.rs:763-779, actor_notifications.rs:105-114).
+- Inferred from code: only Codex reports a provider goal (EngineEvent::GoalUpdated). Claude runs
+  /goal as one prompt in one turn (crates/goat2-engine-claude/src/engine/inner_control.rs:425-431). The
+  ACP engine emits TokenUsage once per turn, at its end (crates/goat2-engine-acp/src/engine/turn.rs:465).
+  Reported (owner, 2026-12-16): an Antigravity thread with no goal state stacked three board wakes.
+- Inferred from code: the board merges wakes only for the same event (crates/goat2-board/src/wake.rs
+  merge_wakes), so each new event on a board added one queued row.
 
 ## Decisions
-- (lead, audited) A board wake steers into the running turn when nothing holds it (no Stop hold, no
-  open usage limit, no open request, a started and steerable turn on a non-bot thread) and it is
-  urgent or the thread's provider goal is `Active` (`goat2_host_ports::thread_rules::board_wake_steers`).
-  On a normal thread a non-urgent wake still waits for the turn to end.
-- (lead, audited) Wakes still queued (they arrived before the goal went active, behind an open
-  request, or the engine declined them) are retried on each `EngineEvent::TokenUsage` of the
-  current run's turn. The Codex engine sends one per model call of the live goal turn
-  (`actor_notifications.rs:621-630`), and a steer is read only at the next model call, so this
-  retry delivers as early as a retry when the hold clears would. A declined retry keeps the
-  wake's place in the queue.
-- (lead) A board wake steer runs with `steering_watch_wake`, as PR watch wakes do: an engine
-  `RefusedUnowned` becomes `Declined`, and the wake goes back to the queue instead of being dropped
+- Owner (2026-12-16, correcting the first, /goal-only plan): every board wake is steered into the
+  running turn when nothing holds it, whatever its urgency and whether or not a goal runs.
+- (lead) "Nothing holds it": no Stop hold, no open usage limit, no open request, and
+  wake_steers_now (a started, unstopped turn on an engine that steers, not a bot thread, no resend
+  hold). Bot conversations keep their own board flow (crates/goat2-host-bot board_collab).
+- (lead) A wake that had to wait is steered in after the next EngineEvent::ItemCompleted or TokenUsage
+  while a run is going (Actor::on_engine). Items finish on every engine during a turn (a tool call, a
+  message), and a steer is read only at the next model call, so this delivers as early as a trigger
+  on the moment a hold clears would. A retry the engine declines keeps the wake's place in the queue.
+- (lead) A board wake steer runs with steering_watch_wake, as PR watch wakes do. An engine
+  RefusedUnowned becomes Declined, and the wake goes back to the queue instead of being dropped
   after the board confirmed it.
-- Plan audit: three rounds with Codex gpt-6.1-terra. Round 1 raised actor await (withdrawn in round
-  2) and missing tests (added). Rounds 2 and 3 raised liveness. The retry signal moved from
-  `GoalUpdated` to current-turn `TokenUsage`. The request for an extra hold-clear trigger was
-  rebutted for the reason above.
+- (lead) Coalescing: on a non-bot thread, a board wake that would be queued while a wake for the same
+  board still waits joins it: no new row, the existing input's ack is returned and the board
+  confirms the new wake. One board.read reads every new event of the board. The board is read from
+  the wake text (goat2_board::wake::wake_text_board), the only board reference a queued entry keeps
+  across a restart.
+- (lead) Msg::BoardWake no longer carries the urgent flag, because steering no longer depends on it.
+  The board still records urgency on its events and deliveries.
+- (lead) Ratchet: crates/goat2-host-core stays under its line budget by moving the pure
+  restart_recovery_helpers module to goat2-host-ports (re-exported at its old path).
+- Plan audit: three rounds with Codex gpt-6.1-terra on the first, /goal-only design. The liveness
+  findings shaped the retry trigger. The owner's correction then replaced the goal condition.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| goat2_fix_goal_board_wake_starvation | goal board-wake lane | host-ports rule, host-core board wake, tests | (filled at PR) |
+| goat2_fix_goal_board_wake_starvation | board wake lane | board wake steering, retry, coalescing, tests | (filled at PR) |
 
 ## Verification Proofs
-(filled at Check)
+- Red on base: the 7 new board_actor_wake tests fail with the production files of b53ae30317 (timeouts
+  waiting for the steer or the single row); the other 16 pass.
+- Green: cargo test -p goat2-host --test board_actor_wake: 23 passed, 3 runs in a row.
+(further gates filled at Check)
 
 ## Open Gaps
-- Claude `/goal` is one long turn with no goal state on the card. A non-urgent board wake waits for
-  that turn to end, as on any long turn. Next step, if needed: mark a Claude `/goal` run on the
-  card.
-- A steer awaited inside the thread actor delays the actor's next message until the engine answers.
-  This applies to every steer path today. For a board wake retry, the turn is live, so the engine
-  answers at once.
+- A steer the engine accepts but the turn ends before reading follows the existing steer rules
+  (Codex cancels unread steers and the host requeues them; other engines as for a person's steer).
+- A person who cancels a queued board wake row also drops the later wakes that joined it. The events
+  stay on the board and the next board.read returns them.

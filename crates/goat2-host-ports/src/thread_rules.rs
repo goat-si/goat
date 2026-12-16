@@ -371,11 +371,10 @@ pub fn is_board_wake(input: &QueuedInput) -> bool {
         && (input.text).starts_with(goat2_board::wake::BOARD_WAKE_TEXT_PREFIX)
 }
 
-/// Whether a board wake with `text` joins `queued`, a board wake still waiting for the same board:
-/// one `board.read` reads every new event of a board, so a board keeps at most one waiting row.
+/// Whether a board wake with `text` joins `queued`, a board wake still waiting for the same board
+/// ([goat2_board::wake::wake_joins]), so a board keeps at most one waiting row.
 pub fn same_board_wake(queued: &QueuedInput, text: &str) -> bool {
-    let board = goat2_board::wake::wake_text_board;
-    is_board_wake(queued) && board(&queued.text).is_some_and(|b| board(text) == Some(b))
+    is_board_wake(queued) && goat2_board::wake::wake_joins(&queued.text, text)
 }
 
 /// v1 `settlementAdmission`. `running`: a run is going, starting or waiting for a slot (v1

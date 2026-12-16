@@ -140,21 +140,23 @@ impl BoardEffects for Listener {
 
 impl Actor {
     /// [Msg::BoardWake]: automatic, admitted once per request id, never releasing a Stop or usage-limit
-    /// hold. It steers into a running turn when [Self::wake_may_steer] (urgent or not: one turn can
-    /// work for hours); waiting, it joins a wake already queued for its board (one row per board).
+    /// hold. A board with a wake still queued keeps that one row (it is steered in now if nothing
+    /// holds it); otherwise the wake steers into a running turn when [Self::wake_may_steer], urgent
+    /// or not, since one turn can work for hours.
     pub(super) async fn board_wake(&mut self, mut input: NewInput) -> Result<InputAck, Refusal> {
         if let Some(ack) = self.prior_wake(&input.client_request_id).await? {
             return Ok(ack);
         }
-        let steer = self.wake_may_steer();
         let mut queued = self.pending().into_iter();
         let joins = queued.find(|q| thread_rules::same_board_wake(q, &input.text));
-        if let Some(q) = joins.filter(|_| !steer && !self.bot_conversation) {
+        if let Some(q) = joins.filter(|_| !self.bot_conversation) {
+            self.steer_board_wakes().await; // the row it joins goes in now if nothing holds it
             return Ok(InputAck {
                 input_id: q.input_id,
                 run_id: None,
             });
         }
+        let steer = self.wake_may_steer();
         input.mode = Some(if steer {
             InputMode::Steer
         } else {
