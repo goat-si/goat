@@ -52,6 +52,9 @@ const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 pub struct HooksGenerations {
     salt: [u8; 32],
     counters: Mutex<HashMap<PathBuf, Arc<AtomicU64>>>,
+    /// Latest generation per config home for sessions that wait on a change (a session with an
+    /// open hook approval notice re-lists when a trust write lands, engine/hook_trust.rs).
+    changes: Mutex<HashMap<PathBuf, tokio::sync::watch::Sender<u64>>>,
 }
 
 impl Default for HooksGenerations {
@@ -65,6 +68,7 @@ impl HooksGenerations {
         Self {
             salt: generate_process_salt(),
             counters: Mutex::new(HashMap::new()),
+            changes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -73,6 +77,7 @@ impl HooksGenerations {
         Self {
             salt,
             counters: Mutex::new(HashMap::new()),
+            changes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -109,7 +114,25 @@ impl HooksGenerations {
 
     /// Advances the hook config generation for `config_home` and returns the new value.
     pub fn bump(&self, config_home: &Path) -> u64 {
-        self.counter(config_home).fetch_add(1, Ordering::AcqRel) + 1
+        let next = self.counter(config_home).fetch_add(1, Ordering::AcqRel) + 1;
+        let key = canonical_or_owned(config_home);
+        let changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(sender) = changes.get(&key) {
+            sender.send_replace(next);
+        }
+        next
+    }
+
+    /// A receiver that observes every later [Self::bump] of `config_home` (latest value only, so
+    /// a session that was busy never misses that a write happened).
+    pub fn subscribe(&self, config_home: &Path) -> tokio::sync::watch::Receiver<u64> {
+        let key = canonical_or_owned(config_home);
+        let current = self.current(config_home);
+        let mut changes = self.changes.lock().unwrap_or_else(|p| p.into_inner());
+        changes
+            .entry(key)
+            .or_insert_with(|| tokio::sync::watch::channel(current).0)
+            .subscribe()
     }
 }
 
@@ -156,15 +179,24 @@ pub fn resolved_config_home(
                     .or_else(|| std::env::var_os(name).map(PathBuf::from))
                     .filter(|p| !p.as_os_str().is_empty())
             };
-            env("CODEX_HOME").unwrap_or_else(|| {
-                env("HOME")
-                    .or_else(|| env("USERPROFILE"))
-                    .unwrap_or_else(|| PathBuf::from("."))
-                    .join(".codex")
-            })
+            config_home_from_env(cfg!(windows), env)
         }
     };
     canonical_or_owned(&raw)
+}
+
+fn config_home_from_env(windows: bool, env: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    env("CODEX_HOME").unwrap_or_else(|| {
+        let (first, second) = if windows {
+            ("USERPROFILE", "HOME")
+        } else {
+            ("HOME", "USERPROFILE")
+        };
+        env(first)
+            .or_else(|| env(second))
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".codex")
+    })
 }
 
 /// True only if the instance's launch arguments explicitly opt into `--dangerously-bypass-hook-trust`
@@ -415,6 +447,45 @@ fn is_method_not_found(err: &CallError) -> bool {
     matches!(err, CallError::Rpc(rpc) if rpc.code == JSON_RPC_METHOD_NOT_FOUND)
 }
 
+/// Lists the hooks of a thread loaded in this app-server (`hooks/list { threadId }`, the set the
+/// running session actually runs, its environments included). Codex versions that refuse the
+/// thread form are asked for `cwds` instead. Bounded by [HOOKS_RPC_TIMEOUT].
+pub(crate) async fn list_thread_hooks_on_conn(
+    conn: &Connection,
+    thread_id: &str,
+    cwds: &[String],
+    gens: &HooksGenerations,
+    redactor: &Redactor,
+) -> Result<CodexHooksResult, EngineError> {
+    let exchange = async {
+        let raw = match fetch_raw_hooks_with(conn, &json!({ "threadId": thread_id })).await {
+            Ok(raw) => raw,
+            Err(_) => fetch_raw_hooks_on_conn(conn, cwds).await?,
+        };
+        Ok(match raw {
+            Some(raw) => CodexHooksResult {
+                status: CodexHooksStatus::Ok,
+                bypass_hook_trust: false,
+                entries: project_entries(&raw, gens, redactor),
+                message: None,
+            },
+            None => CodexHooksResult {
+                status: CodexHooksStatus::Unsupported,
+                bypass_hook_trust: false,
+                entries: Vec::new(),
+                message: None,
+            },
+        })
+    };
+    tokio::time::timeout(HOOKS_RPC_TIMEOUT, exchange)
+        .await
+        .unwrap_or_else(|_| {
+            Err(EngineError::Unavailable(
+                "Codex hooks/list timed out.".into(),
+            ))
+        })
+}
+
 fn hooks_list_params(cwds: &[String]) -> Value {
     if cwds.is_empty() {
         json!({})
@@ -427,10 +498,14 @@ async fn fetch_raw_hooks_on_conn(
     conn: &Connection,
     cwds: &[String],
 ) -> Result<Option<Vec<RawHooksListEntry>>, EngineError> {
-    match conn
-        .request_value("hooks/list", &hooks_list_params(cwds))
-        .await
-    {
+    fetch_raw_hooks_with(conn, &hooks_list_params(cwds)).await
+}
+
+async fn fetch_raw_hooks_with(
+    conn: &Connection,
+    params: &Value,
+) -> Result<Option<Vec<RawHooksListEntry>>, EngineError> {
+    match conn.request_value("hooks/list", params).await {
         Ok(value) => {
             let parsed: RawHooksListResponse = serde_json::from_value(value).map_err(|_| {
                 EngineError::Unavailable("Codex returned an invalid hooks/list response.".into())
@@ -655,44 +730,98 @@ where
     );
     launch.kill_grace = FORCE_KILL_AFTER;
 
-    let mut child = ChildProcess::spawn(&launch)
-        .map_err(|_| EngineError::Unavailable("Could not start Codex hooks probe.".into()))?;
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.terminate_group().await;
-        return Err(EngineError::Unavailable(
-            "Codex hooks probe has no stdio.".into(),
-        ));
-    };
-    let (conn, mut inbound) =
-        Connection::start_with(stdin, stdout, None, effective_options.transport.clone());
-    let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
-
-    let exchange = async {
-        let _: Value = conn
-            .request_value(
+    // The same startup retry as sessions and the workspace probe (#6136): a broken PATH shim (the
+    // Codex npm launcher without its platform package, seen on Windows) must not hide hooks while
+    // threads still start through the next candidate. Only spawn failures and a transport closed
+    // before the initialize answer move on; nothing is sent to a candidate after that.
+    let deadline = tokio::time::Instant::now() + HOOKS_RPC_TIMEOUT;
+    let timed_out = || EngineError::Unavailable("Codex hooks request timed out.".into());
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let mut exchange = Some(f);
+    loop {
+        let Some(candidate) = attempts.next() else {
+            return Err(EngineError::Unavailable(format!(
+                "Could not start Codex hooks probe.{}",
+                attempts.tried_suffix()
+            )));
+        };
+        let mut child = match ChildProcess::spawn(&candidate) {
+            Ok(child) => child,
+            Err(_) => {
+                attempts.failed("could not start");
+                if attempts.has_more() {
+                    continue;
+                }
+                return Err(EngineError::Unavailable(format!(
+                    "Could not start Codex hooks probe.{}",
+                    attempts.tried_suffix()
+                )));
+            }
+        };
+        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+            child.terminate_group().await;
+            return Err(EngineError::Unavailable(
+                "Codex hooks probe has no stdio.".into(),
+            ));
+        };
+        let (conn, mut inbound) =
+            Connection::start_with(stdin, stdout, None, effective_options.transport.clone());
+        let drain = tokio::spawn(async move { while inbound.recv().await.is_some() {} });
+        let initialized = tokio::time::timeout_at(
+            deadline,
+            conn.request_value(
                 methods::INITIALIZE,
                 &InitializeParams::goat(&effective_options.client_version),
-            )
-            .await
-            .map_err(|_| {
-                EngineError::Unavailable("Could not initialize Codex app-server.".into())
-            })?;
-        conn.notify(methods::INITIALIZED, &Value::Null)
-            .map_err(|_| {
-                EngineError::Unavailable("Could not send Codex initialized notice.".into())
-            })?;
-        f(conn.clone(), redactor, bypass_hook_trust, config_home).await
-    };
-
-    let answer = tokio::time::timeout(HOOKS_RPC_TIMEOUT, exchange).await;
-    conn.close_input();
-    child.terminate_group().await;
-    drain.abort();
-    match answer {
-        Ok(result) => result,
-        Err(_) => Err(EngineError::Unavailable(
-            "Codex hooks request timed out.".into(),
-        )),
+            ),
+        )
+        .await;
+        let failure = match initialized {
+            Ok(Ok(_)) => None,
+            Ok(Err(CallError::Closed)) => Some(true),
+            Ok(Err(_)) => Some(false),
+            Err(_) => {
+                conn.close_input();
+                child.terminate_group().await;
+                drain.abort();
+                return Err(timed_out());
+            }
+        };
+        if let Some(closed) = failure {
+            conn.close_input();
+            child.terminate_group().await;
+            drain.abort();
+            if closed {
+                attempts.closed(None);
+                if attempts.has_more() {
+                    continue;
+                }
+            }
+            return Err(EngineError::Unavailable(format!(
+                "Could not initialize Codex app-server.{}",
+                attempts.tried_suffix()
+            )));
+        }
+        attempts.started();
+        let Some(run) = exchange.take() else {
+            conn.close_input();
+            child.terminate_group().await;
+            drain.abort();
+            return Err(EngineError::Unavailable(
+                "Codex hooks probe ran twice.".into(),
+            ));
+        };
+        let answer = tokio::time::timeout_at(deadline, async {
+            conn.notify(methods::INITIALIZED, &Value::Null)
+                .map_err(|_| {
+                    EngineError::Unavailable("Could not send Codex initialized notice.".into())
+                })?;
+            run(conn.clone(), redactor, bypass_hook_trust, config_home).await
+        })
+        .await;
+        conn.close_input();
+        child.terminate_group().await;
+        drain.abort();
+        return answer.unwrap_or_else(|_| Err(timed_out()));
     }
 }
 

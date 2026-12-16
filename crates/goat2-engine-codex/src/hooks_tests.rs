@@ -3,6 +3,38 @@ use crate::home_layout::HomeLayout;
 use crate::transport::TransportConfig;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[test]
+fn config_home_uses_windows_profile_before_home() {
+    let lookup = |name: &str| match name {
+        "HOME" => Some(PathBuf::from("/c/Users/user")),
+        "USERPROFILE" => Some(PathBuf::from(r"C:\Users\user")),
+        _ => None,
+    };
+    assert_eq!(
+        config_home_from_env(true, lookup),
+        PathBuf::from(r"C:\Users\user").join(".codex")
+    );
+    assert_eq!(
+        config_home_from_env(false, lookup),
+        PathBuf::from("/c/Users/user").join(".codex")
+    );
+    let explicit = |name: &str| {
+        if name == "CODEX_HOME" {
+            Some(PathBuf::from("custom"))
+        } else {
+            lookup(name)
+        }
+    };
+    assert_eq!(
+        config_home_from_env(true, explicit),
+        PathBuf::from("custom")
+    );
+    assert_eq!(
+        config_home_from_env(false, explicit),
+        PathBuf::from("custom")
+    );
+}
+
 #[allow(clippy::too_many_arguments)] // reason: unit-test JSON-RPC fixture builder for HookMetadata payloads
 fn sample_hook(
     key: &str,
@@ -502,4 +534,101 @@ fn overlay_and_default_instances_share_resolved_config_home() {
         resolved_config_home(&opts, Some(&default_target)),
         resolved_config_home(&opts, Some(&overlay_target))
     );
+}
+
+#[tokio::test]
+async fn windows_plugin_hook_with_changed_contents_is_listed_and_approved_atomically() {
+    // Owner report 2026-12-16: on Windows, Codex 0.178 refused every codexclaw hook with
+    // "plugin contents changed; hook approval required". Its hooks/list shape: a plugin-relative
+    // key (backslash separators on Windows), a C:\\Users source path, "declaration/content" hash
+    // whose content half changed, trustStatus "modified".
+    let gens = HooksGenerations::with_salt([7u8; 32]);
+    let redactor = Redactor::default();
+    let config_home = PathBuf::from(r"C:\Users\user\.codex");
+    let raw_key = r"codexclaw@codexclaw:hooks\stop-checking-pabcd-continuation.json:stop:0:0";
+    let source_path = r"C:\Users\user\.codex\plugins\cache\codexclaw\codexclaw\0.2.47\hooks\stop-checking-pabcd-continuation.json";
+    let decl = "sha256:5be9da5eadafb4043c6576a5fa2805a8cb7cc259ad811a67251fde7b77f04f4a";
+    let content = "sha256:83ff790a7ae8dd5bb0468b8c8aa41ac5a4c2b07e94a27f51088b7fdeb15d7592";
+    let current = format!("{decl}/{content}");
+    let written = Arc::new(Mutex::new(None::<Value>));
+    let written_srv = Arc::clone(&written);
+    let current_srv = current.clone();
+
+    with_in_memory_server(
+        move |method, params| match method.as_str() {
+            "hooks/list" => {
+                let approved = written_srv.lock().unwrap().is_some();
+                let mut hook = sample_hook(
+                    raw_key,
+                    "stop",
+                    "node cli.js hook stop",
+                    source_path,
+                    "plugin",
+                    &current_srv,
+                    if approved { "trusted" } else { "modified" },
+                    true,
+                    false,
+                );
+                hook["pluginId"] = json!("codexclaw@codexclaw");
+                json!({ "result": { "data": [{
+                    "cwd": r"C:\Users\user\project",
+                    "hooks": [hook],
+                    "warnings": [],
+                    "errors": []
+                }]}})
+            }
+            "config/batchWrite" => {
+                *written_srv.lock().unwrap() = Some(params);
+                json!({ "result": { "status": "ok", "version": "v2" } })
+            }
+            other => panic!("unexpected method {other}"),
+        },
+        |conn| {
+            let written = Arc::clone(&written);
+            async move {
+                let cwds = vec![r"C:\Users\user\project".to_owned()];
+                let listed = list_hooks_on_conn(&conn, &cwds, false, &gens, &redactor)
+                    .await
+                    .expect("list ok");
+                let hook = &listed.entries[0].hooks[0];
+                assert_eq!(hook.trust_status, CodexHookTrustStatus::Modified);
+                assert_eq!(hook.source, CodexHookSource::Plugin);
+                assert_eq!(hook.plugin_id.as_deref(), Some("codexclaw@codexclaw"));
+                assert_eq!(hook.current_hash, current);
+                assert!(!serde_json::to_string(&listed).unwrap().contains(raw_key));
+
+                let updated = update_hooks_on_conn(
+                    &conn,
+                    &config_home,
+                    &cwds,
+                    &[CodexHookStateUpdate {
+                        hook_id: hook.hook_id.clone(),
+                        trusted_hash: Some(hook.current_hash.clone()),
+                        enabled: None,
+                    }],
+                    false,
+                    &gens,
+                    &redactor,
+                )
+                .await
+                .expect("update ok");
+                assert_eq!(updated.status, CodexHooksStatus::Ok);
+                assert_eq!(
+                    updated.entries[0].hooks[0].trust_status,
+                    CodexHookTrustStatus::Trusted
+                );
+                assert_eq!(gens.current(&config_home), 1);
+
+                let params = written.lock().unwrap().clone().expect("one batch write");
+                let edits = params["edits"].as_array().expect("edits");
+                assert_eq!(edits.len(), 1);
+                assert_eq!(edits[0]["keyPath"], "hooks.state");
+                assert_eq!(edits[0]["mergeStrategy"], "upsert");
+                let table = edits[0]["value"].as_object().expect("state table");
+                assert_eq!(table.len(), 1);
+                assert_eq!(table[raw_key]["trusted_hash"], json!(current));
+            }
+        },
+    )
+    .await;
 }
