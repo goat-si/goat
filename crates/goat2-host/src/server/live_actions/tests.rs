@@ -305,7 +305,10 @@ async fn a_revocable_caller_cannot_enter_an_unfenced_write() {
         .phones_or_init(|| Arc::new(crate::phones::Phones::in_memory()));
     phones.add_phone_for_test("device", "synthetic");
     let _connection = phones.connect("device", "synthetic").unwrap();
-    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let s = CallerAuthority::new(|| true)
+        .scope(b.resolve(&p, 1, &t))
+        .await
+        .unwrap();
     let mut sub = b.subscribe(&s).await.unwrap();
     b.read(&s, LiveRead::Observe(t.clone())).await.unwrap();
     assert!(b.capabilities(&s).await.unwrap().work_scopes.is_empty());
@@ -681,5 +684,124 @@ async fn synchronized_peer_cards_never_become_local_work() {
         Err(Code::Revoked)
     );
     assert!(sub.recv().await.is_none());
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn phone_reads_require_live_transport_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, mut p, t) = bridge(dir.path()).await;
+    p.subject = Id::new("phone:paired").unwrap();
+    let phones = b
+        .host
+        .phones_or_init(|| Arc::new(crate::phones::Phones::in_memory()));
+    phones.add_phone_for_test("paired", "synthetic");
+    let _connection = phones.connect("paired", "synthetic").unwrap();
+    assert_eq!(b.resolve(&p, 1, &t).await, Err(Code::NotAllowed));
+    let denied = CallerAuthority::new(|| false);
+    assert_eq!(
+        denied.clone().scope(b.resolve(&p, 1, &t)).await,
+        Err(Code::NotAllowed)
+    );
+    let active = Arc::new(AtomicBool::new(true));
+    let gate = active.clone();
+    let guard = CallerAuthority::new(move || gate.load(Ordering::Acquire));
+    let scope = guard.clone().scope(b.resolve(&p, 1, &t)).await.unwrap();
+    let mut sub = b.subscribe(&scope).await.unwrap();
+    let event = fresh();
+    let w = b
+        .propose(&scope, &event, &input("thread.status"))
+        .await
+        .unwrap();
+    assert_eq!(w.state, State::Succeeded);
+    assert!(w.request_id.is_none());
+    assert!(
+        b.propose(&scope, &fresh(), &input("workspace.list"))
+            .await
+            .is_err()
+    );
+    assert!(
+        b.propose(&scope, &fresh(), &input("thread.send:queue change"))
+            .await
+            .is_err()
+    );
+    assert!(b.resolve(&p, 2, &t).await.is_err());
+    assert_eq!(
+        denied
+            .scope(b.propose(&scope, &fresh(), &input("thread.list")))
+            .await,
+        Err(Code::Revoked)
+    );
+    assert!(sub.recv().await.is_none());
+    let mut another = p.clone();
+    another.session = fresh();
+    let scope = guard.scope(b.resolve(&another, 1, &t)).await.unwrap();
+    active.store(false, Ordering::Release);
+    assert_eq!(
+        b.propose(&scope, &fresh(), &input("thread.status")).await,
+        Err(Code::Revoked)
+    );
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_read_proposals_are_idempotent_and_publish_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    let key = fresh();
+    let a = input("thread.search Example");
+    let (one, two) = tokio::join!(b.propose(&s, &key, &a), b.propose(&s, &key, &a));
+    let w = one.unwrap();
+    assert_eq!(w.state, State::Succeeded);
+    assert_eq!(w.job_id, two.unwrap().job_id);
+    assert!(w.request_id.is_none());
+    assert_eq!(w.links[0].target_ref, t);
+    assert_eq!(
+        b.propose(&s, &key, &input("thread.status")).await,
+        Err(Code::NotAllowed)
+    );
+    assert_eq!(
+        b.propose(&s, &key, &input("send instead")).await,
+        Err(Code::NotAllowed)
+    );
+    assert!(
+        b.propose(&s, &fresh(), &input("thread.read thread:wrong"))
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let LiveUpdate::Work(update) = sub.recv().await.unwrap()
+                && update.job_id == w.job_id
+                && update.state == State::Succeeded
+            {
+                assert_eq!(update, w);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    for message in [
+        "thread.launch inspect",
+        "thread.send:queue thread.list",
+        "thread.list_extra",
+        "screen.app observe",
+        "goat_call memory.search",
+    ] {
+        let w = b.propose(&s, &fresh(), &input(message)).await.unwrap();
+        assert_eq!(w.state, State::NeedsConfirmation);
+    }
+    assert!(
+        b.host
+            .store()
+            .fold(&ThreadId::new(s.target.as_str()))
+            .unwrap()
+            .queued_inputs
+            .is_empty()
+    );
+    b.disconnect(&p).await;
     b.host.shutdown().await;
 }

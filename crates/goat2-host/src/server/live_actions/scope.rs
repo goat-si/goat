@@ -207,6 +207,11 @@ impl Bridge {
         if p.subject.as_str() != OWNER && !p.subject.as_str().starts_with("phone:") {
             return Err(Code::NotAllowed);
         }
+        // Only the paired transport can bind a live Noise/gate and scope
+        // predicate. The subject and phone list alone confer no permissions.
+        if p.subject.as_str() != OWNER && authority.is_none() {
+            return Err(Code::NotAllowed);
+        }
         if (p.subject.as_str() == OWNER
             && caller_authority::origin() != caller_authority::CallerOrigin::Local)
             || !allowed(&authority)
@@ -275,7 +280,9 @@ impl Bridge {
         if &c.scope != s {
             return Err(Code::NotAllowed);
         }
-        if !allowed(&c.authority)
+        if !caller_authority::still_allowed()
+            || !allowed(&c.authority)
+            || (s.principal.subject.as_str() != OWNER && c.authority.is_none())
             || self.pairing(&s.principal).ok().as_ref() != Some(&c.pairing)
             || !self
                 .lookup(&s.principal, s.revision, &s.selected)

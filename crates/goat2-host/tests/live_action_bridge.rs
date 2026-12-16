@@ -241,6 +241,7 @@ async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
     let port = r.speech.live_action_port().unwrap();
     let target = create(&r, cwd.path(), "projection").await;
     let s = port.resolve(&principal("read"), 1, &target).await.unwrap();
+    let mut sub = port.subscribe(&s).await.unwrap();
     for q in [
         "thread.list",
         "thread.search projection",
@@ -263,11 +264,26 @@ async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
             .await
             .unwrap_or_else(|e| panic!("{q}: {e:?}"));
         if w.state == State::Running {
-            let mut sub = port.subscribe(&s).await.unwrap();
             wait_for(&mut sub, &w.job_id, State::Succeeded).await;
             w = port.read(&s, LiveRead::CheckWork(w.job_id)).await.unwrap();
         }
         assert_eq!(w.state, State::Succeeded, "{q}");
+        let proposal = port
+            .propose(&s, &id(q), &Input::new(q).unwrap())
+            .await
+            .unwrap();
+        assert!(proposal.request_id.is_none());
+        assert!(
+            matches!(proposal.state, State::Running | State::Succeeded),
+            "{q}"
+        );
+        wait_for(&mut sub, &proposal.job_id, State::Succeeded).await;
+        let final_card = port
+            .read(&s, LiveRead::CheckWork(proposal.job_id))
+            .await
+            .unwrap();
+        assert_eq!(final_card.title, w.title, "{q}");
+        assert_eq!(final_card.state, State::Succeeded, "{q}");
         assert!(w.summary.as_ref().unwrap().as_str().chars().count() <= 240);
         if q.starts_with("workspace.read") {
             assert!(w.summary.unwrap().as_str().contains("synthetic"))
@@ -278,6 +294,11 @@ async fn bounded_reads_reject_escapes_and_do_not_create_turns() {
         "workspace.read .git/config",
         "workspace.read /etc/passwd",
     ] {
+        assert!(
+            port.propose(&s, &id(q), &Input::new(q).unwrap())
+                .await
+                .is_err()
+        );
         assert!(
             port.read(&s, LiveRead::Find(Input::new(q).unwrap()))
                 .await

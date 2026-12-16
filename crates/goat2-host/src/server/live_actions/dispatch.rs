@@ -34,7 +34,7 @@ fn route(goal: &str) -> (&str, Activity, InputMode, bool) {
 }
 
 impl Call {
-    fn prior(&self, event: &Id, args: &str) -> LiveResult<Option<Work>> {
+    pub(super) fn prior(&self, event: &Id, args: &str) -> LiveResult<Option<Work>> {
         match self.events.get(event) {
             Some((old, job)) if old == args => self
                 .jobs
@@ -106,6 +106,11 @@ impl Bridge {
         event: &Id,
         goal: &Input,
     ) -> LiveResult<Work> {
+        // Phone and peer scopes can propose allowlisted reads only. The
+        // current UI send command cannot recheck a phone grant at append.
+        if !scope::writable(s) {
+            return Err(Code::NotAllowed);
+        }
         let goal = goal.as_str().trim();
         if goal.chars().count() > 240
             || goal.lines().count() > 5

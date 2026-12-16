@@ -44,8 +44,9 @@ a trusted UI decision, call disconnect on revocation, and construct the
 principal itself. The loopback subject is `local:owner`. A `phone:<id>`
 subject must come from the authenticated paired client. PR 2 owns the
 Noise proof, connection gate and orchestration read and operate permissions.
-The port rechecks the connected device and pairing time. It retains any
-task-scoped CallerAuthority across scope switches. Only the loopback owner
+The port requires a live task-scoped CallerAuthority at each phone bind,
+retains its connection predicate across switches, and rechecks the current
+authority, device connection and pairing time. Only the loopback owner
 can dispatch work on this host. Target references are `thread:<id>`,
 `bot:<id>` or `bot:<id>:thread:<id>` for an open chat of that bot. Initial
 revisions are positive and subsequent revisions must strictly increase.
@@ -94,8 +95,8 @@ test reproduced both cancellation of edited text and a missed earlier
 question. After the changes 11 unit tests and 4 integration tests passed.
 
 - Phone scope permits observations only. The host command admission path
-  lacks a live device check at append. The bridge refuses phone proposals,
-  decisions and cancellation and advertises no phone work scopes.
+  lacks a live device check at append. The bridge refuses phone write
+  proposals, decisions and cancellation and advertises no phone write scopes.
 - Bot dispatch uses the host's mode resolver and refuses an explicit mode
   the bot would change. The request key and delivered payload are checked
   separately. Cancellation validates the queued payload before submitting
@@ -153,3 +154,28 @@ and loss of reachability.
 NOT RUN: a combined PR 2 and PR 3 transport session. The assigned base
 contains the port only. The paired phone trial uses the host's in-memory
 device registry and a test connection.
+
+## Authenticated read proposals after d3a4871f56ae4442166be69b80a0b5c829910835
+
+The transport uses the existing proposal control for read requests. PR 1's
+`LiveActionPort` defines `read(scope, LiveRead::Observe(target))` for thread
+observation. It has no separate observe method. Screen and device actions
+stay on the confirmed worker path.
+
+- `server/live_actions.rs` checks the bound scope before parsing a goal.
+  `reads.rs` matches an exact operation followed by optional whitespace and
+  an argument, such as `thread.search build` or `workspace.read README.md`.
+  The adapter reserves the event and read job together, returns an existing
+  job on duplicate requests and refuses conflicting arguments. Read and
+  proposal paths share the same bounded projection, access checks, slow
+  job promotion and subscription. A read path inside a send remains text.
+- `scope.rs` requires authenticated phone authority and rechecks the
+  captured predicate in background operations. A current denial revokes
+  the binding and drops its queued updates. PR 2 is responsible for
+  checking the live phone gate, read and operate permissions and calling
+  disconnect when access ends.
+- Before this change a paired phone could bind without authority and a
+  thread search requested approval. Both new tests failed. The corrected
+  focused runs passed 18 unit tests and 4 integration tests. The integration
+  test exercised 15 explicit projection paths through both read and propose,
+  verified subscription receipts and observed no engine turn.

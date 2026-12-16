@@ -11,8 +11,65 @@ use goat2_host_search::repo_map::{RepoMapRequest, RepoMapService, cache_dir};
 
 const FAST: Duration = Duration::from_millis(650);
 
+// PR 1 carries the explicit tool path and optional argument in the goal.
+// Unknown text is never promoted to a read by guessing or prefix matching.
+pub(super) fn explicit(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim();
+    let (path, arg) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    match path {
+        "thread.list"
+        | "thread.search"
+        | "thread.status"
+        | "thread.read"
+        | "thread.observe"
+        | "host.status"
+        | "memory.search"
+        | "repo.map"
+        | "workspace.list"
+        | "workspace.search"
+        | "workspace.read"
+        | "pull_request.list"
+        | "pull_request.read"
+        | "pull_request.checks"
+        | "mcp_server.list"
+        | "mcp_server.status" => Some((path, arg.trim())),
+        _ => None,
+    }
+}
+
+pub(super) fn query(s: &LiveScope, path: &str, arg: &str) -> LiveResult<LiveRead> {
+    match path {
+        "thread.status" | "thread.read" | "thread.observe"
+            if !arg.is_empty() && arg != s.selected.as_str() =>
+        {
+            return Err(Code::NotAllowed);
+        }
+        "thread.observe" => return Ok(LiveRead::Observe(s.selected.clone())),
+        "thread.list" | "host.status" | "repo.map" | "mcp_server.list" if !arg.is_empty() => {
+            return Err(Code::InvalidFrame);
+        }
+        "workspace.read" | "workspace.search" | "memory.search" if arg.is_empty() => {
+            return Err(Code::InvalidFrame);
+        }
+        "pull_request.read" | "pull_request.checks" | "pull_request.list"
+            if !arg.is_empty() && arg.parse::<std::num::NonZeroU32>().is_err() =>
+        {
+            return Err(Code::InvalidFrame);
+        }
+        _ => {}
+    }
+    Input::new(format!("{path} {arg}").trim_end())
+        .map(LiveRead::Find)
+        .ok_or(Code::InvalidFrame)
+}
+
 impl Bridge {
-    pub(super) async fn project(&self, s: &LiveScope, request: LiveRead) -> LiveResult<Work> {
+    pub(super) async fn project(
+        &self,
+        s: &LiveScope,
+        request: LiveRead,
+        event: Option<(&Id, String)>,
+    ) -> LiveResult<Work> {
         let mut stop = self.with_call(s, |c| Ok(c.stop.subscribe()))?;
         let permit = self
             .reads
@@ -56,7 +113,24 @@ impl Bridge {
         let mut job = Job::new(s, "thread.read", Activity::ThreadRead)?;
         job.transition(State::Running, "Reading");
         let id = job.work.job_id.clone();
-        let initial = self.with_call(s, |c| c.insert(job))?;
+        // Reserve event and job together before spawning, so two concurrent
+        // proposals share one execution and one subscription update stream.
+        let initial = self.with_call(s, |c| {
+            if let Some((event, fingerprint)) = event {
+                if let Some(previous) = c.prior(event, &fingerprint)? {
+                    return Ok(previous);
+                }
+                let work = c.insert(job)?;
+                c.events
+                    .insert(event.clone(), (fingerprint, work.job_id.clone()));
+                Ok(work)
+            } else {
+                c.insert(job)
+            }
+        })?;
+        if initial.job_id != id {
+            return Ok(initial);
+        }
         let worker = tokio::spawn(async move {
             let _permit = permit;
             let result = tokio::select! {
@@ -115,25 +189,7 @@ impl Bridge {
         let (path, arg) = match &request {
             LiveRead::Find(query) => {
                 let q = query.as_str().trim();
-                let (name, arg) = q.split_once(' ').unwrap_or((q, ""));
-                match name {
-                    "thread.list"
-                    | "thread.search"
-                    | "thread.status"
-                    | "thread.read"
-                    | "host.status"
-                    | "memory.search"
-                    | "repo.map"
-                    | "workspace.list"
-                    | "workspace.search"
-                    | "workspace.read"
-                    | "pull_request.list"
-                    | "pull_request.read"
-                    | "pull_request.checks"
-                    | "mcp_server.list"
-                    | "mcp_server.status" => (name, arg.trim()),
-                    _ => ("thread.search", q),
-                }
+                explicit(q).unwrap_or(("thread.search", q))
             }
             LiveRead::Open(target) | LiveRead::Observe(target) if target == &s.selected => {
                 ("thread.read", "")

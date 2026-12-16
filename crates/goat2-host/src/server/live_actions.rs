@@ -140,10 +140,9 @@ impl LiveActionPort for Bridge {
     async fn authorize(&self, s: &LiveScope, op: LivePermission) -> LiveResult<()> {
         self.with_call(s, |_| match op {
             LivePermission::SaveSummary => Err(Code::NotAllowed),
-            // UI SendInput cannot recheck a phone grant at mailbox append.
-            LivePermission::Propose | LivePermission::Decide | LivePermission::Cancel
-                if !scope::writable(s) =>
-            {
+            // A proposal may be a read. Only prepare can create a write
+            // proposal, and it requires the local owner independently.
+            LivePermission::Decide | LivePermission::Cancel if !scope::writable(s) => {
                 Err(Code::NotAllowed)
             }
             _ => Ok(()),
@@ -165,10 +164,15 @@ impl LiveActionPort for Bridge {
         })
     }
     async fn read(&self, s: &LiveScope, r: LiveRead) -> LiveResult<Work> {
-        self.project(s, r).await
+        self.project(s, r, None).await
     }
     async fn propose(&self, s: &LiveScope, event: &Id, goal: &Input) -> LiveResult<Work> {
         self.authorize(s, LivePermission::Propose).await?;
+        if let Some((path, arg)) = reads::explicit(goal.as_str()) {
+            let query = reads::query(s, path, arg)?;
+            let fingerprint = receipts::digest(&["read", path, arg]);
+            return self.project(s, query, Some((event, fingerprint))).await;
+        }
         self.prepare(s, event, goal).await
     }
     async fn decide(
