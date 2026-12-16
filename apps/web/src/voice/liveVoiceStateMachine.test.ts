@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
-import { DEFAULT_LIVE_VOICE_PREFERENCES, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import { postLiveVoiceStart, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { getLiveVoiceSnapshot, startLiveVoiceSession, stopLiveVoiceSession, switchLiveVoiceTarget } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
 import {
@@ -335,6 +335,85 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     const asked = host.posts.length;
     await settle(30_000);
     expect(host.posts).toHaveLength(asked);
+  });
+
+  it("measures the teardown from when it began, not from when the next start was finally posted", async () => {
+    vi.useFakeTimers();
+    const tornDownAt = Date.now();
+    // Opening the microphone and the peer took 3.5 s; the host's teardown (up to 8 s) still holds the lock.
+    await vi.advanceTimersByTimeAsync(3_500);
+    let busy = true;
+    const asked: number[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        asked.push(Date.now() - tornDownAt);
+        return busy ? json({ code: "audio_busy" }, 409) : json({ sessionId: "live-2" }, 201);
+      }),
+    );
+    const posting = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: tornDownAt, isCurrent: () => true });
+    await vi.advanceTimersByTimeAsync(3_000);
+    // Still asking 6.5 s after the teardown began: the old 3 s window had already expired before the first ask.
+    expect(asked.length).toBeGreaterThan(4);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(500);
+    expect((await posting).status).toBe(201);
+
+    // A host that never lets go is given up on when the teardown bound has passed, and not asked again.
+    busy = true;
+    asked.length = 0;
+    const stuck = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: tornDownAt, isCurrent: () => true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await stuck).status).toBe(409);
+    expect(Math.max(...asked)).toBeLessThanOrEqual(10_500);
+    const afterBound = asked.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked).toHaveLength(afterBound);
+    // A start that was replaced while it waited posts nothing more.
+    let current = true;
+    asked.length = 0;
+    const replaced = postLiveVoiceStart("http://127.0.0.1:47123/api/speech/live/sessions", {}, "{}", { releasedAtMs: Date.now(), isCurrent: () => current });
+    await vi.advanceTimersByTimeAsync(600);
+    current = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await replaced).status).toBe(409);
+    expect(asked.length).toBeLessThanOrEqual(3);
+  });
+
+  it("asks a busy v2 host nothing more once the rollout switch is turned off", async () => {
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const liveV2 = { transports: ["local_stt"], providers: ["local"], canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] };
+    const started = { sessionId: "v2-1", epoch: "1", scopeRevision: 1, acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] }, media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 }, expiresAt: 1_800_000_000_000 };
+    let busy = false;
+    let v2Posts = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+      if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+      if (url.endsWith("/api/speech/live/v2/sessions")) {
+        v2Posts += 1;
+        return busy ? json({ code: "mic_busy", recoverable: true }, 409) : json(started, 201);
+      }
+      return json({ ok: true });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening" });
+    // The call moves to another target; the host still holds the microphone for the old session.
+    busy = true;
+    vi.useFakeTimers();
+    const switching = switchLiveVoiceTarget({ scopeKey: "thr-2", mode: "thread_live", threadId: "thr-2", targetMode: "pinned" });
+    await vi.advanceTimersByTimeAsync(700);
+    const askedBefore = v2Posts;
+    expect(askedBefore).toBeGreaterThanOrEqual(2);
+    // The switch is turned off while the start waits to ask again.
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    busy = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await switching;
+    expect(v2Posts).toBe(askedBefore);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
   });
 
   it("reports a microphone another capture holds at once", async () => {
