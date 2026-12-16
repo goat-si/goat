@@ -68,6 +68,154 @@ fn default_target() -> ProviderTarget {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn auth_methods_falls_back_when_first_program_closes_before_initialize() {
+    let (root, opts) = fallback_options(
+        "methods",
+        session(vec![
+            expect(json!({"id": 2, "method": "account/read", "params": {}})),
+            emit(
+                json!({"id": 2, "result": {"account": {"type": "chatgpt", "email": "fallback@example.com"}}}),
+            ),
+        ]),
+    );
+    let methods = CodexEngineFactory::new(opts)
+        .auth_methods(&default_target())
+        .await
+        .unwrap();
+    assert_eq!(
+        methods[0].account_email.as_deref(),
+        Some("fallback@example.com")
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+fn fallback_options(name: &str, entries: Vec<Entry>) -> (std::path::PathBuf, CodexEngineOptions) {
+    let root =
+        std::env::temp_dir().join(format!("goat2-auth-fallback-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("first")).unwrap();
+    std::fs::create_dir_all(root.join("second")).unwrap();
+    test_script::write_script(&root.join("first/codex"), "#!/bin/sh\nexit 0\n");
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_goat2-fake-codex"),
+        root.join("second/codex"),
+    )
+    .unwrap();
+    let mut opts = options(entries);
+    opts.program = "codex".into();
+    opts.env_set.push((
+        "PATH".into(),
+        std::env::join_paths([root.join("first"), root.join("second")]).unwrap(),
+    ));
+    (root, opts)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auth_logout_falls_back_before_initialize() {
+    let (root, opts) = fallback_options(
+        "logout",
+        session(vec![
+            expect(json!({"id": 2, "method": "account/logout", "params": {}})),
+            emit(json!({"id": 2, "result": {}})),
+        ]),
+    );
+    let result = CodexEngineFactory::new(opts)
+        .auth_logout(&default_target())
+        .await
+        .unwrap();
+    assert_eq!(result.phase, ProviderAuthPhase::Idle);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auth_refresh_falls_back_before_initialize() {
+    use goat2_engine_codex::auth::{AuthFlows, RefreshOutcome};
+    let (root, opts) = fallback_options(
+        "refresh",
+        session(vec![
+            expect(json!({"id": 2, "method": "account/read", "params": {"refreshToken": true}})),
+            emit(
+                json!({"id": 2, "result": {"account": {"type": "chatgpt", "email": "fallback@example.com"}}}),
+            ),
+        ]),
+    );
+    let result = AuthFlows::default()
+        .refresh_account(&opts, &default_target())
+        .await
+        .unwrap();
+    assert!(matches!(result, RefreshOutcome::Refreshed { .. }));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interactive_auth_falls_back_before_initialize() {
+    let mut entries = session(login_started(
+        2,
+        "chatgpt",
+        json!({"type": "chatgpt", "loginId": "login-1", "authUrl": "https://auth.openai.com/x"}),
+    ));
+    entries.push(emit(json!({"method": "account/login/completed", "params": {"loginId": "login-1", "success": true, "error": null}})));
+    entries.push(expect(
+        json!({"id": 3, "method": "account/read", "params": {}}),
+    ));
+    entries.push(emit(json!({"id": 3, "result": {"account": {"type": "chatgpt", "email": "fallback@example.com"}}})));
+    let (root, opts) = fallback_options("interactive", entries);
+    let f = CodexEngineFactory::new(opts);
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    f.auth_start(&default_target(), None, tx).await.unwrap();
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Waiting
+    );
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Verifying
+    );
+    assert_eq!(
+        next(&mut updates).await.unwrap().phase,
+        ProviderAuthPhase::Succeeded
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auth_does_not_retry_after_initialize_rejection_or_success() {
+    for (name, response) in [
+        (
+            "rejected",
+            r#"{"id":1,"error":{"code":-32000,"message":"refused"}}"#,
+        ),
+        ("initialized", r#"{"id":1,"result":{}}"#),
+    ] {
+        let (root, opts) = fallback_options(name, Vec::new());
+        test_script::write_script(
+            &root.join("first/codex"),
+            &format!("#!/bin/sh\nread line\nprintf '%s\\n' '{response}'\n"),
+        );
+        std::fs::remove_file(root.join("second/codex")).unwrap();
+        test_script::write_script(
+            &root.join("second/codex"),
+            &format!(
+                "#!/bin/sh\nprintf started > '{}'\n",
+                root.join("retry").display()
+            ),
+        );
+        let methods = CodexEngineFactory::new(opts)
+            .auth_methods(&default_target())
+            .await
+            .unwrap();
+        assert!(methods[0].account_email.is_none());
+        assert!(!root.join("retry").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 async fn next(
     updates: &mut mpsc::UnboundedReceiver<ProviderAuthState>,
 ) -> Option<ProviderAuthState> {

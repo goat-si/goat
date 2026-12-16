@@ -9477,3 +9477,35 @@ async fn new_thread_prewarm_is_single_use_and_never_resumes() {
 
 #[path = "engine/persistence.rs"]
 mod persistence;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn broken_path_shim_falls_back_before_initialize_even_if_version_works() {
+    let scratch = GateScratch::new("path-fallback");
+    let first = scratch.path("first");
+    let second = scratch.path("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    test_script::write_script(
+        &first.join("codex"),
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+echo 'Error: Missing optional dependency @openai/codex-darwin-arm64' >&2
+echo 'Node.js v26.12.1' >&2
+exit 1
+"#,
+    );
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_goat2-fake-codex"), second.join("codex"))
+        .unwrap();
+    let transcript = load("codex-0.167.0/basic.json");
+    let handle = start(&transcript, RuntimeMode::ApprovalRequired, None, |o| {
+        o.program = "codex".into();
+        o.env_set.push((
+            "PATH".into(),
+            std::env::join_paths([first, second]).unwrap(),
+        ));
+    })
+    .await;
+    assert_eq!(handle.engine_ref.id, recorded_thread(&transcript));
+    finish(handle).await;
+}

@@ -19,6 +19,7 @@ pub mod items;
 pub mod output;
 pub mod probe;
 pub mod process;
+mod program_fallback;
 pub mod protocol;
 pub mod realtime;
 mod reset_text;

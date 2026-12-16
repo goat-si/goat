@@ -57,6 +57,7 @@ impl Reservation {
         let permit = CAPACITY.try_acquire().ok()?;
         let (mut launch, _) = launch_for(&factory.options, spec).ok()?;
         launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
+        launch.program = launch.resolved_program().ok()?;
         let key = Key::new(spec, &launch, hooks)?;
         let child = ChildProcess::spawn(&launch).ok()?;
         let (request, rx) = oneshot::channel();

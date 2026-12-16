@@ -106,67 +106,101 @@ pub(super) async fn start_launched_codex(
     // (instance environment included), not the factory's options.
     let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
     let route_env = launch_openai_base_url(&launch);
-    let mut child = if let Some(warm) = warm
-        && let Some(child) = warm.take(&spec, &launch, spawn_hooks_gen).await
-    {
-        child
-    } else {
-        ChildProcess::spawn(&launch).map_err(|error| {
-            EngineError::StartFailed(format!(
-                "spawn {}: {}",
-                launch.program.display(),
-                launch.spawn_error_detail(&error)
-            ))
-        })?
-    };
-    let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
-        child.kill_group();
-        return Err(EngineError::StartFailed("codex stdio unavailable".into()));
-    };
-    let (conn, inbound) = Connection::start_with(
-        stdin,
-        stdout,
-        options.tap.clone(),
-        options.transport.clone(),
-    );
-
     let instance_key = spec
         .instance
         .as_ref()
         .map(|t| t.instance_id.as_str().to_string())
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
-    let opened =
-        open_thread_with_strict(&conn, &options, &spec, strict_mcp_only_tools.as_deref()).await;
-    let (codex_thread_id, opened_active, native_code_mode) = match opened {
-        Ok(opened) => {
-            crate::state_volume::clear_volume_issue(&instance_key);
-            opened
-        }
-        Err((stage, error)) => {
-            conn.close_input();
-            let summary = child.terminate_group().await;
-            let stderr = child.stderr_tail();
-            let details =
-                diagnostic_ref(&options, &redact, spec.thread_id.as_str(), "start", &stderr);
-            let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
-            if let Some((_, Some(issue))) = &brief {
-                crate::state_volume::record_volume_issue(&instance_key, issue);
+    let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
+    let mut warm = warm;
+    let (child, conn, inbound, (codex_thread_id, opened_active, native_code_mode)) = loop {
+        let Some(candidate) = attempts.next() else {
+            unreachable!("first attempt always exists")
+        };
+        let mut child = if let Some(warm) = warm.take()
+            && let Some(child) = warm.take(&spec, &candidate, spawn_hooks_gen).await
+        {
+            child
+        } else {
+            match ChildProcess::spawn(&candidate) {
+                Ok(child) => child,
+                Err(error) => {
+                    attempts.failed("could not start");
+                    if attempts.has_more() {
+                        continue;
+                    }
+                    return Err(EngineError::StartFailed(format!(
+                        "spawn {}: {}{}",
+                        launch.program.display(),
+                        launch.spawn_error_detail(&error),
+                        attempts.tried_suffix()
+                    )));
+                }
             }
-            let exited_nonzero = summary.status.is_some_and(|s| !s.success());
-            let stage_error =
-                if stage == "initialize" && exited_nonzero && error.contains("connection closed") {
+        };
+        let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
+            child.kill_group();
+            return Err(EngineError::StartFailed("codex stdio unavailable".into()));
+        };
+        let (conn, inbound) = Connection::start_with(
+            stdin,
+            stdout,
+            options.tap.clone(),
+            options.transport.clone(),
+        );
+        let init = initialize(&conn, &options).await;
+        let closed = matches!(init, Err(CallError::Closed));
+        let opened = match init {
+            Ok(initialized) => {
+                attempts.started();
+                open_initialized_thread(
+                    &conn,
+                    initialized,
+                    &options,
+                    &spec,
+                    strict_mcp_only_tools.as_deref(),
+                )
+                .await
+            }
+            Err(error) => Err(("initialize", error.to_string())),
+        };
+        match opened {
+            Ok(opened) => {
+                crate::state_volume::clear_volume_issue(&instance_key);
+                break (child, conn, inbound, opened);
+            }
+            Err((stage, error)) => {
+                conn.close_input();
+                let summary = child.terminate_group().await;
+                let stderr = child.stderr_tail();
+                let brief = crate::state_volume::brief_stderr_cause(&redact, &stderr);
+                if closed {
+                    attempts.closed(brief.as_ref().map(|(cause, _)| cause.as_str()));
+                    if !matches!(brief, Some((_, Some(_)))) && attempts.has_more() {
+                        continue;
+                    }
+                }
+                let details =
+                    diagnostic_ref(&options, &redact, spec.thread_id.as_str(), "start", &stderr);
+                if let Some((_, Some(issue))) = &brief {
+                    crate::state_volume::record_volume_issue(&instance_key, issue);
+                }
+                let exited_nonzero = summary.status.is_some_and(|s| !s.success());
+                let stage_error = if closed && exited_nonzero {
                     "exited during startup"
                 } else {
                     error.as_str()
                 };
-            let cause_suffix = match brief {
-                Some((cause, _)) => format!(": {cause}"),
-                None => String::new(),
-            };
-            return Err(EngineError::StartFailed(format!(
-                "Codex could not start ({}): {stage}: {stage_error}{cause_suffix}{details}",
-                status_text(&summary)
-            )));
+                let cause_suffix = match brief {
+                    Some((cause, _)) => format!(": {cause}"),
+                    None => String::new(),
+                };
+                return Err(EngineError::StartFailed(format!(
+                    "Codex could not start ({}): {stage}: {stage_error}{cause_suffix}{details}{}",
+                    status_text(&summary),
+                    attempts.tried_suffix()
+                )));
+            }
         }
     };
 
@@ -462,22 +496,27 @@ pub(super) async fn open_thread(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
 ) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
-    open_thread_with_strict(conn, options, spec, None).await
+    let initialized = initialize(conn, options)
+        .await
+        .map_err(|e| ("initialize", e.to_string()))?;
+    open_initialized_thread(conn, initialized, options, spec, None).await
 }
 
-pub(super) async fn open_thread_with_strict(
+async fn initialize(conn: &Connection, options: &CodexEngineOptions) -> Result<Value, CallError> {
+    conn.request(
+        methods::INITIALIZE,
+        &InitializeParams::goat(&options.client_version),
+    )
+    .await
+}
+
+async fn open_initialized_thread(
     conn: &Connection,
+    initialized: Value,
     options: &CodexEngineOptions,
     spec: &SessionSpec,
     strict_mcp_only_tools: Option<&[String]>,
 ) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
-    let initialized: Value = conn
-        .request(
-            methods::INITIALIZE,
-            &InitializeParams::goat(&options.client_version),
-        )
-        .await
-        .map_err(|e| ("initialize", e.to_string()))?;
     // The Codex version decides which subagent keys it accepts (v1 CodexAdapterV2.ts:951).
     let codex_version = initialized
         .get("userAgent")
