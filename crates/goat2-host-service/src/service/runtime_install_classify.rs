@@ -282,6 +282,10 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
             "agy is not installed as a CLI here: Antigravity runs GOAT's own managed ACP runtime. Install the standalone agy CLI to update it directly.".into(),
         );
     }
+    let basename = real.rsplit('/').next().unwrap_or("");
+    if runtime == "cursor" && (real.contains("/.grok/") || real.split('/').collect::<Vec<_>>().windows(2).any(|parts| parts[0] == "Caskroom" && parts[1].starts_with("grok")) || basename.starts_with("grok")) {
+        return InstallKind::OtherProgram(format!("agent at {} is Grok's CLI, not Cursor Agent.", cand.command));
+    }
     if let Some(reason) = foreign_manager(name, &cand.command, real) {
         return InstallKind::Refused(reason);
     }
@@ -342,11 +346,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         // ~/.local/share/cursor-agent/versions/<v>/ and links agent and cursor-agent to it;
         // `agent update` installs the latest release the same way (#4749).
         "cursor" if real.contains("/cursor-agent/versions/") => InstallKind::native(&["update"]),
-        // xAI's installer links grok and agent to its download in ~/.grok.
-        "cursor" if real.contains("/.grok/") => InstallKind::Refused(format!(
-            "agent at {} is Grok's CLI (xAI's installer links grok and agent to it), not Cursor Agent.",
-            cand.command
-        )),
         "grok" if real.contains("/.grok/") => InstallKind::Refused(format!(
             "grok at {} was installed with xAI's installer (x.ai/cli/install.sh); run that installer again to update it.",
             cand.command

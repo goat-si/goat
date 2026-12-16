@@ -286,6 +286,8 @@ pub enum InstallKind {
     /// OpenCodex Remote Link's lightweight agent (`ocx-child`): the Home that linked this machine
     /// planted it and replaces it, so GOAT only shows it.
     OpenCodexLinkChild(LinkChildStatus),
+    /// Another product owns this executable name.
+    OtherProgram(String),
     /// GOAT does not update this install; the reason says who does.
     Refused(String),
 }
@@ -304,7 +306,7 @@ impl InstallKind {
     #[must_use]
     pub fn refusal(&self) -> Option<&str> {
         match self {
-            Self::Refused(reason) => Some(reason),
+            Self::Refused(reason) | Self::OtherProgram(reason) => Some(reason),
             Self::OpenCodexDesktop => Some(DESKTOP_MANAGED),
             Self::OpenCodexLinkChild(_) => Some(LINK_CHILD_MANAGED),
             _ => None,
