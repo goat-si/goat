@@ -1663,3 +1663,19 @@ fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
         InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn broken_path_shim_uses_later_working_runtime() {
+    let m = Machine::new();
+    let first = m.root.join("first");
+    let second = m.root.join("second");
+    exe(&first.join("pi"), "#!/bin/sh\nexit 1\n");
+    exe(&second.join("pi"), &cli("pi", "1.2.3", &m.log));
+    m.record(&[&first, &second], &[]);
+    let facts = m.probe();
+    let rows = installs(&facts);
+    let row = rows.iter().find(|r| r.runtime == "pi").unwrap();
+    assert_eq!(row.command, second.join("pi").display().to_string());
+    assert!(row.shadowed.iter().any(|p| p == &first.join("pi").display().to_string()));
+}
