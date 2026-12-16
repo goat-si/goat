@@ -68,7 +68,7 @@ use crate::core::Host;
 mod auto;
 #[path = "pool_join.rs"]
 mod join;
-pub(crate) use auto::{applied_main, automatic};
+pub(crate) use auto::{applied_main, automatic, installed_main};
 pub use auto::{mapped_main, reconcile_auto};
 pub(crate) use join::join_loop;
 
@@ -254,8 +254,7 @@ pub(crate) fn blocks_local_main(host: &Host) -> Option<&'static str> {
     let data_dir = &host.options().data_dir;
     if automatic(host)
         && host.control_plane().node().is_none_or(|node| {
-            node.try_read(|s| s.hub.is_some() || s.pool.main.is_some())
-                .unwrap_or(true)
+            node.read_applied(|s| s.hub.is_some() || s.pool.main.is_some())
                 || node.metrics_view().role != Some(goat2_control::status::MemberRole::Voter)
         })
     {

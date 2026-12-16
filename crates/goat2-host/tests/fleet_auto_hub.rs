@@ -7,8 +7,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotProfile, BotRole, ClientFrame, InputMode, LogEvent, MachineRef, PoolMainBot, PoolOwner,
-    PoolOwnerPhase,
+    BotProfile, BotRole, ClientFrame, ExpectedPoolOwner, InputMode, LogEvent, MachineRef,
+    PoolMainBot, PoolOwner, PoolOwnerPhase, RunOutcome,
 };
 use goat2_host::api::WsHost;
 use goat2_host::bot::{HostBots as _, registry, runtime::BotService};
@@ -27,13 +27,19 @@ use tokio::time::{interval, timeout};
 
 #[path = "fleet_auto_hub/pen.rs"]
 mod pen;
+#[path = "fleet_auto_hub/ready.rs"]
+mod ready;
 
 const A: &str = "desktop-a";
 const B: &str = "desktop-b";
 
-async fn wait(what: &str, mut ready: impl FnMut() -> bool) {
+async fn wait(what: &str, ready: impl FnMut() -> bool) {
+    wait_for(what, Duration::from_secs(60), ready).await;
+}
+
+async fn wait_for(what: &str, budget: Duration, mut ready: impl FnMut() -> bool) {
     let mut poll = interval(Duration::from_millis(50));
-    timeout(Duration::from_secs(60), async {
+    timeout(budget, async {
         loop {
             poll.tick().await;
             if ready() {
@@ -54,29 +60,56 @@ struct Desktop {
     dir: tempfile::TempDir,
 }
 
-async fn talk(host: &Host, bot: &BotProfile, text: &str) {
-    let thread = &bot.session_thread_id;
-    host.command(ClientFrame::SendInput {
+fn input(bot: &BotProfile, text: &str, expected: Option<&PoolOwner>) -> ClientFrame {
+    ClientFrame::SendInput {
         machine: None,
         req_id: "talk".into(),
-        client_request_id: format!("talk-{}", bot.bot_id),
+        client_request_id: format!("talk-{}-{}", bot.bot_id, expected.map_or("seed", |_| text)),
         context_records: None,
-        thread_id: thread.clone(),
+        thread_id: bot.session_thread_id.clone(),
         text: text.into(),
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
-        expected_pool_owner: None,
+        expected_pool_owner: expected.map(|o| {
+            Box::new(ExpectedPoolOwner {
+                cluster_id: o.cluster_id.clone(),
+                node_id: o.node_id.clone(),
+                generation: o.generation,
+                roster_revision: o.roster_revision,
+            })
+        }),
         model_override: None,
-    })
+    }
+}
+
+async fn talk(host: &Host, bot: &BotProfile, text: &str, expected: Option<&PoolOwner>) {
+    let thread = &bot.session_thread_id;
+    let ack = timeout(
+        Duration::from_secs(60),
+        host.command(input(bot, text, expected)),
+    )
     .await
-    .unwrap();
-    wait("the seeded bot turn to finish", || {
-        host.store()
-            .read_after(thread, 0)
-            .unwrap()
-            .iter()
-            .any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+    .expect("SendInput timed out")
+    .unwrap_or_else(|e| panic!("SendInput {text} to {} refused: {e:?}", bot.bot_id));
+    assert_eq!(ack.thread_id.as_ref(), Some(thread));
+    let id = ack.input_id.expect("accepted input");
+    // A seeded or restored thread already has finished runs. Require this input's own run.
+    wait(&format!("bot turn for {text} to finish"), || {
+        let lines = host.store().read_after(thread, 0).unwrap();
+        let Some(run) = lines.iter().find_map(|line| match &line.event {
+            LogEvent::RunStarted(r) if r.input_ids.contains(&id) => Some(&r.run_id),
+            _ => None,
+        }) else {
+            return false;
+        };
+        lines.iter().any(|line| match &line.event {
+            LogEvent::RunFinished(r) if &r.run_id == run => {
+                assert_eq!(r.outcome, RunOutcome::Completed, "{r:?}");
+                true
+            }
+            _ => false,
+        })
     })
     .await;
 }
@@ -88,15 +121,22 @@ fn owner(host: &Host) -> Option<PoolOwner> {
 }
 
 impl Desktop {
-    async fn upgrade(device: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
+    async fn open(device: &str, path: &std::path::Path, generation: u64) -> Host {
         let id = goat2_fleet::identity::device_id(path, || device.into()).unwrap();
-        let (store, _) = LaneAStore::open(path).unwrap();
-        let mut opts = HostOptions::new(path.into(), 1, "test".into(), path.display().to_string())
-            .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
-            .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-            .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
+        let (store, report) = LaneAStore::open(path).unwrap();
+        assert!(
+            report.settled.is_empty(),
+            "all bot turns should have finished"
+        );
+        let mut opts = HostOptions::new(
+            path.into(),
+            generation,
+            "test".into(),
+            path.display().to_string(),
+        )
+        .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
+        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
         opts.bot_runtime = Some(BotService::FACTORY);
         let host = Host::open(
             opts,
@@ -106,13 +146,19 @@ impl Desktop {
         )
         .unwrap();
         host.set_machine_for_test(MachineRef {
-            node_id: id.clone(),
+            node_id: id,
             name: device.into(),
         });
         host.bot_services().pool_switch.set(true).unwrap();
         host.bot_services().pool_role.set(None).unwrap();
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
+        host
+    }
+
+    async fn upgrade(device: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Self::open(device, dir.path(), 1).await;
         let main = host
             .bots_snapshot()
             .into_iter()
@@ -126,6 +172,7 @@ impl Desktop {
             } else {
                 "Current plan"
             },
+            None,
         )
         .await;
         let planner = if device == B {
@@ -138,16 +185,26 @@ impl Desktop {
                 BotRole::Member,
             )
             .unwrap();
-            talk(&host, &member, "Latest plan").await;
+            talk(&host, &member, "Latest plan", None).await;
             Some(member)
         } else {
             None
         };
 
+        Self::install(host, main, planner, dir).await
+    }
+
+    async fn install(
+        host: Host,
+        main: BotProfile,
+        planner: Option<BotProfile>,
+        dir: tempfile::TempDir,
+    ) -> Self {
         // As in server startup, install the plane after the host has started.
+        let device = host.this_machine().unwrap().node_id;
         let config = ControlPlaneConfig {
             mode: ControlPlaneMode::Auto,
-            ..ControlPlaneConfig::standalone(path.into(), id)
+            ..ControlPlaneConfig::standalone(dir.path().into(), device.clone())
         };
         let cp =
             ControlPlaneHandle::start_for_host(config, host.pen_links_slot(), host.memory()).await;
@@ -214,9 +271,16 @@ async fn describe(from: &Desktop, to: &str) -> Result<Value, String> {
 }
 
 async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) -> PoolOwner {
-    wait(&format!("both Pool owners ready on {expected}"), || {
-        owner(&local.host).is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
-    })
+    // Only an explicit transfer waits for the old lease and takeover interval.
+    let limit = Duration::from_secs(if expected == A { 300 } else { 60 });
+    wait_for(
+        &format!("both Pool owners ready on {expected}"),
+        limit,
+        || {
+            owner(&local.host)
+                .is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
+        },
+    )
     .await;
     let here = local.host.host_status_for_feed().await.unwrap();
     let there = remote.host.host_status_for_feed().await.unwrap();
@@ -298,7 +362,10 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     // Even on a valid, fully authorized route a stale selection cannot move Home.
     let stale = json!({"kind":"switch", "cluster":joined.cluster_id,
         "generation":joined.generation + 1, "target":A, "takeover":false});
-    assert!(fleet_hub_rpc(&a.host, B, stale).await.is_err());
+    assert_eq!(
+        fleet_hub_rpc(&a.host, B, stale).await.unwrap_err(),
+        "Fleet Hub request declined"
+    );
     assert_eq!(
         b.host.host_status_for_feed().await.unwrap().pool_owner,
         Some(joined.clone())
@@ -331,6 +398,7 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
         "Latest plan",
     );
     a.history(&a.main, "Old plan");
+    ready::check_owner(&a, &moved, "moved").await;
     second.access.revoke_member(first.access.self_id());
     assert!(describe(&a, B).await.is_err());
     assert!(describe(&b, A).await.is_err());

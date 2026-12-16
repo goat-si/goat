@@ -372,7 +372,7 @@ impl ControlNode {
                 membership.voter_ids().any(|id| id == from)
                     && membership.nodes().count() >= 3
                     && !dirty.replicas.is_empty()
-                    && self.try_read(|s| {
+                    && self.read_applied(|s| {
                         s.hub.as_ref().is_some_and(|h| {
                             h.ready()
                                 && own(&h.owner)
@@ -385,13 +385,13 @@ impl ControlNode {
                                         && lease.live_at(s.clock_ms.max(self.now_ms()))
                                 })
                         })
-                    }) == Some(true)
+                    })
             }
             // A receiver checks the *sender's* lease before acting on its
             // fenced command. This operation can neither grant nor renew it.
-            Command::PoolBrainCheck { machine, .. } => self
-                .try_read(|s| s.hub.as_ref().is_some_and(|h| h.owner == *machine))
-                .unwrap_or(false),
+            Command::PoolBrainCheck { machine, .. } => {
+                self.read_applied(|s| s.hub.as_ref().is_some_and(|h| h.owner == *machine))
+            }
             _ => false,
         }
     }

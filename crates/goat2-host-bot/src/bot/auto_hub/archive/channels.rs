@@ -2,7 +2,7 @@
 //! the local connector's database would replay old notifications on startup.
 use super::*;
 use crate::api::WsHost;
-use goat2_contracts::ReplyAddress;
+use goat2_contracts::{ReplyAddress, ThreadCard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +44,60 @@ pub fn references(host: &Host, id: &BotId) -> ResultOf<Bindings> {
     }
 }
 
+/// Only route-backed channel conversations and their dependent rows can move.
+/// A missing mapping is normal after disconnect and will stay missing on every
+/// seal. Do not rewrite the source's references or warn on each retry.
+pub(super) fn for_export(
+    host: &Host,
+    bot: &BotProfile,
+    cards: &[ThreadCard],
+) -> ResultOf<Bindings> {
+    let mut bindings = Bindings::new();
+    for (id, binding) in references(host, &bot.bot_id)? {
+        if !valid(id.as_str()) {
+            return Err("invalid Hub channel thread".into());
+        }
+        if host
+            .store()
+            .card_checked(&id)
+            .map_err(|_| "cannot read imported channel")?
+            .is_none()
+        {
+            // A thread absent from the index but still on disk could be damaged.
+            // Only a genuinely missing thread makes its reference dangling.
+            let root = &host.options().data_dir;
+            let dir = directory(root, &root.join("threads").join(id.as_str()), false)?;
+            match dir.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => return Err("cannot read imported channel".into()),
+            }
+        }
+        if binding != clean(host, &binding)? {
+            return Err("nonportable channel identity".into());
+        }
+        bindings.insert(id, binding);
+    }
+    for card in cards {
+        if card.machine.is_none()
+            && card.bot_id.as_ref() == Some(&bot.bot_id)
+            && history::channel(&card.id)
+            && !bot.owns_chat(&card.id)
+            && let Some(local) = capture(host, &card.id)?
+        {
+            // A prefixed imported thread may also be found in the card scan.
+            // Never substitute a different connector for the original route.
+            if bindings.get(&card.id).is_some_and(|b| b != &local) {
+                return Err("ambiguous channel mapping".into());
+            }
+            bindings.insert(card.id.clone(), local);
+            if bindings.len() > MAX_CHATS {
+                return Err("duplicate or excessive Hub chat".into());
+            }
+        }
+    }
+    Ok(bindings)
+}
+
 pub(super) fn install(
     host: &Host,
     bot: &BotId,
@@ -69,6 +123,8 @@ pub(super) fn validate(bindings: &Bindings) -> ResultOf<()> {
             || !valid(b.source_thread.as_str())
             || !valid(&b.machine)
             || b.connection.is_empty()
+            || b.conversation.is_empty()
+            || b.source_thread.as_str().starts_with("thr_slack_") != b.slack_address.is_some()
             || b.receipts.len() > MAX_RECEIPTS
             || b.receipts.iter().any(|r| !r.key.starts_with(&prefix))
         {
@@ -79,11 +135,8 @@ pub(super) fn validate(bindings: &Bindings) -> ResultOf<()> {
 }
 
 pub(super) fn capture(host: &Host, id: &ThreadId) -> ResultOf<Option<Binding>> {
-    let machine = host
-        .this_machine()
-        .ok_or("unknown connector owner")?
-        .node_id;
-    let Some(binding) = snapshot(&host.options().data_dir, id, machine)? else {
+    let Some(binding) = snapshot(host, id)? else {
+        tracing::debug!(thread_id = %id, "Channel database or mapping absent, retaining source history");
         return Ok(None);
     };
     if binding != clean(host, &binding)? {
@@ -92,7 +145,7 @@ pub(super) fn capture(host: &Host, id: &ThreadId) -> ResultOf<Option<Binding>> {
     Ok(Some(binding))
 }
 
-fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Binding>> {
+fn snapshot(host: &Host, id: &ThreadId) -> ResultOf<Option<Binding>> {
     let (platform, table, external) = if id.as_str().starts_with("thr_slack_") {
         ("slack", "slack_conversations", "slack_message_ts")
     } else if id.as_str().starts_with("thr_discord_") {
@@ -104,7 +157,9 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
     };
     // SQLite NOFOLLOW also checks ancestors. Resolve the configured data root
     // once (including macOS's /var alias), then require physical descendants.
-    let root = root
+    let root = host
+        .options()
+        .data_dir
         .canonicalize()
         .map_err(|_| "channel root unavailable")?;
     let dir = directory(&root, &root.join("channels").join(platform), false)?;
@@ -164,16 +219,20 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
         ))
     };
     let mut row = conn
-        .query_row(&select, [id.as_str()], read_row)
+        .query_one(&select, [id.as_str()], read_row)
         .optional()
         .map_err(|_| "cannot read channel mapping")?;
-    if row.is_none() && platform == "slack" {
+    if platform == "slack" && has_managed_table(&conn)? {
         let sql = "SELECT connection_id,thread_id,notified_seq,reply_address_json
             FROM slack_managed_conversations WHERE thread_id=?1";
-        row = conn
-            .query_row(sql, [id.as_str()], read_row)
+        let managed = conn
+            .query_one(sql, [id.as_str()], read_row)
             .optional()
             .map_err(|_| "cannot read managed channel mapping")?;
+        if managed.is_some() && row.is_some() {
+            return Err("ambiguous channel mapping".into());
+        }
+        row = row.or(managed);
     }
     let Some((connection, conversation, notified_seq, address)) = row else {
         return Ok(None);
@@ -205,7 +264,10 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "invalid channel receipts")?;
     let binding = Binding {
-        machine,
+        machine: host
+            .this_machine()
+            .ok_or("unknown connector owner")?
+            .node_id,
         source_thread: id.clone(),
         connection,
         conversation,
@@ -214,4 +276,22 @@ fn snapshot(root: &Path, id: &ThreadId, machine: String) -> ResultOf<Option<Bind
         receipts,
     };
     Ok(Some(binding))
+}
+
+// Only the managed Slack runtime creates this table. Inspect the schema in
+// the same read transaction so query errors can never look like missing rows.
+fn has_managed_table(conn: &Connection) -> ResultOf<bool> {
+    let kind = conn
+        .query_one(
+            "SELECT type FROM sqlite_schema WHERE name='slack_managed_conversations' COLLATE NOCASE",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| "cannot read managed channel mapping")?;
+    match kind.as_deref() {
+        None => Ok(false),
+        Some("table") => Ok(true),
+        Some(_) => Err("cannot read managed channel mapping".into()),
+    }
 }

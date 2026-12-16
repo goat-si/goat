@@ -4,6 +4,18 @@ use super::*;
 use goat2_host_ports::bot::hub_files;
 
 impl Actor {
+    pub(super) fn prior_input(&self, key: &str) -> Result<Option<InputAccepted>, Refusal> {
+        let lines = self
+            .host
+            .store()
+            .read_after(&self.id, 0)
+            .map_err(|_| Refusal::new(Reason::Internal, "cannot verify input history"))?;
+        Ok(lines.into_iter().find_map(|line| match line.event {
+            LogEvent::InputAccepted(i) if i.client_request_id == key => Some(i),
+            _ => None,
+        }))
+    }
+
     #[inline(never)]
     pub(super) async fn accept_approved(
         &mut self,
@@ -20,22 +32,11 @@ impl Actor {
                 "the approval grant is invalid or already consumed",
             ));
         }
-        let prior =
-            self.host.inner.store.read_after(&self.id, 0).map_err(|_| {
-                Refusal::new(Reason::Internal, "cannot verify approved input history")
-            })?;
-        if let Some(ack) = prior.into_iter().find_map(|line| match line.event {
-            LogEvent::InputAccepted(accepted)
-                if accepted.client_request_id == input.client_request_id =>
-            {
-                Some(InputAck {
-                    input_id: accepted.input_id,
-                    run_id: None,
-                })
-            }
-            _ => None,
-        }) {
-            return Ok(ack);
+        if let Some(prior) = self.prior_input(&input.client_request_id)? {
+            return Ok(InputAck {
+                input_id: prior.input_id,
+                run_id: None,
+            });
         }
         self.check_tui_free().await?;
         self.accept_with_ceiling(

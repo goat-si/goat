@@ -316,8 +316,8 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         let h = Host {
             inner: self.0.upgrade().ok_or("host closed")?,
         };
-        // Even the conversation creation and attachment staging precede the
-        // input. Seal them before asking the actor for its own admission.
+        // Keep staging and accepted input in one revision. The connector
+        // commits its external deduplication record only after the seal.
         let write = h.bot_runtime().begin_bot_write(&h).await?;
         let bot = match m.target_bot_id.as_ref() {
             Some(id) => h.roster_bot(id),
@@ -381,29 +381,17 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
             )
             .await
         };
-        write.finish(&h).await?;
         let inp = crate::core::actor::NewInput {
-            caller_run: None,
             from: m.input_source,
-            created_by: None,
-            sender_thread_id: None,
-            creation_source: None,
-            text,
             attachments,
-            context_records: Vec::new(),
-            mode: None,
-            client_request_id: m.client_request_id,
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            model_override: None,
+            ..crate::core::actor::NewInput::system(text, m.client_request_id)
         };
         crate::core::commands::ask(&h, &tid, |tx| {
             crate::core::actor::Msg::InputWithCeiling(inp, m.effective_runtime_mode, tx)
         })
         .await
         .map_err(|e| e.message)?;
+        write.seal(&h).await?;
         Ok(tid)
     }
     fn subscribe_thread_updates(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<ThreadId>> {
@@ -583,6 +571,30 @@ mod bot_channel_sink_tests {
         })
         .await
         .unwrap_or(false)
+    }
+
+    #[tokio::test]
+    async fn channel_retry_after_a_lost_seal_reuses_one_accepted_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_host(dir.path()).await;
+        let sink = HostUnifiedChannelSink(Arc::downgrade(&host.inner));
+        let mut msg = inbound(ChannelPlatform::Discord, "thr_discord_redelivery", "once");
+        let tid = sink.deliver_inbound(msg.clone()).await.unwrap();
+        wait_idle_with_answer(&host, &tid).await;
+        // The connector did not observe the seal. Its concurrent retries must
+        // get the same receipt without another turn.
+        msg.existing_thread_id = Some(tid.to_string());
+        let (a, b) = tokio::join!(
+            sink.deliver_inbound(msg.clone()),
+            sink.deliver_inbound(msg.clone())
+        );
+        assert_eq!(a.unwrap(), tid);
+        assert_eq!(b.unwrap(), tid);
+        let entries = host.store().read_after(&tid, 0).unwrap();
+        assert_eq!(entries.iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == msg.client_request_id)).count(), 1);
+        msg.text = "changed".into();
+        assert!(sink.deliver_inbound(msg).await.is_err());
+        host.shutdown().await;
     }
 
     #[tokio::test]

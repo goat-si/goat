@@ -34,6 +34,13 @@ impl ControlNode {
         self.state.read(f).await
     }
 
+    /// Read the currently applied record for synchronous admission. The callback
+    /// must be short, nonblocking and must not re-enter this store. This does
+    /// not confirm a lease or replace a quorum check.
+    pub fn read_applied<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
+        self.state.read_applied(f)
+    }
+
     /// [`Self::read`] without waiting: None while the state machine is busy applying an entry.
     pub fn try_read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> Option<R> {
         self.state.try_read(f)

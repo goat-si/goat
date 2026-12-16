@@ -27,9 +27,13 @@ mod pen;
 const A: &str = "desktop-a";
 const B: &str = "desktop-b";
 
-async fn wait(what: &str, mut ready: impl FnMut() -> bool) {
+async fn wait(what: &str, ready: impl FnMut() -> bool) {
+    wait_for(what, Duration::from_secs(60), ready).await;
+}
+
+async fn wait_for(what: &str, budget: Duration, mut ready: impl FnMut() -> bool) {
     let mut poll = interval(Duration::from_millis(50));
-    timeout(Duration::from_secs(60), async {
+    timeout(budget, async {
         loop {
             poll.tick().await;
             if ready() {
@@ -193,9 +197,16 @@ impl Desktop {
 }
 
 async fn assert_projection(local: &Desktop, remote: &Desktop, expected: &str) -> PoolOwner {
-    wait(&format!("both Pool owners ready on {expected}"), || {
-        owner(&local.host).is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
-    })
+    // Only an explicit transfer waits for the old lease and takeover interval.
+    let limit = Duration::from_secs(if expected == A { 300 } else { 60 });
+    wait_for(
+        &format!("both Pool owners ready on {expected}"),
+        limit,
+        || {
+            owner(&local.host)
+                .is_some_and(|o| o.node_id == expected && Some(o) == owner(&remote.host))
+        },
+    )
     .await;
     let here = local.host.host_status_for_feed().await.unwrap();
     let there = remote.host.host_status_for_feed().await.unwrap();

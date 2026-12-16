@@ -1,6 +1,29 @@
 use super::*;
 use crate::unified_runtime::HubConnector;
 
+struct FirstDelivery {
+    telegram: Arc<TelegramChannelManager>,
+    accepted: Arc<MockSink>,
+}
+
+#[async_trait]
+impl UnifiedChannelInboundSink for FirstDelivery {
+    async fn deliver_inbound(&self, msg: UnifiedInboundMessage) -> Result<ThreadId, String> {
+        // The host captures channel routes inside delivery, before dedup commits.
+        let route = self
+            .telegram
+            .store()
+            .get_conversation_by_key(&msg.connection_id, &msg.conversation_key)
+            .unwrap();
+        assert_eq!(
+            route.map(|c| c.thread_id).as_ref(),
+            Some(&msg.suggested_thread_id),
+            "first message must be included in the Hub seal"
+        );
+        self.accepted.deliver_inbound(msg).await
+    }
+}
+
 struct MovedTelegram {
     attempts: mpsc::UnboundedSender<UnifiedInboundMessage>,
     refuse_once: AtomicBool,
@@ -94,7 +117,10 @@ async fn telegram_hub_photo_retries_transient_failure_then_advances_to_text() {
         refuse_once: AtomicBool::new(true),
     }));
     let (sink, mut local) = MockSink::new(None);
-    mgr.start(sink);
+    mgr.start(Arc::new(FirstDelivery {
+        telegram: mgr.telegram().clone(),
+        accepted: sink,
+    }));
     tokio::time::timeout(TEST_TIMEOUT, async {
         let first = local.recv().await.unwrap();
         assert_eq!(first.attachments.len(), 1);

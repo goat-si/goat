@@ -241,3 +241,72 @@ async fn auto_hub_writer_waits_out_exclusive_seal_then_rechecks_authority() {
     assert!(matches!(writer.await, Err(e) if e == "inactive Hub"));
     host.shutdown().await;
 }
+
+pub(in crate::bot::auto_hub) async fn blocked_receiver(owner: &Host, receiver: &Host) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let g = gates(receiver).unwrap();
+    let blocked = g.incoming.lock().await;
+    let first = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    let peer = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    peer.finish(owner).await.expect("overlapping local write");
+    timeout(Duration::from_secs(5), first.finish(owner))
+        .await
+        .expect("local completion waited for a receiver")
+        .unwrap();
+    let v = View::read(owner).await.unwrap();
+    assert!(v.hub.clean.is_none());
+    let copying = tick(owner);
+    tokio::pin!(copying);
+    tokio::select! {
+        result = &mut copying => panic!("copy finished despite blocked receiver: {result:?}"),
+        result = timeout(Duration::from_secs(15), g.offered.notified()) => result.expect("immutable sender snapshot"),
+    }
+    let next = timeout(
+        Duration::from_secs(5),
+        owner.bot_runtime().begin_bot_write(owner),
+    )
+    .await
+    .expect("new admission waited for a receiver")
+    .unwrap();
+    let pending = View::read(owner).await.unwrap();
+    assert!(pending.hub.revision > v.hub.revision && pending.hub.clean.is_none());
+    next.finish(owner).await.unwrap();
+    drop(blocked);
+    let _superseded = copying.await;
+    assert!(View::read(owner).await.unwrap().hub.clean.is_none());
+    let receipt = super::super::tests::clean(owner).await;
+    assert!(receipt.revision >= pending.hub.revision);
+}
+
+pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &Host) {
+    let turn = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    let mut claims = 0;
+    let result = owner
+        .bot_runtime()
+        .claim_bot_timers(owner, &mut || claims += 1)
+        .await;
+    assert!(result.is_err());
+    assert_eq!(
+        claims, 0,
+        "must not advance a timer under another active turn"
+    );
+    turn.finish(owner).await.unwrap();
+    let g = gates(receiver).unwrap();
+    let blocked = g.incoming.lock().await;
+    {
+        let mut claim = || claims += 1;
+        let sealing = owner.bot_runtime().claim_bot_timers(owner, &mut claim);
+        tokio::pin!(sealing);
+        tokio::select! {
+            result = &mut sealing => panic!("timer sealed despite blocked receiver: {result:?}"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(15), g.offered.notified()) => result.unwrap(),
+        }
+        // A later writer could supersede this claim and lose its firing.
+        assert!(gates(owner).unwrap().writes.try_read().is_err());
+        drop(blocked);
+        sealing.await.unwrap();
+    }
+    assert_eq!(claims, 1);
+    assert!(View::read(owner).await.unwrap().hub.clean.is_some());
+}

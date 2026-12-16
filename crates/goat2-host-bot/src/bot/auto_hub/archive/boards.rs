@@ -277,15 +277,25 @@ fn scrub(host: &Host, value: &mut Value, free: bool) -> ResultOf<()> {
 pub(in crate::bot::auto_hub) async fn required(host: &Host, roster: &Roster) -> ResultOf<bool> {
     let (host, roster) = (host.clone(), roster.clone());
     tokio::task::spawn_blocking(move || {
-        let bots: BTreeSet<_> = roster.values().map(BotId::new).collect();
+        // Imported channels have remapped thread IDs without a platform prefix.
+        // Their boards travel on the next move just like those of local channels.
+        let mut bots = BTreeMap::new();
+        for id in roster.values().map(BotId::new) {
+            let routes = channels::references(&host, &id)?
+                .into_keys()
+                .collect::<BTreeSet<_>>();
+            bots.insert(id, routes);
+        }
         for card in host.store().cards() {
-            let Some(id) = card.bot_id.as_ref().filter(|id| bots.contains(id)) else {
+            let Some((id, routes)) = card.bot_id.as_ref().and_then(|id| bots.get_key_value(id))
+            else {
                 continue;
             };
             if card.machine.is_some() || card.kind != goat2_contracts::ThreadKind::Bot {
                 continue;
             }
-            let owned = host.bot(id).is_some_and(|bot| bot.owns_chat(&card.id));
+            let owned = routes.contains(&card.id)
+                || host.bot(id).is_some_and(|bot| bot.owns_chat(&card.id));
             if !owned && !history::channel(&card.id) {
                 continue;
             }
