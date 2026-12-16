@@ -40,3 +40,31 @@ Design:
 
 Limits: ThreadSidebarList.tsx (995) and ThreadSidebarProjectsView.test.tsx (995) must stay under 1000 lines,
 so new tests go in a new file. No native title tooltips. New strings in sidebar.json in all nine locales.
+
+## Implementation and evidence
+
+- Red-first: `01c53d8fb7` adds `apps/web/src/sidebar/TopSectionList.ux.test.tsx`. On the base all five cases
+  failed for the behaviour gap: no `compact` flag, no project-line marker, no status mark, the row menu opened with
+  `true` (search, Rename disabled) and no `+` on a section header.
+- Store: `compact` in the top-sections record, written only when on, so #6054 records and its exact-JSON test read
+  unchanged. Pending section: `apps/web/src/sidebar/newThreadSection.ts` (in memory). The composer banner
+  (`NewThreadSectionBanner.tsx`) reads it through a store subscription whose last unsubscribe (leaving the
+  new-thread composer) forgets it, so no effect hook is added (`react-effect-hooks` and its justified twin are
+  frozen). `ThreadColumn.tsx` reads the pending section before `start_thread` and adds the started key (local id, or
+  the machine-scoped key from `waitForRemoteThread`) on success, for the send and the Cmd+J terminal start.
+- `+` opens the composer through the existing `onNewThreadInProject` with the draft's current project, so the
+  sidebar overlay still closes and the chosen project is untouched; a project's own New thread clears the pending
+  section.
+- Status: `TopSectionRowStatus.tsx` resolves like `SidebarThreadRow` (`resolveSidebarRowStatus`,
+  `hasUnseenCompletion`, the local visit watermark) and draws the same marks. A failure the person has already seen
+  reads as ready there too, so it shows no mark.
+- Rename: rename state carries `section: true` when started from a section row; that row shows the editor and the
+  project row does not. `ThreadRenameInput` moved to `apps/web/src/sidebar/ThreadRenameInput.tsx` unchanged
+  (a new file under `components/` would break the `web-components-dir-files` countdown).
+- Verification scene `?fake=sidebar-sections` (`demoWorld.ts` `withUnreadCompletion`) gives `t-copy` an unread
+  completion; `apps/web/e2e/sidebar-top-sections-ux.spec.ts` drives status, compact rows with the tooltip, `+` then
+  Don't add then send (the new thread lands in Release only) and rename from a section row while its project row
+  is hidden, in Light and Dark. Screenshots were inspected before publishing.
+- GOAT 1 (`916b5ccc1b2`) has fixed built-in sections only; nothing to lift for these four behaviours.
+- The Terra implementation worker stopped after one test; the lane lead implemented the rest. Review by
+  `gpt-6.1-terra` follows below.

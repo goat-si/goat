@@ -67,6 +67,8 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
+import { joinStartedThread, readPendingTopSection } from "../../sidebar/newThreadSection.ts";
+import { NewThreadSectionBanner } from "../../sidebar/NewThreadSectionBanner.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -512,6 +514,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
     const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(snapshot.contextRecords.length > 0 ? { contextRecords: [...snapshot.contextRecords] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
+    // #6109: the top section picked with its + when this was sent; the started thread joins it.
+    const joinSection = readPendingTopSection();
     const r = await client.startThread(body);
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
@@ -524,9 +528,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
         // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
         void waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current)
-          .then((remoteKey) => { if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
+          .then((remoteKey) => { if (remoteKey) joinStartedThread(joinSection, remoteKey); if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
       }
-      else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+      else { joinStartedThread(joinSection, r.value.threadId); if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); } }
     } else if (!r.ok) {
       if (mounted.current) setError(r.error?.message ?? "The host did not take this.");
       composer.restoreAfterFailedSend(snapshot);
@@ -540,16 +544,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (!startable.ok) { setError(startable.reason); return null; }
     const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
+    const joinSection = readPendingTopSection();
     const r = await client.startThread(body);
     if (!r.ok || !r.value?.threadId) {
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
+    if (!newTarget.machine) joinStartedThread(joinSection, r.value.threadId);
     if (!mounted.current) return null;
     setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
       const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
+      if (remoteKey) joinStartedThread(joinSection, remoteKey);
       if (!remoteKey || !mounted.current) return null;
       replaceNextPlace();
       onStarted(remoteKey);
@@ -780,7 +787,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     : primaryActionButton;
   // Persistence status joins the composer's attached banners beside the queued messages: the stack's attached slot is always
   // drawn, so its Pause, Resume and Stop never fold behind the peek when Goal or another notice is in front.
-  const attachedBanners = persistence.status || queuedBanner ? <>{persistence.status}{queuedBanner}</> : null;
+  const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionBanner /> : null;
+  const attachedBanners = persistence.status || queuedBanner || sectionBanner ? <>{sectionBanner}{persistence.status}{queuedBanner}</> : null;
   return (
     <div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && !openingThread && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}

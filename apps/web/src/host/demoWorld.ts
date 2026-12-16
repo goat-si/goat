@@ -187,6 +187,15 @@ function demoLineAt<T>(lines: readonly T[], index: number): T {
   return line;
 }
 
+/** Verification scene "sidebar-sections" (#6109): t-copy finished a run the person has not opened yet, so its rows show
+ * the unread completion beside running and waiting threads. */
+export function withUnreadCompletion(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-copy"];
+  if (!t) throw new Error("demo world is missing t-copy");
+  t.card = { ...t.card, unread: true, latestRunOutcome: "completed", latestRunCompletedAt: at(15, 12), latestAnswerExcerpt: "Updated the onboarding copy." };
+  return w;
+}
+
 /** 1OXX-1: a queued message behind the running turn. */
 export function withQueue(w: FakeWorld): FakeWorld {
   const t = billingThread(w);
