@@ -749,6 +749,25 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(proj.thread.createdAt).toEqual(DateTime.makeUnsafe(AT));
   });
 
+  it("does not reopen an exhausted page above seq 1 on catch-up", () => {
+    const threadId = "t-truncated";
+    const finished = (seq: number): LogLine => ({
+      v: 1, seq, at: AT, type: "run.finished", runId: "r", outcome: "completed",
+    });
+    const state = applyThreadEvent(emptyThreadState(threadId), {
+      type: "thread_event", subId: "s", threadId, line: finished(5),
+    });
+    const paged = applyThreadPage(state, {
+      type: "page", reqId: "pg", threadId, lines: [finished(3)], hasMore: false,
+    });
+    expect(paged.hasOlder).toBe(false);
+    const caught = applyThreadCaughtUp(paged, {
+      type: "thread_caught_up", subId: "s", threadId, cursor: { epoch: "e", seq: 5 },
+    });
+    expect(earlierHistoryBeforeSeq(caught)).toBeNull();
+    expect(hasEarlierThreadHistory(caught)).toBe(false);
+  });
+
   it("caps applyThreadPage at 600 lines, sets hasOlder on eviction, and preserves evicted metadata", () => {
     let state = emptyThreadState("t-page-cap");
     for (let seq = 101; seq <= 650; seq++) {

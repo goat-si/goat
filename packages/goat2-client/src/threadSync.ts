@@ -421,18 +421,24 @@ export function newestSeqGapBefore(
  * After `read_page(before)` merges into `merged`, every readable seq immediately below `before`
  * has already been fetched. If `merged` still has no `before - 1` (skipped unknown event tags or
  * truncated start), record `before` so subsequent scroll-back skips past it without looping.
+ * A terminal page also proves there is nothing before the new first line, even if seq 1
+ * was unreadable. Use the merged log before any local window eviction.
  */
 export function recordResolvedGapBefore(
   merged: ReadonlyArray<{ readonly seq: number }>,
   beforeSeq: number | undefined,
   existing: ReadonlyArray<number> | undefined,
+  hasMore = true,
 ): ReadonlyArray<number> | undefined {
   if (beforeSeq === undefined || beforeSeq <= 1) return existing;
-  if (existing?.includes(beforeSeq)) return existing;
+  const first = merged[0]?.seq;
+  const cleared = !hasMore && first !== undefined && first > 1 && first < beforeSeq && !existing?.includes(first)
+    ? [...(existing ?? []), first]
+    : existing;
+  if (cleared?.includes(beforeSeq)) return cleared;
   const idx = merged.findIndex((line) => line.seq === beforeSeq);
-  if (idx < 0) return existing;
+  if (idx < 0) return cleared;
   const prev = idx > 0 ? merged[idx - 1] : undefined;
-  const stillHasGap = prev === undefined ? beforeSeq > 1 : prev.seq < beforeSeq - 1;
-  if (!stillHasGap) return existing;
-  return existing ? [...existing, beforeSeq] : [beforeSeq];
+  if (prev && prev.seq === beforeSeq - 1) return cleared;
+  return [...(cleared ?? []), beforeSeq];
 }

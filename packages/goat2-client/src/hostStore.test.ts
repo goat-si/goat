@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { HostFrame, LogLine, ThreadCard } from "@goat2/contracts-rs";
 import { apply, emptyState, emptyThread, expandFoldedTurn, isToolOutputFrame, foldedTurnsToLoad, type HostState } from "./hostStore.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
+import { planReadOlder } from "./threadCommands.ts";
 
 const line = (seq: number, body: Record<string, unknown>): LogLine =>
   ({ v: 1, seq, at: new Date(Date.UTC(2026, 11, 1, 0, 0, seq % 60)).toISOString(), ...body }) as unknown as LogLine;
@@ -13,6 +14,30 @@ const run = (s: HostState, ...frames: HostFrame[]): HostState => frames.reduce((
 const ev = (l: LogLine): HostFrame => ({ type: "thread_event", subId: "s1", threadId: "t", line: l });
 
 describe("hostStore apply", () => {
+  it("closes a truncated prefix without losing a later sparse branch gap", () => {
+    const thread = {
+      ...emptyThread("t", "s1"),
+      lines: [
+        line(5, { type: "run.finished", runId: "r", outcome: "completed" }),
+        line(20, { type: "branch.switched", activeHeadRunId: null, executionMode: "fresh_root" }),
+      ],
+      pageReqId: "p1", pageBeforeSeq: 5, hasOlder: true, childHasOlder: true,
+    };
+    const initial = { ...withSub(), threads: { t: thread } };
+    const page = { type: "page" as const, reqId: "p1", threadId: "t", lines: [line(3, { type: "run.started", runId: "r", inputIds: [], generation: 1 })] };
+    const next = (state: HostState) => planReadOlder({
+      thread: state.threads.t!, threadId: "t", machine: undefined, reqId: "p2", limit: 100,
+    });
+    expect(next(run(initial, { ...page, hasMore: true }))).toMatchObject({ frame: { before: 3 } });
+    const first = run(initial, { ...page, hasMore: false });
+    expect(next(first)).toMatchObject({ frame: { before: 20 } });
+    const pending = { ...first, threads: { t: { ...first.threads.t!, pageReqId: "p2", pageBeforeSeq: 20 } } };
+    // Records below the internal gap are already loaded. Only skipped tags remain in the gap.
+    const done = run(pending, { ...page, reqId: "p2", lines: [], hasMore: true });
+    expect(done.threads.t).toMatchObject({ hasOlder: false, childHasOlder: false, pageError: null });
+    expect(next(done)).toBeNull();
+  });
+
   it("upserts cards by cardSeq, ignores an older card, removes and resets", () => {
     let s = run(withSub(), { type: "card_changed", subId: "c1", card: card("a", 5) }, { type: "card_changed", subId: "c1", card: card("a", 3, "stale") });
     expect(s.cards.a?.title).toBe("a");

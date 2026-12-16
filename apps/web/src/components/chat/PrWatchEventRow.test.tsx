@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { TimelineRowCtx, type TimelineRow, type TimelineRowSharedState } from "./timelineRowContext.ts";
+import { TimelineRowActivityCtx, TimelineRowCtx, type TimelineRow, type TimelineRowSharedState } from "./timelineRowContext.ts";
 import { UserMessageRow } from "./TimelineUserMessageRow.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,7 +37,17 @@ function renderMessage(text: string, createdBy: "system" | "user" = "system") {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
-  act(() => root.render(createElement(TimelineRowCtx, { value: ctx }, createElement(UserMessageRow, { row }))));
+  act(() => root.render(
+    <TimelineRowCtx value={ctx}>
+      <TimelineRowActivityCtx value={{
+        isWorking: false, isCompacting: false, isRevertingCheckpoint: false, activeTurnInProgress: false,
+        awaitingUser: false, isPreparingWorktree: false, providerStartingLabel: null, latestRunId: null,
+        liveAnswerPreview: null, backgroundWorktreeSetup: null,
+      }}>
+        <UserMessageRow row={row} />
+      </TimelineRowActivityCtx>
+    </TimelineRowCtx>,
+  ));
   cleanup = () => {
     act(() => root.unmount());
     host.remove();

@@ -854,7 +854,7 @@ export function applyThreadPage(
     }
   }
   const requestedBefore = options?.beforeSeq ?? earlierHistoryBeforeSeq(state) ?? undefined;
-  const clearedGapBefores = recordResolvedGapBefore(lines, requestedBefore, state.clearedGapBefores);
+  const clearedGapBefores = recordResolvedGapBefore(merged, requestedBefore, state.clearedGapBefores, frame.hasMore);
   const hasGap = newestSeqGapBefore(lines, undefined, clearedGapBefores) !== null;
   return {
     ...state,
