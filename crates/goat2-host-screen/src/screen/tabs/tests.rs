@@ -6929,3 +6929,28 @@ async fn evaluate_surfaces_truncation_metadata_and_keeps_raw_value_when_whole() 
         res.frame
     );
 }
+
+/// The paired person's live frame is unredacted (direct_cdp/ops_live.rs), so no cell method, on a tab
+/// target or not and also as a `tab_batch` step (batch.rs parses steps through the same route),
+/// may name it or the person's take-control ops.
+#[test]
+fn agent_cells_cannot_reach_the_person_live_view_ops() {
+    for name in [
+        "live_frame",
+        "tab_live_frame",
+        "liveFrame",
+        "human_take_control",
+        "human_release_control",
+        "human_input",
+        "human_navigate",
+        "tab_human_input",
+    ] {
+        for tab_target in [true, false] {
+            assert_eq!(
+                super::TabMethod::route(name, tab_target),
+                None,
+                "{name} (tab target: {tab_target})"
+            );
+        }
+    }
+}

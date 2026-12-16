@@ -107,7 +107,7 @@ fn live_jpegs_shrink_to_the_byte_budget() {
 }
 
 #[tokio::test]
-async fn live_frames_are_masked_scaled_jpegs() {
+async fn live_frames_are_scaled_jpegs() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(html(LIVE_PAGE)).await;
     let tab = open(&port, &server.url("/")).await;
@@ -141,12 +141,7 @@ async fn live_frames_are_masked_scaled_jpegs() {
         .unwrap()
         .to_rgb8();
     assert_eq!((image.width(), image.height()), (720, 450));
-    // Inside the password box (150,40 in CSS px, halved): the mask gray; far from anything: white.
-    assert!(
-        near(image.get_pixel(75, 20).0, 128),
-        "{:?}",
-        image.get_pixel(75, 20)
-    );
+    // Far from anything: white. The person's frame is not masked (ops_live_human_tests.rs).
     assert!(
         near(image.get_pixel(500, 300).0, 255),
         "{:?}",

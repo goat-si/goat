@@ -575,9 +575,10 @@ pub enum ScreenTabRequest {
         cvc: ScreenRelaySecretValue,
         name: ScreenRelaySecretValue,
     },
-    /// Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.
-    /// Runs the same capture-time secret redaction as `Screenshot` and fails closed on any
-    /// unverified frame, active secret fence, or open DevTools. Never returns page title or URL.
+    /// Host-only: capture a live-preview JPEG frame of a browser tab for the paired person's own
+    /// live view (desktop, web, phone, peer panel). The frame shows the page as the person would
+    /// see it on their screen: it is not run through the agent `Screenshot` redaction and does not
+    /// pause the page. Never exposed to MCP or `screen_run`. Never returns page title or URL.
     LiveFrame {
         tab_ref: ScreenTabRef,
         #[serde(

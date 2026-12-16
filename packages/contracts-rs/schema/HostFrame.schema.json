@@ -28325,7 +28325,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Capture a redacted live-preview JPEG frame of a browser tab for operator/phone live view.\nRuns the same capture-time secret redaction as `Screenshot` and fails closed on any\nunverified frame, active secret fence, or open DevTools. Never returns page title or URL.",
+          "description": "Host-only: capture a live-preview JPEG frame of a browser tab for the paired person's own\nlive view (desktop, web, phone, peer panel). The frame shows the page as the person would\nsee it on their screen: it is not run through the agent `Screenshot` redaction and does not\npause the page. Never exposed to MCP or `screen_run`. Never returns page title or URL.",
           "properties": {
             "allowHumanOwner": {
               "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",

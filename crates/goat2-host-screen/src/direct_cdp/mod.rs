@@ -32,6 +32,8 @@ pub(crate) mod ops_input;
 pub(crate) mod ops_keys;
 pub(crate) mod ops_live;
 #[cfg(test)]
+mod ops_live_human_tests;
+#[cfg(test)]
 mod ops_live_tests;
 pub(crate) mod ops_logs;
 #[cfg(test)]

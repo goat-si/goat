@@ -2,12 +2,15 @@
 //! (the retired Node helper's liveControl.ts). The human ops are host-only: the host sends them for a
 //! paired person's live view (`ScreenTabRequest::Human*`), never for an agent or a screen cell.
 //!
-//! A live frame is the masked viewport PNG of [super::ops::masked_viewport_png] (the screenshot's
-//! redaction: frozen capture, verified layout, mask in Rust), scaled and encoded as JPEG after
-//! masking, so no unmasked pixel is ever encoded.
+//! A live frame is what the paired person would see on their own screen: the plain viewport
+//! (`Page.captureScreenshot`), scaled and encoded as JPEG. It goes only to the authenticated
+//! owner's live view (the host's browser live-frames hub), never to an agent: a screen cell cannot
+//! name `live_frame` (`TabMethod::route`). So it skips the agent screenshot's redaction
+//! (`masked_viewport_png_with_dpr` in [super::ops]): no paused scripts or animations, no masked fields, frames
+//! or text, and no `redaction_refused` that would blank the person's own sign-in page.
 
 use super::outcome::{fits_value_budget, ok_value, refused};
-use super::tab::{Controller, DEFAULT_VIEWPORT, TabHandle};
+use super::tab::{Controller, DEFAULT_VIEWPORT, OpError, TabHandle};
 use base64::Engine as _;
 use goat2_contracts::{
     LiveViewHistoryDirection, LiveViewInputEvent, LiveViewKeyAction, LiveViewMouseAction,
@@ -19,6 +22,8 @@ use std::collections::BTreeMap;
 const LIVE_FRAME_MIN_WIDTH: u64 = 16;
 const LIVE_FRAME_MAX_WIDTH: u64 = 960;
 const LIVE_FRAME_DEFAULT_QUALITY: u64 = 70;
+/// JPEG quality of the browser's own capture, before the frame is scaled and encoded again.
+const LIVE_CAPTURE_QUALITY: u64 = 90;
 /// The largest live frame (liveControl.ts LIVE_FRAME_MAX_BYTES).
 pub(crate) const LIVE_FRAME_MAX_BYTES: usize = 256 * 1024;
 /// Inserted text is cut to this many UTF-16 units (liveControl.ts MAX_TEXT_CHARS).
@@ -101,17 +106,31 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     let (Some(max_width), Some(quality), true) = (max_width, quality, owner_ok) else {
         return refused("params_not_allowed");
     };
-    // No secret fence: the headless backends have no fill ops (the fallback port refuses fill_*).
     let captured_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
-    let png = match super::ops::masked_viewport_png(handle).await {
-        Ok(png) => png,
-        Err(refusal) => return refusal,
+    let shot = match handle
+        .cdp(
+            "Page.captureScreenshot",
+            json!({"format": "jpeg", "quality": LIVE_CAPTURE_QUALITY, "captureBeyondViewport": false, "fromSurface": true}),
+        )
+        .await
+    {
+        Ok(shot) => shot,
+        Err(OpError::Expired) => return refused("expired"),
+        Err(OpError::Closed) => return refused("tab_closed"),
+        Err(OpError::Failed) => return refused("unavailable"),
+    };
+    let Some(captured) = shot
+        .get("data")
+        .and_then(Value::as_str)
+        .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+    else {
+        return refused("unavailable");
     };
     let (viewport_width, viewport_height) = viewport(handle).await;
-    let Ok(image) = image::load_from_memory_with_format(&png, image::ImageFormat::Png) else {
-        return refused("redaction_refused");
+    let Ok(image) = image::load_from_memory_with_format(&captured, image::ImageFormat::Jpeg) else {
+        return refused("unavailable");
     };
     let Some(frame) = encode_live_jpeg(&image, viewport_width, max_width, quality as u8) else {
         return refused("image_too_large");
@@ -139,7 +158,7 @@ pub(crate) struct LiveJpeg {
     pub(crate) height: u32,
 }
 
-/// Scales the (already masked) viewport image to at most `max_width` CSS pixels and encodes it as
+/// Scales the viewport image to at most `max_width` CSS pixels and encodes it as
 /// JPEG, lowering quality (55, 40, 28) and then the scale (4 steps of 3/4) until it fits
 /// [LIVE_FRAME_MAX_BYTES] (pageAdapter.ts screenshotLiveFrame). None when it never fits.
 pub(crate) fn encode_live_jpeg(

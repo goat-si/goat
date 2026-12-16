@@ -830,13 +830,8 @@ async fn screenshot(handle: &TabHandle, request: &Map<String, Value>) -> Value {
 }
 
 /// The viewport as a PNG with every field, flagged text run and opaque frame masked, or the refusal.
-/// Pixels never leave this function unmasked (screenshot and live_frame both encode from its result).
-pub(crate) async fn masked_viewport_png(handle: &TabHandle) -> Result<Vec<u8>, Value> {
-    masked_viewport_png_with_dpr(handle)
-        .await
-        .map(|(png, _)| png)
-}
-
+/// Pixels never leave this function unmasked (the agent screenshot encodes from its result; the
+/// paired person's live frame is captured plainly in [super::ops_live]).
 async fn masked_viewport_png_with_dpr(handle: &TabHandle) -> Result<(Vec<u8>, f64), Value> {
     // The page's own scripts and every CSS/Web animation and transition are stopped for the capture:
     // timers, rAF, handlers and animations cannot reveal or move anything between the collection and
