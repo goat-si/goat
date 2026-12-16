@@ -50,16 +50,16 @@ contract changes. `auto-update.json` only gains an optional field (`serde(defaul
 - The PATH fallback and stderr reading are POSIX only; the Windows probe is unchanged.
 - Slice B's delegated child stopped twice after setup without code; the lead implemented slice B.
 
-## Verification (head `7ace80b0ae` unless noted)
+## Verification (code head `7ace80b0ae`; gates rerun on `e9b96c69fe`, which adds only this devlog)
 
 | Check | Result |
 |---|---|
 | Red runs before each fix | 4 slice B tests failed (`9fa3732316`), 3 slice A tests failed (`df30b44e66`, `3fa381abdd`, `91c8a5ced8`), 3 fold-in tests failed (`eb4d868800`), 2 review-P2 tests failed (`baeb873464`); each for the bug's reason |
-| `cargo test -p goat2-host-service --lib` | see final gate below |
-| `cargo test -p goat2-fleet` | 113 passed, 0 failed (at `9e35955ca3`) |
-| `cargo test -p goat2-host-core --lib -- auto_update runtime_locations` | 2 passed, 0 failed (at `9e35955ca3`) |
-| `cargo fmt --all --check`, `cargo clippy -p goat2-fleet -p goat2-host-service -p goat2-host-core --all-targets -- -D warnings` | see final gate below |
-| `node scripts/check-ratchets.ts` | pass; host-core-src-lines 91459 / 91495 |
+| `cargo test -p goat2-host-service --lib` | 672 passed, 0 failed, 1 ignored (pre-existing) |
+| `cargo test -p goat2-fleet` | 113 passed, 0 failed |
+| `cargo test -p goat2-host-core --lib -- auto_update runtime_locations` | 2 passed, 0 failed |
+| `cargo fmt --all --check`, `cargo clippy -p goat2-fleet -p goat2-host-service -p goat2-host-core --all-targets -- -D warnings` | exit 0, exit 0 |
+| `node scripts/check-ratchets.ts`, `node scripts/check-discipline.ts 413e24d5c4` | exit 0, 0 findings; host-core-src-lines 91459 / 91495 |
 | Review | terra (high) round 1 APPROVE, no P0/P1; both P2s (quiet first copy, a second `--version` run) fixed red-first |
 
 NOT RUN: Windows execution (the changed Windows classify is covered by unit tests on macOS only); a live automatic
