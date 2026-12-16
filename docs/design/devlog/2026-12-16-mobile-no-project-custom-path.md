@@ -56,7 +56,17 @@ Baseline: `origin/goat2` 413e24d5c4 (2026-12-16). Inferred from reading code at 
 (in progress)
 
 ## Open Gaps
-(in progress)
+- Review round 1 (Terra, b7958c63ac) P1, fixed: a draft in a project or typed folder switched to a fleet machine with
+  zero projects was moved to No project silently. Now only a No project draft moves; any other draft answers
+  `chooseProject` and the picker for that machine opens (No project, Folder path, its projects). Red-first: the test
+  "asks for a destination on a fleet machine without projects, keeping the draft's project" failed with the old line.
+- P2 (fix forward): a paired host that still advertises `scratchWorkspaceRoot` keeps the legacy `projects.ensureScratch`
+  path for No project (`NewTaskRouteScreen.tsx`, `new-task-flow-provider.tsx`). GOAT 2 hosts never send it, so GOAT 2
+  always takes the start location path.
+- P2 (fix forward): `goat2-folder:~` is also the shell's own No project group; mapping it to "no cwd" matches what
+  that group means (threads without a folder placement) and the host default is the home folder. The web uses a
+  separate id (`goat2-no-project`, `apps/web/src/newThreadDraft.ts:28`); a shared sentinel could replace both later.
+- NOT RUN: Release Hermes iOS Simulator proof (lidge has no Xcode); the coordinator runs it on a Mac.
 
 ## Implementation and red-first evidence
 

@@ -579,10 +579,24 @@ it("offers no fleet machine while a queued task is edited (it starts from the ou
   expect(mocks.readFleetOptions).not.toHaveBeenCalled();
 });
 
-it("moves a draft to No project on a fleet machine without projects", async () => {
+it("asks for a destination on a fleet machine without projects, keeping the draft's project", async () => {
   using screen = setup();
   mocks.readFleetOptions.mockResolvedValueOnce(AsyncResult.success({ projects: [], providers: remoteProviders, addProject: false }));
   await screen.render();
+  const before = screen.current.selectedProject;
+  expect(before?.id).not.toBe("goat2-folder:~");
+  let outcome: string | undefined;
+  await act(async () => { outcome = await screen.current.switchToFleetMachine(MAC_STUDIO); });
+  expect(outcome).toBe("chooseProject");
+  expect(mocks.alert).not.toHaveBeenCalled();
+  expect(screen.current.selectedProject).toMatchObject({ environmentId: before!.environmentId, id: before!.id });
+});
+
+it("moves a No project draft to No project on a fleet machine without projects", async () => {
+  using screen = setup();
+  mocks.readFleetOptions.mockResolvedValueOnce(AsyncResult.success({ projects: [], providers: remoteProviders, addProject: false }));
+  await screen.render();
+  await act(async () => screen.current.setProject({ ...project(HOME, "goat2-folder:~", "~"), isScratch: true }));
   let outcome: string | undefined;
   await act(async () => { outcome = await screen.current.switchToFleetMachine(MAC_STUDIO); });
   expect(outcome).toBe("switched");

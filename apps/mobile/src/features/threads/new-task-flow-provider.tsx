@@ -563,7 +563,8 @@ export function NewTaskFlowProvider(
     latestSwitchRef.current = null;
     setSwitchingToEnvironmentId(null);
     if (opened === null) return "failed";
-    if (isScratchDraft || opened.length === 0) {
+    // Only a No project draft moves to No project; any other draft without a copy there picks a destination.
+    if (isScratchDraft) {
       const project = noProjectStartLocation(environmentId);
       rememberNewTaskStartLocation(project);
       carryDraftContentTo(project);
