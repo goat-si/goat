@@ -5,8 +5,7 @@ import { expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { BranchSiblingInfo } from "@goat2/client";
 import { BranchSwitcher, RewoundBranchBanner } from "./BranchSwitcher.tsx";
-import { RewindBranchDialog } from "./RewindBranchDialog.tsx";
-import { EditFromHereMenu } from "./EditFromHereMenu.tsx";
+import { UserMessageInlineEditor } from "./UserMessageInlineEditor.tsx";
 import { resolveLocalBranchRunId } from "./branchActions.ts";
 import { projectGoat2Lines, qualifyHistoryId } from "./projectThread.ts";
 import { loadWebLocale, setWebLocaleForTest, t } from "../i18n/index.ts";
@@ -87,77 +86,134 @@ it("renders rewound banner and returns to previous branch on click", async () =>
   }
 });
 
-it("edits prompt, toggles Conversation + local files preview, and renders EN/KO copy", async () => {
-  preview.mockReset().mockResolvedValue({
-    status: "ready",
-    plan: {
-      checkpointId: "turn:1",
-      planHash: "sha256:abc",
-      created: [],
-      modified: [{ path: "src/app.ts", binary: false }],
-      deleted: [],
-      dirtyConflicts: [],
-      unifiedDiff: "",
-      diffTruncated: false,
-      restoreBlocked: null,
-    },
-  });
+const plan = {
+  checkpointId: "turn:1",
+  targetCommit: "abc",
+  planHash: "sha256:abc",
+  created: [],
+  modified: [{ path: "src/app.ts", isBinary: false }],
+  deleted: [],
+  dirtyConflicts: [],
+  unifiedDiff: "",
+};
+
+function mountEditor() {
   const host = document.createElement("div");
+  host.setAttribute("data-v1", "");
   document.body.append(host);
   const root = createRoot(host);
-  const onConfirm = vi.fn();
-  const request = {
-    threadId: "t1",
-    targetRunId: "r2",
-    messageText: "Original prompt",
-    checkpointTurn: 1,
+  const onConfirm = vi.fn().mockResolvedValue(undefined);
+  const onRestoreFilesOnly = vi.fn().mockResolvedValue(undefined);
+  const onCancel = vi.fn();
+  const request = { threadId: "t1", targetRunId: "r2", messageText: "Original prompt", checkpointTurn: 1 };
+  root.render(
+    <UserMessageInlineEditor
+      request={request}
+      isWorking={false}
+      busy={false}
+      checkpointPending={null}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+      onRestoreFilesOnly={onRestoreFilesOnly}
+    />,
+  );
+  return {
+    host, onConfirm, onRestoreFilesOnly, onCancel,
+    dispose: () => { root.unmount(); host.remove(); },
   };
+}
+
+it.each(["en", "ko"] as const)("edits inline with opt-in file restore and localized %s copy", async (locale) => {
+  preview.mockReset().mockResolvedValue({ status: "ready", plan });
+  await loadWebLocale(locale);
+  setWebLocaleForTest(locale);
+  const { host, onConfirm, dispose } = mountEditor();
   try {
-    for (const locale of ["en", "ko"] as const) {
-      await loadWebLocale(locale);
-      setWebLocaleForTest(locale);
-      root.render(
-        <RewindBranchDialog
-          request={request}
-          isWorking={false}
-          busy={false}
-          onClose={() => {}}
-          onConfirm={onConfirm}
-        />,
-      );
-      await vi.waitFor(() => expect(document.querySelector("[data-rewind-branch-dialog]")).not.toBeNull());
-      const dialog = document.querySelector<HTMLElement>("[data-rewind-branch-dialog]")!;
-      expect(dialog.textContent).toContain(t("rollback.branch.dialogTitle", undefined, locale));
-      expect(dialog.textContent).toContain(t("rollback.branch.sideEffectsNotice", undefined, locale));
-    }
-    await loadWebLocale("en");
-    setWebLocaleForTest("en");
-    root.render(
-      <RewindBranchDialog
-        request={request}
-        isWorking={false}
-        busy={false}
-        onClose={() => {}}
-        onConfirm={onConfirm}
-      />,
-    );
-    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>("[data-rewind-branch-input]")?.value).toBe("Original prompt"));
-    const textarea = document.querySelector<HTMLTextAreaElement>("[data-rewind-branch-input]")!;
+    await vi.waitFor(() => expect(host.querySelector("[data-user-message-editor]")).not.toBeNull());
+    const textarea = host.querySelector("textarea")!;
+    expect(textarea.getAttribute("aria-label")).toBe(t("editFromHere.editorLabel", undefined, locale));
+    expect(textarea.value).toBe("Original prompt");
+    expect(host.textContent).toContain(t("rollback.branch.sideEffectsNotice", undefined, locale));
+    expect(host.textContent).toContain(t("editFromHere.restoreFilesToggle", undefined, locale));
+    expect(host.querySelector("[data-restore-files-only]")?.textContent).toContain(t("editFromHere.restoreFilesOnly", undefined, locale));
+    const send = host.querySelector<HTMLButtonElement>("[data-user-message-resend]")!;
+    expect(send.textContent).toBe(t("editFromHere.resend", undefined, locale));
+    const toggle = host.querySelector<HTMLElement>("[data-restore-files-toggle]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(preview).not.toHaveBeenCalled();
     await userEvent.clear(textarea);
+    expect(send.disabled).toBe(true);
     await userEvent.type(textarea, "Edited branch prompt");
-    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-rewind-mode="conversation_and_files"]')!);
+    await userEvent.click(toggle);
     await vi.waitFor(() => expect(preview).toHaveBeenCalledWith(client, "t1", 1));
-    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>("[data-rewind-branch-send]")?.disabled).toBe(false));
-    await userEvent.click(document.querySelector<HTMLButtonElement>("[data-rewind-branch-send]")!);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await vi.waitFor(() => expect(host.querySelector("[data-checkpoint-restore-preview]")?.textContent).toContain("src/app.ts"));
+    expect(send.disabled).toBe(false);
+    expect(send.textContent).toBe(t("editFromHere.restoreAndResend", undefined, locale));
+    await userEvent.click(send);
     expect(onConfirm).toHaveBeenCalledWith({
       newText: "Edited branch prompt",
       restoreCheckpointTurn: 1,
       expectedPlanHash: "sha256:abc",
     });
   } finally {
-    root.unmount();
-    host.remove();
+    dispose();
+    setWebLocaleForTest(null);
   }
+});
+
+it.each(["resend", "files only"])("re-previews a stale plan before retrying %s with the fresh hash", async (action) => {
+  preview.mockReset().mockResolvedValueOnce({ status: "ready", plan })
+    .mockResolvedValueOnce({ status: "ready", plan: { ...plan, planHash: "sha256:fresh" } });
+  const { host, onConfirm, onRestoreFilesOnly, dispose } = mountEditor();
+  try {
+    const resend = action === "resend";
+    const apply = resend ? onConfirm : onRestoreFilesOnly;
+    apply.mockResolvedValueOnce({ stale: true });
+    await vi.waitFor(() => expect(host.querySelector("[data-restore-files-toggle]")).not.toBeNull());
+    await userEvent.click(host.querySelector<HTMLElement>("[data-restore-files-toggle]")!);
+    const button = host.querySelector<HTMLButtonElement>(resend ? "[data-user-message-resend]" : "[data-restore-files-only]")!;
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    await userEvent.click(button);
+    await vi.waitFor(() => expect(host.querySelector("[data-checkpoint-restore-stale]")).not.toBeNull());
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(preview).toHaveBeenLastCalledWith(client, "t1", 1);
+    expect(apply).toHaveBeenCalledOnce();
+    await userEvent.click(button);
+    expect(apply.mock.calls).toEqual([plan.planHash, "sha256:fresh"].map((hash) => [
+      resend ? { newText: "Original prompt", restoreCheckpointTurn: 1, expectedPlanHash: hash } : hash,
+    ]));
+    expect(resend ? onRestoreFilesOnly : onConfirm).not.toHaveBeenCalled();
+  } finally { dispose(); }
+});
+
+it("supports keyboard retry and cancel but blocks both file actions on failed and blocked previews", async () => {
+  preview.mockReset().mockResolvedValueOnce({ status: "error", message: "offline" })
+    .mockResolvedValueOnce({ status: "ready", plan: { ...plan, restoreBlocked: { reason: "sharedWorkspace", message: "Shared workspace" } } });
+  const { host, onConfirm, onRestoreFilesOnly, onCancel, dispose } = mountEditor();
+  try {
+    await vi.waitFor(() => expect(host.querySelector("[data-restore-files-toggle]")).not.toBeNull());
+    await userEvent.click(host.querySelector<HTMLElement>("[data-restore-files-toggle]")!);
+    const assertBlocked = () => {
+      for (const selector of ["[data-user-message-resend]", "[data-restore-files-only]"]) {
+        const button = host.querySelector<HTMLButtonElement>(selector)!;
+        expect(button.disabled).toBe(true);
+        button.click();
+      }
+      expect(onConfirm).not.toHaveBeenCalled();
+      expect(onRestoreFilesOnly).not.toHaveBeenCalled();
+    };
+    await vi.waitFor(() => expect(host.querySelector("[data-checkpoint-restore-preview-retry]")).not.toBeNull());
+    assertBlocked();
+    host.querySelector<HTMLButtonElement>("[data-checkpoint-restore-preview-retry]")!.focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(host.querySelector("[data-checkpoint-restore-blocked]")?.textContent).toBe("Shared workspace"));
+    expect(preview).toHaveBeenCalledTimes(2);
+    assertBlocked();
+    host.querySelector<HTMLButtonElement>("[data-user-message-cancel]")!.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onCancel).toHaveBeenCalledOnce();
+  } finally { dispose(); }
 });
 
 it("projects only active-branch items in projectGoat2Lines and exposes sibling metadata", () => {
@@ -198,46 +254,4 @@ it("unwraps fork-qualified runIds for current thread and rejects inherited paren
   expect(resolveLocalBranchRunId("child_t", qualifyHistoryId("parent_t", "r_parent"), composedRuns)).toBeNull();
   expect(resolveLocalBranchRunId("child_t", qualifyHistoryId("child_t", "r_child"), composedRuns)).toBe("r_child");
   expect(resolveLocalBranchRunId("child_t", "r_plain", null)).toBe("r_plain");
-});
-
-it("passes message's own rewindRunId (not previous checkpoint runId) from EditFromHereMenu", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const onRewind = vi.fn();
-  const state = {
-    request: {
-      threadId: "t1",
-      turn: 1,
-      runId: "r1",
-      source: "user-message" as const,
-      messageText: "Turn 2 prompt",
-      filesSummary: null,
-      restoreSafety: null,
-    },
-    anchor: { x: 40, y: 40 },
-    canFork: true,
-    rewindRunId: "r2",
-  };
-  try {
-    root.render(
-      <EditFromHereMenu
-        state={state}
-        busy={false}
-        onRewindAndEdit={() => onRewind(state.rewindRunId)}
-        onForkAndEdit={() => undefined}
-        onRestoreFiles={() => undefined}
-        onCopyPrompt={() => undefined}
-        checkpointPending={null}
-        onRetry={() => undefined}
-        onClose={() => undefined}
-      />,
-    );
-    await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]')).not.toBeNull());
-    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]')!);
-    expect(onRewind).toHaveBeenCalledWith("r2");
-  } finally {
-    root.unmount();
-    host.remove();
-  }
 });

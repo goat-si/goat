@@ -2,7 +2,7 @@
 import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeferredCheckpointRollbackDialog, DeferredEditFromHereMenu } from "./deferredRewindBranchDialog.ts";
+import { DeferredCheckpointRollbackDialog, DeferredTurnForkMenu, DeferredUserMessageInlineEditor } from "./deferredRewindBranchDialog.ts";
 import { ThreadId } from "@goat2/contracts";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -108,7 +108,7 @@ function threeTurnLines(threadId: string): LogLine[] {
   const t5 = "2026-12-01T00:00:25.000Z";
   return [
     // Turn 1: no file edits (pure Q&A)
-    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(2, t0, { type: "run.started", runId: "r-1", inputIds: ["u-1"], generation: 1, engineRef: null }),
     makeLine(3, t1, {
       type: "item.completed",
@@ -123,7 +123,7 @@ function threeTurnLines(threadId: string): LogLine[] {
     }),
     makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
     // Turn 2: edits src/app.ts
-    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Refactor app.ts", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Refactor app.ts", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(6, t2, { type: "run.started", runId: "r-2", inputIds: ["u-2"], generation: 1, engineRef: null }),
     makeLine(7, t2, {
       type: "item.completed",
@@ -149,7 +149,7 @@ function threeTurnLines(threadId: string): LogLine[] {
     }),
     makeLine(9, t3, { type: "run.finished", runId: "r-2", outcome: "completed" }),
     // Turn 3: edits src/util.ts
-    makeLine(10, t4, { type: "input.accepted", inputId: "u-3", text: "Add helper", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(10, t4, { type: "input.accepted", inputId: "u-3", text: "Add helper", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(11, t4, { type: "run.started", runId: "r-3", inputIds: ["u-3"], generation: 1, engineRef: null }),
     makeLine(12, t5, {
       type: "item.completed",
@@ -169,7 +169,7 @@ function threeTurnLines(threadId: string): LogLine[] {
 describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
   // Each test opens these on its own, so none may depend on an earlier test having loaded their chunks.
   beforeAll(async () => {
-    await Promise.all([DeferredEditFromHereMenu.preload(), DeferredCheckpointRollbackDialog.preload()]);
+    await Promise.all([DeferredUserMessageInlineEditor.preload(), DeferredTurnForkMenu.preload(), DeferredCheckpointRollbackDialog.preload()]);
   });
 
   let container: HTMLDivElement;
@@ -245,13 +245,42 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(map.get("u-3" as never)).toBe(2);
   });
 
-  it("opens EditFromHereMenu popover -> Fork & edit OR Restore files dialog (with external-edit warning), ONE Undo strip, and no duplicate Undo toast", async () => {
+  async function forkAt(index: number) {
+    const fork = container.querySelectorAll<HTMLButtonElement>("[data-user-message-fork]")[index]!;
+    expect(fork.getAttribute("aria-label")).toBe("Fork");
+    expect(fork.getAttribute("aria-disabled")).toBeNull();
+    await act(async () => fork.click());
+    const same = container.querySelector<HTMLButtonElement>('[data-turn-fork-option="same"]');
+    expect(same).not.toBeNull();
+    await act(async () => same!.click());
+  }
+
+  // Exercise the older host's fresh safety check and revert_checkpoint path when plan support
+  // disappears between opening the editor and asking the dialog to confirm a file-only restore.
+  async function openLegacyRestore(client: HostClient, edit: HTMLButtonElement, prompt: string) {
+    await act(async () => edit.click());
+    const textarea = container.querySelector<HTMLTextAreaElement>("[data-user-message-editor] textarea");
+    expect(textarea?.value).toBe(prompt);
+    expect(document.activeElement).toBe(textarea);
+    expect(container.querySelector("[data-restore-files-toggle]")?.getAttribute("aria-checked")).toBe("false");
+    const restore = container.querySelector<HTMLButtonElement>("[data-restore-files-only]")!;
+    expect(restore.textContent).toContain("Restore files only");
+    vi.mocked(client.checkpointRestorePlan).mockReturnValue(false);
+    await act(async () => restore.click());
+    await vi.waitFor(() => expect(document.querySelector("[data-checkpoint-rollback-dialog]")).not.toBeNull());
+    expect(container.querySelector("[data-user-message-editor]")).toBeNull();
+    expect(document.querySelector("[data-checkpoint-copy-only]")).toBeNull();
+  }
+
+  it("forks with the prompt or restores files with an external-edit warning and one Undo strip, without a duplicate toast", async () => {
     const world = demoWorld();
     const lines = threeTurnLines("t-rb-ui");
     const card = makeCard("t-rb-ui");
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "conversationBranching").mockReturnValue(true);
+    vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(true);
     vi.spyOn(client, "vcsDiff").mockResolvedValue({
       scope: "turn",
       state: "ready",
@@ -275,6 +304,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     const onOpenTurnDiff = vi.fn();
     const onOpenThread = vi.fn();
 
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -292,55 +322,27 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
 
-    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    const editButtons = container.querySelectorAll<HTMLButtonElement>('[data-user-message-edit]');
     expect(editButtons.length).toBe(3);
 
-    // Clicking Edit from here on user message 3 opens the anchored EditFromHereMenu popover
-    await act(async () => {
-      editButtons[2]!.click();
-    });
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-edit-from-here-menu]")).not.toBeNull();
-    });
-    const editMenu = document.querySelector("[data-edit-from-here-menu]");
-    expect(editMenu).not.toBeNull();
-    expect(editMenu?.textContent).toContain("Fork & edit from here");
-    expect(editMenu?.textContent).toContain("Restore files in this thread");
-    expect(editMenu?.textContent).toContain("Rewrites files only; keeps conversation");
-
-    // Primary option: Fork & edit from here forks at r-2, seeds the forked thread's composer draft, and opens it
-    const forkAndEditBtn = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
-    await act(async () => {
-      forkAndEditBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    await forkAt(2);
+    await vi.waitFor(() => expect(onOpenThread).toHaveBeenCalledTimes(1));
     expect(commandSpy).toHaveBeenCalledWith({
       type: "fork_thread",
       threadId: "t-rb-ui",
       runId: "r-2",
     });
-    expect(onOpenThread).toHaveBeenCalledTimes(1);
     const forkedThreadId = onOpenThread.mock.calls[0]?.[0] as string;
     expect(getComposerDraft(composerDraftKeyForThread(forkedThreadId)).text).toBe("Add helper");
 
-    // Re-open EditFromHereMenu and choose secondary "Restore files in this thread" -> opens CheckpointRollbackDialog
-    await act(async () => {
-      editButtons[2]!.click();
-    });
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
-    });
-    await vi.waitFor(() => {
-      expect(document.querySelector('[data-checkpoint-rollback-dialog]')).not.toBeNull();
-    });
-
+    await openLegacyRestore(client, editButtons[2]!, "Add helper");
     const dialog = document.querySelector('[data-checkpoint-rollback-dialog]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("Roll back workspace to Turn 2");
     expect(dialog?.textContent).toContain("safety snapshot");
+    expect(dialog?.textContent).toContain("conversation history is kept");
 
     // Expandable external-edits warning shows collapsed summary -> expands paths + truncated count
     await vi.waitFor(() => {
@@ -362,6 +364,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(safetyList?.textContent).toContain("README.md");
     expect(safetyList?.textContent).toContain("+1 more");
 
+    // The host advertises plans again when we return to editing.
+    vi.mocked(client.checkpointRestorePlan).mockReturnValue(true);
+
     // Inspect diff opens Changes panel on Turn 2
     const inspectBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-inspect-diff]');
     expect(inspectBtn).not.toBeNull();
@@ -371,41 +376,22 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(onOpenTurnDiff).toHaveBeenCalledWith("r-2", undefined);
     expect(document.querySelector('[data-checkpoint-rollback-dialog]')).toBeNull();
 
-    // Re-open and test "Copy to composer only" (no revert_checkpoint RPC)
-    await act(async () => {
-      editButtons[2]!.click();
-    });
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
-    });
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-checkpoint-copy-only]')).not.toBeNull();
-    });
-    const copyOnlyBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-copy-only]');
-    expect(copyOnlyBtn).not.toBeNull();
-    await act(async () => {
-      copyOnlyBtn!.click();
-    });
-    expect(onSetComposerDraft).toHaveBeenCalledWith("Add helper");
+    // Cancel the inline edit without copying to the current composer or restoring anything.
+    await act(async () => editButtons[2]!.click());
+    expect(container.querySelector<HTMLTextAreaElement>("[data-user-message-editor] textarea")?.value).toBe("Add helper");
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-user-message-cancel]")!.click());
+    expect(container.querySelector("[data-user-message-editor]")).toBeNull();
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
     expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "revert_checkpoint" }));
 
-    // Re-open and test "Restore files & edit"
-    await act(async () => {
-      editButtons[2]!.click();
-    });
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
-    });
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]')).not.toBeNull();
-    });
+    await openLegacyRestore(client, editButtons[2]!, "Add helper");
     const confirmBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]');
     expect(confirmBtn).not.toBeNull();
     expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id] ?? 0).toBe(0);
 
     await act(async () => {
       confirmBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1));
     });
 
     expect(commandSpy).toHaveBeenCalledWith({
@@ -415,7 +401,8 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
       restoreFiles: true,
     });
     expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1);
-    expect(onSetComposerDraft).toHaveBeenCalledTimes(2);
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
+    expect(container.querySelectorAll("[data-checkpoint-undo-banner]")).toHaveLength(1);
     // Consolidated Undo: NO duplicate Undo toast on rollback success!
     expect(toastSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({
@@ -428,7 +415,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(undoBtn).not.toBeNull();
     await act(async () => {
       undoBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(2));
     });
 
     const undoCall = commandSpy.mock.calls
@@ -460,8 +447,11 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     world.threads[durableCard.id] = { card: durableCard, lines: threeTurnLines("t-durable-undo") };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "conversationBranching").mockReturnValue(true);
+    vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(true);
 
-    // 1. Non-git folder (FakeHost returns not_repository) -> hides Edit from here buttons
+    // 1. Non-git folders still allow editing the prompt without a file restore.
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[nonGitCard.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -477,11 +467,14 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
-    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+    const edits = container.querySelectorAll<HTMLButtonElement>("[data-user-message-edit]");
+    expect(edits).toHaveLength(3);
+    await act(async () => edits[0]!.click());
+    expect(container.querySelector("[data-user-message-editor]")).not.toBeNull();
+    expect(container.querySelector("[data-restore-files-toggle], [data-restore-files-only], [data-copy-to-composer]")).toBeNull();
 
-    // 2. Remote thread -> hides Edit from here buttons without calling vcsDiff
+    // 2. Remote threads never offer local branch editing.
     const vcsDiffSpy = vi.spyOn(client, "vcsDiff");
     await act(async () => {
       root.render(
@@ -498,9 +491,8 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
-    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+    expect(container.querySelectorAll('[data-user-message-edit]').length).toBe(0);
     // No checkpoint-list fetch (vcsDiff without runId) for a remote thread; the changed-files
     // card's per-run stats (scope "turn" with a runId) are a separate feature.
     expect(vcsDiffSpy.mock.calls.filter(([input]) => input.runId === undefined)).toEqual([]);
@@ -533,7 +525,6 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
     const durableBanner = container.querySelector("[data-checkpoint-undo-banner]");
     expect(durableBanner).not.toBeNull();
@@ -617,13 +608,15 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(observedMaps[0]).toBe(initialMap);
   });
 
-  it("disables Fork & edit on Turn 0 (never calls fork_thread without runId), forks Turn 1 with explicit runId, and fetches fresh restoreSafety on dialog open (P1-2 + P2-3)", async () => {
+  it("disables Fork on Turn 0 (never calls fork_thread without runId), forks Turn 1 with explicit runId, and fetches fresh restoreSafety on dialog open (P1-2 + P2-3)", async () => {
     const world = demoWorld();
     const lines = threeTurnLines("t-turn0-safety");
     const card = makeCard("t-turn0-safety");
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "conversationBranching").mockReturnValue(true);
+    vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(true);
     const vcsDiffSpy = vi.spyOn(client, "vcsDiff").mockResolvedValue({
       scope: "turn",
       state: "ready",
@@ -638,6 +631,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     const commandSpy = vi.spyOn(client, "command");
     const onOpenThread = vi.fn();
 
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -653,32 +647,17 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
 
-    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    const editButtons = container.querySelectorAll<HTMLButtonElement>('[data-user-message-edit]');
     expect(editButtons.length).toBe(3);
 
-    // 1. Click Edit from here on FIRST user message (Turn 0) -> Fork & edit is aria-disabled,
-    // focus moves to the first enabled item (Edit & rewind when branching is supported, else Restore)
-    await act(async () => {
-      editButtons[0]!.click();
-    });
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]')).not.toBeNull();
-    });
-    const rewindTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="rewind"]');
-    const forkTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
-    const restoreTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]');
-    expect(forkTurn0?.getAttribute("aria-disabled")).toBe("true");
-    expect(forkTurn0?.textContent).toContain("Not available on the first message");
-    expect(document.activeElement).toBe(rewindTurn0 ?? restoreTurn0);
-
-    // Clicking disabled Fork & edit on Turn 0 MUST NOT invoke fork_thread!
-    await act(async () => {
-      forkTurn0?.click();
-      await Promise.resolve();
-    });
+    const firstFork = container.querySelector<HTMLButtonElement>("[data-user-message-fork]")!;
+    expect(firstFork.getAttribute("aria-disabled")).toBe("true");
+    await act(async () => firstFork.focus());
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Not available on the first message"));
+    await act(async () => firstFork.click());
+    expect(container.querySelector("[data-turn-fork-menu]")).toBeNull();
     expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread" }));
 
     // 2. External edits occur AFTER initial mount -> opening Restore dialog fetches fresh restoreSafety!
@@ -698,10 +677,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
         truncated: false,
       },
     });
-    await act(async () => {
-      restoreTurn0?.click();
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    await openLegacyRestore(client, editButtons[0]!, "Explain architecture");
     const toggle = document.querySelector<HTMLButtonElement>("[data-checkpoint-external-edits-toggle]");
     expect(toggle).not.toBeNull();
     expect(toggle?.getAttribute("aria-controls")).toBe("checkpoint-external-edits-list");
@@ -723,16 +699,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
 
-    // 3. Click Edit from here on User Message #2 (Turn 1) -> Fork & edit IS enabled and sends explicit runId: "r-1"
-    await act(async () => {
-      editButtons[1]!.click();
-    });
-    const forkTurn1 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
-    expect(forkTurn1?.getAttribute("aria-disabled")).toBeNull();
-    await act(async () => {
-      forkTurn1?.click();
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    await forkAt(1);
+    await vi.waitFor(() => expect(onOpenThread).toHaveBeenCalledTimes(1));
+    expect(getComposerDraft(composerDraftKeyForThread(onOpenThread.mock.calls[0]![0])).text).toBe("Refactor app.ts");
     expect(commandSpy).toHaveBeenCalledWith({
       type: "fork_thread",
       threadId: "t-turn0-safety",

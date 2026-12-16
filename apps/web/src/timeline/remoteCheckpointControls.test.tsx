@@ -74,11 +74,11 @@ function twoTurnLines(threadId: string): LogLine[] {
   const answer = (seq: number, at: string, runId: string, id: string, text: string) =>
     makeLine(seq, at, { type: "item.completed", runId, engineLocator: null, item: makeItem(threadId, runId, id, at, { type: "assistant_message", messageId: id, text, streaming: false }) });
   return [
-    makeLine(1, t0, { type: "input.accepted", inputId: "in-1", text: "First question", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(1, t0, { type: "input.accepted", inputId: "in-1", text: "First question", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(2, t0, { type: "run.started", runId: "r-1", inputIds: ["in-1"], generation: 1, engineRef: null }),
     answer(3, t1, "r-1", "asst-1", "First answer"),
     makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
-    makeLine(5, t2, { type: "input.accepted", inputId: "in-2", text: "Second question", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(5, t2, { type: "input.accepted", inputId: "in-2", text: "Second question", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(6, t2, { type: "run.started", runId: "r-2", inputIds: ["in-2"], generation: 1, engineRef: null }),
     answer(7, t3, "r-2", "asst-2", "Second answer"),
     makeLine(8, t3, { type: "run.finished", runId: "r-2", outcome: "completed" }),
@@ -132,6 +132,7 @@ describe("checkpoint controls on a thread on another machine", () => {
     const card = remoteCard("t-remote-ckpt");
     world.threads[card.id] = { card, lines: twoTurnLines(card.id) };
     const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "conversationBranching").mockReturnValue(true);
     vi.spyOn(client, "hasRemotePanelsCapability").mockReturnValue(flags.panels);
     vi.spyOn(client, "remoteThreadCommands").mockReturnValue(flags.commands);
     vi.spyOn(client, "remoteSideChatFork").mockReturnValue(flags.fork);
@@ -155,21 +156,22 @@ describe("checkpoint controls on a thread on another machine", () => {
   }
 
   const forkButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="Fork from this response"]');
-  const editFromHere = () => container.querySelectorAll('button[aria-label="Edit from here"]').length;
+  const editCount = () => container.querySelectorAll('[data-user-message-edit]').length;
 
   const checkpointListReads = (spy: { readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> } }) =>
     spy.mock.calls.filter(([input]) => (input as { runId?: string }).runId === undefined);
 
-  it("reads the turn list on the thread's machine and offers Edit from here when the host forwards checkpoints", async () => {
+  it("reads the turn list on the thread's machine but keeps in-thread Edit hidden when the host forwards checkpoints", async () => {
     const { key, vcsDiff } = await mount({ panels: true, commands: true, fork: false });
     expect(checkpointListReads(vcsDiff).map(([input]) => input)).toContainEqual(expect.objectContaining({ threadId: key, scope: "turn" }));
-    await vi.waitFor(() => expect(editFromHere()).toBeGreaterThan(0));
+    expect(container.querySelectorAll("[data-user-message-meta]")).toHaveLength(2);
+    expect(editCount()).toBe(0);
   });
 
   it("keeps checkpoint controls hidden when the host does not forward thread commands", async () => {
     const { vcsDiff } = await mount({ panels: true, commands: false, fork: false });
     expect(checkpointListReads(vcsDiff)).toEqual([]);
-    expect(editFromHere()).toBe(0);
+    expect(editCount()).toBe(0);
   });
 
   it("offers Fork from here in a new worktree and sends it for the thread's machine when the host forwards forks", async () => {

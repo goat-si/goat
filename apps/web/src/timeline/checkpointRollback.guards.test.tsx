@@ -2,9 +2,9 @@
 import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DeferredCheckpointRollbackDialog, DeferredEditFromHereMenu } from "./deferredRewindBranchDialog.ts";
+import { DeferredCheckpointRollbackDialog, DeferredUserMessageInlineEditor } from "./deferredRewindBranchDialog.ts";
 import { ThreadId } from "@goat2/contracts";
-import { setWebLocaleForTest } from "../i18n/index.ts";
+import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -110,7 +110,7 @@ function threeTurnLines(threadId: string): LogLine[] {
   const t5 = "2026-12-01T00:00:25.000Z";
   return [
     // Turn 1: no file edits (pure Q&A)
-    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(2, t0, { type: "run.started", runId: "r-1", inputIds: ["u-1"], generation: 1, engineRef: null }),
     makeLine(3, t1, {
       type: "item.completed",
@@ -125,7 +125,7 @@ function threeTurnLines(threadId: string): LogLine[] {
     }),
     makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
     // Turn 2: edits src/app.ts
-    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Refactor app.ts", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Refactor app.ts", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(6, t2, { type: "run.started", runId: "r-2", inputIds: ["u-2"], generation: 1, engineRef: null }),
     makeLine(7, t2, {
       type: "item.completed",
@@ -151,7 +151,7 @@ function threeTurnLines(threadId: string): LogLine[] {
     }),
     makeLine(9, t3, { type: "run.finished", runId: "r-2", outcome: "completed" }),
     // Turn 3: edits src/util.ts
-    makeLine(10, t4, { type: "input.accepted", inputId: "u-3", text: "Add helper", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(10, t4, { type: "input.accepted", inputId: "u-3", text: "Add helper", from: { kind: "user" }, mode: "followup" } as unknown as Parameters<typeof makeLine>[2]),
     makeLine(11, t4, { type: "run.started", runId: "r-3", inputIds: ["u-3"], generation: 1, engineRef: null }),
     makeLine(12, t5, {
       type: "item.completed",
@@ -170,7 +170,7 @@ function threeTurnLines(threadId: string): LogLine[] {
 
 describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved, load errors)", () => {
   beforeAll(async () => {
-    await Promise.all([DeferredEditFromHereMenu.preload(), DeferredCheckpointRollbackDialog.preload()]);
+    await Promise.all([DeferredUserMessageInlineEditor.preload(), DeferredCheckpointRollbackDialog.preload()]);
   });
 
   let container: HTMLDivElement;
@@ -283,6 +283,29 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     );
   });
 
+  function enableEditor(client: HostClient) {
+    vi.spyOn(client, "conversationBranching").mockReturnValue(true);
+    return vi.spyOn(client, "checkpointRestorePlan").mockReturnValue(true);
+  }
+
+  async function editMessage(index: number, prompt: string) {
+    const edit = container.querySelectorAll<HTMLButtonElement>("[data-user-message-edit]")[index]!;
+    expect(edit.disabled).toBe(false);
+    await act(async () => edit.click());
+    expect(container.querySelector<HTMLTextAreaElement>("[data-user-message-editor] textarea")?.value).toBe(prompt);
+  }
+
+  function expectTextOnly(status: "checking" | "error" | null) {
+    const editor = container.querySelector("[data-user-message-editor]")!;
+    expect(editor.querySelector("[data-user-message-editor-checkpoints]")?.getAttribute("data-user-message-editor-checkpoints") ?? null).toBe(status);
+    expect(editor.querySelector("[data-restore-files-toggle], [data-restore-files-only]")).toBeNull();
+    expect(editor.querySelector<HTMLButtonElement>("[data-user-message-resend]")?.disabled).toBe(false);
+  }
+
+  async function cancelEdit() {
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-user-message-cancel]")!.click());
+  }
+
   it("never resolves a >10-turn tail window Turn 41 to Turn 1 before vcsDiff loads, and resolves strictly to Turn 41 once loaded", async () => {
     const world = demoWorld();
     const card = makeCard("t-tail-rb");
@@ -297,7 +320,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
           inputId: `u-${turn}`,
           text: `Prompt ${turn}`,
           from: { kind: "user" },
-          mode: "steer",
+          mode: "followup",
         } as unknown as Parameters<typeof makeLine>[2]),
         makeLine(seq++, ts, { type: "run.started", runId, inputIds: [`u-${turn}`], generation: 1, engineRef: null }),
         makeLine(seq++, ts, {
@@ -317,6 +340,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    enableEditor(client);
     let resolveVcsDiff: ((value: Awaited<ReturnType<HostClient["vcsDiff"]>>) => void) | null = null;
     vi.spyOn(client, "vcsDiff").mockImplementation(
       () =>
@@ -348,13 +372,13 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
         await vi.advanceTimersByTimeAsync(30);
       });
 
-      // Before vcsDiff resolves: ZERO "Edit from here" buttons (cannot falsely map Turn 41 -> Turn 1 or Turn 0).
-      expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
-
+      // Text editing is immediately available. Never guess a checkpoint from the visible index.
+      expect(container.querySelectorAll("[data-user-message-edit]")).toHaveLength(12);
+      await editMessage(1, "Prompt 42");
+      expectTextOnly(null);
       await act(async () => { await vi.advanceTimersByTimeAsync(350); });
-      const loadingButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
-      expect(loadingButtons.length).toBeGreaterThan(0);
-      expect([...loadingButtons].every((button) => button.getAttribute("aria-disabled") === "true" && !button.disabled)).toBe(true);
+      expectTextOnly("checking");
+      await cancelEdit();
 
       // Resolve vcsDiff with real host turns 0 and 41..52.
       await act(async () => {
@@ -380,23 +404,28 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       vi.useRealTimers();
     }
 
-    // First visible turn (u-41) predates visible predecessor (Turn 40 is off-window), so only u-42..u-52 (11 buttons) map,
-    // and the first button (u-42) targets Turn 41 — NEVER Turn 1 or Turn 0.
-    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
-    expect(editButtons.length).toBe(11);
-    await act(async () => {
-      editButtons[0]!.click();
+    // Turn 40 is outside the window. Only u-42 through u-52 have a known predecessor.
+    await editMessage(0, "Prompt 41");
+    expectTextOnly(null);
+    await cancelEdit();
+    for (let index = 11; index >= 1; index--) {
+      await editMessage(index, "Prompt " + (41 + index));
+      expect(container.querySelector("[data-restore-files-toggle]")?.getAttribute("aria-checked")).toBe("false");
+      if (index > 1) await cancelEdit();
+    }
+    const restore = vi.spyOn(client, "checkpointRestore").mockResolvedValue({
+      status: "planned",
+      plan: { checkpointId: "turn:41", targetCommit: "abc", planHash: "plan-41", created: [], modified: [], deleted: [], unifiedDiff: "" },
     });
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
-    });
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-restore-files-only]")!.click());
+    expect(restore).toHaveBeenCalledWith({ threadId: card.id, checkpointId: "turn:41", dryRun: true });
     const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
     expect(dialog?.textContent).toContain("Roll back workspace to Turn 41");
     expect(dialog?.textContent).not.toContain("Turn 1");
     expect(dialog?.textContent).not.toContain("thread start");
   });
 
-  it("hides checkpoint Roll back and Edit from here on non-git workspaces, offers Copy to composer, and never triggers rollback", async () => {
+  it("offers text editing without file controls or a duplicate copy action on non-git workspaces", async () => {
     const world = demoWorld();
     const card = makeCard("t-nongit");
     const t0 = "2026-12-01T00:00:00.000Z";
@@ -419,10 +448,12 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     // FakeHost returns state: "not_repository" for vcs_diff by default (non-git workspace).
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    enableEditor(client);
     const commandSpy = vi.spyOn(client, "command");
     const diffSpy = vi.spyOn(client, "vcsDiff");
     const onSetComposerDraft = vi.fn();
 
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -440,30 +471,31 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
 
-    // Non-git workspace must hide "Edit from here" and show "Copy to composer" instead.
     expect(diffSpy).not.toHaveBeenCalled();
-    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
-    const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[data-copy-to-composer]');
-    expect(copyButtons.length).toBe(3);
-    expect(copyButtons[0]!.textContent).toBe("");
-    expect(copyButtons[0]!.querySelector("svg")).not.toBeNull();
-    const footer = copyButtons[0]!.closest(".focus-within\\:opacity-100");
+    expect(container.querySelector("[data-copy-to-composer]")).toBeNull();
+    const edits = container.querySelectorAll<HTMLButtonElement>("[data-user-message-edit]");
+    expect(edits).toHaveLength(3);
+    expect(edits[0]!.textContent).toBe("");
+    expect(edits[0]!.querySelector("svg")).not.toBeNull();
+    const footer = edits[0]!.closest(".focus-within\\:opacity-100");
     expect(footer?.className).toContain("group-hover:opacity-100");
     expect(footer?.className).toContain("pointer-coarse:opacity-100");
-    copyButtons[0]!.focus();
-    expect(document.activeElement).toBe(copyButtons[0]);
-
-    await act(async () => {
-      copyButtons[0]!.click();
-    });
-    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    expect(footer?.querySelector("[data-message-copy]")).not.toBeNull();
+    await act(async () => edits[0]!.focus());
+    expect(document.activeElement).toBe(edits[0]);
+    await editMessage(0, "Explain architecture");
+    expectTextOnly(null);
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
     expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "revert_checkpoint" }));
-    await act(async () => setWebLocaleForTest("ko"));
-    expect(container.querySelectorAll('button[aria-label="작성창에 복사"]').length).toBe(3);
-    await act(async () => setWebLocaleForTest(null));
+    await loadWebLocale("ko");
+    try {
+      await act(async () => setWebLocaleForTest("ko"));
+      expect(container.querySelectorAll('[data-user-message-edit][aria-label="수정"]')).toHaveLength(3);
+    } finally {
+      await act(async () => setWebLocaleForTest(null));
+    }
 
     // Checkpoint inspector must NOT render an active "Roll back" button on a non-git workspace.
     const projected = projectGoat2Lines(card.id, lines);
@@ -636,6 +668,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     const lines = threeTurnLines(card.id);
     world.threads[card.id] = { card, lines };
     const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    enableEditor(client);
     // Checkpoints load only for a thread whose card this client has: the delay below counts from its arrival.
     await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     vi.useFakeTimers();
@@ -647,14 +680,14 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       await act(async () => {
         root.render(createElement(HostProvider, { value: { client, now: () => new Date(), desktop: false, build: null }, children: createElement(V1I18n, { children: createElement(V1ThreadTimeline, { threadId: card.id, lines, streaming: {}, cwd: "/repo", onOpenThread: vi.fn() }) }) } as Parameters<typeof HostProvider>[0]));
       });
-      expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+      await editMessage(0, "Explain architecture");
+      expectTextOnly(null);
       await act(async () => { vi.advanceTimersByTime(200); });
-      expect(container.querySelector('button[aria-label="Edit from here"]')).toBeNull();
+      expectTextOnly(null);
       await act(async () => { vi.advanceTimersByTime(150); });
-      const edit = container.querySelector<HTMLButtonElement>('button[aria-label="Edit from here"]');
-      expect(edit?.getAttribute("aria-disabled")).toBe("true");
-      await act(async () => { edit?.click(); rejectRead(new Error("offline")); });
-      expect(container.querySelector('[data-edit-from-here-menu]')).toBeNull();
+      expectTextOnly("checking");
+      await act(async () => { rejectRead(new Error("offline")); });
+      expectTextOnly("error");
       expect(container.querySelector('[data-checkpoint-rollback-dialog]')).toBeNull();
       expect(container.querySelector('[data-checkpoint-load-error]')).not.toBeNull();
     } finally {
@@ -662,13 +695,14 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     }
   });
 
-  it("offers a fresh retry and disabled actions on a background load failure", async () => {
+  it("offers a fresh retry and text-only editing on a background load failure", async () => {
     const world = demoWorld();
     const card = makeCard("t-vcs-err");
     const lines = threeTurnLines(card.id);
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    enableEditor(client);
     const onSetComposerDraft = vi.fn();
     // Only the thread-level checkpoint load fails; the per-run changed-files read (scope turn + runId) mounts
     // deeper and may run first, so it must not consume the rejection meant for the thread load.
@@ -677,6 +711,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       input.runId === undefined ? Promise.reject(new Error("git checkpoint index unreadable")) : realVcsDiff(input),
     );
 
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -693,17 +728,15 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
 
     const errorBanner = container.querySelector('[data-checkpoint-load-error]');
     expect(errorBanner?.textContent).toContain("Checkpoints didn't load");
     expect(container.textContent).not.toContain("git checkpoint index unreadable");
-    expect(container.querySelector('button[aria-label="Edit from here"]')?.getAttribute("aria-disabled")).toBe("true");
-    const copy = container.querySelector<HTMLButtonElement>("[data-copy-to-composer]");
-    expect(copy).not.toBeNull();
-    await act(async () => { copy?.click(); });
-    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    await editMessage(0, "Explain architecture");
+    expectTextOnly("error");
+    expect(container.querySelector("[data-copy-to-composer]")).toBeNull();
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
     const attempts = vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined).length;
     await act(async () => {
       const retry = errorBanner?.querySelector("button") as HTMLButtonElement;
@@ -711,7 +744,9 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       retry.click();
     });
     expect(vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined)).toHaveLength(attempts);
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 250)); });
+    await act(async () => {
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1));
+    });
     expect(vi.mocked(client.vcsDiff).mock.calls.filter(([input]) => input.runId === undefined)).toHaveLength(attempts + 1);
   });
 
@@ -721,6 +756,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     const lines = threeTurnLines(card.id);
     world.threads[card.id] = { card, lines };
     const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    enableEditor(client);
     // The host read the thread's checkpoints; only the latest turn (r-3) has none (its baseline timed out).
     vi.spyOn(client, "vcsDiff").mockResolvedValue({
       scope: "turn",
@@ -746,8 +782,8 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(container.querySelector("[data-checkpoint-load-error]")).toBeNull();
     expect(container.textContent).not.toContain("Checkpoints didn't load");
     expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.turns.map((t) => t.turn)).toEqual([0, 1, 2]);
-    const edits = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]')];
-    expect(edits.some((button) => button.getAttribute("aria-disabled") !== "true")).toBe(true);
+    await editMessage(2, "Add helper");
+    expect(container.querySelector<HTMLButtonElement>("[data-restore-files-only]")?.disabled).toBe(false);
   });
 
   it("quietly retries a busy checkpoint read and restores rollback availability", async () => {
@@ -808,6 +844,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const plans = enableEditor(client);
     vi.spyOn(client, "vcsDiff").mockResolvedValue({
       scope: "turn",
       state: "ready",
@@ -826,6 +863,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-t0");
     const onSetComposerDraft = vi.fn();
 
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
     await act(async () => {
       root.render(
         createElement(HostProvider, {
@@ -842,18 +880,13 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
           }),
         } as Parameters<typeof HostProvider>[0]),
       );
-      await new Promise((r) => setTimeout(r, 30));
     });
 
-    // Click Edit from here on user message 1 (rolls back to Turn 0 = thread start).
-    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
-    expect(editButtons.length).toBe(3);
-    await act(async () => {
-      editButtons[0]!.click();
-    });
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
-    });
+    expect(container.querySelectorAll("[data-user-message-edit]")).toHaveLength(3);
+    await editMessage(0, "Explain architecture");
+    // If plan support disappears before confirmation, the dialog falls back to revert_checkpoint.
+    plans.mockReturnValue(false);
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-restore-files-only]")!.click());
 
     const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
     expect(dialog).not.toBeNull();
@@ -875,7 +908,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(confirmBtn).not.toBeNull();
     await act(async () => {
       confirmBtn!.click();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(toastSpy).toHaveBeenCalled());
     });
 
     expect(revertSpy).toHaveBeenCalledWith({
@@ -895,10 +928,10 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
     expect(container.querySelector("[data-checkpoint-undo-banner]")).toBeNull();
     expect(onSetComposerDraft).not.toHaveBeenCalled();
 
-    // 2. Retry succeeds against FakeHost: sends real revert_checkpoint for turn 0, bumps diffEpoch, sets composer, shows Undo.
+    // 2. Retry succeeds against FakeHost: sends real revert_checkpoint for turn 0, bumps diffEpoch, preserves the draft, shows Undo.
     await act(async () => {
       document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]")!.click();
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1));
     });
 
     expect(commandSpy).toHaveBeenLastCalledWith({
@@ -908,7 +941,7 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
       restoreFiles: true,
     });
     expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
-    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    expect(onSetComposerDraft).not.toHaveBeenCalled();
     expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1);
     const undoBanner = container.querySelector("[data-checkpoint-undo-banner]");
     expect(undoBanner?.textContent).toContain("Workspace restored to thread start.");
