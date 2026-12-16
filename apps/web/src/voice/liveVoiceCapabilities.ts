@@ -44,7 +44,7 @@ function notifyCapListeners(): void {
   const unavailable =
     capSnapshot.phase === "loaded" &&
     !capSnapshot.capabilities.transports.some((entry) => entry.available) &&
-    !liveV2Usable(capSnapshot.liveV2 ?? null);
+    !liveV2Usable(liveV2DescriptorOf(capSnapshot));
   setLiveVoiceNoTransportAvailable(unavailable);
   for (const listener of capListeners) listener();
 }
@@ -68,8 +68,13 @@ export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreSt
   return capSnapshot;
 }
 
-/** The v2 descriptor the store knows right now: the loaded one, or the last one while a refresh runs. */
+/**
+ * The v2 descriptor to act on right now: the loaded one, or the last one while a refresh runs. The rollout
+ * switch is read here, where the descriptor is used, so a descriptor that was loaded (or is still loading)
+ * while the switch was on cannot start a v2 session or offer a v2 connection once it is off.
+ */
 export function liveV2DescriptorOf(state: LiveVoiceCapabilitiesStoreState): LiveV2Capabilities | null {
+  if (!isLiveV2Enabled()) return null;
   if (state.phase === "loaded") return state.liveV2 ?? null;
   return state.phase === "loading" || state.phase === "error" ? (state.previousLiveV2 ?? null) : null;
 }
@@ -157,6 +162,7 @@ export async function awaitLiveVoiceCapabilities(): Promise<LiveVoiceCapabilitie
 export function resetLiveVoiceCapabilitiesForTest(): void {
   capSnapshot = { phase: "idle" };
   capRefreshInFlight = null;
+  pendingHostWork.clear();
   stopCapEndpointWatch?.();
   stopCapEndpointWatch = null;
   notifyCapListeners();
@@ -288,26 +294,61 @@ export function liveVoiceSessionsPath(protocol: 1 | 2): string {
 
 const LIVE_START_BUSY_RETRIES = 4;
 const LIVE_START_BUSY_RETRY_MS = 250;
+const LIVE_START_BUSY_WAIT_MS = 20_000;
 
 /**
- * POSTs a session start. The host keeps one microphone lock and takes it when a start arrives. Two things keep
- * a replaced start from blocking its successor. The request carries the attempt's abort signal: an attempt that
- * is replaced cancels its request, and the host drops a start whose request went away, with its lock. And a
- * start that follows a teardown of this page (retryBusy) asks again on 409 a few times, a second in all, while
- * it is still wanted: the host lets go of the lock a moment after the old session ends. Any other answer is
- * returned as it is.
+ * Start requests and stops this page is still waiting on. The host keeps one microphone lock: it takes it when a
+ * start arrives and lets go when that session has been stopped, which can take seconds (a provider bridge
+ * shuts down first). While one of these is pending, a refused start knows what it is waiting for.
+ */
+const pendingHostWork = new Set<Promise<unknown>>();
+function trackHostWork<T>(work: Promise<T>): Promise<T> {
+  pendingHostWork.add(work);
+  const done = () => {
+    pendingHostWork.delete(work);
+  };
+  work.then(done, done);
+  return work;
+}
+
+/** Resolves when the work has settled or the time is up, whichever comes first. */
+function settledWithin(work: readonly Promise<unknown>[], ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, Math.max(0, ms));
+    if (work.length > 0) {
+      void Promise.allSettled(work).then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    }
+  });
+}
+
+/**
+ * POSTs a session start. A start is never cancelled: a start the host already admitted must answer, so that
+ * its session can be stopped by id. When the host refuses a start as busy (409) while this page is still
+ * waiting on an earlier start or on a stop, that is the reason: the start waits for them (their own answers,
+ * not a guess at how long they take) and asks again, for as long as it is still wanted and within the bound.
+ * With nothing pending, a start that follows a teardown of this page (retryBusy) asks again a few times, a
+ * second in all, for the wire whose stop has no answer to wait for. Otherwise another capture holds the
+ * microphone and the refusal is returned as it is, like any other answer.
  */
 export async function postLiveVoiceStart(
   url: string,
   headers: Readonly<Record<string, string>>,
   body: string,
-  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean; readonly signal?: AbortSignal | undefined },
+  options: { readonly retryBusy: boolean; readonly isCurrent: () => boolean },
 ): Promise<Response> {
-  for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(url, { method: "POST", headers, body, ...(options.signal ? { signal: options.signal } : {}) });
-    if (response.status !== 409 || !options.retryBusy || attempt >= LIVE_START_BUSY_RETRIES || !options.isCurrent()) return response;
-    await new Promise((resolve) => setTimeout(resolve, LIVE_START_BUSY_RETRY_MS));
-    if (!options.isCurrent()) return response;
+  const deadline = Date.now() + LIVE_START_BUSY_WAIT_MS;
+  for (let blind = 0; ; ) {
+    const response = await trackHostWork(fetch(url, { method: "POST", headers, body }));
+    if (response.status !== 409 || !options.isCurrent()) return response;
+    const pending = [...pendingHostWork];
+    if (pending.length > 0) await settledWithin(pending, deadline - Date.now());
+    else if (!options.retryBusy || (blind += 1) > LIVE_START_BUSY_RETRIES) return response;
+    // Work that just answered may issue its stop only now: give it the moment it needs to be seen.
+    await settledWithin([], LIVE_START_BUSY_RETRY_MS);
+    if (!options.isCurrent() || Date.now() >= deadline) return response;
   }
 }
 
@@ -317,13 +358,20 @@ export async function postLiveVoiceStart(
  */
 export function postLiveVoiceStop(base: string, sessionId: string, protocol: 1 | 2): Promise<void> {
   if (protocol === 2) return Promise.resolve();
-  return fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
-    method: "POST",
-    headers: liveVoiceAuthHeaders(),
-  }).then(
-    () => undefined,
-    () => undefined, // The host also stops a session whose socket closes or never attaches.
+  return trackHostWork(
+    fetch(`${base}${liveVoiceSessionsPath(protocol)}/${encodeURIComponent(sessionId)}/stop`, {
+      method: "POST",
+      headers: liveVoiceAuthHeaders(),
+    }).then(
+      () => undefined,
+      () => undefined, // The host also stops a session whose socket closes or never attaches.
+    ),
   );
+}
+
+/** Counts work that lets go of a host session (the v2 attach-and-close) among what a refused start waits for. */
+export function trackLiveVoiceRelease(work: Promise<void>): Promise<void> {
+  return trackHostWork(work);
 }
 
 /** The HTTP form of "stop speaking", for a session whose event socket cannot carry it. Null when the host did not confirm. */

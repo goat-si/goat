@@ -43,6 +43,7 @@ import {
   fetchLiveVoiceWsAuthQuery,
   liveVoiceAuthHeaders,
   liveVoiceSessionsPath,
+  liveV2DescriptorOf,
   openLiveVoiceSocket,
   postLiveVoiceBargeIn,
   postLiveVoiceStart,
@@ -150,8 +151,6 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 /** When a host session was last let go; the host may hold its microphone for a moment longer. */
 let releasedAtMs = 0;
 const justReleased = () => Date.now() - releasedAtMs < 3_000;
-/** Cancels the start request of the attempt that is being replaced. */
-let startAbort: AbortController | null = null;
 
 /** Closes the panel of a failed or ended call. */
 export function dismissLiveVoiceError(): void {
@@ -236,7 +235,6 @@ function detachSessionMedia(): void {
   activeCapture?.cancel();
   activeCapture = null;
   activeByok = null;
-  startAbort?.abort();
   releasedAtMs = Date.now();
   if (activeSocket) {
     try {
@@ -664,7 +662,7 @@ async function connectV1(gen: number, base: string, input: StartLiveVoiceInput, 
       ...(transport === "byok_realtime" ? { byokProvider: "openai" as const } : {}),
       ...(initialItems.length > 0 ? { initialItems } : {}),
     };
-    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration, signal: startAbort?.signal });
+    const response = await postLiveVoiceStart(base + liveVoiceSessionsPath(1), liveVoiceAuthHeaders(), JSON.stringify(startBody), { retryBusy: justReleased(), isCurrent: () => gen === activeGeneration });
     if (gen !== activeGeneration) {
       if (response.ok) {
         const late = (await response.json().catch(() => null)) as { sessionId?: unknown } | null;
@@ -741,7 +739,6 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     channel: { dispatch: dispatchLiveTimeline, getTimeline: getLiveTimeline, now: liveTimelineNow, onEffect: handleV2Effect },
     onSocketClosed: () => handleSocketClosed(gen),
     retryBusy: justReleased(),
-    signal: startAbort?.signal,
     startCapture: (send, maxSeconds, limited) => startPcmCapture(gen, send, maxSeconds, limited),
     adopt: (session, pcm) => {
       activeSocket = session.socket;
@@ -766,14 +763,13 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
   const base = hostHttpBase();
   if (!base) return failLiveVoiceCall("host_offline", null);
   let transport: LiveVoiceTransportKind = "composable_pipeline";
-  startAbort = new AbortController();
   try {
     const prefs = readLiveVoicePreferences();
     const latest = await awaitLiveVoiceCapabilities();
     if (gen !== activeGeneration) return;
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
     // A target the v2 wire cannot name stays on v1.
-    const v2Transport = v2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? (latest.liveV2 ?? null) : null);
+    const v2Transport = v2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
     // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
     if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {

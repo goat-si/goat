@@ -19,7 +19,7 @@ import type {
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
 import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
-import { openLiveVoiceSocket, postLiveVoiceStart } from "./liveVoiceCapabilities.ts";
+import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
 import { causeFromHttpStatus, causeFromV2Status, isTerminalV2Status, LIVE_CAPTURE_LIMIT_SECONDS, LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import type { LiveVoiceUiSnapshot } from "./liveVoiceStore.ts";
@@ -586,8 +586,6 @@ export interface LiveV2SessionDeps {
   readonly onSocketClosed: () => void;
   /** A session of this call was released a moment ago: the host may still hold its microphone for it. */
   readonly retryBusy: boolean;
-  /** Aborted when the attempt is replaced, so the host drops a start that is still on its way. */
-  readonly signal?: AbortSignal | undefined;
 }
 
 export interface LiveV2Session {
@@ -630,7 +628,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   const raw: unknown = await response.json().catch(() => null);
   const started = parseLiveV2Started(raw, deps.transport);
   if (!deps.isCurrent()) {
-    if (started) void releaseLiveV2Session(deps, started.sessionId);
+    if (started) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
     return null;
   }
   if (!started) throw new LiveVoiceStartError("start_failed", "The host's Live v2 start answer is not valid.");
@@ -673,7 +671,7 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
     };
     return { started, socket, channel };
   } finally {
-    if (!attached) void releaseLiveV2Session(deps, started.sessionId);
+    if (!attached) void trackLiveVoiceRelease(releaseLiveV2Session(deps, started.sessionId));
   }
 }
 
