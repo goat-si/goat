@@ -134,7 +134,7 @@ impl Bridge {
             .map_err(|_| Code::HostOffline)?
             .map_err(|_| Code::HostOffline)?;
             match lines {
-                crate::store::ReadAfterBounded::Exceeded => {
+                goat2_host_store::ReadAfterBounded::Exceeded => {
                     // Isolate only the cursors that exceeded the budget. A
                     // large backlog must not stall newer sends on this call.
                     self.with_call(s, |c| {
@@ -142,7 +142,7 @@ impl Bridge {
                         Ok(())
                     })?;
                 }
-                crate::store::ReadAfterBounded::Lines(lines) => {
+                goat2_host_store::ReadAfterBounded::Lines(lines) => {
                     return self.with_call(s, |c| {
                         for line in &lines {
                             c.line(line)?;

@@ -8,7 +8,7 @@ speech service. The authenticated transport owns principal construction, media
 termination and disconnect. The adapter owns target validation, admission,
 one-use decisions and bounded observations. Unknown principals fail closed.
 
-- `server/live_actions/scope.rs` checks the principal and local target against
+- `crates/goat2-host-mcp-dispatch/src/live_actions/scope.rs` checks the principal and local target against
   host state on each operation. Drop senders and unapproved requests on switch
   or disconnect. Keep accepted inputs on their original threads.
 - `reads.rs` projects small summaries from host services. Move slow reads off
@@ -162,7 +162,7 @@ The transport uses the existing proposal control for read requests. PR 1's
 observation. It has no separate observe method. Screen and device actions
 stay on the confirmed worker path.
 
-- `server/live_actions.rs` checks the bound scope before parsing a goal.
+- `crates/goat2-host-mcp-dispatch/src/live_actions/mod.rs` checks the bound scope before parsing a goal.
   `reads.rs` matches an exact operation followed by optional whitespace and
   an argument, such as `thread.search build` or `workspace.read README.md`.
   The adapter reserves the event and read job together, returns an existing
@@ -194,3 +194,22 @@ The receipt now follows that input across an immediately adjacent requeue
 without a text edit. The integration suite passed all five tests, including
 cancelling one declined steer, completing another as the next turn, and
 refusing cancellation of an edited payload.
+
+## Relocation from 0cdc806f9b374582c5e1b1c3ff124aaa534486e3
+
+The old placement measured 17,174 lines in the host facade against a
+14,339-line limit. The coordinator assigned the adapter and its unit tests
+to `crates/goat2-host-mcp-dispatch/src/live_actions/`. The facade now calls
+`live_actions::port` and adds three lines to the base, measuring 14,317.
+No ceiling, wire type or runtime policy changed. The original host
+integration test remains at `crates/goat2-host/tests/live_action_bridge.rs`.
+
+The dispatch crate uses workspace dependencies for speech and live caller
+authority, peer card events, memory search, redaction and opaque IDs. The
+lockfile adds dependency edges only. Both the manifest check and the Cargo
+metadata check found zero layer violations across 67 crates.
+
+Run the relocated unit suite with
+`cargo test --locked -p goat2-host-mcp-dispatch --lib live_actions`.
+The host integration and MCP commands are unchanged. Final checks and
+the independent review are reported against the pushed head.

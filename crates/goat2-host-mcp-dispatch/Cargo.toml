@@ -38,6 +38,13 @@ goat2-host-core.workspace = true
 # Bot services the MCP effects call directly (layer 6; ADR host-core upward split, section 5).
 goat2-host-bot.workspace = true
 goat2-host-mcp.workspace = true
+# Live voice projections and authenticated host actions.
+goat2-host-speech.workspace = true
+goat2-host-mesh.workspace = true
+goat2-memory.workspace = true
+goat2-mesh.workspace = true
+goat2-secret-redaction.workspace = true
+uuid.workspace = true
 # repo.map: the process-wide repository map service and its cache.
 goat2-host-search.workspace = true
 async-trait.workspace = true
@@ -106,11 +113,9 @@ tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 reqwest.workspace = true
 axum.workspace = true
-uuid.workspace = true
 tracing-subscriber.workspace = true
 goat2-control.workspace = true
 goat2-engine-sdk.workspace = true
-goat2-memory.workspace = true
 goat2-host-peer.workspace = true
 goat2-host-forge.workspace = true
 tempfile.workspace = true

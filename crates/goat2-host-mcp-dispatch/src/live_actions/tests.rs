@@ -302,7 +302,7 @@ async fn a_revocable_caller_cannot_enter_an_unfenced_write() {
     p.subject = Id::new("phone:device").unwrap();
     let phones = b
         .host
-        .phones_or_init(|| Arc::new(crate::phones::Phones::in_memory()));
+        .phones_or_init(|| Arc::new(goat2_host_mesh::phones::Phones::in_memory()));
     phones.add_phone_for_test("device", "synthetic");
     let _connection = phones.connect("device", "synthetic").unwrap();
     let s = CallerAuthority::new(|| true)
@@ -631,7 +631,7 @@ async fn only_open_chat_tabs_owned_by_the_selected_bot_bind() {
 async fn synchronized_peer_cards_never_become_local_work() {
     let dir = tempfile::tempdir().unwrap();
     let (b, p, t) = bridge(dir.path()).await;
-    let links = crate::remote_links::RemoteLinks::new();
+    let links = goat2_host_mesh::remote_links::RemoteLinks::new();
     assert!(b.host.set_remote_links(links.clone()).is_ok());
     let mut card = b.target(&t).unwrap().0;
     card.id = ThreadId::new("remote-thread");
@@ -694,7 +694,7 @@ async fn phone_reads_require_live_transport_authority() {
     p.subject = Id::new("phone:paired").unwrap();
     let phones = b
         .host
-        .phones_or_init(|| Arc::new(crate::phones::Phones::in_memory()));
+        .phones_or_init(|| Arc::new(goat2_host_mesh::phones::Phones::in_memory()));
     phones.add_phone_for_test("paired", "synthetic");
     let _connection = phones.connect("paired", "synthetic").unwrap();
     assert_eq!(b.resolve(&p, 1, &t).await, Err(Code::NotAllowed));

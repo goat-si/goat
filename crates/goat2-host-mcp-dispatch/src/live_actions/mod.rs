@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use crate::api::WsHost;
 use crate::core::Host;
-use crate::speech::live_action::*;
 use goat2_contracts::{
     ClientFrame, ExpectedPoolOwner, InputMode, LiveV2Action as Action, LiveV2Activity as Activity,
     LiveV2Code as Code, LiveV2Features, LiveV2Id as Id, LiveV2Input as Input, LiveV2Link,
@@ -22,6 +21,7 @@ use goat2_contracts::{
     LiveV2WorkState as State, ThreadCard, ThreadId, ThreadKind,
 };
 use goat2_host_mesh::caller_authority::{self, CallerAuthority};
+use goat2_host_speech::live_action::*;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
@@ -44,8 +44,13 @@ fn short(s: &str) -> Option<LiveV2Text> {
     )
 }
 
+/// Build the Live action port for the host's shared speech service.
+pub fn port(host: Host) -> Arc<dyn LiveActionPort> {
+    Arc::new(Bridge::new(host))
+}
+
 #[derive(Clone)]
-pub(super) struct Bridge {
+struct Bridge {
     host: Host,
     calls: Arc<Mutex<HashMap<Id, Call>>>,
     reads: Arc<tokio::sync::Semaphore>,
@@ -118,7 +123,7 @@ impl Call {
 }
 
 impl Bridge {
-    pub(super) fn new(host: Host) -> Self {
+    fn new(host: Host) -> Self {
         Self {
             host,
             calls: Default::default(),
