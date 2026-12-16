@@ -1322,6 +1322,36 @@ mod live_port {
     }
 
     #[tokio::test]
+    async fn phone_live_account_grant_cannot_bind_a_paired_action_port() {
+        let server = phone_speech_server().await;
+        let port = Arc::new(TestPort::default());
+        assert!(server.speech.attach_live_action_port(port.clone()).is_ok());
+        let response = reqwest::Client::new()
+            .post(format!(
+                "http://{}/api/speech/live/v2/sessions",
+                server.addr
+            ))
+            .header("x-test-phone", "verified")
+            .json(&json!({
+                "targetRef": "thread:thr-mobile-live",
+                "media": {"kind":"openai_webrtc","offer":"v=0"}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        server.wait_for_teardown().await;
+        assert!(
+            !port
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "resolve")
+        );
+    }
+
+    #[tokio::test]
     async fn phone_live_authority_follows_spawned_proposals_and_revokes_on_read_loss() {
         use futures_util::StreamExt;
         use tokio_tungstenite::tungstenite::Message;

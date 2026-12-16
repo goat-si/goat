@@ -11,9 +11,9 @@ use super::ws::{Wire, client};
 use axum::extract::ws::Message;
 use goat2_contracts::{
     LiveV2ClientFrame as Control, LiveV2Code as Code, LiveV2Features, LiveV2Format, LiveV2Id as Id,
-    LiveV2Input, LiveV2Media, LiveV2Offer, LiveV2Op as Op, LiveV2ProviderEvent as ProviderEvent,
-    LiveV2Role as Role, LiveV2Start, LiveV2Started, LiveV2Transport as Transport, LiveV2Work,
-    LiveVoiceByokHandshake, LiveVoiceByokProvider,
+    LiveV2Input, LiveV2Media, LiveV2Observation, LiveV2Offer, LiveV2Op as Op,
+    LiveV2ProviderEvent as ProviderEvent, LiveV2Role as Role, LiveV2Start, LiveV2Started,
+    LiveV2Transport as Transport, LiveV2Work, LiveVoiceByokHandshake, LiveVoiceByokProvider,
 };
 use goat2_engine_codex::realtime::{
     CodexRealtimeBridge, CodexRealtimeStartRequest, ConversationTextRole,
@@ -855,6 +855,9 @@ impl Call {
         let handle = self.actions.spawn(async move {
             let result = async {
                 port.authorize(&scope, permission).await?;
+                if permission == LivePermission::Read {
+                    port.authorize(&scope, LivePermission::Propose).await?;
+                }
                 match request {
                     Request::Propose(_, goal) => {
                         port.propose(&scope, &event, &goal).await.map(Action::Work)
@@ -971,6 +974,14 @@ impl Request {
         match self {
             Self::Propose(target, _) if work && *target == scope.selected => {
                 Ok(LivePermission::Propose)
+            }
+            // Thread exploration uses the same envelope as dispatch. The
+            // bridge admits only explicit projections for read-only scopes.
+            Self::Propose(target, _)
+                if *target == scope.selected
+                    && features.observations.contains(&LiveV2Observation::Thread) =>
+            {
+                Ok(LivePermission::Read)
             }
             Self::Decide(..) if work => Ok(LivePermission::Decide),
             Self::Cancel(_) if work => Ok(LivePermission::Cancel),

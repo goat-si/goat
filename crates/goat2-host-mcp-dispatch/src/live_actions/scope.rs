@@ -150,6 +150,8 @@ impl Bridge {
 
     // The authenticated transport owns Noise proof and route permissions.
     // Pin the pairing too so reconnecting another device cannot inherit it.
+    // POST binds before WS attachment. Presence may belong to an unrelated
+    // socket, so use the call's retained authority for liveness in with_call.
     fn pairing(&self, p: &LivePrincipal) -> LiveResult<Option<String>> {
         if p.subject.as_str() == OWNER {
             return Ok(None);
@@ -164,7 +166,7 @@ impl Bridge {
         phones
             .rows()
             .into_iter()
-            .find(|row| row.id == id && row.connected)
+            .find(|row| row.id == id)
             .map(|row| Some(row.paired_at))
             .ok_or(Code::Revoked)
     }

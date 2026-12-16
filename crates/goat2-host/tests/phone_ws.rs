@@ -19,23 +19,18 @@ use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
 use goat2_host::ws::phone::{PHONE_MIN_PROTOCOL, PHONE_PROTOCOL, PHONE_WS_PATH, PhoneGate};
-use goat2_mesh::pen::{
-    DeliveryPin, PenChannel, ServiceKey, decode_key32, encode_key32, listen_deliveries,
-};
-use hmac::{Hmac, Mac as _};
+use goat2_mesh::pen::{DeliveryPin, PenChannel, ServiceKey, listen_deliveries};
+#[path = "support/pen_client.rs"]
+mod pen_client;
+use pen_client::{MESH_ID, PHONE_ID, PHONE_KEY, SELF_NODE_ID, pen_client_stream};
 use serde_json::{Value, json};
-use sha2::Sha256;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-const MESH_ID: &str = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
-const SELF_NODE_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
-const PHONE_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UNKNOWN_PHONE_ID: &str = "zzzzzzzzzzzzzzzzzzzzzzzzzz";
-const PHONE_KEY: &str = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
 const OTHER_KEY: &str = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
 const ENV_ID: &str = "mac-studio-env-1";
 const ENV_LABEL: &str = "Mac Studio";
@@ -205,52 +200,6 @@ async fn setup_harness_with_phones(
         peer_rx_probe,
         _tasks: vec![peer_probe_task, peer_server, phone_server, dispatch_task],
     }
-}
-
-/// Complete the real Pen 3-line delivery handshake for a `ServiceFrom::Client` stream.
-async fn pen_client_stream(
-    port: u16,
-    key: &ServiceKey,
-    phone_id: &str,
-    noise_pub: &str,
-) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let nd = [0x42u8; 32];
-    let line1 = format!("PENSVC/1 {}\n", encode_key32(&nd));
-    stream.write_all(line1.as_bytes()).await.unwrap();
-
-    let mut reader = BufReader::new(stream);
-    let mut line2 = String::new();
-    reader.read_line(&mut line2).await.unwrap();
-    let mut parts = line2.trim_end_matches('\n').split(' ');
-    let ng_str = parts.next().expect("ng");
-    let a_str = parts.next().expect("A");
-    let ng = decode_key32(ng_str).expect("valid ng");
-    let a_got = decode_key32(a_str).expect("valid A");
-
-    // Verify program's line 2 MAC (bidirectional proof of K).
-    let mut mac_a = <Hmac<Sha256>>::new_from_slice(key.bytes()).unwrap();
-    mac_a.update(format!("{}-svc/1 {SERVICE}", PenChannel::Release.proto()).as_bytes());
-    mac_a.update(&nd);
-    mac_a.update(&ng);
-    mac_a
-        .verify_slice(&a_got)
-        .expect("program line 2 MAC must verify");
-
-    let j = format!(
-        r#"{{"v":1,"mesh":"{MESH_ID}","self":"{SELF_NODE_ID}","client":{{"id":"{phone_id}","noisePub":"{noise_pub}"}},"stream":"{SERVICE}"}}"#
-    );
-    let mut mac_b = <Hmac<Sha256>>::new_from_slice(key.bytes()).unwrap();
-    mac_b.update(format!("{}-svc/1 pen", PenChannel::Release.proto()).as_bytes());
-    mac_b.update(&nd);
-    mac_b.update(&ng);
-    mac_b.update(j.as_bytes());
-    let b: [u8; 32] = mac_b.finalize().into_bytes().into();
-    let line3 = format!("{j} {}\n", encode_key32(&b));
-
-    let mut stream = reader.into_inner();
-    stream.write_all(line3.as_bytes()).await.unwrap();
-    stream
 }
 
 async fn dial_phone_ws(

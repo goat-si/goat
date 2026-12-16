@@ -87,7 +87,12 @@ impl PhoneLivePort {
         let active = Arc::new(AtomicBool::new(true));
         let live = active.clone();
         let authority = CallerAuthority::new(move || {
-            live.load(Ordering::Acquire) && !gate.is_closed() && live_allowed(&phones, &delivery)
+            // Only a listed Noise identity can supply the phone pairing
+            // used by the action bridge. Account grants are not pairings.
+            matches!(delivery.as_ref(), PhoneDeliveryClient::Client(c) if !c.account_verified)
+                && live.load(Ordering::Acquire)
+                && !gate.is_closed()
+                && live_allowed(&phones, &delivery)
         });
         Self {
             port,

@@ -1136,3 +1136,43 @@ async fn seam_accepts_peer_hosts_and_denies_unqualified_hosts() {
         }
     }
 }
+
+#[tokio::test]
+async fn read_only_proposals_require_thread_observation_and_live_read_authority() {
+    use super::{Request, id};
+    let port = Arc::new(TestPort::default());
+    let mut call = test_call(LiveV2Transport::OpenaiWebrtc, port.clone()).await;
+    call.features.work_scopes.clear();
+    let proposal = || {
+        Request::Propose(
+            id("thread:a").unwrap(),
+            LiveV2Input::new("thread.list").unwrap(),
+        )
+    };
+    for observation in [LiveV2Observation::Browser, LiveV2Observation::Screen] {
+        call.features.observations = vec![observation];
+        assert_eq!(
+            call.action(id("event").unwrap(), None, proposal()),
+            Err(LiveV2Code::NotAllowed)
+        );
+    }
+    call.features.observations = vec![LiveV2Observation::Thread];
+    for request in [
+        Request::Propose(
+            id("thread:b").unwrap(),
+            LiveV2Input::new("thread.list").unwrap(),
+        ),
+        Request::Decide(id("r").unwrap(), true),
+        Request::Cancel(id("job").unwrap()),
+    ] {
+        assert_eq!(
+            call.action(id("event").unwrap(), None, request),
+            Err(LiveV2Code::NotAllowed)
+        );
+    }
+    // TestPort allows Propose but refuses Read.
+    call.action(id("read").unwrap(), None, proposal()).unwrap();
+    let done = call.actions.join_next().await.unwrap().unwrap();
+    assert_eq!(call.complete(done), Err(LiveV2Code::NotAllowed));
+    assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+}
