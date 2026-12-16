@@ -99,7 +99,12 @@ pub(super) fn available() -> bool {
     configuration().is_some()
 }
 
-fn setup(req: &LiveV2Start, model: &str, tools: bool) -> Result<Value> {
+fn setup(
+    req: &LiveV2Start,
+    model: &str,
+    tools: bool,
+    instructions: Option<String>,
+) -> Result<Value> {
     if !matches!(&req.media, LiveV2Offer::GeminiPcm {sample_rate_hz, ..} if sample_rate_hz.get() == 16000)
     {
         return Err(Code::InvalidFrame);
@@ -116,6 +121,9 @@ fn setup(req: &LiveV2Start, model: &str, tools: bool) -> Result<Value> {
         "generationConfig": {"responseModalities":["AUDIO"]},
         "inputAudioTranscription": {}, "outputAudioTranscription": {}
     });
+    if let Some(text) = instructions {
+        setup["systemInstruction"] = json!({"parts":[{"text":text}]});
+    }
     if let Some(voice) = &req.voice {
         let voice = voice.as_str();
         if voice.len() > 64
@@ -186,9 +194,13 @@ fn valid_upgrade(status: StatusCode, headers: &reqwest::header::HeaderMap, nonce
         && !headers.contains_key("sec-websocket-extensions")
 }
 
-pub(super) async fn connect(req: &LiveV2Start, tools: bool) -> Result<Gemini> {
+pub(super) async fn connect(
+    req: &LiveV2Start,
+    tools: bool,
+    instructions: Option<String>,
+) -> Result<Gemini> {
     let (key, model) = configuration().ok_or(Code::TransportUnavailable)?;
-    let setup = setup(req, &model, tools)?;
+    let setup = setup(req, &model, tools, instructions)?;
     timeout(SETUP_TIMEOUT, async {
         let client = Client::builder()
             .https_only(true)

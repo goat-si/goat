@@ -72,19 +72,51 @@ pub type LiveResult<T> = Result<T, LiveV2Code>;
 
 /// Producers must stop on receiver drop. On revocation invalidate the binding,
 /// close the sender and discard queued data before forwarding any more events.
-pub struct LiveSubscription(mpsc::Receiver<LiveUpdate>);
+pub struct LiveSubscription {
+    updates: mpsc::Receiver<LiveUpdate>,
+    context: Option<futures_util::future::BoxFuture<'static, LiveResult<Vec<LiveContextItem>>>>,
+}
+
+/// Redacted, server-selected history. Only conversational roles are representable.
+pub struct LiveContextItem {
+    pub role: goat2_contracts::LiveV2Role,
+    pub text: String,
+}
 
 impl LiveSubscription {
     pub fn channel() -> (mpsc::Sender<LiveUpdate>, Self) {
         let (tx, rx) = mpsc::channel(32);
-        (tx, Self(rx))
+        (
+            tx,
+            Self {
+                updates: rx,
+                context: None,
+            },
+        )
+    }
+
+    /// Keep the read attached to the authorized subscription, including through
+    /// transport wrappers. No history is read for STT or on a scope change.
+    pub fn with_initial_context(
+        mut self,
+        read: impl Future<Output = LiveResult<Vec<LiveContextItem>>> + Send + 'static,
+    ) -> Self {
+        self.context = Some(Box::pin(read));
+        self
+    }
+
+    pub async fn initial_context(&mut self) -> LiveResult<Vec<LiveContextItem>> {
+        match self.context.take() {
+            Some(read) => read.await,
+            None => Ok(Vec::new()),
+        }
     }
 
     pub async fn recv(&mut self) -> Option<LiveUpdate> {
-        let update = self.0.recv().await?;
+        let update = self.updates.recv().await?;
         // A closed mpsc receiver otherwise drains pending observations even
         // after its owner has revoked the connection and dropped the sender.
-        if self.0.is_closed() {
+        if self.updates.is_closed() {
             return None;
         }
         Some(update)

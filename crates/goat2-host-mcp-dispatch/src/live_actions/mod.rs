@@ -1,5 +1,6 @@
 //! The transport authenticates a principal. Only a reviewed message can enter
 //! the normal UI command path. Live itself never owns an engine or tool grant.
+mod context;
 mod dispatch;
 mod notices;
 mod reads;
@@ -195,7 +196,13 @@ impl LiveActionPort for Bridge {
         self.cancel_job(s, event, job).await
     }
     async fn subscribe(&self, s: &LiveScope) -> LiveResult<LiveSubscription> {
-        self.listen(s)
+        let subscription = self.listen(s)?;
+        if s.revision != 1 {
+            return Ok(subscription);
+        }
+        let bridge = self.clone();
+        let scope = s.clone();
+        Ok(subscription.with_initial_context(async move { bridge.initial_context(&scope).await }))
     }
     async fn disconnect(&self, p: &LivePrincipal) {
         self.release(p)

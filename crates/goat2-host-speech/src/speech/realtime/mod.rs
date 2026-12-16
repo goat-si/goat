@@ -648,6 +648,7 @@ impl LiveVoiceManager {
                         model: req.model.clone(),
                         voice: req.voice.clone(),
                         sdp_offer: req.sdp_offer.clone(),
+                        instructions: None,
                     })
                     .await
                     .map_err(|err| match err {

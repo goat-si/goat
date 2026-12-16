@@ -176,7 +176,7 @@ impl Bridge {
         p: &LivePrincipal,
         revision: u32,
         target: &Id,
-    ) -> LiveResult<(LiveScope, Binding)> {
+    ) -> LiveResult<(LiveScope, Binding, ThreadCard)> {
         let (card, kind, binding) = self.target(target)?;
         // The loopback instance is fixed even while mesh identity initializes.
         let host = card
@@ -189,13 +189,13 @@ impl Bridge {
             selected: target.clone(),
             target: Id::new(card.id.as_str()).ok_or(Code::Limit)?,
             host: Id::new(host).ok_or(Code::Limit)?,
-            project: match card.project_id {
+            project: match &card.project_id {
                 Some(id) => Some(Id::new(id.as_str()).ok_or(Code::Limit)?),
                 None => None,
             },
             kind,
         };
-        Ok((scope, binding))
+        Ok((scope, binding, card))
     }
 
     pub(super) fn bind(
@@ -251,7 +251,7 @@ impl Bridge {
             return Err(Code::Overloaded);
         }
         let pairing = pairing?;
-        let (scope, binding) = self.lookup(p, revision, target)?;
+        let (scope, binding, _) = self.lookup(p, revision, target)?;
         calls.insert(
             p.session.clone(),
             Call {
@@ -275,6 +275,15 @@ impl Bridge {
         s: &LiveScope,
         f: impl FnOnce(&mut Call) -> LiveResult<T>,
     ) -> LiveResult<T> {
+        self.with_card(s, |call, _| f(call))
+    }
+
+    // Use the same card we validated. A second lookup could follow a bot tab switch.
+    pub(super) fn with_card<T>(
+        &self,
+        s: &LiveScope,
+        f: impl FnOnce(&mut Call, ThreadCard) -> LiveResult<T>,
+    ) -> LiveResult<T> {
         let mut calls = self.calls.lock().map_err(|_| Code::HostOffline)?;
         let key = &s.principal.session;
         let c = calls.get_mut(key).ok_or(Code::Revoked)?;
@@ -286,14 +295,17 @@ impl Bridge {
             || !allowed(&c.authority)
             || (s.principal.subject.as_str() != OWNER && c.authority.is_none())
             || self.pairing(&s.principal).ok().as_ref() != Some(&c.pairing)
-            || !self
-                .lookup(&s.principal, s.revision, &s.selected)
-                .is_ok_and(|(scope, b)| scope == *s && b == c.binding)
         {
             calls.remove(key);
             return Err(Code::Revoked);
         }
-        f(c)
+        match self.lookup(&s.principal, s.revision, &s.selected) {
+            Ok((scope, binding, card)) if scope == *s && binding == c.binding => f(c, card),
+            _ => {
+                calls.remove(key);
+                Err(Code::Revoked)
+            }
+        }
     }
     pub(super) fn release(&self, p: &LivePrincipal) {
         if let Ok(mut calls) = self.calls.lock() {

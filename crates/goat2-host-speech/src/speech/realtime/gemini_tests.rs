@@ -104,7 +104,11 @@ fn explicit_live_model_is_pinned_and_only_current_scope_work_can_be_declared() {
         Some(MODEL)
     );
     let mut req = request();
-    let payload = setup(&req, MODEL, false).unwrap();
+    let payload = setup(&req, MODEL, false, Some("framed history".into())).unwrap();
+    assert_eq!(
+        payload["setup"]["systemInstruction"]["parts"][0]["text"],
+        "framed history"
+    );
     let body = &payload["setup"];
     assert_eq!(body["model"], "models/gemini-3.1-flash-live-preview");
     assert_eq!(
@@ -120,8 +124,8 @@ fn explicit_live_model_is_pinned_and_only_current_scope_work_can_be_declared() {
     assert!(body.get("tools").is_none());
     assert!(!payload.to_string().contains("local-target"));
     req.model = LiveV2Id::new("gemini-4-live");
-    assert_eq!(setup(&req, MODEL, true), Err(Code::NotAllowed));
-    let payload = setup(&req, "gemini-4-live", true).unwrap();
+    assert_eq!(setup(&req, MODEL, true, None), Err(Code::NotAllowed));
+    let payload = setup(&req, "gemini-4-live", true, None).unwrap();
     let declarations = &payload["setup"]["tools"][0]["functionDeclarations"];
     assert_eq!(declarations.as_array().unwrap().len(), 1);
     assert_eq!(declarations[0]["name"], "request_work");
@@ -132,12 +136,12 @@ fn explicit_live_model_is_pinned_and_only_current_scope_work_can_be_declared() {
     );
     req.model = LiveV2Id::new(MODEL);
     assert!(
-        setup(&req, MODEL, true).unwrap()["setup"]["tools"][0]["functionDeclarations"][0]
+        setup(&req, MODEL, true, None).unwrap()["setup"]["tools"][0]["functionDeclarations"][0]
             .get("behavior")
             .is_none()
     );
     req.voice = LiveV2Id::new("bad/voice");
-    assert_eq!(setup(&req, MODEL, false), Err(Code::InvalidFrame));
+    assert_eq!(setup(&req, MODEL, false, None), Err(Code::InvalidFrame));
 }
 
 fn receive(state: &mut State, tx: &mpsc::Sender<Event>, frame: Value, tools: bool) -> Result<()> {
@@ -335,7 +339,7 @@ async fn next(peer: &mut WebSocketStream<DuplexStream>) -> Value {
 #[tokio::test]
 async fn setup_rejects_content_before_ack() {
     let (socket, mut peer) = sockets().await;
-    let setup = setup(&request(), MODEL, false).unwrap();
+    let setup = setup(&request(), MODEL, false, None).unwrap();
     peer.send(Message::text(r#"{"serverContent":{"turnComplete":true}}"#))
         .await
         .unwrap();
@@ -383,7 +387,7 @@ async fn duplex_live_session_streams_pcm_text_and_one_transcript_per_generation(
     let (cmd_tx, cmd_rx) = mpsc::channel(1);
     let (events, mut rx) = mpsc::channel(8);
     let provider = async {
-        let live = Gemini::start(socket, setup(&request(), MODEL, false)?, false).await?;
+        let live = Gemini::start(socket, setup(&request(), MODEL, false, None)?, false).await?;
         live.run(audio_rx, cmd_rx, events).await
     };
     let scenario = async {
@@ -470,7 +474,7 @@ fn review_output_tail_after_generation_complete_precedes_final() {
 
 #[test]
 fn read_paths_are_explicit_proposals_without_new_wire_commands() {
-    let setup = setup(&request(), MODEL, true).unwrap();
+    let setup = setup(&request(), MODEL, true, None).unwrap();
     let declaration = &setup["setup"]["tools"][0]["functionDeclarations"][0];
     let description = declaration["description"].as_str().unwrap();
     let mut state = State::default();

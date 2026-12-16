@@ -17,7 +17,7 @@ use goat2_contracts::{
 };
 use goat2_engine_codex::realtime::{
     CodexRealtimeBridge, CodexRealtimeStartRequest, ConversationTextRole,
-    DEFAULT_SDP_HANDSHAKE_TIMEOUT, RealtimeNotification,
+    DEFAULT_SDP_HANDSHAKE_TIMEOUT, RealtimeNotification, ThreadRealtimeInitialItem,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -39,6 +39,9 @@ use crate::speech::{
     AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechService, SpeechSessionConfig,
 };
 
+mod startup;
+use startup::{instructions, text, transport};
+
 pub const CAPABILITIES_PATH: &str = "/api/speech/live/v2/capabilities";
 pub const SESSIONS_PATH: &str = "/api/speech/live/v2/sessions";
 pub const WS_PATH: &str = "/ws/speech/live/v2/{session_id}";
@@ -59,22 +62,6 @@ fn id(s: impl Into<String>) -> LiveResult<Id> {
 }
 fn unique() -> LiveResult<Id> {
     id(Uuid::new_v4().simple().to_string())
-}
-
-fn transport(req: &LiveV2Start) -> LiveResult<Transport> {
-    match &req.media {
-        LiveV2Offer::CodexWebrtc { .. } => Ok(Transport::CodexWebrtc),
-        LiveV2Offer::OpenaiWebrtc { .. } => Ok(Transport::OpenaiWebrtc),
-        LiveV2Offer::GeminiPcm { sample_rate_hz, .. } if sample_rate_hz.get() == 16000 => {
-            Ok(Transport::GeminiPcm)
-        }
-        LiveV2Offer::LocalStt { sample_rate_hz, .. }
-            if (8000..=48000).contains(&sample_rate_hz.get()) =>
-        {
-            Ok(Transport::LocalStt)
-        }
-        _ => Err(Code::InvalidFrame),
-    }
 }
 
 struct Binding {
@@ -151,10 +138,6 @@ struct Media {
     workers: JoinSet<LiveResult<()>>,
 }
 
-fn text(value: &Option<Id>) -> Option<String> {
-    value.as_ref().map(|v| v.as_str().to_owned())
-}
-
 impl Media {
     async fn open(
         &mut self,
@@ -162,6 +145,7 @@ impl Media {
         req: &LiveV2Start,
         session: &Id,
         features: &LiveV2Features,
+        initial_items: Vec<ThreadRealtimeInitialItem>,
         stop: watch::Receiver<bool>,
     ) -> LiveResult<LiveV2Media> {
         let manager = service.live_voice();
@@ -179,7 +163,7 @@ impl Media {
                         model: text(&req.model),
                         prompt: Some(super::COORDINATOR_CONTEXT_PROMPT.to_owned()),
                         voice_session_id: session.as_str().to_owned(),
-                        initial_items: vec![],
+                        initial_items,
                         client_version: env!("CARGO_PKG_VERSION").to_owned(),
                         sdp_timeout: DEFAULT_SDP_HANDSHAKE_TIMEOUT,
                     })
@@ -201,6 +185,7 @@ impl Media {
                 let LiveVoiceByokHandshake::WebrtcSdp { sdp_answer } = broker
                     .negotiate(ByokSessionRequest {
                         provider: LiveVoiceByokProvider::Openai,
+                        instructions: instructions(&initial_items),
                         model: text(&req.model),
                         voice: text(&req.voice),
                         sdp_offer: Some(offer.as_str().to_owned()),
@@ -213,7 +198,12 @@ impl Media {
                 })
             }
             LiveV2Offer::GeminiPcm { .. } => {
-                let live = gemini::connect(req, !features.work_scopes.is_empty()).await?;
+                let live = gemini::connect(
+                    req,
+                    !features.work_scopes.is_empty(),
+                    instructions(&initial_items),
+                )
+                .await?;
                 let (tx, rx) = mpsc::channel(MEDIA_QUEUE);
                 let (commands, cmd_rx) = mpsc::channel(16);
                 let (events, ev_rx) = mpsc::channel(MEDIA_QUEUE);
@@ -306,17 +296,25 @@ pub(super) async fn start(
         port,
         principal: principal.clone(),
     };
-    let binding = match &lease.port {
+    let mut binding = match &lease.port {
         Some(port) => Some(resolve(port, &principal, 1, &req.target_ref, kind).await?),
         None => None,
     };
+    let items = startup::history(kind, lease.port.as_ref(), binding.as_mut()).await?;
     let mut features = binding
         .as_ref()
         .map_or_else(inactive, |b| b.features.clone());
     let (stop, stop_rx) = watch::channel(false);
     let mut media = Media::default();
     let answer = media
-        .open(service.clone(), &req, &session, &features, stop_rx.clone())
+        .open(
+            service.clone(),
+            &req,
+            &session,
+            &features,
+            items,
+            stop_rx.clone(),
+        )
         .await?;
     if kind == Transport::CodexWebrtc && media.bridge.is_none() {
         features.can_type = false;

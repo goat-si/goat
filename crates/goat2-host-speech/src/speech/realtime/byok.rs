@@ -27,6 +27,7 @@ pub struct ByokSessionRequest {
     pub model: Option<String>,
     pub voice: Option<String>,
     pub sdp_offer: Option<String>,
+    pub instructions: Option<String>,
 }
 
 /// Errors produced by [`ByokRealtimeBroker`].
@@ -101,10 +102,14 @@ fn openai_calls_multipart(
     sdp_offer: &str,
     model: &str,
     voice: Option<&str>,
+    instructions: Option<&str>,
 ) -> Vec<u8> {
     let mut session = json!({ "type": "realtime", "model": model });
     if let Some(voice) = voice {
         session["audio"] = json!({ "output": { "voice": voice } });
+    }
+    if let Some(instructions) = instructions {
+        session["instructions"] = json!(instructions);
     }
     let mut body = String::new();
     body.push_str(&format!(
@@ -126,6 +131,7 @@ impl HttpByokRealtimeBroker {
         model: &str,
         voice: Option<&str>,
         sdp_offer: &str,
+        instructions: Option<&str>,
     ) -> Result<LiveVoiceByokHandshake, ByokRealtimeError> {
         let boundary = format!("goat-live-voice-{}", uuid::Uuid::new_v4().simple());
         let resp = self
@@ -137,7 +143,13 @@ impl HttpByokRealtimeBroker {
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
             )
-            .body(openai_calls_multipart(&boundary, sdp_offer, model, voice))
+            .body(openai_calls_multipart(
+                &boundary,
+                sdp_offer,
+                model,
+                voice,
+                instructions,
+            ))
             .send()
             .await
             .map_err(|_| {
@@ -195,7 +207,8 @@ impl ByokRealtimeBroker for HttpByokRealtimeBroker {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .ok_or(ByokRealtimeError::MissingSdpOffer)?;
-        self.negotiate_openai(&key, model, voice, sdp).await
+        self.negotiate_openai(&key, model, voice, sdp, request.instructions.as_deref())
+            .await
     }
 }
 
@@ -222,6 +235,7 @@ mod tests {
             "v=0\r\na=offer\r\n",
             "gpt-realtime",
             Some("marin"),
+            Some("framed context"),
         ))
         .expect("utf8");
         assert!(body.starts_with("--b0\r\nContent-Disposition: form-data; name=\"sdp\"\r\n"));
@@ -237,12 +251,19 @@ mod tests {
             serde_json::from_str(&body[session_start..session_end]).expect("session json");
         assert_eq!(
             session,
-            json!({ "type": "realtime", "model": "gpt-realtime", "audio": { "output": { "voice": "marin" } } })
+            json!({ "type": "realtime", "instructions":"framed context", "model": "gpt-realtime", "audio": { "output": { "voice": "marin" } } })
         );
         assert!(!body.contains("sk-"));
 
-        let no_voice = String::from_utf8(openai_calls_multipart("b1", "v=0", "gpt-realtime", None))
-            .expect("utf8");
+        let no_voice = String::from_utf8(openai_calls_multipart(
+            "b1",
+            "v=0",
+            "gpt-realtime",
+            None,
+            None,
+        ))
+        .expect("utf8");
         assert!(!no_voice.contains("\"audio\""));
+        assert!(!no_voice.contains("instructions"));
     }
 }
