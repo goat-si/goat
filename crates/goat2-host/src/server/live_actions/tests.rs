@@ -18,7 +18,8 @@ async fn bridge(dir: &std::path::Path) -> (Bridge, LivePrincipal, Id) {
 
 async fn with_engine(dir: &std::path::Path, fake: FakeEngine) -> (Bridge, LivePrincipal, Id) {
     let (store, _) = LaneAStore::open(dir).unwrap();
-    let options = HostOptions::new(dir.into(), 1, "test".into(), dir.display().to_string());
+    let mut options = HostOptions::new(dir.into(), 1, "test".into(), dir.display().to_string());
+    options.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     let host = Host::open(
         options,
         Arc::new(store),
@@ -34,12 +35,16 @@ async fn with_engine(dir: &std::path::Path, fake: FakeEngine) -> (Bridge, LivePr
     .unwrap();
     let thread = host.command(cmd).await.unwrap().thread_id.unwrap();
     let p = LivePrincipal {
-        subject: Id::new("loopback").unwrap(),
+        subject: Id::new("local:owner").unwrap(),
         session: fresh(),
-        connection: fresh(),
-        epoch: fresh(),
+        connection: Id::new(format!("conn:{}", Uuid::new_v4())).unwrap(),
+        epoch: Id::new("1").unwrap(),
     };
-    (Bridge::new(host), p, Id::new(thread.as_str()).unwrap())
+    (
+        Bridge::new(host),
+        p,
+        Id::new(format!("thread:{}", thread.as_str())).unwrap(),
+    )
 }
 
 #[test]
@@ -60,7 +65,7 @@ async fn live_authority_revokes_queued_work_and_proposals() {
     let (b, mut p, t) = bridge(dir.path()).await;
     p.subject = Id::new("phone:example").unwrap();
     assert_eq!(b.resolve(&p, 1, &t).await, Err(Code::NotAllowed));
-    p.subject = Id::new("loopback").unwrap();
+    p.subject = Id::new("local:owner").unwrap();
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
     let authority = CallerAuthority::new(move || flag.load(Ordering::Acquire));
@@ -254,7 +259,7 @@ async fn confirmation_is_not_transferable_or_reusable() {
     assert_eq!(
         b.host
             .store()
-            .read_after(&ThreadId::new(t.as_str()), 0)
+            .read_after(&ThreadId::new(s.target.as_str()), 0)
             .unwrap()
             .iter()
             .filter(|l| matches!(l.event, goat2_contracts::LogEvent::InputAccepted(_)))
@@ -295,16 +300,27 @@ async fn a_revocable_caller_cannot_enter_an_unfenced_write() {
     let dir = tempfile::tempdir().unwrap();
     let (b, mut p, t) = bridge(dir.path()).await;
     p.subject = Id::new("phone:device").unwrap();
-    let s = CallerAuthority::new(|| true)
-        .scope(b.resolve(&p, 1, &t))
-        .await
-        .unwrap();
+    let phones = b
+        .host
+        .phones_or_init(|| Arc::new(crate::phones::Phones::in_memory()));
+    phones.add_phone_for_test("device", "synthetic");
+    let _connection = phones.connect("device", "synthetic").unwrap();
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    let mut sub = b.subscribe(&s).await.unwrap();
+    b.read(&s, LiveRead::Observe(t.clone())).await.unwrap();
     assert!(b.capabilities(&s).await.unwrap().work_scopes.is_empty());
     assert!(
         b.propose(&s, &fresh(), &input("not admitted"))
             .await
             .is_err()
     );
+    let _ = phones.remove(&["device".to_owned()]).await;
+    assert_eq!(
+        b.authorize(&s, LivePermission::Read).await,
+        Err(Code::Revoked)
+    );
+    assert!(sub.recv().await.is_none());
+    assert!(b.resolve(&p, 2, &t).await.is_err());
     b.host.shutdown().await;
 }
 
@@ -319,7 +335,11 @@ async fn bot_followup_cannot_silently_steer() {
         .find(|b| b.archived_at.is_none())
         .unwrap();
     let s = b
-        .resolve(&p, 1, &Id::new(bot.bot_id.as_str()).unwrap())
+        .resolve(
+            &p,
+            1,
+            &Id::new(format!("bot:{}", bot.bot_id.as_str())).unwrap(),
+        )
         .await
         .unwrap();
     let card = b.host.store().card(&bot.session_thread_id).unwrap();
@@ -422,7 +442,11 @@ async fn active_bot_negotiates_delivery_with_its_own_session() {
         .find(|b| b.archived_at.is_none())
         .unwrap();
     let s = b
-        .resolve(&p, 1, &Id::new(bot.bot_id.as_str()).unwrap())
+        .resolve(
+            &p,
+            1,
+            &Id::new(format!("bot:{}", bot.bot_id.as_str())).unwrap(),
+        )
         .await
         .unwrap();
     let start = b.propose(&s, &fresh(), &input("first")).await.unwrap();
@@ -483,5 +507,179 @@ async fn replay_for_a_newer_input_does_not_skip_an_older_receipt() {
     .await
     .unwrap();
     b.disconnect(&p).await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn canonical_identity_and_revisions_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, mut p, t) = bridge(dir.path()).await;
+    p.subject = Id::new("local:owner").unwrap();
+    p.epoch = Id::new("1").unwrap();
+    p.connection = Id::new(format!("conn:{}", Uuid::new_v4())).unwrap();
+    let raw = t.as_str().strip_prefix("thread:").unwrap_or(t.as_str());
+    let target = Id::new(format!("thread:{raw}")).unwrap();
+    assert_eq!(b.resolve(&p, 0, &target).await, Err(Code::ScopeChanged));
+    assert_eq!(
+        b.resolve(&p, 1, &Id::new(raw).unwrap()).await,
+        Err(Code::NotAllowed)
+    );
+    for invalid in ["loopback", "local:guest", "phone:unpaired"] {
+        let mut unknown = p.clone();
+        unknown.subject = Id::new(invalid).unwrap();
+        assert_eq!(b.resolve(&unknown, 1, &target).await, Err(Code::NotAllowed));
+    }
+    let s = b.resolve(&p, 4, &target).await.unwrap();
+    assert_eq!(s.host.as_str(), "local");
+    assert_eq!(s.kind, Kind::Thread);
+    for prior in [0, 1, 4] {
+        assert_eq!(b.resolve(&p, prior, &target).await, Err(Code::ScopeChanged));
+    }
+    let mut sub = b.subscribe(&s).await.unwrap();
+    let w = b.propose(&s, &fresh(), &input("example")).await.unwrap();
+    assert_eq!(w.target_ref, target);
+    let bot = b
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.archived_at.is_none())
+        .unwrap();
+    let wrong = Id::new(format!("bot:{}:thread:{raw}", bot.bot_id.as_str())).unwrap();
+    assert_eq!(b.resolve(&p, 5, &wrong).await, Err(Code::NotAllowed));
+    let tab = Id::new(format!(
+        "bot:{}:thread:{}",
+        bot.bot_id.as_str(),
+        bot.session_thread_id.as_str()
+    ))
+    .unwrap();
+    let bot_scope = b.resolve(&p, 9, &tab).await.unwrap();
+    assert_eq!(bot_scope.kind, Kind::Bot);
+    assert_eq!(bot_scope.selected, tab);
+    assert!(sub.recv().await.is_none());
+    assert!(
+        b.decide(&bot_scope, &fresh(), &w.request_id.unwrap(), true)
+            .await
+            .is_err()
+    );
+    b.disconnect(&p).await;
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_open_chat_tabs_owned_by_the_selected_bot_bind() {
+    use goat2_contracts::BotChatTabAction;
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, _) = bridge(dir.path()).await;
+    let bot = b
+        .host
+        .bots()
+        .into_iter()
+        .find(|b| b.archived_at.is_none())
+        .unwrap();
+    let tab = |action| ClientFrame::BotChatTab {
+        bot_id: bot.bot_id.clone(),
+        action,
+        req_id: "req".into(),
+        client_request_id: Uuid::new_v4().to_string(),
+    };
+    let thread = b
+        .host
+        .command(tab(BotChatTabAction::Open {
+            title: Some("Live test".into()),
+            model_selection: None,
+        }))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let t = Id::new(format!(
+        "bot:{}:thread:{}",
+        bot.bot_id.as_str(),
+        thread.as_str()
+    ))
+    .unwrap();
+    let s = b.resolve(&p, 1, &t).await.unwrap();
+    assert_eq!(s.target.as_str(), thread.as_str());
+    assert_eq!(s.kind, Kind::Bot);
+    assert!(
+        b.resolve(
+            &p,
+            2,
+            &Id::new(format!("thread:{}", thread.as_str())).unwrap()
+        )
+        .await
+        .is_err()
+    );
+    let card = b.read(&s, LiveRead::Open(t.clone())).await.unwrap();
+    assert_eq!(card.links[0].target_ref, t);
+    b.host
+        .command(tab(BotChatTabAction::Close { thread_id: thread }))
+        .await
+        .unwrap();
+    assert_eq!(
+        b.authorize(&s, LivePermission::Read).await,
+        Err(Code::Revoked)
+    );
+    assert!(b.resolve(&p, 2, &t).await.is_err());
+    b.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn synchronized_peer_cards_never_become_local_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (b, p, t) = bridge(dir.path()).await;
+    let links = crate::remote_links::RemoteLinks::new();
+    assert!(b.host.set_remote_links(links.clone()).is_ok());
+    let mut card = b.target(&t).unwrap().0;
+    card.id = ThreadId::new("remote-thread");
+    let hub = links.hub();
+    let mut feed = hub
+        .attach(goat2_contracts::MachineRef {
+            node_id: "peer-a".into(),
+            name: "A".into(),
+        })
+        .unwrap();
+    feed.set_reachable(true);
+    feed.apply(|cards| {
+        cards.begin_replay();
+        cards.changed(card.clone());
+        (
+            cards.caught_up(goat2_contracts::Epoch::new("peer"), card.card_seq),
+            (),
+        )
+    });
+    let target = Id::new("thread:remote-thread").unwrap();
+    let scope = b.resolve(&p, 1, &target).await.unwrap();
+    assert_eq!(scope.host.as_str(), "peer:peer-a");
+    assert_eq!(
+        b.propose(&scope, &fresh(), &input("do work")).await,
+        Err(Code::NotAllowed)
+    );
+    assert!(
+        b.read(&scope, LiveRead::Find(input("workspace.list")))
+            .await
+            .is_err()
+    );
+    let mut sub = b.subscribe(&scope).await.unwrap();
+    let read = b
+        .read(&scope, LiveRead::Observe(target.clone()))
+        .await
+        .unwrap();
+    assert_eq!(read.target_ref, target);
+    assert_eq!(read.state, State::Succeeded);
+    card.card_seq += 1;
+    card.title = "updated".into();
+    feed.apply(|cards| (cards.changed(card.clone()), ()));
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while !matches!(sub.recv().await.unwrap(), LiveUpdate::Resync) {}
+    })
+    .await
+    .unwrap();
+    feed.set_reachable(false);
+    assert_eq!(
+        b.authorize(&scope, LivePermission::Read).await,
+        Err(Code::Revoked)
+    );
+    assert!(sub.recv().await.is_none());
     b.host.shutdown().await;
 }

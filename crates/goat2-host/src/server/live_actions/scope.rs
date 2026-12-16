@@ -1,4 +1,18 @@
 use super::*;
+use goat2_mesh::cards::CardChange;
+
+pub(super) const OWNER: &str = "local:owner";
+
+pub(super) fn writable(s: &LiveScope) -> bool {
+    s.principal.subject.as_str() == OWNER && s.host.as_str() == "local"
+}
+
+fn component(value: &str) -> LiveResult<&str> {
+    if value.is_empty() || value.contains(':') || value.trim() != value {
+        return Err(Code::NotAllowed);
+    }
+    Ok(value)
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Binding {
@@ -20,34 +34,46 @@ impl Bridge {
             return Err(Code::HostOffline);
         }
         let raw = target.as_str();
-        let thread = raw.strip_prefix("thread:").unwrap_or(raw);
-        let mut card = self.host.store().card(&ThreadId::new(thread));
-        if card.is_none() && !raw.starts_with("thread:") {
-            let bot = self
-                .host
-                .bots()
-                .into_iter()
-                .find(|b| b.bot_id.as_str() == raw.strip_prefix("bot:").unwrap_or(raw))
-                .ok_or(Code::NotAllowed)?;
-            card = self.host.store().card(&bot.session_thread_id);
-        }
-        let card = self.host.with_fence(card.ok_or(Code::NotAllowed)?);
-        if card.archived_at.is_some() || card.fenced.is_some() || card.machine.is_some() {
+        let (card, expected_bot) = if let Some(id) = raw.strip_prefix("thread:") {
+            let id = ThreadId::new(component(id)?);
+            let local = self.host.store().card(&id);
+            let remote = self.peer_card(&id)?;
+            let card = match (local, remote) {
+                (Some(local), None) => self.host.with_fence(local),
+                (None, Some(remote)) => remote,
+                _ => return Err(Code::NotAllowed),
+            };
+            (card, None)
+        } else if let Some(raw) = raw.strip_prefix("bot:") {
+            let (name, tab) = raw
+                .split_once(":thread:")
+                .map_or((raw, None), |(name, tab)| (name, Some(tab)));
+            let id = goat2_contracts::BotId::new(component(name)?);
+            let bot = self.host.bot(&id).ok_or(Code::NotAllowed)?;
+            let thread = match tab {
+                Some(thread) => ThreadId::new(component(thread)?),
+                None => bot.session_thread_id.clone(),
+            };
+            if bot.archived_at.is_some()
+                || !bot.open_chats().contains(&thread)
+                || !self.host.bot_event_visible(&id)
+            {
+                return Err(Code::NotAllowed);
+            }
+            let card = self.host.store().card(&thread).ok_or(Code::NotAllowed)?;
+            (self.host.with_fence(card), Some(id))
+        } else {
+            return Err(Code::NotAllowed);
+        };
+        if card.archived_at.is_some() || card.fenced.is_some() {
             return Err(Code::NotAllowed);
         }
         let mut owner = None;
         let kind = match card.kind {
-            ThreadKind::User | ThreadKind::Worker => Kind::Thread,
+            ThreadKind::User | ThreadKind::Worker if expected_bot.is_none() => Kind::Thread,
             ThreadKind::Bot => {
-                let bot = card
-                    .bot_id
-                    .as_ref()
-                    .and_then(|id| self.host.bot(id))
-                    .ok_or(Code::NotAllowed)?;
-                if bot.archived_at.is_some()
-                    || bot.session_thread_id != card.id
-                    || !self.host.bot_event_visible(&bot.bot_id)
-                {
+                let bot = expected_bot.ok_or(Code::NotAllowed)?;
+                if card.bot_id.as_ref() != Some(&bot) || card.machine.is_some() {
                     return Err(Code::NotAllowed);
                 }
                 if self.host.hub_managed() {
@@ -56,7 +82,7 @@ impl Bridge {
                         .host_status()
                         .and_then(|s| s.pool_owner)
                         .ok_or(Code::NotAllowed)?;
-                    if !p.roster.values().any(|b| b == bot.bot_id.as_str())
+                    if !p.roster.values().any(|b| b == bot.as_str())
                         || self
                             .host
                             .this_machine()
@@ -84,6 +110,65 @@ impl Bridge {
         Ok((card, kind, binding))
     }
 
+    // Only a single, synchronized and reachable projection can establish
+    // peer ownership. Never use its paths, run IDs or cards as local inputs.
+    fn peer_card(&self, thread: &ThreadId) -> LiveResult<Option<ThreadCard>> {
+        let Some(hub) = self.host.remote_cards() else {
+            return Ok(None);
+        };
+        let mut owners = hub
+            .thread_machines(thread)
+            .into_iter()
+            .filter(|(_, held)| *held);
+        let Some((machine, _)) = owners.next() else {
+            return Ok(None);
+        };
+        if owners.next().is_some() {
+            return Err(Code::NotAllowed);
+        }
+        let answer = hub
+            .answer_one(&machine.node_id)
+            .filter(|a| a.synced && a.reachable)
+            .ok_or(Code::HostOffline)?;
+        let card = answer
+            .changes
+            .into_iter()
+            .find_map(|change| match change {
+                CardChange::Changed(c)
+                    if &c.id == thread
+                        && c.machine
+                            .as_ref()
+                            .is_some_and(|m| m.node_id == machine.node_id) =>
+                {
+                    Some((*c).clone())
+                }
+                _ => None,
+            })
+            .ok_or(Code::NotAllowed)?;
+        Ok(Some(card))
+    }
+
+    // The authenticated transport owns Noise proof and route permissions.
+    // Pin the pairing too so reconnecting another device cannot inherit it.
+    fn pairing(&self, p: &LivePrincipal) -> LiveResult<Option<String>> {
+        if p.subject.as_str() == OWNER {
+            return Ok(None);
+        }
+        let id = p
+            .subject
+            .as_str()
+            .strip_prefix("phone:")
+            .ok_or(Code::NotAllowed)?;
+        let id = component(id)?;
+        let phones = self.host.phones().ok_or(Code::NotAllowed)?;
+        phones
+            .rows()
+            .into_iter()
+            .find(|row| row.id == id && row.connected)
+            .map(|row| Some(row.paired_at))
+            .ok_or(Code::Revoked)
+    }
+
     fn lookup(
         &self,
         p: &LivePrincipal,
@@ -92,7 +177,10 @@ impl Bridge {
     ) -> LiveResult<(LiveScope, Binding)> {
         let (card, kind, binding) = self.target(target)?;
         // The loopback instance is fixed even while mesh identity initializes.
-        let host = "local";
+        let host = card
+            .machine
+            .as_ref()
+            .map_or_else(|| "local".to_owned(), |m| format!("peer:{}", m.node_id));
         let scope = LiveScope {
             principal: p.clone(),
             revision,
@@ -115,41 +203,47 @@ impl Bridge {
         target: &Id,
     ) -> LiveResult<LiveScope> {
         let mut calls = self.calls.lock().map_err(|_| Code::HostOffline)?;
-        let authority = caller_authority::current();
-        let local = p.subject.as_str() == "loopback"
-            && caller_authority::origin() == caller_authority::CallerOrigin::Local;
-        let phone = p
-            .subject
-            .as_str()
-            .strip_prefix("phone:")
-            .is_some_and(|id| !id.trim().is_empty())
-            && authority.is_some();
-        if !(local || phone) || !allowed(&authority) {
+        let mut authority = caller_authority::current();
+        if p.subject.as_str() != OWNER && !p.subject.as_str().starts_with("phone:") {
             return Err(Code::NotAllowed);
         }
+        if (p.subject.as_str() == OWNER
+            && caller_authority::origin() != caller_authority::CallerOrigin::Local)
+            || !allowed(&authority)
+        {
+            return Err(Code::NotAllowed);
+        }
+        if !p
+            .epoch
+            .as_str()
+            .parse::<u64>()
+            .is_ok_and(|n| n != 0 && n.to_string() == p.epoch.as_str())
+        {
+            return Err(Code::NotAllowed);
+        }
+        let pairing = self.pairing(p);
         if let Some(old) = calls.get(&p.session) {
             if &old.scope.principal != p {
                 return Err(Code::Revoked);
             }
-            if !allowed(&old.authority) {
+            if !allowed(&old.authority) || pairing.as_ref().ok() != Some(&old.pairing) {
                 calls.remove(&p.session);
                 return Err(Code::Revoked);
             }
-            if revision == old.scope.revision && *target == old.scope.selected {
-                let (scope, binding) = self.lookup(p, revision, target)?;
-                if scope != old.scope || binding != old.binding {
-                    return Err(Code::ScopeChanged);
-                }
-                return Ok(scope);
+            // The original admission check belongs to the connection. A
+            // switch outside its task-local context must not weaken it.
+            if let Some(previous) = old.authority.clone() {
+                authority = Some(previous);
             }
-            if old.scope.revision.checked_add(1) != Some(revision) {
+            if revision <= old.scope.revision {
                 return Err(Code::ScopeChanged);
             }
-        } else if revision != 1 {
+        } else if revision == 0 {
             return Err(Code::ScopeChanged);
         } else if calls.len() >= 64 {
             return Err(Code::Overloaded);
         }
+        let pairing = pairing?;
         let (scope, binding) = self.lookup(p, revision, target)?;
         calls.insert(
             p.session.clone(),
@@ -157,6 +251,7 @@ impl Bridge {
                 scope: scope.clone(),
                 binding,
                 authority,
+                pairing,
                 jobs: HashMap::new(),
                 events: HashMap::new(),
                 updates: None,
@@ -181,6 +276,7 @@ impl Bridge {
             return Err(Code::NotAllowed);
         }
         if !allowed(&c.authority)
+            || self.pairing(&s.principal).ok().as_ref() != Some(&c.pairing)
             || !self
                 .lookup(&s.principal, s.revision, &s.selected)
                 .is_ok_and(|(scope, b)| scope == *s && b == c.binding)

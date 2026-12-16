@@ -47,9 +47,9 @@ fn id(s: &str) -> Id {
 fn principal(session: &str) -> LivePrincipal {
     LivePrincipal {
         session: id(session),
-        epoch: id("epoch"),
-        connection: id(session),
-        subject: id("loopback"),
+        epoch: id("1"),
+        connection: id(&format!("conn:{session}")),
+        subject: id("local:owner"),
     }
 }
 async fn create(r: &goat2_host::server::Running, cwd: &std::path::Path, key: &str) -> Id {
@@ -58,13 +58,8 @@ async fn create(r: &goat2_host::server::Running, cwd: &std::path::Path, key: &st
         "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":cwd
     }))
     .unwrap();
-    id(r.host
-        .command(cmd)
-        .await
-        .unwrap()
-        .thread_id
-        .unwrap()
-        .as_str())
+    let tid = r.host.command(cmd).await.unwrap().thread_id.unwrap();
+    id(&format!("thread:{}", tid.as_str()))
 }
 
 async fn wait_for(sub: &mut LiveSubscription, job: &Id, state: State) -> u32 {
@@ -97,7 +92,7 @@ async fn bound_send_replays_only_its_own_turn_and_survives_disconnect() {
     let port = running.speech.live_action_port().unwrap();
     let target = create(&running, cwd.path(), "one").await;
     let other = create(&running, cwd.path(), "two").await;
-    let tid = ThreadId::new(target.as_str());
+    let tid = ThreadId::new(target.as_str().strip_prefix("thread:").unwrap());
     let p = principal("call");
     let scope = port.resolve(&p, 1, &target).await.unwrap();
     let mut forged = scope.clone();
@@ -307,7 +302,7 @@ async fn queued_send_sees_prior_question_and_rejects_edited_cancellation() {
         .unwrap();
     let port = r.speech.live_action_port().unwrap();
     let target = create(&r, cwd.path(), "blocked").await;
-    let tid = ThreadId::new(target.as_str());
+    let tid = ThreadId::new(target.as_str().strip_prefix("thread:").unwrap());
     let scope = port
         .resolve(&principal("blocked"), 1, &target)
         .await

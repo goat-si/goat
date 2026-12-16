@@ -55,6 +55,7 @@ struct Call {
     scope: LiveScope,
     binding: scope::Binding,
     authority: Option<CallerAuthority>,
+    pairing: Option<String>,
     jobs: HashMap<Id, Job>,
     events: HashMap<Id, (String, Id)>,
     updates: Option<mpsc::Sender<LiveUpdate>>,
@@ -77,7 +78,7 @@ impl Job {
                 job_id: fresh()?,
                 revision: 1,
                 state: State::Proposed,
-                target_ref: scope.target.clone(),
+                target_ref: scope.selected.clone(),
                 title: input(title)?,
                 activity: Some(activity),
                 summary: None,
@@ -141,7 +142,7 @@ impl LiveActionPort for Bridge {
             LivePermission::SaveSummary => Err(Code::NotAllowed),
             // UI SendInput cannot recheck a phone grant at mailbox append.
             LivePermission::Propose | LivePermission::Decide | LivePermission::Cancel
-                if s.principal.subject.as_str() != "loopback" =>
+                if !scope::writable(s) =>
             {
                 Err(Code::NotAllowed)
             }
@@ -154,7 +155,7 @@ impl LiveActionPort for Bridge {
                 can_type: true,
                 can_save_summary: false,
                 playback_feedback: false,
-                work_scopes: if s.principal.subject.as_str() == "loopback" {
+                work_scopes: if scope::writable(s) {
                     vec![s.kind]
                 } else {
                     vec![]

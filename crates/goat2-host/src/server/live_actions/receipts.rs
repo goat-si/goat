@@ -350,7 +350,7 @@ impl Call {
                 }
                 j.work.links = vec![LiveV2Link {
                     kind: LiveV2LinkKind::Thread,
-                    target_ref: self.scope.target.clone(),
+                    target_ref: self.scope.selected.clone(),
                     label: input("Thread")?,
                 }];
                 changed = true;

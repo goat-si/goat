@@ -135,9 +135,7 @@ impl Bridge {
                     _ => ("thread.search", q),
                 }
             }
-            LiveRead::Open(target) | LiveRead::Observe(target)
-                if target == &s.target || target == &s.selected =>
-            {
+            LiveRead::Open(target) | LiveRead::Observe(target) if target == &s.selected => {
                 ("thread.read", "")
             }
             _ => return Err(Code::NotAllowed),
@@ -151,7 +149,7 @@ impl Bridge {
         let (card, _, _) = self.target(&s.selected)?;
         let mut links = vec![];
         let (title, summary) = match path {
-            "thread.list" | "thread.search" => {
+            "thread.list" | "thread.search" if s.host.as_str() == "local" => {
                 let host = self.host.clone();
                 let q = arg.to_lowercase();
                 let cards = tokio::task::spawn_blocking(move || {
@@ -200,7 +198,7 @@ impl Bridge {
                     )
                 }
             }
-            "host.status" => (
+            "host.status" if s.host.as_str() == "local" => (
                 "host.status",
                 format!("{} busy threads on this host", self.host.busy_threads()),
             ),
@@ -234,7 +232,7 @@ impl Bridge {
             }
             // The files, settings and memory UI surfaces have separate phone
             // permission policies. A speech grant alone cannot enable them.
-            _ if s.principal.subject.as_str() != "loopback" => return Err(Code::NotAllowed),
+            _ if !scope::writable(s) => return Err(Code::NotAllowed),
             "mcp_server.list" | "mcp_server.status" => {
                 let settings = self.host.settings_store().get();
                 let rows = settings
@@ -428,7 +426,13 @@ pub(super) fn link(card: &ThreadCard) -> LiveResult<LiveV2Link> {
         .collect::<String>();
     Ok(LiveV2Link {
         kind: LiveV2LinkKind::Thread,
-        target_ref: Id::new(card.id.as_str()).ok_or(Code::Limit)?,
+        target_ref: Id::new(match (&card.kind, &card.bot_id) {
+            (ThreadKind::Bot, Some(bot)) => {
+                format!("bot:{}:thread:{}", bot.as_str(), card.id.as_str())
+            }
+            _ => format!("thread:{}", card.id.as_str()),
+        })
+        .ok_or(Code::Limit)?,
         label: Input::new(label)
             .or_else(|| Input::new("Thread"))
             .ok_or(Code::InvalidFrame)?,

@@ -41,11 +41,14 @@ three integration tests passed with the following commands during development.
 
 The plan audit identified two boundaries. First, the transport must supply
 a trusted UI decision, call disconnect on revocation, and construct the
-principal itself. The loopback subject is `loopback`. A `phone:<id>` subject
-requires a live task-scoped CallerAuthority at resolve, covering the device,
-connection gate and orchestration read and operate permissions. No authority
-means no phone actions. Target refs are local thread or bot IDs, optionally
-prefixed by `thread:` or `bot:`. Revisions start at 1 and advance by one.
+principal itself. The loopback subject is `local:owner`. A `phone:<id>`
+subject must come from the authenticated paired client. PR 2 owns the
+Noise proof, connection gate and orchestration read and operate permissions.
+The port rechecks the connected device and pairing time. It retains any
+task-scoped CallerAuthority across scope switches. Only the loopback owner
+can dispatch work on this host. Target references are `thread:<id>`,
+`bot:<id>` or `bot:<id>:thread:<id>` for an open chat of that bot. Initial
+revisions are positive and subsequent revisions must strictly increase.
 The service does not advertise screen capture or non-turn summary storage.
 
 Second, the public UI input API accepts a local thread ID and optional pool
@@ -126,3 +129,27 @@ receipt. Both regression tests failed before correction.
   with these changes. The repository's two review rounds have been used.
   Publication requires a clean independent verification of the corrected
   head. The host facade ceiling remains unchanged.
+
+## Canonical PR 2 and PR 3 handoff after d895d77990580004f02d0933e8dead98b8b990a2
+
+The previous implementation rejected the new local owner subject. The
+canonical identity test reproduced this, then passed with the updated
+binding. All 16 focused unit tests passed. The tab test uses the actual bot
+service to open and close an additional chat. The peer test attaches a
+synthetic feed to the host card projection and checks change notification
+and loss of reachability.
+
+- The transport mints the connection and positive decimal epoch. The host
+  binds both to the session. Scope selection and work cards carry the
+  canonical reference. The resolved target holds the concrete thread ID.
+- Local and linked host IDs are `local` and `peer:<node_id>`. A unique,
+  reachable and synchronized peer card supports observation and bounded
+  card reads. Peer cards never grant access to this machine’s workspace or
+  command queue. Ambiguous ownership fails closed.
+- PR 2 calls disconnect on every stop, socket close or revocation. The
+  bridge drops the only update sender and cancels the observation task.
+  Accepted inputs stay in the original thread. PR 1 wire types are unchanged.
+
+NOT RUN: a combined PR 2 and PR 3 transport session. The assigned base
+contains the port only. The paired phone trial uses the host's in-memory
+device registry and a test connection.

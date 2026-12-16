@@ -78,7 +78,7 @@ impl Bridge {
             let server = args.next().ok_or(Code::InvalidFrame)?;
             let _tool = args.next().ok_or(Code::InvalidFrame)?;
             let provider = registry.instance(instance).ok_or(Code::NotAllowed)?;
-            if s.principal.subject.as_str() != "loopback"
+            if !scope::writable(s)
                 || private_provider(&provider)
                 || goat2_contracts::is_reserved_mcp_server_name(server)
             {
