@@ -14,8 +14,9 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.
  *
- * The WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,
- * `join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the
- * person's explicit hand-off of one thread onto a board.
+ * The WebSocket caller is the person (a desktop window or a paired phone), never a thread: `join`
+ * and `leave` act for the calling thread, so they are refused there. `ack` from the person resolves
+ * an item that needs the person (`state: resolved` only, [crate::BOARD_RESOLVE_CAPABILITY]).
+ * `join_thread` is the person's explicit hand-off of one thread onto a board.
  */
 export type BoardWsAction = { "action": "channel", input: BoardChannelInput, } | { "action": "post", input: BoardPostInput, } | { "action": "ack", input: BoardAckInput, } | { "action": "join", input: BoardJoinInput, } | { "action": "leave", input: BoardLeaveInput, } | { "action": "plan_update", input: BoardPlanUpdateInput, } | { "action": "read", input: BoardReadInput, } | { "action": "members", input: BoardMembersInput, } | { "action": "plan_read", input: BoardPlanReadInput, } | { "action": "summary", boardId: BoardId, } | { "action": "list_for_thread", threadId: ThreadId, } | { "action": "join_thread", boardId: BoardId, alias?: string, threadId: ThreadId, };

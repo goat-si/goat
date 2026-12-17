@@ -12,13 +12,14 @@ import { PlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { AttentionStrip, type AuthorDisplay } from "./AttentionStrip.tsx";
+import { AttentionStrip, type AuthorDisplay, type AuthorPresence } from "./AttentionStrip.tsx";
 import { BoardTimeline } from "./BoardTimeline.tsx";
 import { LiveRescueMenu } from "./LiveRescueMenu.tsx";
 import { OutcomeCard } from "./OutcomeCard.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
 import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
 import {
+  actionableAttention,
   boardStoreOfThread,
   useBoard,
   useBoardAttention,
@@ -244,11 +245,13 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
   const sortedMembers = sortBoardMembers(members, cards, machine);
   const showHost = boardHasMultipleHosts(members, view.roster);
   const workingCount = members.filter(member => resolveMemberStatus(member, undefined, resolveMemberCard(cards, threadKey(member.threadKey, machine))) === "working").length;
-  const summaries = projectOutcomeSummaries(shownOutcomes, view.events, snapshot.attention, members, cards, machine);
-  const tabs = projectChannelTabs(view.channels, view.events, snapshot.attention, frozenSeq ?? null);
+  // Stale items (their authors left or finished) never count as needing the person.
+  const actionable = actionableAttention(snapshot.attention);
+  const summaries = projectOutcomeSummaries(shownOutcomes, view.events, actionable, members, cards, machine);
+  const tabs = projectChannelTabs(view.channels, view.events, actionable, frozenSeq ?? null);
   const selected = tabs.length > 2 && tabs.some(tab => tab.id === channel) ? channel : "all";
-  const activeAttentionCount = attention.items.filter((item) => !item.held).length;
-  const hasDangerAttention = attention.items.some((item) => !item.held && (item.reason === "emergency" || item.reason === "blocked"));
+  const activeAttentionCount = attention.items.filter((item) => !item.held && !item.stale).length;
+  const hasDangerAttention = attention.items.some((item) => !item.held && !item.stale && (item.reason === "emergency" || item.reason === "blocked"));
 
   // The empty board's Add outcome opens the editor with one empty outcome ready to type in, so one click is enough.
   const addFirstOutcome = () => {
@@ -258,7 +261,9 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
   };
 
   const memberDisplay = (memberId: string): AuthorDisplay => {
-    const member = view.members.find((candidate) => candidate.memberId === memberId);
+    // A member that left keeps its name: its thread title, then its alias.
+    const member = view.members.find((candidate) => candidate.memberId === memberId)
+      ?? view.formerMembers.find((candidate) => candidate.memberId === memberId);
     if (!member) {
       const compact = formatMemberFallback(memberId);
       return { label: compact, rawTitle: compact !== memberId ? memberId : undefined, isFallbackId: compact !== memberId };
@@ -271,6 +276,11 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
       : author.kind === "system"
         ? { label: t("board.system") }
         : memberDisplay(author.memberId);
+  const presenceOf = (author: BoardEvent["author"]): AuthorPresence =>
+    author.kind !== "member" ? "unknown"
+      : view.members.some((member) => member.memberId === author.memberId) ? "active"
+      : view.formerMembers.some((member) => member.memberId === author.memberId) ? "departed"
+      : "unknown";
   const jump = (seq: number) => {
     const target = store.getSnapshot().view.events.find(event => event.seq === seq);
     if (selected !== "all" && target && eventChannel(target) !== selected) setChannel("all");
@@ -369,9 +379,13 @@ function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardO
               held={attention.held}
               store={store}
               nameOf={nameOf}
+              presenceOf={presenceOf}
               onJump={jump}
               onSteer={(memberId) => setSteering(memberId)}
               onResume={() => store.setHeld(false)}
+              canResolve={store.resolveLock() === null}
+              resolve={snapshot.resolve}
+              onResolve={(items, which) => void store.resolveItems(items, which)}
             />
             {outcomes.length > 0 && !editing ? (
               <section className="board-section" aria-label={t("board.outcomes")} data-board-outcomes="">

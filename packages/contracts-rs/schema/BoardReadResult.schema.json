@@ -4,6 +4,60 @@
       "description": "A pre-admitted attachment handle (`att_<id>`). Never a filesystem path.",
       "type": "string"
     },
+    "BoardDeliveryReceipt": {
+      "description": "One recipient's delivery of one event.",
+      "properties": {
+        "eventId": {
+          "$ref": "#/$defs/BoardEventId"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "state": {
+          "$ref": "#/$defs/BoardDeliveryState"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "eventId",
+        "memberId",
+        "state",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "BoardDeliveryState": {
+      "description": "Where a delivery stands. Each step is a separate state: `read` is not `resolved`.",
+      "oneOf": [
+        {
+          "const": "posted",
+          "description": "Written to the board.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "Waiting for the recipient to take it.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "Handed to the recipient.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "The recipient read it.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "The recipient acted on it.",
+          "type": "string"
+        }
+      ]
+    },
     "BoardEpoch": {
       "description": "Generation of a board's history (a UUID). A reader holding another epoch must resync.",
       "type": "string"
@@ -471,6 +525,13 @@
       "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
+    },
+    "resolvedReceipts": {
+      "description": "Resolved receipts of the returned events, on the person's reads only (never on a thread's or a\n`compact` read): what a reloaded client needs so an item someone resolved does not ask again.",
+      "items": {
+        "$ref": "#/$defs/BoardDeliveryReceipt"
+      },
+      "type": "array"
     },
     "retainedFromSeq": {
       "format": "uint64",
