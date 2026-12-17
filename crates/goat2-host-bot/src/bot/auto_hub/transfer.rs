@@ -39,6 +39,19 @@ fn require(ok: bool, reason: &str) -> Outcome<()> {
     if ok { Ok(()) } else { Err(reason.into()) }
 }
 
+/// A learner counts as online only once it has every entry the leader logged, so right after a
+/// write it looks offline for a moment. Before a write or a timer claim judges who is online
+/// (a solo or unprotected Hub, or the receivers of a reservation), the leader gives followers it
+/// just heard from, a few entries behind, up to two heartbeats to take them (#6215: a timer claim
+/// right after a bot write saw its healthy learner as offline and was refused).
+async fn settle(host: &Host) {
+    if let Some(node) = host.control_plane().node() {
+        let heartbeat = node.raft().config().heartbeat_interval;
+        node.settle_followers(std::time::Duration::from_millis(2 * heartbeat))
+            .await;
+    }
+}
+
 struct View {
     node: Arc<ControlNode>,
     me: String,
@@ -245,6 +258,7 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
 
 async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     let _admission = g.admission.lock().await;
+    settle(host).await;
     let mut v = View::read(host).await?;
     // A first local command can arrive between Initialize and the coordinator's
     // first keeper pass. Only bootstrap a never-leased solo via the usual keeper.
@@ -360,6 +374,7 @@ pub(super) async fn claim_timers(
     let _producer = host.roster_writer()?;
     let g = gates(host)?;
     let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
+    settle(host).await;
     let before = View::read(host).await?;
     if solo(&before) || unprotected_alone(&before) {
         let _writer = begin(host).await?;

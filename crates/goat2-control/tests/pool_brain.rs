@@ -510,3 +510,62 @@ async fn no_brain_entry_is_written_while_a_voter_reads_only_format_2() {
         n.shutdown().await;
     }
 }
+
+/// #6215: right after a leader's own write a healthy learner trails by that entry, so the record's
+/// status calls it not caught up (a Hub write or timer claim would count it offline).
+/// `settle_followers` waits until the learner has the entry, and waits for nothing on a follower.
+#[tokio::test]
+async fn settle_followers_waits_for_a_learner_that_just_missed_the_leaders_newest_entry() {
+    let mesh = Arc::new(Mesh::default());
+    let clock = Clock::default();
+    clock.set(1_000);
+    let first = start_node(&mesh, &clock, 1).await;
+    first
+        .initialize(BTreeMap::from([(1, BasicNode::new("m1"))]))
+        .await
+        .expect("initialize");
+    leader_among(&[&first]).await;
+    let second = start_node(&mesh, &clock, 2).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Err(err) = first.add_learner(2, "m2").await {
+        assert!(tokio::time::Instant::now() < deadline, "{err}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let learner_caught_up = async || {
+        let status = first.status().await.expect("status");
+        status
+            .members
+            .iter()
+            .find(|m| m.node_id == 2)
+            .and_then(|m| m.caught_up)
+    };
+    assert!(first.settle_followers(Duration::from_secs(10)).await);
+    assert_eq!(learner_caught_up().await, Some(true));
+
+    // The learner stops hearing the leader just before its next write: it trails by that entry,
+    // and the settle cannot finish until it gets it.
+    mesh.cut(2);
+    propose(
+        &first,
+        Command::DesiredSet {
+            key: "settle-probe".into(),
+            spec_json: "1".into(),
+            expected: None,
+        },
+    )
+    .await;
+    assert_eq!(learner_caught_up().await, Some(false));
+    // It is waited for, not skipped as offline: with no time left the settle reports it behind.
+    assert!(!first.settle_followers(Duration::ZERO).await);
+    let settle = tokio::spawn({
+        let first = first.clone();
+        async move { first.settle_followers(Duration::from_secs(30)).await }
+    });
+    mesh.heal(2);
+    assert!(settle.await.unwrap(), "the learner never took the entry");
+    assert_eq!(learner_caught_up().await, Some(true));
+    // A follower waits for nobody.
+    assert!(second.settle_followers(Duration::ZERO).await);
+    second.shutdown().await;
+    first.shutdown().await;
+}
