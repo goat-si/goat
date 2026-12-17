@@ -12,6 +12,7 @@ sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut 
 # The stub keeps one "served" marker per data folder: status and serve are called as <cmd> --data-dir <dir>.
 cat > "$scratch/fixture/goat2-host" <<'STUB'
 #!/bin/sh
+: > "$HOME/ran-host"
 case $1 in
  version) printf '%s\n' '{"version":"test"}';;
  status)
@@ -44,7 +45,7 @@ add_server_pieces() {
  printf 'MIT\n' > "$1/LICENSE"; printf 'Notice\n' > "$1/NOTICE"; printf '{}\n' > "$1/runtime-manifest.json"
  printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=' '-----END PUBLIC KEY-----' > "$1/release-public-key.pem"
  mkdir -p "$1/node/bin" "$1/herdr-core"
- printf '#!/bin/sh\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
+ printf '#!/bin/sh\n: > "$HOME/ran-node"\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
  mkdir -p "$1/speech-engine"; printf '{}\n' > "$1/speech-engine/contract.json"
  printf 'lib\n' > "$1/speech-engine/libtranscribe.so"; printf 'lib\n' > "$1/speech-engine/libtranscribe.dylib"
  printf '#!/bin/sh\n' > "$1/hc"; chmod +x "$1/hc"
@@ -64,8 +65,32 @@ tar -czf "$scratch/host.tar.gz" -C "$scratch/fixture" .
 sum_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | cut -d ' ' -f 1; else shasum -a 256 < "$1" | cut -d ' ' -f 1; fi; }
 if command -v sha256sum >/dev/null 2>&1; then (cd "$scratch" && sha256sum host.tar.gz > SHA256SUMS)
 else (cd "$scratch" && shasum -a 256 host.tar.gz > SHA256SUMS); fi
-install() { sh "$root/scripts/install-goat2-server.sh" "$@" >"$scratch/out" 2>&1; }
+# Substitute only in this private copy. The shipped installer never accepts a key override.
+installer="$scratch/installer.sh"
+openssl genpkey -algorithm Ed25519 -out "$scratch/key.pem"
+pin=$(sed -n '2p' "$root/apps/desktop/resources/release-public-key.pem")
+test_pin=$(openssl pkey -in "$scratch/key.pem" -pubout | sed -n '2p')
+sed "s|$pin|$test_pin|g" "$root/scripts/install-goat2-server.sh" > "$installer"
+sign_sums() {
+ openssl pkeyutl -sign -rawin -inkey "$scratch/key.pem" -in "$1" -out "$scratch/sig"
+ openssl base64 -A -in "$scratch/sig" > "$1.sig"
+ printf '\n' >> "$1.sig"
+}
+install() { sh "$installer" "$@" >"$scratch/out" 2>&1; }
+assert_refused() {
+ rm -f "$HOME/ran-host" "$HOME/ran-node" "$HOME/bundled-pen.log"
+ if install "$@" --no-service; then echo 'accepted untrusted release' >&2; exit 1; fi
+ for marker in ran-host ran-node bundled-pen.log; do
+  if [ -f "$HOME/$marker" ]; then echo "executed before verification: $marker" >&2; exit 1; fi
+ done
+ grep -q 'SHA256SUMS' "$scratch/out"
+}
+assert_refused --archive "$scratch/host.tar.gz" --version v1
+sign_sums "$scratch/SHA256SUMS"
+grep -Fxq "$pin" "$root/scripts/install-goat2-server.sh"
+grep -Fxq "$test_pin" "$installer"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
+[ -f "$HOME/ran-host" ] && [ -f "$HOME/ran-node" ] || exit 1
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
 mkdir -p "$scratch/missing-libatomic"
 cp -R "$scratch/fixture/." "$scratch/missing-libatomic"
@@ -328,7 +353,7 @@ EOF
  chmod +x "$scratch/slow-bin/setsid"
  for round in 1 2 3; do
   rm -rf "$scratch/data-a" "$scratch/data-b"
-  race_install() { PATH="$scratch/slow-bin:$PATH" sh "$root/scripts/install-goat2-server.sh" --archive "$scratch/host.tar.gz" --version "race$round" --data-dir "$scratch/data-$1" >"$scratch/out-$1" 2>&1; }
+  race_install() { PATH="$scratch/slow-bin:$PATH" sh "$installer" --archive "$scratch/host.tar.gz" --version "race$round" --data-dir "$scratch/data-$1" >"$scratch/out-$1" 2>&1; }
   race_install a & pid_a=$!
   race_install b & pid_b=$!
   code_a=0; wait "$pid_a" || code_a=$?
@@ -379,6 +404,7 @@ grep -q 'service install failed (exit 2)' "$scratch/out"
 unset FAKE_UNSUPPORTED FAKE_OS FAKE_ARCH
 rm "$HOME/.local/bin/goat2-host" "$HOME/.local/bin/goat2"
 printf '%064d  host.tar.gz\n' 0 > "$scratch/SHA256SUMS"
+sign_sums "$scratch/SHA256SUMS"
 if install --archive "$scratch/host.tar.gz" --version bad; then echo 'bad checksum accepted' >&2; exit 1; fi
 grep -q 'checksum mismatch' "$scratch/out"; [ ! -e "$HOME/.local/share/goat2-host/versions/bad" ]
 rm "$scratch/SHA256SUMS"
@@ -398,6 +424,7 @@ else
  (cd "$scratch/gh/releases/download/$rel_tag" && shasum -a 256 goat2-host-darwin-arm64.tar.gz > SHA256SUMS)
 fi
 printf '%s\n' "$rel_tag" > "$scratch/gh/releases/latest/download/latest"
+sign_sums "$scratch/gh/releases/download/$rel_tag/SHA256SUMS"
 install --base-url "file://$scratch/gh/releases/latest/download" --no-service
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$rel_tag"/goat2-host) ;; *) echo 'latest/download rewrite did not install expected tag' >&2; exit 1;; esac
 [ -x "$HOME/.local/bin/goat2-host" ]
@@ -429,7 +456,19 @@ cat > "$scratch/feeds/host-nightly.json" <<EOF
 }
 EOF
 GOAT2_RELEASE_FEED_BASE_URL="file://$scratch/feeds"; export GOAT2_RELEASE_FEED_BASE_URL
+sums="$scratch/nightly-assets/SHA256SUMS"
+assert_refused --channel nightly
+printf 'invalid\n' > "$sums.sig"
+assert_refused --channel nightly
+cp "$scratch/SHA256SUMS.sig" "$sums.sig"
+assert_refused --channel nightly
+sign_sums "$sums"
+# Even a whitespace change leaves the archive digest correct but invalidates the signature.
+printf '\n' >> "$sums"
+assert_refused --channel nightly
+sign_sums "$sums"
 install --channel nightly --no-service
+[ -f "$HOME/ran-host" ] && [ -f "$HOME/ran-node" ] || exit 1
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'host-nightly.json feed did not install expected tag' >&2; exit 1;; esac
 
 # The default Stable channel reports a missing feed without attempting a Nightly download.
@@ -468,7 +507,8 @@ cat > "$scratch/api/repos/goat-si/goat2-releases/releases/tags/$nightly_tag" <<E
   "tag_name": "$nightly_tag",
   "assets": [
     {"name": "goat2-host-darwin-arm64.tar.gz", "browser_download_url": "file://$scratch/nightly-assets/goat2-host-darwin-arm64.tar.gz"},
-    {"name": "SHA256SUMS", "browser_download_url": "file://$scratch/nightly-assets/SHA256SUMS"}
+    {"name": "SHA256SUMS", "browser_download_url": "file://$scratch/nightly-assets/SHA256SUMS"},
+    {"name": "SHA256SUMS.sig", "browser_download_url": "file://$scratch/nightly-assets/SHA256SUMS.sig"}
   ]
 }
 EOF
@@ -520,7 +560,7 @@ GOAT2_GITHUB_API_BASE="file://$scratch/api"
 feed_new=goat2-v0.1.0-nightly.20261212.2; feed_old=goat2-v0.1.0-nightly.20261211.1
 for t in "$feed_new" "$feed_old"; do
  mkdir -p "$scratch/ghfeed/releases/download/$t"
- cp "$scratch/gh/releases/download/$rel_tag/goat2-host-darwin-arm64.tar.gz" "$scratch/gh/releases/download/$rel_tag/SHA256SUMS" "$scratch/ghfeed/releases/download/$t/"
+ cp "$scratch/gh/releases/download/$rel_tag/goat2-host-darwin-arm64.tar.gz" "$scratch/gh/releases/download/$rel_tag/SHA256SUMS" "$scratch/gh/releases/download/$rel_tag/SHA256SUMS.sig" "$scratch/ghfeed/releases/download/$t/"
 done
 for t in "$feed_new" "$feed_old"; do
  install --base-url "file://$scratch/ghfeed/releases/download" --version "$t" --no-service
@@ -537,6 +577,7 @@ grep -q 'platform linux-x64 is not published' "$scratch/out"
 # 5. Refuse tampered SHA256SUMS in feed download.
 FAKE_OS=Darwin; FAKE_ARCH=arm64; export FAKE_OS FAKE_ARCH
 printf '%064d  goat2-host-darwin-arm64.tar.gz\n' 0 > "$scratch/nightly-assets/SHA256SUMS"
+sign_sums "$scratch/nightly-assets/SHA256SUMS"
 rm -rf "$HOME/.local/share/goat2-host/versions/$nightly_tag"
 if install --channel nightly --no-service; then echo 'tampered feed checksum accepted' >&2; exit 1; fi
 grep -q 'checksum mismatch' "$scratch/out"
@@ -633,7 +674,7 @@ launcher_version test
 grep -q 'Version test (from goat2-host version)' "$scratch/out"
 
 # 9. Parallel installs of one new version all succeed and leave no staged copy inside the published folder.
-par_install() { sh "$root/scripts/install-goat2-server.sh" --archive "$scratch/host.tar.gz" --sha256 "$host_only_sha" --version "par$1" --no-service >"$scratch/out-par$2" 2>&1; }
+par_install() { sh "$installer" --archive "$scratch/host.tar.gz" --sha256 "$host_only_sha" --version "par$1" --no-service >"$scratch/out-par$2" 2>&1; }
 for round in 1 2 3 4 5 6 7 8; do
  par_install "$round" 1 & p1=$!
  par_install "$round" 2 & p2=$!

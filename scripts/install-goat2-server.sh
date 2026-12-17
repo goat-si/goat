@@ -57,6 +57,46 @@ if command -v sha256sum >/dev/null 2>&1; then checksum() { sha256sum < "$1" | cu
 elif command -v shasum >/dev/null 2>&1; then checksum() { shasum -a 256 < "$1" | cut -d ' ' -f 1; }
 else fail 'sha256sum or shasum is required'; fi
 fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; elif command -v wget >/dev/null 2>&1; then wget -q "$1" -O "$2"; else fail 'curl or wget is required'; fi; }
+fetch_sums() {
+ fetch "$1" "$work/SHA256SUMS" || fail 'checksum download failed'
+ fetch "$2" "$work/SHA256SUMS.sig" || fail 'SHA256SUMS.sig download failed'
+}
+# Trust only the installer pin (apps/desktop/resources/release-public-key.pem).
+# Verify the exact bytes we will parse, even when the manifest is beside a local archive.
+verify_sums() {
+ [ -f "$1.sig" ] || fail 'SHA256SUMS.sig is missing'
+ cat < "$1" > "$work/manifest" || fail 'cannot read SHA256SUMS'
+ cat > "$work/key.pem" <<'KEY'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=
+-----END PUBLIC KEY-----
+KEY
+ # A 64-byte RFC 8032 signature has exactly 88 base64 characters. Round-trip
+ # the encoding because openssl base64 can silently skip malformed input.
+ LC_ALL=C tr -d ' \t\r\n' < "$1.sig" > "$work/encoded"
+ [ "$(wc -c < "$work/encoded")" -eq 88 ] || fail 'invalid SHA256SUMS.sig'
+ if openssl version 2>/dev/null | grep -q '^OpenSSL [3-9]\.'; then
+  openssl base64 -d -A -in "$work/encoded" -out "$work/signature" || fail 'invalid SHA256SUMS.sig'
+  [ "$(wc -c < "$work/signature")" -eq 64 ] || fail 'invalid SHA256SUMS.sig'
+  openssl base64 -A -in "$work/signature" | cmp -s - "$work/encoded" || fail 'invalid SHA256SUMS.sig'
+  openssl pkeyutl -verify -rawin -pubin -inkey "$work/key.pem" -sigfile "$work/signature" \
+   -in "$work/manifest" >/dev/null || fail 'SHA256SUMS signature verification failed'
+ else
+  # macOS may ship LibreSSL. Use only an already installed, isolated verifier.
+  python3 -I - "$work" <<'PYTHON' || fail 'SHA256SUMS verification requires OpenSSL 3 or Python cryptography and a valid signature'
+import base64, pathlib, sys
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+root = pathlib.Path(sys.argv[1])
+try:
+ encoded = (root / "encoded").read_bytes()
+ signature = base64.b64decode(encoded, validate=True)
+ if base64.b64encode(signature) != encoded: sys.exit(1)
+ key = load_pem_public_key((root / "key.pem").read_bytes())
+ key.verify(signature, (root / "manifest").read_bytes())
+except Exception: sys.exit(1)
+PYTHON
+ fi
+}
 fetch_release_metadata() {
  headers=$work/release-headers
  payload=$work/release.json
@@ -92,7 +132,7 @@ fetch_release_metadata() {
     response=limited
    fi;;
  esac
- [ "$response" != limited ] || fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive and SHA256SUMS together and rerun with --archive FILE."
+ [ "$response" != limited ] || fail "GitHub API rate limit while looking up $version. Retry after the limit resets, or download that release's server archive, SHA256SUMS and SHA256SUMS.sig together and rerun with --archive FILE."
  fail "could not fetch release metadata for $version"
 }
 # Report an unpublished Stable channel only on HTTP 404, including after redirects.
@@ -161,27 +201,29 @@ pat=f"goat2-host-*-{os_name}-{arch_name}.tar.gz"
 try:
  d=json.load(sys.stdin); assets=d.get("assets"); assert isinstance(assets,list)
 except Exception: sys.exit(2)
-matched=[]; sums=[]
+matched=[]; sums=[]; sigs=[]
 for a in assets:
  if not isinstance(a,dict): continue
  n=a.get("name"); u=a.get("browser_download_url")
  if not isinstance(n,str) or not isinstance(u,str): continue
  if n == exact or fnmatch.fnmatchcase(n, pat): matched.append((n,u))
  elif n == "SHA256SUMS": sums.append(u)
+ elif n == "SHA256SUMS.sig": sigs.append(u)
 if len(matched) == 0: sys.exit(3)
-if len(matched) != 1 or len(sums) != 1: sys.exit(2)
-for v in (matched[0][0],matched[0][1],sums[0]):
+if len(matched) != 1 or len(sums) != 1 or len(sigs) != 1: sys.exit(2)
+for v in (matched[0][0],matched[0][1],sums[0],sigs[0]):
  if any(c in v for c in ("\n","\r","\t")): sys.exit(2)
-print(matched[0][0]); print(matched[0][1]); print(sums[0])' "$1" "$2"
+print(matched[0][0]); print(matched[0][1]); print(sums[0]); print(sigs[0])' "$1" "$2"
  elif command -v jq >/dev/null 2>&1; then
   out=$(jq -er --arg exact "goat2-host-$1-$2.tar.gz" --arg suffix "-$1-$2.tar.gz" '
    if (.assets|type)!="array" then error("bad")
    else
     ([.assets[] | select((.name|type)=="string" and (.browser_download_url|type)=="string" and (.name==$exact or ((.name|startswith("goat2-host-")) and (.name|endswith($suffix)))))]) as $m |
     ([.assets[] | select(.name=="SHA256SUMS" and (.browser_download_url|type)=="string")]) as $s |
+    ([.assets[] | select(.name=="SHA256SUMS.sig" and (.browser_download_url|type)=="string")]) as $sig |
     if ($m|length)==0 then "MISSING_PLATFORM"
-    elif ($m|length)!=1 or ($s|length)!=1 then error("bad")
-    else $m[0].name, $m[0].browser_download_url, $s[0].browser_download_url end
+    elif ($m|length)!=1 or ($s|length)!=1 or ($sig|length)!=1 then error("bad")
+    else $m[0].name, $m[0].browser_download_url, $s[0].browser_download_url, $sig[0].browser_download_url end
    end') || return 2
   [ "$out" = MISSING_PLATFORM ] && return 3
   printf '%s\n' "$out"
@@ -200,6 +242,7 @@ print(v)'
  else return 1; fi
 }
 if [ -z "$archive$binary" ]; then
+ mkdir "$work/download"
  [ -n "$version" ] || version=latest
  if [ -n "$base" ]; then
   base=${base%/}
@@ -218,9 +261,9 @@ if [ -z "$archive$binary" ]; then
     if [ "$version" = latest ] || [ "$version" = "$feed_version" ]; then
      version=$feed_version
      case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$asset_url"; validate_download_url "$sums_url";; esac
-     fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
-     fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
-     archive=$work/$asset
+     fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
+     fetch_sums "$sums_url" "$sums_url.sig"
+     archive=$work/download/$asset
     else
      case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
      case $sums_url in
@@ -228,9 +271,9 @@ if [ -z "$archive$binary" ]; then
        dl_base=${sums_url%/"$feed_version"/SHA256SUMS}/$version
        asset=goat2-host-$os-$arch.tar.gz
        case $base in http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|file://*) ;; *) validate_download_url "$dl_base/$asset"; validate_download_url "$dl_base/SHA256SUMS";; esac
-       fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
-       fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
-       archive=$work/$asset
+       fetch "$dl_base/$asset" "$work/download/$asset" || fail 'archive download failed'
+       fetch_sums "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
+       archive=$work/download/$asset
        ;;
       *) fail "release feed ($base) names $feed_version, not $version";;
      esac
@@ -247,9 +290,9 @@ if [ -z "$archive$binary" ]; then
      *) dl_base=$base/$version;;
     esac
     asset=goat2-host-$os-$arch.tar.gz
-    fetch "$dl_base/$asset" "$work/$asset" || fail 'archive download failed'
-    fetch "$dl_base/SHA256SUMS" "$work/SHA256SUMS" || fail 'checksum download failed'
-    archive=$work/$asset
+    fetch "$dl_base/$asset" "$work/download/$asset" || fail 'archive download failed'
+    fetch_sums "$dl_base/SHA256SUMS" "$dl_base/SHA256SUMS.sig"
+    archive=$work/download/$asset
     ;;
   esac
  elif [ "$version" = latest ]; then
@@ -273,9 +316,9 @@ if [ -z "$archive$binary" ]; then
   validate_asset_name "$asset"
   validate_download_url "$asset_url"
   validate_download_url "$sums_url"
-  fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
-  fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
-  archive=$work/$asset
+  fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
+  fetch_sums "$sums_url" "$sums_url.sig"
+  archive=$work/download/$asset
  else
   case $version in ''|.|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
   api_base=${GOAT2_GITHUB_API_BASE:-https://api.github.com}
@@ -288,20 +331,27 @@ if [ -z "$archive$binary" ]; then
   asset=$(printf '%s\n' "$parsed" | sed -n '1p')
   asset_url=$(printf '%s\n' "$parsed" | sed -n '2p')
   sums_url=$(printf '%s\n' "$parsed" | sed -n '3p')
+  sig_url=$(printf '%s\n' "$parsed" | sed -n '4p')
+  validate_download_url "$sig_url"
   validate_asset_name "$asset"
   validate_download_url "$asset_url"
   validate_download_url "$sums_url"
-  fetch "$asset_url" "$work/$asset" || fail 'archive download failed'
-  fetch "$sums_url" "$work/SHA256SUMS" || fail 'checksum download failed'
-  archive=$work/$asset
+  fetch "$asset_url" "$work/download/$asset" || fail 'archive download failed'
+  fetch_sums "$sums_url" "$sig_url"
+  archive=$work/download/$asset
  fi
 fi
 [ -z "$version" ] || case $version in .|..|*[!A-Za-z0-9._+-]*) fail 'invalid version';; esac
 file=${archive:-$binary}; [ -f "$file" ] || fail "file not found: $file"
 sums=$(dirname "$file")/SHA256SUMS
-if [ -z "$sha" ] && [ -f "$sums" ]; then
- sha=$(awk -v name="$(basename "$file")" '{ n=$2; sub(/^\*/, "", n); if (n==name) { count++; hash=$1 } } END { if (count==1) print hash }' "$sums")
- [ -n "$sha" ] || fail "missing or duplicate checksum for $(basename "$file")"
+if [ "$local_file" = 0 ]; then sums=$work/SHA256SUMS; fi
+# A caller-supplied digest can pin a local file. Downloads always require signed sums.
+if [ "$local_file" = 0 ] || { [ -z "$sha" ] && [ -f "$sums" ]; }; then
+ verify_sums "$sums"
+ signed_sha=$(awk -v name="$(basename "$file")" '{ n=$2; sub(/^\*/, "", n); if (n==name) { count++; hash=$1 } } END { if (count==1) print hash }' "$work/manifest")
+ [ -n "$signed_sha" ] || fail "missing or duplicate checksum for $(basename "$file")"
+ [ -z "$sha" ] || [ "$(printf '%s' "$sha" | tr 'A-F' 'a-f')" = "$(printf '%s' "$signed_sha" | tr 'A-F' 'a-f')" ] || fail 'checksum mismatch with SHA256SUMS'
+ sha=$signed_sha
 fi
 if [ -z "$sha" ]; then
  if [ -z "$binary" ] || [ "$unverified" != 1 ]; then fail 'SHA256SUMS or --sha256 is required'; fi
