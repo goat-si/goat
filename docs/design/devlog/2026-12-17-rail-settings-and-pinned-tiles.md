@@ -24,7 +24,9 @@ Baseline `origin/goat2` e75a058c83 (2026-12-17). Both symptoms reported by the o
 - A signed-out answer to a renderer with no owner yet moves a per-host fence (review round 1 P1, then round 2 P1: an
   origin-wide rotation would sign out other tabs on other `?host=` hosts). The fence feeds both the UI scope and the
   credential storage scope, a same-host fence written by another window ends this window's owner, and a fence that
-  cannot be written refuses storage (round 3 P1/P2). A host never fenced keeps its storage scope unchanged.
+  cannot be written refuses storage (round 3 P1/P2). A host never fenced keeps its storage scope unchanged. Only the
+  host's own signed-out account answer read with a credential fences; a refused or missing credential (401/403, a
+  reloaded `?host=` page whose token was scrubbed) fences nothing (round 4 P1).
 - Migration (`apps/web/src/ui-state/sessionUiStore.ts`): the owner's current per-run v2 key is adopted and removed.
   The shared v1 key hands over only account-free layout (rail destinations, open panes) once, then is removed (review
   round 1 P1: pins and provider choices named no owner).

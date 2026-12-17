@@ -3,6 +3,7 @@
 // start, and may move port) and an app update (a cold load), and never cross a sign-out or an account change.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import type { CloudAccountStoreSnapshot } from "../auth/cloudAccountCodec.ts";
 import type { UiState } from "./uiState.ts";
 
 type Modules = {
@@ -47,6 +48,12 @@ const prefs: Partial<UiState> = {
   pinned: ["main", "scout"],
 };
 const kept = (state: UiState) => ({ railPrefs: state.railPrefs, railBots: state.railBots, pinned: state.pinned });
+
+/** The host's own account answer "nobody is signed in", as the account store hands it over. */
+function signedOut(m: Modules, config: { baseUrl: string; token: string }) {
+  const snapshot = (data: unknown) => ({ fakeMode: null, data }) as unknown as CloudAccountStoreSnapshot;
+  m.identity.syncHostAccount(snapshot(null), snapshot({ authenticated: false }), () => config);
+}
 
 function open(m: Modules, endpoint: DesktopHostEndpoint, account: string, search = "") {
   m.identity.confirmHostAccount(httpOf(endpoint), account);
@@ -111,7 +118,7 @@ describe("session UI store across host restarts and account boundaries", () => {
       expect(scopeA).not.toBeNull();
       // A second tab opens host B, whose account answer is "signed out".
       const tabB = await renderer();
-      tabB.identity.confirmHostAccount(httpOf(run(4200, "tab-b-fixture")), null);
+      signedOut(tabB, httpOf(run(4200, "tab-b-fixture")));
       expect(localStorage.getItem("goat2.session-generation.v1")).toBe(generation);
       expect(tabA.identity.hostUiScope(false, endpointA.wsUrl, endpointA.token)).toBe(scopeA);
       expect(kept(a.store().get())).toEqual(prefs);
@@ -131,7 +138,7 @@ describe("session UI store across host restarts and account boundaries", () => {
     const next = await renderer();
     const endpoint = run(4100, "after-sign-out-fixture");
     desktopHost(endpoint);
-    next.identity.confirmHostAccount(httpOf(endpoint), null);
+    signedOut(next, httpOf(endpoint));
     const after = open(next, endpoint, "owner");
     try {
       expect(after.client().storageScope).not.toMatch(/^volatile:/);
@@ -215,7 +222,7 @@ describe("session UI store across host restarts and account boundaries", () => {
 
     const next = await renderer();
     desktopHost(endpoint);
-    next.identity.confirmHostAccount(httpOf(endpoint), null);
+    signedOut(next, httpOf(endpoint));
     const after = open(next, endpoint, "owner");
     try {
       expect(after.client().storageScope).not.toMatch(/^volatile:/);
@@ -233,7 +240,7 @@ describe("session UI store across host restarts and account boundaries", () => {
     const a = open(windowA, endpoint, "owner");
     try {
       const windowB = await renderer();
-      windowB.identity.confirmHostAccount(httpOf(endpoint), null);
+      signedOut(windowB, httpOf(endpoint));
       const fence = Object.keys(localStorage).find((key) => key.startsWith("goat2.ui-fence.v1."))!;
       expect(fence).toBeDefined();
       window.dispatchEvent(new StorageEvent("storage", { key: fence, newValue: localStorage.getItem(fence) }));
@@ -253,7 +260,7 @@ describe("session UI store across host restarts and account boundaries", () => {
       write.call(this, key, value);
     });
     try {
-      m.identity.confirmHostAccount(httpOf(endpoint), null);
+      signedOut(m, httpOf(endpoint));
     } finally {
       refuse.mockRestore();
     }
@@ -262,6 +269,25 @@ describe("session UI store across host restarts and account boundaries", () => {
       expect(session.client().storageScope).toMatch(/^volatile:/);
     } finally {
       session.close();
+    }
+  });
+
+  it("fences nothing for a refused or missing credential (a reloaded ?host= page whose token was scrubbed)", async () => {
+    const endpoint = run(4100, "refused-fixture");
+    const tabA = await renderer();
+    const a = open(tabA, endpoint, "owner", `?host=${endpoint.wsUrl}&token=${endpoint.token}`);
+    try {
+      a.store().set(prefs);
+      const scope = a.client().storageScope;
+      const tabB = await renderer();
+      // The account store's 401/403 path, and an answer read without any credential.
+      tabB.identity.confirmHostAccount(httpOf(endpoint), null);
+      signedOut(tabB, { baseUrl: httpOf(endpoint).baseUrl, token: "" });
+      expect(Object.keys(localStorage).filter((key) => key.startsWith("goat2.ui-fence.v1."))).toEqual([]);
+      expect(tabA.identity.hostStorageScope(false, endpoint.wsUrl, endpoint.token)).toBe(scope);
+      expect(kept(a.store().get())).toEqual(prefs);
+    } finally {
+      a.close();
     }
   });
 });

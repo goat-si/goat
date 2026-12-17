@@ -9,7 +9,7 @@ const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder(
 /** `host` names the host's UI fence (uiHostKey); equality is decided by endpoint and account only. */
 let verified: { endpoint: string; account: string; host: string } | null = null;
 let blocked = false;
-/** Hosts this renderer already fenced after a signed-out answer, so repeated answers do not write again. */
+/** Hosts this renderer already fenced after a signed-out account answer, so repeated answers do not write again. */
 const fencedHosts = new Set<string>();
 const listeners = new Set<() => void>();
 
@@ -21,7 +21,6 @@ export function confirmHostAccount(config: { baseUrl: string; token: string }, a
   const next = accountId && config.token
     ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]), host: hostKeyOf(config.baseUrl) }
     : null;
-  if (next === null && verified === null) fenceHostUi(config.baseUrl);
   if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
   // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
@@ -46,13 +45,16 @@ const uiFenceKey = (host: string) => `goat2.ui-fence.v1.${digest([host])}`;
 const hostFence = (host: string) => localStorage.getItem(uiFenceKey(host)) ?? "";
 
 /**
- * A signed-out answer to a renderer with no verified owner (say, the first one after an app restart: the person may
- * have signed out while it was closed) fences that host's storage and UI scopes, so signing in again starts fresh, as
- * a sign-out seen by a running renderer does. Only that host's scopes move: the origin-wide generation, which other
- * tabs' owners on other hosts depend on, is left alone. A marker that cannot be written refuses storage instead.
+ * The host's own "no account is signed in" answer, read with a credential, to a renderer with no verified owner (say,
+ * the first one after an app restart: the person may have signed out while it was closed) fences that host's storage
+ * and UI scopes, so signing in again starts fresh, as a sign-out seen by a running renderer does. A refused or missing
+ * credential (401/403, a reloaded ?host= page whose token was scrubbed) says nothing about the account and fences
+ * nothing. Only that host's scopes move: the origin-wide generation, which other tabs' owners on other hosts depend on,
+ * is left alone. A marker that cannot be written refuses storage instead.
  */
-function fenceHostUi(baseUrl: string) {
-  const host = hostKeyOf(baseUrl);
+function fenceSignedOutHost(config: { baseUrl: string; token: string }) {
+  if (verified !== null || !config.token) return;
+  const host = hostKeyOf(config.baseUrl);
   if (fencedHosts.has(host)) return;
   fencedHosts.add(host);
   try { localStorage.setItem(uiFenceKey(host), crypto.randomUUID()); } catch { blocked = true; }
@@ -77,7 +79,7 @@ export function hostStorageScope(desktop: boolean, url: string | null, credentia
  * hostStorageScope but leaves out the credential, which the host makes anew on every server start. A desktop window
  * only ever talks to its own app's host, which its app origin already names, so the host URL (its port) is left out
  * too; a ?host= page keeps one scope per host origin. Sign-out and account changes still rotate the generation, and a
- * signed-out answer to a renderer with no owner yet moves that host's fence (fenceHostUi).
+ * signed-out account answer to a renderer with no owner yet moves that host's fence (fenceSignedOutHost).
  */
 export function hostUiScope(desktop: boolean, url: string | null, credential: string | null): string | null {
   if (!verified || !hostStorageScope(desktop, url, credential) || !url) return null;
@@ -122,6 +124,8 @@ export function syncHostAccount(
 ) {
   if (previous.fakeMode || next.fakeMode || previous.data === next.data) return;
   const config = resolve();
-  if (next.data && config) confirmHostAccount(config, next.data.authenticated ? next.data.account?.accountId ?? null : null);
-  else if (previous.data) invalidateAccount();
+  if (next.data && config) {
+    if (!next.data.authenticated) fenceSignedOutHost(config);
+    confirmHostAccount(config, next.data.authenticated ? next.data.account?.accountId ?? null : null);
+  } else if (previous.data) invalidateAccount();
 }
