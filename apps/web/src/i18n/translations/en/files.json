@@ -132,6 +132,7 @@
   "files.readError.restricted": "Access to this path is restricted.",
   "files.readError.sensitive": "Access to credential and secret files is restricted.",
   "files.readError.tooLarge": "This file is too large to display here.",
+  "files.readError.unsupportedMedia": "This file is empty, in a format GOAT cannot show, or its contents do not match its extension.",
   "files.readError.workspaceAccess": "The workspace folder could not be accessed.",
   "files.rootSwitcher.chooseFolder": "Choose folder…",
   "files.rootSwitcher.currentCustom": "Browsing custom folder",
