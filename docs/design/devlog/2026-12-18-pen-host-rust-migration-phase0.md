@@ -91,7 +91,7 @@ graph LR
   at most 64 KiB within 10 s, 512 slots, errors `{"error":"..."}` including `unknown op "<op>"`
   (`pen/internal/daemon/control.go:185-290`). On Windows the host bridges a `socket2` AF_UNIX socket because tokio has none
   (`crates/goat2-mesh/src/pen/control_windows.rs:1-12`). The Go daemon serves 61 initial ops plus four holder ops; the
-  Rust host sends 39 of them plus all four holder ops (inventory in Decision D9).
+  Rust host sends 39 of them plus all four holder ops (matrix under "Control ops by phase").
 - Installed services run the Go executable directly: launchd `si.goat.goat2[.dev].pen.plist`, systemd user unit
   `goat2[-dev]-pen.service`, Windows per-account logon task running `up --supervise` (`pen/install/*`,
   `pen/internal/cli/service.go:122-270`, `pen/internal/cli/service_task.go:27-148`). The host probes an external daemon
@@ -151,27 +151,36 @@ D1. **Names.** The switch is `GOAT_PEN_IMPL` (values below). The Rust executable
 `goat2-dev-pen-rust` (plus `.exe`), never `goat2-pen-rs`, because that name already means the phone library in Cargo,
 scripts and CI. The crates are the `goat2-pen-*` family below. Channel protocol labels (`goat2-pen`, `goat2-dev-pen` in
 Noise prologues, invite prefixes, aliases, `.goat2/pen` and `.goat2-dev/pen` homes) do not change. `GOAT_PEN_IMPL` cannot
-collide with Go's own variables (all `GOAT2_PEN_*`) and agent-spawned processes already drop every `GOAT_PEN_*` variable
+collide with Go's own variables (`GOAT2_PEN_*` in release builds, `GOAT2_DEV_PEN_*` in Dev builds,
+`pen/internal/state/names.go:76-85`) and agent-spawned processes already drop every `GOAT_PEN_*` variable
 (`crates/goat2-host-kit/src/process_bg.rs:155-165`).
 
 D2. **Channel is compiled in.** Go checks its channel at start (`pen/main.go:60-64`). `goat2-pen-cli` builds two binaries
 whose `main` each fix one channel, so renaming a release binary never makes it a Dev one.
 
-D3. **One protocol crate, extracted in two steps.** `goat2-pen-proto` starts in Phase 1 as a facade that re-exports
-`identity`, `noise`, `wire`, `stream`, `login` and the pure `pathrace` planning from `goat2-mobile-transport`
-(with `default-features = false`) and adds the host-only modules. Code inside `goat2-pen-proto` uses those modules only
-through its own paths (`crate::noise`, never `goat2_mobile_transport::`). At gate X-1 (start of Phase 2) the five files
-move into `goat2-pen-proto`, the dependency flips, and `goat2-mobile-transport/src/pen/mod.rs` re-exports them, so
-`svc/**`, `goat2-client-ffi`, `goat2-pen-rs` and `goat2-host-ws` need no edit. `pathrace.rs` and `client.rs` stay
-phone code until a later X-2, after the mobile L3 lanes finish.
+D3. **One protocol crate, extracted in steps.** `goat2-pen-proto` starts in Phase 1 as a facade: its `src/lib.rs` holds
+`pub mod pen { pub use goat2_mobile_transport::pen::{identity, noise, wire, stream, login}; }` plus root aliases
+(`pub use pen::{identity, noise, wire, stream, login};`), with `goat2-mobile-transport` as a direct path dependency with
+`default-features = false` (the pattern of `crates/goat2-client-ffi/Cargo.toml:38`), and adds the host-only modules.
+Code inside `goat2-pen-proto` reaches those modules only through its own paths (`crate::pen::noise` or `crate::noise`,
+never `goat2_mobile_transport::`). At gate X-1 (start of Phase 2) the five files move to `crates/goat2-pen-proto/src/pen/`
+(the same `src/pen/` depth, so their `crate::pen::*` imports and the depth-sensitive `include_str!` of the relay lists in
+`wire.rs:665-666` keep working), the dependency flips, and `goat2-mobile-transport/src/pen/mod.rs` re-exports them, so
+`svc/**`, `goat2-client-ffi`, `goat2-pen-rs` and `goat2-host-ws` need no edit. `pathrace` is not in the facade, because
+a re-export from the phone crate could not survive the flip: P1-D ports Go's pure race planning into
+`goat2-pen-net/src/pathrace/plan.rs`, pinned by `04-pathrace-selection.json` like the phone copy. That is a temporary
+duplicate, removed at X-2 (after the mobile L3 lanes finish), when the plan moves into `goat2-pen-proto` and replaces the
+phone copy. `client.rs` stays phone code.
 
 D4. **No edits to Go production code in Phases 1 to 3.** `pen/**` changes are limited to new test-only files under
 `pen/conformance-vectors/host/` (vector generators and a Go initiator fixture). Go bugs found by differential runs are fixed
 by the Pen owner in a separate PR first, then vectors regenerate. Rust never encodes a known divergence silently.
 
 D5. **Opt-in is host-wide and fail-closed.** All four consumers of `pen_binary` follow the switch, so a host never mixes a
-Rust daemon with a Go `pipe` or `forward`. A requested but missing Rust binary means no Pen and a visible diagnostic;
-the host does not quietly run Go instead, because dogfood data would then be wrong.
+Rust daemon with a Go `pipe` or `forward`, and every control-socket client goes through one implementation check
+(switch contract below), so a Rust-selected host never registers with, mutates, dials through or replaces a Go daemon.
+A requested but missing Rust binary means no Pen and a visible diagnostic; the host does not quietly run Go instead,
+because dogfood data would then be wrong.
 
 D6. **Rust never installs or rewrites OS services before Phase 4.** `goat2-pen-rust up` without `--foreground` exits 2,
 and the host skips its service refresh while Rust is selected, so a user's installed Go service is never retargeted.
@@ -180,19 +189,49 @@ D7. **Rust writes only what Go reads.** Until the default flips, Rust writes sta
 two-space indent and LF, `omitempty`, nil versus empty), adds no fields and drops unknown fields as Go does. Switching back
 to Go on the same home must keep working at every step.
 
+D7a. **Persisted security state is honoured from the first daemon build, or the home is refused.** The Rust daemon applies
+the saved `pq-require` marker exactly as Go does (`pen/internal/cli/pqflag.go:35-52`, an explicit `GOAT2_PEN_PQ` wins)
+from its first version. Until the account lanes (P2-G, P2-H) land, it refuses to start, before taking any lock, writing any
+file or opening any socket, on a home that holds account or deletion state it cannot honour yet: `account_state.json`
+with an account, `entitlement.token`, `login.json`, `account-signed-out`, `signout.pending`, `delete_intent.json`,
+`account-deleted.hold` (present or unreadable, as Go fails closed at `pen/internal/daemon/daemon.go:596-602`),
+`account-room-state.json`, `account-room-key.json`, `temp-web-revocations.json`, a non-empty `pending.json`, or mesh
+records that bind an account or lock the mesh. It exits 1 naming the file. This keeps Go's guarantees (sign-out before the
+first uplink, `daemon.go:670-680`; the deletion hold; room-key rotation after a member revoke, `daemon.go:1324-1335`) from
+being skipped by an MVP that does not implement them.
+
 D8. **One process-level harness, in Rust.** Black-box differential tests live in `crates/goat2-pen-cli/tests/` so they can
 use `CARGO_BIN_EXE_goat2-pen-rust` and build the Go oracle from the same checkout, as
 `crates/goat2-mobile-transport/tests/svc_l2b_relay_interop.rs:58-68` does. Go-side additions are limited to vector
 generators. The harness runs in `ci:rust-test`.
 
-D9. **Minimum control surface per phase.** Phase 2 MVP serves `status`, `ls`, `watch`, `watch.snapshot`, `stop`, `name`,
-`owner`, `relays`, `reconnect`, `push`, `revoke`, `leave`, `invite`, `join`, `direct.set`, `traffic.report`,
-`service.register` with its four holder ops, and `service.dial`, `service.dial.direct`, `service.dial.primary`. Phase 2b adds
-the account, login, pending, QR, code-join, phone, room-key, temporary web and revocation ops, and the dashboard. Rust
-answers any op it lacks with Go's exact `{"error":"unknown op \"<op>\""}` and advertises only implemented `features`.
+D9. **Minimum control surface per phase.** The matrix under "Control ops by phase" lists every op Go serves, which Rust
+host code sends it, and the lane that ports it. Rust answers any op it lacks with Go's exact
+`{"error":"unknown op \"<op>\""}` and advertises only implemented `features`. It keeps Go's framing: one request line
+of at most 64 KiB read within 10 s, 5 s per reply write, 512 control slots, and a separate pool of 512 `service.dial`
+slots that releases the control slot (`pen/internal/daemon/control.go:185-290`, `servicedial.go:28-43,119-120`).
 
 D10. **Layering.** Pen crates never depend on `goat2-host*`. Host crates may later depend on `goat2-pen-proto`.
-`scripts/check-layers.py` rules apply as is.
+`scripts/check-layers.py` rules apply as is. The implementation selector lives in `goat2-mesh` (layer 0), next to the
+channel check every control connection already runs, so every host crate sees one choice. `goat2-host-diagnostics`
+(layer 2) does not read the selector; `crates/goat2-host` passes the selection and resolved path into the report.
+
+### Control ops by phase
+
+Go serves 61 initial ops (`pen/internal/daemon/control.go:291-590`, `boundinvite.go:76-94`) and four ops on a goat2
+service registration (`clientops.go:28-33`). Rust host senders found at the baseline are listed so each lane knows which
+host flows its ops unblock.
+
+| Ops | Rust host senders today | Lane |
+|---|---|---|
+| `status`, `ls`, `watch`, `watch.snapshot`, `stop` | supervisor probe, `crates/goat2-host-mesh/src/identity.rs`, `code_join.rs`, `pen_links/tasks.rs`, `crates/goat2-mesh/src/pen/snapshot.rs`, host CLI status and mesh, `crates/goat2-host-mcp/src/remote_mcp_tunnel.rs`; `watch` and `stop` have none | P2-A |
+| `name`, `owner`, `reconnect`, `relays`, `adopt`, `push`, `revoke`, `leave`, `join`, plain `invite`, `traffic.report` | `identity.rs` (name, owner), `machine_invite.rs` (invite, join), `crates/goat2-host-control-runtime/src/control/decommission.rs` (revoke, leave), host CLI mesh, `crates/goat2-host-ws/src/account_qr_http.rs` (revoke); `traffic.report` only in the `goat2-mesh` library | P2-B |
+| `direct.set` | `crates/goat2-host-mesh/src/pen_lan.rs` | P2-F |
+| `service.register` and its holder ops `service.clients`, `service.clients.vouch`, `service.invite`, `service.invite.cancel`; `service.dial`, `service.dial.direct`, `service.dial.primary` | `crates/goat2-host/src/pen_service.rs`, `crates/goat2-host-mesh/src/phones.rs`, `pen_dial.rs` | P2-E |
+| bound `invite` fields, `invite.cancel`, `invite.status`, `invite.ack`; `join.code` (with `confirm`, `cancel`), `join.code.watch`, `join.code.answer`, `join.code.relay` | `code_join.rs`, `goat2-mesh` control (`join.code.relay`); bound-invite ops have none | P2-G |
+| `login-bind`, `account-unbind`, `lock`, `pending`, `account.pending`, `pending.watch`, `account.pending.watch`, `approve`, `account.approve`, `deny`, `account.deny`, `account.status`, `account.login`, `account.login.complete`, `account.logout`, `entitlement.set`, `account.early_access.redeem`, `account.delete`, `account.join.cancel`, `account.join.qr.refresh`, `account.qr.inspect`, `account.qr.approve` | `crates/goat2-host-ws/src/account_*_http.rs`, `account_oauth_handoff.rs`, `crates/goat2-host-mesh/src/account_join.rs`, host CLI login, logout, status and QR join, `crates/goat2-host-core/src/mcp/remote_dispatch/fleet_hub.rs` | P2-G |
+| `temp_web.list`, `temp_web.revoke`, `phone.account.pending`, `phone.account.watch`, `phone.account.answer`, `account.room.key`, `account.room.rotate`, `revoke_jwt`, `revocation_status` | `account_qr_http.rs`, `account_pending_http.rs`, `account_manage_http.rs`, `crates/goat2-host-mesh/src/phones_room_revocations.rs` | P2-H |
+| `dashboard`, `dashboard-stop` | none | P2-I |
 
 ## Target architecture
 
@@ -220,7 +259,7 @@ The arrow reads "is used by". After X-1 the first edge reverses: `goat2-pen-prot
 
 ## Host opt-in switch contract
 
-### Selection (`crates/goat2-host-mesh/src/pen_links/pen_impl.rs`, used by `pen_binary_name`)
+### Selection (`crates/goat2-mesh/src/pen/impl_select.rs`, used by `pen_binary_name` and `goat2_mesh::pen::connect`)
 
 | `GOAT_PEN_IMPL` | Executable | Behaviour |
 |---|---|---|
@@ -228,8 +267,51 @@ The arrow reads "is used by". After X-1 the first edge reverses: `goat2-pen-prot
 | `rust` (exact, lowercase) | `goat2-pen-rust` / `goat2-dev-pen-rust` | Same search order. Missing: Pen stays off, host log and diagnostics say `pen impl rust requested, goat2-pen-rust not found` |
 | anything else | `goat2-pen` / `goat2-dev-pen` | Go, plus one warning in the host log and diagnostics naming the ignored value |
 
-The value is read once per host process. Rollback is unsetting the variable and restarting the host; D7 keeps the data
-home readable by Go.
+The value is read once per process. The host CLI (`goat2`) is its own process and reads its own environment; when its
+choice is the default it talks to whatever daemon answers, exactly as today.
+
+### One implementation check for every control connection
+
+Every Rust control-socket client already goes through `goat2_mesh::pen::connect(node)`
+(`crates/goat2-mesh/src/pen/control.rs:51,79,102`), which checks the node's channel first: the supervisor probe, the
+service registration loop (`crates/goat2-host/src/pen_service.rs:169-177,323-329,435-450`), the socket-first service dial
+(`crates/goat2-host-mesh/src/pen_dial.rs:144-163,273-283`), machine invites, identity, code join, account join, the host
+CLI (`crates/goat2-host-cli/src/connect/pen_control.rs:105-123`), `crates/goat2-host-ws/src/account_http.rs:180` and
+`crates/goat2-host-mcp/src/remote_mcp_tunnel.rs:858`. With `rust` selected, `connect` also checks the implementation:
+it sends `{"op":"status"}` on a separate raw connection (not through `connect` itself), requires `"impl":"rust"`, caches the answer per socket file identity
+(device and inode on Unix, file id on Windows) and repeats the check when that identity changes. A Go answer returns
+`ControlError::ImplMismatch`, and no answer `ControlError::ImplUnverified`. Neither falls back to `pipe`, so the
+socket-first dial in `pen_dial.rs` treats both as failures. With the default selection `connect` runs exactly as
+today and sends no extra request. P1-C keeps a test of that. `goat2-pen-rust` applies the same check to its own client
+verbs (`pipe`, `forward`, `ls`, `down`, `service register`): it refuses to drive a Go daemon and exits 1 naming it.
+
+### Supervisor states when `rust` is selected (`crates/goat2-host/src/pen_supervisor.rs:379-520`)
+
+| What answers on `control.sock` | Action |
+|---|---|
+| Nothing (socket absent or refused) | Spawn `goat2-pen-rust up --foreground --service --zero-relay-anonymous` |
+| A daemon whose `status` has `"impl":"rust"` | Adopt it, with the usual version catch-up against the Rust binary |
+| A daemon without `impl` (Go, often the installed service or the Windows logon task) | Diagnostic standby: no spawn, no stop, no registration; diagnostics say `pen impl mismatch: rust requested, running daemon is go`; recheck on the normal probe interval |
+| A socket that exists but does not answer `status` in time | Standby without spawning (Go treats this as absent today and may spawn a competing child); diagnostics say `unverifiable` |
+
+Service refresh and stale-service catch-up (`crates/goat2-host-mesh/src/pen_node.rs:338`,
+`crates/goat2-host/src/pen_supervisor/external.rs:19-145`) never run while `rust` is selected (D6).
+
+### On the default path
+
+With the default selection, the only new rule is in `staleness` (`crates/goat2-host-mesh/src/pen_node.rs:41-54`): a
+daemon whose `status` carries `impl` with any value but `go` counts as stale. Go daemons never send `impl`, so nothing
+changes for them. A Rust daemon left over from an opt-in session is then replaced by the bundled Go daemon through the
+existing catch-up on Unix. Windows skips automatic replacement today, so a Windows host shows a diagnostic naming
+`goat2-pen-rust down`.
+
+### Rollback
+
+1. Unset `GOAT_PEN_IMPL` (or set `go`) and restart the host.
+2. The host-managed Rust daemon stops with the host as Go's does. If one survives a crash, the default host replaces it
+   through catch-up on Unix. On Windows, run `goat2-pen-rust down`.
+3. Rust never installed a service (D6), so launchd, systemd and the Windows logon task still point at Go.
+4. The data home needs no conversion (D7), and Go starts on it. T1 proves that in every phase.
 
 ### What `goat2-pen-rust` must reproduce (Go is the oracle)
 
@@ -239,24 +321,20 @@ home readable by Go.
 | Usage | Missing verb: usage on stderr, exit 2. Unknown verb: `pen: unknown command "<verb>"` plus usage, exit 2. Verbs not yet ported: `pen: <verb> is not supported by goat2-pen-rust yet`, exit 2 |
 | Exit codes | Default 0 success, 1 operational failure with `pen: <error>` on stderr, 2 usage. `pipe`: 255 on any error. `forward`: 0 on EOF or signal, 1 invalid values, 2 missing or duplicate flags, 255 watched revocation. `service register`: 0 released, 1 daemon gone, 2 setup/input, 3 replaced. `up --service` manager refusals: 0 |
 | Global flag | `--require-pq` accepted anywhere and stripped before dispatch; `GOAT2_PEN_PQ` read as in Go |
-| `up --foreground --service --zero-relay-anonymous` | Runs until `stop` op or SIGINT/SIGTERM; writes `ready\n` to an inherited ready descriptor when given; holds `daemon.lock`; binds `control.sock` (private; Windows user DACL through `socket2` + `windows-sys`) |
+| `up --foreground --service --zero-relay-anonymous` | Applies the saved `pq-require` marker and refuses homes it cannot honour (D7a) before anything else; runs until `stop` op or SIGINT/SIGTERM; writes `ready\n` to an inherited ready descriptor when given; holds `daemon.lock`; binds `control.sock` (private; Windows user DACL through `socket2` + `windows-sys`) |
 | `pipe` | Both forms; for `@service` the exact `pen-ready v1 <id> <pub>\n` and `pen-path v1 ...\n` pair in one write before reading stdin; TCP form prints no ready line |
 | `forward` | Both forms; `forwarding 127.0.0.1:<local> -> <name>:<port> (Ctrl-C stops)\n` once before accept; `--stop-on-stdin-eof` |
 | `service register NAME --port P` | Key on the first stdin line; `pen-service v1 registered <name> <id>\n`, then JSONL |
 | Control socket | Framing, limits and error shapes above; `status` adds `"impl":"rust"` (Go sends no `impl`, and today's host ignores unknown keys) |
 | State | `<home>/pen` layout and formats under P1-B; `daemon.lock` and `state.lock` interoperate with Go both ways |
 
-### Host checks that run only when `rust` is selected
+### Tests that pin the default path
 
-1. Before adopting a daemon that already answers on `control.sock`, the supervisor requires `"impl":"rust"` in its
-   `status`. A Go daemon (often the user's installed service) is left running, not adopted and not killed; diagnostics say
-   `pen impl mismatch: rust requested, running daemon is go`.
-2. Service refresh and stale-service catch-up (`crates/goat2-host-mesh/src/pen_node.rs:338`,
-   `crates/goat2-host/src/pen_supervisor/external.rs:19-145`) are skipped (D6).
-3. Host diagnostics show the selected implementation and the resolved path.
-
-With the default (`go`) none of these run, and a test pins that: for env unset, empty and `go` the resolver returns the
-same paths as the old function for the same inputs, and the supervisor ignores `impl`.
+For env unset, empty and `go`: the resolver returns the same paths as the old function for the same inputs; `connect`
+sends nothing before the caller's request; the supervisor adopts, spawns and catches up exactly as before for a daemon
+without `impl`. For `rust` with a fake daemon that answers as Go, and with the Rust binary both present and absent:
+the fake records that it received only `status`. It sees no registration, mutation, dial, spawn or stop. These fakes
+follow the AGENTS.md fake-child rule.
 
 ## Differential conformance and regression gates
 
@@ -265,10 +343,10 @@ first fixes Go (D4).
 
 | Tier | What is compared | How | Byte-exact or semantic |
 |---|---|---|---|
-| T0 vectors | Pure functions: handshakes, frames, ACKs, tokens, records, views, proofs, mDNS packets, address answers | Existing `pen/conformance-vectors/*.json` and `pen/protocol/vectors/*.json`, plus new seeded corpora written by `go test ./conformance-vectors/host -update-conformance` | Byte-exact |
+| T0 vectors | Pure functions: handshakes, frames, ACKs, tokens, records, views, proofs, mDNS packets, address answers | Existing `pen/conformance-vectors/*.json` and `pen/protocol/vectors/*.json`, plus new seeded corpora written by `go test ./conformance-vectors/host -update-host-vectors` (one flag, defined once by P1-0; the existing `-update-conformance` belongs to the parent package, `pen/conformance-vectors/conformance_test.go:40`) | Byte-exact |
 | T1 state | Data homes | Go-written fixture homes are loaded and saved by Rust and read back by Go (`identity --json`, offline `ls --json`), and the reverse; lock interop both ways | Byte-exact files Go would rewrite; semantic for `ls` |
 | T2 CLI | Verb output and exit codes | Same argv against both binaries in fresh scratch homes, scenario files under `crates/goat2-pen-cli/tests/scenarios/` | Byte-exact for `version`, `help`, `identity --json`, ready/path/forwarding/registered lines; semantic elsewhere |
-| T3 control | Control-op replies and streams | The same op transcript replayed against a Go and a Rust daemon; ids, times, pids, ports masked | Key sets and types exact, deterministic values equal |
+| T3 control | Control-op replies and streams | The same op transcript replayed against a Go and a Rust daemon; ids, times, pids, ports masked | Key sets and types exact, deterministic values equal; the one allowed difference is the `impl` key in Rust's `status` |
 | T4 wire | Live sessions | Rust initiator to Go responder and the reverse (kinds session, join, account; PQ prefer, require, off; refusals `unlisted`, `unregistered`); Go daemon via Rust relay and Rust daemon via Go relay; v2 tunnels on and off; `netsim` impairment | Decoded frame sequences, close codes, bytes delivered |
 | T5 mixed mesh | Two and three nodes | Topologies Go-Go (baseline), Go-Rust, Rust-Go, Rust-Rust run the same scenario; outputs compared to the Go-Go run | Converged `ls --json` views equal, scenario outputs equal |
 | T6 load | Relay | Same synthetic load against Go and Rust relays | Thresholds in Phase 3 |
@@ -287,37 +365,55 @@ Default-path guards for Phases 1 to 3:
 - Release artifacts contain no `goat2-pen-rust` until Phase 4a, so `verify-release-artifacts.ts` and
   `verify-server-archive.ts` keep their exact membership checks unchanged.
 
+Windows needs native runs. The `ci:windows` lane only cross-checks (`.github/workflows/ci.yml:1403-1416`), and native
+Windows tests cover four engine crates (`:311-325,356-363`). Lock interop, DACL enforcement, AF_UNIX framing and shutdown
+have to run on Windows itself. Coordinator item C-2 adds a native Windows job for the `goat2-pen-*` crates and the
+host-switch tests. Until it exists, P1-B and P1-C record their Windows proofs from a native Windows lane machine in their
+PR bodies.
+
 ## Phase 1: shared core, opt-in loader, harness (parallel now)
 
 ### P1-0 scaffold (sequential, first, one small PR)
 
-Creates the five Phase 1 crates with manifests, layer metadata, every third-party dependency the lanes need (so that
-`Cargo.lock` changes once), `src/lib.rs` module lists, and one empty module file per lane-owned module that only names its
-owner and the Go package it ports. Also adds `pen/conformance-vectors/host/doc.go` (the Go package for new vectors) and
-maps `pen/conformance-vectors/host/` and the ported `pen/internal/*` packages to the new crates in
-`scripts/ci-select-rust-crates.py` and its test. Nothing in it claims to work: there is no binary, no host change.
-Gate: `cargo check -p` each new crate, `python3 scripts/check-layers.py --manifests`, `pnpm check:ratchets`,
-`python3 scripts/ci-select-rust-crates.test.py`, `cargo tree -p goat2-pen-net` free of `goat2-host`.
-Lanes branch from `goat2` after it lands. The shared module lists mean no lane edits `lib.rs`, `Cargo.toml` or
-`Cargo.lock`; a lane that still needs a new dependency merges `goat2` and regenerates the lock in its own PR.
+Creates the five Phase 1 crates (edition and lints from the workspace) with manifests, layer metadata, every third-party
+dependency the lanes need (so that `Cargo.lock` changes once) and `src/lib.rs` module lists. Lane-owned modules start as
+files that hold only a doc comment naming their owner and the Go package they port. The one working piece is the P1-A facade
+of D3: the `pub mod pen` re-exports and root aliases in `goat2-pen-proto`, over a direct path dependency on
+`goat2-mobile-transport` with `default-features = false`, so P1-B and P1-D can build on `identity`, `noise`, `wire`,
+`stream` and `login` from day one. The facade signatures are the phone crate's current public API, frozen for Phase 1.
+Also adds `pen/conformance-vectors/host/doc.go` and `flags_test.go` (the Go package for new vectors and its single
+`-update-host-vectors` flag; two lanes declaring flags in one Go package would panic). It also maps
+`pen/conformance-vectors/host/` and the ported `pen/internal/*` packages to the new crates in
+`scripts/ci-select-rust-crates.py` and its test. There is no binary and no host change.
+Gate: `cargo check -p` each new crate; `python3 scripts/check-layers.py --manifests`; `pnpm check:ratchets`;
+`python3 scripts/ci-select-rust-crates.test.py`; `cargo tree -p goat2-pen-net` free of `goat2-host`;
+`cargo tree -p goat2-pen-proto -e features` without `quinn`; and `cargo tree --workspace -e features -i quinn`
+the same as on the base.
+Before P1-0 is dispatched, the coordinator confirms with the mobile coordinator that no mobile PR in flight edits
+`Cargo.lock` or `scripts/ci-select-rust-crates.py`. Mobile lanes changed both before
+(`docs/design/devlog/2026-12-17-mobile-pen-l2a-core-services.md:61`,
+`docs/design/devlog/2026-12-18-mobile-pen-l3c-phoneoracle.md:31`). Lanes branch from `goat2` after P1-0 lands. Because
+the module lists are shared, no lane edits `lib.rs`, `Cargo.toml` or `Cargo.lock`. A new dependency after P1-0 is an
+exception that the coordinator approves one at a time. The lane that gets it merges `goat2` and regenerates the lock in its
+own PR.
 
 ### Lanes P1-A to P1-E (parallel, zero shared files)
 
 | Lane | Owns (only these) | Ports | Gate (proof commands) |
 |---|---|---|---|
-| **P1-A proto** | `crates/goat2-pen-proto/src/**` except `strictjson.rs` and `mesh/**`; `crates/goat2-pen-proto/tests/proto_*.rs`; `pen/conformance-vectors/host/proto_test.go`, `proto-*.json`, `cmd/initiator/**` | Facade modules (D3); uplink challenge answer from a node identity; `auth:<seq>:<token>` renewal strings; sans-IO responder policy over `ResponderHandshake` (kind dispatch session/join/account, PSK by callback, explained refusals, PQ bookkeeping, deadlines as values); invite, bound-invite, service-invite and pairing token codecs; node identity from `{signSeed, noisePriv}`; serde types for every control op and Go's error shape | `cargo test -p goat2-pen-proto`: every existing vector file that covers its modules (`01`, `02`, `03`, `05`, `identity`, `session`, `servicepair`, `service`, `stream`, `relay`, `token`, `login`) plus new responder vectors; T4 Go initiator (`cmd/initiator`) to Rust responder for all kinds, PQ modes and refusals; a recorded mutation (one PSK byte) that the vectors catch |
-| **P1-B store + mesh** | `crates/goat2-pen-store/**`; `crates/goat2-pen-proto/src/strictjson.rs`, `src/mesh/**`, `tests/mesh_*.rs`; `pen/conformance-vectors/host/{state,mesh}_test.go`, `testdata/**`, `mesh-*.json` | `strictjson`; signed records and cards, canonical order, view, shared epoch, counters/prev/forks; state dir (private 0700/0600 or user DACL, channel marker by hard link, `left`/`down`, `state.lock`, `daemon.lock`, atomic write with the Windows 2 s retry); `identity.json`, `config.json`, `mesh.json` (verify on load, merge with concurrent disk writes under the lock), `offers.json`, `pending.json`, `forgets.json`, `versions.json` codecs | T0 `mesh.json`, `owner.json` and a seeded Go corpus of at least 500 record sets (forks, revokes, epochs) with byte-equal views; T1 Go homes to Rust and back with byte-equal rewrites and unchanged Go `identity --json` and offline `ls --json`; lock interop both ways on Linux, macOS and Windows (`ci:windows`); Rust refuses group- or world-readable homes like Go |
-| **P1-C CLI + host switch + harness** | `crates/goat2-pen-cli/**`; new `crates/goat2-host-mesh/src/pen_links/pen_impl.rs` and its tests; one-line edits in `pen_links.rs` (`mod pen_impl;`) and `pen_links/transport.rs` (`pen_binary_name`); `crates/goat2-host/src/pen_supervisor/{probe,external}.rs`; the refresh guard in `crates/goat2-host-mesh/src/pen_node.rs`; one diagnostics row in `crates/goat2-host-diagnostics/src/host_diagnostics.rs` | Both bins; `version`, `help`, usage and exit-code framework, `--require-pq`, channel check; `identity [--json]` once P1-B lands; the switch contract above; the harness (Go oracle build, scratch homes, scenario runner, normalizers) | Resolver table test (unset, empty, `go`, `rust`, other; present and missing binaries) proving the default unchanged; supervisor tests with a fake control socket for the impl check (ready-first, no fixed sleeps); `cargo test -p goat2-host-mesh -p goat2-host-diagnostics` and `cargo test -p goat2-host --lib pen_supervisor` green; T2 scenarios against Go for `version`, `help`, usage errors, `identity --json` |
-| **P1-D net** | `crates/goat2-pen-net/**`; `pen/conformance-vectors/host/net_test.go`, `net-*.json` | `Conn` (message send/recv/close codes, queue limit 1 to 16 MiB), `Uplink` (`/v1/node` auth within 10 s, ping 30 s, watchdog twice the interval, backoff 500 ms to 30 s with half-to-full jitter and reset after 10 s, separate 4409 backoff 10 to 60 s with reset after 120 s, in-band renewal, state/pong/replaced events), client socket and dial race, v2 `Tunnels` pool (idle 30 s, unsupported 1 h, stale 45 s), ACK every 64 KiB, direct listener mechanics and rate limits, stream splice with credit, traffic meter and window, path race runtime (100/150/250 ms head starts, winner cache, authenticated refusal) | Against a Go `relay serve --plain` child: auth success and 4403, replacement 4409, 10 MiB transfer with no 4402, 1 MiB cap 1009, pending first message limit, v2 on and off with fallback; backoff and timers under an injected clock checked against a constants table with Go `path:line`; `stream.json` and `04-pathrace-selection.json`; Rust dial through the Go relay to a Go daemon's registered echo service |
+| **P1-A proto** | `crates/goat2-pen-proto/src/**` except `lib.rs` (P1-0), `strictjson.rs` and `mesh/**`; `crates/goat2-pen-proto/tests/proto_*.rs`; `pen/conformance-vectors/host/proto_test.go`, `proto-*.json`, `cmd/initiator/**` | Host-side modules over the P1-0 facade (D3); PQ policy values (`prefer`, `require`, `off`, and the saved-marker rule of D7a as a pure function); uplink challenge answer from a node identity; `auth:<seq>:<token>` renewal strings; sans-IO responder policy over `ResponderHandshake` (kind dispatch session/join/account, PSK by callback, explained refusals, PQ bookkeeping, deadlines as values); invite, bound-invite, service-invite and pairing token codecs; node identity from `{signSeed, noisePriv}`; serde types for every control op and Go's error shape | `cargo test -p goat2-pen-proto`: every existing vector file that covers its modules (`01`, `02`, `03`, `05`, `identity`, `session`, `servicepair`, `service`, `stream`, `relay`, `token`, `login`) plus new responder vectors; T4 Go initiator (`cmd/initiator`) to Rust responder for all kinds, PQ modes and refusals; a recorded mutation (one PSK byte) that the vectors catch |
+| **P1-B store + mesh** | `crates/goat2-pen-store/**`; `crates/goat2-pen-proto/src/strictjson.rs`, `src/mesh/**`, `tests/mesh_*.rs`; `pen/conformance-vectors/host/{state,mesh}_test.go`, `testdata/**`, `mesh-*.json` | `strictjson`; signed records and cards, canonical order, view, shared epoch, counters/prev/forks; state dir (private 0700/0600 or user DACL, channel marker by hard link, `left`/`down`, `state.lock`, `daemon.lock`, atomic write with the Windows 2 s retry); `identity.json`, `config.json`, `mesh.json` (verify on load, merge with concurrent disk writes under the lock), `offers.json`, `pending.json`, `forgets.json`, `versions.json` codecs; the `pq-require` marker; the D7a check that lists the account and deletion state a home holds | T0 `mesh.json`, `owner.json` and a seeded Go corpus of at least 500 record sets (forks, revokes, epochs) with byte-equal views; T1 Go homes to Rust and back with byte-equal rewrites and unchanged Go `identity --json` and offline `ls --json`; lock interop both ways on Linux and macOS and on native Windows; permissions as Go does them (`pen/internal/state/state.go:42-58`, `private_unix.go:7`): an existing home is restricted to 0700 (repair, not refusal), a home that cannot be restricted is an error, and the other channel's default home is refused before any write; D7a fixtures for every listed file, each refused before any lock, write or socket |
+| **P1-C CLI + host switch + harness** | `crates/goat2-pen-cli/**`; new `crates/goat2-mesh/src/pen/impl_select.rs` and its tests, the `connect` check in `crates/goat2-mesh/src/pen/control.rs` (+ `control_windows.rs` if needed) and its `mod.rs` line; `pen_binary_name` in `crates/goat2-host-mesh/src/pen_links/transport.rs`; `staleness` and the refresh guard in `crates/goat2-host-mesh/src/pen_node.rs`; the no-fallback rule in `crates/goat2-host-mesh/src/pen_dial.rs`; `crates/goat2-host/src/pen_supervisor.rs` and `pen_supervisor/{probe,external}.rs`; the selection field passed from `crates/goat2-host` into `crates/goat2-host-diagnostics/src/host_diagnostics.rs` (D10) | Both bins; `version`, `help`, usage and exit-code framework, `--require-pq`, channel check; `identity [--json]` once P1-B lands; the whole switch contract above (selection, `connect` check, supervisor states, default-path staleness rule, rollback); the harness (Go oracle build, scratch homes, scenario runner, normalizers) | The default-path pins and the fake-Go-daemon tests of the switch contract (ready-first, no fixed sleeps); resolver table test (unset, empty, `go`, `rust`, other; present and missing binaries); `cargo test -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics` and `cargo test -p goat2-host --lib pen_supervisor` green; native Windows run of the `connect` check; T2 scenarios against Go for `version`, `help`, usage errors, `identity --json` |
+| **P1-D net** | `crates/goat2-pen-net/**`; `pen/conformance-vectors/host/net_test.go`, `net-*.json` | `Conn` (message send/recv/close codes, queue limit 1 to 16 MiB), `Uplink` (`/v1/node` auth within 10 s, ping 30 s, watchdog twice the interval, backoff 500 ms to 30 s with half-to-full jitter and reset after 10 s, separate 4409 backoff 10 to 60 s with reset after 120 s, in-band renewal, state/pong/replaced events), client socket and dial race, v2 `Tunnels` pool (idle 30 s, unsupported 1 h, stale 45 s), ACK every 64 KiB, direct listener mechanics and rate limits, stream splice with credit, traffic meter and window, path race: the pure plan in `src/pathrace/plan.rs` (D3) and the runtime (100/150/250 ms head starts, winner cache, authenticated refusal) | Against a Go `relay serve --plain` child: auth success and 4403, replacement 4409, 10 MiB transfer with no 4402, 1 MiB cap 1009, pending first message limit, v2 on and off with fallback; backoff and timers under an injected clock checked against a constants table with Go `path:line`; `stream.json` and `04-pathrace-selection.json`; Rust dial through the Go relay to a Go daemon's registered echo service |
 | **P1-E discovery** | `crates/goat2-pen-discovery/**`; `pen/conformance-vectors/host/discovery_test.go`, `discovery-*.json` | mDNS codec, advertiser (224.0.0.251:5353, TTL 120 s, announce at TTL/2), browser (2 s burst, passive 30 s, requery gap 250 ms, 8 candidates), mesh-filtered cache (TTL clamp 240 s, goodbye hold 1 s); MagicDNS name rules, Quad100 lookup with its own DNS message codec, pinned TCP/TLS dial; `directaddrs` answers (`{v,addrs,relays?}`, at most 1,024 bytes and 16 canonical addresses) | Go-generated corpus of announcements, goodbyes, queries, compression and malformed packets: Rust decodes equal and encodes byte-equal; live multicast Go advertiser to Rust browser and back on Linux and macOS (off on Windows, as in Go); MagicDNS and `directaddrs` vectors |
 
-Dependencies between lanes are on APIs, not files. P1-B and P1-D use the P1-A facade modules, which exist from P1-0
-because they are re-exports. P1-C's `identity` verb waits for P1-B. P1-E is independent and can fold into P1-D if fewer
+Dependencies between lanes are on APIs, not files. P1-B and P1-D use the facade modules, which exist from P1-0
+because they are re-exports. P1-C applies P1-B's D7a check in `up` once P1-B lands. P1-C's `identity` verb waits for P1-B. P1-E is independent and can fold into P1-D if fewer
 lanes are available.
 
 Files every Phase 1 lane must not touch: `pen/**` outside its own `pen/conformance-vectors/host/` files,
 `pen/protocol/CONTRACT.md`, `crates/goat2-mobile-transport/**`, `crates/goat2-client-ffi/**`, `apps/mobile/**`
-(including `modules/goat-pen-rs`), `crates/goat2-mesh/**`, `crates/goat2-host-service/**`, `packages/pen-protocol/**`,
+(including `modules/goat-pen-rs`), `crates/goat2-mesh/**` except the P1-C files named above, `crates/goat2-host-service/**`, `packages/pen-protocol/**`,
 `scripts/release/**`, `scripts/build-dev-app.sh`, `.github/workflows/**`, root `Cargo.toml`, and any other lane's files.
 
 Phase 1 exit: P1-0 to P1-E merged; T0 to T2 green; the switch shipped with the default proven unchanged; the X-1
@@ -326,22 +422,25 @@ preconditions checked.
 ## Phase 2: the node (daemon) and mixed meshes
 
 **X-1 extraction (first, parallel with P2-0).** Preconditions: no open PR touches
-`crates/goat2-mobile-transport/src/pen/{identity,noise,wire,stream,login,mod}.rs` or its `Cargo.toml` (checked from the
-PR file lists), and the mobile coordinator agrees to a one-day freeze on those seven paths. The PR moves the five files
-with `git mv` (rename similarity 100% in `git diff -M --stat`), flips the dependency and layers (D3), and re-exports from
+`crates/goat2-mobile-transport/src/pen/{identity,noise,wire,stream,login,session,mod}.rs` or its `Cargo.toml` (checked
+from the PR file lists), and the mobile coordinator agrees to a one-day freeze on those eight paths. The PR moves the five
+files with `git mv` to `crates/goat2-pen-proto/src/pen/` (rename similarity 100% in `git diff -M --stat`; the same depth
+keeps `crate::pen::*` imports and the `include_str!` paths valid), replaces the Phase 1 facade with the moved modules
+behind the same `pen` module and root aliases, flips the dependency and layers (D3), and re-exports from
 `goat2-mobile-transport/src/pen/mod.rs`. Proof: `cargo test -p goat2-pen-proto -p goat2-mobile-transport
--p goat2-client-ffi -p goat2-pen-rs -p goat2-host-ws`, check-layers, and an empty diff of every downstream file. After
-X-1, `SessionPayload` gains `assertion` and `tempWebGrant` in `goat2-pen-proto`, with Go's mutual-exclusion rule, for P2-G
-and P2-H.
+-p goat2-client-ffi -p goat2-pen-rs -p goat2-host-ws` plus every Phase 1 crate, check-layers, and an empty diff of every
+downstream file. A separate PR right after X-1, agreed with the mobile owner, adds `assertion` and `tempWebGrant` to
+`SessionPayload` with Go's mutual-exclusion rule and updates the exhaustive initializer in the phone's
+`src/pen/session.rs:137-147`, for P2-G and P2-H.
 
 **P2-0 scaffold** creates `goat2-pen-node` with one directory per lane and one verb file per CLI command in
 `goat2-pen-cli`, and the P2-A integrator owns `mod.rs`, the manifest and CLI wiring from then on.
 
 | Lane | Owns in `goat2-pen-node` | Go source |
 |---|---|---|
-| P2-A runtime + control | `runtime/`, `control/` | `daemon.go` options, run, stop and lock; `control.go`; `snapshot.go`; `up`, `down`, `ls` verbs |
+| P2-A runtime + control | `runtime/`, `control/` | `daemon.go` options, run, stop and lock, with the D7a refusal and the saved PQ policy applied first; `control.go` (framing, slots, error shapes of D9); `snapshot.go`; `up`, `down`, `ls` verbs |
 | P2-B membership | `membership/` | single writer of the mesh store, view, invites, hello/versions, push and sync, join by token, revoke, leave, adopt, name, owner (`ops.go`, `push.go`, `presence.go`, `versions.go`) |
-| P2-C links | `links/` | uplink slots, reach, wake (5 s poll, jump over 10 s), relay recovery (three failed checks over 30 s), renewal (`reach.go`, `relayrecovery.go`, `uplink_renew.go`, `wake.go`) |
+| P2-C links | `links/` | uplink slots, reach, wake (5 s poll, jump over 10 s), relay recovery (three failed checks over 30 s), renewal (`reach.go`, `relayrecovery.go`, `uplink_renew.go`, `wake.go`); the `relay add`, `rm`, `ls` and `download` verbs (`pen/internal/cli/relaycmd.go:37-56`) |
 | P2-D sessions | `sessions/` | admission and responder, outgoing path race, session meter, TCP/mesh/join dispatch (`accept.go`, `race.go`, `sessionmeter.go`, `traffic.go`) |
 | P2-E services | `services/` | `service.register` holder (queue 16, 4,096-byte lines), PENSVC/1 delivery (nonce, HMAC, identity line), `service.dial*` (512 slots, 1 MiB frames), `pipe`, `forward`, `service` verbs |
 | P2-F discovery | `discovery/` | direct listener on/off, LAN addresses, tailnet serve, mDNS candidates, signed `addrs` (`direct.go`, `addrs.go`, `lanaddrs.go`, `serve.go`, `mdns.go`) |
@@ -357,17 +456,21 @@ four topologies and compare with Go-Go: Go invites and Rust joins (and the rever
 --json` converges on both; sync both ways after name and owner changes; a service registered on each side is reached with
 `pipe @service` and `forward` from the other with identical ready, path and forwarding lines; revoke closes live streams
 with 4401 and propagates; leave; uplink failover between two relays and back; wake after a forced clock jump; direct
-LAN path chosen over relay when enabled. Then the same Go daemon scenarios that only need a socket or a process, ported to
-the harness from `pen/internal/daemon/{daemon,services,servicedial,clientops}_test.go` (list in the research notes). Then two
-GOAT Dev hosts on scratch data homes, one with `GOAT_PEN_IMPL=rust`, start a thread on each other over Pen, and
-`scripts/mobile-paired-e2e.ts` pairs the shared simulator to the Rust host. Phase 2b adds the account flows against the
+LAN path chosen over relay when enabled; a home with `pq-require` refuses a classical session; a home with any D7a file is
+refused. Then the Go daemon scenarios that only need a socket or a process, ported to the harness: first
+`pen/internal/daemon/daemon_test.go:206,227,268,285,308,356,623,703,735`,
+`services_test.go:210,254,297,445,461,492,528`, `servicedial_test.go:142,211,235,350,523` and the raw holder client of
+`clientops_test.go:25-65,109,263,277,289`. Then two GOAT Dev hosts on scratch data homes, one with `GOAT_PEN_IMPL=rust`,
+start a thread on each other over Pen. Then the shared simulator pairs to the Rust host through coordinator item C-1:
+`scripts/mobile-paired-e2e.ts` today drops `GOAT_PEN_IMPL` and builds the Go Dev binary (`:278-290,477-493,640`), so C-1
+adds a Rust mode that stages `goat2-dev-pen-rust` and asserts `status.impl` before pairing. Phase 2b adds the account flows against the
 Go `logintest` service run as a process, phone admission by the Rust node with the phone transport and `phoneoracle`,
 and Go-Rust-Go state round trips of every account file.
 
 ## Phase 3: the relay server
 
 **P3-0 scaffold** creates `goat2-pen-relay` with directories `transport/`, `budget/`, `room/`, `tunnel/`, `policy/`,
-`accounting/`, `extensions/`, `serve/`, and the `relay serve` and `relay check` verb files.
+`accounting/`, `extensions/`, `serve/`, and the `relay serve` and `relay check` verb files (the other `relay` verbs belong to P2-C).
 
 | Lane | Owns | Scope |
 |---|---|---|
@@ -379,8 +482,10 @@ and Go-Rust-Go state round trips of every account file.
 
 ACME needs a new dependency (candidate `instant-acme`, TLS-ALPN-01); it gets the C4 new-dependency review in P3-D.
 
-**Gate G3.** The 27 `relayserver_test.go` cases and the external-HTTP/WS cases listed in the research notes, rerun against a
-relay URL; a Go daemon fleet through a Rust relay running the full G2 scenario set and `relaytest.Fleet` (40 peers); the
+**Gate G3.** The 27 `pen/internal/relayserver/relayserver_test.go` cases rerun against a relay URL, starting with those
+that need only the URL (`:239,293,320,691`), then those that need wire readiness
+(`:267,330,350,367,382,418,442,462,491,510,528,539,658`), then the v2 cases of
+`quota_tunnel_scale_internal_test.go:229,275,366`; a Go daemon fleet through a Rust relay running the full G2 scenario set and `relaytest.Fleet` (40 peers); the
 phone transport's relay tests through a Rust relay once the mobile owner adds a relay-binary override to their tests; load
 of 1,200 sessions over 1,000 rooms with Rust throughput at least 95% of Go, added p99 latency at most 110% of Go, peak RSS
 at most Go's, identical close-code histograms in scripted faults and all counters back to zero after drain. Then a
@@ -411,10 +516,12 @@ language-neutral spec, retire the Go oracle steps of the harness, then delete th
 
 | Risk | Guard |
 |---|---|
-| A Rust-selected host adopts a running Go daemon | `impl` check, no adoption, no kill (switch contract) |
+| A Rust-selected host uses a running Go daemon | The `connect` check and the supervisor states: no adoption, registration, dial, spawn or kill |
+| A default host keeps a Rust daemon left from an opt-in session | Default-path `staleness` rule and the rollback steps |
+| The MVP skips persisted security state | D7a: saved PQ policy from day one, unsupported homes refused before any effect |
 | Experiments retarget a user's installed Go service | D6 |
 | A Rust write breaks rollback to Go | D7, T1 round trips in every phase |
-| Windows: AF_UNIX server, DACL, `LockFileEx`, ready handle inheritance | P1-B and P2-A gates on `ci:windows`; `socket2` and `windows-sys` as the host already uses |
+| Windows: AF_UNIX server, DACL, `LockFileEx`, ready handle inheritance | Native Windows runs (C-2); `socket2` and `windows-sys` as the host already uses |
 | Extraction conflicts with mobile lanes | Facade until X-1; X-1 preconditions and freeze |
 | CONTRACT.md drift | Go is the oracle; the drift list goes to a Pen docs PR |
 | `Cargo.lock` conflicts between lanes | Dependencies declared in P1-0, P2-0, P3-0 |
@@ -428,17 +535,38 @@ language-neutral spec, retire the Go oracle steps of the harness, then delete th
 Every lane: base `goat2` after P1-0 lands; read AGENTS.md, `docs/lanes/PART1.md` and this entry; run as a `$loop` with its
 own devlog; class C4 for P1-A, P1-B and P1-C (protocol, persisted state, host behaviour), C3 for P1-D and P1-E; local
 review before the PR (at most two rounds, only P0/P1 block); labels `ci:rust-test` and `ci:rust-full`, plus `ci:pen` when it adds Go files under
-`pen/conformance-vectors/host/`, plus `ci:windows` for P1-B and P1-C; done means merged with its gate's commands and
+`pen/conformance-vectors/host/`, plus native Windows proofs for P1-B and P1-C (C-2); done means merged with its gate's commands and
 outputs in the PR body and `NOT RUN:` lines for anything skipped.
 
-- **P1-0 scaffold**: Create the crates, layers, dependencies, module lists, owner-doc module files, the Go `host` vector
-  package doc and the CI crate mapping described above. Forbidden: any logic. Done when the P1-0 gate commands pass and
-  the PR is merged.
+- **P1-0 scaffold**: Create the crates, layers, dependencies, module lists, owner-doc module files, the `goat2-pen-proto`
+  facade, the Go `host` vector package with its one flag, and the CI crate mapping described above. Forbidden: any other
+  logic. Done when the P1-0 gate commands pass and the PR is merged.
 - **P1-A proto**: The P1-A row. Never edit `goat2-mobile-transport`; reach its modules only through `crate::` facade paths.
 - **P1-B store + mesh**: The P1-B row. Byte-exact Go JSON shape is the bar (D7).
-- **P1-C CLI + switch + harness**: The P1-C row and the switch contract. The default path must stay byte-for-byte unchanged.
+- **P1-C CLI + switch + harness**: The P1-C row and the switch contract. The default path must stay byte-for-byte unchanged,
+  and a Rust-selected host must never touch a Go daemon beyond `status`.
 - **P1-D net**: The P1-D row. Every timer and limit carries its Go `path:line` in a constants table test.
 - **P1-E discovery**: The P1-E row. No OS resolver changes (MagicDNS only talks to Quad100).
+
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `182788445c`: CHANGES REQUESTED, 2 P0 and 5 P1, all accepted and
+fixed in this entry:
+
+- P0: the switch did not isolate the control socket. Fixed by the `connect` check, the supervisor states and D5.
+- P0: the MVP could skip persisted security state. Fixed by D7a and the G2 negative cases.
+- P1: mismatch handling and rollback were underspecified. Fixed by the supervisor states, the default-path `staleness`
+  rule and the rollback steps.
+- P1: X-1 could not keep the API literally, and a `pathrace` re-export could not survive the flip. Fixed in D3 and X-1:
+  `src/pen/` is kept, `pathrace` leaves the facade, and the `SessionPayload` change becomes its own PR with the mobile owner.
+- P1: P1-0 did not provide the APIs that B and D need. P1-0 now ships the facade, the feature-tree checks, the one Go flag
+  and the rule for dependency exceptions.
+- P1: the permission gate contradicted Go. P1-B now tests repair, failure and refusal of the other channel's home.
+- P1: the mobile and Windows gates could not prove the claims. Fixed by coordinator items C-1 and C-2.
+
+P2 and P3 were fixed forward in the same pass: the op matrix, the allowed `impl` difference in T3, pinned write and dial-slot
+limits, diagnostics fed from `crates/goat2-host`, `relay` verb ownership, the Dev variable prefix and confirmation of
+shared-file ownership before P1-0.
 
 ## Active Branches/SHAs
 
@@ -465,3 +593,5 @@ NOT RUN: any build or test (this entry changes no code); Windows and macOS check
 3. CONTRACT.md drift list: Pen owner docs PR.
 4. ACME dependency choice and review: P3-D.
 5. The Settings surface for the Labs choice (4a) needs a design pass against `DESIGN.md`.
+6. Coordinator item C-1 (Phase 2): a Rust mode for `scripts/mobile-paired-e2e.ts`, outside the parallel lanes.
+7. Coordinator item C-2 (Phase 1): a native Windows CI job for the `goat2-pen-*` crates and the host-switch tests.
