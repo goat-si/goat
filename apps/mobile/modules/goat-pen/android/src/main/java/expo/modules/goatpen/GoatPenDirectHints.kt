@@ -4,15 +4,27 @@ import android.content.Context
 import android.util.Log
 import expo.modules.goatnativecontrols.PenDirectHintOwnership
 import expo.modules.goatnativecontrols.PenDirectHintProvider
+import expo.modules.goatnativecontrols.PenGoUse
 import penbridge.DirectAddrOwner
 import penbridge.DirectAddrStore
 import penbridge.Penbridge
 
-/** Registration is lazy. Only the first hint use commits the process to a writer. */
+/**
+ * Registration is lazy. Only the first hint use commits the process to a writer. GoatPen installs the adapter right
+ * before its first Go hint use (installDirectAddrOwner), once per process.
+ */
 internal class GoatPenDirectHints private constructor(private val app: Context) : DirectAddrOwner {
   companion object {
-    fun install(context: Context) {
-      Penbridge.setDirectAddrOwner(GoatPenDirectHints(context.applicationContext))
+    @Volatile private var installed = false
+
+    fun installOnce(context: Context) {
+      if (installed) return
+      synchronized(this) {
+        if (installed) return
+        PenGoUse.shared.note("directAddrOwner", transport = false)
+        Penbridge.setDirectAddrOwner(GoatPenDirectHints(context.applicationContext))
+        installed = true
+      }
     }
   }
 

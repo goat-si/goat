@@ -16,6 +16,10 @@ Inbound socket frames leave each socket's reader thread in order. A frame first 
 
 On a foreground launch, the iOS Expo subscriber and Android activity package each schedule one
 background read of the embedded channel list. A silent iOS launch defers that work until foreground.
+A build that links goat-pen-rs skips this Go read (Info.plist `GoatPenRsLinked`, manifest meta-data
+`si.goat.pen.rs_linked`, written by the prebuild): the Rust library answers the same list itself, and the machine
+socket path, LAN discovery, the network path and the Android background marks come from the Go-free GoatPenShell
+module in goat-native-controls, so a Rust launch makes no Go call (mobile Pen L1-E).
 Headless Android launches do not construct an activity. No key, network, discovery, socket, or stored
 route is needed. Both Rust and Go machine opens still filter offered relays at dial time. A ready
 snapshot avoids an asynchronous Expo call. Older binaries, early demand, or a failed preload use
