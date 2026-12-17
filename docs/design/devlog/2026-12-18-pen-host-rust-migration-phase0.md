@@ -291,7 +291,17 @@ connection (`pen/internal/daemon/control.go:258-290`), so the client returns `Co
 nothing that changes anything. With `continue`, a Rust daemon answers a compact status (`impl`, `version`, `pid`, `features`, under 4 KiB), so the client
 reads at most 64 KiB. A longer line cannot be from Rust and counts as a mismatch. No answer within the connect deadline is
 `ControlError::ImplUnverified`. There is no
-cache and no second connection, so a daemon replaced between check and request cannot slip in. With the default selection
+cache and no second connection, so a daemon replaced between check and request cannot slip in. The supervisor's health
+probe on this path uses that compact answer as its status (version, pid, features) and sends no second, full `status`.
+
+The Rust daemon enforces the other half. Until the default flips (Phase 4b), it runs an op with side effects only on a
+connection opened with the `continue` check. Read-only ops (`status`, `ls`, `watch`, `watch.snapshot`) and `impl.yield`
+are served to any client. Every other op from an unverified client, including `service.register`, `service.dial*`,
+`stop`, joins, invites and every account op, gets `{"error":"pen impl: unverified client","code":"impl_unverified"}`
+before it has any effect. Go's registration replaces an existing one before it replies
+(`pen/internal/daemon/services.go:526-541`), and its dial reaches the remote node before `ready`
+(`servicedial.go:169-179,219-232`). Looking at a reply would therefore be too late, so the refusal has to come first.
+With the default selection
 the client sends the request alone, exactly as today.
 
 Every host path has to use this check:
@@ -350,14 +360,20 @@ starts with `nodeId`. So every rule below fires only for a Rust daemon, and Go d
   (`crates/goat2-host-peer/src/pen.rs:44-46`). The supervisor waits up to the graceful 5 s for the socket to go away, then
   continues as if nothing answered: it spawns Go or waits for the installed service, as today. If the yield fails, the host
   stays in standby, does not adopt the daemon, and diagnostics name `goat2-pen-rust yield`.
-- **Service loop and dialing.** The service loop already waits for an initial snapshot before it registers
-  (`crates/goat2-host/src/pen_service.rs:388-405`). A snapshot, registered reply or ready reply that carries `impl` makes the
-  loop drop its registrations and hold off. The socket-first dial treats such a ready as a failure, and `pipe` fallback is
-  paused while the supervisor reports a Rust daemon. Both resume when a Go daemon answers. Nothing is registered with or
-  dialed through a Rust leftover, whether the yield is still running or has failed.
+- **Service loop and dialing.** A default-path host never opens a verified connection, so a Rust leftover refuses its
+  registrations and dials before they have any effect (`impl_unverified`, above), even if the daemon was replaced after
+  the last snapshot or probe. The host treats that code as a typed refusal: the service loop ends its session and holds
+  off, and the dial fails without `pipe` fallback. Go never sends that code. For an early hold-off, the snapshot parser
+  (`crates/goat2-mesh/src/pen/snapshot.rs:42-60,93-165`, which today discards unknown keys) keeps the marker as a field of
+  `Snapshot`. A marked snapshot, including the first one after a watch reopens, is reported as a mismatch before it is
+  published, and the service loop (`crates/goat2-host/src/pen_service.rs:388-405`) ends its session. The `pipe` fallback
+  is also paused while the supervisor reports a Rust daemon. Everything resumes when a Go daemon answers. Nothing is
+  registered with or dialed through a Rust leftover, whether the yield is still running or has failed.
 
 Tests cover `pen dev` and unversioned builds, a Rust `status` larger than 64 KiB (identified, no spawn), a Rust daemon that
-refuses `impl.yield` and records every op it receives (it gets no registration and no dial), a surviving external Rust
+refuses `impl.yield` and records every op it receives (it gets no registration and no dial), a Go daemon replaced by a
+Rust one after the initial snapshot and before the registration and the dial (both refused before any effect, inside
+the interval before the next supervisor probe), a surviving external Rust
 daemon, and Windows. The existing Go suites of the supervisor, service loop and dial must pass unchanged.
 
 ### Rollback
@@ -381,7 +397,7 @@ daemon, and Windows. The existing Go suites of the supervisor, service loop and 
 | `pipe` | Both forms; for `@service` the exact `pen-ready v1 <id> <pub>\n` and `pen-path v1 ...\n` pair in one write before reading stdin; TCP form prints no ready line |
 | `forward` | Both forms; `forwarding 127.0.0.1:<local> -> <name>:<port> (Ctrl-C stops)\n` once before accept; `--stop-on-stdin-eof` |
 | `service register NAME --port P` | Key on the first stdin line; `pen-service v1 registered <name> <id>\n`, then JSONL |
-| Control socket | Framing, limits and error shapes above. Rust-only additions, none of which Go needs: `"impl":"rust"` as the first member of `status` and in every `watch.snapshot` frame, `t=registered` and `t=ready` reply (today's host ignores unknown keys); `"continue":true` on `status` gets a compact reply and keeps the connection for one more request; `impl.yield` stops the daemon without writing `down` |
+| Control socket | Framing, limits and error shapes above. Rust-only additions, none of which Go needs: `"impl":"rust"` as the first member of `status` and in every `watch.snapshot` frame, `t=registered` and `t=ready` reply (today's host ignores unknown keys); `"continue":true` on `status` gets a compact reply and keeps the connection for one more request; ops with side effects run only on such verified connections, and others get `code: impl_unverified` before any effect (until Phase 4b); `impl.yield` stops the daemon without writing `down` |
 | Rust-only verb | `yield`: sends `impl.yield` to this home's daemon (rollback); not in Go's usage text, so `help` stays byte-equal |
 | State | `<home>/pen` layout and formats under P1-B; `daemon.lock` and `state.lock` interoperate with Go both ways |
 
@@ -462,7 +478,7 @@ own PR.
 |---|---|---|---|
 | **P1-A proto** | `crates/goat2-pen-proto/src/**` except `lib.rs` (P1-0), `strictjson.rs` and `mesh/**`; `crates/goat2-pen-proto/tests/proto_*.rs`; `pen/conformance-vectors/host/proto_test.go`, `proto-*.json`, `cmd/initiator/**` | Host-side modules over the P1-0 facade (D3); PQ policy values (`prefer`, `require`, `off`, and the saved-marker rule of D7a as a pure function); uplink challenge answer from a node identity; `auth:<seq>:<token>` renewal strings; sans-IO responder policy over `ResponderHandshake` (kind dispatch session/join/account, PSK by callback, explained refusals, PQ bookkeeping, deadlines as values); invite, bound-invite, service-invite and pairing token codecs; node identity from `{signSeed, noisePriv}`; serde types for every control op and Go's error shape | `cargo test -p goat2-pen-proto`: every existing vector file that covers its modules (`01`, `02`, `03`, `05`, `identity`, `session`, `servicepair`, `service`, `stream`, `relay`, `token`, `login`) plus new responder vectors; T4 Go initiator (`cmd/initiator`) to Rust responder for all kinds, PQ modes and refusals; a recorded mutation (one PSK byte) that the vectors catch |
 | **P1-B store + mesh** | `crates/goat2-pen-store/**`; `crates/goat2-pen-proto/src/strictjson.rs`, `src/mesh/**`, `tests/mesh_*.rs`; `pen/conformance-vectors/host/{state,mesh}_test.go`, `testdata/**`, `mesh-*.json` | `strictjson`; signed records and cards, canonical order, view, shared epoch, counters/prev/forks; state dir (private 0700/0600 or user DACL, channel marker by hard link, `left`/`down`, `state.lock`, `daemon.lock`, atomic write with the Windows 2 s retry); `identity.json`, `config.json`, `mesh.json` (verify on load, merge with concurrent disk writes under the lock), `offers.json`, `pending.json`, `forgets.json`, `versions.json` codecs; the `pq-require` marker; the D7a check that lists the account and deletion state a home holds | T0 `mesh.json`, `owner.json` and a seeded Go corpus of at least 500 record sets (forks, revokes, epochs) with byte-equal views; T1 Go homes to Rust and back with byte-equal rewrites and unchanged Go `identity --json` and offline `ls --json`; lock interop both ways on Linux and macOS and on native Windows; permissions as Go does them (`pen/internal/state/state.go:42-58`, `private_unix.go:7`): an existing home is restricted to 0700 (repair, not refusal), a home that cannot be restricted is an error, and the other channel's default home is refused before any write; D7a fixtures for every listed file, each refused before any lock, write or socket |
-| **P1-C CLI + host switch + harness** | `crates/goat2-pen-cli/**`; new `crates/goat2-mesh/src/pen/impl_select.rs` and its tests, the `connect` check in `crates/goat2-mesh/src/pen/control.rs` (+ `control_windows.rs` if needed) and its `mod.rs` line; `pen_binary_name` in `crates/goat2-host-mesh/src/pen_links/transport.rs`; the refresh guard and the Windows task lookup in `crates/goat2-host-mesh/src/pen_node.rs`; the checked connection and no-fallback rule in `crates/goat2-host-mesh/src/pen_dial.rs`; `crates/goat2-host/src/pen_supervisor.rs` and `pen_supervisor/{probe,external}.rs`; the service-loop gate in `crates/goat2-host/src/pen_service.rs`; the selection field passed from `crates/goat2-host` into `crates/goat2-host-diagnostics/src/host_diagnostics.rs` (D10) | Both bins; `version`, `help`, usage and exit-code framework, `--require-pq`, channel check; `identity [--json]` once P1-B lands; the whole switch contract above (selection, the same-connection check, supervisor precedence, the default-path `impl.yield` branch, rollback); the Rust-only `continue`, `impl.yield` and `yield` on the Rust side; the harness (Go oracle build, scratch homes, scenario runner, normalizers) | The default-path pins and the fake-Go-daemon tests of the switch contract (ready-first, no fixed sleeps); resolver table test (unset, empty, `go`, `rust`, other; present and missing binaries); `cargo test -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics` and `cargo test -p goat2-host --lib pen_supervisor` green; native Windows run of the `connect` check; T2 scenarios against Go for `version`, `help`, usage errors, `identity --json` |
+| **P1-C CLI + host switch + harness** | `crates/goat2-pen-cli/**`; new `crates/goat2-mesh/src/pen/impl_select.rs` and its tests, the `connect` check and the `impl_unverified` handling in `crates/goat2-mesh/src/pen/control.rs` (+ `control_windows.rs` if needed) and its `mod.rs` line, the marker in `crates/goat2-mesh/src/pen/snapshot.rs` and their tests; `pen_binary_name` in `crates/goat2-host-mesh/src/pen_links/transport.rs`; the refresh guard and the Windows task lookup in `crates/goat2-host-mesh/src/pen_node.rs`; the checked connection and no-fallback rule in `crates/goat2-host-mesh/src/pen_dial.rs`; `crates/goat2-host/src/pen_supervisor.rs` and `pen_supervisor/{probe,external}.rs`; the service-loop gate in `crates/goat2-host/src/pen_service.rs`; the selection field passed from `crates/goat2-host` into `crates/goat2-host-diagnostics/src/host_diagnostics.rs` (D10) | Both bins; `version`, `help`, usage and exit-code framework, `--require-pq`, channel check; `identity [--json]` once P1-B lands; the whole switch contract above (selection, the same-connection check, supervisor precedence, the default-path `impl.yield` branch, rollback); the Rust-only `continue`, `impl.yield` and `yield` on the Rust side; the harness (Go oracle build, scratch homes, scenario runner, normalizers) | The default-path pins and the fake-Go-daemon tests of the switch contract (ready-first, no fixed sleeps); resolver table test (unset, empty, `go`, `rust`, other; present and missing binaries); `cargo test -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics` and `cargo test -p goat2-host --lib pen_supervisor` green; native Windows run of the `connect` check; T2 scenarios against Go for `version`, `help`, usage errors, `identity --json` |
 | **P1-D net** | `crates/goat2-pen-net/**`; `pen/conformance-vectors/host/net_test.go`, `net-*.json` | `Conn` (message send/recv/close codes, queue limit 1 to 16 MiB), `Uplink` (`/v1/node` auth within 10 s, ping 30 s, watchdog twice the interval, backoff 500 ms to 30 s with half-to-full jitter and reset after 10 s, separate 4409 backoff 10 to 60 s with reset after 120 s, in-band renewal, state/pong/replaced events), client socket and dial race, v2 `Tunnels` pool (idle 30 s, unsupported 1 h, stale 45 s), ACK every 64 KiB, direct listener mechanics and rate limits, stream splice with credit, traffic meter and window, path race: the pure plan in `src/pathrace/plan.rs` (D3) and the runtime (100/150/250 ms head starts, winner cache, authenticated refusal) | Against a Go `relay serve --plain` child: auth success and 4403, replacement 4409, 10 MiB transfer with no 4402, 1 MiB cap 1009, pending first message limit, v2 on and off with fallback; backoff and timers under an injected clock checked against a constants table with Go `path:line`; `stream.json` and `04-pathrace-selection.json`; Rust dial through the Go relay to a Go daemon's registered echo service |
 | **P1-E discovery** | `crates/goat2-pen-discovery/**`; `pen/conformance-vectors/host/discovery_test.go`, `discovery-*.json` | mDNS codec, advertiser (224.0.0.251:5353, TTL 120 s, announce at TTL/2), browser (2 s burst, passive 30 s, requery gap 250 ms, 8 candidates), mesh-filtered cache (TTL clamp 240 s, goodbye hold 1 s); MagicDNS name rules, Quad100 lookup with its own DNS message codec, pinned TCP/TLS dial; `directaddrs` answers (`{v,addrs,relays?}`, at most 1,024 bytes and 16 canonical addresses) | Go-generated corpus of announcements, goodbyes, queries, compression and malformed packets: Rust decodes equal and encodes byte-equal; live multicast Go advertiser to Rust browser and back on Linux and macOS (off on Windows, as in Go); MagicDNS and `directaddrs` vectors |
 
@@ -657,6 +673,15 @@ Round 3, same reviewer, on `c7ca6216e2`: 0 P0, 3 P1, all accepted and fixed:
 - P1: a refused transition left direct admission running on a stale view. D7a now has a fail-closed state.
 
 The P2 item was fixed forward: P1-C owns the Windows task lookup.
+
+Round 4, same reviewer, on `51ede889df`: 0 P0, 2 P1, both accepted and fixed:
+
+- P1: the snapshot marker was discarded by the parser, which P1-C did not own. The parser now keeps it, P1-C owns it, and a
+  marked snapshot ends the service session before it is published.
+- P1: registration and dial replies arrive after their effects. The Rust daemon now refuses side effects from unverified
+  clients before running them (`impl_unverified`).
+
+The P2 item was fixed forward: the Rust-path probe reuses the compact status.
 
 ## Active Branches/SHAs
 
