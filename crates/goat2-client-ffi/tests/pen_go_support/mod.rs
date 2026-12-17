@@ -75,6 +75,7 @@ pub fn poll_until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
         if let Some(v) = check() {
             return v;
         }
+        // discipline-allow: test-wall-clock the readiness deadline of a real child, never a scenario deadline
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         // discipline-allow: test-fixed-sleep bounded readiness poll step (20 s deadline) for a real goat2-pen child
         std::thread::sleep(Duration::from_millis(25));
