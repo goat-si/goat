@@ -29,6 +29,9 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]components[\\/]CustomSnoozeDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]ui[\\/]calendar\.tsx$/,
   /[\\/]node_modules[\\/]react-day-picker[\\/]/,
+  // The closed palette needs dialog primitives only. Sorting belongs to the loaded sidebar.
+  /[\\/]src[\\/]components[\\/]ui[\\/]autocomplete\.tsx$/,
+  /[\\/]node_modules[\\/]@dnd-kit[\\/](core|sortable)[\\/]/,
   // The open command palette's body (components/CommandPalette.tsx, preloaded when idle).
   /[\\/]src[\\/]palette[\\/]command-palette[\\/]OpenCommandPaletteDialog\.tsx$/,
   /[\\/]src[\\/]components[\\/]files[\\/]ProjectFilePicker\.tsx$/,

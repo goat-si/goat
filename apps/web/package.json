@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/vite-prototype.mjs",
     "build": "vite build",
+    "check:entry-bundle": "node scripts/check-entry-bundle.mjs",
     "build:hosted": "node scripts/build-hosted.mjs",
     "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc -p tsconfig.json",
     "test": "vitest run --project unit --project unit-compiled",

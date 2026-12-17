@@ -9,6 +9,7 @@ import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePull
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { resolveThreadCurrentPullRequestLink } from "@goat2/client-runtime/thread-pull-requests";
 import { threadOriginLabel } from "@goat2/client-runtime/state/models";
+import { animateSidebarLayoutChanges } from "../../sidebar/animateSidebarLayoutChanges";
 import { useSortable } from "@dnd-kit/sortable";
 import { useGT } from "gt-react";
 import { CSS } from "@dnd-kit/utilities";
@@ -84,7 +85,6 @@ import {
 } from "./SidebarEnvironmentConnection";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import {
-  animateSidebarLayoutChanges,
   hasUnseenCompletion,
   resolveSidebarRowAccessibility,
   type SidebarDropVerb,

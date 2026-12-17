@@ -292,6 +292,17 @@ function relative(id) {
   return clean.startsWith(repoRoot + path.sep) ? normalize(clean.slice(repoRoot.length + 1)) : normalize(clean);
 }
 
+// The worker graph is emitted as assets, outside the entry chunk traversal. Both
+// graphs used to ship a complete grammar catalog. Check one representative grammar.
+export function workerAssetProblems(files) {
+  const problems = [];
+  const count = (pattern) => files.filter((name) => pattern.test(name)).length;
+  if (count(/\/typescript-[\w-]+\.js$/) !== 1) problems.push("expected one shared TypeScript grammar");
+  if (count(/\/xlsx_wasm_bg-[\w-]+\.wasm$/) !== 1) problems.push("expected the full spreadsheet engine");
+  if (count(/\/xlsx_wasm_lean_bg-[\w-]+\.wasm$/)) problems.push("unexpected lean spreadsheet engine");
+  return problems;
+}
+
 async function buildAndCheck(argv) {
   const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
   const reportAt = option("--report");
@@ -304,6 +315,7 @@ async function buildAndCheck(argv) {
   const graph = {};
   const entries = [];
   let written = false;
+  let files = [];
   const reporter = {
     name: "goat2-entry-bundle-report",
     apply: "build",
@@ -324,6 +336,7 @@ async function buildAndCheck(argv) {
     // Later generateBundle hooks (Vite's preload helper) still rewrite code: measure what is written.
     writeBundle(_options, output) {
       written = true;
+      files = Object.keys(output);
       for (const [fileName, chunk] of Object.entries(output)) {
         if (chunk.type === "chunk" && bundle?.[fileName]) bundle[fileName].code = chunk.code;
       }
@@ -345,6 +358,7 @@ async function buildAndCheck(argv) {
   console.log("entry closure: " + initial.join(", "));
   console.log("entry JS: " + line(size) + (written ? "" : " (pre-final code: the build stopped before writing)"));
   console.log("  baseline " + ENTRY_BASELINE.commit + ": " + line(ENTRY_BASELINE) + "; series target " + line(SERIES_TARGET));
+  if (written) problems.push(...workerAssetProblems(files));
   problems.push(...budgetProblems("entry JS", size, ENTRY_BUDGET));
   const lazyInEntry = lazyKeyLiterals(initial.map((fileName) => bundle[fileName].code ?? "").join("\n"), readLazyEnglishNames());
   console.log("lazy English keys the entry names: " + lazyInEntry.length);

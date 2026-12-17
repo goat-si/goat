@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils";
-import { CommandDialogPopup } from "./ui/command";
+import { CommandDialogPopup } from "../palette/CommandDialog";
 
 export function CommandPaletteDialogFrame(props: {
   mode: "command" | "files" | "content";

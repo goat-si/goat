@@ -21,7 +21,7 @@ import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../commandPaletteApp
 import { toggleThemeEditorForTheme } from "./settings/themeEditorStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand } from "../keybindings";
-import { CommandDialog } from "./ui/command";
+import { CommandDialog } from "../palette/CommandDialog";
 import { toastManager } from "./ui/toast";
 import { ComposerHandleContext } from "../composerHandleContext";
 import type { ChatComposerHandle } from "./chat/ChatComposer";

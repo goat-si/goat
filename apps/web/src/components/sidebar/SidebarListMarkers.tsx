@@ -1,11 +1,11 @@
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
+import { animateSidebarLayoutChanges } from "../../sidebar/animateSidebarLayoutChanges";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { type ReactNode, useLayoutEffect } from "react";
 import { cn } from "~/lib/utils";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
-  animateSidebarLayoutChanges,
   sidebarMarkerId,
   type SidebarListMarker,
 } from "../Sidebar.logic";

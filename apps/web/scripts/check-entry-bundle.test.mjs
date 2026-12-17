@@ -20,6 +20,7 @@ import {
   missingStartRoutes,
   moduleGroup,
   START_MODE_ROUTES,
+  workerAssetProblems,
 } from "./check-entry-bundle.mjs";
 
 const chunk = (fileName, extra = {}) => ({ type: "chunk", fileName, code: "", modules: {}, imports: [], dynamicImports: [], facadeModuleId: null, ...extra });
@@ -168,4 +169,14 @@ test("board handoff facade enforces its own chunk budget and entry isolation", (
   assert.equal(featureChunkReport(bundle, [{ ...feature, chunkGzipMax: 1 }]).problems.length, 1);
   bundle["entry.js"].imports = ["detail.js"];
   assert.match(featureChunkReport(bundle, [feature]).problems[0], /entry closure/);
+});
+
+test("workers use the main grammar catalog and ship only the full spreadsheet engine", () => {
+  const files = ["assets/typescript-a1.js", "assets/xlsx_wasm_bg-b2.wasm"];
+  assert.deepEqual(workerAssetProblems(files), []);
+  assert.deepEqual(workerAssetProblems([...files, "assets/typescript-c3.js", "assets/xlsx_wasm_lean_bg-d4.wasm"]), [
+    "expected one shared TypeScript grammar",
+    "unexpected lean spreadsheet engine",
+  ]);
+  assert.deepEqual(workerAssetProblems([]), ["expected one shared TypeScript grammar", "expected the full spreadsheet engine"]);
 });

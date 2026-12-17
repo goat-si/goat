@@ -41,7 +41,7 @@ const loadFonts = sheetFonts();
 serveWorker<SheetMethods>({
   open: async (input) => {
     if (state.opened) throw new Error("The worker already holds a workbook");
-    await initWasm();
+    await initWasm(undefined, { png: true });
     const workbook = openWorkbook(new Uint8Array(input.bytes));
     const info = workbook.sheetInfo();
 

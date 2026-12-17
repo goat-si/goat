@@ -1840,6 +1840,7 @@
   "src/openVsxThemes.screen.test.tsx",
   "src/orchestration/OrchestrationBoard.tsx",
   "src/orchestration/ThreadGroupSections.tsx",
+  "src/palette/CommandDialog.tsx",
   "src/palette/PaletteSearchStatusOverlay.tsx",
   "src/palette/SearchStatusFooter.tsx",
   "src/palette/V1CommandPalette.tsx",

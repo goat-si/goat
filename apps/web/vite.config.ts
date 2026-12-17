@@ -244,6 +244,24 @@ function wholeCjkFontsOnlyPlugin(): Plugin {
   };
 }
 
+function spreadsheetWasmPlugin(): Plugin {
+  return {
+    name: "goat2-spreadsheet-wasm",
+    enforce: "pre",
+    transform(code, id) {
+      // spreadsheet.worker.ts requests the full engine (png: true). Vite would otherwise
+      // emit both binaries. Keep an explicit failure if a caller ever requests lean mode.
+      if (!/[/\\]@betteroffice[/\\]xlsx[/\\]dist[/\\]/.test(id)) return;
+      const lean = 'new URL("./generated/xlsx_wasm_lean_bg.wasm",import.meta.url)';
+      if (!code.includes(lean)) return;
+      return {
+        code: code.replace(lean, '(() => { throw new Error("Lean spreadsheet engine is not bundled"); })()'),
+        map: null,
+      };
+    },
+  };
+}
+
 export default defineConfig({
   plugins: [
     chunkCycleGuardPlugin(),
@@ -258,7 +276,13 @@ export default defineConfig({
   ],
   resolve: { alias: webAlias },
   optimizeDeps: { include: LIFTED_OPTIMIZE_DEPS },
-  worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
+  worker: {
+    format: "es",
+    // The diff pool sends pre-resolved grammars to workers. Specialize the library's worker
+    // guard so the bundler can discard its unreachable second language catalog.
+    rolldownOptions: { transform: { define: { __DIFFS_WORKER__: "true" } } },
+    plugins: () => [wholeCjkFontsOnlyPlugin(), spreadsheetWasmPlugin()],
+  },
   assetsInclude: ["**/*.wasm", "**/*.glb"],
   build: {
     rolldownOptions: {
