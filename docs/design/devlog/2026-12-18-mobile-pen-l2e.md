@@ -349,6 +349,12 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
     the pair does not; dropping the wait turns it red.
 - 2026-12-18 Astra 6.3 code review round 5 at 663f5fae79: PASS, 0 P0 / 0 P1 (both round-4 P1s fixed; an in-memory probe
   over 80 interleavings found 5 late native calls at 47cc67f7b3 and none at 663f5fae79).
+- 2026-12-18 lead: Draft PR #6292 opened at 166f925ef3. Then merged `origin/goat2` d4f84aa894 (L2-C-wire #6271, L2-D-wire
+  #6269, the roaming test fix #6294) at 7f956f0637 with no conflict: the four service groups (HTTP media, Pairing, Sleep,
+  Outbox) and L2-E stay side by side in `GoatPenRsModule.{swift,kt}`, `SmokeMain.swift`, `generate-bindings.sh` and the
+  manifests. `freezeGuard.test.ts`'s widened native-entry audit named the L2-E entry points; 2c3aafc438 reviews them
+  (`penForgetPaths`, `penRetireTunnels`, `penOfferClientWsZstd` sync: a lock and a signal, no wait;
+  `HttpMedia.closeIdleForNode` a hand-off to the Rust HTTP runtime), on both OS.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -356,12 +362,11 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
 | goat/d02272b2 | L2-E lead | this lane | see PR |
 
 ## Verification Proofs
-Observed on this Linux lane machine (lidge) on the merged branch (base `origin/goat2` 74bac6ae2b): Rust, bindings and
-Android at 47cc67f7b3 (no Rust, Kotlin or Swift change after it), mobile and repository checks at 663f5fae79, the code
-head of the PR (the commit after it changes this devlog only), unless a line names another commit.
+Observed on this Linux lane machine (lidge) at 2c3aafc438 (base `origin/goat2` d4f84aa894), the code head of the PR (the
+commit after it changes this devlog only), unless a line names another commit.
 
-- `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi`: 404 passed, 0 failed (31 binaries; 395 / 30
-  before the merge brought #6273's tests). New:
+- `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi`: 447 passed, 0 failed (34 binaries, with the four
+  service groups' FFI tests; 395 / 30 before the merges). New:
   `tests/pen_go_l2e.rs` 10 tests against a real `goat2-pen relay serve` with and without `--enable-v2-tunnel` and a
   real daemon (relay legs share one tunnel after the probe and a retirement opens a fresh one; a relay without tunnels
   keeps v1 sockets; a 4429 relay leaves the race to the next; [4404, 4429] reports 4429 with Go's words on WS and HTTP;
@@ -378,16 +383,16 @@ head of the PR (the commit after it changes this devlog only), unless a line nam
 - `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets --locked -- -D warnings`: ok.
   `cargo fmt --all -- --check`: ok.
 - `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, Apple FFI dependency check
-  passed (ios, ios-sim, darwin). NOT RUN there: the Swift smoke test (no swiftc).
+  passed (ios, ios-sim, darwin), staticlib symbols checked (engine, conversation cache, board, frame batcher, fleet,
+  outbox registry). NOT RUN there: the Swift smoke test (no swiftc).
 - Android arm64: `build-goat-pen-rs.sh android` (`GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a`, 16 KB aligned),
-  `build-pen-mobile.sh android` (Go AAR with the new export, at 5121c00521; no Go change since), `expo prebuild --platform android`, then
+  `build-pen-mobile.sh android` (Go AAR with the new export; its `go test` ok), `expo prebuild --platform android --clean`, then
   `./gradlew -PreactNativeArchitectures=arm64-v8a :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest
   :goat-mobile-pen-native:compileDebugKotlin`: BUILD SUCCESSFUL, `GoatPenRsServiceGroupsTest` 4 tests, 0 failures.
 - `go test ./...` in `apps/mobile/modules/goat-pen/go` at 5121c00521 (no Go change since): ok (new
   `TestCloseIdleTunnelSessionsForNodeClosesOnlyThatKeysSessions`).
-- Mobile: `vitest run src/connection src/lib/penServicesSwitch.test.ts src/native`: 78 files, 915 passed, 1 skipped,
-  1 failed: `roaming.integration.test.ts` "keeps background idle work bounded during repeated path notifications", which
-  fails the same way with every modified mobile source reset to the base 74bac6ae2b (a base failure).
+- Mobile: the whole `@goat/mobile` vitest (`vp test run`): 1208 files, 12079 passed, 2 skipped, 0 failed
+  (`roaming.integration.test.ts` passes with #6294; `freezeGuard.test.ts` 4/4).
   `pnpm --filter @goat/mobile typecheck`: ok. `pnpm lint:oxlint`: ok. `node scripts/check-ratchets.ts`: pass.
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `git diff --check origin/goat2`: ok.
 - NOT RUN: Swift compile, iOS simulator and a Hermes run of the new GoatPenRs functions (no Xcode on this lane; coordinator
