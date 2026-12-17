@@ -194,3 +194,13 @@ These replace the matching parts of the design above.
    forward listens, ends it. On Windows the kill-on-close job ends it too. Readiness is the forward's own
    `forwarding 127.0.0.1:<tunnelPort> -> ...` stdout line, now in the contract; stdout keeps being drained. A
    `goat2-pen` older than the flag refuses it (exit 2): `forward_failed`, nothing else runs.
+## Plan review r3 (REVISE: #5 resolved; #3 P1 across side-by-side hosts) and disposition
+
+3. Two GOAT hosts of one user (Dev and Release side by side, different data folders) share the default OpenCodex
+   home, and each has its own `child_flight`. Every attach and detach therefore also takes a cross-process lock keyed by
+   the effective OpenCodex home that `ocx-child` uses (`$OPENCODEX_HOME`, else `<home>/.opencodex`, as
+   OpenCodex `platform.rs resolve_opencodex_home`): the file
+   `<home>/.cache/goat2/locks/opencodex-child-link-<first 16 hex of SHA-256 of that path>.lock`, taken with
+   `File::try_lock` (flock / LockFileEx) and held from the `connect status` preflight through the attach or detach to
+   the verification. A host that finds it held answers `busy`. Test: two supervisors with different record files and
+   one scratch OpenCodex home; while the first attach runs, the second is `busy` and runs no process.
