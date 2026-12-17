@@ -531,4 +531,19 @@ describe("resolvePickedFileMimeType", () => {
     expect(resolvePickedFileMimeType("spec.pdf", "application/pdf")).toBe("application/pdf");
     expect(resolvePickedFileMimeType("unknown.bin", "")).toBe("application/octet-stream");
   });
+
+  it("normalizes generic MIME types and Apple UTIs for audio files without stealing go.mod or .webm", async () => {
+    const { resolvePickedFileMimeType } = await import("./composerImages");
+    expect(resolvePickedFileMimeType("memo.wav", "")).toBe("audio/wav");
+    expect(resolvePickedFileMimeType("memo.wav", "com.microsoft.waveform-audio")).toBe("audio/wav");
+    expect(resolvePickedFileMimeType("voice.m4a", "com.apple.m4a-audio")).toBe("audio/mp4");
+    expect(resolvePickedFileMimeType("voice.m4a", "audio/x-m4a")).toBe("audio/mp4");
+    expect(resolvePickedFileMimeType("track.mp3", "public.mp3")).toBe("audio/mpeg");
+    expect(resolvePickedFileMimeType("track.mp3", "audio/mp3")).toBe("audio/mpeg");
+    expect(resolvePickedFileMimeType("clip.ogg", "application/octet-stream")).toBe("audio/ogg");
+    expect(resolvePickedFileMimeType("clip.opus", "audio/opus")).toBe("audio/ogg");
+    expect(resolvePickedFileMimeType("clip.weba", "")).toBe("audio/webm");
+    expect(resolvePickedFileMimeType("screen.webm", "application/octet-stream")).toBe("video/webm");
+    expect(resolvePickedFileMimeType("go.mod", "audio/x-mod")).toBe("audio/x-mod");
+  });
 });

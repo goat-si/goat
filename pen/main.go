@@ -45,6 +45,7 @@ const usage = `usage: goat2-pen <command> [flags]
   service register <name> --port <port>   hold a local service registration (key on stdin) while stdin is open
   forward <localPort> <node>:<port>       forward a local port to a member's port
   forward --node <id> --noise <key> <localPort> <port>   the same to exactly that node
+  forward ... --stop-on-stdin-eof        stop once stdin ends (a parent program holds it open)
   ssh-config [--write|--install|--uninstall]   ssh_config for goat2-pen-<name> hosts (--install puts it first in ~/.ssh/config)
   dashboard [--no-open] [--stop]          open this node's local management page, or close it
   relay add|rm <url>, relay ls            change or list this node's relays

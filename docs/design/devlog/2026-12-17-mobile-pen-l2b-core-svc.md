@@ -207,6 +207,19 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
   - P2 taken: the probe runs in its own task; only the exact text `pong` counts; a queued close is flushed (bounded) when
     the socket stops; a 4408 setup failure after an eviction is redialed.
 
+- 2026-12-18 Astra 6.3 code review round 2 (FAIL, 1 P1): the lease fallback for a thread without a runtime gave the
+  slot back before the session was torn down (a synchronous `evict` from a plain thread left sessions closing while
+  `live` read 0). Fix (90862e2383): a session captures its runtime when it starts; every close is scheduled there and
+  returns the slot only after teardown (an aborted connection is awaited); a key's dials and idle timers run on the
+  runtime captured by its first request. Regression `an_eviction_from_a_plain_thread_keeps_the_slot_until_the_close_returns`.
+  P2s taken: the proxy's idle limit counts from the response head and each chunk (regression
+  `the_idle_limit_counts_from_the_last_progress_not_from_enrolment`); each queued tunnel frame costs its length plus 64
+  bytes of the write window; a tunnel carries at most 256 sessions (the relay's default cap).
+- 2026-12-18 Astra 6.3 code review round 3: APPROVE at 90862e2383, 0 P0 / 0 P1.
+- 2026-12-18 lead: merged `goat2` (9fd7716d82) once to resolve the conflict with L2-CD-core (#6243), which landed its own
+  `svc/mod.rs`: its module stays as it is; this slice adds its four modules there and keeps its shared pieces in
+  `svc/common.rs`. `Cargo.lock` taken from `goat2` plus this slice's four dependencies.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
@@ -232,6 +245,9 @@ Observed on this lane machine (Linux), base 9c6d9c4d62 plus the lane commits:
   simulator (no app change); Windows; CI (no labels added, per the lane brief).
 
 ## Open Gaps
-- FFI wiring and app switch (later L2-B slice).
-- Tunnel in the PathRace dial (owner of `pen/client.rs`).
-
+- FFI wiring and the app switch from the Go `FetchToSink`/`MediaProxy` to this core (later L2-B slice), including the
+  production `PoolDialer` over `pen/client.rs`, which must call `DialFence::is_canceled()` right before the network and
+  right before the Noise confirmation.
+- Tunnels in the PathRace dial (owner of `pen/client.rs`): today `Tunnels::dial` is standalone.
+- Plan-review P2 left open: no test yet for an upgrade shared by several dials whose creator is cancelled (the code keeps
+  the upgrade independent of the creating dial, `tunnel_v2.rs` `open`).

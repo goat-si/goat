@@ -718,7 +718,21 @@ impl Actor {
                     }
                 }
             }
+            Internal::AudioSupportCached {
+                ticket,
+                model,
+                supported,
+            } => {
+                self.audio.complete_warm(
+                    self.rejected.credential_ticket(&self.instance),
+                    ticket,
+                    model,
+                    supported,
+                );
+            }
             Internal::ConfigRead {
+                ticket,
+                audio_supported,
                 attempt,
                 supported,
                 summary,
@@ -767,7 +781,8 @@ impl Actor {
                     self.advance_dispatch().await;
                     return;
                 }
-                self.send_configured_turn_start(attempt, summary);
+                let audio = self.record_start_audio(ticket, audio_supported);
+                self.send_configured_turn_start(attempt, summary, audio);
             }
             Internal::UsageRead { generation, read } => {
                 // `account/rateLimits/read` always queries the native ChatGPT backend, never a

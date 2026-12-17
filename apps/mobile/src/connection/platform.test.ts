@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { claimPenDirectHintOwner } from "./penDirectAddrs";
+import { penTransportLaunch, resetPenTransportSwitchForTests } from "./penTransportSwitch";
 import { onPhoneUnlisted } from "./offlineRevocation";
 
 const wipe = vi.hoisted(() => vi.fn(async () => {}));
@@ -559,8 +561,51 @@ describe("mobile connection platform wakeups and network transitions", () => {
     }
   });
 
+  function claimRustHintsWithGoSockets() {
+    vi.stubGlobal("__GOAT_PEN_DIRECT_HINT_OWNER__", undefined);
+    resetPenTransportSwitchForTests();
+    expect(penTransportLaunch({ isDurable: () => false }).effectiveBackend).toBe("go");
+    const directHintsNetworkChanged = vi.fn(async () => {});
+    claimPenDirectHintOwner(() => ({
+      claimDirectHints: () => true,
+      directHintsReady: async () => true,
+      directHintsForget: vi.fn(),
+      directHintsForgetStoredBefore: vi.fn(),
+      directHintsClear: vi.fn(),
+      directHintsNetworkChanged,
+    }), true);
+    return directHintsNetworkChanged;
+  }
+
+  it("resets Rust hint cooldowns on a type change even before the Go module loads", async () => {
+    const changed = claimRustHintsWithGoSockets();
+    const pen = await modules.loadPenNative();
+    const pending = Promise.withResolvers<typeof pen>();
+    const loading = vi.spyOn(modules, "loadPenNative").mockReturnValue(pending.promise);
+    const fiber = Effect.runFork(
+      Effect.gen(function* () {
+        const wakeups = yield* Wakeups.ConnectionWakeups;
+        yield* Stream.runDrain(wakeups.changes);
+      }).pipe(Effect.provide(layerWakeups)),
+    );
+    try {
+      await vi.waitFor(() => expect(platformHooks.networkListeners.size).toBeGreaterThan(0));
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "WIFI" });
+      for (const listener of platformHooks.networkListeners) listener({ isConnected: true, type: "CELLULAR" });
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+      expect(native.forgetRelayWinners).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve(pen);
+      loading.mockRestore();
+      vi.unstubAllGlobals();
+      resetPenTransportSwitchForTests();
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    }
+  });
+
   it("re-races direct against relay on a wake from foreground sleep when Tailscale changed meanwhile", async () => {
     vi.useFakeTimers();
+    const directHintsNetworkChanged = claimRustHintsWithGoSockets();
     try {
       vi.setSystemTime(new Date("2026-12-10T10:00:00.000Z"));
       const received: Array<string> = [];
@@ -590,10 +635,13 @@ describe("mobile connection platform wakeups and network transitions", () => {
         expect(native.forgetRelayWinners).toHaveBeenCalledTimes(1);
         expect(received).toContain("application-active-long");
         expect(received).toContain("network-changed");
+        expect(directHintsNetworkChanged).toHaveBeenCalledOnce();
       } finally {
         await Effect.runPromise(Fiber.interrupt(fiber));
       }
     } finally {
+      vi.unstubAllGlobals();
+      resetPenTransportSwitchForTests();
       vi.useRealTimers();
     }
   });

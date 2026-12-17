@@ -216,9 +216,16 @@ enum Internal {
     /// config/read before a start (v1 CodexAdapterV2.ts:6597-6606); None when unread.
     ConfigRead {
         attempt: u64,
+        ticket: Option<u64>,
+        audio_supported: Option<bool>,
         supported: bool,
         summary: Option<String>,
         native_code_mode: Option<bool>,
+    },
+    AudioSupportCached {
+        ticket: u64,
+        model: String,
+        supported: Option<bool>,
     },
     TurnStartAnswered {
         attempt: u64,
@@ -262,6 +269,7 @@ enum Internal {
 }
 
 struct Owned {
+    model: Option<String>,
     /// The current Codex turn of the run. A run can span several Codex turns: one Codex started
     /// by itself to continue the thread goal joins the run (v1 goalRuns,
     /// CodexAdapterV2.ts:4044-4066).
@@ -448,6 +456,7 @@ const FOREIGN_TURN_READ_FAILURES: u8 = 3;
 const GOAL_PAUSE_BOUND: Duration = Duration::from_millis(500);
 
 struct Actor {
+    audio: actor_audio::AudioCache,
     /// The time zone the Codex process prints reset times in ([crate::reset_text::codex_time_zone]
     /// of its launch environment).
     codex_zone: jiff::tz::TimeZone,
@@ -562,6 +571,7 @@ fn far_future() -> Instant {
     Instant::now() + Duration::from_secs(86_400 * 365)
 }
 
+mod actor_audio;
 mod actor_control;
 mod actor_dispatch;
 mod actor_internal;

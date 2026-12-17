@@ -154,7 +154,7 @@ struct SmokeMain {
     print("smoke: ok")
   }
 
-  /// P12-9: GoatPen's reader hands raw frames to one engine per socket (GoatClientCoreSockets through
+  /// P12-9: GoatNativeControls' reader hands raw frames to one engine per socket (GoatClientCoreSockets through
   /// NativeFrameIngress); heartbeats name their socket, and nothing crosses between sockets.
   static func socketIngress() throws {
     let beats = Beats()
@@ -166,7 +166,7 @@ struct SmokeMain {
     )
     let drainedA = Beats()
     let textA = Collected()
-    expect(try !sockets.attach(socketId: "A"), "a socket goat-pen never opened takes no engine")
+    expect(try !sockets.attach(socketId: "A"), "an unopened socket takes no engine")
     expect(ingress.count == 0 && sockets.engine(socketId: "A") == nil, "the refused attach left nothing behind")
     for id in ["A", "B", "C"] { ingress.opened(socketId: id) }
     expect(try sockets.attach(socketId: "A", onBatch: { batch in textA.apply(batch); drainedA.batch() }), "socket A attaches with its drainer")

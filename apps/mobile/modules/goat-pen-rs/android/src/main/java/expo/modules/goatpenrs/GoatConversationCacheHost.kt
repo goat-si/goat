@@ -1,7 +1,7 @@
 package expo.modules.goatpenrs
 
 import android.util.Log
-import expo.modules.goatpen.SuspensionParticipant
+import expo.modules.goatnativecontrols.SuspensionParticipant
 import expo.modules.goatpenrs.core.CacheQuiesceOutcome
 import expo.modules.goatpenrs.core.CacheQuiesceReport
 import expo.modules.goatpenrs.core.CacheReadClass
@@ -15,7 +15,7 @@ import java.io.File
 
 /**
  * The phone's conversation cache (PRD Part 12 P12-15): the Rust ConversationCache (crates/goat2-client-ffi,
- * goat2-client-cache) in one SQLite file, driven by goat-pen's NativeSuspension (ProcessLifecycleOwner) so its
+ * goat2-client-cache) in one SQLite file, driven by goat-native-controls' NativeSuspension (ProcessLifecycleOwner) so its
  * connections close whenever the app leaves the foreground, as on iOS, and serving the JS thread persistence
  * (src/connection/conversation-cache.ts).
  *

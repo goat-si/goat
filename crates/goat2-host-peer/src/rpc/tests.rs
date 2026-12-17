@@ -75,6 +75,7 @@ fn brain_fence_is_optional_complete_advertised_and_scoped_to_agent_writes() {
         json!({"op":"wait_thread", "callerThreadId":"a", "args": {"threadId":"b", "returnReply": true}}),
         json!({"op":"ui_new_thread_options"}),
         json!({"op":"opencodex_child_sync", "linkId":"l"}),
+        json!({"op":"opencodex_child_link", "request": {"action":"status"}}),
         json!({"op":"fleet_update_report", "includeRuntimes": true}),
         json!({"op":"fleet_update_apply", "serverIds": ["local:server"], "runtimeIds": ["local:codex"]}),
     ] {
@@ -790,5 +791,53 @@ fn fleet_hub_rejects_malformed_versions_scope_and_unbounded_payloads() {
     assert_eq!(
         crate::access::required_peer_rpc_capability(&body),
         crate::peer::PeerCapability::ManageSettings
+    );
+}
+/// `opencodex_child_link`: closed actions inside a closed body; the request never prints its key, and a request with
+/// a malformed key, a wrong type or an extra field is refused whole.
+#[test]
+fn opencodex_child_link_is_closed_and_never_prints_its_key() {
+    const KEY: &str = "ocx_data_0123456789abcdef0123456789abcdef01234567";
+    let frame = |request: Value| json!({"reqId": "r", "body": {"op": "opencodex_child_link", "request": request}});
+    let attach = json!({"action": "attach", "linkId": "lnk_00000000000000ab", "apiKeyId": "key_1", "key": KEY,
+        "tunnelPort": 19200, "homeListenerPort": 4510});
+    let req: PeerRpcRequest = serde_json::from_value(frame(attach.clone())).unwrap();
+    let cloned = req.clone();
+    assert!(!format!("{req:?}{cloned:?}").contains(&KEY[9..]));
+    assert!(!req.body.is_agent_write());
+    for bad in [
+        {
+            let mut a = attach.clone();
+            a["key"] = json!(format!("{}X", &KEY[..48]));
+            a
+        },
+        {
+            let mut a = attach.clone();
+            a["tunnelPort"] = json!(KEY);
+            a
+        },
+        {
+            let mut a = attach.clone();
+            a["command"] = json!("sh -c id");
+            a
+        },
+        json!({"action": "attach"}),
+        json!({"action": "exec", "argv": ["sh"]}),
+        json!("status"),
+    ] {
+        let err = serde_json::from_value::<PeerRpcRequest>(frame(bad.clone()))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(&KEY[9..40]), "{bad}: {err}");
+    }
+    // Wrong keys inside the body are refused too.
+    assert!(serde_json::from_value::<PeerRpcRequest>(
+        json!({"reqId": "r", "body": {"op": "opencodex_child_link", "request": {"action": "status"}, "extra": 1}})
+    )
+    .is_err());
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_OPENCODEX_CHILD_LINK));
+    assert_eq!(
+        crate::peer::MESH_CAP_OPENCODEX_CHILD_LINK,
+        "opencodex.child_link/1"
     );
 }

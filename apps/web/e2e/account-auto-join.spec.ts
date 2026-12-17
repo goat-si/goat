@@ -40,6 +40,8 @@ test("Machine B automatic Pen mesh join states render cleanly in Light & Dark", 
     ["auth-gate-mesh-pending-qr", "[data-mesh-join-verify-code]", "482 913"],
     ["auth-gate-mesh-waiting", '[data-auth-gate-mesh-join="waiting_for_online_member"]', "Waiting"],
     ["auth-gate-mesh-conflict", '[data-auth-gate-mesh-join="conflict_non_solo"]', "paired devices"],
+    // #6233: a fleet of several machines while the account holds another one; the way to keep it is shown.
+    ["auth-gate-mesh-conflict-fleet", "[data-mesh-join-keep-fleet]", "okba5czyc4rerrylhwwstw46om"],
   ] as const) {
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });

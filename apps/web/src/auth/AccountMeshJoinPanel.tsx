@@ -3,7 +3,7 @@
 // waiting_for_online_member, conflict_non_solo (fail-closed T2 protection), refused, and expired.
 import { useState, useSyncExternalStore } from "react";
 import { QRCodeSvg } from "../components/ui/qr-code.tsx";
-import { CheckIcon, CopyIcon, RefreshCwIcon } from "../solarEntry.ts";
+import { CheckIcon, CopyIcon, ExternalLinkIcon, RefreshCwIcon } from "../solarEntry.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { StatusPill } from "../settings/projects/styles.tsx";
 import {
@@ -22,7 +22,8 @@ import {
   SUBTLE_BOX,
   SUCCESS_BOX,
 } from "./authGateStyles.ts";
-import type { CloudAccountMeshJoinInfo, CloudAuthProvider } from "./cloudAccountCodec.ts";
+import { hasDesktopOpener, openInDesktopBrowser } from "./browserTab.ts";
+import { FLEET_RESET_HELP_URL, type CloudAccountMeshJoinInfo, type CloudAuthProvider } from "./cloudAccountCodec.ts";
 import { buildSafeMeshJoinQrUri } from "./meshJoinQrUri.ts";
 
 export interface AccountMeshJoinPanelProps {
@@ -87,6 +88,8 @@ function blockerCopyKey(blocker: string | null): WebTranslationKey {
   switch (blocker) {
     case "multi_member_mesh":
       return "authGate.meshJoinBlockerMultiMember";
+    case "multi_member_mesh_bound":
+      return "authGate.meshJoinBlockerMultiMemberBound";
     case "paired_devices":
     case "paired_devices_or_active_pairing":
       return "authGate.meshJoinBlockerPairedDevices";
@@ -508,6 +511,9 @@ export function AccountMeshJoinPanel({
   }
 
   if (meshJoin.state === "conflict_non_solo") {
+    // #6233: a fleet of several machines while the account holds another fleet. The login service keeps one fleet
+    // per account and has no reset page, so the way to keep this fleet is a support request, then signing in again.
+    const registeredFleet = meshJoin.blocker === "multi_member_mesh" ? meshJoin.targetMeshId : null;
     return (
       <div
         data-auth-gate-mesh-join="conflict_non_solo"
@@ -519,16 +525,89 @@ export function AccountMeshJoinPanel({
           </div>
           <div>{tr(blockerCopyKey(meshJoin.blocker))}</div>
         </div>
-        <button
-          type="button"
-          className="goat2-onb-btn-secondary"
-          data-mesh-join-cancel=""
-          disabled={busy}
-          onClick={onCancel}
-          style={SECONDARY_BTN}
-        >
-          {tr("authGate.meshJoinDismiss")}
-        </button>
+        {registeredFleet !== null ? (
+          <div data-mesh-join-keep-fleet="" className="goat2-onb-well" style={SUBTLE_BOX}>
+            <span style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, color: INK }}>
+              {tr("authGate.meshJoinKeepFleetTitle")}
+            </span>
+            <p style={{ margin: 0, fontFamily: FONT, fontSize: 12.5, lineHeight: "18px", color: MUTED }}>
+              {tr("authGate.meshJoinKeepFleetHint")}
+            </p>
+            <div
+              style={{
+                backgroundColor: CODE_WELL,
+                border: `1px solid ${BORDER}`,
+                borderRadius: 10,
+                padding: "10px 12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontFamily: FONT, fontSize: 12, fontWeight: 500, color: MUTED }}>
+                  {tr("authGate.meshJoinRegisteredFleetLabel")}
+                </span>
+                <button
+                  type="button"
+                  className="goat2-onb-btn-secondary"
+                  data-mesh-join-copy-fleet=""
+                  onClick={() => void handleCopyCode(registeredFleet)}
+                  style={{ ...COMPACT_BTN, minHeight: 32, padding: "4px 10px" }}
+                >
+                  {copiedId ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                  <span>{copiedId ? tr("settings.account.copiedAction") : tr("settings.account.copyIdShort")}</span>
+                </button>
+              </div>
+              <output
+                data-mesh-join-registered-fleet=""
+                style={{ fontFamily: MONO, fontSize: 13, fontWeight: 600, color: INK, overflowWrap: "anywhere" }}
+              >
+                {registeredFleet}
+              </output>
+            </div>
+            <a
+              href={FLEET_RESET_HELP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="goat2-onb-btn-secondary"
+              data-mesh-join-request-reset=""
+              onClick={(event) => {
+                if (!hasDesktopOpener()) return;
+                event.preventDefault();
+                void openInDesktopBrowser(FLEET_RESET_HELP_URL);
+              }}
+              style={{ ...SECONDARY_BTN, textDecoration: "none" }}
+            >
+              <ExternalLinkIcon size={14} />
+              <span>{tr("authGate.meshJoinContactSupport")}</span>
+            </a>
+          </div>
+        ) : null}
+        <div style={{ display: "flex", gap: 8 }}>
+          {registeredFleet !== null ? (
+            <button
+              type="button"
+              className="goat2-onb-btn-primary"
+              data-mesh-join-retry-signin=""
+              disabled={busy}
+              onClick={() => onRetrySignIn(preferredProvider)}
+              style={PRIMARY_BTN}
+            >
+              {tr("authGate.meshJoinSignInAgain")}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="goat2-onb-btn-secondary"
+            data-mesh-join-cancel=""
+            disabled={busy}
+            onClick={onCancel}
+            style={SECONDARY_BTN}
+          >
+            {tr("authGate.meshJoinDismiss")}
+          </button>
+        </div>
       </div>
     );
   }

@@ -20,35 +20,40 @@ through relays that see only ciphertext. The wire rules are in [CONTRACT.md](pro
 
 ## Install
 
-The one-line installer below is served by the Pen 2 download relay once the output of `pen/scripts/build.sh`
-(`install.sh`, `install.ps1` and `dl/<version>/`) is deployed to it. That deploy happens outside this repository, and on
-2026-12-13 it had not happened: the relay answered `/healthz` but 404 for `/install.sh`, `/install.ps1` and `/dl/`
-(goat-si/goat#5553). Check before you rely on it:
+`goat2-pen` ships with GOAT 2. Get it with the desktop app from
+[trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/), or, on a machine without a screen, with the GOAT 2
+server installer from [goat-si/goat2-releases](https://github.com/goat-si/goat2-releases). That installer checks the
+signed release, installs `goat2-host` with its own `goat2-pen`, and adds a `goat2-pen` launcher beside `goat2-host`
+(`~/.local/bin`; Windows `%LOCALAPPDATA%\goat2-host\bin`) unless another Pen 2 install already owns that name. Only
+the Nightly channel is published so far, so name it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly                  # install only
+curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly --join <token>   # install and join by invite
+```
+
+On Windows, in PowerShell:
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.ps1 -OutFile install-goat2-server.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-goat2-server.ps1 -Channel nightly -Join <token>
+```
+
+By default the installer also registers and starts `goat2-host` as a service; add `--no-service` (Windows `-NoService`)
+to only install the files, and `--join` / `-Join` joins this node by invite. Add `~/.local/bin` (Windows
+`%LOCALAPPDATA%\goat2-host\bin`) to PATH if the installer says it is missing. Then `goat2-pen login` signs in with Google
+and `goat2-pen up` starts a new mesh (below).
+
+`pen/scripts/build.sh` also writes a Pen-only installer (`install.sh`, `install.ps1` and `dl/<version>/`, with
+`--join`, `--login`, `--up`, `--name` and `--relay`) for the Pen 2 download relay
+`https://goat2-pen-relay.pos090001.workers.dev`. That relay is deployed outside this repository and does not serve the
+installer yet: on 2026-12-17 it answered `/healthz` but 404 for `/install.sh`, `/install.ps1` and `/dl/`
+(goat-si/goat#5553). The install lines that `goat2-pen invite` and the desktop app's invite print are built on that
+relay, so until it answers, send the invitee the token and the server installer line above. Check the relay with:
 
 ```sh
 curl -fsSI https://goat2-pen-relay.pos090001.workers.dev/install.sh   # HTTP 200 once the installer is deployed
 ```
-
-Until it answers, get `goat2-pen` with GOAT 2, which ships it: the desktop app from
-[trygoat.ai/goat2-download](https://trygoat.ai/goat2-download/), or on a machine without a screen the GOAT 2 server
-installer, which installs `goat2-host` with its own `goat2-pen` and joins that node to a mesh by invite:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/goat-si/goat2-releases/main/install-goat2-server.sh | sh -s -- --channel nightly --join <token>
-```
-
-Once the relay serves the installer:
-
-```sh
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh                        # install only
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join <token>   # install and join by invite
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --login          # install and sign in with Google
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --up             # install and start a new mesh
-```
-
-A bare install puts `goat2-pen` (Dev: `goat2-dev-pen`) in `~/.local/bin` and prints the next commands; it starts no mesh. `--name <name>` names the
-machine for `--join`, `--login` or `--up`. When `~/.local/bin` is missing from PATH, install.sh adds one marked line to
-the shell's startup files (`GOAT2_PEN_NO_MODIFY_PATH=1` skips it), as install.ps1 adds its folder to the user PATH.
 
 ## Mesh owner
 
@@ -64,24 +69,15 @@ Owner metadata is stored in a Pen 2 (`v: 2`) signed `"owner"` record (1–64 Uni
 
 ## Join a machine
 
-On a member: `goat2-pen invite --auto` prints a single-use token and the relay install command. On the new machine:
-
-```sh
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --join <token>
-```
-
-While the relay does not serve the installer (see Install), run `goat2-pen join <token>` on a machine that already has
-`goat2-pen`, or the GOAT 2 server installer line above with `--join <token>`.
+On a member: `goat2-pen invite` prints a single-use token with relay install lines that need the relay installer (see
+Install); `goat2-pen invite --auto` prints only the token. On the new machine, run `goat2-pen join <token>` when it
+already has `goat2-pen`, or the GOAT 2 server installer line above with `--join <token>` (Windows `-Join <token>`).
 
 `goat2-pen ls` lists members, `goat2-pen revoke <member>` removes one, `goat2-pen leave` removes this machine.
 
 ## Sign in with Google
 
-```sh
-curl -fsSL https://goat2-pen-relay.pos090001.workers.dev/install.sh | sh -s -- --login
-```
-
-or `goat2-pen login` on an installed machine. It prints a code: open the address it shows, type the code and sign in with
+Run `goat2-pen login` on a machine with `goat2-pen` (see Install). It prints a code: open the address it shows, type the code and sign in with
 Google. The first machine of an account founds a mesh and binds it to that account; later machines see the account's
 mesh and its members, confirm, and join without an invite. `goat2-pen ls` marks each member admitted this way and announces
 it for 7 days.

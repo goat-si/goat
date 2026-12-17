@@ -1,6 +1,6 @@
 import { mobileComposerDraftIsLocal } from "./composerLocalCommand";
 import { clearMobileSession } from "../../lib/goat2SessionActions";
-import { resolveModelVideoInput } from "@goat2/client";
+import { resolveModelAudioInput, resolveModelVideoInput } from "@goat2/client";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { useBoardEntry } from "../../lib/threadBoardEntry";
 import { COMPOSER_ATTACHMENT_ENTERING } from "./composerVisualConstants";
@@ -224,6 +224,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     );
   })();
   const activeVideoInput = resolveModelVideoInput(
+    selectedProviderStatus?.models,
+    currentModelSelection.model,
+  );
+  const activeAudioInput = resolveModelAudioInput(
     selectedProviderStatus?.models,
     currentModelSelection.model,
   );
@@ -695,6 +699,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             attachments={stripAttachments}
             videoInput={activeVideoInput}
             showVideoDeliveryHint={selectedProviderStatus !== null}
+            audioInput={activeAudioInput}
+            showAudioDeliveryHint={selectedProviderStatus !== null}
             onRemove={isSubmissionLocked ? () => undefined : props.onRemoveDraftImage}
             onPressPreview={isSubmissionLocked ? undefined : onPressPreview}
             onPressVideo={isSubmissionLocked ? undefined : onPressVideo}

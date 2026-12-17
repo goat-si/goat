@@ -44,19 +44,6 @@ const GENERIC_BINARY_MIME_TYPES: [&str; 4] = [
     "binary/octet-stream",
     "application/unknown",
 ];
-const AUDIO_MIME_TYPES: [&str; 11] = [
-    "audio/aac",
-    "audio/flac",
-    "audio/mp3",
-    "audio/mpeg",
-    "audio/mp4",
-    "audio/m4a",
-    "audio/x-m4a",
-    "audio/ogg",
-    "audio/wav",
-    "audio/x-wav",
-    "audio/webm",
-];
 const TEXT_MIME_TYPES: [&str; 8] = [
     "application/json",
     "application/ld+json",
@@ -263,219 +250,214 @@ fn normalized_mime(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Sum raw bytes of eligible inline images and audio in this prompt so video budget checks never
-/// push total inline media past `ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES` regardless of order.
-fn reserved_non_video_inline_media_bytes(
-    init: &InitializeInfo,
-    attachments: &[PromptAttachment<'_>],
-) -> u64 {
-    let mut reserved = 0u64;
-    for PromptAttachment { attachment, path } in attachments {
-        let Some(path) = path else {
-            continue;
-        };
-        let Ok(info) = std::fs::metadata(path) else {
-            continue;
-        };
-        if !info.is_file() {
-            continue;
-        }
-        let mime = normalized_mime(&attachment.mime_type);
-        let inline_image = attachment.kind == ChatAttachmentType::Image
-            && init.prompt_image
-            && IMAGE_MIME_TYPES.contains(&mime.as_str())
-            && info.len() <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES;
-        let inline_audio = attachment.kind == ChatAttachmentType::File
-            && init.prompt_audio
-            && AUDIO_MIME_TYPES.contains(&mime.as_str())
-            && info.len() <= ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES;
-        if inline_image || inline_audio {
-            reserved = reserved.saturating_add(info.len());
-        }
-    }
-    reserved
+pub(crate) fn model_accepts_audio(model: Option<(&str, Option<&str>)>) -> bool {
+    model_accepts_video(model)
 }
 
-/// The content blocks after the text for `attachments`.
-/// `current_model` is the session's model id and display name; `windows` keeps legacy 1.4.5 linked
-/// video path-only (modern inline video blobs work on every OS).
+const ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES: [&str; 7] = [
+    "audio/wav",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/webm",
+    "audio/ogg",
+    "audio/flac",
+    "audio/aac",
+];
+
+pub(crate) fn audio_input_capabilities(
+    prompt_audio: bool,
+    model: Option<(&str, Option<&str>)>,
+) -> Option<goat2_contracts::AudioInputCapabilities> {
+    (prompt_audio && model_accepts_audio(model)).then(|| goat2_contracts::AudioInputCapabilities {
+        max_bytes: ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES,
+        max_total_bytes: ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES,
+        mime_types: ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES
+            .map(str::to_owned)
+            .into(),
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Image,
+    Audio(&'static str),
+    Video(&'static str),
+    Pdf,
+    LinkedVideo,
+    Text,
+}
+
+fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(limit)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Admit images, then audio, then video. Slots retain attachment order even when the
+/// original input placed lower priority media first.
 pub fn attachment_blocks(
     init: &InitializeInfo,
     current_model: Option<(&str, Option<&str>)>,
     attachments: &[PromptAttachment<'_>],
     windows: bool,
 ) -> Result<Vec<Value>, String> {
-    let mut blocks = Vec::new();
-    let mut total: u64 = 0;
-    let legacy_release = is_qualified_release(init.agent_version.as_deref());
-    let model_takes_video = model_accepts_video(current_model);
-    let reserved_inline_media = reserved_non_video_inline_media_bytes(init, attachments);
-    let mut inline_video_bytes: u64 = 0;
-    for PromptAttachment { attachment, path } in attachments {
+    use goat2_engine_api::audio::{canonical_audio_mime, is_valid_audio_header};
+    let legacy = is_qualified_release(init.agent_version.as_deref());
+    let video_ok = model_accepts_video(current_model);
+    let audio_ok = init.prompt_audio && model_accepts_audio(current_model);
+    let mut slots = vec![None; attachments.len()];
+    let mut plan = Vec::new();
+    for (index, PromptAttachment { attachment, path }) in attachments.iter().enumerate() {
         let name = attachment.name.as_str();
-        let mime = normalized_mime(&attachment.mime_type);
-        let is_file = attachment.kind == ChatAttachmentType::File;
-        let image = attachment.kind == ChatAttachmentType::Image
-            && IMAGE_MIME_TYPES.contains(&mime.as_str());
-        let audio = is_file && AUDIO_MIME_TYPES.contains(&mime.as_str());
-        let pdf = is_file
-            && (matches!(mime.as_str(), "application/pdf" | "application/x-pdf")
-                || GENERIC_BINARY_MIME_TYPES.contains(&mime.as_str()) && extension(name) == ".pdf");
-        let text_file = is_file
-            && !audio
-            && !pdf
-            && (mime.starts_with("text/")
-                || TEXT_MIME_TYPES.contains(&mime.as_str())
-                || TEXT_FILE_EXTENSIONS.contains(&extension(name).as_str()));
-        let video_mime = if is_file && !audio && !pdf && !text_file {
-            canonical_video_mime(&mime, name)
-        } else {
-            None
-        };
-        let legacy_video_link =
-            legacy_release && !windows && model_takes_video && is_file && mime == "video/mp4";
-        let inline_video = if !legacy_release && init.prompt_embedded_context && model_takes_video {
-            video_mime
-        } else {
-            None
-        };
-        let path_only = (attachment.kind == ChatAttachmentType::Image
-            && (!image || !init.prompt_image))
-            || (is_file
-                && if audio {
-                    !init.prompt_audio
-                } else if pdf || text_file {
-                    !init.prompt_embedded_context
-                } else {
-                    !legacy_video_link && inline_video.is_none()
-                });
-        let Some(path) = path else {
-            return Err(format!("Invalid attachment '{name}'."));
-        };
+        let path = path.ok_or_else(|| format!("Invalid attachment '{name}'."))?;
         let unreadable = || format!("Could not read attachment '{name}'.");
         let info = std::fs::metadata(path).map_err(|_| unreadable())?;
         if !info.is_file() {
             return Err(unreadable());
         }
-        if path_only {
-            continue;
-        }
-        let size = info.len();
-        if let Some(video_mime) = inline_video {
-            if size == 0
-                || size > ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES
-                || reserved_inline_media
-                    .saturating_add(inline_video_bytes)
-                    .saturating_add(size)
-                    > ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES
-                || total.saturating_add(size) > MAX_TOTAL_ATTACHMENT_BYTES
+        let mime = normalized_mime(&attachment.mime_type);
+        let kind = match attachment.kind {
+            ChatAttachmentType::Image
+                if init.prompt_image && IMAGE_MIME_TYPES.contains(&mime.as_str()) =>
             {
-                continue;
+                Kind::Image
             }
-            let uri = url::Url::from_file_path(path)
-                .map_err(|_| format!("Invalid attachment '{name}'."))?
-                .to_string();
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|file| {
-                    file.take(ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES + 1)
-                        .read_to_end(&mut bytes)
-                })
-                .map_err(|_| unreadable())?;
-            let read_len = bytes.len() as u64;
-            if read_len == 0
-                || read_len > ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES
-                || reserved_inline_media
-                    .saturating_add(inline_video_bytes)
-                    .saturating_add(read_len)
-                    > ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES
-                || total.saturating_add(read_len) > MAX_TOTAL_ATTACHMENT_BYTES
-            {
-                continue;
-            }
-            if !is_valid_video_container(video_mime, &bytes) {
-                continue;
-            }
-            total += read_len;
-            inline_video_bytes += read_len;
-            let blob = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            blocks.push(json!({
-                "type": "resource",
-                "resource": {
-                    "uri": uri,
-                    "mimeType": video_mime,
-                    "blob": blob,
+            ChatAttachmentType::File => {
+                if let Some(video) = canonical_video_mime(&mime, name) {
+                    if legacy && !windows && video_ok && mime == "video/mp4" {
+                        Kind::LinkedVideo
+                    } else if !legacy && init.prompt_embedded_context && video_ok {
+                        Kind::Video(video)
+                    } else {
+                        continue;
+                    }
+                } else if let Some(audio) = canonical_audio_mime(&mime, name, true)
+                    .filter(|m| ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES.contains(m))
+                {
+                    if !audio_ok {
+                        continue;
+                    }
+                    Kind::Audio(audio)
+                } else if !init.prompt_embedded_context {
+                    continue;
+                } else if matches!(mime.as_str(), "application/pdf" | "application/x-pdf")
+                    || GENERIC_BINARY_MIME_TYPES.contains(&mime.as_str())
+                        && extension(name) == ".pdf"
+                {
+                    Kind::Pdf
+                } else if mime.starts_with("text/")
+                    || TEXT_MIME_TYPES.contains(&mime.as_str())
+                    || TEXT_FILE_EXTENSIONS.contains(&extension(name).as_str())
+                {
+                    Kind::Text
+                } else {
+                    continue;
                 }
-            }));
-            continue;
-        }
-        let limit = if image {
-            PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
-        } else if audio {
-            ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES
-        } else if pdf {
-            MAX_TOTAL_ATTACHMENT_BYTES
-        } else if legacy_video_link {
-            ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES
-        } else {
-            ANTIGRAVITY_MAX_TEXT_ATTACHMENT_BYTES
-        };
-        if is_file && (size > limit || total + size > MAX_TOTAL_ATTACHMENT_BYTES) {
-            continue;
-        }
-        if pdf {
-            let mut header = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|file| file.take(1024).read_to_end(&mut header))
-                .map_err(|_| unreadable())?;
-            if !header.windows(5).any(|window| window == b"%PDF-") {
-                continue;
             }
-            let canonical = std::fs::canonicalize(path).map_err(|_| unreadable())?;
-            let uri = url::Url::from_file_path(canonical).map_err(|_| unreadable())?;
-            total += size;
-            blocks.push(json!({"type": "resource_link", "uri": uri.as_str(), "name": name, "mimeType": "application/pdf", "size": size}));
-            continue;
-        }
-        total += size;
-        if size > limit || total > MAX_TOTAL_ATTACHMENT_BYTES {
-            return Err(format!(
-                "Image '{name}' is too large. Antigravity accepts images up to 10 MiB and 50 MiB of native attachments per message."
-            ));
-        }
-        let uri = url::Url::from_file_path(path)
-            .map_err(|_| format!("Invalid attachment '{name}'."))?
-            .to_string();
-        if legacy_video_link {
-            blocks.push(json!({"type": "resource_link", "uri": uri, "name": name, "mimeType": mime, "size": size}));
-            continue;
-        }
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
-            .map_err(|_| unreadable())?;
-        total = total + bytes.len() as u64 - size;
-        if bytes.len() as u64 > limit || total > MAX_TOTAL_ATTACHMENT_BYTES {
-            return Err(format!(
-                "Attachment '{name}' changed while being read and is too large."
-            ));
-        }
-        let data = || base64::engine::general_purpose::STANDARD.encode(&bytes);
-        if image {
-            blocks.push(json!({"type": "image", "data": data(), "mimeType": mime}));
-        } else if audio {
-            blocks.push(json!({"type": "audio", "data": data(), "mimeType": mime}));
-        } else {
-            // Other encodings and binary data stay path-only; the agent reads them itself.
-            let Some(text) = decode_text(&bytes) else {
-                total -= bytes.len() as u64;
-                continue;
-            };
-            blocks.push(json!({"type": "resource", "resource": {"uri": uri, "mimeType": mime, "text": text}}));
-        }
+            _ => continue,
+        };
+        plan.push((index, kind, name, path, mime, info.len()));
     }
-    Ok(blocks)
+    plan.sort_by_key(|(_, kind, ..)| match kind {
+        Kind::Image => 0,
+        Kind::Audio(_) => 1,
+        Kind::Video(_) => 2,
+        _ => 3,
+    });
+    let mut total = 0;
+    let mut inline_media_bytes = 0;
+    for (index, kind, name, path, mime, size) in plan {
+        let unreadable = || format!("Could not read attachment '{name}'.");
+        let uri = || {
+            url::Url::from_file_path(path)
+                .map(|url| url.to_string())
+                .map_err(|_| format!("Invalid attachment '{name}'."))
+        };
+        let limit = match kind {
+            Kind::Image => PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+            Kind::Audio(_) => ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES,
+            Kind::Video(_) | Kind::LinkedVideo => ANTIGRAVITY_MAX_VIDEO_ATTACHMENT_BYTES,
+            Kind::Pdf => MAX_TOTAL_ATTACHMENT_BYTES,
+            Kind::Text => ANTIGRAVITY_MAX_TEXT_ATTACHMENT_BYTES,
+        };
+        if size > limit || total + size > MAX_TOTAL_ATTACHMENT_BYTES {
+            if matches!(kind, Kind::Image) {
+                return Err(format!(
+                    "Image '{name}' is too large. Antigravity accepts images up to 10 MiB and 50 MiB of native attachments per message."
+                ));
+            }
+            continue;
+        }
+        let block = match kind {
+            Kind::Pdf => {
+                let header = read_bounded(path, 1024).map_err(|_| unreadable())?;
+                if !header.windows(5).any(|w| w == b"%PDF-") {
+                    continue;
+                }
+                let canonical = std::fs::canonicalize(path).map_err(|_| unreadable())?;
+                let uri = url::Url::from_file_path(canonical).map_err(|_| unreadable())?;
+                total += size;
+                json!({"type":"resource_link","uri":uri.as_str(),"name":name,"mimeType":"application/pdf","size":size})
+            }
+            Kind::LinkedVideo => {
+                total += size;
+                json!({"type":"resource_link","uri":uri()?,"name":name,"mimeType":mime,"size":size})
+            }
+            _ => {
+                let limited = matches!(kind, Kind::Audio(_) | Kind::Video(_));
+                let fits = |len| {
+                    len > 0
+                        && len <= limit
+                        && inline_media_bytes + len <= ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES
+                        && total + len <= MAX_TOTAL_ATTACHMENT_BYTES
+                };
+                if limited && !fits(size) {
+                    continue;
+                }
+                let bytes = read_bounded(path, limit + 1).map_err(|_| unreadable())?;
+                let len = bytes.len() as u64;
+                if limited && (len != size || !fits(len)) {
+                    continue;
+                }
+                if len > limit || total + len > MAX_TOTAL_ATTACHMENT_BYTES {
+                    return Err(format!(
+                        "Attachment '{name}' changed while being read and is too large."
+                    ));
+                }
+                let data = || base64::engine::general_purpose::STANDARD.encode(&bytes);
+                let block = match kind {
+                    Kind::Image => json!({"type":"image","data":data(),"mimeType":mime}),
+                    Kind::Audio(audio) if is_valid_audio_header(audio, &bytes) => {
+                        json!({"type":"audio","data":data(),"mimeType":audio})
+                    }
+                    Kind::Video(video) if is_valid_video_container(video, &bytes) => {
+                        json!({"type":"resource","resource":{"uri":uri()?,"mimeType":video,"blob":data()}})
+                    }
+                    Kind::Text => {
+                        let Some(text) = decode_text(&bytes) else {
+                            continue;
+                        };
+                        json!({"type":"resource","resource":{"uri":uri()?,"mimeType":mime,"text":text}})
+                    }
+                    _ => continue,
+                };
+                total += len;
+                if !matches!(kind, Kind::Text) {
+                    inline_media_bytes += len
+                }
+                block
+            }
+        };
+        slots[index] = Some(block);
+    }
+    Ok(slots.into_iter().flatten().collect())
 }
+
+#[cfg(test)]
+#[path = "antigravity_audio_tests.rs"]
+mod audio_tests;
 
 #[cfg(test)]
 mod tests {

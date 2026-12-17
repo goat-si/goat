@@ -151,6 +151,7 @@ pub fn build_capability_manifest(
         let Some(mc) = model.capabilities.as_ref() else {
             continue;
         };
+        supports_audio_input |= mc.audio_input.is_some();
         if mc.video_input.is_some() {
             supports_video_input = true;
         }
@@ -287,6 +288,11 @@ mod tests {
             is_legacy: None,
             supports_text_generation: None,
             capabilities: Some(ModelCapabilities {
+                audio_input: Some(goat2_contracts::AudioInputCapabilities {
+                    max_bytes: 10,
+                    max_total_bytes: 20,
+                    mime_types: vec!["audio/wav".into()],
+                }),
                 context_window_tokens: Some(1_000_000),
                 input_modalities: Some(ModelInputModalities {
                     image: Some(true),
@@ -312,6 +318,7 @@ mod tests {
         assert!(manifest.supports_native_code_mode);
         assert!(manifest.supports_image_input);
         assert!(manifest.supports_pdf_input);
+        assert!(manifest.supports_audio_input);
         assert!(manifest.supports_web_search);
         assert_eq!(manifest.max_context_window_tokens, Some(1_000_000));
     }

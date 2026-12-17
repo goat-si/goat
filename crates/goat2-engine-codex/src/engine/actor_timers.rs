@@ -38,6 +38,11 @@ impl Actor {
                     // the moment it is known, so it is never announced (review r1 P1).
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
+                        model: self
+                            .dispatch
+                            .as_ref()
+                            .filter(|d| !d.compact)
+                            .map(|d| d.settings.model_selection.model.clone()),
                         turn_id: turn.to_string(),
                         host_turn: turn.to_string(),
                         hold: None,

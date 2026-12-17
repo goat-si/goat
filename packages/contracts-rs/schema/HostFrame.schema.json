@@ -1640,6 +1640,35 @@
       ],
       "type": "object"
     },
+    "AudioInputCapabilities": {
+      "description": "Native audio limits for this model on its active runtime.",
+      "properties": {
+        "maxBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTotalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mimeTypes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxBytes",
+        "maxTotalBytes",
+        "mimeTypes"
+      ],
+      "type": "object"
+    },
     "AutoReviewDecision": {
       "description": "Provider-reported outcome for display only. Never grants permission to run a tool.",
       "enum": [
@@ -18156,6 +18185,16 @@
     "ModelCapabilities": {
       "description": "v1 `ModelCapabilities`, extended additively with context, multimodal, reasoning, and lifecycle metadata.",
       "properties": {
+        "audioInput": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AudioInputCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "contextWindowTokens": {
           "description": "Maximum context window in tokens, when known.",
           "format": "uint64",

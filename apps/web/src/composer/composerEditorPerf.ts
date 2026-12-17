@@ -16,6 +16,7 @@ import { extractContextRecordsFromTipTapDoc } from "./composerContextRecords.ts"
 import { extractDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 import { serializeComposerDoc } from "./composerMarkdown.ts";
 import { pastedThreadChipAttrs } from "./pastedThreadChips.ts";
+import { audioMimeType } from "@goat2/client/audio-mime";
 import { videoMimeType } from "./videoMime.ts";
 
 export const UNKERNED_RUN_MIN_CHARS = 256;
@@ -204,6 +205,14 @@ export function isPastedImageFile(file: Pick<File, "name" | "type">): boolean {
 
 export function isPastedVideoFile(file: Pick<File, "name" | "type">): boolean {
   return videoMimeType({ name: file.name, mimeType: file.type }) !== null;
+}
+
+export function isPastedAudioFile(file: Pick<File, "name" | "type">): boolean {
+  return audioMimeType({ name: file.name, mimeType: file.type }) !== null;
+}
+
+export function isPastedMediaFile(file: Pick<File, "name" | "type">): boolean {
+  return isPastedVideoFile(file) || isPastedAudioFile(file);
 }
 
 export function tryDispatchPastedThreadLinks(

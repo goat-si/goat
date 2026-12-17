@@ -238,6 +238,7 @@ pub(super) async fn start_launched_codex(
     let terminal_recheck = options.terminal_recheck;
     let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
     let actor = Actor {
+        audio: Default::default(),
         busy: busy.clone(),
         codex_zone,
         rejected,

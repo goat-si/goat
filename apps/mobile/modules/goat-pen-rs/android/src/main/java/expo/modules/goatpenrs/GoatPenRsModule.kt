@@ -1,11 +1,13 @@
 package expo.modules.goatpenrs
 
 import android.util.Base64
+import expo.modules.goatnativecontrols.PenDirectHintOwnership
 import expo.modules.goatpenrs.core.PenChannel
 import expo.modules.goatpenrs.core.PenOpenOptions
 import expo.modules.goatpenrs.core.clientWsZstdOffer
 import expo.modules.goatpenrs.core.decodeClientWsZstd
 import expo.modules.goatpenrs.core.defaultPenTransportConfig
+import expo.modules.goatpenrs.core.penDirectHintCacheOpen
 import expo.modules.goatpenrs.core.penNewIdentity
 import expo.modules.goatthreadfeed.FeedReducerRegistry
 import expo.modules.kotlin.modules.Module
@@ -13,15 +15,12 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 /**
  * Expo entrypoint of the Rust client core (PRD Part 12). One engine per attached Pen socket ([GoatClientCoreSockets]),
- * fed by the socket's reader thread through GoatPen's NativeFrameIngress; every onTransportActivity event names the
+ * fed by the socket's reader thread through GoatNativeControls' NativeFrameIngress; every onTransportActivity event names the
  * socket it counts, so JS touches only that socket's watchdog and lease. Linked only into builds whose Rust artifacts
  * match the sources (plugins/withGoatPenRs.cjs).
  */
 class GoatPenRsModule : Module() {
-  /**
-   * Built on the first attachSocket: a launch that never attaches never loads the Rust
-   * library (the default EngineConfig argument alone would load it through JNA). Guarded by this module's monitor.
-   */
+  /** Built on the first attachSocket. Guarded by this module's monitor. */
   private var sockets: GoatClientCoreSockets? = null
   /** Pairing, idle launches and recovery launches do not construct a transport. */
   private var transport: GoatPenTransportBridge? = null
@@ -42,21 +41,29 @@ class GoatPenRsModule : Module() {
   @Synchronized
   private fun existingTransport(): GoatPenTransportBridge? = transport
 
+  private fun channel(): PenChannel =
+    if (appContext.applicationContext.packageName.startsWith("si.goat.goat2.mobile.dev")) PenChannel.DEV else PenChannel.RELEASE
+
+  private fun fenceDirectHints(nodeId: String) {
+    existingTransport()?.let { bridge ->
+      bridge.forgetDirectAddrs(nodeId)
+      bridge.forgetNodeRelayWinner(nodeId)
+    }
+  }
+
   @Synchronized
   private fun ensureTransport(): GoatPenTransportBridge {
     if (destroyed) throw IllegalStateException("module destroyed")
     return transport ?: run {
-      val pkg = appContext.reactContext?.packageName ?: ""
-      val isDevBuild = pkg.startsWith("si.goat.goat2.mobile.dev")
+      val channel = channel()
       val cfg = defaultPenTransportConfig().copy(
-        channel = if (isDevBuild) PenChannel.DEV else PenChannel.RELEASE,
+        channel = channel,
         enforceRelayAllowlist = true,
       )
       GoatPenTransportBridge(
-        context = appContext.applicationContext,
         config = cfg,
         emit = { name, body ->
-          if (isDevBuild && name == "onPenSocketOpen") {
+          if (channel == PenChannel.DEV && name == "onPenSocketOpen") {
             android.util.Log.i("GoatPenRs", "GoatPenRs machine socket opened")
           }
           sendEvent(name, body)
@@ -121,6 +128,42 @@ class GoatPenRsModule : Module() {
       t?.destroy()
       s?.detachAll()
     }
+
+    Function("claimDirectHints") {
+      val ownership = PenDirectHintOwnership.shared
+      ownership.claimRust {
+        val path = ownership.cacheFilePath(appContext.applicationContext)
+        GoatPenRustHintProvider(penDirectHintCacheOpen(path, channel()))
+      } != null
+    }
+
+    AsyncFunction("directHintsReady") { timeoutMs: Int ->
+      GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs.coerceAtLeast(0).toUInt())
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsForget") { nodeIds: List<String> ->
+      nodeIds.forEach(::fenceDirectHints)
+      GoatPenRustHintProvider.claimed().cache.forgetNodes(nodeIds)
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsForgetStoredBefore") { nodeIds: List<String>, atMs: Double ->
+      require(atMs.isFinite() && atMs >= 0 && atMs < Long.MAX_VALUE.toDouble()) { "invalid direct hint cutoff" }
+      nodeIds.forEach(::fenceDirectHints)
+      GoatPenRustHintProvider.claimed().cache.forgetNodesStoredBefore(nodeIds, atMs.toLong())
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsClear") {
+      existingTransport()?.let { bridge ->
+        bridge.clearDirectAddrs()
+        bridge.forgetRelayWinners()
+      }
+      GoatPenRustHintProvider.claimed().clear()
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsNetworkChanged") {
+      existingTransport()?.forgetRelayWinners()
+      GoatPenRustHintProvider.claimed().noteNetworkChanged()
+    }.runOnQueue(GoatPenRustHintProvider.queue)
 
     // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
     Function("offerClientWsZstd") { reqId: String -> clientWsZstdOffer(reqId) }

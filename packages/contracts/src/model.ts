@@ -105,9 +105,17 @@ export const VideoInputCapabilities = Schema.Struct({
 });
 export type VideoInputCapabilities = typeof VideoInputCapabilities.Type;
 
+export const AudioInputCapabilities = Schema.Struct({
+  maxBytes: Schema.Number,
+  maxTotalBytes: Schema.Number,
+  mimeTypes: Schema.Array(TrimmedNonEmptyString),
+});
+export type AudioInputCapabilities = typeof AudioInputCapabilities.Type;
+
 export const ModelCapabilities = Schema.Struct({
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
   videoInput: Schema.optional(VideoInputCapabilities),
+  audioInput: Schema.optional(AudioInputCapabilities),
 });
 export type ModelCapabilities = typeof ModelCapabilities.Type;
 

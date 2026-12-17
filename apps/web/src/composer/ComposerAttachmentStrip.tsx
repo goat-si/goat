@@ -2,7 +2,13 @@ import { useWebT } from "../i18n/index.ts";
 // Composer attachment preview strip (P5-U2 S24): image thumbnails + file rows above the editor.
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
-import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
+import {
+  classifyAudioDelivery,
+  classifyVideoDelivery,
+  type AudioInputCapabilitiesLike,
+  type VideoInputCapabilitiesLike,
+} from "@goat2/client";
+import { audioMimeType } from "@goat2/client/audio-mime";
 import { formatAttachmentSize } from "~/lib/attachmentUpload.ts";
 import { videoMimeType } from "./videoMime";
 import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../components/solar";
@@ -25,9 +31,11 @@ export function ComposerAttachmentStrip(props: {
   readonly onRetry?: ((id: string) => void) | undefined;
   readonly videoInput?: VideoInputCapabilitiesLike | null | undefined;
   readonly showVideoDeliveryHint?: boolean | undefined;
+  readonly audioInput?: AudioInputCapabilitiesLike | null | undefined;
+  readonly showAudioDeliveryHint?: boolean | undefined;
 }) {
   const t = useWebT();
-  const { items, onRemove, onRetry, videoInput, showVideoDeliveryHint } = props;
+  const { items, onRemove, onRetry, videoInput, showVideoDeliveryHint, audioInput, showAudioDeliveryHint } = props;
   const { resolvedTheme } = useTheme();
   const [expandedPreview, setExpandedPreview] = useState<ExpandedImagePreview | null>(null);
 
@@ -352,61 +360,95 @@ export function ComposerAttachmentStrip(props: {
       ) : null}
       {files.length > 0 ? (
         <div data-composer-attachment-files="true" className="mb-3 flex flex-col gap-1">
-          {files.map((file) => (
-            <div
-              key={file.id}
-              data-composer-attachment={file.id}
-              data-attachment-type="file"
-              data-attachment-status={file.status}
-              className="flex min-w-0 items-center gap-2 py-1 text-sm text-foreground"
-            >
-              <PierreEntryIcon
-                pathValue={file.name}
-                kind="file"
-                mimeType={file.mimeType}
-                theme={resolvedTheme}
-              />
-              <span className="min-w-0 flex-1 truncate text-left">{file.name}</span>
-              <span
-                className={
-                  file.status === "failed"
-                    ? "shrink-0 text-xs text-destructive"
-                    : "shrink-0 text-xs text-secondary-label"
-                }
+          {files.map((file) => {
+            const audioMime = audioMimeType(file);
+            const audioDelivery =
+              showAudioDeliveryHint && audioMime !== null
+                ? classifyAudioDelivery(audioInput ?? null, {
+                    mimeType: audioMime,
+                    sizeBytes: file.sizeBytes,
+                  })
+                : null;
+            const audioPathOnlyTooltip =
+              audioDelivery?.mode === "path-only"
+                ? audioDelivery.reason === "too-large" && audioDelivery.maxBytes !== null
+                  ? t("composer.audioPathOnlyTooLarge", { limit: formatAttachmentSize(audioDelivery.maxBytes) })
+                  : audioDelivery.reason === "unsupported-format"
+                    ? t("composer.audioPathOnlyFormat")
+                    : t("composer.audioPathOnlyModel")
+                : null;
+            return (
+              <div
+                key={file.id}
+                data-composer-attachment={file.id}
+                data-attachment-type="file"
+                data-attachment-status={file.status}
+                data-audio-delivery={audioDelivery?.mode}
+                className="flex min-w-0 items-center gap-2 py-1 text-sm text-foreground"
               >
-                {file.status === "uploading"
-                  ? formatAttachmentUploadProgress(file.progress ?? 0)
-                  : file.status === "failed"
-                    ? (file.reason ?? t("composer.uploadFailed"))
-                    : formatAttachmentSize(file.sizeBytes)}
-              </span>
-              {file.status === "failed" && file.retryable && onRetry ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-xs"
-                        onClick={() => onRetry(file.id)}
-                        aria-label={t("composer.retryUpload", { name: file.name })}
-                      />
-                    }
-                  >
-                    <RefreshIcon />
-                  </TooltipTrigger>
-                  <TooltipPopup side="top">{file.reason ?? t("composer.uploadFailed")}</TooltipPopup>
-                </Tooltip>
-              ) : null}
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                onClick={() => onRemove(file.id)}
-                aria-label={t("composer.remove", { label: file.name })}
-              >
-                <XIcon />
-              </Button>
-            </div>
-          ))}
+                <PierreEntryIcon
+                  pathValue={file.name}
+                  kind="file"
+                  mimeType={file.mimeType}
+                  theme={resolvedTheme}
+                />
+                <span className="min-w-0 flex-1 truncate text-left">{file.name}</span>
+                {audioPathOnlyTooltip && file.status !== "uploading" && file.status !== "failed" ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          data-audio-path-only-badge="true"
+                          className="shrink-0 rounded border border-border/70 bg-muted/60 px-1.5 py-0.5 text-3xs text-secondary-label"
+                        >
+                          {t("composer.audioPathOnly")}
+                        </span>
+                      }
+                    />
+                    <TooltipPopup side="top">{audioPathOnlyTooltip}</TooltipPopup>
+                  </Tooltip>
+                ) : null}
+                <span
+                  className={
+                    file.status === "failed"
+                      ? "shrink-0 text-xs text-destructive"
+                      : "shrink-0 text-xs text-secondary-label"
+                  }
+                >
+                  {file.status === "uploading"
+                    ? formatAttachmentUploadProgress(file.progress ?? 0)
+                    : file.status === "failed"
+                      ? (file.reason ?? t("composer.uploadFailed"))
+                      : formatAttachmentSize(file.sizeBytes)}
+                </span>
+                {file.status === "failed" && file.retryable && onRetry ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => onRetry(file.id)}
+                          aria-label={t("composer.retryUpload", { name: file.name })}
+                        />
+                      }
+                    >
+                      <RefreshIcon />
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">{file.reason ?? t("composer.uploadFailed")}</TooltipPopup>
+                  </Tooltip>
+                ) : null}
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => onRemove(file.id)}
+                  aria-label={t("composer.remove", { label: file.name })}
+                >
+                  <XIcon />
+                </Button>
+              </div>
+            );
+          })}
         </div>
       ) : null}
       <ExpandedImageDialog preview={expandedPreview} onClose={() => setExpandedPreview(null)} />

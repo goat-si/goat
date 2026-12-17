@@ -22,6 +22,7 @@ export * from "./hostClient/index.ts";
 export * from "./hubPolicy.ts";
 export * from "./onboarding/index.ts";
 export * from "./videoInput.ts";
+export * from "./audioInput.ts";
 export * from "./mediaGen.ts";
 export * from "./mediaLibrary.ts";
 export * from "./mediaStudioStore.ts";

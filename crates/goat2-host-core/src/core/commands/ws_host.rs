@@ -762,6 +762,9 @@ impl WsHost for Host {
         crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
             .await
     }
+    fn opencodex_child_link(&self) -> Option<goat2_host_ports::opencodex_child_link::Handle> {
+        Some(self.fleet_updater().child_link().clone())
+    }
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         self.inner

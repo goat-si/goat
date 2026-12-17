@@ -1,4 +1,11 @@
-//! The phone's HTTP side of Pen, ported from the Go mobile bridge (L2-B core).
+//! Phone-side service cores ported from the Go mobile library (`pen/mobile/`): sleep ingress v2
+//! ([sleep]) and the offline trust outbox v3 ([outbox]).
+//!
+//! Pure logic: no I/O and no wall clock. Callers pass the time (`now_ms`, Unix milliseconds) and,
+//! for vectors and tests only, an [Entropy] source; the plain functions use the OS CSPRNG. Every
+//! byte layout and exported JSON state is byte-compatible with the Go implementation.
+//!
+//! The phone's HTTP side of Pen (L2-B), ported from the Go mobile bridge:
 //!
 //! - [tunnel_v2]: the relay's multiplexed client tunnel (`GET /v2/tunnel/<nodeId>`), falling back to a
 //!   `/v1/client/<nodeId>` socket where the relay answers 404.
@@ -7,248 +14,386 @@
 //! - [owner_gen]: owner generations, so work made with a signed-out phone key never touches a newer key's work.
 //! - [media_proxy]: the loopback Range proxy native players stream from.
 //!
-//! Nothing here starts a thread of its own; every task runs on the caller's tokio runtime.
+//! These four run on the caller's tokio runtime and never start a thread of their own.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::Notify;
-
+mod common;
 pub mod http_pool;
 pub mod media_proxy;
+pub mod outbox;
 pub mod owner_gen;
+pub mod sleep;
 pub mod tunnel_v2;
 
-/// A boxed, sendable future.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use common::{BoxFuture, Cancel, ClockReading, SvcClock, SystemSvcClock, ct_eq};
+pub(crate) use common::{lock, random_token};
 
-/// One reading of both clocks. `mono` stops while the device sleeps (Rust's `Instant` excludes suspend on Linux,
-/// Android, iOS and macOS); `wall` keeps running. A gap between them marks a sleep, after which sockets rarely still
-/// work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClockReading {
-    /// Monotonic time since the clock's origin.
-    pub mono: Duration,
-    /// Wall-clock time since the Unix epoch.
-    pub wall: Duration,
+use std::io;
+use std::marker::PhantomData;
+
+use aes_gcm::Aes256Gcm;
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use hmac::{Hmac, Mac};
+use p256::elliptic_curve::sec1::ToSec1Point;
+use p256::{PublicKey, SecretKey};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::pen::identity::fill_random;
+
+/// Length of an uncompressed SEC 1 P-256 public key (`0x04 | x | y`).
+pub const P256_UNCOMPRESSED_LEN: usize = 65;
+/// AES-256-GCM nonce length.
+pub const GCM_NONCE_LEN: usize = 12;
+/// AES-256-GCM tag length.
+pub const GCM_TAG_LEN: usize = 16;
+
+/// The randomness source failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("svc: randomness source failed")]
+pub struct EntropyError;
+
+/// A source of random bytes. Production code uses [OsEntropy] (through the functions without an
+/// `_with_entropy` suffix); a deterministic implementation exists only in tests, to pin vectors.
+pub trait Entropy {
+    /// Fill `buf` completely or fail.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError>;
 }
 
-impl ClockReading {
-    /// Time from `since` to `self` on each clock, or `None` when either clock went backwards.
-    pub fn elapsed_since(&self, since: ClockReading) -> Option<(Duration, Duration)> {
-        let mono = self.mono.checked_sub(since.mono)?;
-        let wall = self.wall.checked_sub(since.wall)?;
-        Some((mono, wall))
-    }
+/// The operating system CSPRNG.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OsEntropy;
 
-    /// Whether `since..self` is at least `max_age` by either clock, spans a device sleep (wall time ahead of
-    /// monotonic time by more than `sleep_gap`), or a clock went backwards.
-    pub fn stale(&self, since: ClockReading, max_age: Duration, sleep_gap: Duration) -> bool {
-        match self.elapsed_since(since) {
-            None => true,
-            Some((mono, wall)) => {
-                mono >= max_age || wall >= max_age || wall.saturating_sub(mono) > sleep_gap
-            }
-        }
-    }
-}
-
-/// The clocks the tunnel and the pool read. Tests inject one to simulate age and device sleep.
-pub trait SvcClock: Send + Sync + 'static {
-    fn now(&self) -> ClockReading;
-}
-
-/// The system clocks.
-#[derive(Debug)]
-pub struct SystemSvcClock {
-    origin: Instant,
-}
-
-impl SystemSvcClock {
-    pub fn new() -> Self {
-        Self {
-            origin: Instant::now(),
-        }
+impl Entropy for OsEntropy {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
+        fill_random(buf).map_err(|_| EntropyError)
     }
 }
 
-impl Default for SystemSvcClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+type HmacSha256 = Hmac<Sha256>;
 
-impl SvcClock for SystemSvcClock {
-    fn now(&self) -> ClockReading {
-        ClockReading {
-            mono: self.origin.elapsed(),
-            wall: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default(),
-        }
-    }
-}
-
-/// Constant-time equality of two secrets. Their lengths are public (both sides are fixed-size encodings).
-pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.ct_eq(b))
-}
-
-/// A cancellation signal shared by clones. Cancelling it also cancels every linked child; it never resets.
-#[derive(Clone, Default)]
-pub struct Cancel(Arc<CancelInner>);
-
-#[derive(Default)]
-struct CancelInner {
-    flag: AtomicBool,
-    notify: Notify,
-    children: Mutex<Vec<Weak<CancelInner>>>,
-}
-
-impl std::fmt::Debug for Cancel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cancel")
-            .field("canceled", &self.is_canceled())
-            .finish()
-    }
-}
-
-impl Cancel {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// A new signal cancelled with `self` (at once when `self` already is).
-    pub fn child(&self) -> Cancel {
-        let child = Cancel::new();
-        child.link_to(self);
-        child
-    }
-
-    /// Makes `self` a child of `parent`: cancelling `parent` cancels `self`.
-    pub fn link_to(&self, parent: &Cancel) {
-        {
-            let mut children = lock(&parent.0.children);
-            if !parent.is_canceled() {
-                children.retain(|w| w.strong_count() > 0);
-                children.push(Arc::downgrade(&self.0));
-                return;
-            }
-        }
-        self.cancel();
-    }
-
-    pub fn cancel(&self) {
-        cancel_inner(&self.0);
-    }
-
-    pub fn is_canceled(&self) -> bool {
-        self.0.flag.load(Ordering::Acquire)
-    }
-
-    /// Resolves once cancelled.
-    pub async fn canceled(&self) {
-        loop {
-            let notified = self.0.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.is_canceled() {
-                return;
-            }
-            notified.await;
-        }
-    }
-
-    /// [Self::canceled] as an owned future (for poll-based bodies).
-    pub fn canceled_owned(&self) -> BoxFuture<'static, ()> {
-        let me = self.clone();
-        Box::pin(async move { me.canceled().await })
-    }
-}
-
-fn cancel_inner(inner: &Arc<CancelInner>) {
-    // The flag is set under the children lock, so a concurrent `link_to` either sees it or is in the list taken here.
-    let children = {
-        let mut children = lock(&inner.children);
-        if inner.flag.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        std::mem::take(&mut *children)
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    let Ok(mut mac) = <HmacSha256 as Mac>::new_from_slice(key) else {
+        unreachable!("HMAC accepts any key length");
     };
-    inner.notify.notify_waiters();
-    for child in children {
-        if let Some(c) = child.upgrade() {
-            cancel_inner(&c);
+    for part in parts {
+        mac.update(part);
+    }
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&mac.finalize().into_bytes());
+    out
+}
+
+/// RFC 5869 HKDF-SHA256 with a 32-byte output (one expand block), as Go's
+/// `hkdf.Key(sha256.New, ikm, salt, info, 32)`. An empty salt is the same as 32 zero bytes (HMAC
+/// pads its key with zeros), as in Go.
+pub(crate) fn hkdf_sha256_32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let prk = hmac_sha256(salt, &[ikm]);
+    hmac_sha256(prk.as_ref(), &[info, &[1u8]])
+}
+
+/// A P-256 private key from exactly 32 big-endian bytes in `[1, n)` (Go
+/// `ecdh.P256().NewPrivateKey`). Shorter input is refused here: `SecretKey::from_slice` would
+/// left-pad it.
+pub(crate) fn p256_secret(bytes: &[u8]) -> Option<SecretKey> {
+    if bytes.len() != 32 {
+        return None;
+    }
+    SecretKey::from_slice(bytes).ok()
+}
+
+/// A P-256 public key from exactly 65 bytes of uncompressed SEC 1 encoding on the curve, not the
+/// identity (Go `ecdh.P256().NewPublicKey`). Compressed points are refused.
+pub(crate) fn p256_public(bytes: &[u8]) -> Option<PublicKey> {
+    if bytes.len() != P256_UNCOMPRESSED_LEN || bytes[0] != 0x04 {
+        return None;
+    }
+    PublicKey::from_sec1_bytes(bytes).ok()
+}
+
+/// The uncompressed SEC 1 encoding of a public key.
+pub(crate) fn p256_uncompressed(key: &PublicKey) -> [u8; P256_UNCOMPRESSED_LEN] {
+    let point = key.as_affine().to_sec1_point(false);
+    let mut out = [0u8; P256_UNCOMPRESSED_LEN];
+    out.copy_from_slice(point.as_bytes());
+    out
+}
+
+/// The ECDH shared secret: the x coordinate of `secret * public` (Go `PrivateKey.ECDH`).
+pub(crate) fn p256_ecdh(secret: &SecretKey, public: &PublicKey) -> Zeroizing<[u8; 32]> {
+    let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), public.as_affine());
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(shared.raw_secret_bytes());
+    out
+}
+
+/// A fresh P-256 key from 32 random bytes; a candidate outside `[1, n)` (probability about 2^-32)
+/// is drawn again, a bounded number of times.
+pub(crate) fn p256_generate(entropy: &mut dyn Entropy) -> Result<SecretKey, EntropyError> {
+    for _ in 0..16 {
+        let mut candidate = Zeroizing::new([0u8; 32]);
+        entropy.fill(candidate.as_mut())?;
+        if let Some(key) = p256_secret(candidate.as_ref()) {
+            return Ok(key);
         }
+    }
+    Err(EntropyError)
+}
+
+/// AES-256-GCM seal: returns `ciphertext | tag`.
+pub(crate) fn gcm_seal(
+    key: &[u8; 32],
+    nonce: &[u8; GCM_NONCE_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Vec<u8> {
+    let cipher = Aes256Gcm::new(key.into());
+    let Ok(sealed) = cipher.encrypt(
+        nonce.into(),
+        Payload {
+            msg: plaintext,
+            aad,
+        },
+    ) else {
+        unreachable!("AES-GCM sealing is infallible for inputs under 64 GiB");
+    };
+    sealed
+}
+
+/// AES-256-GCM open of `ciphertext | tag`; `None` when the tag does not verify.
+pub(crate) fn gcm_open(
+    key: &[u8; 32],
+    nonce: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Option<Zeroizing<Vec<u8>>> {
+    let nonce: &[u8; GCM_NONCE_LEN] = nonce.try_into().ok()?;
+    let cipher = Aes256Gcm::new(key.into());
+    cipher
+        .decrypt(nonce.into(), Payload { msg: sealed, aad })
+        .ok()
+        .map(Zeroizing::new)
+}
+
+/// A serde_json formatter that escapes strings like Go's `encoding/json` (`json.Marshal`):
+/// `<`, `>`, `&`, U+2028 and U+2029 become `\u003c`, `\u003e`, `\u0026`, `\u2028`, `\u2029`.
+/// Control characters already match (`\b \f \n \r \t`, else `\u00XX` in lowercase hex).
+struct GoJsonFormatter;
+
+impl serde_json::ser::Formatter for GoJsonFormatter {
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: ?Sized + io::Write,
+    {
+        let mut start = 0;
+        for (i, c) in fragment.char_indices() {
+            let escaped: &[u8] = match c {
+                '<' => b"\\u003c",
+                '>' => b"\\u003e",
+                '&' => b"\\u0026",
+                '\u{2028}' => b"\\u2028",
+                '\u{2029}' => b"\\u2029",
+                _ => continue,
+            };
+            writer.write_all(&fragment.as_bytes()[start..i])?;
+            writer.write_all(escaped)?;
+            start = i + c.len_utf8();
+        }
+        writer.write_all(&fragment.as_bytes()[start..])
     }
 }
 
-/// Locks a mutex, taking it over when a panicking holder poisoned it (every critical section here leaves the state
-/// consistent between statements).
-pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+/// Serializes `value` to the exact bytes Go's `json.Marshal` writes for the same struct (compact,
+/// struct field order, Go string escaping). The buffer is zeroized on drop: states hold keys.
+pub(crate) fn to_go_json<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>, serde_json::Error> {
+    // Size first, then write into an exact allocation: a growing Vec would leave unzeroized copies of
+    // the secret bytes behind in the buffers it reallocates away from.
+    let mut counter = ByteCounter(0);
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut counter,
+        GoJsonFormatter,
+    ))?;
+    let mut out = Zeroizing::new(Vec::with_capacity(counter.0));
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut *out,
+        GoJsonFormatter,
+    ))?;
+    Ok(out)
 }
 
-/// `len` random bytes from the OS CSPRNG, base64url without padding.
-pub(crate) fn random_token(len: usize) -> Option<zeroize::Zeroizing<String>> {
-    let mut buf = zeroize::Zeroizing::new(vec![0u8; len]);
-    crate::pen::identity::fill_random(&mut buf).ok()?;
-    Some(zeroize::Zeroizing::new(
-        crate::pen::identity::encode_b64url(&buf),
-    ))
+struct ByteCounter(usize);
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Deserializes `T` only from a JSON object. Serde's derived structs also accept a positional
+/// array, which Go's decoder refuses.
+pub(crate) struct MapOnly<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(ObjectVisitor(PhantomData)).map(MapOnly)
+    }
+}
+
+/// A JSON array of at most `max` objects (`null`: empty), each decoded as `T`. The bound is
+/// enforced while decoding, so a large body of small items is refused before it is materialized.
+fn bounded_objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    max: usize,
+) -> Result<Vec<T>, D::Error> {
+    struct Items<T> {
+        max: usize,
+        _item: PhantomData<T>,
+    }
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "an array of at most {} objects or null", self.max)
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Vec<T>, D2::Error> {
+            d.deserialize_seq(self)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(MapOnly(item)) = seq.next_element::<MapOnly<T>>()? {
+                if out.len() == self.max {
+                    return Err(serde::de::Error::custom("too many items"));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_option(Items {
+        max,
+        _item: PhantomData,
+    })
+}
+
+/// [bounded_objects] with the relay batch and queue bound (256).
+pub(crate) fn objects_max_256<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    bounded_objects(d, 256)
+}
+
+/// [bounded_objects] with the replay record bound (4096).
+pub(crate) fn objects_max_4096<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    bounded_objects(d, 4096)
+}
+
+/// Deserializes an optional string straight into a zeroizing buffer.
+pub(crate) fn secret_string<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Zeroizing<String>>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(Zeroizing::new))
+}
+
+/// Serde for byte fields that Go encodes as padded standard base64 (`[]byte`). JSON `null`
+/// decodes to empty, as Go decodes it to a nil slice. The encoded string is zeroized.
+pub(crate) mod go_bytes {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(bytes: &Zeroizing<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        let encoded = Zeroizing::new(STANDARD.encode(bytes.as_slice()));
+        s.serialize_str(&encoded)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Zeroizing<Vec<u8>>, D::Error> {
+        let encoded = secret_string(d)?;
+        match encoded {
+            None => Ok(Zeroizing::new(Vec::new())),
+            Some(s) => STANDARD
+                .decode(s.as_bytes())
+                .map(Zeroizing::new)
+                .map_err(|_| serde::de::Error::custom("invalid base64")),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn stale_by_age_sleep_or_backwards_clock() {
-        let s = |mono: u64, wall: u64| ClockReading {
-            mono: Duration::from_secs(mono),
-            wall: Duration::from_secs(wall),
-        };
-        let max = Duration::from_secs(30);
-        let gap = Duration::from_secs(2);
-        assert!(!s(110, 1010).stale(s(100, 1000), max, gap));
-        assert!(s(130, 1030).stale(s(100, 1000), max, gap), "monotonic age");
-        assert!(s(105, 1040).stale(s(100, 1000), max, gap), "wall age");
-        assert!(s(105, 1008).stale(s(100, 1000), max, gap), "3 s of sleep");
-        assert!(
-            !s(105, 1007).stale(s(100, 1000), max, gap),
-            "2 s of drift is not a sleep"
-        );
-        assert!(
-            s(105, 990).stale(s(100, 1000), max, gap),
-            "wall clock went back"
-        );
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
     }
 
-    #[tokio::test]
-    async fn cancel_reaches_children_and_late_children() {
-        let parent = Cancel::new();
-        let child = parent.child();
-        let grand = child.child();
-        let waiter = tokio::spawn({
-            let g = grand.clone();
-            async move { g.canceled().await }
-        });
-        parent.cancel();
-        waiter.await.unwrap();
-        assert!(child.is_canceled() && grand.is_canceled());
-        assert!(
-            parent.child().is_canceled(),
-            "a child of a cancelled parent starts cancelled"
+    #[test]
+    fn hkdf_matches_rfc5869_case_1_first_block() {
+        // RFC 5869 A.1: IKM 22 x 0x0b, salt 000102..0c, info f0..f9; OKM starts with this block.
+        let okm = hkdf_sha256_32(
+            &[0x0b; 22],
+            &unhex("000102030405060708090a0b0c"),
+            &unhex("f0f1f2f3f4f5f6f7f8f9"),
+        );
+        assert_eq!(
+            okm.as_ref(),
+            unhex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf").as_slice()
         );
     }
 
     #[test]
-    fn ct_eq_compares_whole_secret() {
-        assert!(ct_eq(b"abc", b"abc"));
-        assert!(!ct_eq(b"abc", b"abd"));
-        assert!(!ct_eq(b"abc", b"abcd"));
+    fn go_json_escapes_like_encoding_json() {
+        let out =
+            to_go_json(&serde_json::json!({"a": "x<y>&z\u{2028}\u{2029}\u{8}\u{c}\n\u{1f}é"}))
+                .expect("json");
+        assert_eq!(
+            std::str::from_utf8(&out).expect("utf8"),
+            r#"{"a":"x\u003cy\u003e\u0026z\u2028\u2029\b\f\n\u001fé"}"#
+        );
+    }
+
+    #[test]
+    fn p256_parsers_refuse_what_go_refuses() {
+        assert!(p256_secret(&[0u8; 32]).is_none(), "zero scalar");
+        assert!(p256_secret(&[0xff; 32]).is_none(), "scalar >= n");
+        assert!(
+            p256_secret(&[1u8; 31]).is_none(),
+            "31 bytes would be left-padded by from_slice"
+        );
+        let key = p256_secret(&[1u8; 32]).expect("valid scalar");
+        let public = p256_uncompressed(&key.public_key());
+        assert_eq!(public[0], 4);
+        assert!(p256_public(&public).is_some());
+        let compressed = key.public_key().as_affine().to_sec1_point(true);
+        assert!(
+            p256_public(compressed.as_bytes()).is_none(),
+            "compressed point"
+        );
+        let mut off_curve = public;
+        off_curve[64] ^= 1;
+        assert!(p256_public(&off_curve).is_none(), "point off the curve");
     }
 }

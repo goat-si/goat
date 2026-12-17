@@ -1,8 +1,8 @@
 package expo.modules.goatpenrs
 
-import android.content.Context
 import android.util.Base64
-import expo.modules.goatpen.NativeFrameIngress
+import expo.modules.goatnativecontrols.NativeFrameIngress
+import expo.modules.goatnativecontrols.PenDirectHintOwnership
 import expo.modules.goatpenrs.core.PenCloseEvent
 import expo.modules.goatpenrs.core.PenListenerException
 import expo.modules.goatpenrs.core.PenOpenOptions
@@ -25,7 +25,6 @@ import java.lang.ref.WeakReference
  * iOS twin: `ios/GoatPenTransportBridge.swift`.
  */
 class GoatPenTransportBridge(
-  context: Context,
   private val config: PenTransportConfig = defaultPenTransportConfig(),
   private val ingress: NativeFrameIngress = NativeFrameIngress.shared,
   private val emit: (name: String, body: Map<String, Any?>) -> Unit,
@@ -55,15 +54,16 @@ class GoatPenTransportBridge(
   }
 
   private val lock = Any()
-  private val hintStore = GoatPenDirectHintStore(context)
   private var manager: PenTransportManager? = null
   private var destroyed = false
 
   private fun ensureManager(): PenTransportManager = synchronized(lock) {
     if (destroyed) throw PenTransportException.ShutDown()
-    // The direct candidates and relay hints stay in the Go-owned cache (GoatPenDirectHintStore); installed once, here,
-    // before the manager is published.
-    manager ?: PenTransportManager.newWithDirectHintStore(config, hintStore).also { manager = it }
+    manager ?: run {
+      val provider = PenDirectHintOwnership.shared.rustProvider as? GoatPenRustHintProvider
+      if (provider == null) PenTransportManager(config)
+      else PenTransportManager.newWithDirectHintCache(config, provider.cache)
+    }.also { manager = it }
   }
 
   private fun existingManager(): PenTransportManager? = synchronized(lock) { manager }
@@ -136,6 +136,8 @@ class GoatPenTransportBridge(
       "totalFramesOut" to stats.totalFramesOut.toDouble(),
       "listenerFailures" to stats.listenerFailures.toDouble(),
       "panicsCaught" to stats.panicsCaught.toDouble(),
+      "directHintCache" to stats.directHintCache,
+      "hintStoreUnowned" to !stats.directHintCache,
       "runtimeStarted" to stats.runtimeStarted,
       "shutdown" to stats.shutdown,
     )

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
@@ -55,7 +56,7 @@ func forwardEchoes(t *testing.T, args []string, wantLocal int) string {
 	out, outW := io.Pipe()
 	code := make(chan int, 1)
 	go func() {
-		code <- forwardCmd(ctx, args, outW, &errOut, func(local int) (net.Listener, error) {
+		code <- forwardCmd(ctx, args, nil, outW, &errOut, func(local int) (net.Listener, error) {
 			if local != wantLocal {
 				t.Errorf("%v: listened on local port %d; want %d", args, local, wantLocal)
 			}
@@ -151,7 +152,7 @@ func TestForwardNodeRefusesAnythingButAnExactMemberBeforeListeningOrDialing(t *t
 	} {
 		var listened atomic.Bool
 		var out, errOut bytes.Buffer
-		code := forwardCmd(ctx, tc.args, &out, &errOut, func(int) (net.Listener, error) {
+		code := forwardCmd(ctx, tc.args, nil, &out, &errOut, func(int) (net.Listener, error) {
 			listened.Store(true)
 			return nil, net.ErrClosed
 		})
@@ -184,12 +185,56 @@ func TestForwardByNameStillForwardsAndKeepsItsUsage(t *testing.T) {
 	}
 	for _, args := range [][]string{{"18080"}, {"18080", "a:" + port, "extra"}} {
 		var errOut bytes.Buffer
-		code := forwardCmd(ctx, args, io.Discard, &errOut, func(int) (net.Listener, error) {
+		code := forwardCmd(ctx, args, nil, io.Discard, &errOut, func(int) (net.Listener, error) {
 			t.Fatalf("%q: listened", args)
 			return nil, nil
 		})
 		if code != 2 || !strings.Contains(errOut.String(), "usage: goat2-pen forward <localPort> <node>:<port>") {
 			t.Fatalf("%q: exit %d, stderr %q; want 2 and the name form's usage", args, code, errOut.String())
 		}
+	}
+}
+
+// --stop-on-stdin-eof ties a forward to the program that started it: it stops (exit 0, listener closed) once its
+// stdin ends, which happens when that program exits or dies, so a crashed parent never leaves it listening.
+func TestForwardStopsWhenItsParentsStdinEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	_, b := meshOfTwo(t, ctx, rs)
+	am := memberOf(t, b, "a")
+	t.Setenv("GOAT2_PEN_HOME", b.Dir)
+	port := strconv.Itoa(echoService(t))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdin, stdinW := io.Pipe()
+	out, outW := io.Pipe()
+	var errOut bytes.Buffer
+	code := make(chan int, 1)
+	args := []string{"--node", am.NodeID, "--noise", am.NoisePub, "--stop-on-stdin-eof", "18080", port}
+	go func() {
+		code <- forwardCmd(ctx, args, stdin, outW, &errOut, func(int) (net.Listener, error) { return ln, nil })
+		outW.Close()
+	}()
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || !strings.HasPrefix(line, "forwarding "+ln.Addr().String()+" -> a:"+port) {
+		ln.Close()
+		t.Fatalf("no forwarding line (%q, %v); exit %d, stderr %q", line, err, <-code, errOut.String())
+	}
+	go io.Copy(io.Discard, out)
+	stdinW.Close()
+	select {
+	case got := <-code:
+		if got != 0 {
+			t.Fatalf("exit %d after stdin ended, stderr %q; want 0", got, errOut.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the forward kept running after its stdin ended")
+	}
+	if c, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second); err == nil {
+		c.Close()
+		t.Fatal("the forward's listener still accepts after it stopped")
 	}
 }

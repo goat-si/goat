@@ -247,7 +247,7 @@ func refusalMayForget(e directEntry, has bool, key, phone string) bool {
 // relays, newline-separated) under noisePub, as learned through phone, with the rules of the cache's own asks:
 // canonical dialable candidates, at most maxDirectCandidates, allowlisted relays, earlier relays kept with their age
 // when the answer has none, an empty answer drops the entry. Anything else only releases the reservation it still owns.
-func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, phone string, answered bool, direct, relayLines string) {
+func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, phone string, answered bool, direct, relays string) {
 	incPart, seqPart, found := strings.Cut(reservation, ".")
 	inc, err1 := strconv.ParseUint(incPart, 10, 64)
 	seq, err2 := strconv.ParseUint(seqPart, 10, 64)
@@ -260,7 +260,7 @@ func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, p
 	var change uint64
 	if c.releaseAskLocked(nodeID, seq) && answered && keyOK {
 		if t, current := c.tokenCurrentLocked(token, nodeID); current {
-			change = c.applyAnswerLocked(nodeID, key, phone, t.issuedMs, canonicalLines(direct), parseLines(relayLines))
+			change = c.applyAnswerLocked(nodeID, key, phone, t.issuedMs, canonicalLines(direct), parseLines(relays))
 		}
 	}
 	c.mu.Unlock()

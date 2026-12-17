@@ -724,7 +724,10 @@ use account::{
 };
 #[cfg(test)]
 use account::{custom_endpoint, hostname, origin, parse_url};
-pub(crate) use models::supports_persistence;
+pub(crate) use models::{
+    CODEX_AUDIO_MIME_TYPES, CODEX_MAX_AUDIO_ATTACHMENT_BYTES, CODEX_MAX_INLINE_AUDIO_URL_BYTES,
+    model_turn_capabilities, supports_audio_input,
+};
 use models::{
     chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models,
     preferred_default,

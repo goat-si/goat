@@ -807,6 +807,33 @@ it("preserves model videoInput capabilities through v1 ServerProvider decoding",
   expect(decoded.models[0]?.capabilities?.videoInput).toEqual(videoInput);
 });
 
+it("preserves model audioInput capabilities through v1 ServerProvider decoding", () => {
+  const audioInput = {
+    maxBytes: 50 * 1024 * 1024,
+    maxTotalBytes: 50 * 1024 * 1024,
+    mimeTypes: ["audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"],
+  };
+  const decoded = toV1ServerProvider(
+    makeProviderEntry("codex", "codex", {
+      probe: {
+        ...makeProviderEntry("codex", "codex").probe,
+        models: [
+          {
+            slug: "gpt-6.3-astra",
+            name: "GPT-6.3-Astra",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [],
+              audioInput,
+            },
+          },
+        ],
+      },
+    }),
+  );
+  expect(decoded.models[0]?.capabilities?.audioInput).toEqual(audioInput);
+});
+
 it("emits an empty providerStatuses sentinel if subscribe_providers ends without emitting any frame", async () => {
   const { subscribeGoat2ProviderUpdates } = await import("./providersConfig.ts");
   const emptyWire = {
