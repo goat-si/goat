@@ -236,3 +236,27 @@ No line in `goat2-host-core` (`host-core-src-lines` 91490 / 91495, as on the bas
   answered, and should refuse to issue for a machine with a decommission in flight.
 - Another Home's links to a decommissioned machine expire with their lease (OpenCodex sweep); `machine.forget` and
   `MachineForget` are unchanged.
+
+## Code review r1 (Astra 6.3 high, REVISE: 4 P1, 4 P2) and dispositions
+
+1. P1 a later first answer could detach a newly attached link. The first attempt freezes the Child target whatever it
+   got: the link the machine reported, or none (no answer, a refusal, not attached). A later attempt detaches only that
+   link; any other owned link is `replaced`. Unit test `a_retry_acts_only_on_its_frozen_targets` (first attempt
+   unreachable, retry sees an owned link: no detach, no revoke, no rewrite).
+2. P1 frozen targets lost or guessed. They are written once (only when nothing was frozen) and never rewritten; every
+   outcome carries them on. Stage data holding `opencodex.frozen` that does not read back as well formed is
+   `Previous::Unreadable`: nothing is asked or changed (`not_run`, `frozen_unreadable`) and the raw value is kept as it
+   is. Tests `unreadable_earlier_targets_change_nothing_and_are_kept`, `nothing_changes_when_the_targets_cannot_be_kept`.
+3. P1 device only. The real call requires the answering peer to be the record's device on the record's pinned Pen node
+   (`peer_node_id`), else nothing is sent (`identity_changed`); a record without a Pen node asks nothing. Two-host test
+   `a_device_answering_on_another_pen_node_is_never_asked` (real Pen path).
+4. P1 ledger I/O. The ledger is capped (512 links, 256 KiB; larger is unreadable, a full one refuses `ledger_full`), read
+   and written on a blocking thread under `LEDGER_WAIT` (5 s), settled links are forgotten in one write
+   (`remove_all`), and past the Home budget no revoke starts (`past_the_home_budget_no_revoke_starts`).
+- P2: the RPC deadline is the Child budget (90 s), not the dispatch default; a Home row without a link id makes the
+  answer unreadable (never `gone`); instance ids shaped like a link key are refused in the ledger and in frozen data; the
+  abort test releases the Child only after the abort is recorded (no timing window).
+- Pre-existing flake (not this change): `fleet_decommission::it_waits_for_the_last_run_then_tears_down_leaves_and_forgets_on_its_own`
+  fails about half the time when its file's group runs in parallel (`!worktrees.exists()`: B's `worktrees` folder comes back
+  after B removed it). Reproduced on untouched `origin/goat2` `e0eb4f4b06`: 3 of 5 runs of
+  `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission` failed there; it passes alone.
