@@ -1,3 +1,4 @@
+import { fallbackTranslate } from "../../i18n/safeGT";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
@@ -38,7 +39,9 @@ const state = vi.hoisted(() => ({
   heldActions: new Map<string, Promise<void>>(),
 }));
 
-vi.mock("react", () => ({
+vi.mock("react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react")>(),
+  use: () => fallbackTranslate,
   useCallback: (callback: unknown) => callback,
   useRef: (current: unknown) => ({ current }),
 }));

@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "Personalizar em Configurações",
   "shortcuts.help.description": "Atalhos ativos da sua configuração atual, incluindo personalizações.",
   "shortcuts.help.empty": "Nenhum atalho corresponde à sua busca.",
-  "shortcuts.help.footerHint": "Personalize qualquer comando em Configurações › Atalhos.",
+  "shortcuts.help.footerHint": "Personalize qualquer comando em Configurações › Geral › Atalhos.",
   "shortcuts.help.group.appearance": "Aparência",
   "shortcuts.help.group.builtin": "Integrados e desktop",
   "shortcuts.help.group.composer": "Compositor",

@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "右键管理语音模型",
   "composer.voice.needsModelTooltip": "下载语音模型后即可听写",
   "composer.voice.readyTooltip": "开始语音听写",
-  "composer.voice.unavailableTooltip": "尚未安装本地语音引擎。请在“设置 › 语音”中配置。",
+  "composer.voice.unavailableTooltip": "尚未安装本地语音引擎。请在“设置 › 通用 › 快捷键 › 语音”中配置。",
   "composer.waitAttempt": "第 {attempt} 次尝试",
   "composer.waitAttemptOf": "第 {attempt} 次尝试，共 {max} 次",
   "composer.waitExhausted": "提供商未恢复",

@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "In Einstellungen anpassen",
   "shortcuts.help.description": "Aktive Tastenkürzel deiner aktuellen Konfiguration einschließlich eigener Belegungen.",
   "shortcuts.help.empty": "Keine Tastenkürzel entsprechen deiner Suche.",
-  "shortcuts.help.footerHint": "Ändere beliebige Belegungen unter Einstellungen › Tastenkürzel.",
+  "shortcuts.help.footerHint": "Ändere beliebige Belegungen unter Einstellungen › Allgemein › Tastenkürzel.",
   "shortcuts.help.group.appearance": "Darstellung",
   "shortcuts.help.group.builtin": "Integriert & Desktop",
   "shortcuts.help.group.composer": "Eingabefeld",

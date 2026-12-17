@@ -59,10 +59,11 @@ describe("filterCommandPaletteItems", () => {
 import { memoryPaletteItem } from "./commandPaletteItems";
 it("finds memory management aliases and opens only when selected", () => {
   let opens = 0;
-  const item = memoryPaletteItem(() => {
+  const item = memoryPaletteItem("메모리 열기", () => {
     opens++;
   });
-  for (const alias of ["forget", "conflict", "revert", "sync", "import"]) {
+  expect(item.title).toBe("메모리 열기");
+  for (const alias of ["open memory", "forget", "conflict", "revert", "sync", "import"]) {
     expect(filterCommandPaletteItems([item], `>${alias}`, [])).toEqual([
       { ...item, titleRanges: [] },
     ]);

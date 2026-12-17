@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "Clic derecho para gestionar los modelos de voz",
   "composer.voice.needsModelTooltip": "Descarga un modelo de voz para dictar",
   "composer.voice.readyTooltip": "Iniciar dictado por voz",
-  "composer.voice.unavailableTooltip": "Aún no hay ningún motor de voz local instalado. Configúralo en Ajustes › Voz.",
+  "composer.voice.unavailableTooltip": "Aún no hay ningún motor de voz local instalado. Configúralo en Ajustes › General › Atajos › Voz.",
   "composer.waitAttempt": "Intento {attempt}",
   "composer.waitAttemptOf": "Intento {attempt} de {max}",
   "composer.waitExhausted": "El proveedor no se ha recuperado",

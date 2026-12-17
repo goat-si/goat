@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "ペアリングコード",
   "settings.devices.phoneSetup.access.off": "エージェントのスマートフォンアクセスはオフです。",
   "settings.devices.phoneSetup.access.ready": "エージェントはこのマシンのスマートフォンを使えます。",
-  "settings.devices.phoneSetup.access.skillOff": "設定 > スキル で Phone Use スキルがオフになっています。",
+  "settings.devices.phoneSetup.access.skillOff": "設定 › スキルと MCP で Phone Use スキルがオフになっています。",
   "settings.devices.phoneSetup.access.title": "エージェントのスマートフォンアクセス",
   "settings.devices.phoneSetup.allSet": "すべて準備完了",
   "settings.devices.phoneSetup.allow": "許可",

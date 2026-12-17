@@ -9,7 +9,7 @@ use goat2_contracts::{
     DeclarativeRecipeKind, StarterCatalogAvailability, StarterCatalogEntry,
 };
 
-/// Returns the complete Wave 1 builtin starter catalog.
+/// Entries users can install or open from the starter catalog.
 pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     vec![
         // --- Built-In 1st-Party Integrations ---
@@ -361,7 +361,13 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             channel_platform: Some("telegram".to_owned()),
             phase2_recipe_kind: None,
         },
-        // --- Phase 2 Non-Turing Declarative Metadata Hooks (D2=A) ---
+    ]
+}
+
+// Older clients may still submit these IDs. Keep the metadata for the registry's
+// NotInstallable response without advertising unavailable recipes in discovery.
+fn reserved_recipes() -> Vec<StarterCatalogEntry> {
+    vec![
         StarterCatalogEntry {
             id: "generic-rest-api-key".to_owned(),
             display_name: "Generic REST + API Key".to_owned(),
@@ -390,8 +396,9 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
             availability: StarterCatalogAvailability::Phase2Declarative,
             auth_mode: ConnectorAuthMode::Phase2Declarative,
             requires_app_registration: false,
-            description: "Non-Turing HMAC webhook ingress + templated outbound POST recipe (Phase 2)."
-                .to_owned(),
+            description:
+                "Non-Turing HMAC webhook ingress + templated outbound POST recipe (Phase 2)."
+                    .to_owned(),
             default_url: None,
             transport: "declarative".to_owned(),
             oauth_supported: false,
@@ -425,9 +432,12 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     ]
 }
 
-/// Finds a starter catalog entry by hyphenated ID.
+/// Looks up both current entries and reserved IDs for installation requests.
 pub fn find_catalog_entry(id: &str) -> Option<StarterCatalogEntry> {
-    starter_catalog().into_iter().find(|e| e.id == id)
+    starter_catalog()
+        .into_iter()
+        .find(|e| e.id == id)
+        .or_else(|| reserved_recipes().into_iter().find(|e| e.id == id))
 }
 
 /// Built-in GitHub App / Source Control summary surfaced in the unified Connectors Hub.
@@ -466,4 +476,44 @@ pub fn default_channel_summaries(
             settings_path: "/settings/bots-channels?channel=telegram".to_owned(),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ConnectorService, RegistryError};
+    use goat2_contracts::ConnectorPlacement;
+
+    #[test]
+    fn starter_catalog_only_advertises_ready_entries() {
+        let catalog = starter_catalog();
+        assert!(
+            catalog
+                .iter()
+                .any(|entry| entry.category == ConnectorCatalogCategory::FirstPartyChannel)
+        );
+        assert!(
+            catalog
+                .iter()
+                .any(|entry| entry.category != ConnectorCatalogCategory::FirstPartyChannel)
+        );
+        assert!(
+            catalog
+                .iter()
+                .all(|entry| entry.availability == StarterCatalogAvailability::Ready)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = ConnectorService::open(dir.path()).unwrap();
+        let recipes = reserved_recipes();
+        assert_eq!(recipes.len(), 3);
+        for recipe in recipes {
+            let id = recipe.id;
+            assert!(!catalog.iter().any(|entry| entry.id == id));
+            assert!(matches!(
+                service.install_from_catalog_human(&id, ConnectorPlacement::RemoteUrl),
+                Err(RegistryError::NotInstallable(rejected)) if rejected == id
+            ));
+        }
+    }
 }

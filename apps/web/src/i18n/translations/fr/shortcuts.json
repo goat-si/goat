@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "Personnaliser dans Paramètres",
   "shortcuts.help.description": "Raccourcis actifs pour votre configuration actuelle, y compris les raccourcis personnalisés.",
   "shortcuts.help.empty": "Aucun raccourci ne correspond à votre recherche.",
-  "shortcuts.help.footerHint": "Modifiez n’importe quelle commande dans Paramètres › Raccourcis.",
+  "shortcuts.help.footerHint": "Modifiez n’importe quelle commande dans Paramètres › Général › Raccourcis.",
   "shortcuts.help.group.appearance": "Apparence",
   "shortcuts.help.group.builtin": "Intégrés et bureau",
   "shortcuts.help.group.composer": "Zone de saisie",

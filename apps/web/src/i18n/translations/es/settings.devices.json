@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "Código de emparejamiento",
   "settings.devices.phoneSetup.access.off": "El acceso de agentes a teléfonos está desactivado.",
   "settings.devices.phoneSetup.access.ready": "Los agentes pueden usar teléfonos en esta máquina.",
-  "settings.devices.phoneSetup.access.skillOff": "La habilidad Phone Use está desactivada en Ajustes > Habilidades.",
+  "settings.devices.phoneSetup.access.skillOff": "La habilidad Phone Use está desactivada en Ajustes › Habilidades y MCP.",
   "settings.devices.phoneSetup.access.title": "Acceso de agentes a teléfonos",
   "settings.devices.phoneSetup.allSet": "Todo listo",
   "settings.devices.phoneSetup.allow": "Permitir",

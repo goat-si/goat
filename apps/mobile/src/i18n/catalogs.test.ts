@@ -130,6 +130,16 @@ describe("AST translator scanner and ICU placeholder parser", () => {
 });
 
 describe("mobile translation catalogs", () => {
+  it("distinguishes Korean archive actions, archived threads and the library", () => {
+    const ko = readCatalog("ko");
+    const label = (source: string) => ko[hashSource({ source, dataFormat: "ICU" })];
+    expect(label("Archive")).toBe("보관");
+    expect(label("Archived threads")).toBe("보관된 스레드");
+    expect(label("Library")).toBe("라이브러리");
+    expect(label("Search library")).toBe("라이브러리 검색");
+    expect(label("Filter library")).toBe("라이브러리 필터");
+  });
+
   it("has an English entry keyed by GT's hash for every translated string the app renders", () => {
     const english = readCatalog("en");
     const { literals, nonLiterals, invalidOptions } = scanMobileGtCalls();

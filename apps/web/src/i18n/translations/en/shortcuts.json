@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "Customize in Settings",
   "shortcuts.help.description": "Active shortcuts for your current configuration, including custom bindings.",
   "shortcuts.help.empty": "No shortcuts match your search.",
-  "shortcuts.help.footerHint": "Rebind any command in Settings › Shortcuts.",
+  "shortcuts.help.footerHint": "Rebind any command in Settings › General › Shortcuts.",
   "shortcuts.help.group.appearance": "Appearance",
   "shortcuts.help.group.builtin": "Built-in & Desktop",
   "shortcuts.help.group.composer": "Composer",

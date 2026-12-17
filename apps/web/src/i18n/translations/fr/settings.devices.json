@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "Code d’appairage",
   "settings.devices.phoneSetup.access.off": "L’accès des agents aux téléphones est désactivé.",
   "settings.devices.phoneSetup.access.ready": "Les agents peuvent utiliser les téléphones de cette machine.",
-  "settings.devices.phoneSetup.access.skillOff": "La compétence Phone Use est désactivée dans Réglages > Compétences.",
+  "settings.devices.phoneSetup.access.skillOff": "La compétence Phone Use est désactivée dans Paramètres › Compétences et MCP.",
   "settings.devices.phoneSetup.access.title": "Accès des agents aux téléphones",
   "settings.devices.phoneSetup.allSet": "Tout est prêt",
   "settings.devices.phoneSetup.allow": "Autoriser",

@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "設定でカスタマイズ",
   "shortcuts.help.description": "カスタム設定を含む、現在の構成で有効なショートカット一覧です。",
   "shortcuts.help.empty": "検索に一致するショートカットがありません。",
-  "shortcuts.help.footerHint": "設定 › ショートカットからすべてのコマンドを変更できます。",
+  "shortcuts.help.footerHint": "設定 › 一般 › ショートカットからすべてのコマンドを変更できます。",
   "shortcuts.help.group.appearance": "外観",
   "shortcuts.help.group.builtin": "組み込みとデスクトップ",
   "shortcuts.help.group.composer": "コンポーザー",

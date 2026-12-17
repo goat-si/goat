@@ -117,6 +117,12 @@ const PaletteRow = memo(function PaletteRow(props: {
   readonly onSelect: (item: CommandPaletteResult) => void;
 }) {
   const { item, onSelect } = props;
+  const gt = useSafeGT();
+  const hint = item.matchHint?.label;
+  const hintLabel = hint === "Project" ? gt("Project")
+    : hint === "Environment" ? gt("Environment")
+    : hint === "Branch" ? gt("Branch")
+    : hint;
   const threadProject = item.kind === "thread" ? item.project : undefined;
   const hasMatch = Boolean(props.searchMatch || item.matchHint);
   // A project match already spells out the name. Keep it beside the mark for all other matches.
@@ -215,7 +221,7 @@ const PaletteRow = memo(function PaletteRow(props: {
             <Text numberOfLines={1} className={cn("min-w-0 flex-1 text-sm", mutedForegroundClassName)}>
               {threadProject && props.item.matchHint.label === "Project"
                 ? null
-                : `${props.item.matchHint.label}: `}
+                : `${hintLabel}: `}
               {splitSearchText(props.item.matchHint.text, props.item.matchHint.ranges).map((part) => (
                 <Text
                   key={part.start}
@@ -331,64 +337,64 @@ export function CommandPalette(props: {
       {
         key: "notes",
         kind: "action",
-        title: "Open notes",
-        searchTerms: ["note", "markdown", "hub", "노트", "메모"],
+        title: gt("Open notes"),
+        searchTerms: ["Open notes", "note", "markdown", "hub", "노트", "메모"],
         run: () => navigation.navigate("Notes"),
       },
       {
         key: "newTask",
         kind: "action",
-        title: "New thread in…",
-        searchTerms: ["new task", "chat", "create", "project"],
+        title: gt("New thread in…"),
+        searchTerms: ["New thread in…", "new task", "chat", "create", "project"],
         run: () => runCommand("newTask"),
       },
       {
         key: "addProject",
         kind: "action",
-        title: "Add project",
-        searchTerms: ["folder", "clone", "repository", "git"],
+        title: gt("Add project"),
+        searchTerms: ["Add project", "folder", "clone", "repository", "git"],
         run: () => navigation.navigate("AddProject"),
       },
       {
         key: "settings",
         kind: "action",
-        title: "Open settings",
-        searchTerms: ["preferences", "configuration"],
+        title: gt("Open settings"),
+        searchTerms: ["Open settings", "preferences", "configuration"],
         run: () => selectTab("settings"),
       },
       {
         key: "appearance",
         kind: "action",
-        title: "Appearance",
-        searchTerms: ["theme", "colors", "dark", "light"],
+        title: gt("Appearance"),
+        searchTerms: ["Appearance", "theme", "colors", "dark", "light"],
         run: () => openSettings(navigation, "SettingsAppearance"),
       },
       {
         key: "environments",
         kind: "action",
-        title: "Manage environments",
-        searchTerms: ["connections", "server", "remote"],
+        title: gt("Manage environments"),
+        searchTerms: ["Manage environments", "connections", "server", "remote"],
         run: () => openSettings(navigation, "SettingsEnvironments"),
       },
       {
         key: "scheduledTasks",
         kind: "action",
-        title: "Scheduled tasks",
-        searchTerms: ["schedule", "automations", "recurring"],
+        title: gt("Scheduled tasks"),
+        searchTerms: ["Scheduled tasks", "schedule", "automations", "recurring"],
         run: () => openSettings(navigation, "SettingsScheduledTasks"),
       },
       {
         key: "usage",
         kind: "action",
-        title: "Usage",
-        searchTerms: ["limits", "accounts", "quota"],
+        title: gt("Usage"),
+        searchTerms: ["Usage", "limits", "accounts", "quota"],
         run: () => openSettings(navigation, "SettingsUsage"),
       },
       {
         key: "archive",
         kind: "action",
-        title: "Archived threads",
-        searchTerms: ["restore", "history"],
+        title: gt("Archived threads"),
+        searchTerms: ["Archived threads", "restore", "history"],
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
@@ -400,7 +406,7 @@ export function CommandPalette(props: {
       })
     ) {
       actions.push(
-        memoryPaletteItem(() =>
+        memoryPaletteItem(gt("Open memory"), () =>
           openSettings(
             navigation,
             "SettingsMemory",
@@ -432,8 +438,8 @@ export function CommandPalette(props: {
       actions.unshift({
         key: "newThread",
         kind: "action",
-        title: `New thread in ${activeProject.title}`,
-        searchTerms: ["new task", "chat", "create"],
+        title: gt("New thread in {project}", { project: activeProject.title }),
+        searchTerms: [`New thread in ${activeProject.title}`, "new task", "chat", "create"],
         run: () =>
           selectDetail({
             name: "Thread",
@@ -452,15 +458,15 @@ export function CommandPalette(props: {
       actions.push({
         key: "copy-thread-id",
         kind: "action",
-        title: "Copy thread ID",
-        searchTerms: ["thread", "id", "clipboard"],
+        title: gt("Copy thread ID"),
+        searchTerms: ["Copy thread ID", "thread", "id", "clipboard"],
         run: () => copyTextWithHaptic(activeThreadRef.threadId, { target: "thread-id" }),
       });
       const threadActions = [
-        ["files", "Go to file", ["open", "files", "browse", "search"]],
-        ["terminal", "Open terminal", ["shell", "console"]],
-        ["review", "Review changes", ["diff", "git", "pull request"]],
-        ["copyThreadReference", "Copy PR link or thread", ["reference", "clipboard"]],
+        ["files", gt("Go to file"), ["Go to file", "open", "files", "browse", "search"]],
+        ["terminal", gt("Open terminal"), ["Open terminal", "shell", "console"]],
+        ["review", gt("Review changes"), ["Review changes", "diff", "git", "pull request"]],
+        ["copyThreadReference", gt("Copy PR link or thread"), ["Copy PR link or thread", "reference", "clipboard"]],
       ] as const;
       actions.push(
         ...threadActions.map(([command, title, searchTerms]) => ({
@@ -481,7 +487,7 @@ export function CommandPalette(props: {
       kind: "project",
       project,
       title: project.title,
-      detail: `New thread · ${savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId}`,
+      detail: `${gt("New thread")} · ${savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId}`,
       searchTerms: [project.workspaceRoot, "new thread", "project"],
       run: () =>
         selectDetail({
@@ -508,7 +514,7 @@ export function CommandPalette(props: {
         key: scopedThreadKey(thread.environmentId, thread.id),
         kind: "thread",
         ...(project ? { project } : {}),
-        title: thread.title || "Untitled thread",
+        title: thread.title || gt("Untitled thread"),
         detail: [project?.title, environment].filter(Boolean).join(" · "),
         searchTerms: [],
         threadSearch: threadSearchSubject(
@@ -535,6 +541,7 @@ export function CommandPalette(props: {
     );
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    gt,
     selectTab,
     activeThread,
     memoryConfigs,

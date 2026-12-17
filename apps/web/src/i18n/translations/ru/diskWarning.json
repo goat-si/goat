@@ -1,5 +1,5 @@
 {
-  "diskWarning.body": "Свободно {free} из {total}. В разделе Настройки > Хранение видно, что GOAT может очистить.",
+  "diskWarning.body": "Свободно {free} из {total}. В разделе Настройки › Память и хранилище › Хранение видно, что GOAT может очистить.",
   "diskWarning.criticalTitle": "На {name} почти нет места на диске",
   "diskWarning.freeUpSpace": "Освободить место",
   "diskWarning.lowTitle": "На {name} заканчивается место на диске"

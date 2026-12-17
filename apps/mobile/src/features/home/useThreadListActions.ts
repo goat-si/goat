@@ -9,6 +9,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { useRef } from "react";
+import { fallbackTranslate, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 
 import { withThreadDismissal } from "./thread-dismissal";
 import * as Dialog from "../../components/ui/Dialog";
@@ -246,8 +247,8 @@ export function useThreadActionExecutor(
 
 /**
  * The delete dialog's sentence. GOAT 1 hard-deleted and said "permanently" (useThreadListActions.ts:251 @ 916b5ccc1b2).
- * GOAT 2's host soft-deletes into a 7-day Recently deleted list that the desktop restores from Settings › Archived
- * threads (apps/web/src/settings/ArchivedThreadsPage.tsx), unless it runs with soft delete off
+ * GOAT 2's host soft-deletes into a 7-day Recently deleted list that the desktop restores from Settings › Memory & Storage
+ * › Archived threads (apps/web/src/settings/ArchivedThreadsPage.tsx), unless it runs with soft delete off
  * (`host_status.softDeleteReceipts: false`): then GOAT 1's permanent wording holds; unknown promises no recovery. A thread on another machine is
  * deleted there under that machine's own setting, which the paired host does not report.
  */
@@ -256,19 +257,33 @@ export function threadDeletionMessage(
     readonly source?: { readonly remoteMachine?: { readonly nodeId: string; readonly name?: string } };
   },
   softDeleteReceipts: boolean | null,
+  gt: SafeGTFn = fallbackTranslate,
 ): string {
+  const title = thread.title;
   if (isRemoteMachineThread(thread)) {
-    const machine = thread.source?.remoteMachine?.name?.trim() || thread.source?.remoteMachine?.nodeId || "its machine";
-    return `“${thread.title}” is deleted on ${machine}. Only ${machine} can restore it, from its Recently deleted list if it keeps one.`;
+    const machine = thread.source?.remoteMachine?.name?.trim() || thread.source?.remoteMachine?.nodeId || gt("its machine");
+    return gt(
+      "“{title}” is deleted on {machine}. Only {machine} can restore it, from its Recently deleted list if it keeps one.",
+      { title, machine },
+    );
   }
   if (softDeleteReceipts === false) {
-    return `“${thread.title}” and its conversation history are deleted permanently.`;
+    return gt(
+      "“{title}” and its conversation history are deleted permanently.",
+      { title },
+    );
   }
   // An older paired host (no field) or a failed lookup may have soft delete off: promise nothing then.
   if (softDeleteReceipts !== true) {
-    return `“${thread.title}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.`;
+    return gt(
+      "“{title}” may be deleted permanently: the paired host has not said whether it keeps deleted threads for 7 days.",
+      { title },
+    );
   }
-  return `“${thread.title}” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on your computer.`;
+  return gt(
+    "“{title}” moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer.",
+    { title },
+  );
 }
 
 type ReadSoftDelete = (request: {
@@ -281,6 +296,7 @@ async function confirmThreadDeletion(
   executeAction: (action: ThreadListAction, thread: EnvironmentThreadShell) => Promise<boolean>,
   thread: EnvironmentThreadShell,
   readSoftDelete: ReadSoftDelete,
+  gt: SafeGTFn,
 ) {
   if (!checkThreadOperationPermission(thread, actionFailureTitle("delete"))) return;
   const softDeleteReceipts = await readSoftDelete({ environmentId: thread.environmentId, input: {} }).then(
@@ -288,9 +304,9 @@ async function confirmThreadDeletion(
     () => null,
   );
   Dialog.confirm({
-    title: "Delete thread?",
-    message: threadDeletionMessage(thread, softDeleteReceipts),
-    confirmText: "Delete",
+    title: gt("Delete thread?"),
+    message: threadDeletionMessage(thread, softDeleteReceipts, gt),
+    confirmText: gt("Delete"),
     destructive: true,
     onConfirm: () => executeAction("delete", thread),
   });
@@ -317,6 +333,7 @@ export function useThreadListActions(): {
   readonly regenerateThreadTitle: (thread: EnvironmentThreadShell) => Promise<boolean>;
   readonly markThreadUnread: (thread: EnvironmentThreadShell) => void;
 } {
+  const gt = useSafeGT();
   const executeAction = useThreadActionExecutor();
   const readSoftDelete = useAtomCommand(readHostSoftDeleteReceiptsCommand, { reportFailure: false });
   const snoozeMutation = useAtomCommand(threadEnvironment.snooze, { reportFailure: false });
@@ -900,7 +917,7 @@ export function useThreadListActions(): {
   };
 
   const confirmDeleteThread = (thread: EnvironmentThreadShell) =>
-    void confirmThreadDeletion(executeAction, thread, readSoftDelete);
+    void confirmThreadDeletion(executeAction, thread, readSoftDelete, gt);
 
   // Stable, so a list that re-renders does not re-render every row these reach.
   // `moveThread` plans from the live rows itself.
@@ -952,13 +969,14 @@ export function useArchivedThreadListActions(
   const handleCompleted = (_action: ThreadListAction, thread: EnvironmentThreadShell) => {
     onCompleted(thread);
   };
+  const gt = useSafeGT();
   const executeAction = useThreadActionExecutor(handleCompleted);
   const readSoftDelete = useAtomCommand(readHostSoftDeleteReceiptsCommand, { reportFailure: false });
   const unarchiveThread = (thread: EnvironmentThreadShell) => {
     void executeAction("unarchive", thread);
   };
   const confirmDeleteThread = (thread: EnvironmentThreadShell) =>
-    void confirmThreadDeletion(executeAction, thread, readSoftDelete);
+    void confirmThreadDeletion(executeAction, thread, readSoftDelete, gt);
 
   return { unarchiveThread, confirmDeleteThread };
 }

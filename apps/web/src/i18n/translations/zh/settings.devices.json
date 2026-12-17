@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "配对码",
   "settings.devices.phoneSetup.access.off": "智能体手机访问已关闭。",
   "settings.devices.phoneSetup.access.ready": "智能体可以使用此机器上的手机。",
-  "settings.devices.phoneSetup.access.skillOff": "Phone Use 技能已在“设置 > 技能”中关闭。",
+  "settings.devices.phoneSetup.access.skillOff": "Phone Use 技能已在“设置 › 技能与 MCP”中关闭。",
   "settings.devices.phoneSetup.access.title": "智能体手机访问",
   "settings.devices.phoneSetup.allSet": "全部就绪",
   "settings.devices.phoneSetup.allow": "允许",

@@ -15,7 +15,7 @@ import {
   SUPPORTED_WEB_LOCALES,
   t,
 } from "./index.ts";
-import { SettingsNav } from "../settings/SettingsNav.tsx";
+import { SETTINGS_GROUPS, SettingsNav } from "../settings/SettingsNav.tsx";
 import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { SharedTitlebarControls } from "../shell/TopBar.tsx";
 import { MACHINE_FORMS } from "./machine.ts";
@@ -110,6 +110,38 @@ function readCatalog(locale: string): Record<string, string> {
 }
 
 describe("web i18n catalogs and copy quality", () => {
+  it("keeps Korean archive and library labels distinct across both catalogs", () => {
+    const lifted = JSON.parse(fs.readFileSync(path.join(__dirname, "lifted-translations/ko.json"), "utf8"));
+    expect(lifted["2a546119bf3879ee"]).toBe(koCatalog["sidebar.childMenu.archive"]);
+    expect(koCatalog["sidebar.childMenu.archive"]).toBe("보관");
+    expect(koCatalog["sidebar.archived.heading"]).toBe("보관된 스레드");
+    expect(koCatalog["botSidebar.tabLibrary"]).toBe("라이브러리");
+  });
+
+  it("names the current Settings destinations and the auto-pull guard in every locale", () => {
+    const sections = SETTINGS_GROUPS.flatMap((group) => group.sections);
+    for (const locale of SUPPORTED_WEB_LOCALES) {
+      const catalog = readCatalog(locale);
+      const vault = catalog["settings.section.vaultSecrets"];
+      expect(sections.filter((s) => s.labelKey && catalog[s.labelKey] === vault).map((s) => s.path))
+        .toEqual(["/settings/secrets"]);
+      for (const [key, ...parts] of [
+        ["diskWarning.body", "memoryStorage", "storage"],
+        ["settings.projects.checkouts.truncated", "memoryStorage", "storage"],
+        ["threadDelete.toast.deletedDescription", "memoryStorage", "archivedThreads"],
+        ["shortcuts.help.footerHint", "general", "shortcuts"],
+        ["composer.voice.unavailableTooltip", "general", "shortcuts", "voice"],
+        ["deviceAuth.pairedCheckSettings", "phoneDevices"],
+        ["deviceAuth.pairedAndroidAgentOn", "phoneDevices"],
+        ["settings.devices.phoneSetup.access.skillOff", "skillsMcp"],
+      ] as const) {
+        const destination = parts.map((part) => catalog["settings.section." + part]).join(" › ");
+        expect(catalog[key], locale + " " + key).toContain(destination);
+      }
+      expect(catalog["settings.projects.autoPullDescription"], locale).toContain("fast-forward");
+    }
+  });
+
   it("ships GOAT 1's 9 languages (v1 apps/web/gt.config.json:2-3 @916b5ccc), each with every English key", () => {
     expect(SUPPORTED_WEB_LOCALES).toEqual([gtConfig.defaultLocale, ...gtConfig.locales]);
     expect(SUPPORTED_WEB_LOCALES).toHaveLength(9);

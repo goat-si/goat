@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "페어링 코드",
   "settings.devices.phoneSetup.access.off": "에이전트 휴대폰 접근이 꺼져 있습니다.",
   "settings.devices.phoneSetup.access.ready": "에이전트가 이 기기의 휴대폰을 쓸 수 있습니다.",
-  "settings.devices.phoneSetup.access.skillOff": "설정 > 스킬에서 Phone Use 스킬이 꺼져 있습니다.",
+  "settings.devices.phoneSetup.access.skillOff": "설정 › 스킬 및 MCP에서 Phone Use 스킬이 꺼져 있습니다.",
   "settings.devices.phoneSetup.access.title": "에이전트 휴대폰 접근",
   "settings.devices.phoneSetup.allSet": "모두 준비됨",
   "settings.devices.phoneSetup.allow": "허용",

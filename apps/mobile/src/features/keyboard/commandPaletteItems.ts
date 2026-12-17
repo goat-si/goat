@@ -108,12 +108,13 @@ export function nextPaletteIndex(index: number, direction: -1 | 1, count: number
 }
 
 /** Navigation aliases only; destructive work always stays in the Memory screen. */
-export function memoryPaletteItem(run: () => void): CommandPaletteItem {
+export function memoryPaletteItem(title: string, run: () => void): CommandPaletteItem {
   return {
     key: "memory",
     kind: "action",
-    title: "Open memory",
+    title,
     searchTerms: [
+      "Open memory",
       "memory",
       "remember",
       "forget",

@@ -1,5 +1,5 @@
 {
-  "threadDelete.toast.deletedDescription": "可在“设置 › 已归档线程”中恢复，保留 7 天。",
+  "threadDelete.toast.deletedDescription": "可在“设置 › 记忆与存储 › 已归档的线程”中恢复，保留 7 天。",
   "threadDelete.toast.deletedTitle": "已删除 {title}",
   "threadDelete.toast.restoreFailedGeneric": "无法恢复该线程。",
   "threadDelete.toast.restoreFailedTitle": "撤销删除失败",

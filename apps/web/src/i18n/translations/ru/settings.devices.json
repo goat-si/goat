@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "Код сопряжения",
   "settings.devices.phoneSetup.access.off": "Доступ агентов к телефонам выключен.",
   "settings.devices.phoneSetup.access.ready": "Агенты могут использовать телефоны на этом компьютере.",
-  "settings.devices.phoneSetup.access.skillOff": "Навык Phone Use выключен в разделе Настройки > Навыки.",
+  "settings.devices.phoneSetup.access.skillOff": "Навык Phone Use выключен в разделе Настройки › Навыки и MCP.",
   "settings.devices.phoneSetup.access.title": "Доступ агентов к телефонам",
   "settings.devices.phoneSetup.allSet": "Всё готово",
   "settings.devices.phoneSetup.allow": "Разрешить",

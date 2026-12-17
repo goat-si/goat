@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "Clique com o botão direito para gerenciar os modelos de voz",
   "composer.voice.needsModelTooltip": "Baixe um modelo de voz para ditar",
   "composer.voice.readyTooltip": "Iniciar ditado por voz",
-  "composer.voice.unavailableTooltip": "Nenhum mecanismo de voz local instalado ainda. Configure em Configurações › Voz.",
+  "composer.voice.unavailableTooltip": "Nenhum mecanismo de voz local instalado ainda. Configure em Configurações › Geral › Atalhos › Voz.",
   "composer.waitAttempt": "Tentativa {attempt}",
   "composer.waitAttemptOf": "Tentativa {attempt} de {max}",
   "composer.waitExhausted": "O provedor não se recuperou",

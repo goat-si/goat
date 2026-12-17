@@ -720,7 +720,7 @@ it("renders Korean work and routine headings and a complete task error with the 
   expect(text).toContain("다시 시도");
   expect(text).toContain("닫기");
   expect(container.querySelector('[aria-label="봇 편집"]')).not.toBeNull();
-  await press("보관함");
+  await press("라이브러리");
   expect(container.textContent).not.toContain("Scout의 작업을 불러오지 못했어요.");
   await press("홈");
   expect(container.textContent).toContain("Scout의 작업을 불러오지 못했어요.");

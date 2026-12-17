@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "Personalizar en Ajustes",
   "shortcuts.help.description": "Atajos activos de tu configuración actual, incluidas las asignaciones personalizadas.",
   "shortcuts.help.empty": "Ningún atajo coincide con tu búsqueda.",
-  "shortcuts.help.footerHint": "Reasigna cualquier comando en Ajustes › Atajos.",
+  "shortcuts.help.footerHint": "Reasigna cualquier comando en Ajustes › General › Atajos.",
   "shortcuts.help.group.appearance": "Apariencia",
   "shortcuts.help.group.builtin": "Integrados y escritorio",
   "shortcuts.help.group.composer": "Editor de mensajes",

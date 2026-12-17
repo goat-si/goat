@@ -31,7 +31,7 @@
   "settings.devices.pairingCodeAria": "Kopplungscode",
   "settings.devices.phoneSetup.access.off": "Telefonzugriff für Agents ist aus.",
   "settings.devices.phoneSetup.access.ready": "Agents dürfen Telefone auf diesem Gerät nutzen.",
-  "settings.devices.phoneSetup.access.skillOff": "Der Skill Phone Use ist unter Einstellungen > Skills ausgeschaltet.",
+  "settings.devices.phoneSetup.access.skillOff": "Der Skill Phone Use ist unter Einstellungen › Skills & MCP ausgeschaltet.",
   "settings.devices.phoneSetup.access.title": "Telefonzugriff für Agents",
   "settings.devices.phoneSetup.allSet": "Alles bereit",
   "settings.devices.phoneSetup.allow": "Erlauben",

@@ -15,7 +15,7 @@
   "shortcuts.help.customizeButton": "在设置中自定义",
   "shortcuts.help.description": "当前配置下生效的所有快捷键，包含自定义绑定。",
   "shortcuts.help.empty": "没有匹配的快捷键。",
-  "shortcuts.help.footerHint": "可在“设置 › 快捷键”中自定义任意命令。",
+  "shortcuts.help.footerHint": "可在“设置 › 通用 › 快捷键”中自定义任意命令。",
   "shortcuts.help.group.appearance": "外观",
   "shortcuts.help.group.builtin": "内置与桌面端",
   "shortcuts.help.group.composer": "输入框",

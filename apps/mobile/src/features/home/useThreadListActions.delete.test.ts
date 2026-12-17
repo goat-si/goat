@@ -1,3 +1,4 @@
+import { fallbackTranslate } from "../../i18n/safeGT";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import {
@@ -43,7 +44,9 @@ const state = vi.hoisted(() => ({
   softDeleteReceipts: null as boolean | null,
 }));
 
-vi.mock("react", () => ({
+vi.mock("react", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react")>(),
+  use: () => fallbackTranslate,
   useCallback: (callback: unknown) => callback,
   useInsertionEffect: (effect: () => void) => {
     effect();
@@ -251,7 +254,7 @@ it("says a deleted thread can be restored for 7 days instead of promising perman
   const dialog = state.dialogs[0]!;
   expect(dialog.title).toBe("Delete thread?");
   expect(dialog.message).toBe(
-    "“Fix login” moves to Recently deleted. You can restore it for 7 days from Settings › Archived threads on your computer.",
+    "“Fix login” moves to Recently deleted. You can restore it for 7 days from Settings › Memory & Storage › Archived threads on your computer.",
   );
   expect(dialog.message).not.toMatch(/permanent/i);
   expect(dialog.confirmText).toBe("Delete");

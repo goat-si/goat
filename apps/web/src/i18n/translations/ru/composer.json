@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "Правый клик — управление голосовыми моделями",
   "composer.voice.needsModelTooltip": "Скачайте голосовую модель, чтобы диктовать",
   "composer.voice.readyTooltip": "Начать голосовую диктовку",
-  "composer.voice.unavailableTooltip": "Локальный движок распознавания речи ещё не установлен. Настройте его в разделе «Настройки › Голос».",
+  "composer.voice.unavailableTooltip": "Локальный движок распознавания речи ещё не установлен. Настройте его в разделе «Настройки › Общие › Сочетания клавиш › Голос».",
   "composer.waitAttempt": "Попытка {attempt}",
   "composer.waitAttemptOf": "Попытка {attempt} из {max}",
   "composer.waitExhausted": "Провайдер не восстановил работу",

@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "右クリックで音声モデルを管理",
   "composer.voice.needsModelTooltip": "音声モデルをダウンロードして音声入力を使う",
   "composer.voice.readyTooltip": "音声入力を開始",
-  "composer.voice.unavailableTooltip": "ローカル音声エンジンがまだインストールされていません。「設定 › 音声」で設定してください。",
+  "composer.voice.unavailableTooltip": "ローカル音声エンジンがまだインストールされていません。「設定 › 一般 › ショートカット › 音声」で設定してください。",
   "composer.waitAttempt": "{attempt} 回目の試行",
   "composer.waitAttemptOf": "{max}回のうち{attempt}回目の試行",
   "composer.waitExhausted": "プロバイダーが回復しませんでした",

@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "Rechtsklick, um Sprachmodelle zu verwalten",
   "composer.voice.needsModelTooltip": "Lade ein Sprachmodell herunter, um zu diktieren",
   "composer.voice.readyTooltip": "Diktieren starten",
-  "composer.voice.unavailableTooltip": "Noch keine lokale Spracherkennung installiert. Einrichten unter Einstellungen › Spracheingabe.",
+  "composer.voice.unavailableTooltip": "Noch keine lokale Spracherkennung installiert. Einrichten unter Einstellungen › Allgemein › Tastenkürzel › Spracheingabe.",
   "composer.waitAttempt": "Versuch {attempt}",
   "composer.waitAttemptOf": "Versuch {attempt} von {max}",
   "composer.waitExhausted": "Der Anbieter hat sich nicht erholt",

@@ -69,7 +69,7 @@ async function render(node: ReactNode) {
 }
 const TABS = [
   { value: "Home", label: "홈" },
-  { value: "Library", label: "보관함" },
+  { value: "Library", label: "라이브러리" },
 ] as const;
 // Every control's own box is a full touch target; the pill or glyph inside it is the smaller drawing.
 const fullTarget = (element: Element | null | undefined) =>
@@ -90,7 +90,7 @@ it("puts Close, the Home / Library control and Edit on one header row", async ()
   expect(buttons.map((button) => button.textContent || button.getAttribute("aria-label"))).toEqual([
     "닫기",
     "홈",
-    "보관함",
+    "라이브러리",
     "봇 편집",
   ]);
   expect(buttons.every(fullTarget)).toBe(true);
@@ -106,7 +106,7 @@ it("puts Close, the Home / Library control and Edit on one header row", async ()
 
 it("keeps the control centred with no Edit, and draws no grab bar on Android", async () => {
   await render(<MobileBotSheetHeader tabs={TABS} active="Library" onSelect={vi.fn()} onClose={vi.fn()} covered={false} />);
-  expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Close", "홈", "보관함"]);
+  expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["Close", "홈", "라이브러리"]);
   // The trailing side keeps a target-wide spacer, so the control does not slide toward the edge.
   expect(container.querySelector('[data-class="min-w-[44px] android:min-w-[48px]"]')).not.toBeNull();
   expect(container.querySelector('[data-class~="w-9"]')).not.toBeNull();

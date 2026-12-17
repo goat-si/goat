@@ -1,5 +1,5 @@
 {
-  "threadDelete.toast.deletedDescription": "Récupérable pendant 7 jours dans Paramètres › Fils archivés.",
+  "threadDelete.toast.deletedDescription": "Récupérable pendant 7 jours dans Paramètres › Mémoire et stockage › Fils archivés.",
   "threadDelete.toast.deletedTitle": "{title} supprimé",
   "threadDelete.toast.restoreFailedGeneric": "Impossible de restaurer le fil.",
   "threadDelete.toast.restoreFailedTitle": "Impossible d’annuler la suppression",

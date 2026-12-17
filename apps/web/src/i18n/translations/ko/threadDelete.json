@@ -1,5 +1,5 @@
 {
-  "threadDelete.toast.deletedDescription": "7일 동안 설정 › 보관된 스레드에서 복원할 수 있어요.",
+  "threadDelete.toast.deletedDescription": "7일 동안 설정 › 메모리 및 저장소 › 보관된 스레드에서 복원할 수 있어요.",
   "threadDelete.toast.deletedTitle": "{title} 삭제됨",
   "threadDelete.toast.restoreFailedGeneric": "스레드를 복원하지 못했어요.",
   "threadDelete.toast.restoreFailedTitle": "삭제를 되돌리지 못했어요",

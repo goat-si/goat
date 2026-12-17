@@ -1,5 +1,6 @@
 import * as Hash from "effect/Hash";
 import { threadPullRequestKeyOf } from "@goat2/client-runtime/thread-pull-requests";
+import { useSafeGT } from "../../i18n/safeGT";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
   EnvironmentId,
@@ -475,6 +476,7 @@ export function useComposerCommandMenu({
   readonly onOpenBoard?: () => void;
 }) {
   const navigation = useNavigation();
+  const gt = useSafeGT();
   // Subscribe to persistent mention/skill usage picks so ranking updates immediately after selection.
   useMobileMentionUsageVersion();
   const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<string>>(
@@ -997,9 +999,9 @@ export function useComposerCommandMenu({
           return;
         }
         Dialog.alert(
-          "Computer use isn't ready",
+          gt("Computer use isn't ready"),
           availability.setup
-            ? `${availability.reason} Set it up in GOAT on that computer under Settings > Integrations > Computer.`
+            ? gt("{reason} On that computer, open Settings › Computer use to set it up.", { reason: availability.reason })
             : availability.reason,
         );
         return;

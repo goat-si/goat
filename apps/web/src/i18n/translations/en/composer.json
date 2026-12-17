@@ -285,7 +285,7 @@
   "composer.voice.manageHint": "Right-click to manage voice models",
   "composer.voice.needsModelTooltip": "Download a voice model to dictate",
   "composer.voice.readyTooltip": "Start voice dictation",
-  "composer.voice.unavailableTooltip": "No local speech engine installed yet. Configure in Settings › Voice.",
+  "composer.voice.unavailableTooltip": "No local speech engine installed yet. Configure in Settings › General › Shortcuts › Voice.",
   "composer.waitAttempt": "Attempt {attempt}",
   "composer.waitAttemptOf": "Attempt {attempt} of {max}",
   "composer.waitExhausted": "The provider did not recover",
