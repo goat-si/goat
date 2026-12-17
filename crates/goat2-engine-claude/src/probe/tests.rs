@@ -815,3 +815,6 @@ for line in sys.stdin:
 }
 
 mod run_output;
+
+#[cfg(unix)]
+mod rotation;

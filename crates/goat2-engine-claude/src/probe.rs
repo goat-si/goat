@@ -32,6 +32,7 @@ use crate::util;
 
 mod auth_status;
 mod child;
+mod rotation;
 mod select;
 mod version;
 
@@ -107,7 +108,7 @@ pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<
             removed.push(name);
         }
     }
-    (removed, options.env.clone())
+    (removed, options.cli_overrides())
 }
 
 /// A task list changes with each thread but does not select the Claude binary.
@@ -497,6 +498,32 @@ async fn probe_control_initialize_and_usage(
     timeout: Duration,
     cwd: Option<&std::path::Path>,
 ) -> ControlProbeResult {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Some(permit) = rotation::acquire(options, deadline).await else {
+        return ControlProbeResult {
+            init: None,
+            usage: include_usage.then_some(Err(UsageProbeError::TimedOut)),
+        };
+    };
+    let options = options.clone();
+    let cwd = cwd.map(std::path::Path::to_path_buf);
+    tokio::spawn(async move {
+        run_control(&options, include_usage, deadline, cwd.as_deref(), permit).await
+    })
+    .await
+    .unwrap_or(ControlProbeResult {
+        init: None,
+        usage: include_usage.then_some(Err(UsageProbeError::Failed)),
+    })
+}
+
+async fn run_control(
+    options: &LaunchOptions,
+    include_usage: bool,
+    deadline: tokio::time::Instant,
+    cwd: Option<&std::path::Path>,
+    permit: tokio::sync::OwnedMutexGuard<()>,
+) -> ControlProbeResult {
     let Ok((program, prefix)) = select::command_parts(options) else {
         return ControlProbeResult {
             init: None,
@@ -566,11 +593,11 @@ async fn probe_control_initialize_and_usage(
 
     // Kept outside the timeout future so a successful `initialize` payload is preserved even if a
     // subsequent `get_usage` request fails or times out.
+    let mut reader = BufReader::new(stdout);
     let mut init_response: Option<Value> = None;
     let outcome = {
         let init_slot = &mut init_response;
         let exchange = async {
-            let mut reader = BufReader::new(stdout);
             let mut total_read = 0usize;
 
             let init_req =
@@ -648,14 +675,21 @@ async fn probe_control_initialize_and_usage(
             }
         };
 
-        match tokio::time::timeout(timeout, exchange).await {
+        match tokio::time::timeout_at(deadline, exchange).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(_)) => Err(UsageProbeError::Failed),
             Err(_) => Err(UsageProbeError::TimedOut),
         }
     };
     drop(stdin);
-    guard.cleanup().await;
+    // EOF asks the CLI to finish. Keep draining even after a timeout so an
+    // in-flight refresh can persist before the next probe starts.
+    tokio::spawn(async move {
+        let _permit = permit;
+        let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
+        let _ = guard.child.wait().await;
+        guard.cleanup().await;
+    });
 
     let usage = if include_usage {
         match outcome {

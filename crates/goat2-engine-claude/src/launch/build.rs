@@ -308,7 +308,7 @@ pub fn build_launch(
     {
         env.push(("MCP_CONNECTION_NONBLOCKING".into(), "0".into()));
     }
-    env.extend(options.env.iter().cloned());
+    env.extend(options.cli_overrides());
     if let SubagentPolicy::Cap(limit) = request.subagents {
         env.push((CLAUDE_MAX_CONCURRENT_SUBAGENTS.into(), limit.to_string()));
     }
@@ -409,7 +409,7 @@ pub fn build_strict_mcp_launch(
         .without_unrelated_provider_credentials(&crate::process::orphans::CLAUDE_CREDENTIAL_ENV);
     launch.env_remove_prefixes = REMOVED_ENV_PREFIXES.map(String::from).to_vec();
     let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_ENTRYPOINT".into(), "t3-code".into())];
-    env.extend(options.env.iter().cloned());
+    env.extend(options.cli_overrides());
     if let Some(url) = request.mcp_url {
         env.extend(proxy_bypass(url, &options.env));
     }

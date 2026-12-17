@@ -832,3 +832,32 @@ fn task_list_id_persists_per_thread_and_adopts_legacy_session_tasks_on_resume() 
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn restore_config_default_preserves_explicit_values() {
+    const KEY: &str = "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
+    let model = model(None);
+    let request = LaunchRequest {
+        cwd: "",
+        model: &model,
+        permission_mode: PermissionMode::Default,
+        identity: &SessionIdentity::New("restore".into()),
+        mcp_url: None,
+        subagents: SubagentPolicy::Default,
+    };
+    for value in [Some("0"), Some(""), None] {
+        let mut options = LaunchOptions::default();
+        if let Some(value) = value {
+            options.env.push((KEY.into(), value.into()));
+        }
+        let (launch, _, _) = build_launch(&options, &request).unwrap();
+        let values: Vec<_> = launch
+            .env_set
+            .iter()
+            .filter(|(k, _)| k == KEY)
+            .map(|(_, v)| v.to_str().unwrap())
+            .collect();
+        let expected = value.or_else(|| std::env::var_os(KEY).is_none().then_some("1"));
+        assert_eq!(values, expected.into_iter().collect::<Vec<_>>());
+    }
+}

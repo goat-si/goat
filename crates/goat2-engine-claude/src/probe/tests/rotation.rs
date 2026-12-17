@@ -1,0 +1,108 @@
+use super::*;
+use tokio::net::UnixListener;
+
+const STATUS: &[&str] = &["auth", "status"];
+
+// Simulate redemption and persistence on opposite sides of an explicit release signal.
+async fn rotation(control: bool, cancel: bool) {
+    let home = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(home.path().join("ready")).unwrap();
+    let options = LaunchOptions {
+        binary: home.path().join("claude"),
+        env: vec![
+            (
+                "CLAUDE_CONFIG_DIR".into(),
+                home.path().display().to_string(),
+            ),
+            ("HOME".into(), home.path().display().to_string()),
+            ("CLAUDE_CODE_USE_BEDROCK".into(), String::new()),
+            ("CLAUDE_CODE_USE_VERTEX".into(), String::new()),
+            ("CLAUDE_CODE_USE_FOUNDRY".into(), String::new()),
+        ],
+        ..Default::default()
+    };
+    install_fake_cli(
+        &options.binary,
+        r#"#!/usr/bin/env python3
+import os, socket, sys
+from pathlib import Path
+if sys.argv[1:] == ["--version"]:
+    print("2.1.348 (Claude Code)")
+    sys.exit()
+home = Path(os.environ["CLAUDE_CONFIG_DIR"])
+if (home / "started").exists():
+    print('{"loggedIn":true}' if (home / "saved").exists() else '{"loggedIn":false}')
+    sys.exit()
+(home / "started").touch()
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(30)
+    s.connect(str(home / "ready"))
+    if s.recv(1) == b'y':
+        (home / "saved").touch()
+        s.sendall(b's')
+"#,
+    );
+    let first = options.clone();
+    let task = tokio::spawn(async move {
+        if control {
+            let result =
+                probe_control_initialize_and_usage(&first, true, PROBE_TIMEOUT, None).await;
+            assert!(matches!(result.usage, Some(Err(UsageProbeError::TimedOut))));
+        } else {
+            let result = probe_with_usage(&first, &ProviderInstanceId::new("claudeAgent")).await;
+            assert_eq!(result.probe.auth.status, ServerProviderAuthStatus::Unknown);
+            assert_eq!(result.probe.status, ServerProviderState::Warning);
+            assert!(matches!(result.usage, ProbeUsageUpdate::Unchanged));
+            assert!(result.model_routes.is_none());
+        }
+    });
+    let (mut signal, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Start another check while the original caller is still waiting.
+    let concurrent = run_output_with_timeout(&options, STATUS, Duration::from_millis(250)).await;
+    tokio::time::pause();
+    if cancel {
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    } else {
+        tokio::time::advance(PROBE_TIMEOUT + Duration::from_secs(2)).await;
+        task.await.unwrap();
+    }
+    tokio::time::resume();
+
+    // A second caller must exhaust its budget without running another status child.
+    let blocked = run_output_with_timeout(&options, STATUS, Duration::from_millis(250)).await;
+    let release = signal.write_all(b"y").await;
+    assert!(concurrent.unwrap_err().contains("timed out"));
+    assert!(blocked.unwrap_err().contains("timed out"));
+    release.unwrap();
+    assert_eq!(signal.read_u8().await.unwrap(), b's');
+    let (_, stdout) = run(&options, STATUS).await.unwrap();
+    assert_eq!(
+        parse_auth_status(&stdout).status,
+        ServerProviderAuthStatus::Authenticated
+    );
+}
+
+#[tokio::test]
+async fn status_timeout_keeps_rotation_exclusive() {
+    rotation(false, false).await;
+}
+
+#[tokio::test]
+async fn cancelled_status_keeps_rotation_exclusive() {
+    rotation(false, true).await;
+}
+
+#[tokio::test]
+async fn control_timeout_keeps_rotation_exclusive() {
+    rotation(true, false).await;
+}
+
+#[tokio::test]
+async fn cancelled_control_keeps_rotation_exclusive() {
+    rotation(true, true).await;
+}

@@ -244,3 +244,26 @@ async fn probe_distinguishes_broken_cli_shim_from_missing_binary() {
     assert_eq!(missing_result.status, ServerProviderState::Error);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restore_config_reaches_cli_and_preserves_explicit_values() {
+    const KEY: &str = "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
+    let home = tempfile::tempdir().unwrap();
+    let mut options = LaunchOptions {
+        binary: home.path().join("claude"),
+        ..Default::default()
+    };
+    install_fake_cli(
+        &options.binary,
+        r#"#!/bin/sh
+printf '%s' "${CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP-unset}"
+"#,
+    );
+    for value in [Some("0"), Some(""), None] {
+        options.env = value.map(|v| (KEY.into(), v.into())).into_iter().collect();
+        let (_, stdout) = run(&options, &["--version"]).await.unwrap();
+        let inherited = std::env::var(KEY).ok();
+        assert_eq!(stdout, value.or(inherited.as_deref()).unwrap_or("1"));
+    }
+}

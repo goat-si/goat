@@ -114,6 +114,23 @@ pub(super) async fn run_output_detailed(
     if args == ["--version"] {
         goat2_engine_api::cli::scrub_probe_credentials(&mut launch.env_set, &mut launch.env_remove);
     }
+    let timed_out = || {
+        ProbeRunError::TimedOut(format!(
+            "{} {} timed out",
+            options.binary.display(),
+            args.join(" ")
+        ))
+    };
+    let deadline = tokio::time::Instant::now() + timeout;
+    let permit = if args == ["auth", "status"] {
+        Some(
+            rotation::acquire(options, deadline)
+                .await
+                .ok_or_else(timed_out)?,
+        )
+    } else {
+        None
+    };
     let mut child = crate::process::ChildProcess::spawn(&launch).map_err(|error| {
         let msg = error.to_string();
         match error.kind() {
@@ -122,37 +139,51 @@ pub(super) async fn run_output_detailed(
             _ => ProbeRunError::SpawnFailed(msg),
         }
     })?;
-    // Close stdin immediately so a child reading stdin sees EOF (matching Stdio::null).
-    drop(child.take_stdin());
-    let stdout_pipe = child.take_stdout();
-    let mut stderr_closed = child.stderr_closed();
 
-    let read_and_wait = async {
-        let stdout = read_bounded_stdout(stdout_pipe, MAX_PROBE_OUTPUT_BYTES).await;
-        let status = child.wait().await;
-        (stdout, status)
-    };
-
-    match tokio::time::timeout(timeout, read_and_wait).await {
-        Ok((stdout, status)) => {
-            child.terminate_group().await;
-            let _ = tokio::time::timeout(
-                Duration::from_millis(250),
-                stderr_closed.wait_for(|closed| *closed),
-            )
-            .await;
-            let stderr = child.stderr_tail();
-            Ok((status.is_some_and(|s| s.success()), stdout, stderr))
-        }
+    if let Some(permit) = permit {
+        // Dropping the join handle detaches the worker. It retains the permit
+        // and the pipes until the CLI has finished persisting any new login.
+        let worker = tokio::spawn(async move {
+            let _permit = permit;
+            let (stdout, status) = read_and_wait(&mut child).await;
+            finish_output(child, stdout, status).await
+        });
+        return tokio::time::timeout_at(deadline, worker)
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|_| ProbeRunError::SpawnFailed("Claude status worker stopped".into()));
+    }
+    match tokio::time::timeout(timeout, read_and_wait(&mut child)).await {
+        Ok((stdout, status)) => Ok(finish_output(child, stdout, status).await),
         Err(_) => {
             child.terminate_group().await;
-            Err(ProbeRunError::TimedOut(format!(
-                "{} {} timed out",
-                options.binary.display(),
-                args.join(" ")
-            )))
+            Err(timed_out())
         }
     }
+}
+
+async fn read_and_wait(
+    child: &mut crate::process::ChildProcess,
+) -> (String, Option<std::process::ExitStatus>) {
+    drop(child.take_stdin());
+    let stdout = read_bounded_stdout(child.take_stdout(), MAX_PROBE_OUTPUT_BYTES).await;
+    (stdout, child.wait().await)
+}
+
+async fn finish_output(
+    mut child: crate::process::ChildProcess,
+    stdout: String,
+    status: Option<std::process::ExitStatus>,
+) -> (bool, String, String) {
+    let mut stderr_closed = child.stderr_closed();
+    child.terminate_group().await;
+    let _ = tokio::time::timeout(
+        Duration::from_millis(250),
+        stderr_closed.wait_for(|closed| *closed),
+    )
+    .await;
+    let stderr = child.stderr_tail();
+    (status.is_some_and(|s| s.success()), stdout, stderr)
 }
 
 /// Runs `claude <args>` with the instance's environment; (success, stdout).

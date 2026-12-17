@@ -166,6 +166,23 @@ pub struct LaunchOptions {
     pub processes: Option<crate::process::orphans::ProcessRegistry>,
 }
 
+impl LaunchOptions {
+    /// Headless launches need explicit permission to recover a damaged config.
+    /// An inherited or instance setting (including an empty value) takes precedence.
+    pub(crate) fn cli_overrides(&self) -> Vec<(String, String)> {
+        const RESTORE: &str = "CLAUDE_CODE_RESTORE_CONFIG_FROM_BACKUP";
+        let mut env = self.env.clone();
+        if std::env::var_os(RESTORE).is_none()
+            && !env
+                .iter()
+                .any(|(name, _)| goat2_engine_api::process::env_name_matches(name, RESTORE))
+        {
+            env.push((RESTORE.into(), "1".into()));
+        }
+        env
+    }
+}
+
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
