@@ -22,7 +22,7 @@ pub mod device_dispatch {
 
 /// `extra_dispatch`: the router half (goat2-host-mcp) and the host half (goat2-host-mcp-dispatch).
 pub mod extra_dispatch {
-    pub use goat2_host_mcp::extra_dispatch::*;
+    pub use goat2_host_mcp::extra_dispatch::{dispatch, validate};
     pub use goat2_host_mcp_dispatch::mcp::extra_dispatch::*;
 
     // The two extra_dispatch tests that call the router on a whole host.
