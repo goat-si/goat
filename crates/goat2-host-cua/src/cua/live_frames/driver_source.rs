@@ -226,25 +226,26 @@ pub(super) fn classify_driver_reply(reply: &EnvelopeReply) -> RawCaptureOutcome 
     let reason = map_envelope_error_reason(&reply.envelope);
     // Diagnostic text can require a pixel wipe even on a permission failure. Only
     // an explicit privacy refusal may keep the owner's control lease.
-    if reason == PreviewFrameNoPicture::Private && !is_privacy_code(&capture_code(&reply.envelope))
-    {
-        return RawCaptureOutcome::PrivateAndRevoke;
+    if reason == PreviewFrameNoPicture::Private {
+        let mut codes = capture_codes(&reply.envelope).peekable();
+        if codes.peek().is_none() || !codes.all(|code| is_privacy_code(&code)) {
+            return RawCaptureOutcome::PrivateAndRevoke;
+        }
     }
     RawCaptureOutcome::Unavailable(reason)
 }
 
-fn capture_code(envelope: &Value) -> String {
-    envelope
-        .get("result")
-        .and_then(|r| r.get("structuredContent"))
-        .and_then(|s| {
-            s.get("code")
-                .or_else(|| s.get("screenshot_code"))
-                .or_else(|| s.get("refused"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("")
-        .to_ascii_lowercase()
+fn capture_codes(envelope: &Value) -> impl Iterator<Item = String> {
+    let s = &envelope["result"]["structuredContent"];
+    [
+        &s["refusal"]["code"],
+        &s["code"],
+        &s["screenshot_code"],
+        &s["refused"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(str::to_ascii_lowercase)
 }
 
 fn is_privacy_code(code: &str) -> bool {
@@ -260,7 +261,7 @@ fn is_privacy_code(code: &str) -> bool {
 }
 
 fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
-    let code = capture_code(envelope);
+    let codes: Vec<_> = capture_codes(envelope).collect();
     let detail = envelope
         .get("result")
         .and_then(|r| r.get("structuredContent"))
@@ -282,9 +283,9 @@ fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
         })
         .unwrap_or("")
         .to_ascii_lowercase();
-    let combined = format!("{code} {detail} {text}");
+    let combined = format!("{} {detail} {text}", codes.join(" "));
 
-    if is_privacy_code(&code)
+    if codes.iter().any(|code| is_privacy_code(code))
         || combined.contains("private")
         || combined.contains("protected")
         || combined.contains("display_mask")

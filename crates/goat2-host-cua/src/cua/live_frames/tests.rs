@@ -6,9 +6,9 @@ use tokio::sync::Notify;
 
 use super::driver_source::{RawCaptureOutcome, classify_driver_reply};
 use super::fake_source::FAKE_JPEG_A;
+use super::*;
 use crate::cua::driver::EnvelopeReply;
 use serde_json::json;
-use super::*;
 
 fn valid_jpeg_b64() -> String {
     base64::engine::general_purpose::STANDARD.encode(FAKE_JPEG_A)

@@ -551,30 +551,22 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Desktop app input timed out.",
             ));
         }
-        let is_err = reply
-            .envelope
-            .get("result")
-            .and_then(|r| r.get("isError"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if is_err {
-            // Never echo raw `structuredContent.message` back to clients (may contain key names or
-            // user input); map structured driver refusal codes to static host messages.
-            let code = reply
-                .envelope
-                .get("result")
-                .and_then(|r| r.get("structuredContent"))
-                .and_then(|s| s.get("code"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
+        // Use the same effect/status precedence and terminal signals as agent input.
+        // Only return static messages: driver diagnostics may contain the person's input.
+        if let Some(error) = driver_error(&reply.envelope, Some(tool), None) {
+            let outer = reply.envelope["result"]["structuredContent"]["code"].as_str();
+            let code = match (error.code, outer) {
+                ("stopped_by_person" | "screen_locked", _) => error.code,
+                (_, Some(stop @ ("aborted_by_user" | "emergency_stopped"))) => stop,
+                _ => driver_refusal_code(&reply.envelope).unwrap_or(error.code),
+            };
             return match code {
-                // The driver refused this input, not the owner's admission. Keep the
-                // lease (and the agent exclusion) without retrying or claiming success.
+                // Keep the lease and agent exclusion. Never retry rejected input.
                 "secure_input_active" | "private_mode" => Err(LiveViewControlError::new(
                     "private",
                     "The driver refused input on this protected surface.",
                 )),
-                "aborted_by_user" | "emergency_stopped" => {
+                "aborted_by_user" | "emergency_stopped" | "stopped_by_person" => {
                     engine.live_control_state.revoke_all();
                     Err(LiveViewControlError::new(
                         "stopped",
