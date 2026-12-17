@@ -319,9 +319,9 @@ function Goat2LiveViewScreen({
 
   const takeControlDisabled =
     liveView.busy || stopping || anotherViewerInControl || !canTakeControl || controlBlockedByReason;
-  // Opening an address takes the tab's lease on the host, so it follows Take control's rules.
+  // The host opens an address only for the viewer holding the tab's lease: shown to a phone that may take
+  // control, usable while it is in control (as Back, Forward and Reload are).
   const showAddressBar = surface === "browser" && canTakeControl;
-  const addressBarEnabled = !takeControlDisabled && !effectiveDesktopStopped;
 
   const canStop =
     surface === "browser"
@@ -634,12 +634,15 @@ function Goat2LiveViewScreen({
       <View className="gap-2 border-t border-border bg-card px-3 py-2.5">
         {showAddressBar ? (
           <LiveViewAddressBar
-            enabled={addressBarEnabled}
-            onOpen={(url) => {
-              setStoppedState(null);
-              setStopErrorState(null);
-              return liveView.navigate(url);
-            }}
+            key={`${environmentId}:${threadId}:${activeTabId ?? ""}`}
+            enabled={canInteract}
+            onOpen={(url) =>
+              liveView.navigate(url).then((result) => {
+                // The shown tab was gone: the host opened the address in a new one, so follow it.
+                if (result.openedTabId !== undefined) setSelectedTabId(result.openedTabId);
+                return result;
+              })
+            }
           />
         ) : null}
         {combinedErrorMessage !== null ? (

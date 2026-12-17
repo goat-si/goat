@@ -60,9 +60,41 @@ const harness = vi.hoisted(() => ({
   mainDefaultModelSelection: null as ServerSettings["goatBotModelSelection"],
   /** Set: the connected machines, resolved as the app does; unset: a claimed, connected Home. */
   machines: null as ReadonlyArray<GoatBotEnvironmentInput> | null,
+  /** Set: the phone reaches the Hub through this secondary with that Pool owner. */
+  hubOwner: null as { clusterId: string; nodeId: string; generation: string; rosterRevision: string } | null,
+  /** What state/hubBotModel answers for that owner (null: no route, or the Hub's models are not read yet). */
+  hubProviders: null as ServerProvider[] | null,
+  hubSeenOwner: undefined as unknown,
+  hubSnapshot: { owner: null as unknown, map: new Map() as ReadonlyMap<string, unknown> },
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: harness.alert } }));
+vi.mock("./mobilePoolOwner", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./mobilePoolOwner")>()),
+  localBotCommandsAllowed: () => harness.hubOwner === null,
+  subscribePoolOwners: () => () => {},
+  // A store snapshot is stable until it changes (useSyncExternalStore compares it).
+  poolOwnerSnapshot: () => {
+    if (harness.hubSnapshot.owner !== harness.hubOwner) {
+      harness.hubSnapshot = {
+        owner: harness.hubOwner,
+        map: new Map(harness.hubOwner === null ? [] : [[envId, { value: { owner: harness.hubOwner } }]]),
+      };
+    }
+    return harness.hubSnapshot.map;
+  },
+}));
+vi.mock("../../state/hubBotModel", () => ({
+  useHubBotModel: (_environmentId: unknown, owner: typeof harness.hubOwner) => {
+    harness.hubSeenOwner = owner;
+    if (!owner || harness.hubProviders === null) return null;
+    const { clusterId, nodeId, generation, rosterRevision } = owner;
+    return {
+      route: { hub: { nodeId, name: nodeId }, expectedPoolOwner: { clusterId, nodeId, generation, rosterRevision } },
+      providers: harness.hubProviders,
+    };
+  },
+}));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: unknown) => (atom === "updateBotPermission" ? harness.mayUpdateBot : false),
 }));
@@ -290,4 +322,70 @@ it("saves explicit effort on the inherited model only after selection", async ()
   const selection = { instanceId: codex, model: "luna", options: [{ id: "reasoningEffort", value: "high" }] };
   await act(async () => (menu as unknown as { selectSelection: (s: unknown) => void }).selectSelection(selection));
   expect(harness.updateBot).toHaveBeenCalledWith({ environmentId: envId, input: { botId: "main", defaultModelSelection: selection } });
+});
+
+const hubProviders: ServerProvider[] = [
+  {
+    ...allProviders[0]!,
+    models: [
+      { slug: "hub-only", name: "Hub Only Model", isCustom: false, isDefault: true, capabilities: null },
+      { slug: "hub-fast", name: "Hub Fast Model", isCustom: false, isDefault: false, capabilities: null },
+    ],
+  },
+];
+
+it("through a secondary, lists the Hub's own models and sends the change with the Pool owner it saw", async () => {
+  harness.canWrite = false;
+  harness.mayUpdateBot = false;
+  harness.supportsBotModelEdit = false;
+  harness.selection = null;
+  harness.mainDefaultModelSelection = { instanceId: codex, model: "hub-only" };
+  harness.updateBot.mockClear();
+  harness.updateSettings.mockClear();
+  harness.hubOwner = { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" };
+  harness.hubProviders = hubProviders;
+  try {
+    const menu = await renderMenu();
+    expect(harness.hubSeenOwner).toEqual(harness.hubOwner);
+    expect(menu.disabled).toBe(false);
+    expect(menu.label).toBe("Hub Only Model");
+    const ids = menu.items.map((item) => item.id);
+    expect(ids).toContain("codex:hub-only");
+    // The secondary's own providers are not offered: the bot runs on the Hub.
+    expect(ids.some((id) => id.startsWith("claudeAgent:"))).toBe(false);
+    expect(ids).not.toContain("automatic");
+    expect(ids).toContain("codex:hub-fast");
+    await act(async () => menu.select("codex:hub-fast"));
+    expect(harness.updateBot).toHaveBeenLastCalledWith({
+      environmentId: envId,
+      input: {
+        botId: "main",
+        defaultModelSelection: { instanceId: codex, model: "hub-fast" },
+        expectedPoolOwner: { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" },
+      },
+    });
+    expect(harness.updateSettings).not.toHaveBeenCalled();
+  } finally {
+    harness.hubOwner = null;
+    harness.hubProviders = null;
+  }
+});
+
+it("through a secondary, stays hidden until the host relays the change and the Hub's models are read", async () => {
+  harness.canWrite = true;
+  harness.mayUpdateBot = true;
+  harness.supportsBotModelEdit = true;
+  harness.mainDefaultModelSelection = { instanceId: codex, model: "luna" };
+  harness.updateBot.mockClear();
+  harness.updateSettings.mockClear();
+  harness.hubOwner = { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" };
+  // No route (older secondary, missing scope) or the Hub's models not read yet: no menu, nothing sent.
+  harness.hubProviders = null;
+  try {
+    expect(await renderMenuOrNull()).toBeNull();
+    expect(harness.updateBot).not.toHaveBeenCalled();
+    expect(harness.updateSettings).not.toHaveBeenCalled();
+  } finally {
+    harness.hubOwner = null;
+  }
 });

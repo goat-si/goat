@@ -1,4 +1,4 @@
-import { localBotCommandsAllowed } from "./mobilePoolOwner";
+import { localBotCommandsAllowed, poolOwnerSnapshot, subscribePoolOwners } from "./mobilePoolOwner";
 import { useAtomValue } from "@effect/atom-react";
 import {
   deriveGoatBotModelSettings,
@@ -16,11 +16,12 @@ import {
   type ServerSettingsPatch,
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentServerConfig } from "../../state/entities";
+import { useHubBotModel } from "../../state/hubBotModel";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -64,21 +65,26 @@ export function useMobileGoatBotModel(
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (environmentId === null || !config || !localBotCommandsAllowed(environmentId)) return null;
+  // Through a secondary the bot answers on the Hub: its models are the Hub's, and the change goes there.
+  const readings = useSyncExternalStore(subscribePoolOwners, poolOwnerSnapshot, poolOwnerSnapshot);
+  const viaHub = environmentId !== null && !localBotCommandsAllowed(environmentId);
+  const hub = useHubBotModel(environmentId, viaHub ? readings.get(environmentId)?.value?.owner : null);
+  if (environmentId === null || !config || (viaHub && (hub === null || !mainBot))) return null;
   const effectiveSettings =
-    supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
+    (supportsBotModelUpdate || hub !== null) && mainBot !== undefined && mainBot !== null
       ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
       : config.settings;
   const state = deriveGoatBotModelSettings({
     settings: effectiveSettings,
-    providers: config.providers,
-    hostProviderEnablement: config.environment?.capabilities?.hostProviderEnablement === true,
+    providers: hub?.providers ?? config.providers,
+    hostProviderEnablement: hub === null && config.environment?.capabilities?.hostProviderEnablement === true,
   });
-  const modelAllowed = (supportsBotModelUpdate ? mayUpdateBot : canWrite) && !saving;
+  const modelAllowed = (hub !== null || (supportsBotModelUpdate ? mayUpdateBot : canWrite)) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {
-    if (environmentId === null || saving || !localBotCommandsAllowed(environmentId)) return Promise.resolve(false);
-    if (isGoatBotModelOnlyPatch(patch) && supportsBotModelUpdate) {
-      if (!mayUpdateBot) return Promise.resolve(false);
+    if (environmentId === null || saving || (viaHub && hub === null)) return Promise.resolve(false);
+    if (viaHub && !isGoatBotModelOnlyPatch(patch)) return Promise.resolve(false);
+    if (isGoatBotModelOnlyPatch(patch) && (supportsBotModelUpdate || hub !== null)) {
+      if (hub === null && !mayUpdateBot) return Promise.resolve(false);
       if (patch.goatBotModelSelection == null) {
         setError("Clearing GOAT Bot's model back to Automatic is not supported on this host.");
         return Promise.resolve(false);
@@ -90,6 +96,7 @@ export function useMobileGoatBotModel(
         input: {
           botId: mainBot?.botId ?? BotId.make(MAIN_BOT_ID),
           defaultModelSelection: patch.goatBotModelSelection,
+          ...(hub !== null ? { expectedPoolOwner: hub.route.expectedPoolOwner } : {}),
         },
       })
         .then((result) => result._tag === "Success")
@@ -119,7 +126,7 @@ export function useMobileGoatBotModel(
     error,
     allowed: canWrite && !saving,
     modelAllowed,
-    supportsBotModelUpdate,
+    supportsBotModelUpdate: supportsBotModelUpdate || hub !== null,
     save,
   };
 }

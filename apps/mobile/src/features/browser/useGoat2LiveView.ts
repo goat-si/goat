@@ -64,6 +64,11 @@ interface ActiveLease {
   readonly tabId: string | null;
 }
 
+export interface Goat2LiveViewNavigateResult extends Goat2LiveViewActionResult {
+  /** Set when the host opened the address in a new tab (the shown one was gone). */
+  readonly openedTabId?: string;
+}
+
 export interface UseGoat2LiveViewResult {
   readonly frame: Goat2PreviewFrame | null;
   readonly unavailableReason: string | null;
@@ -82,7 +87,7 @@ export interface UseGoat2LiveViewResult {
    * Opens an already normalized http(s) URL in the browser tab. The host grants this phone the
    * tab's lease on success, so it is tracked and given back like a lease from takeControl.
    */
-  readonly navigate: (url: string) => Promise<Goat2LiveViewActionResult>;
+  readonly navigate: (url: string) => Promise<Goat2LiveViewNavigateResult>;
 }
 
 export function useGoat2LiveView(params: {
@@ -355,19 +360,7 @@ export function useGoat2LiveView(params: {
     });
   }, [canControl, controlKey]);
 
-  type ControlTarget = {
-    readonly environmentId: EnvironmentId;
-    readonly threadId: ThreadId;
-    readonly surface: Goat2LiveViewSurface;
-    readonly tabId: string | null;
-  };
-
-  // Take control and open-an-address both acquire the tab's lease, so they share one queue slot,
-  // the stale-grant release and the lease bookkeeping.
-  const acquireControl = (
-    request: (target: ControlTarget) => ReturnType<typeof takeCmd>,
-    failureMessage: string,
-  ): Promise<Goat2LiveViewActionResult> => {
+  const takeControl = (): Promise<Goat2LiveViewActionResult> => {
     if (!enabled || controlKey === null) {
       return Promise.resolve({ ok: false, errorMessage: "Live view is not active." });
     }
@@ -422,7 +415,14 @@ export function useGoat2LiveView(params: {
           return { ok: false };
         }
       }
-      const result = await request(target);
+      const result = await takeCmd({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          surface: target.surface,
+          ...(target.tabId !== null ? { tabId: target.tabId } : {}),
+        },
+      });
       const stale =
         targetEpochRef.current !== targetEpoch || controlEpochRef.current !== controlEpoch;
       if (AsyncResult.isSuccess(result)) {
@@ -488,7 +488,7 @@ export function useGoat2LiveView(params: {
         return { ok: true };
       }
       if (AsyncResult.isFailure(result)) {
-        const message = formatLiveViewActionError(result.cause, failureMessage);
+        const message = formatLiveViewActionError(result.cause, "Could not take control.");
         if (!stale) {
           setErrorState({ key: controlKey, message });
         }
@@ -502,7 +502,7 @@ export function useGoat2LiveView(params: {
         const message =
           error instanceof Error && error.message.trim().length > 0
             ? error.message.trim()
-            : failureMessage;
+            : "Could not take control.";
         resolveCleanup({ ok: false, errorMessage: message });
         return { ok: false, errorMessage: message };
       })
@@ -520,36 +520,34 @@ export function useGoat2LiveView(params: {
     return promise;
   };
 
-  const takeControl = (): Promise<Goat2LiveViewActionResult> =>
-    acquireControl(
-      (target) =>
-        takeCmd({
-          environmentId: target.environmentId,
-          input: {
-            threadId: target.threadId,
-            surface: target.surface,
-            ...(target.tabId !== null ? { tabId: target.tabId } : {}),
-          },
-        }),
-      "Could not take control.",
-    );
-
-  const navigate = (url: string): Promise<Goat2LiveViewActionResult> => {
-    if (surface !== "browser") {
-      return Promise.resolve({ ok: false, errorMessage: "Only a browser can open an address." });
+  // Opening an address needs the tab's lease (the screen offers it only while this phone is in
+  // control). It runs beside the control queue, like input, so a slow page never holds up Release;
+  // a reply for an earlier target is dropped. A fallback Open answers with a new tab and moves the
+  // lease there, so the lease this hook gives back follows it.
+  const navigate = async (url: string): Promise<Goat2LiveViewNavigateResult> => {
+    if (surface !== "browser" || !enabled || !canControl || controlKey === null) {
+      return { ok: false, errorMessage: "This device cannot open an address here." };
     }
-    return acquireControl(
-      (target) =>
-        navigateCmd({
-          environmentId: target.environmentId,
-          input: {
-            threadId: target.threadId,
-            ...(target.tabId !== null ? { tabId: target.tabId } : {}),
-            url,
-          },
-        }),
-      "Could not open this address.",
-    );
+    const epoch = targetEpochRef.current;
+    const result = await navigateCmd({
+      environmentId,
+      input: { threadId, ...(tabId !== null ? { tabId } : {}), url },
+    });
+    if (targetEpochRef.current !== epoch) return { ok: false };
+    if (AsyncResult.isFailure(result)) {
+      const message = formatLiveViewActionError(result.cause, "Could not open this address.");
+      setErrorState({ key: controlKey, message });
+      return { ok: false, errorMessage: message };
+    }
+    setErrorState({ key: controlKey, message: null });
+    const control = AsyncResult.isSuccess(result) ? result.value : null;
+    const openedTabId = control?.tabId ?? tabId;
+    const lease = activeLeaseRef.current;
+    if (lease?.epoch === epoch && openedTabId !== lease.tabId) {
+      activeLeaseRef.current = { ...lease, tabId: openedTabId };
+    }
+    if (control !== null && openedTabId === tabId) setControlState({ key: controlKey, control });
+    return { ok: true, ...(openedTabId !== null && openedTabId !== tabId ? { openedTabId } : {}) };
   };
 
   const releaseControl = (): Promise<Goat2LiveViewActionResult> => {

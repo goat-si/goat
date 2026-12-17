@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => ({
     releaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
     cancelAndReleaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
     sendInput: vi.fn(async () => {}),
-    navigate: vi.fn(async (_url: string) => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
+    navigate: vi.fn(async (_url: string) => ({ ok: true }) as { readonly ok: boolean; readonly openedTabId?: string }),
   },
 }));
 
@@ -245,6 +245,15 @@ function typeInto(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
+const controlling = {
+  threadId: "t-1",
+  surface: "browser",
+  tabId: "tab-1",
+  controller: "you",
+  canOperate: true,
+  generation: 1,
+};
+
 function renderLiveView(surface: "browser" | "desktop" = "browser") {
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -324,11 +333,12 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       releaseControl: vi.fn(async () => ({ ok: true })),
       cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
       sendInput: vi.fn(async () => {}),
-      navigate: vi.fn(async (_url: string) => ({ ok: true })),
+      navigate: vi.fn(async (_url: string) => ({ ok: true }) as { readonly ok: boolean; readonly openedTabId?: string }),
     };
   });
 
   it("opens a typed address in the live browser through navigate, adding https:// to a bare host", async () => {
+    mocks.liveView = { ...mocks.liveView, control: controlling };
     const view = renderLiveView();
     const address = view.address();
     expect(address).not.toBeNull();
@@ -357,6 +367,7 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
   });
 
   it("refuses javascript:, file: and other non-web addresses before anything reaches the host", async () => {
+    mocks.liveView = { ...mocks.liveView, control: controlling };
     const view = renderLiveView();
     for (const unsafe of [
       "javascript:alert(document.cookie)",
@@ -385,6 +396,30 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
     act(() => view.root.unmount());
   });
 
+  it("follows the new tab when the host opened the address there because the shown tab was gone", async () => {
+    mocks.owners = {
+      ...mocks.owners,
+      tabs: {
+        ...(mocks.owners?.tabs as Record<string, unknown>),
+        "tab-2": { type: "browser_tab_owner", threadId: "t-1", tabId: "tab-2", owner: "person", sequence: 2, generation: 1 },
+      },
+    };
+    mocks.liveView = {
+      ...mocks.liveView,
+      control: controlling,
+      navigate: vi.fn(async (_url: string) => ({ ok: true, openedTabId: "tab-2" })),
+    };
+    const view = renderLiveView();
+    expect(mocks.lastLiveViewParams?.tabId).toBe("tab-1");
+    act(() => typeInto(view.address()!, "example.com"));
+    await act(async () => {
+      view.go()?.click();
+    });
+    expect(mocks.liveView.navigate).toHaveBeenCalledWith("https://example.com/");
+    expect(mocks.lastLiveViewParams?.tabId).toBe("tab-2");
+    act(() => view.root.unmount());
+  });
+
   it("offers the address bar only to a phone that may steer this browser", () => {
     // Desktop live view has no address.
     let view = renderLiveView("desktop");
@@ -407,6 +442,15 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       loaded: true,
       capabilities: ["preview_frames", "browser_preview_frames", "live_view_control"],
     };
+
+    // Watching: shown, locked until this phone takes control (the host opens addresses only for the lease holder).
+    view = renderLiveView();
+    expect(view.address()?.disabled).toBe(true);
+    act(() => view.root.unmount());
+    mocks.liveView = { ...mocks.liveView, control: controlling };
+    view = renderLiveView();
+    expect(view.address()?.disabled).toBe(false);
+    act(() => view.root.unmount());
 
     // Another viewer holds the tab: shown, but locked.
     mocks.liveView = {

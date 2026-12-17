@@ -815,3 +815,37 @@ describe("updateGoat2Bot through a secondary (a phone paired to a machine that i
     })));
   });
 });
+
+describe("updateGoat2Bot through a secondary keeps the paired host's refusal", () => {
+  it("passes an older Hub's remote_outdated words through as the problem", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: (frame) =>
+          frame.type === "update_bot"
+            ? {
+                type: "command_result",
+                ok: false,
+                error: {
+                  code: "failed_precondition",
+                  reason: "remote_outdated",
+                  message: "Hub runs an older GOAT 2; update it to set up its bots and channels from this machine",
+                  retryable: false,
+                },
+              }
+            : undefined,
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const error = yield* Effect.flip(
+        updateGoat2Bot(wire, {
+          botId: BotId.make("main"),
+          defaultModelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-mini" },
+          expectedPoolOwner: { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" },
+        }),
+      );
+      expect(error).toMatchObject({
+        reason: "delivery_failed",
+        deliverableProblem: "Hub runs an older GOAT 2; update it to set up its bots and channels from this machine",
+      });
+    })));
+  });
+});

@@ -1098,7 +1098,17 @@ export function updateGoat2Bot(
         defaultModelSelection,
         machine: { nodeId, name: nodeId },
         expectedPoolOwner: { clusterId, nodeId, generation, rosterRevision },
-      });
+      }).pipe(
+        // Keep the paired host's words (an older Hub, the Hub offline, the Pool moved on) for the person.
+        Effect.mapError((error) => {
+          if (!(error instanceof Goat2CommandError) || error.code === "permission_denied") return error;
+          const problem = clampDeliverableProblem(error.message);
+          return new ChannelGatewayError({
+            reason: "delivery_failed",
+            ...(problem !== undefined ? { deliverableProblem: problem } : {}),
+          });
+        }),
+      );
       const bot = value?.bot;
       if (!bot) {
         return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));

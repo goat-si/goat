@@ -36,13 +36,16 @@ Baseline `origin/goat2` c4cd423907 (2026-12-17).
 ## Decisions
 
 - Address bar: `LiveViewAddressBar.tsx` at the top of the live view's bottom panel (thumb reach, rises with
-  the keyboard), rendered only for a browser view this phone may take control of and disabled while Take
-  control is (another viewer, stop, blocked view). It starts empty: the live view never shows the page's own
-  URL or title. `parseLiveViewAddress` uses `normalizePreviewUrl` (https:// for a bare host, http:// for
-  loopback, only http and https) and the host's 8192-character bound. Host refusals show on the live view's
-  error line.
-- `useGoat2LiveView.navigate` shares `takeControl`'s queue slot, stale-grant release and lease bookkeeping
-  (`acquireControl`), because a navigate can grant the lease.
+  the keyboard), shown to a phone that may take control of a browser view and usable while it is in control,
+  like Back, Forward and Reload: the host opens an address only for the viewer holding a ready lease
+  (`goat2-host-screen/src/screen/live_control/navigate.rs`; review round 1 P1). It starts empty: the live view
+  never shows the page's own URL or title, and it is keyed by tab so a draft never crosses tabs.
+  `parseLiveViewAddress` uses `normalizePreviewUrl` (https:// for a bare host, http:// for loopback, only
+  http and https) and the host's 8192-character bound. Host refusals show on the live view's error line.
+- `useGoat2LiveView.navigate` runs beside the control queue like input, so a slow page never holds up Release;
+  a reply for an earlier target is dropped, and a fallback Open's new tab is followed by the screen while the
+  tracked lease moves to it (review round 1 P2s). The hook's wire types and commands moved to
+  `liveViewCommands.ts` (re-exported) to stay under the mobile 1000-line ratchet.
 - Hub model change: `update_bot` gains optional `expectedPoolOwner` (contract regenerated). Only the phone
   path consumes it; anywhere else it is refused (`phone_roster::stray_expected_owner`, on the UI socket in
   `ws/connection.rs` and on the Hub's peer settings arm in `ws_remote/remote_settings.rs`), never accepted
@@ -76,10 +79,13 @@ Baseline `origin/goat2` c4cd423907 (2026-12-17).
 
 Recorded on the lane machine (Linux) on the PR head; commands and results are in the PR description.
 
+- Mobile header model picker (`apps/mobile/src/features/goat-bot/useMobileGoatBotModel.ts`, edit approved by the
+  coordinator; the goat-bot lane confirmed no edits there): through a secondary it uses `state/hubBotModel.ts`,
+  which requires the `hub_bot_model` phone capability and both scopes, lists the Hub's own providers read with
+  `get_machine_new_thread_options` naming the Hub (retried every 15 s after a failure), and saves with
+  `expectedPoolOwner`. client-runtime keeps the paired host's refusal words (an older Hub) as the problem.
+
 ## Open Gaps
 
-1. The GOAT Bot header model picker on mobile (`apps/mobile/src/features/goat-bot/useMobileGoatBotModel.ts`)
-   still hides itself when the phone reaches the Hub through a secondary; that folder belongs to another lane.
-   With this host slice and `updateGoat2Bot`'s Hub route, the picker needs: the Hub's providers through
-   `get_machine_new_thread_options` with `machine` (already allowed for phones), the `hub_bot_model` phone
-   capability, and `updateBot` with `expectedPoolOwner` from the route's owner.
+1. Release Hermes simulator screenshots of the live view address bar and the header picker through a secondary
+   (Linux lane machine, no Xcode): batched by the coordinator on a Mac.
