@@ -48,9 +48,9 @@ const prefs: Partial<UiState> = {
 };
 const kept = (state: UiState) => ({ railPrefs: state.railPrefs, railBots: state.railBots, pinned: state.pinned });
 
-function open(m: Modules, endpoint: DesktopHostEndpoint, account: string) {
+function open(m: Modules, endpoint: DesktopHostEndpoint, account: string, search = "") {
   m.identity.confirmHostAccount(httpOf(endpoint), account);
-  const host = m.provider.createHostFromLocation({ search: "", pathname: "/" } as Location)!;
+  const host = m.provider.createHostFromLocation({ search, pathname: "/" } as Location)!;
   const session = host.localSession!;
   const stop = session.subscribe(() => {});
   const client = () => session.getSnapshot().client;
@@ -97,6 +97,26 @@ describe("session UI store across host restarts and account boundaries", () => {
       expect(kept(after.store().get())).toEqual(prefs);
     } finally {
       after.close();
+    }
+  });
+
+  it("leaves another browser tab's owner on another host alone when this tab gets a signed-out answer", async () => {
+    const endpointA = run(4100, "tab-a-fixture");
+    const tabA = await renderer();
+    const a = open(tabA, endpointA, "owner", `?host=${endpointA.wsUrl}&token=${endpointA.token}`);
+    try {
+      a.store().set(prefs);
+      const generation = localStorage.getItem("goat2.session-generation.v1");
+      const scopeA = tabA.identity.hostUiScope(false, endpointA.wsUrl, endpointA.token);
+      expect(scopeA).not.toBeNull();
+      // A second tab opens host B, whose account answer is "signed out".
+      const tabB = await renderer();
+      tabB.identity.confirmHostAccount(httpOf(run(4200, "tab-b-fixture")), null);
+      expect(localStorage.getItem("goat2.session-generation.v1")).toBe(generation);
+      expect(tabA.identity.hostUiScope(false, endpointA.wsUrl, endpointA.token)).toBe(scopeA);
+      expect(kept(a.store().get())).toEqual(prefs);
+    } finally {
+      a.close();
     }
   });
 

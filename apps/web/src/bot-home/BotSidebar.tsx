@@ -324,8 +324,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           <div ref={measurePinnedGrid} role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={columns} data-pinned-count={pinnedCount} {...dropOnTiles()}
             style={{ display: "flex", flexWrap: "wrap", gap: PINNED_GAP_PX, justifyContent: "center", paddingTop: 2,
               ["--bh-tile-min" as string]: PINNED_TILE_MIN_PX + "px",
-              // Expanded, the tiles scroll inside about three rows, so Show less, the roster and the Connect Hub stay reachable.
-              ...(pinnedOpen ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
+              // Expanded (or listing every match while searching), the tiles scroll inside about three rows, so Show less,
+              // the roster and the Connect Hub stay reachable.
+              ...(pinnedOpen || isSearching ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
             {tiles.shown.map(tile)}
           </div>
           {tiles.hidden > 0 || pinnedOpen ? (

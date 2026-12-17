@@ -6,7 +6,6 @@ import type { BotRowData } from "../host/store.ts";
 export const PINNED_COLUMNS = 4;
 /** Rows of tiles shown before Show more (A3: a bounded grid). */
 export const PINNED_ROWS = 2;
-export const PINNED_CAP = PINNED_COLUMNS * PINNED_ROWS;
 /** A tile is never narrower than its 44 px face with the tile's border, padding and a little air. */
 export const PINNED_TILE_MIN_PX = 52;
 export const PINNED_GAP_PX = 4;

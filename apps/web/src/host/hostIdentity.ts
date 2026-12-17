@@ -8,8 +8,8 @@ const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
 let verified: { endpoint: string; account: string } | null = null;
 let blocked = false;
-/** This renderer already started a generation for "no owner", so repeated signed-out answers do not rotate again. */
-let signedOutFenced = false;
+/** Hosts this renderer already fenced after a signed-out answer, so repeated answers do not write again. */
+const fencedHosts = new Set<string>();
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -18,15 +18,36 @@ function notify() {
 
 export function confirmHostAccount(config: { baseUrl: string; token: string }, accountId: string | null) {
   const next = accountId && config.token ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]) } : null;
-  // A different owner (another account, or none) starts a new generation, and so does the first signed-out answer a
-  // fresh renderer gets: the person may have signed out while it was closed. The same account answering on a new
+  if (next === null && verified === null) fenceHostUi(config.baseUrl);
+  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
+  // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
-  const changed = next === null ? verified !== null || !signedOutFenced : verified !== null && verified.account !== next.account;
-  if (!changed && verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
+  const changed = verified !== null && verified.account !== next?.account;
   verified = next;
-  signedOutFenced = next === null;
   if (changed) rotate();
   notify();
+}
+
+/** Desktop windows share their app's one host (its port can change between starts); a ?host= page names its host. */
+function uiHostKey(desktop: boolean, httpOrigin: string): string {
+  return desktop ? "desktop" : httpOrigin;
+}
+
+const uiFenceKey = (host: string) => `goat2.ui-fence.v1.${digest([host])}`;
+
+/**
+ * A signed-out answer to a renderer with no verified owner (say, the first one after an app restart: the person may
+ * have signed out while it was closed) fences that host's UI scope, so signing in again starts from fresh UI state, as
+ * a new host credential used to ensure. Only that host's scope moves: the origin-wide generation, which other tabs'
+ * owners on other hosts depend on, is left alone.
+ */
+function fenceHostUi(baseUrl: string) {
+  try {
+    const host = uiHostKey(typeof window !== "undefined" && window.goat2Host !== undefined, new URL(baseUrl).origin);
+    if (fencedHosts.has(host)) return;
+    fencedHosts.add(host);
+    localStorage.setItem(uiFenceKey(host), crypto.randomUUID());
+  } catch { /* storage refused: nothing is kept for any owner then */ }
 }
 
 export function hostStorageScope(desktop: boolean, url: string | null, credential: string | null): string | null {
@@ -45,7 +66,8 @@ export function hostStorageScope(desktop: boolean, url: string | null, credentia
  * The owner scope of UI state (rail, pins, layout: main.tsx's UiStore). It needs the same verified owner as
  * hostStorageScope but leaves out the credential, which the host makes anew on every server start. A desktop window
  * only ever talks to its own app's host, which its app origin already names, so the host URL (its port) is left out
- * too; a ?host= page keeps one scope per host origin. Sign-out and account changes still rotate the generation.
+ * too; a ?host= page keeps one scope per host origin. Sign-out and account changes still rotate the generation, and a
+ * signed-out answer to a renderer with no owner yet moves that host's fence (fenceHostUi).
  */
 export function hostUiScope(desktop: boolean, url: string | null, credential: string | null): string | null {
   if (!verified || !hostStorageScope(desktop, url, credential) || !url) return null;
@@ -54,7 +76,8 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
     if (parsed.protocol === "wss:") parsed.protocol = "https:";
     if (parsed.protocol === "ws:") parsed.protocol = "http:";
     const generation = localStorage.getItem(generationKey) ?? "";
-    return digest(["goat2-ui-v3", location.origin, generation, verified.account, desktop, desktop ? null : parsed.origin]);
+    const fence = localStorage.getItem(uiFenceKey(uiHostKey(desktop, parsed.origin))) ?? "";
+    return digest(["goat2-ui-v3", location.origin, generation, fence, verified.account, desktop, desktop ? null : parsed.origin]);
   } catch { return null; }
 }
 
@@ -76,7 +99,6 @@ function rotate() {
 
 export function invalidateAccount() {
   verified = null;
-  signedOutFenced = true;
   rotate();
   notify();
 }
