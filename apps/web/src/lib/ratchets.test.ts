@@ -73,6 +73,7 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "core-imports-feature": [],
     "feature-imports-core-internal": [],
     "android-expoview-missing-layout": [],
+    "recessed-precision-web-invariants": [],
   };
 }
 

@@ -114,7 +114,7 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
                   {(openPrCount ?? 0) > 0 ? (
                     <span
                       data-thread-section-pr-count={openPrCount}
-                      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sidebar-accent/70 px-1 py-0.5 text-[11px] leading-none tabular-nums text-sidebar-muted-foreground"
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sidebar-accent/70 px-1 py-0.5 text-xs leading-none tabular-nums text-sidebar-muted-foreground"
                     >
                       <GitPullRequestArrowIcon aria-hidden="true" className="size-3 shrink-0" />
                       <span aria-hidden="true">{openPrCount}</span>

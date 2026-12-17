@@ -1,0 +1,79 @@
+# GOAT 2 Recessed Precision — Phase 18: Final Integration Gate, Permanent CI Ratchets, Live Verification & Frame-Time Benchmark
+
+## Goal
+
+Lock in permanent automated CI regression guards for the **GOAT 2 Recessed Precision** design system (`INV-01..INV-10`, 6 verified Light/Dark palettes) after all 16 implementation PRs (`#6234`, `#6241`, `#6246`, `#6247`, `#6248`, `#6249`, `#6255`, `#6257`, `#6260`, `#6267`, `#6268`, `#6276`, `#6277`, `#6278`, `#6281`, `#6283`) landed on `origin/goat2` (`b9258632b17`), resolve the final integration regressions surfaced by the unified audit, run a live production-bundle multi-scene verification and frame-time benchmark in Playwright Chromium, and sign off `DESIGN.md` §11.
+
+## Deliverables
+
+1. **Permanent CI Ratchet (`recessed-precision-web-invariants`, `max: 0`):**
+   - `scripts/lib/ratchet-recessed-precision.ts` + `scripts/lib/ratchet-recessed-precision.test.ts` wired into `scripts/lib/ratchets.ts`, `scripts/ratchets.json`, and `apps/web/src/lib/ratchets.test.ts`.
+   - Independently enumerates all production `apps/web/src/**/*.{ts,tsx,css}` via `git ls-files` (covering CSS and lifted TSX files skipped by `isBudgetedFile`, excluding tests, `.d.ts`, generated files, and static unmounted `apps/web/src/paper/parts/` snapshots).
+   - Enforces zero regressions across `INV-02` (side accent stripes), `INV-06` (unguarded `backdrop-blur` / inline `backdropFilter: blur(...)` / CSS `backdrop-filter: blur(...)` outside opt-in Liquid Glass selector blocks in `liquidGlass.css` and `popupPolish.css`), `INV-07` (`<12px` CSS `font-size`, Tailwind `text-[<12px]`, and positive inline `fontSize < 12`), `INV-09` (forbidden `solar.ghost`/`command`/`brain`/`rocket`/`stars` dot & bracket bindings in any `solar.generated` consumer), and `INV-10` (standing `will-change` in `ui/button.tsx` & `ui/dialog-styles.ts`, CSS `box-shadow`/`all` transitions, `ui/*.tsx` shadow transitions, and `timeline/rowVisibility.css` `content-visibility: auto`).
+
+2. **Unified `origin/goat2` (`b9258632b17`) Integration Fixes:**
+   - **INV-06 (Default Opaque Overlays):**
+     - `apps/web/src/components/settings/KeybindingsSettings.tsx`: replaced translucent `bg-background/75 backdrop-blur-xs` overlay with opaque `bg-popover` status card (`data-when-parse-error-mask`), removed hidden underlying visual-editor buttons while `parseError` is active, and disabled header `Condition`/`Group` actions so pointer/keyboard interactions cannot overwrite an invalid draft (regression test in `apps/web/src/ShortcutsSettingsScreen.test.tsx`; documented as an adapted delta in `docs/PROVENANCE.md`).
+     - `apps/web/src/preview/SpacesChip.tsx`: removed `backdrop-blur-sm`, replaced `bg-background/95` / `hover:bg-accent/80` with opaque `bg-popover` / `hover:bg-accent`, and raised status badge `text-[11px]` -> `text-xs`.
+   - **INV-10 (Zero CSS / UI `box-shadow` & `transition-all` Transitions):**
+     - Removed `box-shadow` transitions in `apps/web/src/bot-home/botHome.css`, `apps/web/src/bot-home/botSidebarHeader.css`, `apps/web/src/settings/routines/routines.css`, `apps/web/src/components/ui/{input-group.tsx,calendar.tsx,autocomplete.tsx,number-field.tsx,scroll-area.tsx}`, and replaced `transition-all` in `apps/web/src/components/chat/ComposerPrimaryActions.tsx` (updated `docs/PROVENANCE.md`).
+   - **INV-07 (Complete `<12px` Web Production Floor Cleanup):**
+     - Raised all remaining `<12px` web literals to `12px` / `text-xs` across `apps/web/src/mux/mux.css`, `components/sidebar/SidebarThreadHeader.tsx`, `composer/{V1ThreadComposer.tsx,ComposerAttachmentStrip.tsx,ComposerSuggestionGhost.tsx,ComposerQueuedMessages.tsx,ComposerStashControls.tsx,composerStatusSheet.ts}`, `threads/ContextUsageRing.tsx` (`lineHeight: "16px"`), `components/ui/tooltip.tsx`, `popout/ThreadPopoutRoute.tsx`, `app/Workspace.tsx`, `agents/AgentsVirtualList.tsx`, `components/chat/ThreadAutomationsPanel.tsx`, `orchestration/ThreadGroupSections.tsx`, `device/{DeviceSettingsScreen.tsx,RemoteDeviceView.tsx}`, `updates/{DesktopAppRow.tsx,UpdateEverythingRows.tsx}`, `cua/{ComputerUseApprovalDock.tsx,ComputerUseEscStopNotice.tsx,ComputerUseStatusPill.tsx}`, and `components/RootErrorBoundary.tsx`.
+   - Updated stale comment in `apps/web/src/lib/themePaletteColors.ts`.
+
+3. **Permanent Recessed Precision Regression Contract Suites:**
+   - `apps/web/src/__tests__/recessedPrecisionGate.test.ts` (Node unit suite, runs on `ci:web`): guards `INV-02`, `INV-06`, `INV-07`, `INV-09`, `INV-10`, and 6-palette Light/Dark WCAG 2.2 AA (`768 / 768` pairs `>= 4.5:1`, 1:1 deep-equal sync between web `themePaletteColors.ts` and `@goat2/client/theme-palettes`).
+   - `apps/web/src/__tests__/recessedPrecisionGate.browser.test.tsx` (Playwright Chromium browser suite, zero `performance.now()` or fixed-sleep timing assertions): verifies rendered `ThreadFrame` + overlays (`0` active `backdrop-filter`, `14px` left-only well corners, opaque `#FFFFFF` / `#363940`, Korean `--font-sans`, `>= 12px` computed font sizes), single-owner WAAPI bot face arbiter (`1` animating face across 3 simultaneous working faces, `0` via `setReducedMotion(true)`), and `LiveVoiceOrbCanvas` offscreen `IntersectionObserver` pause/resume gate.
+
+4. **Final `DESIGN.md` §11 Sign-Off:**
+   - Updated `DESIGN.md` status and §11 with all 16 merged PRs (`#6234`–`#6283`), Phase 18 permanent guards, live production measurements, and explicit `NOT RUN:` hardware boundaries.
+
+## Integrated Production Bundle Verification & Frame-Time Measurements
+
+Measured on the fresh production `@goat2/web` bundle (`pnpm --filter @goat2/web build`, served via `vite preview` in headless Playwright Chromium `1440×900 @2x` and `768×900` on macOS):
+
+### Scene Invariant Audit (`0` console errors, `0` page errors across all scenes)
+
+| Scene | Mode & Viewport | Active `backdrop-filter` | Bot Faces (Animating / Total) | Live Voice Orbs | Well Radii (TL/BL/TR/BR) | Horizontal Overflow |
+|---|---|---:|---:|---:|---|---:|
+| Bot Home (`/?fake=2R-1`) | Light `1440×900 @2x` | `0` | `1 / 10` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Bot Home (`/?fake=2R-1`) | Dark `1440×900 @2x` | `0` | `1 / 10` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Threads + Work-Log (`/?fake=v1-toolcalls`) | Light `1440×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Threads Runtime Mode Menu / Details (`/?fake=v1-toolcalls`) | Light `1440×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Threads + Model Picker & Effort (`/?fake=v1-toolcalls`) | Dark `1440×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Threads Narrow Desktop (`/?fake=v1-toolcalls`) | Light & Dark `768×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Active Live Voice Orb (`/?fake=v1-interrupted`, session triggered) | Dark `1440×900 @2x` | `0` | `1 / 1` | `1` (`paused: false`) | `14 / 14 / 0 / 0 px` | `0 px` |
+| Settings `Providers > Hooks` (collapsed + expanded, `/?fake=codex-hooks`) | Light & Dark `1440×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+| Settings `Appearance` (6 palettes, `/?fake=codex-hooks`) | Light & Dark `1440×900 @2x` | `0` | `1 / 1` | `0` | `14 / 14 / 0 / 0 px` | `0 px` |
+
+### Idle Activity & Active Scroll Frame-Time Measurements (Informational Measurements, Not Wall-Clock Unit Gates)
+
+- **Settled Idle rAF Activity (`2,000 ms` observation window after mount settle):**
+  - Bot Home (`/?fake=2R-1`, Light): **`0`** rAF scheduled / **`0`** executed
+  - Heavy Threads (`/?fake=many-threads`, Dark): **`0`** rAF scheduled / **`0`** executed
+  - Long Thread (`/?fake=v1-minimap`, Dark): **`0`** rAF scheduled / **`0`** executed
+
+- **Active Scroll Frame-Time (`120` rAF steps per run, headless Chromium locked 60Hz vsync):**
+
+| Surface | Mode | Scroll Travel | Samples | `p50` | `p95` | `p99` | `max` | `> 16.67 ms` (60Hz quant.) | Dropped (60Hz) | `> 8.33 ms` (60Hz vsync) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Thread Timeline (`/?fake=v1-minimap`) | Dark | `743 px` (`0 -> 249 px`) | `120` | `16.70 ms` | `16.70 ms` | `16.80 ms` | `16.80 ms` | `74` | `0` | `120` |
+| Thread Timeline (`/?fake=v1-minimap`) | Light | `498 px` (`0 -> 249 px`) | `120` | `16.70 ms` | `16.80 ms` | `16.80 ms` | `16.80 ms` | `73` | `0` | `120` |
+| 140-Thread Sidebar (`/?fake=many-threads`) | Dark | `5,438 px` (`0 -> 2,742 px`) | `120` | `16.70 ms` | `16.70 ms` | `16.80 ms` | `16.80 ms` | `77` | `0` | `120` |
+| Bot Chat Long Answer (`/?fake=bot-long-answer`) | Dark | `594 px` (`0 -> 199 px`) | `120` | `16.70 ms` | `16.80 ms` | `16.80 ms` | `16.80 ms` | `71` | `0` | `120` |
+
+> **Measurement Note:** Headless Chromium locks `requestAnimationFrame` to 60Hz (`16.67 ms` period) with `0.1 ms` timestamp quantization (`16.6–16.8 ms` per nominal frame), so `71–77 / 120` frames register `16.7–16.8 ms` (`> 16.67 ms`) and `120 / 120` exceed `8.33 ms` while `0` frames exceed `17.0 ms` and `0` 60Hz frames are dropped. Physical 120Hz hardware pacing is explicitly listed under `NOT RUN`.
+
+## A-Gate & C-Gate Reviews
+
+- **Base SHA:** `origin/goat2` `b9258632b17`
+- **Pre-Build Parallel Full-Access A-Gate (2026-12-18):**
+  - **Astra (`gpt-6.3-astra`, `high`, `full-access`):** `CHANGES_REQUESTED` (0 P0, P1 items all resolved: independent `git ls-files` CSS + lifted-TSX ratchet discovery, opt-in Liquid Glass selector scoping inside `popupPolish.css`/`liquidGlass.css`, disabling header `Condition`/`Group` + replacing interactive visual editor during `KeybindingsSettings.tsx` parse error with pointer/keyboard test, `ui/input-group.tsx` & `ui/calendar.tsx` shadow transitions, composer `<12px` badges, opaque `SpacesChip.tsx` hover, `setReducedMotion` + distinct face-root counting, active Live Voice Orb verification + `768px` viewport, settled idle rAF + real scroll travel + exceedance vs dropped-frame reporting).
+  - **Opus (`anthropic/claude-opus-5-5`, `high`, `full-access`):** `CHANGES_REQUESTED` (0 P0, 3 P1 + P2/P3 items all resolved: independent `git ls-files` discovery with CSS + lifted-TSX fixture tests, inline `backdropFilter` & `[backdrop-filter:blur(...)]` rules with `apps/web/src/paper/parts/` exclusion, complete `<12px` & `ui/*.tsx` shadow/`ComposerPrimaryActions.tsx` `transition-all` cleanup so `DESIGN.md` §11 is 100% true, multiline CSS declaration scanning, `solar["..."]` & `nodes.ts` INV-09 coverage, keeping `scripts/lib/ratchets.ts` `< 1000` lines, `docs/PROVENANCE.md` updates, `themePaletteColors.ts` comment sync, `ContextUsageRing.tsx` `16px` line height).
+- **Post-Build Parallel Full-Access C-Gate (2026-12-18):** Pending below (updated after C-Gate completes).
+
+## Verification Proofs
+
+*(Populated with fresh exact-head proofs after C-Gate.)*
+
+`NOT RUN:` Physical 120Hz ProMotion display frame-pacing benchmark (headless Chromium locks rAF to 60Hz), physical Android device verification, `cargo check` / `cargo test` (zero Rust files touched), `apps/mobile` Release Hermes iOS Simulator build (zero `apps/mobile` files touched), full repo-wide Vitest browser & Playwright E2E sweeps (covered by `ci:web` on PR).

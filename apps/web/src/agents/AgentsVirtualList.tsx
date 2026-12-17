@@ -247,7 +247,7 @@ export function AgentsVirtualList({ entries, providers, bot, activeKey, results,
                           : {})}
                       />
                       {agent.model && (
-                        <span className="max-w-28 truncate text-[11px] leading-3 text-muted-foreground/80">
+                        <span className="max-w-28 truncate text-xs leading-4 text-muted-foreground/80">
                           {agent.model}
                         </span>
                       )}

@@ -562,7 +562,7 @@ function DeviceSettingsControls({ projectTitles, source }: { readonly projectTit
                             {transportLabel ? (
                               <span
                                 data-physical-device-transport={device.transport ?? undefined}
-                                className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium leading-none text-muted-foreground"
+                                className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium leading-none text-muted-foreground"
                               >
                                 {transportLabel}
                               </span>

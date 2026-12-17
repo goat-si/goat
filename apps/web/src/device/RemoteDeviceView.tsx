@@ -330,7 +330,7 @@ function RemoteDeviceState(props: {
         <>
           {activeTarget ? (
             <div data-remote-device-live="" className="flex flex-col items-center gap-2 rounded-lg border border-border/60 bg-[var(--surface-code-well)] p-2.5">
-              <div className="flex w-full items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <div className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="truncate font-medium text-foreground">{activeDevice?.name ?? activeTarget.deviceId}</span>
                 {currentFrame?.secureScreen && currentFrame.reason !== "secure_state_unknown" ? (
                   <span role="status" data-remote-device-secure="" className="shrink-0 rounded-md bg-[var(--surface-bevel-inner)] px-2 py-1">
@@ -385,7 +385,7 @@ function RemoteDeviceState(props: {
                     type="button"
                     aria-label={btn.label}
                     onClick={() => sendInput({ type: "button", name: btn.name })}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-[var(--surface-bevel-inner)] px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-[var(--surface-row-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal-needs)]"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-[var(--surface-bevel-inner)] px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--surface-row-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--signal-needs)]"
                   >
                     <RelayButtonIcon name={btn.name} />
                     <span>{btn.label}</span>
@@ -393,7 +393,7 @@ function RemoteDeviceState(props: {
                 ))}
               </div>
               {inputError ? (
-                <p role="alert" className="w-full text-center text-[11px] text-destructive">
+                <p role="alert" className="w-full text-center text-xs text-destructive">
                   {inputError}
                 </p>
               ) : null}

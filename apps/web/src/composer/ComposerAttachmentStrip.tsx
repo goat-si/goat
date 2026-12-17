@@ -138,7 +138,7 @@ export function ComposerAttachmentStrip(props: {
                     ) : null}
                     {snapShotContext.windowTitle &&
                     snapShotContext.windowTitle.trim() !== snapShotLabel ? (
-                      <div className="truncate text-[9px] leading-3 text-white/75">
+                      <div className="truncate text-xs leading-3.5 text-white/75">
                         {snapShotContext.windowTitle.trim()}
                       </div>
                     ) : null}

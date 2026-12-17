@@ -41,7 +41,7 @@ export function ComposerSuggestionGhost(props: {
         tabIndex={-1}
         aria-label={t("composer.promptSuggestionAccept")}
         data-composer-suggestion-accept="true"
-        className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-[4px] border border-border px-1.5 font-sans text-[11px] leading-none text-muted-foreground"
+        className="pointer-events-auto inline-flex h-[18px] shrink-0 items-center rounded-[4px] border border-border px-1.5 font-sans text-xs leading-none text-muted-foreground"
         onMouseDown={(event) => event.preventDefault()}
         onClick={props.onAccept}
       >

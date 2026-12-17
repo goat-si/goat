@@ -61,7 +61,7 @@
   height: 32px;
   min-width: 0;
   padding: 0 8px;
-  transition: background-color 90ms ease-out, box-shadow 90ms ease-out, color 90ms ease-out;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
 .rt-sb-search:hover {

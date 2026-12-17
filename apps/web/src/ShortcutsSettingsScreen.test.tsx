@@ -382,4 +382,59 @@ describe("Settings › Shortcuts (KeybindingsSettingsPanel)", () => {
     await flushUi();
     expect(warning()?.getAttribute("aria-label")).toBe("Conflicts with Command Palette: Toggle.");
   });
+
+  it("disables visual Condition/Group actions and hides visual editor behind an opaque mask on invalid When expression", async () => {
+    const container = await renderShortcutsScreen();
+    const row = container.querySelector<HTMLElement>("#keybinding-sidebar\\.toggle")!;
+    act(() => {
+      row.querySelector<HTMLButtonElement>('button[aria-label^="Edit shortcut for"]')!.click();
+    });
+    await flushUi();
+
+    const whenTrigger = row.querySelector<HTMLButtonElement>('button[aria-label^="Edit when clause for"]');
+    expect(whenTrigger).not.toBeNull();
+    act(() => {
+      whenTrigger!.click();
+    });
+    await flushUi();
+
+    const exprInput = document.querySelector<HTMLInputElement>('input[aria-label="When expression"]');
+    expect(exprInput).not.toBeNull();
+    act(() => {
+      setNativeInputValue(exprInput!, "terminalFocus &&");
+    });
+    await flushUi();
+
+    const mask = document.querySelector<HTMLElement>("[data-when-parse-error-mask]");
+    expect(mask).not.toBeNull();
+    expect(mask?.className).toContain("bg-popover");
+    expect(mask?.className).not.toContain("backdrop-blur");
+
+    // Header Condition/Group buttons are disabled and cannot overwrite the invalid draft via click or keyboard.
+    const popup = mask!.closest<HTMLElement>('[data-slot="popover-popup"]')!;
+    const conditionBtns = [...popup.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (b) => b.textContent?.trim() === "Condition" || b.textContent?.trim() === "Group",
+    );
+    expect(conditionBtns.length).toBe(2);
+    for (const btn of conditionBtns) {
+      expect(btn.disabled).toBe(true);
+      act(() => {
+        btn.click();
+        btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      });
+    }
+    await flushUi();
+    expect(exprInput!.value).toBe("terminalFocus &&");
+
+    // Fixing the expression restores the visual editor and re-enables Condition/Group buttons.
+    act(() => {
+      setNativeInputValue(exprInput!, "terminalFocus");
+    });
+    await flushUi();
+    expect(document.querySelector("[data-when-parse-error-mask]")).toBeNull();
+    const restoredBtns = [...popup.querySelectorAll<HTMLButtonElement>("button")].filter(
+      (b) => b.textContent?.trim() === "Condition" || b.textContent?.trim() === "Group",
+    );
+    expect(restoredBtns.every((b) => !b.disabled)).toBe(true);
+  });
 });

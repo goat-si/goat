@@ -187,7 +187,7 @@ export const ComposerStashMenu = memo(function ComposerStashMenu(props: {
                   </ComposerBanner.Content>
                   <ComposerBanner.Actions>
                     {entry.largePastes.length > 0 ? (
-                      <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">
                         {t(entry.largePastes.length === 1 ? "composer.stashPasteOne" : "composer.stashPasteOther", { count: entry.largePastes.length })}
                       </span>
                     ) : null}

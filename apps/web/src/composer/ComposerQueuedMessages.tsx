@@ -231,7 +231,7 @@ export function ComposerQueuedMessages({
               {effectiveHeld ? (
                 <span
                   data-queue-held-badge=""
-                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border px-1.5 py-0 text-[10px] leading-4 font-medium text-muted-foreground"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border px-1.5 py-0 text-xs leading-4 font-medium text-muted-foreground"
                 >
                   {webT("composer.queued.heldBadge")}
                 </span>

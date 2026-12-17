@@ -332,7 +332,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
                 color: "var(--goat2-ink, #0D0D0D)",
                 fontFamily:
                   'var(--font-mono, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace)',
-                fontSize: 11,
+                fontSize: 12,
                 lineHeight: "16px",
                 margin: "8px 0 0",
                 maxHeight: 180,

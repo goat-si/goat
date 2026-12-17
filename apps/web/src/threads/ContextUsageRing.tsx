@@ -338,7 +338,7 @@ export function ContextUsageRing(props: {
           </div> : null}
           {showPreCompactFork ? (
             <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--goat2-border)" }}>
-              <div style={{ color: "var(--goat2-muted)", fontSize: 11, lineHeight: "15px", marginBottom: 6 }}>
+              <div style={{ color: "var(--goat2-muted)", fontSize: 12, lineHeight: "16px", marginBottom: 6 }}>
                 {t("contextUsage.preCompactHint", { threshold: Math.round(PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD * 100) })}
               </div>
               <button

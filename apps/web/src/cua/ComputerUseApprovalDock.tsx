@@ -283,8 +283,8 @@ export function ComputerUseApprovalDock({
             display: "inline-flex",
             alignItems: "center",
             gap: 6,
-            fontSize: 11,
-            lineHeight: "15px",
+            fontSize: 12,
+            lineHeight: "16px",
             color: "var(--goat2-faint, #8F8F8F)",
           }}
         >
@@ -372,7 +372,7 @@ export function ComputerUseApprovalReceipt({
         <span
           style={{
             color: "var(--goat2-faint, #8F8F8F)",
-            fontSize: 11,
+            fontSize: 12,
             fontVariantNumeric: "tabular-nums",
             flexShrink: 0,
           }}
