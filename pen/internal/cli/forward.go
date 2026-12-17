@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -26,7 +27,7 @@ import (
 // RunForward listens on 127.0.0.1:<localPort> and opens one session per connection to node:port, or, in the exact
 // form (--node and --noise), to port on exactly that node (contract "Exact dial and the ready line").
 func RunForward(args []string, stdout, stderr io.Writer) int {
-	return forwardCmd(context.Background(), args, stdout, stderr, func(local int) (net.Listener, error) {
+	return forwardCmd(context.Background(), args, os.Stdin, stdout, stderr, func(local int) (net.Listener, error) {
 		return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(local)))
 	})
 }
@@ -49,15 +50,29 @@ func (o *onceString) Set(s string) error {
 
 // forwardCmd is RunForward with its parent context and its listener (listen gets the local port) given. The stop
 // signals end the forward once it listens; before that they end the process as they always did.
-func forwardCmd(ctx context.Context, args []string, stdout, stderr io.Writer, listen func(local int) (net.Listener, error)) int {
+func forwardCmd(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, listen func(local int) (net.Listener, error)) int {
 	fs := newFlags("forward", stderr)
 	var nodeFlag, noiseFlag onceString
 	fs.Var(&nodeFlag, "node", "exact node id, with --noise: no name or prefix lookup")
 	fs.Var(&noiseFlag, "noise", "the Noise key the --node member must have in this machine's view")
+	stopOnEOF := fs.Bool("stop-on-stdin-eof", false, "stop once stdin ends (a program that starts the forward holds it open)")
 	node, noise := &nodeFlag.v, &noiseFlag.v
 	pos, err := parse(fs, args)
 	if err != nil {
 		return 2
+	}
+	// The parent holds stdin open while it wants the forward: its exit or crash closes it, and the forward stops (exit
+	// 0), also when that happens before it listens.
+	if *stopOnEOF {
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		go func() {
+			if stdin != nil {
+				_, _ = io.Copy(io.Discard, stdin)
+			}
+			stop()
+		}()
 	}
 	// Either flag, even given empty, asks for the exact form, which never falls back to a name lookup.
 	exact := flagPassed(fs, "node") || flagPassed(fs, "noise")
