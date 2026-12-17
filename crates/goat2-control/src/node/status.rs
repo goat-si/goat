@@ -127,15 +127,19 @@ impl ControlNode {
         let _ = self.raft.shutdown().await;
     }
 
-    /// Leader only: waits, at most `within`, until every member this leader heard from within the
-    /// answer window and that trails its log by at most [`SETTLE_MAX_GAP`] entries has the whole
-    /// log as of the call. A member counts as caught up only once its matched index reaches the
+    /// Leader only: waits, at most `within`, until every one of `peers` this leader heard from
+    /// within the answer window and that trails its log by at most [`SETTLE_MAX_GAP`] entries has
+    /// the whole log as of the call. A member counts as caught up only once its matched index reaches the
     /// leader's last log index, so for a moment after every commit a healthy learner looks
     /// offline; a leader that judges who is online right after its own write (#6215) waits here
     /// for those entries instead. A silent or far-behind member is not waited for. Returns whether
     /// every such member caught up (true on a follower, or with nothing to wait for).
-    pub async fn settle_followers(&self, within: std::time::Duration) -> bool {
-        let (raft, id) = (self.raft.clone(), self.id);
+    pub async fn settle_followers(
+        &self,
+        peers: &std::collections::BTreeSet<NodeId>,
+        within: std::time::Duration,
+    ) -> bool {
+        let (raft, id, peers) = (self.raft.clone(), self.id, peers.clone());
         // The heartbeat ages come from the node's own clock, as in [`Self::status`].
         let settle = async move {
             let m = raft.metrics().borrow_watched().clone();
@@ -153,7 +157,7 @@ impl ControlNode {
                 .replication
                 .iter()
                 .flat_map(|r| r.keys().copied())
-                .filter(|peer| *peer != id)
+                .filter(|peer| *peer != id && peers.contains(peer))
                 .filter(|peer| {
                     matched(&m, peer).is_some_and(|i| i < last && last - i <= SETTLE_MAX_GAP)
                         && m.heartbeat

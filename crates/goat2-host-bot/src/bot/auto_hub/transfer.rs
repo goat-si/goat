@@ -40,16 +40,30 @@ fn require(ok: bool, reason: &str) -> Outcome<()> {
 }
 
 /// A learner counts as online only once it has every entry the leader logged, so right after a
-/// write it looks offline for a moment. Before a write or a timer claim judges who is online
-/// (a solo or unprotected Hub, or the receivers of a reservation), the leader gives followers it
-/// just heard from, a few entries behind, up to two heartbeats to take them (#6215: a timer claim
-/// right after a bot write saw its healthy learner as offline and was refused).
-async fn settle(host: &Host) {
-    if let Some(node) = host.control_plane().node() {
-        let heartbeat = node.raft().config().heartbeat_interval;
-        node.settle_followers(std::time::Duration::from_millis(2 * heartbeat))
-            .await;
+/// write it looks offline for a moment (#6215: a timer claim right after a bot write saw its
+/// healthy learner as offline and was refused). On the leader, the Hub members this view counts
+/// offline get up to two heartbeats to take the entries they just missed; members heard long ago
+/// or far behind are not waited for ([ControlNode::settle_followers]). Callers settle once per
+/// write or claim, before any Hub admission lock, and only where `online` decides the outcome.
+/// Returns whether it waited, so the caller reads the record again.
+async fn settle(v: &View) -> bool {
+    if v.me != v.leader {
+        return false;
     }
+    let offline: BTreeSet<u64> = v
+        .members
+        .iter()
+        .filter(|m| **m != v.me && !v.online.contains(*m))
+        .filter_map(|m| v.hub.reservations.get(m).copied())
+        .collect();
+    if offline.is_empty() {
+        return false;
+    }
+    let heartbeat = v.node.raft().config().heartbeat_interval;
+    v.node
+        .settle_followers(&offline, std::time::Duration::from_millis(2 * heartbeat))
+        .await;
+    true
 }
 
 struct View {
@@ -236,6 +250,17 @@ pub(super) struct WriteGuard {
 }
 
 pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
+    // A local-owner reservation never reads `online`; every other one picks its receivers by it.
+    if let Ok(v) = View::read(host).await
+        && !local_owner(&v)
+    {
+        settle(&v).await;
+    }
+    begin_settled(host).await
+}
+
+/// [begin] for a caller that already settled ([claim_timers]).
+async fn begin_settled(host: &Host) -> Outcome<WriteGuard> {
     let g = gates(host)?;
     let producer = host.roster_writer()?;
     let writes = g.writes.clone();
@@ -258,7 +283,6 @@ pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
 
 async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     let _admission = g.admission.lock().await;
-    settle(host).await;
     let mut v = View::read(host).await?;
     // A first local command can arrive between Initialize and the coordinator's
     // first keeper pass. Only bootstrap a never-leased solo via the usual keeper.
@@ -374,10 +398,12 @@ pub(super) async fn claim_timers(
     let _producer = host.roster_writer()?;
     let g = gates(host)?;
     let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
-    settle(host).await;
-    let before = View::read(host).await?;
+    let mut before = View::read(host).await?;
+    if settle(&before).await {
+        before = View::read(host).await?;
+    }
     if solo(&before) || unprotected_alone(&before) {
-        let _writer = begin(host).await?;
+        let _writer = begin_settled(host).await?;
         let after = View::read(host).await?;
         require(
             (solo(&after) || unprotected_alone(&after))
