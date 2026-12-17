@@ -112,6 +112,12 @@ class ComposerImeTest {
   @Test
   fun skipsContentSizeBeforeLayoutAndReportsTrueMultilineLayoutHeight() {
     val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication()).apply {
+      // GoatComposerEditorView adds the editor with these params; TextView reads them when text
+      // changes after a layout pass, and a detached view without them throws there.
+      layoutParams = ViewGroup.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT,
+        ViewGroup.LayoutParams.MATCH_PARENT,
+      )
       textSize = 16f
       setText("line one")
     }

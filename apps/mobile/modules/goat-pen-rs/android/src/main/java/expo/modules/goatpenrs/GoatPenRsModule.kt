@@ -13,6 +13,17 @@ import expo.modules.goatthreadfeed.FeedReducerRegistry
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
+/** The events GoatPenRsModule itself sends; service groups add theirs through [GoatPenRsServiceGroups.events]. */
+internal val GOAT_PEN_RS_CORE_EVENTS = listOf(
+  "onTransportActivity",
+  "onCoreError",
+  "onPenSocketOpen",
+  "onPenSocketMessage",
+  "onPenSocketMessages",
+  "onPenSocketBinary",
+  "onPenSocketClose",
+)
+
 /**
  * Expo entrypoint of the Rust client core (PRD Part 12). One engine per attached Pen socket ([GoatClientCoreSockets]),
  * fed by the socket's reader thread through GoatNativeControls' NativeFrameIngress; every onTransportActivity event names the
@@ -110,15 +121,14 @@ class GoatPenRsModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("GoatPenRs")
-    Events(
-      "onTransportActivity",
-      "onCoreError",
-      "onPenSocketOpen",
-      "onPenSocketMessage",
-      "onPenSocketMessages",
-      "onPenSocketBinary",
-      "onPenSocketClose",
-    )
+    // One declaration for the module and every service group: on Android, Expo keeps only the last one.
+    Events(GoatPenRsServiceGroups.events(GOAT_PEN_RS_CORE_EVENTS))
+
+    // goat.mobile.pen_services.v1 groups, one class each (GoatPenRs<Group>.kt). Group lanes edit only their file.
+    pairingDefinition(this)
+    httpMediaDefinition(this)
+    sleepDefinition(this)
+    outboxDefinition(this)
 
     OnCreate {
       FeedReducerRegistry.register(GoatFeedReducerBridge::create)
@@ -312,4 +322,3 @@ class GoatPenRsModule : Module() {
     }
   }
 }
-

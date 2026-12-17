@@ -295,6 +295,17 @@ function uploadState() {
   ];
 }
 
+// Enqueue stores a stamped copy (pool owner, classification), and outbox delivery prepares the
+// message the outbox holds, so read that copy back instead of reusing the argument.
+async function enqueueAndReadBack(message: QueuedThreadMessage): Promise<QueuedThreadMessage> {
+  await enqueueThreadOutboxMessage(message);
+  const queued = flattenQueuedThreadMessages(
+    appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+  ).find((candidate) => candidate.messageId === message.messageId);
+  if (!queued) throw new Error("Queued message missing");
+  return queued;
+}
+
 it.each(["decode", "write"] as const)(
   "keeps an accepted upload ready when the draft %s fails",
   async (fault) => {
@@ -311,8 +322,8 @@ it.each(["decode", "write"] as const)(
 
     const message = queuedMessage();
     expect(message.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
-    await enqueueThreadOutboxMessage(message);
-    const prepared = await prepareQueuedMessageAttachments(message, true);
+    const queued = await enqueueAndReadBack(message);
+    const prepared = await prepareQueuedMessageAttachments(queued, true);
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") throw new Error("Outbox preparation abandoned");
     expect(prepared.prepared.pendingAttachmentIds).toEqual(["pending-1"]);
@@ -477,8 +488,8 @@ it("joins queued delivery to the in-flight draft upload and preserves its comman
   });
   const queue = worker();
   await started.promise;
-  const message = queuedMessage();
-  await enqueueThreadOutboxMessage(message);
+  const input = queuedMessage();
+  const message = await enqueueAndReadBack(input);
   const preparing = prepareQueuedMessageAttachments(message, true);
   release.resolve();
   await preparing;
@@ -486,7 +497,7 @@ it("joins queued delivery to the in-flight draft upload and preserves its comman
   const [persisted] = flattenQueuedThreadMessages(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   );
-  expect(persisted?.commandId).toBe(message.commandId);
+  expect(persisted?.commandId).toBe(input.commandId);
   expect(persisted?.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
   expect(native.transfer).toHaveBeenCalledTimes(1);
   if (!persisted) throw new Error("Queued message missing");

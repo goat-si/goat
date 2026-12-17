@@ -10,6 +10,7 @@
 //! and an agent's call needs a person's approval of that exact plan (control gate).
 
 mod machine_side;
+mod opencodex;
 mod stages;
 
 use std::collections::{BTreeSet, HashMap};
@@ -81,6 +82,35 @@ pub trait DecommissionHooks: Send + Sync {
     /// How long the machine waits for the hub to read its hand-off receipt before it leaves the mesh anyway.
     fn ack_wait(&self) -> Duration {
         Duration::from_secs(30)
+    }
+    /// The machine (device `device_id` on the pinned Pen node `pen_node_id`): one `opencodex_child_link` request over
+    /// Pen 2 (the OpenCodex cleanup before its teardown).
+    async fn opencodex_child_link(
+        &self,
+        host: &Host,
+        device_id: &str,
+        pen_node_id: &str,
+        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
+    ) -> goat2_host_ports::control::decommission_opencodex::ChildLinkAnswer {
+        opencodex::child_link_rpc(host, device_id, pen_node_id, request).await
+    }
+    /// The hub: its own OpenCodex Home links (`ocx link status --json`).
+    async fn opencodex_home_links(
+        &self,
+        host: &Host,
+    ) -> goat2_host_service::service::opencodex_home_links::HomeLinksRead {
+        host.fleet_updater().local_home_links().await
+    }
+    /// The hub: a plain `ocx link revoke` of one of its own OpenCodex Home links.
+    async fn opencodex_home_revoke(&self, host: &Host, link_id: &str) -> bool {
+        host.fleet_updater().local_home_link_revoke(link_id).await
+    }
+    /// The OpenCodex cleanup's budgets: the machine (status and detach together), then this hub's own OpenCodex.
+    fn opencodex_budgets(&self) -> (Duration, Duration) {
+        (
+            goat2_host_ports::control::decommission_opencodex::CHILD_BUDGET,
+            goat2_host_ports::control::decommission_opencodex::HOME_BUDGET,
+        )
     }
 }
 
@@ -491,6 +521,7 @@ async fn preview(
         };
         pending(&mut rec, Stage::PoweroffHook, update);
     }
+    opencodex::preview(host, &mut rec).await;
     rec.state = State::Planned;
     rec
 }
@@ -529,16 +560,34 @@ pub async fn drive(host: &Host, node_id: &str) {
             return;
         };
         let now = now_ms();
+        // The one call that starts the OpenCodex cleanup stage for the first time marks, in the same record write, that
+        // an attempt began; only that call may look its targets up. Any later call (a retry, or a resume after a
+        // restart or a lost save) acts only on targets an attempt kept, else on nothing.
         let running = store.update(node_id, |r| {
             let r = r?;
             if r.state == State::Aborted {
                 return None;
             }
             let mut next = r.clone();
+            let mut first_cleanup = false;
             if next
                 .stage(stage)
                 .is_some_and(|s| s.status != Status::Waiting)
             {
+                if plan::opencodex_cleanup_stage(&next) == Some(stage)
+                    && let Some(receipt) = next
+                        .stages
+                        .iter_mut()
+                        .find(|s| s.stage == stage && s.attempts == 0)
+                {
+                    first_cleanup = true;
+                    receipt.data = Some(
+                        goat2_host_ports::control::decommission_opencodex::with_summary(
+                            receipt.data.take(),
+                            goat2_host_ports::control::decommission_opencodex::attempt_started(),
+                        ),
+                    );
+                }
                 plan::set_stage(
                     &mut next,
                     stage,
@@ -547,17 +596,23 @@ pub async fn drive(host: &Host, node_id: &str) {
                     now,
                 );
             }
-            Some((next, ()))
+            Some((next, first_cleanup))
         });
-        match running {
-            Ok(Some(())) => {}
+        let first_cleanup = match running {
+            Ok(Some(first)) => first,
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(node = %node_id, %e, "decommission record could not be saved; stopping");
                 return;
             }
-        }
-        let outcome = run_stage(host, &store.get(node_id).unwrap_or(rec), stage).await;
+        };
+        let outcome = run_stage(
+            host,
+            &store.get(node_id).unwrap_or(rec),
+            stage,
+            first_cleanup,
+        )
+        .await;
         let waiting = outcome.status == Status::Waiting;
         let stop = outcome.status != Status::Done;
         let mut aborted = false;

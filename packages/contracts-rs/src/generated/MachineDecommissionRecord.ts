@@ -20,6 +20,12 @@ penNodeId?: string, options: MachineDecommissionOptions, state: MachineDecommiss
  */
 stages: Array<MachineDecommissionStageReceipt>, dryRun: boolean,
 /**
+ * The plan retires the machine (uninstall, leave the mesh or forget it), so before the machine is torn down or
+ * leaves, the hub detaches its OpenCodex Child link (when this hub attached it) and revokes the OpenCodex Home links
+ * GOAT recorded for it. Absent on a record written before that step existed: such a record never runs it.
+ */
+opencodexCleanup?: boolean,
+/**
  * The machine's active runs at the last check.
  */
 activeRuns?: number,

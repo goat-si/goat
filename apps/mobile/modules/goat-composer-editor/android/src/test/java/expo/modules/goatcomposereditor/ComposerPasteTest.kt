@@ -343,13 +343,16 @@ class ComposerPasteTest {
 
     val lines24 = (1..24).joinToString("\n") { "l$it" } + "\n"
     clipboard.setPrimaryClip(ClipData.newPlainText("lines24", lines24))
-    assertFalse(editor.onTextContextMenuItem(android.R.id.paste))
+    // Under both thresholds the paste is not intercepted; EditText pastes it natively.
+    assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
     assertEquals(null, intercepted)
+    assertEquals(lines24, editor.text.toString())
 
     val lines25 = (1..25).joinToString("\n") { "l$it" }
     clipboard.setPrimaryClip(ClipData.newPlainText("lines25", lines25))
     assertTrue(editor.onTextContextMenuItem(android.R.id.paste))
     assertEquals(lines25, intercepted)
+    assertEquals(lines24, editor.text.toString())
   }
 
   private class DropImageProvider : ContentProvider() {

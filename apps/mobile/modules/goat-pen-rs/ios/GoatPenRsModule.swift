@@ -113,15 +113,22 @@ public final class GoatPenRsModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPenRs")
-    Events(
+    // One declaration for the module and every service group (GoatPenRsServiceGroups.events).
+    Events(GoatPenRsServiceGroups.events(core: [
       "onTransportActivity",
       "onCoreError",
       "onPenSocketOpen",
       "onPenSocketMessage",
       "onPenSocketMessages",
       "onPenSocketBinary",
-      "onPenSocketClose"
-    )
+      "onPenSocketClose",
+    ]))
+
+    // goat.mobile.pen_services.v1 groups, one class each (GoatPenRs+<Group>.swift). Group lanes edit only their file.
+    pairingDefinition()
+    httpMediaDefinition()
+    sleepDefinition()
+    outboxDefinition()
 
     OnCreate {
       self.events.module = self

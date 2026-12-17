@@ -58,8 +58,18 @@ pub(super) async fn run_stage(
     host: &Host,
     rec: &MachineDecommissionRecord,
     stage: Stage,
+    first_cleanup: bool,
 ) -> Outcome {
-    match stage {
+    // A retiring plan first detaches the machine's OpenCodex Child link and revokes this hub's recorded Home links to
+    // it, before the machine is asked to tear itself down or leave, or is forgotten. Best effort: it never stops the
+    // stage, and its summary (with the targets it froze) is kept in the stage's data whatever the stage's outcome.
+    let opencodex = match plan::opencodex_cleanup_stage(rec) {
+        Some(first) if first == stage => {
+            Some(super::opencodex::cleanup(host, rec, stage, first_cleanup).await)
+        }
+        _ => None,
+    };
+    let mut outcome = match stage {
         Stage::Drain => stage_drain(host, rec).await,
         Stage::WaitRuns => stage_wait_runs(host, rec).await,
         Stage::UninstallWipe => {
@@ -68,7 +78,16 @@ pub(super) async fn run_stage(
         Stage::PenLeave => stage_pen_leave(host, rec).await,
         Stage::FleetForget => stage_fleet_forget(host, rec).await,
         Stage::PoweroffHook => stage_poweroff(host, rec).await,
+    };
+    if let Some(summary) = opencodex {
+        outcome.update.data = Some(
+            goat2_host_ports::control::decommission_opencodex::with_summary(
+                outcome.update.data.take(),
+                summary,
+            ),
+        );
     }
+    outcome
 }
 
 pub(super) async fn stage_drain(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {

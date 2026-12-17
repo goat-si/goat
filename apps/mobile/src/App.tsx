@@ -96,6 +96,7 @@ import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { installMobilePerfHarness } from "./perf/perfHarness";
 import { claimPenDirectHintOwner, type PenDirectHintNative } from "./connection/penDirectAddrs";
 import { penTransportLaunch } from "./connection/penTransportSwitch";
+import { penServicesLaunch, type PenServicesNative } from "./lib/penServicesSwitch";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -110,6 +111,12 @@ void hydrateWorkspaceSelections();
 installMobilePerfHarness();
 // Resolve machine-socket crash recovery before the first connection.
 penTransportLaunch();
+// Decide each Pen service group's backend (Go or Rust) and resolve its crash recovery once per JS runtime.
+penServicesLaunch({
+  isForeground: () => AppState.currentState === "active",
+  subscribeAppState: (listener) => AppState.addEventListener("change", listener),
+  native: () => requireOptionalNativeModule<PenServicesNative>("GoatPenRs"),
+});
 claimPenDirectHintOwner(() => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"), AppState.currentState === "active");
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
