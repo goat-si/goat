@@ -1,0 +1,154 @@
+# Mobile Go to Rust Phase 2 L2-B-wire: HTTP tunnel, pool, owner generations and media proxy behind GoatPenRs.HttpMedia
+
+## Goal
+Wire the L2-B-core Rust services (`crates/goat2-mobile-transport/src/svc/{http_pool,owner_gen,media_proxy}.rs`, see
+[2026-12-17-mobile-pen-l2b-core-svc.md](./2026-12-17-mobile-pen-l2b-core-svc.md)) through UniFFI into the
+`GoatPenRs.HttpMedia` class (Swift and Kotlin, `version() = 1`) and route the app's Pen HTTP calls
+(`apps/mobile/src/connection/penHttpTunnel.ts`: bulk `fetchToSink`, `upload`, the loopback media proxy, owner
+generations and eviction) through the `httpMedia` group of `apps/mobile/src/lib/penServicesSwitch.ts` (L2-S,
+[2026-12-17-mobile-pen-services-switch.md](./2026-12-17-mobile-pen-services-switch.md)). Default stays Go: nothing changes
+for users until the group is configured `rust`. With the group on `rust` and a binary at version 1, HTTP and media run
+without a Go call.
+
+Classification: C4 (new native surface, owner retirement of signed-out keys, persisted switch rules, secrets in transit).
+
+## Baseline & Audit Evidence
+Baseline `origin/goat2` 6c942b38b8 (L2-S #6253 and L2-B-core #6254 landed). Read at that commit:
+
+- JS call sites: every native HTTP call of the app is in `apps/mobile/src/connection/penHttpTunnel.ts` through
+  `Pen` (`@goat/mobile-pen-native`): `fetchToSink` (777, 1250), `upload` (825, 864), `registerMediaProxyRoute` and
+  `isMediaProxyAvailable` (1605-1611), `cancelOpen` (630, 657, 771), `penOwnerGeneration` (585),
+  `commitPenOwnerRetirement`/`sweepPenOwner` (346-350), `evictPenTunnelSessions` (396). No other app file calls them
+  (`rg` over `apps/mobile/src`).
+- Go native wrappers (`apps/mobile/modules/goat-pen/ios/GoatPenModule.swift:532-642`, Android `GoatPenModule.kt:530-600`):
+  per-request op registered by `requestId` (cancel), `file://` sink/source paths converted to paths, headers as JSON,
+  owner tag set right before the call, results `{status, headers, contentType, bytesWritten|body}`.
+- Rust core API: `HttpPool::{new, request, fetch_to_sink, upload, evict}`, `PoolDialer` + `DialFence` (contract: check
+  `is_canceled()` right before the network and right before the Noise confirmation; `svc/http_pool.rs:143-180`),
+  `OwnerRegistry::{generation, commit_retirement, tag, sweep}`, `MediaProxy::{start, register_route, unregister_route,
+  shutdown}` with `PoolUpstream`.
+- Rust dial: `pen/client.rs` `dial_session` (PathRace over direct and relay, Noise IK, `canceled_flag` read right before
+  `pending.confirm()` and after the confirmation write, `client.rs:1447-1488`), `splice_pen_stream` -> `PenIo`
+  (`AsyncRead + AsyncWrite`), `PenIdentity::from_phone_noise_key`. `pen_transport_ffi.rs` is the model for the FFI
+  rules (sync exports only, `catch_unwind`, no lock across a foreign callback, own lazy tokio runtime).
+- Direct hints: `PenDirectHintCache::{dial_token, shared_hints}` are public; the native hint provider is claimed by Rust or
+  Go at launch (`GoatPenRustHintProvider`).
+- Switch: `beginPenServiceOperation("httpMedia")` / `settlePenServiceOperation`; `version()` read only for groups configured
+  `rust`; a stale settle means the result must be dropped.
+- Native group files exist with `version() = 0` and are module extensions; Expo 58 `Class` supports
+  `StaticAsyncFunction` with a trailing `Promise` on both platforms (`ClassComponentBuilder.kt:387`,
+  `StaticFunctionDefinition.swift:16`, inherits `AsyncFunctionDefinition` `takesPromise`).
+
+## Plan
+
+### 1. Rust FFI: `crates/goat2-client-ffi/src/pen_http_media_ffi.rs` (+ `pen_http_media_ffi/dialer.rs` if over 1000 lines)
+One UniFFI object per process, `PenHttpMedia`, owning a lazy 2-worker tokio runtime (`goat-pen-http`), one
+`OwnerRegistry`, one `HttpPool` over the production dialer, and a `MediaProxy` started on first route.
+
+- Constructors `new(config)` and `new_with_direct_hint_cache(config, cache)`; `PenHttpMediaConfig { channel, pq_mode,
+  allow_loopback_direct, enforce_relay_allowlist }`.
+- Request methods take one JSON string and a one-shot completion, and return at once (no async UniFFI export):
+  `fetch_to_sink(request_json, completion)`, `upload(request_json, completion)`,
+  `register_media_proxy_route(request_json, completion)`. JSON shape = the Go options JS already builds (`requestId,
+  noiseKey, nodeId, noisePub, relays, direct?, service, timeoutMs, owner?, ownerGen?, method?, path, headers?,
+  sinkPath, maxBytes?, keepPartial?, appendOn206?, sourcePath?, bodyBase64?, bodyText?`). Rust parses it (`file://`
+  URIs percent-decoded to paths, headers object -> the pool's headers JSON), zeroizes the request text and the key.
+  A malformed request, a duplicate `requestId`, a refused owner tag or a shut-down service is a synchronous
+  `PenHttpMediaError` and the completion is never called; otherwise the completion is called exactly once, from a
+  runtime thread with no Rust lock held: `on_success(result_json)` (`{status, headers, contentType, bytesWritten}`,
+  `{status, headers, contentType, body}`, or `{url}`) or `on_failure(PenHttpFailure { kind, close_code, message })`
+  with kinds `invalid, retired, owner_busy, canceled, timeout, dial, http, too_large, io, resume, internal`.
+  `internal` = a panic caught in an export or a task, or a runtime that could not start; JS treats it as `fatal`.
+- `cancel(request_id) -> bool`, `unregister_media_proxy_route(url)`, `evict() -> u32` (pool eviction),
+  `owner_generation(name) -> u64`, `commit_owner_retirement(name) -> u64`, `sweep_owner(name, below) -> u32`,
+  `shutdown()`. All synchronous, no network wait.
+- Production `PoolDialer`: a bounded table (64 entries, least recently used dropped) from the pool key
+  (phone pub | node | node pub | service) to the latest dial context of a request (`PenIdentity` from the phone noise
+  key, relays, direct, timeout), refreshed by every request before it enters the pool. `dial` builds
+  `PenDialOptions` (`ask_refusal` and `offer_rekey` as `pen_transport_ffi`), reads cached hints when Rust owns the hint
+  store (`dial_token` + `shared_hints`, read only), runs `dial_session` with its own `Notify` + `canceled_flag`, and
+  returns `splice_pen_stream(link, session).0` as `Box<dyn PoolIo>`.
+- Owner fence at the confirmation without editing `pen/client.rs` (another lane owns it): every dial registers its
+  `(owner fence, canceled_flag, Notify)` in a dial table under one mutex and is refused there when
+  `fence.is_canceled()`; `commit_owner_retirement` takes the same mutex, sets the flag and notifies every registered
+  dial of that owner, then commits the registry's increment, then releases. So a dial reaching `client.rs`'s pre-confirm
+  flag check after the commit always sees it set; the pool's own fence closes anything that still slipped through.
+  Pool cancellation (eviction, sweep) reaches the flag through a watcher on `DialFence::canceled()`.
+- Request ops: one `Cancel` per `requestId` in an op table (removed on completion); the owner `OwnerTag` is taken
+  synchronously before spawning; the task is `catch_unwind`; `shutdown` cancels every op, shuts the proxy down and evicts.
+
+### 2. Bindings
+`lib.rs`: `mod pen_http_media_ffi; pub use pen_http_media_ffi::*;` (one line each, beside the other modules). Bindings are
+generated, never committed (`generate-bindings.sh`); `--check` must stay deterministic.
+
+### 3. Native group files (only `GoatPenRs+HttpMedia.swift`, `GoatPenRsHttpMedia.kt`)
+`rustVersion = 1`. A process-wide holder creates one `PenHttpMedia` lazily (channel from the bundle/package id like
+the module, hint cache when `PenDirectHintOwnership.shared.rustProvider` is the Rust provider). Static functions,
+pass-through only: `version()`, `fetchToSink(json, promise)`, `upload(json, promise)`,
+`registerMediaProxyRoute(json, promise)`, `unregisterMediaProxyRoute(url)`, `cancel(requestId)`, `evict()`,
+`ownerGeneration(name)`, `commitOwnerRetirement(name)`, `sweepOwner(name, below)`. A completion object resolves the
+promise with the result JSON or rejects with code `ERR_PEN_HTTP_<KIND>` and the message. No module or other group file
+is edited; no events.
+
+### 4. JS routing (`apps/mobile/src/connection/`)
+- New `penHttpMediaRust.ts`: the `GoatPenRs.HttpMedia` facade with the same method names `penHttpTunnel.ts` uses on
+  `Pen` (`fetchToSink`, `upload`, `registerMediaProxyRoute`, `isMediaProxyAvailable`, `cancelOpen`,
+  `penOwnerApisAvailable`, `penOwnerGeneration`, `commitPenOwnerRetirement`, `sweepPenOwner`,
+  `evictPenTunnelSessions`), JSON in, JSON out.
+- New `penHttpMediaBackend.ts`: `beginHttpMedia()` takes a ticket (`beginPenServiceOperation("httpMedia")`) and returns
+  the backend native for it (Rust facade only for `backend === "rust"`); `settleHttpMedia(ticket, result)`: a backend
+  success or a caller cancellation -> `ok`, a backend failure -> `error`, `ERR_PEN_HTTP_INTERNAL` or a missing Rust
+  function -> `fatal` (latches the group). Owner retirement and eviction fan out to Go and, when the binary has
+  `HttpMedia.version() >= 1`, to Rust (each backend has its own registry and pool; a launch may serve one group on
+  both backends: Rust in the foreground activation, Go in background).
+- `penHttpTunnel.ts`: the ticket is taken right before the first backend touch (the owner generation read for a
+  retirable key, else right before the request), the generation is read from that ticket's backend, and the request
+  goes to the same backend. N1: a settle that returns `stale` drops the result: a fetch throws
+  `PenHttpStreamEvictedError` (the existing once-only retry paths of `fetchPenToSink` and `fetchPenAssetToCache`
+  recompute the resume offset from the staging file), a media route registers again once on a new ticket, an upload
+  rejects with `PenServiceStaleError` (resending a body is not known to be safe, as today). Cached proxy URLs record
+  their backend; `resetPenHttpAfterResume` already forgets them.
+
+## Tests (failure first)
+- Rust `crates/goat2-client-ffi/tests/pen_http_media_ffi.rs` (unix), against a real `goat2-pen` relay and daemon
+  (`tests/pen_go_support`, `greet` made public) with a `goat2` service that runs PENSVC/1 and then HTTP/1.1 with Range:
+  fetch to sink (200, bytes), Range resume with `appendOn206` and the `.etag` sidecar, upload of bytes and of a file,
+  a media route played over loopback with Range (206) and a wrong token (403), owner retirement refusing an old
+  generation and its sweep cancelling a streaming fetch, `cancel(requestId)`, eviction, and a retirement committed while
+  a dial is held before its handshake by `GatedProxy` (the node sees zero deliveries). Unit tests in the module:
+  request parsing (`file://` decoding, refused shapes), exactly-once completion, panic -> `internal`, the dial table
+  bound, retirement flagging registered dials.
+- JS vitest `penHttpMediaBackend.test.ts` (+ `penHttpTunnel.test.ts` cases): Go default (Rust facade untouched);
+  Rust on (every HTTP, media and owner call reaches the Rust fake, the Go fake records zero calls); `version() = 0`
+  OTA fallback to Go; N1 stale fetch retried on Go, stale route re-registered, stale upload rejected; `fatal` latches
+  and the next call goes to Go; retirement and eviction reach both backends.
+- Kotlin: `GoatPenRsServiceGroupsTest` still passes with version 1; `:goat-pen-rs:compileDebugKotlin`.
+
+## Gates
+`cargo test --locked -p goat2-client-ffi`, `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets
+--locked -- -D warnings`, `cargo fmt --all -- --check`, `generate-bindings.sh --check`, `test-kotlin-ffi.sh`, Android arm64
+`:goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest`, mobile vitest, `pnpm --filter @goat/mobile typecheck`,
+`oxlint`, `check:ratchets`, `check-discipline`, `git diff --check`, `check-apple-deps.sh`. NOT RUN by design: Swift
+compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
+
+## Decisions
+- 2026-12-18 lead: relay legs keep v1 client sockets. `svc/tunnel_v2.rs` becomes reachable only when PathRace in
+  `pen/client.rs` carries relay sessions over it (open gap recorded by L2-B-core, owned by the lane that owns
+  `client.rs`); instantiating `Tunnels` here with no dial using it would be an unwired stub. Eviction therefore covers
+  the pool only, and every relay supports v1, so HTTP and media work fully on Rust without it.
+- 2026-12-18 lead: JSON across the FFI for requests and results keeps Swift and Kotlin pass-through and puts parsing in
+  tested Rust; same trust as the Go options map.
+- 2026-12-18 lead: one Rust service per process, like Go's `tunnelPool`; owner generations persist across JS reloads.
+
+## Active Branches/SHAs
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| (this lane's branch) | L2-B-wire lead | FFI, native HttpMedia, JS routing | see PR |
+
+## Verification Proofs
+(filled as gates run)
+
+## Open Gaps
+- `tunnel_v2` in PathRace (see Decisions).
+- Swift compile, iOS simulator and Hermes smoke of `GoatPenRs.HttpMedia` (coordinator QA).
+
