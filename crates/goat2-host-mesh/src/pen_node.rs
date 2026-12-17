@@ -885,7 +885,9 @@ fn connect_failure(node: &PenNode, e: ControlError) -> NodeAnswer {
     use goat2_mesh::pen::NodeError;
     match e {
         ControlError::NoNode(_) => NodeAnswer::Absent(e.to_string()),
-        ControlError::Node(NodeError::NoRecord(_)) if !node.socket_path().exists() => {
+        ControlError::Node(NodeError::NoRecord(_))
+            if matches!(node.socket_path().try_exists(), Ok(false)) =>
+        {
             NodeAnswer::Absent(e.to_string())
         }
         e => NodeAnswer::Unverified(e.to_string()),

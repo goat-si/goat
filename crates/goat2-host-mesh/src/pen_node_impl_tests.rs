@@ -259,6 +259,19 @@ mod socket {
                 ),
                 "{implementation:?}"
             );
+            // review r3 P3: a socket path whose metadata cannot be read (a symlink loop) is not proof of absence
+            drop(_l);
+            std::fs::remove_file(node.socket_path()).unwrap();
+            std::os::unix::fs::symlink(node.socket_path(), node.socket_path()).unwrap();
+            assert!(
+                matches!(
+                    probe_node(&node, implementation, T).await,
+                    NodeAnswer::Unverified(_)
+                ),
+                "{implementation:?}"
+            );
+            std::fs::remove_file(node.socket_path()).unwrap();
+            let _l = UnixListener::bind(node.socket_path()).unwrap();
             // a record of this channel and a socket nothing accepts on (the listener is gone): absent
             drop(_l);
             std::fs::write(dir.path().join("channel"), "release\n").unwrap();
