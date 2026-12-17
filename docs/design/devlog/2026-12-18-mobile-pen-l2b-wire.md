@@ -139,6 +139,55 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
 - 2026-12-18 lead: JSON across the FFI for requests and results keeps Swift and Kotlin pass-through and puts parsing in
   tested Rust; same trust as the Go options map.
 - 2026-12-18 lead: one Rust service per process, like Go's `tunnelPool`; owner generations persist across JS reloads.
+- 2026-12-18 Astra 6.3 plan review round 1: FAIL, 5 P1. Amendments (they replace the matching plan text above):
+  - P1 fence. The dial fence is one synchronous primitive shared with `pen/client.rs`: the dial's `canceled_flag`, which
+    `client.rs` reads right before `pending.confirm()` (and `bounded_dial` reads before the network). A dial registers
+    `(owner name, flag, notify)` in the dialer's live-dial table under its mutex and is refused there when
+    `DialFence::is_canceled()`; the owner name comes from the request's dial context (a phone key belongs to one owner:
+    retirable account keys are always tagged, self-paired keys never; a new sign-in stores a new key, so a new target).
+    `commit_owner_retirement` takes the same mutex, sets the flag and notifies every live dial of that owner, then commits
+    the registry increment, then releases: a flag read after the commit returns is always true, with no watcher in that
+    path. The watcher on `DialFence::canceled()` only carries pool cancellation (eviction, waiters gone), as Go's
+    `attempt.Cancel`. Test with the real stack: a WebSocket relay proxy holds the node's handshake answer (the first
+    binary relay-to-phone message) after the phone's first message went through, retirement commits with no sweep, the
+    answer is released; the proxy then sees zero phone-to-relay binary messages (no confirmation), the request fails and
+    the service saw no delivery. Unit test: `retire_owner` sets the flag before its commit closure runs.
+  - P1 contexts. No LRU: the dial table maps a target to weak references of dial contexts; strong references live in
+    each running request and in each media route (the route carries its context, so the proxy's own route LRU decides its
+    life, as Go keeps identity and node with each route, `media_proxy.go:324-369`). Core change in this lane's
+    `svc/media_proxy.rs`: `register_route_with_context` stores an opaque `Arc<dyn Any + Send + Sync>` with the route and
+    hands it to the upstream in `UpstreamRequest::context`; the FFI upstream pins it and refreshes the table before
+    `request_fresh`. Retirement purges the owner's table entries; its routes and requests go with the sweep. Tests: a route
+    plays after 65 unrelated targets; after retirement with no further traffic the table holds no entry of the owner.
+  - P1 N1. No await between the ticket and the dispatch on Rust: relays and the phone key are loaded first, the owner
+    generation read on Rust is synchronous (`HttpMedia.ownerGeneration`, a map read), and the request is submitted in the
+    same task turn. On Go the flow stays (async generation, epoch check after each await); Go tickets cannot go stale.
+    Reading the key before the Rust generation is safe because `retirePenOwnerMedia` raises the JS epoch synchronously
+    before any native commit, and the epoch is checked right before dispatch. Every ticket is settled exactly once.
+    Cached proxy URLs record the backend and activation they were made under; both cache reads
+    (`peekPenMediaStreamUrl`, `resolvePenMediaStreamUrl`) use an entry only when it matches the group's current
+    activation (`null` for Go), read through a new read-only `penServiceActivation(group)` export of the switch (no state
+    change). Replaced or stale registrations are never unregistered (the proxy dedups, so the newer route may share the URL).
+  - P1 cleanup. Rust cleanup never constructs the service or reads `version()` outside the switch: native `started()`
+    tells whether the process service exists; `commitOwnerRetirement`, `sweepOwner` and `evict` act only on an existing
+    service. `retirePenOwnerMedia` attempts Go and (when started) Rust independently, validates each generation, sweeps
+    each committed backend with its own generation, and rejects when any commit failed. Tests: unequal generations, one
+    failed commit, a Rust service that outlived a JS reload.
+  - P1 zero Go. On a Rust ticket the relay list comes from Rust's compiled channel list (`pen/wire.rs` `compiled_relays`,
+    native `HttpMedia.compiledRelays()`, sync, no service needed); the secret store loads without the Go module; the Go
+    module is loaded only for Go tickets and Go cleanup. Test: cold start through the public functions with the Go
+    module loader trapped (any Go load or call fails the test) for fetch, upload, media route, cancel and eviction; the
+    deliberate dual-backend retirement is asserted separately.
+  - P2 taken: failures carry the Go codes (`ERR_PEN_REFUSED` for 4401, `ERR_PEN_OVER_CAP` for 4430, close code kept in the
+    message); completions are owned by a terminal slot taken once, a foreign callback error or panic is caught and counted,
+    a completion dropped undelivered (shutdown, aborted task) delivers `canceled`; shutdown is idempotent and reentrant;
+    request structs have no `Debug`, serde errors are reduced to line and column, and a test proves no failure message or
+    `Debug` output carries the noise key, a header value, a route token or a body. JS tests cover a stale fetch whose sink
+    was completed or partly written (retry recomputes the resume offset from the staging file: exact bytes, ETag, Range),
+    and a stale upload that is not sent again.
+  - P2 open: LAN discovery candidates live in the Go module; the Rust HTTP dial uses the QR addresses, the Rust hint store
+    (when Rust owns it) and the relays. Same as the Rust WebSocket transport today.
+  - tunnel_v2 deferral accepted by the reviewer for this slice (explicit gap).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
