@@ -10,6 +10,8 @@ import {
   squashAtomCommandFailure,
 } from "@goat2/client-runtime/state/runtime";
 
+import { retirePenServicesForReload } from "../../lib/penServicesSwitch";
+
 export type AppUpdateCheckState =
   | "idle"
   | "checking"
@@ -268,6 +270,20 @@ async function performAppUpdateCheck(
 
 type AppUpdateInstallOutcome = "installed" | "flush-failed" | "restart-failed" | "deferred";
 
+/**
+ * Flush app writes, then retire the Rust Pen service activations so the reload neither counts as a crash nor drops a
+ * latch. Resolves to restore(), which every path that does not reload must call.
+ */
+async function flushBeforeReload(environment: AppUpdateEnvironment): Promise<() => void> {
+  await environment.flushPendingWrites();
+  const retirement = retirePenServicesForReload();
+  if (!retirement.durable) {
+    retirement.restore();
+    throw new Error("Could not save connection state.");
+  }
+  return retirement.restore;
+}
+
 /** Flush persistence and wait for backgrounding before restarting mounted native surfaces. */
 async function installAppUpdate(
   client: AppUpdateClient,
@@ -281,7 +297,7 @@ async function installAppUpdate(
   deferral.installInProgress = true;
   const setState = options.onStateChange ?? (() => {});
   setState("restarting");
-  const flushed = await settlePromise(() => environment.flushPendingWrites());
+  const flushed = await settlePromise(() => flushBeforeReload(environment));
   if (flushed._tag === "Failure") {
     reportUpdateFailure(
       flushed,
@@ -292,6 +308,7 @@ async function installAppUpdate(
     return "flush-failed";
   }
   if (!userRequested && manualRequested()) {
+    flushed.value();
     deferral.installInProgress = false;
     deferral.pendingInstall = true;
     setState("ready");
@@ -299,6 +316,7 @@ async function installAppUpdate(
   }
   const reloaded = await settlePromise(() => client.reloadAsync());
   if (reloaded._tag === "Failure") {
+    flushed.value();
     reportUpdateFailure(reloaded, "Downloaded, but could not restart the app.", options.onFailure);
     setState("idle");
     deferral.installInProgress = false;
@@ -364,11 +382,13 @@ async function applyDeferredAppUpdateInstall(
 ): Promise<void> {
   if (!deferral.pendingInstall || deferral.installInProgress) return;
   deferral.installInProgress = true;
-  const flushed = await settlePromise(() => environment.flushPendingWrites());
+  const flushed = await settlePromise(() => flushBeforeReload(environment));
   const safe = await settlePromise(() => environment.isSafeToRestartInBackground());
   if (flushed._tag === "Failure" || safe._tag !== "Success" || !safe.value) {
     if (flushed._tag === "Failure") {
       reportUpdateFailure(flushed, "Could not save pending state.", undefined);
+    } else {
+      flushed.value();
     }
     deferral.installInProgress = false;
     // Wait for a fresh background transition after failure to avoid same-session retry loops.
@@ -377,6 +397,7 @@ async function applyDeferredAppUpdateInstall(
   }
   const reloaded = await settlePromise(() => client.reloadAsync());
   if (reloaded._tag === "Failure") {
+    flushed.value();
     reportUpdateFailure(reloaded, "Downloaded, but could not restart the app.", undefined);
     deferral.installInProgress = false;
     deferral.pendingInstall = false;
