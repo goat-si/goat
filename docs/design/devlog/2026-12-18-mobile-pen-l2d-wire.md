@@ -295,3 +295,15 @@ Gates on the final tree:
   right before `send`); the regression revokes at every microtask from 0 to 20 after the lease and requires that no send
   starts after the revocation (red at 4 turns without the fix). Gates rerun green on the fix (vitest 264, typecheck,
   oxlint, ratchets, discipline, `git diff --check`); not reviewed again.
+- 2026-12-18 merge of `origin/goat2` at `4120706542` (L2-B #6272, L2-A #6273, L2-C #6271 landed), one merge commit. Conflicts kept
+  all four groups: `goat2-client-ffi/src/lib.rs` (http media, pairing, sleep and outbox modules), `Cargo.toml` (one
+  `zeroize` entry, its comment names the outbox) and `Cargo.lock` (`aes-gcm`, `base64` and `url`), `SmokeMain.swift` and
+  `generate-bindings.sh` (pairing, sleep and outbox smokes). `GoatPenRsModule` merged cleanly with all four group
+  definitions. The merged `freezeGuard.test.ts` now checks `StaticFunction`s, so the 17 synchronous `GoatPenRs.Outbox`
+  functions are recorded there with why they cannot stall the JS thread (bounded CPU, the measured worst cases above).
+  Gates on the merged tree: `cargo test --locked -p goat2-client-ffi` (every suite, including the four group suites) and
+  `-p goat2-mobile-transport`, clippy `-D warnings`, fmt, `generate-bindings.sh --check`, vitest (outbox, wrapper,
+  freezeGuard, switch, serviceGroups and the rest: 271), typecheck, oxlint, ratchets (`rust-file-lines-over-1000` 132 / 134),
+  discipline, `git diff --check`. The full mobile unit project ran 9273 passed and 1 failed:
+  `src/connection/roaming.integration.test.ts` "keeps background idle work bounded during repeated path notifications",
+  which fails the same way with the `origin/goat2` mobile tree (base failure, not this PR).
