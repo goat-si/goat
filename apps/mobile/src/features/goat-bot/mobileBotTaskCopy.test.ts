@@ -1,4 +1,9 @@
-import { goatBotRowTime, goatBotTaskWait, presentTaskStatus } from "@goat2/client-runtime/goatBot";
+import {
+  goatBotRowTime,
+  goatBotTaskWait,
+  presentTaskStatus,
+  taskAttemptLabel,
+} from "@goat2/client-runtime/goatBot";
 import type { ChannelTaskStatus } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,9 +11,11 @@ import { fallbackTranslate } from "../../i18n/safeGT";
 import { koreanGt, latinWords } from "./koreanGt.test-support";
 import {
   localizedMorePullRequests,
+  localizedPullRequestLink,
   localizedPullRequestName,
   localizedPullRequestState,
   localizedRowTime,
+  localizedTaskAttempt,
   localizedTaskAttention,
   localizedTaskStatus,
   localizedTaskStatusLabel,
@@ -142,5 +149,19 @@ describe("a bot task row's words", () => {
     expect(localizedMorePullRequests(1, fallbackTranslate)).toBe("1 more pull request");
     expect(localizedMorePullRequests(5, fallbackTranslate)).toBe("5 more pull requests");
     expect(latinWords(localizedMorePullRequests(5, koreanGt))).toEqual([]);
+  });
+
+  it("localizes a retried task's attempt and a card's pull request links", () => {
+    const attempt = taskAttemptLabel(3);
+    expect(attempt).toBe("Attempt 3");
+    expect(localizedTaskAttempt(attempt ?? "", fallbackTranslate)).toBe("Attempt 3");
+    expect(localizedTaskAttempt(attempt ?? "", koreanGt)).toBe("3번째 시도");
+    expect(localizedPullRequestLink("#42", koreanGt)).toBe("#42");
+    for (const detail of ["merged", "closed", "watching"]) {
+      const korean = localizedPullRequestLink(`#42 · ${detail}`, koreanGt);
+      expect(korean.startsWith("#42 · ")).toBe(true);
+      expect(latinWords(korean)).toEqual([]);
+    }
+    expect(localizedPullRequestLink("#42 · draft", koreanGt)).toBe("#42 · draft");
   });
 });

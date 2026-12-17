@@ -25,6 +25,7 @@ import {
 } from "./mobileBotPeekPresentation";
 import { MobileBotRemoteWork } from "./MobileBotRemoteWork";
 import { MobileBotSvgIcon, type MobileBotSvgIconName } from "./MobileBotSvgChips";
+import { localizedTaskAttempt } from "./mobileBotTaskCopy";
 import { mobileBotTaskStatus, type MobileTaskChips } from "./mobileBotTaskStatus";
 
 type ThreadSelection = { readonly environmentId: EnvironmentId; readonly id: ThreadId };
@@ -52,7 +53,8 @@ export function MobileBotPeek(props: {
   const label = useScaledTextRole("label");
   const { row } = entry;
   const first = entry.threads[0] ?? null;
-  const attempt = taskAttemptLabel(row.task.generation);
+  const attemptLabel = taskAttemptLabel(row.task.generation);
+  const attempt = attemptLabel === null ? null : localizedTaskAttempt(attemptLabel, gt);
   const status = mobileBotTaskStatus(row, props.chips, gt);
   const titleOf = (thread: { environmentId: EnvironmentId; threadId: ThreadId }) => {
     const coding = props.rows.find(

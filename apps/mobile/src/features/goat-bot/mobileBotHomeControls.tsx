@@ -1,6 +1,7 @@
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
+import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { MobileBotSvgIcon, type MobileBotSvgIconName } from "./MobileBotSvgChips";
 
 /** A section header's action: a 44pt (48dp) target whose words sit on the title's baseline. */
@@ -59,13 +60,13 @@ export function MobileBotSegmented<Value extends string>(props: {
             accessibilityRole="tab"
             accessibilityState={{ selected }}
             onPress={() => props.onSelect(option.value)}
-            className="min-h-[44px] flex-1 justify-center px-[3px] active:opacity-70 android:min-h-[48px]"
+            className="min-h-[44px] min-w-[56px] flex-1 justify-center px-[3px] active:opacity-70 android:min-h-[48px]"
           >
             <View
               className={
                 selected
-                  ? "h-[30px] flex-row items-center justify-center gap-1.5 rounded-full border-input-border bg-grouped-card px-3"
-                  : "h-[30px] flex-row items-center justify-center gap-1.5 rounded-full px-3"
+                  ? "min-h-[30px] flex-row items-center justify-center gap-1.5 rounded-full border-input-border bg-grouped-card px-3"
+                  : "min-h-[30px] flex-row items-center justify-center gap-1.5 rounded-full px-3"
               }
               style={selected ? { borderWidth: StyleSheet.hairlineWidth } : undefined}
             >
@@ -78,6 +79,8 @@ export function MobileBotSegmented<Value extends string>(props: {
               ) : null}
               <Text
                 numberOfLines={1}
+                // Chrome text stops growing at the app's chrome cap, so two segments still fit one row at large sizes.
+                maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE}
                 className={
                   selected
                     ? "text-sm font-medium text-foreground"
@@ -127,7 +130,9 @@ export function MobileBotSheetHeader<Tab extends string>(props: {
             onPress={props.onClose}
             className="min-h-[44px] min-w-[44px] justify-center android:min-h-[48px] android:min-w-[48px]"
           >
-            <Text className="text-foreground">{gt("Close")}</Text>
+            <Text maxFontSizeMultiplier={MOBILE_CHROME_MAX_FONT_SCALE} className="text-foreground">
+              {gt("Close")}
+            </Text>
           </Pressable>
         </View>
         <MobileBotSegmented

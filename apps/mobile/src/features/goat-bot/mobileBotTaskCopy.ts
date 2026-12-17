@@ -165,3 +165,25 @@ export function localizedPullRequestName(chip: GoatBotRowPullRequestChip, gt: Sa
 export function localizedMorePullRequests(count: number, gt: SafeGTFn): string {
   return gt("{count, plural, one {# more pull request} other {# more pull requests}}", { count });
 }
+
+/** "Attempt 2" once a person has retried a task (taskAttemptLabel's answer). */
+export function localizedTaskAttempt(label: string, gt: SafeGTFn): string {
+  const match = /^Attempt (\d+)$/.exec(label);
+  return match?.[1] === undefined ? label : gt("Attempt {count}", { count: Number(match[1]) });
+}
+
+/** A card's pull request link: "#42", or "#42 · merged", "#42 · closed", "#42 · watching". */
+export function localizedPullRequestLink(label: string, gt: SafeGTFn): string {
+  const [reference, detail] = label.split(" · ");
+  if (reference === undefined || detail === undefined) return label;
+  switch (detail) {
+    case "merged":
+      return `${reference} · ${gt("Merged")}`;
+    case "closed":
+      return `${reference} · ${gt("Closed")}`;
+    case "watching":
+      return `${reference} · ${gt("Watching")}`;
+    default:
+      return label;
+  }
+}

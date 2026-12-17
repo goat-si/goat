@@ -100,9 +100,13 @@ it("names the awake primary computer once, and keeps two rows whenever the axes 
   // The answering machine is the awake primary: one row says both, and so does its spoken label.
   expect(rows()).toEqual([["desktopcomputer", "Studio", "Primary computer · Answering now"]]);
   expect(container.querySelector('[aria-label="Answering now: Studio, Primary computer · Awake"]')).not.toBeNull();
-  // Among the card's rows the machine is named once; the picker's trailing "Auto · Studio" is that setting's value.
+  // The machine is named once in the whole card: the picker under a single status row says Auto, not the name again.
   expect(container.textContent?.match(/Studio/g)).toHaveLength(1);
-  expect(container.querySelector("[data-detail]")?.getAttribute("data-detail")).toBe("Auto · Studio");
+  expect(container.querySelector("[data-detail]")?.getAttribute("data-detail")).toBe("Auto");
+  // Chosen by the owner, the picker adds nothing to the row above it.
+  render({ machine: "studio", primarySet: "studio", primary: "studio", answering: "studio" }, onSet);
+  expect(rows()).toEqual([["desktopcomputer", "Studio", "Primary computer · Answering now"]]);
+  expect(container.querySelector("[data-detail]")).toBeNull();
   render({ machine: "laptop", primary: "studio", answering: "laptop", failover: { id: "f", sleepingMachine: "studio", answeredBy: "laptop" } }, onSet);
   expect(rows()).toEqual([
     ["brain", "Laptop", "Answering for the main bot now"],
@@ -166,7 +170,7 @@ it("Auto asks before it sends null, Cancel sends nothing, and another client's c
   // Another client names the laptop: the card shows the status, not this phone's old answer.
   render({ machine: "studio", primarySet: "laptop", primary: "laptop", answering: "laptop" }, onSet);
   expect(container.textContent).not.toContain("The primary computer is back on Auto.");
-  expect(container.querySelector("[data-detail]")?.getAttribute("data-detail")).toBe("Laptop");
+  expect(rows()).toEqual([["desktopcomputer", "Laptop", "Primary computer · Answering now"]]);
   render({ machine: "studio", primarySet: "studio", primary: "studio", answering: "studio" }, onSet);
   expect(container.textContent).not.toContain("The primary computer is back on Auto.");
 });

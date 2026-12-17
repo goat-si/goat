@@ -9,7 +9,12 @@ import { useRemoteEnvironmentConnected } from "../../state/use-remote-environmen
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
-import { localizedTaskAttention, localizedTaskStatusLabel } from "./mobileBotTaskCopy";
+import {
+  localizedPullRequestLink,
+  localizedTaskAttempt,
+  localizedTaskAttention,
+  localizedTaskStatusLabel,
+} from "./mobileBotTaskCopy";
 
 type ThreadSelection = Pick<EnvironmentThreadShell, "environmentId" | "id">;
 
@@ -63,7 +68,7 @@ export function GoatBotTaskRow(props: {
   // The card's status and what it asks of the person arrive in English from the shared reader.
   const status = [
     localizedTaskStatusLabel(card.statusLabel, gt),
-    card.attemptLabel,
+    card.attemptLabel ? localizedTaskAttempt(card.attemptLabel, gt) : null,
     card.attentionLabel ? localizedTaskAttention(card.attentionLabel, gt) : null,
   ]
     .filter(Boolean)
@@ -116,7 +121,9 @@ export function GoatBotTaskRow(props: {
       {detailed && card.pullRequests.length > 0 ? (
         <Text className="text-foreground-muted" style={metaText}>
           {gt("Pull requests: {list}", {
-            list: card.pullRequests.map((pullRequest) => pullRequest.label).join(", "),
+            list: card.pullRequests
+              .map((pullRequest) => localizedPullRequestLink(pullRequest.label, gt))
+              .join(", "),
           })}
         </Text>
       ) : null}

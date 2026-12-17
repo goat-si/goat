@@ -108,12 +108,17 @@ export function PoolPrimaryCard({ brain, machines, onSet }: PoolPrimaryCardProps
         : auto
       : name(selected);
 
+  const single = poolPrimaryRows(availability) === "single" && availability.answering !== null;
+  // With one status row the machine is named right above the picker, so the picker repeats it only while a pick is
+  // asked, sent, refused or just done; at rest it says Auto, or nothing when the owner chose this computer.
+  const settled = phase.kind === "idle" || phase.kind === "choose";
+  const pickerDetail = single && settled ? (current === null ? auto : undefined) : selectedLabel;
   const answeringLabel = availability.answering ? gt("Answering now: {name}", { name: name(availability.answering) }) : gt("No computer is answering");
   return (
     <View>
       <MobileBotSectionHeader title={gt("Primary computer")} />
       <MobileBotCard flush>
-        {poolPrimaryRows(availability) === "single" && availability.answering ? (
+        {single && availability.answering ? (
           // The spoken label keeps both facts the two rows carried: it is the primary computer, and it answers now.
           <View accessible accessibilityLabel={`${answeringLabel}, ${gt("Primary computer · Awake")}`}>
             <ListRowLayout
@@ -154,7 +159,7 @@ export function PoolPrimaryCard({ brain, machines, onSet }: PoolPrimaryCardProps
         <MobileBotCardDivider />
         <ListRow
           label={gt("Choose the primary computer")}
-          detail={selectedLabel}
+          {...(pickerDetail === undefined ? {} : { detail: pickerDetail })}
           disabled={phase.kind === "pending"}
           onPress={() => setPhase(phase.kind === "choose" ? { kind: "idle" } : { kind: "choose" })}
         />

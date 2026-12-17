@@ -75,8 +75,8 @@ function SuggestionCard(props: {
   const gt = useSafeGT();
   const { suggestion } = props;
   return (
-    // The card's bottom inset is the action row's own 44pt target, so the buttons sit on the grid.
-    <MobileBotCard flush className="gap-1.5 px-4 pb-1 pt-3">
+    // The action row's 44pt targets carry 4pt of air around their 36pt pill, so the bottom inset is 8 + 4 = the top's 12.
+    <MobileBotCard flush className="gap-1.5 px-4 pb-2 pt-3">
       <View className="flex-row items-center gap-2">
         <MobileBotSvgIcon
           name={SUGGESTION_ICON[suggestion.id]}
@@ -87,8 +87,9 @@ function SuggestionCard(props: {
         <Text className="flex-1 font-medium text-foreground">{suggestion.title}</Text>
       </View>
       <Text className="text-foreground-muted">{suggestion.body}</Text>
-      {/* The step on the leading inset, Hide on the trailing one: both centred on one 44pt line. */}
-      <View className="flex-row items-center justify-between gap-3">
+      {/* The step on the leading inset, Hide on the trailing one: both centred on one 44pt line.
+          A long step in a long language wraps Hide below it, still on the trailing inset. */}
+      <View className="flex-row flex-wrap items-center gap-x-3">
         <MobileBotActionChip
           label={suggestion.action}
           onPress={props.onAct}
@@ -98,7 +99,7 @@ function SuggestionCard(props: {
           accessibilityRole="button"
           accessibilityLabel={gt("Hide suggestion: {title}", { title: suggestion.title })}
           onPress={props.onHide}
-          className="min-h-[44px] min-w-[44px] items-end justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]"
+          className="ml-auto min-h-[44px] min-w-[44px] items-end justify-center active:opacity-70 android:min-h-[48px] android:min-w-[48px]"
         >
           <Text className="text-sm text-foreground-muted">{gt("Hide")}</Text>
         </Pressable>
