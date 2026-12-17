@@ -54,6 +54,31 @@ pub struct TunnelOptions {
     pub entitlement: Option<Arc<dyn Fn() -> String + Send + Sync>>,
 }
 
+/// A relay's tunnel support as the pool knows it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TunnelSupport {
+    /// A probe found the relay's tunnel.
+    pub supported: bool,
+    /// A probe is running.
+    pub probing: bool,
+    /// How long until a probe may run again, when one failed.
+    pub retry_in: Option<Duration>,
+}
+
+/// Takes an unopened stream back out of its tunnel when dropped armed.
+struct OpenGuard<'a> {
+    sock: &'a Arc<TunnelSock>,
+    st: Option<Arc<TunnelStream>>,
+}
+
+impl Drop for OpenGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(st) = self.st.take() {
+            self.sock.forget(&st);
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Support {
     supported: bool,
@@ -126,6 +151,20 @@ impl Tunnels {
             .relays
             .get(&relay_key(relay_url))
             .is_some_and(|s| s.supported)
+    }
+
+    /// What the pool knows about `relay_url`'s tunnels.
+    pub fn support(&self, relay_url: &str) -> TunnelSupport {
+        let now = self.env.clock.now();
+        let st = self.lock();
+        match st.relays.get(&relay_key(relay_url)) {
+            Some(s) => TunnelSupport {
+                supported: s.supported,
+                probing: s.probing,
+                retry_in: s.retry_after.map(|t| t.saturating_duration_since(now)),
+            },
+            None => TunnelSupport::default(),
+        }
     }
 
     /// Open tunnels in the pool (tests).
@@ -237,6 +276,8 @@ impl Tunnels {
         if opts.control {
             key.push_str(&format!("?{CHANNEL_PARAM}={CHANNEL_CONTROL}"));
         }
+        // The entitlement callback runs before the pool lock is taken: it may read the pool itself.
+        let entitlement = self.entitlement_token(opts);
         for _ in 0..TUNNEL_OPEN_ATTEMPTS {
             let s = {
                 let now = self.env.clock.now();
@@ -248,7 +289,7 @@ impl Tunnels {
                         tokio::spawn(self.clone().probe(
                             key.clone(),
                             relay_url.to_owned(),
-                            self.entitlement_token(opts),
+                            entitlement.clone(),
                         ));
                     }
                     return TunnelOpen::Unsupported;
@@ -260,11 +301,8 @@ impl Tunnels {
                         st.socks.insert(key.clone(), s.clone());
                         // The upgrade serves every session that waits on it, not only this dial: it keeps the
                         // entitlement but not this dial's cancellation, with a bound of its own.
-                        let (s2, bound, ent) = (
-                            s.clone(),
-                            self.probe_timeout(),
-                            self.entitlement_token(opts),
-                        );
+                        let (s2, bound, ent) =
+                            (s.clone(), self.probe_timeout(), entitlement.clone());
                         tokio::spawn(async move {
                             s2.connect(false, bound, ent).await;
                             if matches!(s2.setup.get(), Some(Setup::Ok)) {
@@ -386,8 +424,11 @@ impl TunnelSock {
         tokio::spawn(tunnel_pinger(self.clone()));
         if verify {
             // The first tunnel at a relay proves the relay speaks the contract's tunnel: ping is answered with pong.
+            // One deadline bounds the ping's write and its pong (Go uses the probe's context for both).
             let left = deadline.saturating_duration_since(self.env.clock.now());
-            if self.write(Message::text("ping")).await.is_ok() {
+            let wrote = timeout(&*self.env.clock, left, self.write(Message::text("ping"))).await;
+            if wrote == Some(Ok(())) {
+                let left = deadline.saturating_duration_since(self.env.clock.now());
                 let sleep = self.env.clock.sleep(left);
                 tokio::select! {
                     () = self.pong.notified() => {
@@ -451,10 +492,20 @@ impl TunnelSock {
                 Ok(Some(m)) => m,
                 Ok(None) => continue,
                 Err(end) => {
-                    if matches!(end, ReadEnd::Close(..))
-                        && let Some(w) = self.writer.get()
-                    {
-                        w.flush(&self.env.clock).await;
+                    if let Some(w) = self.writer.get() {
+                        match end {
+                            ReadEnd::Close(..) => w.flush(&self.env.clock).await,
+                            // coder/websocket answers a message past the read limit with 1009.
+                            ReadEnd::TooBig => {
+                                w.close_frame(
+                                    close_code::MESSAGE_TOO_BIG,
+                                    &self.env.clock,
+                                    WS_CLOSE_HANDSHAKE_WAIT,
+                                )
+                                .await;
+                            }
+                            ReadEnd::Dropped => {}
+                        }
                     }
                     self.fail(LinkError::Closed(relay_refusal(&end)));
                     break;
@@ -481,10 +532,16 @@ impl TunnelSock {
                 Ok(f) if f.frame_type == FRAME_DATA || f.frame_type == FRAME_CLOSE => f,
                 // The relay never sends OPEN or a reserved type to a client: a protocol error ends the tunnel.
                 _ => {
-                    self.end(
-                        close_code::RELAY_PROTOCOL,
-                        LinkError::closed(close_code::RELAY_PROTOCOL),
-                    );
+                    // The close goes out before the reader drops the socket.
+                    self.fail(LinkError::closed(close_code::RELAY_PROTOCOL));
+                    if let Some(w) = self.writer.get() {
+                        w.close_frame(
+                            close_code::RELAY_PROTOCOL,
+                            &self.env.clock,
+                            WS_CLOSE_HANDSHAKE_WAIT,
+                        )
+                        .await;
+                    }
                     break;
                 }
             };
@@ -615,18 +672,23 @@ impl TunnelSock {
             }
             st
         };
+        // Until the OPEN is out, a dropped open (its caller gave up) takes the stream back out of the tunnel.
+        let mut pending = OpenGuard {
+            sock: self,
+            st: Some(st.clone()),
+        };
         if self
             .write(Message::binary(MuxFrame::open(st.sid).encode()))
             .await
             .is_err()
         {
-            self.forget(&st);
             return None;
         }
+        pending.st = None;
         Some(st)
     }
 
-    fn forget(self: &Arc<Self>, st: &Arc<TunnelStream>) {
+    pub(crate) fn forget(self: &Arc<Self>, st: &Arc<TunnelStream>) {
         {
             let mut g = self.lock();
             if g.streams
@@ -724,13 +786,19 @@ impl TunnelStream {
                     .get(&self.sid)
                     .is_some_and(|cur| Arc::ptr_eq(cur, self))
         };
-        if live {
-            let _ = self
-                .sock
-                .write(Message::binary(MuxFrame::close(self.sid, code).encode()))
-                .await;
-        }
-        self.sock.forget(self);
+        // The CLOSE write and the removal run on their own, so a caller that gives up mid-close leaves no stream behind
+        // (Go's Close finishes both, tunnel.go:632-649).
+        let me = self.clone();
+        let finish = tokio::spawn(async move {
+            if live {
+                let _ = me
+                    .sock
+                    .write(Message::binary(MuxFrame::close(me.sid, code).encode()))
+                    .await;
+            }
+            me.sock.forget(&me);
+        });
+        let _ = finish.await;
     }
 
     fn me(&self) -> Option<Arc<TunnelStream>> {

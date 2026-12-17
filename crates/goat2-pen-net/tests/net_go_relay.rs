@@ -364,10 +364,21 @@ async fn v2_tunnels_carry_sessions_on_one_socket_once_probed_and_fall_back_to_so
                 Err(LinkError::closed(close_code::NOT_ADMITTED))
             );
         } else {
-            // The relay answers the probe 404: sessions keep their own sockets.
+            // The relay answers the probe 404: once the probe is over, the relay is marked for an hour (a refusal, not an
+            // unreachable relay, which is retried after a ping interval) and sessions keep their own sockets.
+            eventually("the probe is refused", || {
+                let st = tunnels.support(&relay.url());
+                !st.probing && st.retry_in.is_some()
+            })
+            .await;
+            let st = tunnels.support(&relay.url());
+            assert!(!st.supported);
+            assert!(
+                st.retry_in.is_some_and(|d| d > Duration::from_secs(3500)),
+                "{st:?}"
+            );
             let (c, _s) = answered(&node, &env, &relay.url(), &opts).await;
             assert_eq!(c.sid(), None);
-            assert!(!tunnels.supported(&relay.url()));
             assert_eq!(tunnels.open_tunnels(), 0);
         }
     }
@@ -425,4 +436,83 @@ async fn the_dial_race_wins_on_the_relay_that_answers_and_closes_the_offline_one
         .await
         .err();
     assert_eq!(err.map(|e| e.code()), Some(close_code::OFFLINE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropping_a_running_uplink_fails_its_sessions_4404_and_reports_it_down() {
+    let relay = GoRelay::spawn(&[]);
+    let env = NetEnv::system();
+    let mut node = Node::start(
+        &relay.url(),
+        identity(12),
+        env.clone(),
+        UplinkOptions::default(),
+    );
+    node.wait_up().await;
+    let (client, session) = answered(&node, &env, &relay.url(), &DialOptions::default()).await;
+    // The run future is dropped mid-socket (its task aborted), as a daemon slot that is cancelled by drop.
+    node.ended.take().expect("run").abort();
+    assert!(!node.next_state().await, "the uplink reports down");
+    assert_eq!(
+        recv(&session).await,
+        Err(LinkError::closed(close_code::OFFLINE))
+    );
+    assert!(!node.uplink.auth_refresh_offered());
+    // The relay saw the socket go: the client's session ends too.
+    assert!(recv(&client).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_dial_race_closes_a_connected_loser_1000_and_settles_with_it() {
+    let a = GoRelay::spawn(&[]);
+    let b = GoRelay::spawn(&[]);
+    let env = NetEnv::system();
+    // The node is up on both relays.
+    let mut on_a = Node::start(
+        &a.url(),
+        identity(13),
+        env.clone(),
+        UplinkOptions::default(),
+    );
+    let mut on_b = Node::start(
+        &b.url(),
+        identity(13),
+        env.clone(),
+        UplinkOptions::default(),
+    );
+    on_a.wait_up().await;
+    on_b.wait_up().await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Mutex::new(Some(tx));
+    let racer = Racer {
+        settled: Some(Arc::new(move |closed| {
+            if let Some(tx) = tx.lock().expect("settled").take() {
+                let _ = tx.send(closed);
+            }
+        })),
+        ..Racer::default()
+    };
+    let (_c, won) = racer
+        .dial(
+            &env,
+            &[a.url(), b.url()],
+            &on_a.node_id,
+            &DialOptions::default(),
+        )
+        .await
+        .expect("race");
+    let closed = tokio::time::timeout(Duration::from_secs(10), rx)
+        .await
+        .expect("the race settles")
+        .expect("settled");
+    let loser = if won == a.url() { b.url() } else { a.url() };
+    assert_eq!(
+        closed,
+        vec![loser.clone()],
+        "the loser connected and was closed"
+    );
+    // The node's session on the losing relay ends with the client's 1000.
+    let losing_node = if won == a.url() { &on_b } else { &on_a };
+    let s = losing_node.accept().await;
+    assert_eq!(recv(&s).await, Err(LinkError::closed(close_code::NORMAL)));
 }

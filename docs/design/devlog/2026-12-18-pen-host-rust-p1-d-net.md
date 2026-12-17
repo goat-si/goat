@@ -33,7 +33,13 @@ follows Go; vector 04 has no case that tells them apart.
   reads each cited Go line and requires the text, and `tests/net_conformance.rs` compares every exported value with
   `net-constants.json`, which Go writes from its own packages (`net_test.go`). One third-party wait is outside the table:
   coder/websocket's 5 s close-handshake wait (`WS_CLOSE_HANDSHAKE_WAIT`, cited to `github.com/coder/websocket@v1.8.14/close.go:185,199`).
-- **Cancellation**: Go's `context.Context` is `clock::Cancel` (hierarchical, idempotent); dropping a future also cancels.
+- **Cancellation**: Go's `context.Context` is `clock::Cancel` (hierarchical, idempotent). A dropped future runs Go's
+  deferred cleanup through drop guards: a dropped uplink run fails its sessions 4404 and reports down (`Live`), an
+  unclaimed raced socket closes 1000 (`Claim`), an unopened tunnel stream leaves its tunnel (`OpenGuard`), and a tunnel
+  session's CLOSE finishes in its own task.
+- **Credentials**: the uplink sends an entitlement or a custom `Authorization` header, and renews in band, only to `wss`
+  or loopback `ws` (`uplink::credentials_allowed`). Go's uplink sends to any URL and relies on the daemon to configure
+  only such relays (`daemon/shared.go:204-210`); this crate's constructor takes any URL, so it checks itself.
 - **Links**: `conn::Link` (send, receive, close) and `conn::Conn` (queue limit, path label, sid, peer key, `authenticated`)
   are object safe, so P2 runs Noise over uplink sessions, client sockets, tunnel sessions, direct sessions or pipes alike.
 - **Path race runtime** is generic over a `PathDialer` and a `Pending` handshake (`StartFn`), so this crate needs no Noise;
@@ -54,7 +60,7 @@ follows Go; vector 04 has no case that tells them apart.
 
 Observed on the lane branch (base `62b313f8f6`), macOS arm64:
 
-- `cargo test --locked -p goat2-pen-net` -> 28 unit + 6 conformance + 9 live Go relay + 8 path race + 9 timer tests, 0 failed.
+- `cargo test --locked -p goat2-pen-net` -> 31 unit + 6 conformance + 11 live Go relay + 11 path race + 13 timer tests, 0 failed.
   - Live, against a `goat2-pen relay serve --plain` child built from this checkout (scratch `HOME`,
     `scrub_host_runtime_env`, ready line read before any deadline): uplink authentication and sessions both ways with close
     codes and 4404 for an absent node; 4403 when the relay refuses the answer (`--public-origin` another host), with
@@ -73,6 +79,15 @@ Observed on the lane branch (base `62b313f8f6`), macOS arm64:
   - Conformance: `04-pathrace-selection.json` (dedup, schedule, transitions), `pen/protocol/vectors/stream.json` (records; every
     reject case through the real splice and its close code), `net-constants.json`, `net-traffic.json` (a 534-step Go script
     of `traffic.Window`), `net-direct.json` (`PrivatePeer`, zoned IPv6 included); 8 MiB each way through two splices.
+- Review round 1 regressions (each test failed with its fix reverted, then passed with it): a dropped uplink run fails
+  its session 4404 and reports down (live); a WebSocket ping before the challenge does not end authentication; the
+  direct keepalive ignores a stale and a mismatched pong (a data message after each pong orders the check); a losing
+  handshake ends with the race and its link closes 1000; a failed confirmation closes the winner 1000 (relay) or reports
+  a direct path error; a tunnel that receives an OPEN ends 4402 and the relay receives that close; a refused upgrade
+  whose body arrives after its headers is still not-live-member. Also added: credentials never go to plaintext `ws` off
+  loopback (headers and renewal), the v2-off probe is waited for and marked for an hour, the dial race closes a
+  connected loser 1000 and settles with it, the pending-timer test receives the first message before moving the clock,
+  owner cancellation just before and during confirmation.
 - Red before green: `a_direct_client_that_stops_answering_pings_is_closed_4408_after_the_pong_timeout` failed before
   `DirectConn` stopped its pending timer on the answer (Go `direct.go:638`); mutation: with uplink acks disabled the 10 MiB
   test fails with 4408 (restored afterwards).
@@ -85,6 +100,28 @@ NOT RUN: Rust dial through the Go relay to a Go daemon's registered echo service
 a member join or a service pairing, P1-A initiator plus P2-E); native Windows and Linux runs (C-2); the 50-run loaded flake
 proof of the live and timer tests (AGENTS.md: idle lane machine only, not run on the owner's laptop); in-band renewal
 against a Go relay with entitlement keys (covered by the fake relay only); a Go client dialing the Rust direct listener.
+
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `1af01aa7e6`: CHANGES REQUESTED, 1 P0, 11 P1, 4 P2. All accepted:
+
+- P0: the uplink sent its entitlement (and renewed) over plaintext `ws` to any host. Fixed: `credentials_allowed` for the
+  upgrade headers (custom `Authorization` included) and `refresh_auth`.
+- P1: cancellation by drop stranded resources in the uplink run, the socket dial race, the path race (losing handshakes,
+  a failed confirmation) and tunnel OPEN and CLOSE. Fixed with the guards above, a race-decision branch on every
+  handshake and a 1000 close of a winner whose confirmation fails.
+- P1: direct keepalive took any pong; direct close could exceed 2 s. Fixed: per-ping payload matched to its pong; one
+  2 s deadline for the close frame and the peer's answer, then the socket's life ends (aborting writes and the pong wait)
+  and the write half is dropped.
+- P1: a refusal body split from its headers lost not-live-member. Fixed: the stream comes back after a refused upgrade
+  and the rest of the body is read (Content-Length, or to a chunked end, capped at 256 bytes).
+- P1: control frames before the challenge ended authentication; a tunnel's 4402 (and 1009) close could be dropped
+  before it was written; the client socket's 4408 overflow close likewise. Fixed: read on past control frames within the
+  deadline; the close is written before the reader drops the socket.
+- P1: four tests did not prove their claims. Fixed as listed under Verification Proofs.
+- P2 (fixed forward): one deadline for a probe's ping and pong; the tunnel entitlement callback runs outside the pool
+  lock; `Metered::settle` releases at the first idle moment (one-shot waiters, as Go); the Go relay child's kill guard is
+  installed before its readiness wait.
 
 ## Open Gaps
 

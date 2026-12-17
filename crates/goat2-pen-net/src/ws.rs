@@ -231,22 +231,121 @@ pub(crate) async fn dial_ws(
     let cfg = WebSocketConfig::default()
         .max_message_size(Some(read_limit))
         .max_frame_size(Some(read_limit));
+    // The handshake keeps only the body bytes that came with the headers; the stream comes back after a refusal so the
+    // rest of the body can be read (Go reads up to 256 bytes of it, socket.go:100-106).
+    let slot = Arc::new(std::sync::Mutex::new(None));
+    let io: BoxIo = Box::new(ReturnIo {
+        inner: Some(io),
+        slot: slot.clone(),
+    });
     match tokio_tungstenite::client_async_with_config(req, io, Some(cfg)).await {
         Ok((ws, _)) => Ok(ws),
         Err(WsError::Http(resp)) => {
             let status = resp.status().as_u16();
-            let body = resp.body().as_deref().unwrap_or_default();
-            let head = &body[..body.len().min(256)];
-            if head
-                .to_ascii_lowercase()
-                .windows(15)
-                .any(|w| w == b"not-live-member")
-            {
+            let mut body = resp.body().clone().unwrap_or_default();
+            let want = resp
+                .headers()
+                .get(tokio_tungstenite::tungstenite::http::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()?.trim().parse::<usize>().ok())
+                .map_or(REFUSAL_BODY, |n| n.min(REFUSAL_BODY));
+            let returned = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(mut io) = returned {
+                read_refusal_body(&mut io, &mut body, want).await;
+            }
+            if has_not_live_member(&body) {
                 return Err(DialError::NotLiveMember { status });
             }
             Err(DialError::Http { status })
         }
         Err(e) => Err(DialError::Io(e.to_string())),
+    }
+}
+
+/// How much of a refused upgrade's body is read (Go `io.LimitReader(resp.Body, 256)`).
+const REFUSAL_BODY: usize = 256;
+
+fn has_not_live_member(body: &[u8]) -> bool {
+    let head = &body[..body.len().min(REFUSAL_BODY)];
+    head.to_ascii_lowercase()
+        .windows(15)
+        .any(|w| w == b"not-live-member")
+}
+
+/// Reads a refused upgrade's body up to `want` bytes, the end of the stream, the marker, or a chunked body's end.
+async fn read_refusal_body(io: &mut BoxIo, body: &mut Vec<u8>, want: usize) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; REFUSAL_BODY];
+    while body.len() < want && !has_not_live_member(body) && !body.ends_with(b"0\r\n\r\n") {
+        match io.read(&mut buf[..want - body.len()]).await {
+            Ok(0) | Err(_) => return,
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+        }
+    }
+}
+
+/// A stream that hands its inner stream back to `slot` when the handshake drops it.
+struct ReturnIo {
+    inner: Option<BoxIo>,
+    slot: Arc<std::sync::Mutex<Option<BoxIo>>>,
+}
+
+impl Drop for ReturnIo {
+    fn drop(&mut self) {
+        if let Some(io) = self.inner.take() {
+            *self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(io);
+        }
+    }
+}
+
+impl AsyncRead for ReturnIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner.as_mut() {
+            Some(io) => std::pin::Pin::new(io).poll_read(cx, buf),
+            None => std::task::Poll::Ready(Ok(())),
+        }
+    }
+}
+
+impl AsyncWrite for ReturnIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.inner.as_mut() {
+            Some(io) => std::pin::Pin::new(io).poll_write(cx, buf),
+            None => std::task::Poll::Ready(Ok(0)),
+        }
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner.as_mut() {
+            Some(io) => std::pin::Pin::new(io).poll_flush(cx),
+            None => std::task::Poll::Ready(Ok(())),
+        }
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.inner.as_mut() {
+            Some(io) => std::pin::Pin::new(io).poll_shutdown(cx),
+            None => std::task::Poll::Ready(Ok(())),
+        }
     }
 }
 
@@ -438,6 +537,93 @@ pub fn can_send_entitlement(ws_url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stream that answers with `chunks`, one per read, then ends; it takes every write.
+    struct Scripted(std::collections::VecDeque<Vec<u8>>);
+
+    impl AsyncRead for Scripted {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            if let Some(c) = self.0.pop_front() {
+                buf.put_slice(&c);
+            }
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for Scripted {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn refuse(chunks: Vec<&'static [u8]>) -> Result<Ws, DialError> {
+        let chunks: std::collections::VecDeque<Vec<u8>> =
+            chunks.into_iter().map(<[u8]>::to_vec).collect();
+        let dial: DialFn = Arc::new(move |_| {
+            let io: BoxIo = Box::new(Scripted(chunks.clone()));
+            Box::pin(async move { Ok(io) })
+        });
+        dial_ws(
+            &NetEnv::system(),
+            "ws://relay.test/v1/node/n",
+            &[],
+            Some(&dial),
+            1024,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_refusal_whose_body_comes_after_its_headers_is_still_not_live_member() {
+        let head: &'static [u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\n";
+        // Headers in one read, the body in the next: the handshake has already returned when the body arrives.
+        assert_eq!(
+            refuse(vec![head, b"not-live-member\n"]).await.err(),
+            Some(DialError::NotLiveMember { status: 403 })
+        );
+        assert_eq!(
+            refuse(vec![
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\nnot-live-member\n"
+            ])
+            .await
+            .err(),
+            Some(DialError::NotLiveMember { status: 403 })
+        );
+        assert_eq!(
+            refuse(vec![head, b"entitlement bad\n"]).await.err(),
+            Some(DialError::Http { status: 403 })
+        );
+        let chunked: &'static [u8] =
+            b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(
+            refuse(vec![chunked, b"5\r\nnope\n\r\n0\r\n\r\n"])
+                .await
+                .err(),
+            Some(DialError::Http { status: 404 })
+        );
+    }
 
     #[test]
     fn acks_count_every_byte_and_fire_every_64_kib() {

@@ -478,9 +478,12 @@ impl Race {
                     let _ = tx.send(lost(lost_race())).await;
                     return;
                 }
+                // A loser's handshake ends with the race: its link is closed 1000 by the decision, and its worker does
+                // not wait for a handshake that may never finish.
                 let started = tokio::select! {
                     r = start(c.clone()) => r,
                     () = caller.cancelled() => Err(StartError::Other("race cancelled".into())),
+                    () = shared.decided.cancelled() => Err(lost_race()),
                 };
                 match started {
                     Err(err) => {
@@ -580,6 +583,11 @@ impl Race {
                 let sec = match p.confirm().await {
                     Ok(s) => s,
                     Err(e) => {
+                        // Go aborts the pending session (1000) when its confirmation fails (pathrace.go:487-494).
+                        let winner = shared.lock().conns.get(&r.url).cloned();
+                        if let Some(c) = winner {
+                            c.close(close_code::NORMAL).await;
+                        }
                         if is_direct {
                             // Close codes travel outside Noise and a direct socket is plain ws: none is the node's.
                             return Err(RaceError::DirectPath(e.to_string()));

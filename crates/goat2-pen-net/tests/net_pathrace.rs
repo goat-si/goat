@@ -3,7 +3,7 @@
 //! dial time below is exact.
 
 use futures_util::future::BoxFuture;
-use goat2_pen_net::clock::{Cancel, ManualClock};
+use goat2_pen_net::clock::{Cancel, Clock, ManualClock};
 use goat2_pen_net::conn::{BoxConn, LinkError, close_code, pipe};
 use goat2_pen_net::limits::{DIRECT_HEAD_START, FALLBACK_HEAD_START, PRIMARY_HEAD_START};
 use goat2_pen_net::pathrace::plan::RelayWinnerCache;
@@ -23,8 +23,12 @@ enum Path {
     Refuse,
     /// Dials and never answers.
     Silent,
+    /// Dials and answers message 2, but the key confirmation fails.
+    ConfirmFail,
     /// Never connects.
     Hang,
+    /// Connects and answers once 10 ms passed on the clock.
+    Late,
     /// The dial fails.
     Fail,
 }
@@ -34,6 +38,8 @@ struct Script {
     clock: Arc<ManualClock>,
     paths: HashMap<String, Path>,
     dialed: Mutex<Vec<(String, Duration)>>,
+    /// The far end of each dialed link, to see how the race left it.
+    peers: Mutex<HashMap<String, BoxConn>>,
 }
 
 impl Script {
@@ -42,6 +48,7 @@ impl Script {
             clock: clock.clone(),
             paths: paths.iter().map(|(u, p)| ((*u).to_owned(), *p)).collect(),
             dialed: Mutex::default(),
+            peers: Mutex::default(),
         })
     }
 
@@ -54,26 +61,59 @@ impl Script {
             .collect()
     }
 
+    /// How the race left `url`'s link, seen from its far end.
+    async fn peer_close(&self, url: &str) -> LinkError {
+        let peer = self
+            .peers
+            .lock()
+            .expect("peers")
+            .get(url)
+            .cloned()
+            .expect("dialed");
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), peer.recv())
+                .await
+                .expect("the link ends")
+            {
+                Ok(_) => {}
+                Err(e) => return e,
+            }
+        }
+    }
+
     fn dial(&self, url: String) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
         self.dialed
             .lock()
             .expect("dialed")
             .push((url.clone(), self.clock.elapsed()));
         let path = self.paths.get(&url).copied().unwrap_or(Path::Fail);
+        let (a, b) = pipe();
+        self.peers
+            .lock()
+            .expect("peers")
+            .insert(url.clone(), b.clone());
+        // discipline-allow: test-fixed-sleep a ManualClock timer: it fires only when the test advances the clock
+        let late = matches!(path, Path::Late).then(|| self.clock.sleep(Duration::from_millis(10)));
         Box::pin(async move {
             match path {
                 Path::Hang => std::future::pending().await,
+                Path::Late => {
+                    if let Some(l) = late {
+                        l.await;
+                    }
+                    b.send(b"answer").await.expect("script");
+                    Ok(a)
+                }
                 Path::Fail => Err(LinkError::Failed("connection refused".into())),
                 p => {
-                    let (a, b) = pipe();
                     let tag = match p {
                         Path::Answer => "answer".to_owned(),
+                        Path::ConfirmFail => "confirmfail".to_owned(),
                         Path::Close(c) => format!("close {c}"),
                         Path::Refuse => "refuse".to_owned(),
                         _ => "silent".to_owned(),
                     };
                     b.send(tag.as_bytes()).await.expect("script");
-                    std::mem::forget(b);
                     Ok(a)
                 }
             }
@@ -103,13 +143,24 @@ impl PathDialer for Script {
 struct Answered {
     conn: BoxConn,
     log: Arc<Mutex<Vec<String>>>,
+    fail: bool,
+    /// Cancelled during the confirmation (the caller gives up right after it).
+    owner: Option<Cancel>,
 }
 
 impl Pending for Answered {
     type Secure = BoxConn;
 
     fn confirm(self) -> BoxFuture<'static, Result<BoxConn, StartError>> {
-        Box::pin(async move { Ok(self.conn) })
+        Box::pin(async move {
+            if let Some(o) = &self.owner {
+                o.cancel();
+            }
+            if self.fail {
+                return Err(StartError::Other("key confirmation failed".into()));
+            }
+            Ok(self.conn)
+        })
     }
 
     fn abort(self, code: u16) -> BoxFuture<'static, ()> {
@@ -125,14 +176,85 @@ impl Pending for Answered {
 }
 
 fn start(log: Arc<Mutex<Vec<String>>>) -> StartFn<Answered> {
+    start_with(log, None, None)
+}
+
+/// What the scripted handshakes report: how many reached a silent wait, and how many of those were dropped.
+#[derive(Default)]
+struct Probe {
+    silent: std::sync::atomic::AtomicUsize,
+    dropped: std::sync::atomic::AtomicUsize,
+    changed: tokio::sync::Notify,
+}
+
+impl Probe {
+    fn get(n: &std::sync::atomic::AtomicUsize) -> usize {
+        n.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Waits for `what`, event driven, failing after 10 s.
+    async fn wait(&self, what: impl Fn(&Self) -> bool) {
+        let settled = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let n = self.changed.notified();
+                if what(self) {
+                    return;
+                }
+                n.await;
+            }
+        })
+        .await;
+        assert!(
+            settled.is_ok(),
+            "the scripted handshakes did not reach the expected state within 10 s"
+        );
+    }
+}
+
+/// Marks a silent handshake dropped when its future goes away.
+struct SilentGuard(Arc<Probe>);
+
+impl Drop for SilentGuard {
+    fn drop(&mut self) {
+        self.0
+            .dropped
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.changed.notify_waiters();
+    }
+}
+
+/// The scripted handshake; `owner` is cancelled during confirmation, `dropped` counts abandoned handshakes.
+fn start_with(
+    log: Arc<Mutex<Vec<String>>>,
+    owner: Option<Cancel>,
+    probe: Option<Arc<Probe>>,
+) -> StartFn<Answered> {
     Arc::new(move |c: BoxConn| {
-        let log = log.clone();
+        let (log, owner, probe) = (log.clone(), owner.clone(), probe.clone());
         Box::pin(async move {
             let first = c.recv().await.map_err(StartError::Link)?;
             match std::str::from_utf8(&first).unwrap_or_default() {
-                "answer" => Ok(Answered { conn: c, log }),
+                "answer" => Ok(Answered {
+                    conn: c,
+                    log,
+                    fail: false,
+                    owner,
+                }),
+                "confirmfail" => Ok(Answered {
+                    conn: c,
+                    log,
+                    fail: true,
+                    owner,
+                }),
                 "refuse" => Err(StartError::Refused("unlisted".into())),
-                "silent" => std::future::pending().await,
+                "silent" => {
+                    let _guard = probe.map(|p| {
+                        p.silent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        p.changed.notify_waiters();
+                        SilentGuard(p)
+                    });
+                    std::future::pending().await
+                }
                 close => Err(StartError::Link(LinkError::closed(
                     close.trim_start_matches("close ").parse().expect("code"),
                 ))),
@@ -523,4 +645,152 @@ async fn a_primary_that_answers_first_wins_before_a_later_relay_is_dialed() {
     }
     assert_eq!(script.dialed(), [(P.to_owned(), 0)]);
     assert_eq!(clock.sleepers(), 0, "no timer outlives the race");
+}
+
+#[tokio::test]
+async fn a_failed_confirmation_closes_the_winner_1000_and_a_direct_one_is_a_direct_path_error() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let script = Script::new(&clock, &[(P, Path::ConfirmFail)]);
+    let err = race
+        .open(
+            script.clone(),
+            &[],
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .err();
+    assert_eq!(
+        err,
+        Some(RaceError::Start(StartError::Other(
+            "key confirmation failed".into()
+        )))
+    );
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+    let script = Script::new(&clock, &[(D, Path::ConfirmFail)]);
+    let err = race
+        .open(
+            script.clone(),
+            &s(&[D]),
+            &[],
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .err();
+    assert_eq!(
+        err,
+        Some(RaceError::DirectPath("key confirmation failed".into()))
+    );
+    assert_eq!(
+        script.peer_close(D).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+}
+
+#[tokio::test]
+async fn a_losing_handshake_ends_with_the_race_and_its_link_closes_1000() {
+    let clock = ManualClock::new();
+    let winners = RelayWinnerCache::new();
+    // A relay won last time: the relay starts with the direct candidate, and its handshake never finishes.
+    winners.note_winner("n", true);
+    let race = Race::new(clock.clone(), winners);
+    let probe = Arc::new(Probe::default());
+    // The relay's handshake is under way (silent) when the direct candidate answers, 10 ms in.
+    let script = Script::new(&clock, &[(D, Path::Late), (P, Path::Silent)]);
+    let (r, sc, pr) = (race.clone(), script.clone(), probe.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start_with(Arc::default(), None, Some(pr)),
+            &Cancel::new(),
+        )
+        .await
+    });
+    probe.wait(|p| Probe::get(&p.silent) == 1).await;
+    assert_eq!(Probe::get(&probe.dropped), 0);
+    clock.advance(Duration::from_millis(10));
+    let won = task.await.expect("join").expect("direct wins");
+    assert_eq!(won.url, D);
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+    // The silent handshake's future was dropped: its worker ended with the race.
+    probe.wait(|p| Probe::get(&p.dropped) == 1).await;
+}
+
+#[tokio::test]
+async fn an_owner_that_gives_up_just_before_or_during_confirmation_gets_no_session_and_no_winner() {
+    let clock = ManualClock::new();
+    let winners = RelayWinnerCache::new();
+    let race = Race::new(clock.clone(), winners.clone());
+    // During: the confirmation goes out, then the owner is gone. The session is released 1000.
+    let owner = Cancel::new();
+    let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
+    let (r, sc, o) = (race.clone(), script.clone(), owner.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start_with(Arc::default(), Some(o.clone()), None),
+            &o,
+        )
+        .await
+        .err()
+    });
+    clock.wait_for_sleepers(2).await;
+    clock.advance(DIRECT_HEAD_START);
+    assert_eq!(task.await.expect("join"), Some(RaceError::Canceled));
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+    assert!(
+        !winners.relay_won_last("n"),
+        "no relay win is recorded for a session the owner gave up"
+    );
+    // Just before: the owner gives up as message 2 arrives; nothing is confirmed.
+    let owner = Cancel::new();
+    let inner = start(Arc::default());
+    let o2 = owner.clone();
+    let cancelling: StartFn<Answered> = Arc::new(move |c| {
+        let (inner, o2) = (inner.clone(), o2.clone());
+        Box::pin(async move {
+            let r = inner(c).await;
+            o2.cancel();
+            r
+        })
+    });
+    let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
+    let (r, sc, o) = (race.clone(), script.clone(), owner.clone());
+    let task = tokio::spawn(async move {
+        r.open(sc, &s(&[D]), &s(&[P]), &[], "m", cancelling, &o)
+            .await
+            .err()
+    });
+    clock.wait_for_sleepers(2).await;
+    clock.advance(DIRECT_HEAD_START);
+    assert_eq!(task.await.expect("join"), Some(RaceError::Canceled));
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
+    assert!(!winners.relay_won_last("m"));
 }

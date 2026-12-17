@@ -14,7 +14,8 @@ use mux::{ForgetSeq, Mux, MuxSessions, watchdog};
 
 mod mux;
 use crate::socket::{
-    DialError, NetEnv, WS_CLOSE_HANDSHAKE_WAIT, WsWriter, dial_ws, printable_reason, read_message,
+    DialError, NetEnv, WS_CLOSE_HANDSHAKE_WAIT, WsWriter, can_send_entitlement, dial_ws,
+    printable_reason, read_message,
 };
 use futures_util::StreamExt;
 use goat2_pen_proto::identity::{IdentityError, PenIdentity};
@@ -87,6 +88,9 @@ pub enum AuthRefreshError {
     /// No socket is up, or its relay offered no in-band renewal (Go `ErrAuthRefreshUnsupported`).
     #[error("relay: no in-band entitlement renewal on this uplink")]
     Unsupported,
+    /// The relay is plaintext `ws` off loopback: no entitlement goes there.
+    #[error("relay: no entitlement over plaintext ws to a non-loopback relay")]
+    Insecure,
     /// The renewal could not be written.
     #[error("relay: entitlement renewal: write failed")]
     Write,
@@ -423,15 +427,9 @@ impl Uplink {
             Err(e) => return UplinkError::Dial(DialError::Url(e.to_string())),
         };
         let redials = self.lock().redials;
-        let mut headers = self.opts.headers.as_ref().map(|h| h()).unwrap_or_default();
-        if let Some(ent) = &self.opts.entitlement {
-            let tok = ent();
-            let tok = tok.trim();
-            if !tok.is_empty() && !tok.contains(['\r', '\n']) {
-                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
-                headers.push(("Authorization".into(), format!("Bearer {tok}")));
-            }
-        }
+        let custom = self.opts.headers.as_ref().map(|h| h()).unwrap_or_default();
+        let token = self.opts.entitlement.as_ref().map(|e| e());
+        let headers = upgrade_headers(&ws_url, custom, token.as_deref());
         // One deadline bounds the dial and the challenge (Go dctx).
         let deadline = self.env.clock.now() + AUTH_TIMEOUT;
         let left = |now: Instant| deadline.saturating_duration_since(now);
@@ -460,9 +458,16 @@ impl Uplink {
         };
         let (sink, mut read) = ws.split();
         let writer = WsWriter::new(sink);
-        let challenge = tokio::select! {
-            r = timeout(&*self.env.clock, left(self.env.clock.now()), read_message(&mut read)) => r,
-            () = cancel.cancelled() => return UplinkError::Cancelled,
+        // WebSocket control frames before the challenge are not messages (Go's ws.Read consumes them): read on until
+        // the first message, within the one deadline.
+        let challenge = loop {
+            let r = tokio::select! {
+                r = timeout(&*self.env.clock, left(self.env.clock.now()), read_message(&mut read)) => r,
+                () = cancel.cancelled() => return UplinkError::Cancelled,
+            };
+            if !matches!(r, Some(Ok(None))) {
+                break r;
+            }
         };
         let challenge = match challenge {
             Some(Ok(Some(Message::Binary(b)))) if b.len() == 32 => b.to_vec(),
@@ -515,6 +520,12 @@ impl Uplink {
             env: self.env.clone(),
         });
         self.lock().cur = Some(mux.clone());
+        // Go's deferred cleanup (uplink.go:268,285-289,309-322): it runs on every way out, a dropped future included.
+        let mut live = Live {
+            up: self,
+            mux: mux.clone(),
+            state_reported: false,
+        };
         let silent = Arc::new(AtomicBool::new(false));
         tokio::spawn(watchdog(
             mux.clone(),
@@ -523,6 +534,7 @@ impl Uplink {
         ));
         if let Some(f) = &self.opts.on_state {
             f(true);
+            live.state_reported = true;
         }
         tokio::spawn(mux.clone().pinger(every, self.opts.on_pong.clone()));
         let end = mux
@@ -533,17 +545,7 @@ impl Uplink {
                 self.opts.on_pong.clone(),
             )
             .await;
-        {
-            let mut st = self.lock();
-            if st.cur.as_ref().is_some_and(|m| Arc::ptr_eq(m, &mux)) {
-                st.cur = None;
-            }
-        }
-        life.cancel();
         mux.fail_all(close_code::OFFLINE);
-        if let Some(f) = &self.opts.on_state {
-            f(false);
-        }
         let err = if silent.load(Ordering::SeqCst) && !cancel.is_cancelled() {
             UplinkError::Silent
         } else {
@@ -561,8 +563,10 @@ impl Uplink {
                 .close_frame(close_code::NORMAL, &self.env.clock, WS_CLOSE_HANDSHAKE_WAIT)
                 .await;
         }
+        life.cancel();
         drop(read);
         writer.cut().await;
+        drop(live);
         if code == close_code::REPLACED {
             return UplinkError::Replaced;
         }
@@ -583,6 +587,9 @@ impl Uplink {
         let token = token.trim();
         if token.is_empty() || token.contains(['\r', '\n', ':']) {
             return Err(AuthRefreshError::BadToken);
+        }
+        if !credentials_allowed(&self.relay_url) {
+            return Err(AuthRefreshError::Insecure);
         }
         let Some(m) = self.lock().cur.clone() else {
             return Err(AuthRefreshError::Unsupported);
@@ -621,6 +628,69 @@ impl Uplink {
                 Err(_) => Err(AuthRefreshError::Unsupported),
             },
             () = m.life.cancelled() => Err(AuthRefreshError::Unsupported),
+        }
+    }
+}
+
+/// Whether credentials may go to this relay: `wss` anywhere, `ws` on loopback only. Go's uplink sends them to whatever
+/// URL it is given and relies on the daemon to configure only such relays (`daemon/shared.go:204-210`,
+/// `mesh/join.go:108-123`); this crate's constructor takes any URL, so the uplink checks itself, as client and tunnel dials
+/// do (Go `socket.go:240-260`).
+pub fn credentials_allowed(relay_url: &str) -> bool {
+    websocket_url(relay_url, "/").is_ok_and(|u| can_send_entitlement(&u))
+}
+
+/// The upgrade headers of one uplink dial: the custom headers, and the entitlement as `Authorization: Bearer` when it is
+/// set and holds no line break. Neither an entitlement nor a custom `Authorization` header goes to a destination that
+/// [`credentials_allowed`] refuses.
+pub fn upgrade_headers(
+    ws_url: &str,
+    custom: Vec<(String, String)>,
+    entitlement: Option<&str>,
+) -> Vec<(String, String)> {
+    let allowed = can_send_entitlement(ws_url);
+    let mut headers: Vec<(String, String)> = custom
+        .into_iter()
+        .filter(|(k, _)| allowed || !k.eq_ignore_ascii_case("authorization"))
+        .collect();
+    if let Some(tok) = entitlement.map(str::trim)
+        && allowed
+        && !tok.is_empty()
+        && !tok.contains(['\r', '\n'])
+    {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+        headers.push(("Authorization".into(), format!("Bearer {tok}")));
+    }
+    headers
+}
+
+/// A live socket's cleanup: the mux leaves the uplink, its life ends (pinger, watchdog, writes), every session fails
+/// 4404, the state callback hears false, and the write half is dropped.
+struct Live<'a> {
+    up: &'a Uplink,
+    mux: Arc<Mux>,
+    state_reported: bool,
+}
+
+impl Drop for Live<'_> {
+    fn drop(&mut self) {
+        {
+            let mut st = self.up.lock();
+            if st.cur.as_ref().is_some_and(|m| Arc::ptr_eq(m, &self.mux)) {
+                st.cur = None;
+            }
+        }
+        self.mux.life.cancel();
+        self.mux.fail_all(close_code::OFFLINE);
+        if self.state_reported
+            && let Some(f) = &self.up.opts.on_state
+        {
+            f(false);
+        }
+        self.mux.writer.try_cut();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let w = self.mux.writer.clone();
+            rt.spawn(async move { w.cut().await });
         }
     }
 }
@@ -680,6 +750,51 @@ mod tests {
             let d = half_jitter(step, &*rand);
             assert!((Duration::from_millis(250)..=Duration::from_millis(500)).contains(&d));
         }
+    }
+
+    #[test]
+    fn credentials_never_go_to_plaintext_ws_off_loopback() {
+        let custom = || {
+            vec![
+                ("Authorization".to_owned(), "Basic x".to_owned()),
+                ("X-Other".to_owned(), "1".to_owned()),
+            ]
+        };
+        let off = upgrade_headers("ws://10.0.0.5:8080/v1/node/n", custom(), Some("tok"));
+        assert_eq!(off, vec![("X-Other".to_owned(), "1".to_owned())]);
+        let tls = upgrade_headers("wss://relay.example/v1/node/n", custom(), Some(" tok "));
+        assert_eq!(
+            tls.last(),
+            Some(&("Authorization".to_owned(), "Bearer tok".to_owned()))
+        );
+        assert_eq!(tls.len(), 2);
+        let lo = upgrade_headers("ws://127.0.0.1:8080/v1/node/n", vec![], Some("tok"));
+        assert_eq!(
+            lo,
+            vec![("Authorization".to_owned(), "Bearer tok".to_owned())]
+        );
+        assert_eq!(
+            upgrade_headers("wss://r.example/x", vec![], Some("a\nb")),
+            vec![]
+        );
+        assert!(credentials_allowed("https://relay.example"));
+        assert!(credentials_allowed("http://localhost:1"));
+        assert!(!credentials_allowed("http://relay.example"));
+    }
+
+    #[tokio::test]
+    async fn renewal_refuses_a_plaintext_relay_off_loopback() {
+        let id = Arc::new(PenIdentity::from_seeds([7; 32], [9; 32]).expect("identity"));
+        let up = Uplink::new(
+            "http://10.0.0.5:8080",
+            id,
+            NetEnv::system(),
+            UplinkOptions::default(),
+        );
+        assert_eq!(
+            up.refresh_auth("tok").await,
+            Err(AuthRefreshError::Insecure)
+        );
     }
 
     #[test]

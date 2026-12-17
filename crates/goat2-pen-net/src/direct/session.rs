@@ -14,10 +14,10 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use goat2_pen_proto::wire::parse_ack;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Registers an upgraded socket and hands it to the accept queue.
@@ -39,7 +39,8 @@ pub(super) async fn upgraded(server: Arc<DirectServer>, ws: Ws, key: String) {
         first_seen: Notify::new(),
         answered: Cancel::new(),
         last_heard: Mutex::new(server.env.clock.now()),
-        pong: Notify::new(),
+        ping_wait: Mutex::new(None),
+        ping_seq: AtomicU64::new(0),
         close_once: AtomicBool::new(false),
         auth_once: AtomicBool::new(false),
     });
@@ -84,7 +85,9 @@ struct DirectConn {
     /// Ends when the node answers (Go stops the pending timer then).
     answered: Cancel,
     last_heard: Mutex<Instant>,
-    pong: Notify,
+    /// The outstanding keepalive ping: its payload and who waits for the matching pong.
+    ping_wait: Mutex<Option<(Vec<u8>, oneshot::Sender<()>)>>,
+    ping_seq: AtomicU64,
     close_once: AtomicBool,
     auth_once: AtomicBool,
 }
@@ -210,8 +213,20 @@ impl DirectConn {
                     break;
                 }
             };
-            if let Message::Pong(_) = m {
-                self.pong.notify_one();
+            if let Message::Pong(pong_payload) = &m {
+                // Only the pong of the outstanding ping counts (coder/websocket matches the payload).
+                let mut wait = self
+                    .ping_wait
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if wait
+                    .as_ref()
+                    .is_some_and(|(want, _)| want.as_slice() == pong_payload.as_ref())
+                    && let Some((_, tx)) = wait.take()
+                {
+                    let _ = tx.send(());
+                }
+                drop(wait);
                 continue;
             }
             *self
@@ -309,17 +324,27 @@ impl DirectConn {
                 () = tick => {}
                 () = self.life.cancelled() => return,
             }
+            // A ping with its own payload; only its pong answers it.
+            let seq = self.ping_seq.fetch_add(1, Ordering::SeqCst);
+            let payload = format!("pen-{seq}").into_bytes();
+            let (tx, rx) = oneshot::channel();
+            *self
+                .ping_wait
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((payload.clone(), tx));
             let answered = async {
                 if self
                     .writer
-                    .send(Message::Ping(Bytes::from_static(b"pen")), &self.life)
+                    .send(Message::Ping(Bytes::from(payload)), &self.life)
                     .await
                     .is_err()
                 {
                     return false;
                 }
-                self.pong.notified().await;
-                true
+                tokio::select! {
+                    r = rx => r.is_ok(),
+                    () = self.life.cancelled() => false,
+                }
             };
             let ok = timeout(&*self.env.clock, wait, answered).await == Some(true);
             if !ok {
@@ -335,9 +360,15 @@ impl DirectConn {
         }
     }
 
+    /// Ends the socket now: its life (reader, pinger, in-flight writes) and its write half, so its TCP connection and
+    /// place in the listener's caps are given back.
     fn cut(&self) {
-        self.writer.try_cut();
         self.life.cancel();
+        self.writer.try_cut();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let w = self.writer.clone();
+            rt.spawn(async move { w.cut().await });
+        }
     }
 
     /// Gives the slot back after the socket itself ended.
@@ -361,12 +392,16 @@ impl DirectConn {
         self.timers.cancel();
         let me = self.clone();
         let closing: BoxFuture<'static, ()> = Box::pin(async move {
-            me.writer
-                .close_frame(code, &me.env.clock, DIRECT_CLOSE_WAIT)
-                .await;
-            let _ = timeout(&*me.env.clock, DIRECT_CLOSE_WAIT, me.done.cancelled()).await;
-            me.writer.cut().await;
+            // One hard bound for the close frame and the peer's answer (Go's cut timer, direct.go:728).
+            let clock = me.env.clock.clone();
+            let _ = timeout(&*clock, DIRECT_CLOSE_WAIT, async {
+                me.writer.close_frame(code, &clock, DIRECT_CLOSE_WAIT).await;
+                me.done.cancelled().await;
+            })
+            .await;
+            // The life's end aborts any write still holding the writer, so the cut below does not wait on it.
             me.life.cancel();
+            me.writer.cut().await;
         });
         let started = self.s.upgrade().is_some_and(|s| s.go_live(false, closing));
         if !started {

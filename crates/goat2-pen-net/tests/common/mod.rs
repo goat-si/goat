@@ -55,8 +55,14 @@ impl GoRelay {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = cmd.spawn().expect("spawn goat2-pen relay serve");
-        let stdout = child.stdout.take().expect("relay stdout");
+        let child = cmd.spawn().expect("spawn goat2-pen relay serve");
+        // The guard owns the child from here: a failed start below still kills and reaps it.
+        let mut relay = Self {
+            child,
+            addr: String::new(),
+            _home: home,
+        };
+        let stdout = relay.child.stdout.take().expect("relay stdout");
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -73,16 +79,12 @@ impl GoRelay {
         let line = rx
             .recv_timeout(Duration::from_secs(10))
             .expect("relay did not report its address within 10 s");
-        let addr = line
+        relay.addr = line
             .strip_prefix("goat2-pen relay listening on ")
             .and_then(|r| r.split_whitespace().next())
             .unwrap_or_else(|| panic!("unexpected relay line {line:?}"))
             .to_owned();
-        Self {
-            child,
-            addr,
-            _home: home,
-        }
+        relay
     }
 
     pub fn url(&self) -> String {

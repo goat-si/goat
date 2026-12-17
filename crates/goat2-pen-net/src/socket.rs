@@ -346,9 +346,16 @@ impl ClientConn {
                         break;
                     }
                     if !self.inbox.push(p.to_vec()) {
-                        let me = self.clone();
-                        tokio::spawn(async move { me.close_with(close_code::TIMEOUT).await });
+                        // Past the queue cap: 4408, written before the reader drops the socket.
+                        self.closed.store(true, Ordering::SeqCst);
                         self.inbox.drop_all(LinkError::closed(close_code::TIMEOUT));
+                        self.writer
+                            .close_frame(
+                                close_code::TIMEOUT,
+                                &self.env.clock,
+                                WS_CLOSE_HANDSHAKE_WAIT,
+                            )
+                            .await;
                         break;
                     }
                 }
@@ -484,9 +491,30 @@ pub struct Racer {
 const ERR_LOST: &str = "relay: another relay answered first";
 
 struct RaceResult {
-    conn: Option<Arc<ClientConn>>,
+    conn: Claim,
     url: String,
     err: Option<LinkError>,
+}
+
+/// A raced socket nobody has taken yet. Dropping it closes the socket 1000: a result the race never reads (a race
+/// future dropped mid-race, a worker whose result cannot be sent) leaves no socket open (Go drains and closes every
+/// connected loser, socket.go:380-412).
+struct Claim(Option<Arc<ClientConn>>);
+
+impl Claim {
+    fn take(&mut self) -> Option<Arc<ClientConn>> {
+        self.0.take()
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move { c.close_with(close_code::NORMAL).await });
+        }
+    }
 }
 
 /// Cancels a token when dropped unless disarmed.
@@ -574,7 +602,7 @@ impl Racer {
                         );
                         let _ = tx
                             .send(RaceResult {
-                                conn: None,
+                                conn: Claim(None),
                                 url: u,
                                 err: Some(e.into()),
                             })
@@ -583,13 +611,17 @@ impl Racer {
                     }
                 };
                 tracer.emit("ws", &u);
-                if c.ping().await.is_err() {
+                let pinged = tokio::select! {
+                    r = c.ping() => r,
+                    () = race.cancelled() => Err(()),
+                };
+                if pinged.is_err() {
                     // A relay with no uplink for the node may close 4404 before the ping goes out.
                     let err = c.closed_with().await;
                     tracer.emit(&closed_event(&err), &u);
                     let _ = tx
                         .send(RaceResult {
-                            conn: Some(c),
+                            conn: Claim(Some(c)),
                             url: u,
                             err: Some(err),
                         })
@@ -599,7 +631,7 @@ impl Racer {
                 let res = tokio::select! {
                     () = c.pong().cancelled() => {
                         tracer.emit("pong", &u);
-                        RaceResult { conn: Some(c), url: u, err: None }
+                        RaceResult { conn: Claim(Some(c)), url: u, err: None }
                     }
                     () = c.done().cancelled() => {
                         let err = match c.terminal() {
@@ -607,10 +639,10 @@ impl Racer {
                             _ => LinkError::closed(close_code::ABNORMAL),
                         };
                         tracer.emit(&closed_event(&err), &u);
-                        RaceResult { conn: None, url: u, err: Some(err) }
+                        RaceResult { conn: Claim(None), url: u, err: Some(err) }
                     }
-                    () = decided.cancelled() => RaceResult { conn: Some(c), url: u, err: Some(LinkError::Failed(ERR_LOST.into())) },
-                    () = race.cancelled() => RaceResult { conn: Some(c), url: u, err: Some(LinkError::Failed("race timed out".into())) },
+                    () = decided.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed(ERR_LOST.into())) },
+                    () = race.cancelled() => RaceResult { conn: Claim(Some(c)), url: u, err: Some(LinkError::Failed("race timed out".into())) },
                 };
                 let _ = tx.send(res).await;
             });
@@ -619,9 +651,9 @@ impl Racer {
         let mut errs = Vec::new();
         let mut closed = Vec::new();
         for i in 0..relays.len() {
-            let Some(r) = rx.recv().await else { break };
+            let Some(mut r) = rx.recv().await else { break };
             if r.err.is_none()
-                && let Some(c) = r.conn
+                && let Some(c) = r.conn.take()
             {
                 tracer.emit("winner", &r.url);
                 decided.cancel();
@@ -631,8 +663,8 @@ impl Racer {
                 let (settled, tracer) = (self.settled.clone(), tracer.clone());
                 tokio::spawn(async move {
                     for _ in 0..left {
-                        if let Some(r) = rx.recv().await
-                            && let Some(c) = r.conn
+                        if let Some(mut r) = rx.recv().await
+                            && let Some(c) = r.conn.take()
                         {
                             c.close_with(close_code::NORMAL).await;
                             tracer.emit("loser closed", &r.url);
@@ -646,7 +678,7 @@ impl Racer {
                 });
                 return Ok((c as BoxConn, r.url));
             }
-            if let Some(c) = r.conn {
+            if let Some(c) = r.conn.take() {
                 c.close_with(close_code::NORMAL).await;
                 closed.push(r.url.clone());
             }

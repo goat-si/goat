@@ -36,6 +36,8 @@ enum Script {
     /// Upgrades and authenticates, offers in-band renewal once `offer` fires, accepts the token "good" and refuses
     /// any other with the reason "expired", and holds the socket open.
     Renew { offer: oneshot::Receiver<()> },
+    /// Upgrades, sends a WebSocket ping before the challenge, then authenticates and holds the socket open.
+    PingFirst,
 }
 
 /// A fake relay that follows one script entry per connection.
@@ -53,6 +55,21 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
                 Script::Refuse => {
                     drop(tcp);
                     let _ = tx.send("refused");
+                }
+                Script::PingFirst => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let mut ws = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
+                        ws.send(Message::Ping(b"early".to_vec().into()))
+                            .await
+                            .expect("ping");
+                        ws.send(Message::binary(vec![7u8; 32]))
+                            .await
+                            .expect("challenge");
+                        let _answer = ws.next().await;
+                        let _ = tx.send("authed");
+                        while let Some(Ok(_)) = ws.next().await {}
+                    });
                 }
                 Script::Renew { offer } => {
                     let tx = tx.clone();
@@ -451,14 +468,20 @@ async fn direct_first_message_pending_and_size_rules() {
     );
     eventually("the slot is back", || s.counts() == (0, 0)).await;
     drop(parked);
-    // A first message but no answer within DIRECT_PENDING_TIMEOUT: closed 4408.
+    // A first message but no answer within DIRECT_PENDING_TIMEOUT: closed 4408. The message is in first, so the
+    // first-message timer (3 s) is stopped and only the pending one can end it.
     let c = dial_direct(&env, &url, &node_id).await.expect("dial");
     c.send(b"\x01m1").await.expect("m1");
-    let _held = tokio::time::timeout(Duration::from_secs(10), accept.accept())
+    let held = tokio::time::timeout(Duration::from_secs(10), accept.accept())
         .await
         .expect("handoff")
         .expect("conn");
-    clock.advance(DIRECT_PENDING_TIMEOUT);
+    assert_eq!(recv(&held).await.expect("m1"), b"\x01m1");
+    clock.advance(DIRECT_FIRST_MESSAGE_TIMEOUT + Duration::from_millis(1));
+    assert_eq!(s.counts(), (1, 0), "past 3 s the socket is still pending");
+    clock.advance(DIRECT_PENDING_TIMEOUT - DIRECT_FIRST_MESSAGE_TIMEOUT - Duration::from_millis(2));
+    assert_eq!(s.counts(), (1, 0), "just before 10 s it is still pending");
+    clock.advance(Duration::from_millis(1));
     assert_eq!(recv(&c).await, Err(LinkError::closed(close_code::TIMEOUT)));
     // Two messages before the answer: 4408.
     let c = dial_direct(&env, &url, &node_id).await.expect("dial");
@@ -606,4 +629,168 @@ async fn an_uplink_renews_its_entitlement_in_band_once_the_relay_offers_it() {
     );
     // The socket keeps running on its token.
     assert!(node.states.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_control_frames_before_the_challenge_do_not_end_the_authentication() {
+    let (url, mut events) = fake_relay(vec![Script::PingFirst]).await;
+    let clock = ManualClock::new();
+    let (mut node, _logs) = logged_uplink(&url, clock.clone(), 1000);
+    assert_eq!(events.recv().await, Some("authed"));
+    node.wait_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_keepalive_takes_only_the_pong_of_its_own_ping() {
+    let clock = ManualClock::new();
+    let (s, accept, _life) = direct(&clock);
+    let url = serve(&s).await;
+    let node_id = identity(50).node_id();
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}/v1/client/{node_id}"))
+        .await
+        .expect("ws");
+    ws.send(Message::binary(b"\x01hi".to_vec()))
+        .await
+        .expect("first");
+    let session = tokio::time::timeout(Duration::from_secs(10), accept.accept())
+        .await
+        .expect("handoff")
+        .expect("conn");
+    assert_eq!(recv(&session).await.expect("hi"), b"\x01hi");
+    session.send(b"answer").await.expect("answer");
+    // A pong nobody asked for, sent before the ping: it answers nothing. Each pong below is followed by a data message,
+    // and the session reads that message before the clock moves, so the server has read the pong first.
+    ws.send(Message::Pong(b"stale".to_vec().into()))
+        .await
+        .expect("stale pong");
+    ws.send(Message::binary(b"after-stale".to_vec()))
+        .await
+        .expect("data");
+    assert_eq!(recv(&session).await.expect("data"), b"after-stale");
+    eventually("the keepalive waits", || {
+        clock.next_sleep() == Some(DIRECT_PING_INTERVAL)
+    })
+    .await;
+    clock.advance(DIRECT_PING_INTERVAL);
+    eventually("the pong wait starts", || {
+        clock.next_sleep() == Some(DIRECT_PONG_TIMEOUT)
+    })
+    .await;
+    // A pong with another payload answers nothing either; the client never reads, so it never sends the real one.
+    ws.send(Message::Pong(b"pen-999".to_vec().into()))
+        .await
+        .expect("wrong pong");
+    ws.send(Message::binary(b"after-wrong".to_vec()))
+        .await
+        .expect("data");
+    assert_eq!(recv(&session).await.expect("data"), b"after-wrong");
+    clock.advance(DIRECT_PONG_TIMEOUT);
+    assert_eq!(
+        recv(&session).await,
+        Err(LinkError::closed(close_code::TIMEOUT))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_close_to_a_silent_client_gives_its_connection_back_within_2_s_and_wait_returns() {
+    let clock = ManualClock::new();
+    let (s, accept, life) = direct(&clock);
+    let url = serve(&s).await;
+    let node_id = identity(50).node_id();
+    // A client that never reads again: it never answers the close.
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{url}/v1/client/{node_id}"))
+        .await
+        .expect("ws");
+    ws.send(Message::binary(b"\x01hi".to_vec()))
+        .await
+        .expect("first");
+    let session = tokio::time::timeout(Duration::from_secs(10), accept.accept())
+        .await
+        .expect("handoff")
+        .expect("conn");
+    assert_eq!(recv(&session).await.expect("hi"), b"\x01hi");
+    session.send(b"answer").await.expect("answer");
+    assert_eq!(s.connections(), 1);
+    session.close(close_code::NOT_ADMITTED).await;
+    assert_eq!(s.counts(), (0, 0), "the slot is given back at once");
+    eventually("the close waits for the peer", || {
+        clock.next_sleep() == Some(DIRECT_CLOSE_WAIT)
+    })
+    .await;
+    clock.advance(DIRECT_CLOSE_WAIT);
+    eventually("the connection is cut", || s.connections() == 0).await;
+    life.cancel();
+    tokio::time::timeout(Duration::from_secs(10), s.wait())
+        .await
+        .expect("wait returns once every socket ended");
+    drop(ws);
+}
+
+/// A relay with a v2 tunnel that answers ping with pong and sends an OPEN back on every tunnel OPEN (a protocol error);
+/// it reports the close code the client ends the tunnel with.
+async fn tunnel_relay_sending_open() -> (String, mpsc::UnboundedReceiver<u16>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
+                while let Some(Ok(m)) = ws.next().await {
+                    match m {
+                        Message::Text(t) if t.as_str() == "ping" => {
+                            let _ = ws.send(Message::text("pong")).await;
+                        }
+                        Message::Binary(b) if b.first() == Some(&1) && b.len() == 5 => {
+                            let _ = ws.send(Message::binary(b.to_vec())).await;
+                        }
+                        Message::Close(Some(f)) => {
+                            let _ = tx.send(u16::from(f.code));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+    });
+    (url, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tunnel_that_receives_an_open_ends_4402_and_the_relay_sees_the_close() {
+    let (url, mut closes) = tunnel_relay_sending_open().await;
+    let env = NetEnv::system();
+    let tunnels = Tunnels::new(env.clone(), TunnelOptions::default());
+    let opts = DialOptions {
+        tunnels: Some(tunnels.clone()),
+        ..DialOptions::default()
+    };
+    let node = identity(70).node_id();
+    let first = dial(&env, &url, &node, &opts)
+        .await
+        .expect("a socket while the probe runs");
+    eventually("the probe finds the tunnel", || tunnels.supported(&url)).await;
+    let s = dial(&env, &url, &node, &opts)
+        .await
+        .expect("a tunnel session");
+    assert_eq!(s.sid(), Some(1));
+    assert_eq!(
+        recv(&s).await,
+        Err(LinkError::closed(close_code::RELAY_PROTOCOL))
+    );
+    let code = tokio::time::timeout(Duration::from_secs(10), closes.recv())
+        .await
+        .expect("a close")
+        .expect("code");
+    assert_eq!(
+        code,
+        close_code::RELAY_PROTOCOL,
+        "the 4402 reached the relay before the socket went"
+    );
+    drop(first);
 }

@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Notify;
+use tokio::sync::oneshot;
 
 /// The counter a [`Metered`] link reports to: `(in, out)` DATA payload bytes.
 pub type AddFn = Arc<dyn Fn(u64, u64) + Send + Sync>;
@@ -20,8 +20,14 @@ pub type AddFn = Arc<dyn Fn(u64, u64) + Send + Sync>;
 pub struct Metered<L: Link> {
     link: L,
     add: AddFn,
-    inflight: Mutex<usize>,
-    idle: Notify,
+    state: Mutex<MeterState>,
+}
+
+/// The calls in flight and the settles waiting for the next time none is.
+#[derive(Default)]
+struct MeterState {
+    inflight: usize,
+    idle: Vec<oneshot::Sender<()>>,
 }
 
 impl<L: Link> Metered<L> {
@@ -30,34 +36,36 @@ impl<L: Link> Metered<L> {
         Self {
             link,
             add,
-            inflight: Mutex::new(0),
-            idle: Notify::new(),
+            state: Mutex::default(),
         }
     }
 
     fn enter(&self) -> InFlight<'_, L> {
-        *self
-            .inflight
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .inflight += 1;
         InFlight(self)
     }
 
     /// Waits until no send or receive is in progress: a splice returns on an error without waiting for its workers,
     /// so a send that completed just before the end is counted once its call returns.
     pub async fn settle(&self) {
-        loop {
-            let n = self.idle.notified();
-            if *self
-                .inflight
+        // Released at the first time no call is in flight, as Go's waiters are (meter.go:34-42): calls that start later
+        // do not hold it.
+        let rx = {
+            let mut st = self
+                .state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                == 0
-            {
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.inflight == 0 {
                 return;
             }
-            n.await;
-        }
+            let (tx, rx) = oneshot::channel();
+            st.idle.push(tx);
+            rx
+        };
+        let _ = rx.await;
     }
 
     /// The wrapped link.
@@ -70,14 +78,16 @@ struct InFlight<'a, L: Link>(&'a Metered<L>);
 
 impl<L: Link> Drop for InFlight<'_, L> {
     fn drop(&mut self) {
-        let mut n = self
+        let mut st = self
             .0
-            .inflight
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *n -= 1;
-        if *n == 0 {
-            self.0.idle.notify_waiters();
+        st.inflight -= 1;
+        if st.inflight == 0 {
+            for tx in st.idle.drain(..) {
+                let _ = tx.send(());
+            }
         }
     }
 }
