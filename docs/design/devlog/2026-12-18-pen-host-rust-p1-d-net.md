@@ -99,9 +99,12 @@ Observed on the lane branch (base `62b313f8f6`), macOS arm64:
 - `python3 scripts/check-layers.py --manifests` -> ok; `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings;
   `git diff --check origin/goat2 HEAD` -> clean; `pnpm check:ratchets` -> see the PR body for the head run.
 
+- Loaded run on a Linux lane machine at `aa677a56f6`: 50 of 50 runs of `cargo test --locked -p goat2-pen-net --tests` with
+  `RUST_TEST_THREADS=4` and a busy loop on each of 16 cores (the AGENTS.md proof for tests that start a child and bound it
+  with a deadline). Earlier loaded runs and what they found are under Review.
+
 NOT RUN: Rust dial through the Go relay to a Go daemon's registered echo service (needs a Noise session the daemon admits:
-a member join or a service pairing, P1-A initiator plus P2-E); native Windows and Linux runs (C-2); the 50-run loaded flake
-proof of the live and timer tests (AGENTS.md: idle lane machine only, not run on the owner's laptop); in-band renewal
+a member join or a service pairing, P1-A initiator plus P2-E); native Windows runs (C-2); in-band renewal
 against a Go relay with entitlement keys (covered by the fake relay only); a Go client dialing the Rust direct listener.
 
 ## Review
@@ -153,6 +156,12 @@ test waits for the relay's authentication and for the idle timer to be armed (tu
 loaded run on `559eab4a38` passed 49 of 50: the one failure was the backoff helper reading the earliest timer while
 the previous socket's watchdog was still going away; it now waits, event driven, for the expected backoff
 (`ManualClock::wait_for_next_sleep`).
+
+Round 4, same reviewer, on `0507d6656a`: APPROVE, 0 P0 and 0 P1. Fix forward (P2): a dedicated test for an abandoned OPEN
+hand-off; drop guards that spawn only inside a runtime (`Handle::try_current`) do nothing when dropped outside one;
+`WinnerLink` closes a link the error paths already closed (idempotent). After the approval one test-only commit
+(`aa677a56f6`) made the tunnel timer test read the node's sessions in any order: the loaded run on `0507d6656a` (49 of
+50) showed it waiting on a session in an assumed order.
 
 ## Open Gaps
 
