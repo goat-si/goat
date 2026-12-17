@@ -1,0 +1,83 @@
+# Pen host Rust migration, lane P1-E: `goat2-pen-discovery` (mDNS, MagicDNS, directaddrs)
+
+## Goal
+
+Port Go's LAN and tailnet discovery leaves to `crates/goat2-pen-discovery` with Go as the oracle (Phase 0 blueprint
+[`2026-12-18-pen-host-rust-migration-phase0.md`](./2026-12-18-pen-host-rust-migration-phase0.md), row "P1-E
+discovery", class C3): the mDNS DNS-SD codec, advertiser, browser and mesh-filtered cache; MagicDNS name rules, a
+Quad100 lookup with its own DNS message codec and the pinned TCP/TLS dial; the `addrs` stream answers. Done means
+every packet Rust writes is byte-equal to Go's, Rust decodes Go's corpus to equal values, live multicast works both ways
+against a Go child on Linux, and the MagicDNS and `directaddrs` vectors pass. The daemon wiring (direct listener,
+LAN addresses, signed `addrs`) stays with P2-F.
+
+## Baseline & Audit Evidence
+
+- Base `goat2` at `62b313f8f6` (P1-0 scaffold #6279 merged; blueprint #6274). Observed: the crate held only owner doc
+  comments; `Cargo.toml` already declares every dependency used here, so this lane changes no manifest or lock.
+- Ported Go (read in full, at the base): `pen/internal/mdns/wire.go` (742 lines), `discovery.go` (1473),
+  `pen/internal/magicdns/{magicdns,resolve,dial}.go` (634), `pen/internal/directaddrs/directaddrs.go` (131), the
+  browse schedule and candidate rules of `pen/internal/daemon/mdns.go:18-23,368-420,514-590`, Go's
+  `net/udpsock_posix.go:267-280` (multicast loopback off) and `golang.org/x/net/dns/dnsmessage` v0.60.0
+  `message.go` (the parser `resolve.go` uses), `encoding/json` `decode.go`/`fold.go`/`encode.go` (Go 1.27).
+- File ownership (lane brief): `crates/goat2-pen-discovery/**`, `pen/conformance-vectors/host/discovery_test.go` and this
+  entry. `lib.rs` and `Cargo.toml` are unchanged (P1-0 owns the module list), so the modules grow sub-files under
+  `src/mdns/`, `src/magicdns/` and `src/directaddrs/`.
+
+## Decisions
+
+- **Vector files live in the crate.** The brief allows only `discovery_test.go` under `pen/`, so Go writes its JSON
+  into `crates/goat2-pen-discovery/tests/vectors/discovery-*.json` (path relative to the Go package) and checks it byte for
+  byte without `-update-host-vectors`, as `doc.go` describes for the other lanes. The blueprint row lists
+  `discovery-*.json` beside the Go file; the stricter brief wins.
+- **Go is copied where it is odd.** Examples kept on purpose and pinned by vectors: an upper-case instance name never
+  matches a query by name (`FullInstanceName` keeps case, the query is lowercased); `dnsmessage` reads an A body's 4
+  bytes and then skips the declared length; a CNAME answer gives `NotFound` because only records owned by the asked
+  name count; `strings.EqualFold` lets U+212A match "k"; `encoding/json` member names fold case (and U+017F to "s"),
+  the last duplicate wins, `null` leaves `v` unchanged and clears `addrs`.
+- **Own JSON reader for `addrs`.** `serde_json` refuses lone surrogates and invalid UTF-8 that Go turns into U+FFFD,
+  and cannot see duplicates or case-folded names, so `src/directaddrs/gojson.rs` implements Go's scanner, `unquote`,
+  name folding and `appendString` (HTML escaping) for records of at most 1,024 bytes.
+- **Multicast socket as Go opens it.** `MulticastTransport` binds 0.0.0.0:5353 with `SO_REUSEADDR` (plus
+  `SO_REUSEPORT` on the BSDs), joins 224.0.0.251 and turns multicast loopback off, as `net.ListenMulticastUDP` does.
+  Only the live test turns loopback on (both ends, Go through `x/net/ipv4`), so one host hears itself.
+- **Shared-socket runtime.** `mdns::Discovery` is the Rust form of the daemon's `mdnsMux` plus `mdnsBrowseLoop`: one
+  reader hands queries to the advertiser and responses to the browser; browse query at start and every 2 s + 30 s;
+  re-announce at TTL/2; requery after a goodbye at most every 250 ms. `direct_candidate_urls` keeps the 8-URL cap.
+- **Known differences from Go, recorded:** TXT-derived strings are Rust `String`s, an invalid UTF-8 byte becoming one
+  U+FFFD (what Go's JSON output shows); two peers whose TXT differs only in invalid bytes would share a cache key here.
+  The default TLS roots are Mozilla's (`webpki-roots`, chosen by P1-0) where Go uses the system pool. `std::net` has
+  no zones, so zoned inputs do not exist on the Rust side. Go's `Context` cancellation is dropping the future.
+
+## Port map
+
+| Go | Rust | Constants |
+|---|---|---|
+| `mdns/wire.go` | `src/mdns/wire.rs` | port 5353, group 224.0.0.251, TTL 120, ≤ 8 questions, ≤ 32 TXT / 2048 bytes, legacy TTL ≤ 10, ≤ 128 records, ≤ 16 pointer jumps |
+| `mdns/discovery.go` records, parser | `src/mdns/record.rs` | TTL clamp 240 s, ≤ 8 addresses, ≤ 16 caps, ≤ 256 peers |
+| `Cache` | `src/mdns/cache.rs` | goodbye hold 1 s |
+| `Advertiser`, rate limiter | `src/mdns/advertiser.rs` | burst 4, refill 2/s, 256 sources, re-announce TTL/2 ≥ 1 s |
+| `Browser`, daemon schedule | `src/mdns/browser.rs`, `runtime.rs` | window 2 s, passive 30 s, requery gap 250 ms, 8 candidate URLs |
+| on-link checks, `net.Interfaces` | `src/mdns/source.rs` | prefix cache 5 s; `getifaddrs` (Unix), `GetAdaptersAddresses` (Windows) |
+| `ListenMulticastV4`, `MemoryBus` | `src/mdns/transport.rs` | |
+| `magicdns.go` | `src/magicdns/name.rs` | 100.64.0.0/10, fd7a:115c:a1e0::/48, Quad100 100.100.100.100:53 |
+| `resolve.go` + `dnsmessage` | `src/magicdns/resolve.rs`, `message.rs` | lookup 5 s, resend 1 s, name ≤ 254, ≤ 10 pointers |
+| `dial.go` | `src/magicdns/dial.rs` | connect 5 s per address, TLS 1.2 minimum |
+| `directaddrs.go` | `src/directaddrs.rs`, `directaddrs/gojson.rs` | ≤ 16 addresses, ≤ 1,024 bytes |
+
+## Verification (observed on the lane's Linux host)
+
+- `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...`: ok;
+  `TestDiscovery{MDNS,Cache,Advertiser,MagicDNS,TLS,DirectAddrs}Vectors` pass, `TestDiscoveryLiveHelper` skips outside
+  the live test. Corpus: 432 mDNS packets (32 hand-made malformed or edge cases, 400 seeded mutations), 44 build cases,
+  12 cache scenarios (1,508 operations), 20 advertiser cases, 31 name cases, 26 lookups, 19 dials, and 27 + 10 + 543
+  `addrs` cases (valid, encode, decode).
+- `cargo test --locked -p goat2-pen-discovery`: 12 unit, 11 vector, 1 runtime tests pass; the 2 live tests are ignored.
+- `cargo test --locked -p goat2-pen-discovery --test discovery_live -- --ignored`: 2 passed (Go advertiser → Rust
+  browser and goodbye; Rust runtime → Go browser and goodbye, over real 224.0.0.251:5353).
+- Mutations caught by the vectors (each applied alone, then reverted): no HTML escape of `<`, goodbye hold 1.5 s,
+  no U+212A folding, no TTL clamp in the parser, known-answer threshold TTL/2 + 1.
+- `cargo clippy -p goat2-pen-discovery --all-targets --locked -- -D warnings` and `cargo fmt --all -- --check`: clean.
+- NOT RUN: live multicast on macOS (no macOS host in this lane); it is `#[ignore]` and opt-in on any Unix.
+- NOT RUN: a Windows build of `src/mdns/source.rs` (`GetAdaptersAddresses`): no Windows target with a C toolchain here
+  (`ring`'s build script needs MinGW); the code follows windows-sys 0.61.2's signatures.
+- NOT RUN: CI opt-in labels (`ci:rust-test`, `ci:rust-full`, `ci:pen`); the brief leaves labels to the coordinator.
