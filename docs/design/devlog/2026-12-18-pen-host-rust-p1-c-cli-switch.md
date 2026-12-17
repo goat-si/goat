@@ -133,45 +133,50 @@ scenario now adds U+0378, U+FDD0 and U+F0000, byte-equal on both channels.
 Round 3 goes past the two-round default because round 2 still found P1s and the lane's gate requires 0 P0 and 0 P1
 from this reviewer, as the Phase 0 blueprint's rounds did.
 
+Round 3, same reviewer, read-only on `d11faf9a78`: APPROVE, 0 P0 and 0 P1. All round-2 repros are closed: on a real
+AF_UNIX supervisor and with both CLIs. Fresh homes spawn once under every selection, and the Go tables match Go
+1.26.4. One P3 was fixed forward in `a7899be82f`: an unreadable `control.sock` path (a symlink loop) counted as
+absence. It now uses `try_exists`, pinned in `only_proven_absence_is_absent_on_both_paths`.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/a2efe26b` | P1-C lane | this entry and the P1-C files | see the PR (2026-12-18) |
+| `goat/a2efe26b` | P1-C lane | this entry and the P1-C files | code head `a7899be82f`, PR to `goat2` (2026-12-18) |
 
 ## Verification Proofs
 
-On `33b02c18a1` (macOS arm64, Go 1.26 for the oracle):
+On code head `a7899be82f` (macOS arm64, Go 1.26.4 for the oracle):
 
-- `cargo test --locked -p goat2-pen-cli -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics` -> exit 0:
-  goat2-pen-cli lib 3, `tests/control.rs` 2 (fake Go, Rust, replaced, silent, refusing and trailing-bytes daemons;
-  `up` without `--foreground`; no daemon), `tests/oracle.rs` 1 (every `tests/scenarios/t2.json` scenario byte-equal
-  against Go release and Dev builds of this checkout); goat2-mesh 225; goat2-host-mesh 334 (1 ignored, as on the
-  base); goat2-host-diagnostics 86; 0 failed.
+- `cargo test --locked -p goat2-pen-cli -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics` -> 0 failed.
+  goat2-pen-cli: lib 3, `tests/control.rs` 3, `tests/oracle.rs` 1. The control tests cover fake Go, Rust, replaced,
+  silent, refusing, trailing-bytes, over-cap and closing daemons, `up` without `--foreground`, no daemon, and the
+  other channel's folders. The oracle test checks 15 `tests/scenarios/t2.json` scenarios byte-equal against Go
+  release and Dev builds of this checkout.
+  goat2-mesh 226; goat2-host-mesh 335 (1 ignored, as on the base); goat2-host-diagnostics 86.
 - `cargo test --locked -p goat2-host --test pen_supervisor --test pen_supervisor_public --test pen_supervisor_idle
-  --test pen_supervisor_default_relays` -> 10, 2, 2, 1 passed. `tests/pen_supervisor.rs` is new: rows 2 to 7, then
-  the default path. The default-path tests cover a Go adoption with no yield, a Rust leftover of any version yielded
-  before Go runs, a refused yield that stays in standby without adoption and pauses the pipe, and a Go daemon
-  replaced by Rust while attached. That last test pins the `continue 'run` fix. The first draft fell through to the
-  spawn path there, which by reading would spawn without a yield, so the test's `yields == 1` would fail. That run
-  was not repeated.
-- `cargo test --locked -p goat2-host --lib pen_` -> 40 passed, 0 failed (`pen_supervisor/tests.rs` and
-  `pen_service/tests.rs` unchanged).
-- `cargo check --locked --workspace --all-targets` -> exit 0 (every consumer of the changed `goat2-mesh` types).
+  --test pen_supervisor_default_relays` -> 15 (1 ignored: the child half of the process-isolated selection test, run
+  by its parent), 2, 2, 1 passed.
+- `cargo test --locked -p goat2-host --lib pen_` -> 40 passed. `pen_supervisor/tests.rs`, `pen_service/tests.rs` and
+  `pen_links_tests.rs` are unchanged since `62b313f8f6`.
+- `cargo check --locked --workspace --all-targets` -> ok.
 - `cargo clippy --locked -p goat2-mesh -p goat2-host-mesh -p goat2-host-diagnostics -p goat2-host -p goat2-pen-cli
-  --all-targets -- -D warnings` -> exit 0.
-- `cargo fmt --all -- --check` -> exit 0; `git diff origin/goat2 --check` -> clean.
+  --all-targets -- -D warnings` -> ok.
+- `cargo fmt --all -- --check` -> ok; `git diff origin/goat2 --check` -> clean.
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 72 crates, 0 without a layer, 0 layer violations`.
-- `pnpm check:ratchets` -> exit 0; `goat2-host-src-lines` 14336 / 14339.
+- `pnpm check:ratchets` -> exit 0; `goat2-host-src-lines` 14334 / 14339.
 - `node scripts/check-discipline.ts` (base `origin/goat2`) -> `discipline: 0 finding(s)`.
-- `git diff --stat 62b313f8f6..HEAD -- Cargo.toml Cargo.lock .github pen crates/goat2-pen-proto crates/goat2-pen-store
-  crates/goat2-pen-net crates/goat2-pen-discovery crates/goat2-mobile-transport crates/goat2-client-ffi apps packages`
-  -> empty.
+- `git diff --stat 62b313f8f6..a7899be82f` over `Cargo.toml`, `Cargo.lock`, `.github`, `pen`, the other `goat2-pen-*`
+  crates, `goat2-mobile-transport`, `goat2-client-ffi`, `apps`, `packages` and the three protected suites -> empty.
+- Fail-before evidence for the review fixes: the reviewer reproduced every round-1 and round-2 P1 against the earlier
+  heads (`33b02c18a1`, `2d2fdf82dc`) and reran the repros closed on `d11faf9a78`. The tests named under Review pin
+  each one.
 
-NOT RUN: native Windows build and run of the `connect` check, the CLI socket client and the `schtasks` lookup (no
-native Windows machine in this lane; a cross-check of `goat2-pen-cli` for `x86_64-pc-windows-msvc` stopped in `ring` /
-`zstd-sys` C headers before reaching lane code). NOT RUN: `identity --json` T2 (P1-B). NOT RUN: a live Rust daemon
-(none exists before P2-A), so the daemon half of the contract is exercised only against fakes.
+NOT RUN: a native Windows build and run of the `connect` check, the CLI socket client and the `schtasks` lookup. No
+native Windows machine is in this lane, and a cross-check of `goat2-pen-cli` for `x86_64-pc-windows-msvc` stopped in
+the `ring` and `zstd-sys` C headers before reaching lane code. NOT RUN: the `identity --json` T2 scenario (P1-B).
+NOT RUN: a live Rust daemon, which first exists in P2-A, so the daemon half of the contract is exercised only against
+fakes. NOT RUN: hosted CI.
 
 ## Open Gaps
 
