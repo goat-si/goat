@@ -125,6 +125,8 @@ interface Runtime {
   readonly launch: PenServicesLaunchState;
   readonly groups: Record<PenServiceGroup, GroupRuntime>;
   readonly listeners: Set<(group: PenServiceGroup, counters: PenServiceCounters) => void>;
+  readonly dirty: Set<PenServiceGroup>;
+  emitting: boolean;
   subscription: { remove(): void } | null;
   reloading: boolean;
   nextTicketId: number;
@@ -164,25 +166,33 @@ function parseEntry(value: unknown): Entry | null {
   return { configured, pending, crashes, latchedAtMs, activation };
 }
 
+/**
+ * ok: a v1 record (or none). io: the store could not be read, so nothing is known. unreadable: not a JSON object.
+ * foreign: an object another version wrote (v is not 1). damaged: a v1 record without a groups object.
+ */
 type Stored =
   | { readonly kind: "ok"; readonly top: Record<string, unknown>; readonly groups: Record<string, unknown> }
-  | { readonly kind: "damaged" };
+  | { readonly kind: "io" | "unreadable" | "foreign" | "damaged" };
+
+const EMPTY_RECORD: Extract<Stored, { kind: "ok" }> = { kind: "ok", top: { v: 1 }, groups: {} };
 
 function readStored(kv: HotShellKvStore): Stored {
   let raw: string | null;
   try {
     raw = kv.getStringSync(PEN_SERVICES_STORAGE_KEY);
   } catch {
-    return { kind: "damaged" };
+    return { kind: "io" };
   }
-  if (raw === null) return { kind: "ok", top: { v: 1 }, groups: {} };
+  if (raw === null) return EMPTY_RECORD;
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    return { kind: "damaged" };
+    return { kind: "unreadable" };
   }
-  if (!isPlainObject(value) || value.v !== 1 || !isPlainObject(value.groups)) return { kind: "damaged" };
+  if (!isPlainObject(value)) return { kind: "unreadable" };
+  if (value.v !== 1) return { kind: "foreign" };
+  if (!isPlainObject(value.groups)) return { kind: "damaged" };
   return { kind: "ok", top: value, groups: value.groups };
 }
 
@@ -232,15 +242,29 @@ function snapshot(counters: Counters): PenServiceCounters {
   return { ...counters, fallbackBy: { ...counters.fallbackBy } };
 }
 
+/** Mark a group's counters changed. Subscribers hear about it from emit(), once the state change is complete. */
 function notify(rt: Runtime, group: PenServiceGroup): void {
-  if (rt.listeners.size === 0) return;
-  const counters = snapshot(rt.groups[group].counters);
-  for (const listener of [...rt.listeners]) {
-    try {
-      listener(group, counters);
-    } catch (error) {
-      rt.deps.reportError(error);
+  rt.dirty.add(group);
+}
+
+/** Tell subscribers about changed counters. A subscriber may call back in; its changes are sent by this same loop. */
+function emit(rt: Runtime): void {
+  if (rt.emitting) return;
+  rt.emitting = true;
+  try {
+    for (const group of rt.dirty) {
+      rt.dirty.delete(group);
+      const counters = snapshot(rt.groups[group].counters);
+      for (const listener of [...rt.listeners]) {
+        try {
+          listener(group, counters);
+        } catch (error) {
+          rt.deps.reportError(error);
+        }
+      }
     }
+  } finally {
+    rt.emitting = false;
   }
 }
 
@@ -265,13 +289,14 @@ function decide(rt: Runtime, group: PenServiceGroup, stored: Stored): PenService
     durable = false;
   }
   if (!durable) return fallback("non-durable");
+  if (stored.kind === "io") return fallback("storage");
   if (stored.kind !== "ok") return fallback("damaged");
   const entry = entryOf(stored.groups, group);
   if (!entry) return fallback("damaged");
   const configured = entry.configured === "rust";
   if (entry.latchedAtMs !== null) return fallback("latched", configured, entry.latchedAtMs);
   if (entry.pending) {
-    const crashes = entry.crashes + 1;
+    const crashes = Math.min(entry.crashes + 1, Number.MAX_SAFE_INTEGER);
     if (crashes >= PEN_SERVICES_CRASH_LIMIT) {
       const latchedAtMs = deps.now();
       // A failed write still latches this launch and is retried on the next lifecycle event or begin.
@@ -316,7 +341,8 @@ export function penServicesLaunch(overrides?: Partial<PenServicesDependencies>):
   }
   const launch = {} as Record<PenServiceGroup, PenServiceLaunchGroup>;
   const rt: Runtime = {
-    deps, launch, groups, listeners: new Set(), subscription: null, reloading: false, nextTicketId: 1,
+    deps, launch, groups, listeners: new Set(), dirty: new Set(), emitting: false, subscription: null, reloading: false,
+    nextTicketId: 1,
   };
   const stored = readStored(deps.kv);
   for (const group of PEN_SERVICE_GROUPS) {
@@ -325,6 +351,7 @@ export function penServicesLaunch(overrides?: Partial<PenServicesDependencies>):
   }
   Object.freeze(launch);
   slot.__GOAT_PEN_SERVICES_LAUNCH__ = rt;
+  rt.dirty.clear();
   rt.subscription = deps.subscribeAppState((state) => onAppState(rt, state));
   return launch;
 }
@@ -365,8 +392,11 @@ function flushRetry(rt: Runtime, group: PenServiceGroup): boolean {
 
 function clearMarker(rt: Runtime, group: PenServiceGroup, activation: number, healthy: boolean): boolean {
   const state = rt.groups[group];
-  if (state.retry?.kind === "latch") return flushRetry(rt, group);
-  state.retry = { kind: "clear", activation, healthy };
+  const owed = state.retry;
+  if (owed?.kind === "latch") return flushRetry(rt, group);
+  // An activation that passed its health window stays healthy when a later retirement repeats the clear.
+  const wasHealthy = owed?.kind === "clear" && owed.activation === activation && owed.healthy;
+  state.retry = { kind: "clear", activation, healthy: healthy || wasHealthy };
   return flushRetry(rt, group);
 }
 
@@ -385,6 +415,7 @@ function armHealth(rt: Runtime, group: PenServiceGroup, activation: number, dela
     if (slot.__GOAT_PEN_SERVICES_LAUNCH__ !== rt || state.activationId !== activation) return;
     state.timer = null;
     if (!clearMarker(rt, group, activation, true) && retries > 0) armHealth(rt, group, activation, HEALTH_RETRY_MS, retries - 1);
+    emit(rt);
   }, delay);
 }
 
@@ -394,6 +425,7 @@ function onAppState(rt: Runtime, appState: string): void {
     if (appState === "background") retire(rt, group);
     if (appState === "background" || appState === "active") flushRetry(rt, group);
   }
+  emit(rt);
 }
 
 function activate(rt: Runtime, group: PenServiceGroup): number | "storage" | "exhausted" | "latched" {
@@ -434,6 +466,12 @@ export function beginPenServiceOperation(group: PenServiceGroup): PenServiceTick
     return issue(null, { group, backend: "disabled", activationId: null, reason: "unknown-group" });
   }
   const rt = current();
+  const ticket = admit(rt, group);
+  emit(rt);
+  return ticket;
+}
+
+function admit(rt: Runtime, group: PenServiceGroup): PenServiceTicket {
   const launch = rt.launch[group];
   const state = rt.groups[group];
   const counters = state.counters;
@@ -483,6 +521,7 @@ export function settlePenServiceOperation(ticket: PenServiceTicket, outcome: Pen
   if (slot.__GOAT_PEN_SERVICES_LAUNCH__ !== rt || state.activationId === null || state.activationId !== ticket.activationId) {
     state.counters.stale += 1;
     notify(rt, group);
+    emit(rt);
     return "stale";
   }
   if (outcome === "ok") state.counters.success += 1;
@@ -496,6 +535,7 @@ export function settlePenServiceOperation(ticket: PenServiceTicket, outcome: Pen
     flushRetry(rt, group);
   }
   notify(rt, group);
+  emit(rt);
   return "processed";
 }
 
@@ -515,6 +555,7 @@ export function retirePenServicesForReload(): PenServicesReloadRetirement {
     retire(rt, group);
     if (!flushRetry(rt, group)) durable = false;
   }
+  emit(rt);
   return {
     durable,
     restore: () => {
@@ -523,25 +564,36 @@ export function retirePenServicesForReload(): PenServicesReloadRetirement {
   };
 }
 
-/** Store the group's preference for the next launch. False for an unknown group, a newer record or a failed write. */
+/**
+ * Store the group's preference for the next launch. False for an unknown group, a store that cannot be read, a record
+ * another version wrote, or a failed write. Writes this runtime still owes the group (a latch first) go in the same write.
+ */
 export function setPenServiceConfigured(group: PenServiceGroup, configured: "rust" | "fallback"): boolean {
   if (!isGroup(group)) return false;
-  const kv = slot.__GOAT_PEN_SERVICES_LAUNCH__?.deps.kv ?? defaults.kv;
-  let stored = readStored(kv);
-  if (stored.kind === "damaged") {
-    // An explicit choice may replace unreadable state, never a record another version wrote.
-    let version: unknown;
-    try {
-      const raw = kv.getStringSync(PEN_SERVICES_STORAGE_KEY);
-      version = raw === null ? undefined : (JSON.parse(raw) as { v?: unknown } | null)?.v;
-    } catch {
-      version = undefined;
-    }
-    if (version !== undefined && version !== 1) return false;
-    stored = { kind: "ok", top: { v: 1 }, groups: {} };
+  const rt = slot.__GOAT_PEN_SERVICES_LAUNCH__;
+  const kv = rt?.deps.kv ?? defaults.kv;
+  if (rt) for (const other of PEN_SERVICE_GROUPS) flushRetry(rt, other);
+  const read = readStored(kv);
+  if (read.kind === "io" || read.kind === "foreign") return false;
+  // An explicit choice may replace state that is not a usable v1 record of this format.
+  const stored = read.kind === "ok" ? read : EMPTY_RECORD;
+  let entry = entryOf(stored.groups, group) ?? DEFAULT_ENTRY;
+  const owed = rt?.groups[group].retry ?? null;
+  if (owed?.kind === "latch") {
+    entry = { ...entry, pending: false, latchedAtMs: entry.latchedAtMs ?? owed.atMs };
+  } else if (owed?.kind === "clear" && entry.pending && entry.activation === owed.activation) {
+    entry = { ...entry, pending: false, crashes: owed.healthy ? 0 : entry.crashes };
   }
-  const entry = entryOf(stored.groups, group) ?? DEFAULT_ENTRY;
-  return writeEntry(kv, stored, group, { ...entry, configured });
+  const written = writeEntry(kv, stored, group, { ...entry, configured });
+  if (rt) {
+    if (written) rt.groups[group].retry = null;
+    else {
+      rt.groups[group].counters.storageFailures += 1;
+      notify(rt, group);
+    }
+    emit(rt);
+  }
+  return written;
 }
 
 export function penServicesCounters(): Readonly<Record<PenServiceGroup, PenServiceCounters>> {

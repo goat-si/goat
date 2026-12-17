@@ -567,6 +567,95 @@ describe("penServicesSwitch", () => {
     expect(thrown).toHaveLength(3);
   });
 
+  it.each(['{"v":2,"groups":{}}', JSON.stringify({ v: 1, groups: { sleep: { ...RUST, activation: 3 } } })])(
+    "fails closed when the store cannot be read, whatever a second read would return: %s", (raw) => {
+      const h = harness();
+      h.kv.setStringSync(PEN_SERVICES_STORAGE_KEY, raw);
+      const read = vi.spyOn(h.kv, "getStringSync");
+      read.mockImplementationOnce(() => { throw new Error("io"); });
+      expect(penServicesLaunch(h.deps).pairing).toMatchObject({ backend: "go", reason: "storage" });
+      // Two failed reads in a row: the setter must neither guess a version nor replace the record.
+      read.mockImplementationOnce(() => { throw new Error("io"); }).mockImplementationOnce(() => { throw new Error("io"); });
+      expect(setPenServiceConfigured("pairing", "rust")).toBe(false);
+      read.mockRestore();
+      expect(h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBe(raw);
+    },
+  );
+
+  it("refuses to replace a record of unknown version or shape on configuration", () => {
+    const h = harness();
+    penServicesLaunch(h.deps);
+    for (const raw of ['{"groups":{}}', '{"v":"1","groups":{}}']) {
+      h.kv.setStringSync(PEN_SERVICES_STORAGE_KEY, raw);
+      expect(setPenServiceConfigured("pairing", "rust")).toBe(false);
+      expect(h.kv.getStringSync(PEN_SERVICES_STORAGE_KEY)).toBe(raw);
+    }
+  });
+
+  it("keeps an owed fatal latch when a preference write lands first", () => {
+    vi.useFakeTimers();
+    const h = harness();
+    seed(h.kv, { pairing: RUST });
+    penServicesLaunch(h.deps);
+    const ticket = beginPenServiceOperation("pairing");
+    vi.advanceTimersByTime(PEN_SERVICES_HEALTH_WINDOW_MS);
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: false, crashes: 0 });
+    // The fatal write and the setter's own flush fail; the setter's write succeeds and must carry the latch.
+    withWriteFailures(h, 2);
+    expect(settlePenServiceOperation(ticket, "fatal")).toBe("processed");
+    expect(setPenServiceConfigured("pairing", "rust")).toBe(true);
+    expect(stored(h.kv).groups.pairing).toMatchObject({ configured: "rust", latchedAtMs: h.nowMs });
+    expect(relaunch(h).pairing).toMatchObject({ backend: "go", reason: "latched" });
+  });
+
+  it("issues a Rust ticket with its activation even when a subscriber latches the group meanwhile", () => {
+    const h = harness();
+    seed(h.kv, { pairing: RUST });
+    penServicesLaunch(h.deps);
+    const first = beginPenServiceOperation("pairing");
+    let fired = false;
+    subscribePenServicesCounters(() => {
+      if (fired) return;
+      fired = true;
+      settlePenServiceOperation(first, "fatal");
+    });
+    const second = beginPenServiceOperation("pairing");
+    expect(fired).toBe(true);
+    expect(second).toMatchObject({ backend: "rust", activationId: 1 });
+    expect(settlePenServiceOperation(second, "ok")).toBe("stale");
+    expect(beginPenServiceOperation("pairing")).toMatchObject({ backend: "go", reason: "latched" });
+  });
+
+  it("keeps a passed health window when retirement retries the clear", () => {
+    vi.useFakeTimers();
+    const h = harness();
+    seed(h.kv, { pairing: { ...RUST, pending: true } });
+    penServicesLaunch(h.deps);
+    expect(stored(h.kv).groups.pairing).toMatchObject({ crashes: 1 });
+    beginPenServiceOperation("pairing");
+    withWriteFailures(h, 2);
+    vi.advanceTimersByTime(PEN_SERVICES_HEALTH_WINDOW_MS + 1_000);
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: true, crashes: 1 });
+    h.appState?.("background");
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: false, crashes: 0 });
+  });
+
+  it("counts no demand while storage is not durable", () => {
+    const h = harness();
+    seed(h.kv, { pairing: RUST });
+    penServicesLaunch({ ...h.deps, isDurable: () => false });
+    beginPenServiceOperation("pairing");
+    expect(penServicesCounters().pairing).toMatchObject({ eligible: 0, actual: 0, fallback: 0 });
+  });
+
+  it("caps the crash count instead of storing an unsafe integer", () => {
+    const h = harness();
+    seed(h.kv, { pairing: { ...RUST, pending: true, crashes: Number.MAX_SAFE_INTEGER } });
+    expect(penServicesLaunch(h.deps).pairing.reason).toBe("latched");
+    expect(stored(h.kv).groups.pairing).toMatchObject({ crashes: Number.MAX_SAFE_INTEGER, pending: false });
+    expect(relaunch(h).pairing.reason).toBe("latched");
+  });
+
   it("decides once per JS runtime and survives module re-evaluation", async () => {
     const h = harness();
     seed(h.kv, { pairing: RUST });

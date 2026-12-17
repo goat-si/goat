@@ -107,8 +107,11 @@ was configured `rust` for the counters. The latch has no clear path in this slic
   before `Updates.reloadAsync()`, does the same, refuses new activations and returns `restore()`, which the caller runs
   if the reload rejects.
 - `setPenServiceConfigured(group, "rust" | "fallback")` persists the preference for the next launch, keeping the rest
-  of the entry and record. It replaces an unparseable record or a malformed entry, and refuses a record whose `v` is
-  not 1.
+  of the entry and record. It first flushes every owed write, and puts the group's own still-owed latch or marker
+  clear in the same write. It replaces an unparseable record, a non-object or a malformed entry; it refuses (false,
+  nothing written) when the store cannot be read or the record is an object whose `v` is not 1.
+- A store that cannot be read at launch keeps every group on its fallback (`storage`); it is never treated as damaged
+  data that may be replaced.
 
 ### Counters (per launch, per group, `penServicesCounters()`, `subscribePenServicesCounters()`)
 
@@ -117,8 +120,10 @@ rolled-back or native-missing group still shows its demand), `actual` (Rust tick
 begins served by the fallback) with `fallbackBy` per reason (`latched`, `native-missing`, `non-durable`, `storage`,
 `background`, `reloading`, `exhausted`), `success` / `failure` / `fatal` (processed Rust settles), `stale`, and
 `storageFailures` (durable writes refused). Invariants: `eligible = actual + fallback`,
-`actual >= success + failure + fatal + stale`. A throwing subscriber goes to `reportError` (default: rethrown on a
-timer) and the others still run.
+`actual >= success + failure + fatal + stale`. Subscribers are called after each public call has finished changing
+state, so a subscriber that calls back in never sees or creates a half-made ticket. A throwing subscriber goes to
+`reportError` (default: rethrown on a timer) and the others still run. The crash count saturates at
+`Number.MAX_SAFE_INTEGER`.
 
 ## Files
 
@@ -152,3 +157,13 @@ NOT RUN (planned): Swift compile and the iOS simulator (no Xcode on lidge; coord
   demand and partition fallback by reason; validation rejects unsafe integers, arrays, inherited names and exhausted
   IDs; group descriptors live in each group's own file. P2 not done here: a linked Hermes smoke test calling the four
   `version()` functions needs a device or emulator build (NOT RUN, coordinator QA).
+- 2026-12-17 Astra 6.3 plan review round 2: FAIL with 1 P1 (a reload could discard an owed marker clear or latch).
+  Fixed: `retirePenServicesForReload()` reports `durable`; `app-updates.ts` `flushBeforeReload` fails the flush step when
+  it is false, restores, and takes the existing flush-failed and deferred-retry paths without reloading.
+- 2026-12-17 Astra 6.3 code review round 1 at `fd7d851d09`: FAIL with 2 P1. (1) A transient read failure let the setter
+  replace every group, and two failures could replace a v2 record: reads now tell an I/O failure (fail closed) from
+  unparseable, foreign and damaged data. (2) The setter skipped an owed fatal latch, so a later cold launch chose Rust:
+  the setter now flushes owed writes and merges the group's owed latch or clear into its own write. P2 fixed: deferred
+  subscriber notifications (a re-entrant fatal settle could leave a Rust ticket without an activation), a passed health
+  window survives a retried clear at retirement, the crash count saturates, and tests cover non-durable counters. Each
+  P1/P2 has a regression test that fails at `da59692e95` (7 of 64) and passes after the fix.
