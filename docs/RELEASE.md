@@ -190,7 +190,7 @@ Both `scripts/goat2-release.ts` (before tagging) and the hosted `ubuntu-24.04` `
 1. **Ancestry on `goat2`**: `<sha>` resolves to a 40-character commit on `origin/goat2` (`compare/goat2...<sha>` is `behind` or `identical` with `ahead_by == 0`, plus local `git merge-base --is-ancestor` in `scripts/goat2-release.ts`).
 2. **Exact-commit green full GitHub Actions `CI` run**: A completed, successful `ci.yml` workflow run on `goat-si/goat` for the exact `<sha>` where all 7 required jobs passed (`status == "completed"` and `conclusion == "success"`). Push and pull-request runs carry only the fast checks and never have these jobs, so only a dispatched `lane=full` run satisfies this gate (see [Full CI before a release](#0-full-ci-before-a-release)):
    - `Rust`
-   - `Cross-platform` (Windows cross-lint, Windows unit tests, macOS lint & tests)
+   - `Cross-platform` (Windows cross-lint, Windows unit tests, Windows Pen tests, macOS lint & tests)
    - `Pen (Go)`
    - `Web & Desktop`
    - `Web browser`

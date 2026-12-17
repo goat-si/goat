@@ -18,7 +18,7 @@
 #   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
 #   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
-#   Windows unit tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
+#   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser, Mobile) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
 #   goat2-release.yml prepare require those exact job names, which PR runs never emit. Routine: docs/RELEASE.md
@@ -362,6 +362,102 @@ jobs:
           echo "+ cargo test --locked --no-fail-fast --lib ${args[*]}"
           cargo test --locked --no-fail-fast --lib "${args[@]}"
 
+  # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
+  # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates,
+  # plus the host-switch unit tests in goat2-mesh (pen::impl_select, pen::control, pen::snapshot) and goat2-host-mesh
+  # (pen_dial, pen_node). Lock interop with Go, the user DACL, AF_UNIX control framing and the Go-oracle builds have to
+  # run on Windows itself; Fast Windows Rust check and Windows cross-lint only compile. The Go-backed tests build
+  # goat2-pen and the conformance helpers from this checkout, so Go comes from pen/go.mod; pen/scripts/devsrc.sh (the
+  # t2_go_oracle Dev build) runs through the image's Git for Windows sh, tar and perl. #[cfg(unix)] tests compile out
+  # here and #[ignore]d live tests (multicast, the pen_dial e2e nodes) stay by hand. A branch that changes these crates
+  # gets the same run before merge with `gh workflow run ci.yml --ref <branch> -f lane=windows`.
+  windows-pen-tests:
+    name: Windows Pen tests
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust' || inputs.lane == 'windows') }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      WINDOWS_PEN_CRATES: >-
+        goat2-pen-proto
+        goat2-pen-store
+        goat2-pen-net
+        goat2-pen-discovery
+        goat2-pen-cli
+    steps:
+      # Defender scanning every build file roughly doubles a cold Windows build (as in windows-tests).
+      - name: Exclude build paths from Windows Defender
+        shell: pwsh
+        run: |
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\go-build", "$env:USERPROFILE\go") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try {
+              Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            } catch {
+              Write-Host "::notice::Windows Defender exclusion skipped for $p ($($_.Exception.Message))"
+            }
+          }
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, resolved 2026-12-07
+        with:
+          toolchain: "1.95"
+
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: windows-pen-tests
+          cache-on-failure: true
+
+      # The image's own Go may differ from pen/go.mod; the oracle and interop tests must build what the release ships.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: pen/go.mod
+          cache-dependency-path: pen/go.sum
+
+      - name: Check the Go and Git for Windows tools the tests start
+        run: |
+          set -euo pipefail
+          go version
+          for tool in sh tar perl find grep; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is missing from PATH (pen/scripts/devsrc.sh needs it)"; exit 1; }
+          done
+
+      # A filter that matched nothing would pass silently, so each run must report at least one passed test.
+      - name: Run Pen crate tests
+        run: |
+          set -euo pipefail
+          read -r -a crates <<< "$WINDOWS_PEN_CRATES"
+          args=()
+          for crate in "${crates[@]}"; do args+=(-p "$crate"); done
+          echo "+ cargo test --locked --no-fail-fast ${args[*]}"
+          cargo test --locked --no-fail-fast "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/pen-crates.log"
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/pen-crates.log"
+
+      - name: Run host switch tests (goat2-mesh, goat2-host-mesh)
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          run_filtered() {
+            local crate=$1; shift
+            echo "+ cargo test --locked --no-fail-fast -p $crate --lib -- $*"
+            cargo test --locked --no-fail-fast -p "$crate" --lib -- "$@" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
+            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/$crate.log" \
+              || { echo "::error::$crate: no test matched $*"; return 1; }
+          }
+          run_filtered goat2-mesh pen::impl_select pen::control pen::snapshot
+          run_filtered goat2-host-mesh pen_dial pen_node
+
   # Clippy for the macOS build of the workspace, plus unit tests (--lib) for the crates with macOS-only code paths. Both
   # runners are headless (no TCC grants, the runner service is the responsible process, no login keychain prompt), so
   # the test list holds crates whose macOS tests use fakes for drivers, launchd and permissions; see MACOS_TEST_CRATES.
@@ -437,20 +533,21 @@ jobs:
 
   cross-platform:
     name: Cross-platform
-    needs: [windows-lint, windows-tests, macos]
+    needs: [windows-lint, windows-tests, windows-pen-tests, macos]
     # always(): a failed, cancelled or skipped platform job turns this check red, as in "Rust".
     if: ${{ always() && github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'rust') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require Windows lint, Windows unit tests and macOS
+      - name: Require Windows lint, Windows unit tests, Windows Pen tests and macOS
         env:
           WINDOWS_LINT_RESULT: ${{ needs.windows-lint.result }}
           WINDOWS_TESTS_RESULT: ${{ needs.windows-tests.result }}
+          WINDOWS_PEN_TESTS_RESULT: ${{ needs.windows-pen-tests.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
-          echo "Windows cross-lint: $WINDOWS_LINT_RESULT; Windows unit tests: $WINDOWS_TESTS_RESULT; macOS: $MACOS_RESULT"
-          [ "$WINDOWS_LINT_RESULT" = success ] && [ "$WINDOWS_TESTS_RESULT" = success ] && [ "$MACOS_RESULT" = success ]
+          echo "Windows cross-lint: $WINDOWS_LINT_RESULT; Windows unit tests: $WINDOWS_TESTS_RESULT; Windows Pen tests: $WINDOWS_PEN_TESTS_RESULT; macOS: $MACOS_RESULT"
+          [ "$WINDOWS_LINT_RESULT" = success ] && [ "$WINDOWS_TESTS_RESULT" = success ] && [ "$WINDOWS_PEN_TESTS_RESULT" = success ] && [ "$MACOS_RESULT" = success ]
 
   pen:
     name: Pen (Go)
