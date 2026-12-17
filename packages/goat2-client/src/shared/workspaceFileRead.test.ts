@@ -1,8 +1,10 @@
+import { FILE_TEXT_PREVIEW_MAX_BYTES } from "./filePreview.ts";
 import { describe, expect, it } from "vitest";
 import {
   formatWorkspaceFileReadError,
   isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
+  readFilePreviewResponse,
   stripWorkspaceDirectoryPrefix,
 } from "./workspaceFileRead.ts";
 
@@ -71,8 +73,40 @@ describe("workspace directory base helpers", () => {
 });
 
 describe("readFilePreviewResponse", () => {
+  it("bounds a buffered preview at a split UTF-8 character when the host ignores Range", async () => {
+    const prefix = "a".repeat(FILE_TEXT_PREVIEW_MAX_BYTES - 1);
+    const bytes = new TextEncoder().encode(prefix + "끝");
+    const response = { ok: true, arrayBuffer: async () => bytes.buffer };
+    const result = await readFilePreviewResponse(response, new AbortController().signal);
+    expect(result.truncated).toBe(true);
+    expect(result.text).toBe(prefix);
+  });
+
+  it("rejects binary bytes and invalid UTF-8 without a stream", async () => {
+    for (const [byte, message] of [[0, "binary"], [255, "UTF-8"]] as const) {
+      const response = { ok: true, body: null, arrayBuffer: async () => Uint8Array.of(byte).buffer };
+      await expect(readFilePreviewResponse(response, new AbortController().signal)).rejects.toThrow(message);
+    }
+  });
+
+  it("discards a buffered read cancelled before decode", async () => {
+    const controller = new AbortController();
+    const pending = readFilePreviewResponse(
+      { ok: true, arrayBuffer: async () => new ArrayBuffer(0) },
+      controller.signal,
+    );
+    controller.abort();
+    await expect(pending).rejects.toThrow("Preview cancelled");
+  });
+
+  it("does not consume failed responses or fabricate missing bytes", async () => {
+    const signal = new AbortController().signal;
+    const arrayBuffer = async () => { throw new Error("Unexpected read"); };
+    await expect(readFilePreviewResponse({ ok: false, arrayBuffer }, signal)).rejects.toThrow("Reconnect");
+    await expect(readFilePreviewResponse({ ok: true, body: null }, signal)).rejects.toThrow("unavailable");
+  });
+
   it("reads and cancels a stream after decoding its contents", async () => {
-    const { readFilePreviewResponse } = await import("./workspaceFileRead.ts");
     let reads = 0;
     let cancelled = false;
     const response = {

@@ -1,3 +1,4 @@
+import { readFilePreviewResponse } from "@goat2/client/workspace-file-read";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
@@ -228,6 +229,8 @@ describe("tunneled GET response bodies", () => {
   class MobileResponse extends Response {
     constructor(body?: BodyInit | null, init?: ResponseInit) {
       super(body, init);
+      // React Native whatwg-fetch only exposes buffered body methods.
+      Object.defineProperty(this, "body", { value: undefined });
       if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) {
         this.text = async () => {
           const bytes = new Uint8Array(await this.arrayBuffer());
@@ -266,6 +269,30 @@ describe("tunneled GET response bodies", () => {
 
   const url = "http://pen.invalid/api/example";
   const message = "김병준 홍길동 日本語 中文 🌏";
+  it.each([
+    [200, "text/plain", message],
+    [200, "text/markdown", "# " + message],
+    [206, "text/csv", "name,value\n1," + message],
+    [206, "text/html", "<p>" + message + "</p>"],
+    [200, "text/plain", ""],
+  ] as const)("previews streamless Pen GET %i %s", async (status, type, text) => {
+    sink(new TextEncoder().encode(text), type, {}, status);
+    const init = status === 206 ? { headers: { Range: "bytes=0-1048576" } } : undefined;
+    const response = await penAwareFetch(url, init, vi.fn(), { target: penTarget });
+    expect(mocks.files.size).toBe(0);
+    await expect(readFilePreviewResponse(response, new AbortController().signal)).resolves.toEqual({
+      text,
+      truncated: false,
+    });
+  });
+
+  it("preserves binary GET bytes through blob()", async () => {
+    const bytes = Uint8Array.of(0, 0xff, 0x80);
+    sink(bytes, "application/octet-stream");
+    const response = await penAwareFetch(url, undefined, vi.fn(), { target: penTarget });
+    expect(new Uint8Array(await (await response.blob()).arrayBuffer())).toEqual(bytes);
+  });
+
   it.each(["text/plain", "application/xml", "application/example+xml", "application/javascript"])(
     "reads %s from the headers as UTF-8",
     async (type) => {
