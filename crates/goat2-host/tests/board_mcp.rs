@@ -733,7 +733,10 @@ async fn a_thread_moved_under_an_owner_without_a_board_joins_it_and_both_post() 
         .refused(&moved, "board.read", json!({"boardId": board}))
         .await;
     assert_eq!(why, "not_found");
-    assert!(details["message"].as_str().unwrap().contains("board.join"), "{details}");
+    assert!(
+        details["message"].as_str().unwrap().contains("board.join"),
+        "{details}"
+    );
     assert!(!board_exists(&rig, &board));
 
     let joined = rig

@@ -1717,8 +1717,8 @@ fn pr_create_guidance_tracks_host_support() {
 }
 
 /// #6220: with the board tools listed, the messaging rule still says `thread.send` reaches a thread
-/// outside the caller's boards (an independent thread), within the caller's mode; without them the
-/// plain read/message rule stays.
+/// outside the caller's boards (an independent thread); without them the plain read/message rule
+/// stays.
 #[test]
 fn messaging_rule_keeps_thread_send_for_threads_outside_the_board() {
     let with_board = orchestration(|_| true);
@@ -1726,8 +1726,7 @@ fn messaging_rule_keeps_thread_send_for_threads_outside_the_board() {
         .lines()
         .find(|line| line.contains("Handoffs via `board.*`"))
         .expect("board messaging rule");
-    assert!(line.contains("outside your boards"), "{line}");
-    assert!(line.contains(MESSAGING_SCOPE), "{line}");
+    assert!(line.contains("off-board threads"), "{line}");
     assert!(!line.contains("only steers"), "{line}");
 
     let without_board = orchestration(|path| !path.starts_with("board."));

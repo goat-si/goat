@@ -54,7 +54,9 @@ impl BoardEffectiveWakePolicy {
     }
     /// The policy a board gets when it is created: `board_only`, so routine posts and routine child
     /// results stay on the board. An `escalation_only` parent link of the thread that creates it
-    /// keeps `escalation_only`. Pins ([crate::store::FileBoardStore::pin_wake]) still wake.
+    /// keeps `escalation_only`. Pins ([crate::store::FileBoardStore::pin_wake]) still wake. A board a
+    /// sidebar-placed thread creates by `board.join` has no such link and is `board_only`; the `board.post`
+    /// guide tells agents what still wakes its owner ([Self::queues_addressed_owner], [Self::wakes_owner]).
     pub fn for_new_board(parent: Option<&ParentWakePolicy>) -> Self {
         match parent {
             Some(ParentWakePolicy::EscalationOnly) => Self::EscalationOnly,

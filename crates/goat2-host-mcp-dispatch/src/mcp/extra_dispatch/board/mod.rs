@@ -7,7 +7,8 @@
 //! execution children (`parent`, a local launch, `launchedBy`) use the owner's tree board
 //! `brd_<owner>` without joining: the first use creates it and enrols the child once. A thread placed
 //! under the owner only in the sidebar (`organizedParentThreadId`) is never enrolled; it calls
-//! `board.join` and sees only events posted after that.
+//! `board.join` (which creates the board when the owner never used it) and sees only events posted
+//! after that.
 //!
 //! A parked `board.wait` is only kept while something delivers board wakes (a wake listener on
 //! `host.board().effects()`, which the actor-wake lane registers with `register_wake_listener`; a
@@ -56,7 +57,10 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
     }
     let access = match Access::resolve(host, caller, &board_id) {
         Ok(access) => access,
-        Err(error) => return errors::surface(error, None),
+        Err(error) => {
+            let error = errors::explain_not_found(error, &board_id, tool == BoardTool::Join);
+            return errors::surface(error, None);
+        }
     };
     // Admission covers lazy creation and enrolment as well as the post itself. A worker
     // posting to a bot's board needs the same guard as a remote child on that board.
@@ -110,6 +114,7 @@ async fn finish(
         Ok(value) => SurfaceResult::ok(value),
         Err(error) => {
             let error = access.screen_error(host, tool, error).await;
+            let error = errors::explain_not_found(error, &access.board, tool == BoardTool::Join);
             errors::surface(error, (tool == BoardTool::Post).then_some(&access))
         }
     }

@@ -165,10 +165,12 @@ impl Access {
 
     /// The explicit-join gate. The owner and direct children are enrolled as for any other tool.
     /// Anyone else must be in the owner's tree (its display parent chain or its execution lineage
-    /// reaches the owner), in the board's partition, on a board that exists, and must already hold
-    /// what a membership gives: the owner's history (the `thread.read` rule) and messaging a thread
-    /// that does not run above its own runtime mode (the `thread.send` / `thread.organize` rule). A
-    /// display parent alone is no authority: an agent may set its own. Run under [MEMBERSHIP].
+    /// reaches the owner), in the board's partition, and must already hold what a membership gives:
+    /// the owner's history (the `thread.read` rule) and messaging a thread that does not run above
+    /// its own runtime mode (the `thread.send` / `thread.organize` rule). A display parent alone is no
+    /// authority: an agent may set its own. Only a caller that passed every check creates an owner's
+    /// board that does not exist yet (#6220: the owner may never have used it); a refused join
+    /// creates nothing. Run under [MEMBERSHIP].
     pub(super) async fn prepare_join(
         &self,
         host: &Host,
@@ -198,7 +200,14 @@ impl Access {
                 "the board's owner runs in a higher runtime mode than the calling thread",
             ));
         }
-        let roster = self.roster(host).await?.ok_or(BoardError::NotFound)?;
+        let roster = match self.roster(host).await? {
+            Some(roster) => roster,
+            None => {
+                // Refuses a caller in another partition than the owner before writing anything.
+                self.create_board(host).await?;
+                self.roster(host).await?.ok_or(BoardError::NotFound)?
+            }
+        };
         if self.board_partition(host, &roster) != self.partition {
             return Err(forbidden(CROSS_PARTITION));
         }
