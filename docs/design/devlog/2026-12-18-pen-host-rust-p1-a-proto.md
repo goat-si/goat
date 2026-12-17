@@ -173,11 +173,16 @@ acceptance does not extend to node integration") and confirmed every other round
 - A third, confirmation-only round goes past the two-round default in AGENTS.md because the brief requires the reviewer to
   confirm 0 P0 / 0 P1 before the PR, and round 2 still had P1s.
 
+### Code review round 3 (confirmation, same reviewer, on `76f18a0d11`): APPROVE, 0 P0, 0 P1
+
+All four round-2 fixes confirmed; 75 Rust tests and the Go conformance suite passed in the reviewer's run. The approval
+covers the unwired P1-A protocol lane; the X-1 blocker on using `responder` for node admission stays in force.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/846c6f6a` | P1-A lane | this entry and the files above | base `62b313f8f6` (2026-12-18) |
+| `goat/846c6f6a` | P1-A lane | this entry and the files above | base `62b313f8f6`; reviewed head `76f18a0d11` (APPROVE); PR head is the next commit, devlog only (2026-12-18) |
 
 ## Verification Proofs
 
