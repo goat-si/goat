@@ -604,19 +604,53 @@ async fn a_tunnel_without_sessions_closes_after_30_s_and_a_device_sleep_takes_a_
         .await
         .expect("fresh tunnel");
     assert_eq!(fresh.sid(), Some(1), "a new tunnel");
-    // The retired tunnel keeps carrying its sessions.
+    // The retired tunnel keeps carrying its sessions, and the fresh one carries its own: each sends a first message, and
+    // the node's sessions (in whatever order the relay opened them, the earlier closed one included) are read together.
     a.send(&first_message(b"old"))
         .await
-        .expect("old tunnel still carries a");
-    // The node's queue still holds the OPENs of the earlier sessions (the first closed at once): find a's.
-    let mut found = false;
-    for _ in 0..3 {
-        if recv(&node.accept().await).await.ok() == Some(first_message(b"old")) {
-            found = true;
-            break;
+        .expect("the retired tunnel still carries a");
+    b.send(&first_message(b"two"))
+        .await
+        .expect("the retired tunnel still carries b");
+    fresh
+        .send(&first_message(b"new"))
+        .await
+        .expect("the fresh tunnel carries its session");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let up = node.uplink.clone();
+    let reading = tokio::spawn(async move {
+        while let Some(s) = up.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                if let Ok(m) = s.recv().await {
+                    let _ = tx.send(m);
+                }
+            });
         }
-    }
-    assert!(found, "the old tunnel carried a's message");
+    });
+    let mut want: std::collections::HashSet<Vec<u8>> = [
+        first_message(b"old"),
+        first_message(b"two"),
+        first_message(b"new"),
+    ]
+    .into_iter()
+    .collect();
+    let all = tokio::time::timeout(Duration::from_secs(10), async {
+        while !want.is_empty() {
+            match rx.recv().await {
+                Some(m) => {
+                    want.remove(&m);
+                }
+                None => return,
+            }
+        }
+    })
+    .await;
+    reading.abort();
+    assert!(
+        all.is_ok() && want.is_empty(),
+        "every session's first message reached the node; missing {want:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
