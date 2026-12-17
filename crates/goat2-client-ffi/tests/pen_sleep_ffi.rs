@@ -950,8 +950,12 @@ fn the_bindings_carry_the_sleep_exports_and_stay_synchronous() {
     }
     // Kotlin's Exception already has a message: an error field of that name generates `val message` next to
     // `override val message`, which does not compile (no kotlinc here, so the generated text is checked).
-    let start = kotlin.find("sealed class PenSleepException").expect("error class");
-    let end = kotlin[start..].find("companion object ErrorHandler").map_or(kotlin.len(), |i| start + i);
+    let start = kotlin
+        .find("sealed class PenSleepException")
+        .expect("error class");
+    let end = kotlin[start..]
+        .find("companion object ErrorHandler")
+        .map_or(kotlin.len(), |i| start + i);
     let errors = &kotlin[start..end];
     assert!(
         !errors.contains("val `message`"),
