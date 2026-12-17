@@ -434,16 +434,17 @@ fn verify(
         reader.call.capture,
         query,
     );
-    // #5973. Some Windows refusals echo the target IDs. They are not successful
-    // tree reads. Mismatched identities and locked screens still take precedence.
-    if cfg!(windows)
-        && !reader.call.capture
+    // #5973. A refused tree read may echo the target IDs. Preserve identity and
+    // lock errors, including more specific causes lifted out of background refusals.
+    if !reader.call.capture
         && checked
             .as_ref()
             .err()
             .is_none_or(|e| e.error.code == "downstream_failure")
-        && let Some(code @ ("unsupported" | "bounded_resource_outside_manifest")) =
-            super::driver_replies::driver_refusal_code(&reply.envelope)
+        && let Some(code) = super::driver_replies::driver_refusal_code(&reply.envelope)
+        && (code == "background_unavailable"
+            || (cfg!(windows)
+                && matches!(code, "unsupported" | "bounded_resource_outside_manifest")))
         && let Some(mut error) = driver_error(&reply.envelope, Some("get_window_state"), None)
         && !error.effect_started
         && matches!(error.code, "unsupported" | "driver_refused")
@@ -457,7 +458,12 @@ fn verify(
             error.recovery_action = Some(RecoveryAction::AskUser);
         } else {
             error.recovery_action = Some(RecoveryAction::UseDifferentTool);
-            error.detail = Some("accessibility_tree_unsupported".into());
+            let detail = if code == "background_unavailable" {
+                "background_tree_unavailable"
+            } else {
+                "accessibility_tree_unsupported"
+            };
+            error.detail = Some(detail.into());
         }
         return Err(Box::new(error).into());
     }
