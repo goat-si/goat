@@ -113,9 +113,7 @@ pub fn phone_admit_request(
     platform: &str,
 ) -> Result<Zeroizing<Vec<u8>>, AccountAdmitError> {
     let trimmed = assertion_json.trim();
-    if trimmed.is_empty()
-        || serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_err()
-    {
+    if trimmed.is_empty() || serde_json::from_str::<serde::de::IgnoredAny>(trimmed).is_err() {
         return Err(AccountAdmitError::InvalidAssertion);
     }
     let mut out = Zeroizing::new(Vec::with_capacity(trimmed.len() + 96));
@@ -198,9 +196,17 @@ pub async fn account_phone_admit(
         device_label: label,
     };
     let run = async {
-        let mut dialed = dial_session(opts, &session, identity, winners, cached, cancel, canceled_flag)
-            .await
-            .map_err(AccountAdmitError::Dial)?;
+        let mut dialed = dial_session(
+            opts,
+            &session,
+            identity,
+            winners,
+            cached,
+            cancel,
+            canceled_flag,
+        )
+        .await
+        .map_err(AccountAdmitError::Dial)?;
         let local_code = Zeroizing::new(dialed.pair_code());
         let exchange = async {
             let ct = dialed

@@ -47,7 +47,16 @@ pub fn goat2_pen() -> PathBuf {
             .arg(&out)
             .arg(".")
             .env_clear();
-        for key in ["PATH", "HOME", "TMPDIR", "GOCACHE", "GOMODCACHE", "GOPATH", "GOPROXY", "GOFLAGS"] {
+        for key in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "GOCACHE",
+            "GOMODCACHE",
+            "GOPATH",
+            "GOPROXY",
+            "GOFLAGS",
+        ] {
             if let Some(v) = std::env::var_os(key) {
                 cmd.env(key, v);
             }
@@ -88,8 +97,14 @@ impl Proc {
             .expect("spawn goat2-pen");
         let (tx, lines) = mpsc::channel();
         for pipe in [
-            child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
-            child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn Read + Send>),
         ]
         .into_iter()
         .flatten()
@@ -203,11 +218,21 @@ impl Node {
         if opts.require_pq {
             cmd.arg("--require-pq");
         }
-        cmd.args(["up", "--foreground", "--no-service", "--zero-relay-anonymous=false", "--name", name]);
+        cmd.args([
+            "up",
+            "--foreground",
+            "--no-service",
+            "--zero-relay-anonymous=false",
+            "--name",
+            name,
+        ]);
         for r in &opts.relays {
             cmd.args(["--relay", r]);
         }
-        cmd.env("GOAT2_PEN_DIRECT", if opts.direct { "127.0.0.1:0" } else { "off" });
+        cmd.env(
+            "GOAT2_PEN_DIRECT",
+            if opts.direct { "127.0.0.1:0" } else { "off" },
+        );
         let proc = Proc::spawn(cmd);
         let home = root.path().join(name);
         let mut node = Self {
@@ -217,14 +242,17 @@ impl Node {
             noise_pub_b64: String::new(),
         };
         // The child proved it started: its control socket answers.
-        let status = poll_until("the daemon's control socket", || node.try_call(r#"{"op":"status"}"#));
+        let status = poll_until("the daemon's control socket", || {
+            node.try_call(r#"{"op":"status"}"#)
+        });
         node.node_id = status["nodeId"].as_str().expect("nodeId").to_owned();
         let identity = root
             .command(name)
             .args(["identity", "--json"])
             .output()
             .expect("goat2-pen identity");
-        let id: serde_json::Value = serde_json::from_slice(&identity.stdout).expect("identity json");
+        let id: serde_json::Value =
+            serde_json::from_slice(&identity.stdout).expect("identity json");
         node.noise_pub_b64 = id["noisePub"].as_str().expect("noisePub").to_owned();
         assert_eq!(id["nodeId"].as_str(), Some(node.node_id.as_str()));
         node
@@ -327,7 +355,10 @@ impl Registration {
 
     /// Vouches for the applied list (contract v1.8).
     pub fn vouch(&mut self) {
-        let answer = self.op(&format!(r#"{{"op":"service.clients.vouch","gen":{}}}"#, self.list_gen));
+        let answer = self.op(&format!(
+            r#"{{"op":"service.clients.vouch","gen":{}}}"#,
+            self.list_gen
+        ));
         assert_eq!(answer["t"], "vouched", "{answer}");
     }
 }
@@ -338,6 +369,8 @@ pub struct EchoService {
     pub key: [u8; 32],
     /// The identity lines (`J`) of the deliveries it accepted.
     pub deliveries: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// Once set, each echo stops reading after its next message (a peer that stalls, so the phone's writer blocks).
+    pub stall: Arc<AtomicBool>,
     _rt: tokio::runtime::Runtime,
 }
 
@@ -355,14 +388,15 @@ impl EchoService {
             .expect("service listen");
         let port = listener.local_addr().expect("addr").port();
         let deliveries = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&deliveries);
+        let stall = Arc::new(AtomicBool::new(false));
+        let (seen, stall_t) = (Arc::clone(&deliveries), Arc::clone(&stall));
         rt.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let seen = Arc::clone(&seen);
+                let (seen, stall) = (Arc::clone(&seen), Arc::clone(&stall_t));
                 tokio::spawn(async move {
                     if let Some((tcp, j)) = greet(tcp, &key).await {
                         seen.lock().unwrap().push(j);
-                        echo(tcp).await;
+                        echo(tcp, stall).await;
                     }
                 });
             }
@@ -371,6 +405,7 @@ impl EchoService {
             port,
             key,
             deliveries,
+            stall,
             _rt: rt,
         }
     }
@@ -404,7 +439,10 @@ async fn read_line_bytewise(tcp: &mut tokio::net::TcpStream, cap: usize) -> Opti
 }
 
 /// The program's side of PENSVC/1. Line 3 is read byte by byte so nothing of the stream after it is consumed.
-async fn greet(mut tcp: tokio::net::TcpStream, key: &[u8; 32]) -> Option<(tokio::net::TcpStream, serde_json::Value)> {
+async fn greet(
+    mut tcp: tokio::net::TcpStream,
+    key: &[u8; 32],
+) -> Option<(tokio::net::TcpStream, serde_json::Value)> {
     use tokio::io::AsyncWriteExt;
     let line1 = read_line_bytewise(&mut tcp, 128).await?;
     let line1 = String::from_utf8(line1).ok()?;
@@ -419,12 +457,20 @@ async fn greet(mut tcp: tokio::net::TcpStream, key: &[u8; 32]) -> Option<(tokio:
     tcp.write_all(line2.as_bytes()).await.ok()?;
     let line3 = String::from_utf8(read_line_bytewise(&mut tcp, 4096).await?).ok()?;
     let (j, b) = line3.rsplit_once(' ')?;
-    let want = mac(key, &[format!("{PROTO}-svc/1 pen").as_bytes(), &nd, &ng, j.as_bytes()]);
+    let want = mac(
+        key,
+        &[
+            format!("{PROTO}-svc/1 pen").as_bytes(),
+            &nd,
+            &ng,
+            j.as_bytes(),
+        ],
+    );
     assert_eq!(decode_b64url(b).ok()?, want, "line 3 MAC");
     Some((tcp, serde_json::from_str(j).ok()?))
 }
 
-async fn echo(tcp: tokio::net::TcpStream) {
+async fn echo(tcp: tokio::net::TcpStream, stall: Arc<AtomicBool>) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let mut cfg = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
@@ -434,14 +480,17 @@ async fn echo(tcp: tokio::net::TcpStream) {
         return;
     };
     while let Some(Ok(msg)) = ws.next().await {
-        match msg {
-            Message::Text(t) => {
-                if ws.send(Message::Text(t)).await.is_err() {
-                    return;
-                }
-            }
+        if stall.load(Ordering::Acquire) {
+            // Hold the socket and read nothing more.
+            std::future::pending::<()>().await;
+        }
+        let reply = match msg {
+            Message::Text(t) => Message::Text(t),
             Message::Close(_) => return,
-            _ => {}
+            _ => continue,
+        };
+        if ws.send(reply).await.is_err() {
+            return;
         }
     }
 }
@@ -460,14 +509,16 @@ impl GatedProxy {
         let addr = listener.local_addr().expect("addr").to_string();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (gate_t, stop_t, upstream) = (Arc::clone(&gate), Arc::clone(&stop), upstream.to_owned());
+        let (gate_t, stop_t, upstream) =
+            (Arc::clone(&gate), Arc::clone(&stop), upstream.to_owned());
         std::thread::spawn(move || {
             for conn in listener.incoming() {
                 if stop_t.load(Ordering::Acquire) {
                     return;
                 }
                 let Ok(down) = conn else { continue };
-                let (gate, stop, upstream) = (Arc::clone(&gate_t), Arc::clone(&stop_t), upstream.clone());
+                let (gate, stop, upstream) =
+                    (Arc::clone(&gate_t), Arc::clone(&stop_t), upstream.clone());
                 std::thread::spawn(move || {
                     let (lock, cv) = &*gate;
                     let mut open = lock.lock().unwrap();
@@ -478,7 +529,9 @@ impl GatedProxy {
                     if stop.load(Ordering::Acquire) {
                         return;
                     }
-                    let Ok(up) = TcpStream::connect(&upstream) else { return };
+                    let Ok(up) = TcpStream::connect(&upstream) else {
+                        return;
+                    };
                     pipe_both(down, up);
                 });
             }

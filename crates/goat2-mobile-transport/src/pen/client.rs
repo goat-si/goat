@@ -30,12 +30,12 @@ use crate::pen::identity::PenIdentity;
 use crate::pen::noise::{
     InitiatorHandshake, NoiseError, NoiseSession, PqMode, SessionPayload, pair_code, pair_sas,
 };
-use crate::pen::session::{PenSession, SessionSpec};
 use crate::pen::pathrace::{
     CandidateKind, DirectAddrCache, RaceCandidate, RelayWinnerCache, direct_head_start,
     direct_ws_url, fallback_head_start, is_node_refusal_code, plan_candidates, primary_head_start,
     validate_direct_socket_addr, validate_magicdns_answer,
 };
+use crate::pen::session::{PenSession, SessionSpec};
 use crate::pen::stream::{MAX_STREAM_DATA, PenStreamState, StreamRecord};
 use crate::pen::wire::{
     ChannelTag, DIAL_RACE_TIMEOUT, HANDSHAKE_TIMEOUT, INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE,
@@ -569,7 +569,11 @@ pub fn failback_probe_url(relay: &str, node_id: &str) -> Result<String, PenClien
 /// uplink closes 4404 before any `pong` ([`PenClientError::Offline`]). The socket is closed 1000 before any
 /// handshake message, so the node only sees a race loser's OPEN and CLOSE and no phone slot is taken. No relay
 /// entitlement is sent (as for every phone dial). The whole probe is bounded by `timeout`.
-pub async fn probe_relay(relay: &str, node_id: &str, timeout: Duration) -> Result<(), PenClientError> {
+pub async fn probe_relay(
+    relay: &str,
+    node_id: &str,
+    timeout: Duration,
+) -> Result<(), PenClientError> {
     let url = failback_probe_url(relay, node_id)?;
     let probe = async {
         let req = url
@@ -594,8 +598,12 @@ pub async fn probe_relay(relay: &str, node_id: &str, timeout: Duration) -> Resul
                 .map_err(|e| PenClientError::Transport(format!("url parse: {e}")))?;
             let port = parsed.port().unwrap_or(80);
             let tcp = match parsed.host() {
-                Some(url::Host::Ipv4(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
-                Some(url::Host::Ipv6(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+                Some(url::Host::Ipv4(ip)) => {
+                    TcpStream::connect(SocketAddr::new(ip.into(), port)).await
+                }
+                Some(url::Host::Ipv6(ip)) => {
+                    TcpStream::connect(SocketAddr::new(ip.into(), port)).await
+                }
                 Some(url::Host::Domain(host)) => TcpStream::connect((host, port)).await,
                 None => return Err(PenClientError::Transport("missing relay host".into())),
             }

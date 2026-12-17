@@ -38,10 +38,13 @@ fn the_request_keeps_the_assertion_order_and_escapes_like_go() {
 #[test]
 fn bad_assertions_and_oversized_requests_are_refused_before_any_dial() {
     for bad in ["", "   ", "{", "not json", "{\"a\":1} trailing"] {
-        assert!(matches!(
-            phone_admit_request(bad, "Phone", "ios"),
-            Err(AccountAdmitError::InvalidAssertion)
-        ), "{bad:?}");
+        assert!(
+            matches!(
+                phone_admit_request(bad, "Phone", "ios"),
+                Err(AccountAdmitError::InvalidAssertion)
+            ),
+            "{bad:?}"
+        );
     }
     let big = format!("{{\"x\":\"{}\"}}", "a".repeat(PHONE_ADMIT_MAX_BYTES));
     assert!(matches!(
@@ -56,8 +59,14 @@ fn a_reply_must_be_queued_with_an_id_and_the_same_code() {
     let admit = verify_phone_admit_reply(ok, "123456").expect("queued");
     assert_eq!(admit.request_id, "r1");
     assert_eq!(admit.machine_name, "Mac");
-    assert!(matches!(verify_phone_admit_reply(ok, "123457"), Err(AccountAdmitError::SasMismatch)));
-    assert!(matches!(verify_phone_admit_reply(ok, "12345"), Err(AccountAdmitError::SasMismatch)));
+    assert!(matches!(
+        verify_phone_admit_reply(ok, "123457"),
+        Err(AccountAdmitError::SasMismatch)
+    ));
+    assert!(matches!(
+        verify_phone_admit_reply(ok, "12345"),
+        Err(AccountAdmitError::SasMismatch)
+    ));
     assert!(matches!(
         verify_phone_admit_reply(br#"{"t":"denied","id":"r1","code":"123456"}"#, "123456"),
         Err(AccountAdmitError::UnexpectedReply)
@@ -66,9 +75,15 @@ fn a_reply_must_be_queued_with_an_id_and_the_same_code() {
         verify_phone_admit_reply(br#"{"t":"queued","code":"123456"}"#, "123456"),
         Err(AccountAdmitError::UnexpectedReply)
     ));
-    assert!(matches!(verify_phone_admit_reply(b"nope", "1"), Err(AccountAdmitError::InvalidReply)));
+    assert!(matches!(
+        verify_phone_admit_reply(b"nope", "1"),
+        Err(AccountAdmitError::InvalidReply)
+    ));
     let big = vec![b' '; PHONE_ADMIT_MAX_BYTES + 1];
-    assert!(matches!(verify_phone_admit_reply(&big, "1"), Err(AccountAdmitError::ReplyTooLarge)));
+    assert!(matches!(
+        verify_phone_admit_reply(&big, "1"),
+        Err(AccountAdmitError::ReplyTooLarge)
+    ));
 }
 
 enum Answer {
@@ -77,7 +92,13 @@ enum Answer {
 }
 
 /// A node speaking just enough of a kind 0x04 session: one raw request record in, one raw reply out.
-async fn account_node(answer: Answer) -> (String, PenIdentity, tokio::task::JoinHandle<serde_json::Value>) {
+async fn account_node(
+    answer: Answer,
+) -> (
+    String,
+    PenIdentity,
+    tokio::task::JoinHandle<serde_json::Value>,
+) {
     let node = PenIdentity::generate().expect("node identity");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
     let relay = format!("http://{}", listener.local_addr().unwrap());
@@ -107,7 +128,10 @@ async fn account_node(answer: Answer) -> (String, PenIdentity, tokio::task::Join
         ws.send(Message::Binary(msg2.into())).await.unwrap();
         let confirm = next(ws.next().await);
         let mut session = pending.confirm(&[&confirm]).expect("confirm");
-        let request = session.recv.decrypt_record(&next(ws.next().await)).expect("request");
+        let request = session
+            .recv
+            .decrypt_record(&next(ws.next().await))
+            .expect("request");
         let code = match answer {
             Answer::RightCode => pair_code(&pair_sas(&session.handshake_hash)),
             Answer::WrongCode => "000000".to_owned(),
@@ -194,6 +218,9 @@ async fn a_code_that_does_not_match_the_session_is_refused() {
         &request(),
     )
     .await;
-    assert!(matches!(res, Err(AccountAdmitError::SasMismatch)), "{res:?}");
+    assert!(
+        matches!(res, Err(AccountAdmitError::SasMismatch)),
+        "{res:?}"
+    );
     task.await.unwrap();
 }

@@ -39,8 +39,19 @@ impl ScriptProber {
 }
 
 impl RelayProber for ScriptProber {
-    fn probe(&self, relay: String, node_id: String, _timeout: Duration) -> BoxFuture<Result<(), PenClientError>> {
-        let now = self.clock.lock().unwrap().as_ref().map(|c| c.now()).unwrap_or_default();
+    fn probe(
+        &self,
+        relay: String,
+        node_id: String,
+        _timeout: Duration,
+    ) -> BoxFuture<Result<(), PenClientError>> {
+        let now = self
+            .clock
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|c| c.now())
+            .unwrap_or_default();
         let ok = {
             let mut probed = self.probed.lock().unwrap();
             probed.push((node_id.clone(), relay.clone(), now));
@@ -62,7 +73,11 @@ impl RelayProber for ScriptProber {
                 tokio::task::yield_now().await;
             }
             counter.fetch_sub(1, Ordering::AcqRel);
-            if ok { Ok(()) } else { Err(PenClientError::Offline) }
+            if ok {
+                Ok(())
+            } else {
+                Err(PenClientError::Offline)
+            }
         })
     }
 }
@@ -81,11 +96,20 @@ fn fixture() -> Fixture {
         Arc::clone(&clock) as Arc<dyn FailbackClock>,
         Arc::clone(&prober) as Arc<dyn RelayProber>,
     );
-    Fixture { clock, prober, scheduler }
+    Fixture {
+        clock,
+        prober,
+        scheduler,
+    }
 }
 
 /// A move callback that records the clock time it ran at and answers accepted.
-fn recorder(clock: &Arc<ManualClock>, log: &Arc<Mutex<Vec<(String, Duration)>>>, node: &str, accept: bool) -> MoveFn {
+fn recorder(
+    clock: &Arc<ManualClock>,
+    log: &Arc<Mutex<Vec<(String, Duration)>>>,
+    node: &str,
+    accept: bool,
+) -> MoveFn {
     let clock = Arc::clone(clock);
     let log = Arc::clone(log);
     let node = node.to_owned();
@@ -140,15 +164,36 @@ async fn nothing_runs_without_a_socket_on_another_relay() {
     assert_eq!(f.clock.armed(), 0);
     let log = Arc::new(Mutex::new(Vec::new()));
     let handle = Handle::current();
-    for used in [PRIMARY, "https://primary.example/", "https://PRIMARY.example:443", "wss://primary.example"] {
+    for used in [
+        PRIMARY,
+        "https://primary.example/",
+        "https://PRIMARY.example:443",
+        "wss://primary.example",
+    ] {
         assert!(
             f.scheduler
-                .watch(&handle, &node(1), PRIMARY, used, recorder(&f.clock, &log, "x", true))
+                .watch(
+                    &handle,
+                    &node(1),
+                    PRIMARY,
+                    used,
+                    recorder(&f.clock, &log, "x", true)
+                )
                 .is_none(),
             "a socket on {used} needs no failback"
         );
     }
-    assert!(f.scheduler.watch(&handle, &node(1), "", FALLBACK, recorder(&f.clock, &log, "x", true)).is_none());
+    assert!(
+        f.scheduler
+            .watch(
+                &handle,
+                &node(1),
+                "",
+                FALLBACK,
+                recorder(&f.clock, &log, "x", true)
+            )
+            .is_none()
+    );
     assert!(!f.scheduler.driver_running());
     assert_eq!(f.clock.armed(), 0);
     assert_eq!(f.prober.count(), 0);
@@ -162,17 +207,33 @@ async fn two_good_probes_in_a_row_move_the_socket_and_a_failure_resets_the_count
     let log = Arc::new(Mutex::new(Vec::new()));
     let watch = f
         .scheduler
-        .watch(&Handle::current(), &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &Handle::current(),
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
     // First probe 60 s after the socket landed, woken after the coalescing delay, never earlier.
-    assert_eq!(f.clock.next_deadline(), Some(FAILBACK_EVERY + COALESCE_DELAY));
+    assert_eq!(
+        f.clock.next_deadline(),
+        Some(FAILBACK_EVERY + COALESCE_DELAY)
+    );
     for _ in 0..5 {
         step(&f).await;
     }
     assert_eq!(f.prober.count(), 5);
-    assert_eq!(log.lock().unwrap().len(), 1, "moved exactly once, after the fifth probe");
-    assert!(!f.scheduler.driver_running(), "the driver ends with its last schedule");
+    assert_eq!(
+        log.lock().unwrap().len(),
+        1,
+        "moved exactly once, after the fifth probe"
+    );
+    assert!(
+        !f.scheduler.driver_running(),
+        "the driver ends with its last schedule"
+    );
     assert_eq!(f.scheduler.watched_nodes(), 0);
     drop(watch);
 }
@@ -188,7 +249,13 @@ async fn failed_probes_back_off_to_thirty_minutes_and_a_good_one_resets_the_wait
     let log = Arc::new(Mutex::new(Vec::new()));
     let _watch = f
         .scheduler
-        .watch(&Handle::current(), &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &Handle::current(),
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
     let expected = [60u64, 120, 240, 480, 960, 1800, 1800, 60, 60];
@@ -217,7 +284,13 @@ async fn a_failback_that_did_not_stick_doubles_the_next_first_wait() {
     for _ in 0..3 {
         let watch = f
             .scheduler
-            .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+            .watch(
+                &handle,
+                &n,
+                PRIMARY,
+                FALLBACK,
+                recorder(&f.clock, &log, &n, true),
+            )
             .expect("watch");
         armed(&f).await;
         first_waits.push(f.clock.next_deadline().unwrap() - f.clock.now() - COALESCE_DELAY);
@@ -234,10 +307,19 @@ async fn a_failback_that_did_not_stick_doubles_the_next_first_wait() {
     f.clock.advance(FAILBACK_FORGET + Duration::from_secs(1));
     let _watch = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
-    assert_eq!(f.clock.next_deadline().unwrap() - f.clock.now(), FAILBACK_EVERY + COALESCE_DELAY);
+    assert_eq!(
+        f.clock.next_deadline().unwrap() - f.clock.now(),
+        FAILBACK_EVERY + COALESCE_DELAY
+    );
 }
 
 #[tokio::test]
@@ -249,7 +331,13 @@ async fn a_move_no_socket_took_does_not_count_as_a_failback() {
     let handle = Handle::current();
     let watch = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, false))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, false),
+        )
         .expect("watch");
     armed(&f).await;
     step(&f).await;
@@ -258,10 +346,19 @@ async fn a_move_no_socket_took_does_not_count_as_a_failback() {
     drop(watch);
     let _watch = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
-    assert_eq!(f.clock.next_deadline().unwrap() - f.clock.now(), FAILBACK_EVERY + COALESCE_DELAY);
+    assert_eq!(
+        f.clock.next_deadline().unwrap() - f.clock.now(),
+        FAILBACK_EVERY + COALESCE_DELAY
+    );
 }
 
 #[tokio::test]
@@ -276,7 +373,13 @@ async fn probes_due_within_the_coalescing_delay_share_one_wake_and_none_runs_ear
         f.prober.answer(&n, &[false]);
         watches.push(
             f.scheduler
-                .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+                .watch(
+                    &handle,
+                    &n,
+                    PRIMARY,
+                    FALLBACK,
+                    recorder(&f.clock, &log, &n, true),
+                )
                 .expect("watch"),
         );
         if i % 5 == 4 {
@@ -294,10 +397,16 @@ async fn probes_due_within_the_coalescing_delay_share_one_wake_and_none_runs_ear
     let probed = f.prober.probed.lock().unwrap().clone();
     let first_due = FAILBACK_EVERY;
     for (_, _, at) in &probed {
-        assert!(*at >= first_due + Duration::from_secs(4), "a probe ran before its node fell due ({at:?})");
+        assert!(
+            *at >= first_due + Duration::from_secs(4),
+            "a probe ran before its node fell due ({at:?})"
+        );
     }
     let max = f.prober.max_in_flight.load(Ordering::Acquire);
-    assert!((1..=MAX_CONCURRENT_PROBES).contains(&max), "{max} probes in flight");
+    assert!(
+        (1..=MAX_CONCURRENT_PROBES).contains(&max),
+        "{max} probes in flight"
+    );
 }
 
 #[tokio::test]
@@ -312,7 +421,13 @@ async fn moves_of_many_machines_are_paced_apart() {
         f.prober.answer(&n, &[true]);
         watches.push(
             f.scheduler
-                .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+                .watch(
+                    &handle,
+                    &n,
+                    PRIMARY,
+                    FALLBACK,
+                    recorder(&f.clock, &log, &n, true),
+                )
                 .expect("watch"),
         );
     }
@@ -341,17 +456,33 @@ async fn sockets_of_one_node_share_its_schedule_and_move_together() {
     let handle = Handle::current();
     let _a = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, "a", true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, "a", true),
+        )
         .expect("watch a");
     let _b = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, "https://other.example", recorder(&f.clock, &log, "b", true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            "https://other.example",
+            recorder(&f.clock, &log, "b", true),
+        )
         .expect("watch b");
     assert_eq!(f.scheduler.watched_nodes(), 1);
     armed(&f).await;
     step(&f).await;
     step(&f).await;
-    assert_eq!(f.prober.count_for(&n), 2, "one probe per round for the node");
+    assert_eq!(
+        f.prober.count_for(&n),
+        2,
+        "one probe per round for the node"
+    );
     let mut moved: Vec<String> = log.lock().unwrap().iter().map(|(s, _)| s.clone()).collect();
     moved.sort();
     assert_eq!(moved, vec!["a".to_owned(), "b".to_owned()]);
@@ -367,7 +498,13 @@ async fn a_socket_that_ends_during_a_probe_is_never_moved() {
     let handle = Handle::current();
     let watch = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
     step(&f).await;
@@ -390,7 +527,10 @@ async fn a_socket_that_ends_during_a_probe_is_never_moved() {
     })
     .await
     .expect("the driver stops with its last socket");
-    assert!(log.lock().unwrap().is_empty(), "a socket that ended was moved");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "a socket that ended was moved"
+    );
     assert_eq!(f.clock.armed(), 0);
 }
 
@@ -403,7 +543,13 @@ async fn pausing_stops_every_timer_and_resuming_starts_again_without_old_answers
     let handle = Handle::current();
     let _watch = f
         .scheduler
-        .watch(&handle, &n, PRIMARY, FALLBACK, recorder(&f.clock, &log, &n, true))
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &n, true),
+        )
         .expect("watch");
     armed(&f).await;
     step(&f).await; // one good answer
@@ -423,7 +569,10 @@ async fn pausing_stops_every_timer_and_resuming_starts_again_without_old_answers
     let before = f.clock.armed_total();
     settle(&f, before).await;
     assert_eq!(f.prober.count(), 2);
-    assert!(log.lock().unwrap().is_empty(), "moved on one good answer after a pause");
+    assert!(
+        log.lock().unwrap().is_empty(),
+        "moved on one good answer after a pause"
+    );
     step(&f).await;
     assert_eq!(f.prober.count(), 3);
     assert_eq!(log.lock().unwrap().len(), 1);
@@ -432,15 +581,24 @@ async fn pausing_stops_every_timer_and_resuming_starts_again_without_old_answers
 #[test]
 fn a_watch_needs_no_runtime_to_be_dropped() {
     let flag = Arc::new(AtomicBool::new(false));
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let f = fixture();
     let n = node(8);
     let flag2 = Arc::clone(&flag);
     let watch = rt.block_on(async {
-        f.scheduler.watch(&Handle::current(), &n, PRIMARY, FALLBACK, Box::new(move || {
-            flag2.store(true, Ordering::Release);
-            true
-        }))
+        f.scheduler.watch(
+            &Handle::current(),
+            &n,
+            PRIMARY,
+            FALLBACK,
+            Box::new(move || {
+                flag2.store(true, Ordering::Release);
+                true
+            }),
+        )
     });
     drop(rt);
     drop(watch);

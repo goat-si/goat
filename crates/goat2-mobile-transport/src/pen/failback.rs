@@ -117,7 +117,12 @@ impl FailbackClock for SystemClock {
 
 /// Asks a relay whether it carries a node right now.
 pub trait RelayProber: Send + Sync + 'static {
-    fn probe(&self, relay: String, node_id: String, timeout: Duration) -> BoxFuture<Result<(), PenClientError>>;
+    fn probe(
+        &self,
+        relay: String,
+        node_id: String,
+        timeout: Duration,
+    ) -> BoxFuture<Result<(), PenClientError>>;
 }
 
 /// The production prober: one control client socket at the relay and a `ping` that must be answered with
@@ -126,7 +131,12 @@ pub trait RelayProber: Send + Sync + 'static {
 pub struct WsRelayProber;
 
 impl RelayProber for WsRelayProber {
-    fn probe(&self, relay: String, node_id: String, timeout: Duration) -> BoxFuture<Result<(), PenClientError>> {
+    fn probe(
+        &self,
+        relay: String,
+        node_id: String,
+        timeout: Duration,
+    ) -> BoxFuture<Result<(), PenClientError>> {
         Box::pin(async move { probe_relay(&relay, &node_id, timeout).await })
     }
 }
@@ -227,7 +237,9 @@ fn lock(m: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 /// The wait before a new schedule of `node_id` probes for the first time (Go `failbackWait`).
 fn failback_wait(book: &HashMap<String, BookRecord>, node_id: &str, now: Duration) -> Duration {
     match book.get(node_id) {
-        Some(r) if now.saturating_sub(r.at) <= FAILBACK_FORGET => (r.wait * 2).min(FAILBACK_MAX_WAIT),
+        Some(r) if now.saturating_sub(r.at) <= FAILBACK_FORGET => {
+            (r.wait * 2).min(FAILBACK_MAX_WAIT)
+        }
         _ => FAILBACK_EVERY,
     }
 }
@@ -398,7 +410,11 @@ async fn drive(shared: Arc<Shared>) {
                 Step::Exit
             } else {
                 let mut at: Option<Duration> = None;
-                if st.entries.values().any(|e| matches!(e.phase, Phase::Ready(_))) {
+                if st
+                    .entries
+                    .values()
+                    .any(|e| matches!(e.phase, Phase::Ready(_)))
+                {
                     at = Some(st.next_move_at.unwrap_or(Duration::ZERO));
                 }
                 if let Some(due) = st
@@ -441,7 +457,8 @@ async fn drive(shared: Arc<Shared>) {
             let mut st = lock(&shared.state);
             if accepted {
                 note_failback(&mut st.book, &job.node_id, now);
-                st.next_move_at = Some(now + MOVE_SPACING + shared.clock.jitter(MOVE_SPACING_JITTER));
+                st.next_move_at =
+                    Some(now + MOVE_SPACING + shared.clock.jitter(MOVE_SPACING_JITTER));
             }
             continue;
         }
@@ -452,7 +469,11 @@ async fn drive(shared: Arc<Shared>) {
         let prober = Arc::clone(&shared.prober);
         let probes = futures_util::stream::iter(batch)
             .map(|job| {
-                let fut = prober.probe(job.primary.clone(), job.node_id.clone(), FAILBACK_PROBE_TIMEOUT);
+                let fut = prober.probe(
+                    job.primary.clone(),
+                    job.node_id.clone(),
+                    FAILBACK_PROBE_TIMEOUT,
+                );
                 async move { (job, fut.await.is_ok()) }
             })
             .buffer_unordered(MAX_CONCURRENT_PROBES)
@@ -537,7 +558,8 @@ fn apply_results(shared: &Shared, results: Vec<(ProbeJob, bool)>) {
         } else {
             entry.good = 0;
             entry.failed = entry.failed.saturating_add(1);
-            entry.due = now + failed_probe_wait(entry.failed) + shared.clock.jitter(FAILBACK_JITTER);
+            entry.due =
+                now + failed_probe_wait(entry.failed) + shared.clock.jitter(FAILBACK_JITTER);
         }
         entry.phase = Phase::Waiting;
     }
@@ -599,7 +621,8 @@ pub mod manual {
 
         /// Jitter returns `max * permille / 1000` (default 0).
         pub fn set_jitter_permille(&self, permille: u64) {
-            self.jitter_permille.store(permille.min(999), Ordering::Relaxed);
+            self.jitter_permille
+                .store(permille.min(999), Ordering::Relaxed);
         }
 
         pub fn advance(&self, by: Duration) {

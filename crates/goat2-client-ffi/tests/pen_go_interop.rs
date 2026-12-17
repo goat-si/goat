@@ -6,13 +6,16 @@ mod pen_go_support;
 
 use goat2_client_ffi::{
     PenChannel, PenCloseEvent, PenIdentityKeys, PenListenerError, PenOpenOptions, PenPathKind,
-    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportManager, pen_new_identity,
+    PenPqMode, PenSocketListener, PenTransportConfig, PenTransportError, PenTransportManager,
+    pen_new_identity,
 };
 use goat2_mobile_transport::pen::failback::manual::ManualClock;
 use goat2_mobile_transport::pen::failback::{
     FailbackClock, REDIAL_CLOSE_CODE, REDIAL_REASON, WsRelayProber,
 };
-use pen_go_support::{EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, poll_until};
+use pen_go_support::{
+    EchoService, GatedProxy, Node, NodeOptions, Registration, Relay, Root, poll_until,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -35,15 +38,30 @@ impl Listener {
 }
 
 impl PenSocketListener for Listener {
-    fn on_open(&self, _id: String, _generation: u64, path: PenPathKind) -> Result<(), PenListenerError> {
+    fn on_open(
+        &self,
+        _id: String,
+        _generation: u64,
+        path: PenPathKind,
+    ) -> Result<(), PenListenerError> {
         self.send(Ev::Open(path));
         Ok(())
     }
-    fn on_text_frame(&self, _id: String, _generation: u64, text: String) -> Result<(), PenListenerError> {
+    fn on_text_frame(
+        &self,
+        _id: String,
+        _generation: u64,
+        text: String,
+    ) -> Result<(), PenListenerError> {
         self.send(Ev::Text(text));
         Ok(())
     }
-    fn on_binary_frame(&self, _id: String, _generation: u64, _data: Vec<u8>) -> Result<(), PenListenerError> {
+    fn on_binary_frame(
+        &self,
+        _id: String,
+        _generation: u64,
+        _data: Vec<u8>,
+    ) -> Result<(), PenListenerError> {
         Ok(())
     }
     fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
@@ -103,7 +121,9 @@ fn open(
 
 impl Sock {
     fn next(&self) -> Ev {
-        self.rx.recv_timeout(WAIT).expect("a socket event within 20 s")
+        self.rx
+            .recv_timeout(WAIT)
+            .expect("a socket event within 20 s")
     }
 
     fn opened(&self) -> PenPathKind {
@@ -124,9 +144,15 @@ impl Sock {
     }
 
     fn echo(&self, mgr: &PenTransportManager, text: &str) {
-        mgr.send_text(self.id.clone(), text.to_owned()).expect("send");
+        mgr.send_text(self.id.clone(), text.to_owned())
+            .expect("send");
         match self.next() {
-            Ev::Text(back) => assert!(back == text, "echo of {} bytes came back as {} bytes", text.len(), back.len()),
+            Ev::Text(back) => assert!(
+                back == text,
+                "echo of {} bytes came back as {} bytes",
+                text.len(),
+                back.len()
+            ),
             other => panic!("no echo: {other:?}"),
         }
     }
@@ -188,7 +214,11 @@ fn a_listed_phone_reaches_its_service_through_a_real_relay() {
     let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
     assert_eq!(s.opened(), PenPathKind::Relay);
-    assert_eq!(mgr.socket_relay(&s.id), Some(w.relay.url()), "the session keeps its relay");
+    assert_eq!(
+        mgr.socket_relay(&s.id),
+        Some(w.relay.url()),
+        "the session keeps its relay"
+    );
     s.echo(&mgr, "hello");
     // 5 MiB through the relay: crosses the 64 KiB relay ACKs, the 512 KiB stream credit and a 4 MiB relay window.
     let big = "x".repeat(1 << 20);
@@ -201,7 +231,8 @@ fn a_listed_phone_reaches_its_service_through_a_real_relay() {
     assert_eq!(j["client"]["id"], p.node_id.as_str(), "{j}");
     assert_eq!(j["self"], w.node.node_id.as_str());
     assert_eq!(j["stream"], "goat2");
-    mgr.close_socket(s.id.clone(), 1000, String::new()).expect("close");
+    mgr.close_socket(s.id.clone(), 1000, String::new())
+        .expect("close");
     let ev = s.closed();
     assert_eq!(ev.code, 1000, "{ev:?}");
     mgr.shutdown();
@@ -236,7 +267,11 @@ fn a_race_of_relay_and_direct_ends_on_one_path() {
         mgr.close_socket(s.id.clone(), 1000, String::new()).unwrap();
         assert_eq!(s.closed().code, 1000);
     }
-    assert_eq!(w.service.deliveries.lock().unwrap().len(), 3, "one delivery per socket, never two");
+    assert_eq!(
+        w.service.deliveries.lock().unwrap().len(),
+        3,
+        "one delivery per socket, never two"
+    );
     mgr.shutdown();
 }
 
@@ -277,7 +312,10 @@ fn a_list_nobody_vouched_for_refuses_without_an_explanation() {
     let s = open(&mgr, &stranger, &w.node, vec![w.relay.url()], Vec::new());
     let ev = s.closed();
     assert_eq!(ev.code, 4401, "{ev:?}");
-    assert_eq!(ev.refusal_reason, None, "only a vouched list explains a refusal: {ev:?}");
+    assert_eq!(
+        ev.refusal_reason, None,
+        "only a vouched list explains a refusal: {ev:?}"
+    );
     mgr.shutdown();
 }
 
@@ -288,13 +326,22 @@ fn a_dev_phone_never_reaches_a_release_node() {
     list(w.reg.as_mut().unwrap(), &[&p], true);
     let direct = w.node.direct_addr();
     let mgr = PenTransportManager::new(config(PenChannel::Dev, PenPqMode::Prefer)).unwrap();
-    for (relays, directs) in [(vec![w.relay.url()], Vec::new()), (Vec::new(), vec![direct])] {
+    for (relays, directs) in [
+        (vec![w.relay.url()], Vec::new()),
+        (Vec::new(), vec![direct]),
+    ] {
         let s = open(&mgr, &p, &w.node, relays, directs);
         let ev = s.closed();
         assert_ne!(ev.code, 1000, "{ev:?}");
-        assert_eq!(ev.refusal_reason, None, "a channel mismatch is never an explained refusal: {ev:?}");
+        assert_eq!(
+            ev.refusal_reason, None,
+            "a channel mismatch is never an explained refusal: {ev:?}"
+        );
     }
-    assert!(w.service.deliveries.lock().unwrap().is_empty(), "a Dev phone got a delivery");
+    assert!(
+        w.service.deliveries.lock().unwrap().is_empty(),
+        "a Dev phone got a delivery"
+    );
     mgr.shutdown();
 }
 
@@ -325,7 +372,10 @@ fn a_classical_phone_reaches_a_node_that_prefers_pq_and_not_one_that_requires_it
     list(&mut reg, &[&p], true);
     let s = open(&classical, &p, &strict, vec![relay.url()], Vec::new());
     let ev = s.closed();
-    assert_eq!(ev.code, 4400, "a PQ-only node closes a classical session 4400: {ev:?}");
+    assert_eq!(
+        ev.code, 4400,
+        "a PQ-only node closes a classical session 4400: {ev:?}"
+    );
     assert_eq!(ev.refusal_reason, None);
     let hybrid = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Require)).unwrap();
     let s = open(&hybrid, &p, &strict, vec![relay.url()], Vec::new());
@@ -355,9 +405,19 @@ fn losing_the_relay_ends_the_socket_and_the_next_dial_takes_the_other_relay() {
     let p = phone();
     list(&mut reg, &[&p], true);
     let mgr = PenTransportManager::new(config(PenChannel::Release, PenPqMode::Prefer)).unwrap();
-    let s = open(&mgr, &p, &node, vec![a_url.clone(), b_url.clone()], Vec::new());
+    let s = open(
+        &mgr,
+        &p,
+        &node,
+        vec![a_url.clone(), b_url.clone()],
+        Vec::new(),
+    );
     assert_eq!(s.opened(), PenPathKind::Relay);
-    assert_eq!(mgr.socket_relay(&s.id), Some(a_url.clone()), "the primary relay wins its head start");
+    assert_eq!(
+        mgr.socket_relay(&s.id),
+        Some(a_url.clone()),
+        "the primary relay wins its head start"
+    );
     a.stop();
     let ev = s.closed();
     assert!(!ev.clean, "a lost relay is not a clean close: {ev:?}");
@@ -366,6 +426,10 @@ fn losing_the_relay_ends_the_socket_and_the_next_dial_takes_the_other_relay() {
     assert_eq!(mgr.socket_relay(&s.id), Some(b_url));
     s.echo(&mgr, "on the other relay");
     mgr.shutdown();
+}
+
+fn w_stall(service: &EchoService) {
+    service.stall.store(true, Ordering::Release);
 }
 
 /// Waits until the scheduler armed a sleep after it had armed `before` (it decided on the last probe).
@@ -410,10 +474,17 @@ fn a_socket_on_the_fallback_relay_moves_to_the_primary_once_it_carries_the_node_
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(mgr.socket_relay(&s.id), Some(b.url()));
     // The watch starts right after on_open returns.
-    poll_until("the failback watch", || (mgr.failback_watched_nodes() == 1).then_some(()));
-    poll_until("the first failback timer", || (clock.armed() > 0).then_some(()));
+    poll_until("the failback watch", || {
+        (mgr.failback_watched_nodes() == 1).then_some(())
+    });
+    poll_until("the first failback timer", || {
+        (clock.armed() > 0).then_some(())
+    });
     let first = clock.next_deadline().unwrap();
-    assert!(first >= Duration::from_secs(60), "first probe after {first:?}");
+    assert!(
+        first >= Duration::from_secs(60),
+        "first probe after {first:?}"
+    );
 
     // Probe 1: A still lacks the node. No move.
     let before = clock.armed_total();
@@ -429,18 +500,57 @@ fn a_socket_on_the_fallback_relay_moves_to_the_primary_once_it_carries_the_node_
     let before = clock.armed_total();
     assert!(clock.advance_to_next());
     rearmed(&clock, before);
-    assert!(s.rx.try_recv().is_err(), "the socket moved after one good probe");
+    assert!(
+        s.rx.try_recv().is_err(),
+        "the socket moved after one good probe"
+    );
     s.echo(&mgr, "one good probe");
 
+    // The service stops reading and the phone sends until its outbound queue is full: the socket's writer is then
+    // stuck behind flow control and full buffers when the move comes. The move must still end the socket with 4000
+    // at once, not after the 15 s write timeout with 1006.
+    w_stall(&service);
+    let big = "y".repeat(1 << 20);
+    // Stuck means 40 polls in a row (about a second) find the queue full: a writer that moved one 1 MiB frame
+    // would have made room for the next.
+    let (mut queued, mut full_polls) = (0usize, 0u32);
+    poll_until("the phone's writer to stall behind the peer", || {
+        loop {
+            match mgr.send_text(s.id.clone(), big.clone()) {
+                Ok(()) => {
+                    queued += 1;
+                    full_polls = 0;
+                    assert!(
+                        queued < 512,
+                        "512 MiB went out with the peer reading nothing"
+                    );
+                }
+                Err(PenTransportError::QueueFull { .. }) => {
+                    full_polls += 1;
+                    return (full_polls >= 40).then_some(());
+                }
+                Err(e) => panic!("send failed: {e:?}"),
+            }
+        }
+    });
     // Probe 3: good again: the socket closes with the redial code.
     assert!(clock.advance_to_next());
+    let moved_at = std::time::Instant::now();
     let ev = s.closed();
+    assert!(
+        moved_at.elapsed() < Duration::from_secs(5),
+        "the move waited {:?} for a stuck writer",
+        moved_at.elapsed()
+    );
     assert_eq!(ev.code, REDIAL_CLOSE_CODE, "{ev:?}");
     assert_eq!(ev.reason, REDIAL_REASON);
     assert_eq!(ev.refusal_reason, None);
-    poll_until("the schedule to end with its socket", || (mgr.failback_watched_nodes() == 0).then_some(()));
+    poll_until("the schedule to end with its socket", || {
+        (mgr.failback_watched_nodes() == 0).then_some(())
+    });
 
     // The app dials again and lands on the primary; nothing is watched there.
+    service.stall.store(false, Ordering::Release);
     let s = open(&mgr, &p, &node, relays, Vec::new());
     assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(mgr.socket_relay(&s.id), Some(a.url()));

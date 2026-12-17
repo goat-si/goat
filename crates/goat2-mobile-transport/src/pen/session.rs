@@ -170,7 +170,10 @@ mod tests {
         assert_eq!(listed.kind, KIND_SESSION);
         assert!(listed.psk.is_none());
         assert!(listed.control);
-        assert_eq!(line(&listed), "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1}\n");
+        assert_eq!(
+            line(&listed),
+            "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1}\n"
+        );
 
         let pair = PenSession::ServicePair {
             service: "goat2".into(),
@@ -190,7 +193,10 @@ mod tests {
         .expect("account");
         assert_eq!(account.kind, KIND_ACCOUNT);
         assert!(account.control);
-        assert_eq!(line(&account), "{\"v\":1,\"stream\":\"account-phone\",\"name\":\"Phone\"}\n");
+        assert_eq!(
+            line(&account),
+            "{\"v\":1,\"stream\":\"account-phone\",\"name\":\"Phone\"}\n"
+        );
 
         let addrs = PenSession::Addrs
             .spec(ChannelTag::Release, NODE, &key)
@@ -202,10 +208,27 @@ mod tests {
 
     #[test]
     fn only_a_listed_session_asks_for_an_explained_refusal() {
-        assert!(PenSession::Listed { service: "goat2".into(), ask_refusal: true }.asks_refusal());
-        assert!(!PenSession::Listed { service: "goat2".into(), ask_refusal: false }.asks_refusal());
+        assert!(
+            PenSession::Listed {
+                service: "goat2".into(),
+                ask_refusal: true
+            }
+            .asks_refusal()
+        );
+        assert!(
+            !PenSession::Listed {
+                service: "goat2".into(),
+                ask_refusal: false
+            }
+            .asks_refusal()
+        );
         assert!(!PenSession::Addrs.asks_refusal());
-        assert!(!PenSession::Account { device_label: "Phone".into() }.asks_refusal());
+        assert!(
+            !PenSession::Account {
+                device_label: "Phone".into()
+            }
+            .asks_refusal()
+        );
     }
 
     #[test]
@@ -215,6 +238,9 @@ mod tests {
             invite_secret: Zeroizing::new([0xAB; 32]),
         };
         let printed = format!("{s:?}");
-        assert!(!printed.contains("171") && !printed.to_lowercase().contains("ab, "), "{printed}");
+        assert!(
+            !printed.contains("171") && !printed.to_lowercase().contains("ab, "),
+            "{printed}"
+        );
     }
 }

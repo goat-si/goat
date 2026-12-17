@@ -1594,3 +1594,121 @@ fn conformance_direct_hint_handoff() {
         );
     }
 }
+
+// ---- 01 + 03: the closed set of phone sessions (pen::session) ----
+
+/// Golden checks: a service pairing built from the closed session set reproduces vector 01
+/// (`ikpsk2ServicePair`: kind, prologue, PSK, invite id, payload line), and every session's relay channel follows
+/// vector 03 `controlStreams`. Derived checks (no golden transcript exists for them): the kind and payload of
+/// `Listed`, `Account` and `Addrs`, and the failback probe URL built from each valid vector 03 origin.
+#[test]
+fn conformance_01_03_closed_session_set() {
+    use goat2_mobile_transport::pen::client::failback_probe_url;
+    use goat2_mobile_transport::pen::noise::{KIND_ACCOUNT, encode_payload_line};
+    use goat2_mobile_transport::pen::session::PenSession;
+    use zeroize::Zeroizing;
+
+    let f: NoiseConformanceFile = read_vector_json("01-noise-handshake.json");
+    let resp = PenIdentity::from_seeds(
+        unhex_32(&f.responder.sign_seed),
+        unhex_32(&f.responder.noise_priv),
+    )
+    .unwrap();
+    let node = resp.node_id();
+    let key = *resp.noise_pub();
+    let line = |p: &SessionPayload| String::from_utf8(encode_payload_line(p).unwrap()).unwrap();
+
+    // Golden: service pairing.
+    let sp = &f.ikpsk2_service_pair;
+    let pair = PenSession::ServicePair {
+        service: sp.service_name.clone(),
+        invite_secret: Zeroizing::new(unhex_32(&sp.secret)),
+    }
+    .spec(ChannelTag::Release, &node, &key)
+    .unwrap();
+    assert_eq!(pair.kind, sp.transcript.kind);
+    assert_eq!(pair.kind, KIND_JOIN);
+    assert_eq!(
+        to_hex(&prologue(ChannelTag::Release, &node, pair.kind)),
+        sp.transcript.prologue
+    );
+    assert_eq!(to_hex(pair.psk.as_deref().unwrap()), sp.psk);
+    assert_eq!(sp.transcript.psk.as_deref(), Some(sp.psk.as_str()));
+    assert_eq!(pair.payload.invite.as_deref(), Some(sp.invite_id.as_str()));
+    assert_eq!(line(&pair.payload), sp.transcript.payload1);
+
+    // Derived: the other kinds.
+    let listed = PenSession::Listed {
+        service: "goat2".into(),
+        ask_refusal: true,
+    }
+    .spec(ChannelTag::Release, &node, &key)
+    .unwrap();
+    assert_eq!((listed.kind, listed.psk.is_none()), (KIND_SESSION, true));
+    assert_eq!(
+        line(&listed.payload),
+        "{\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1}\n"
+    );
+    let account = PenSession::Account {
+        device_label: "Phone".into(),
+    }
+    .spec(ChannelTag::Release, &node, &key)
+    .unwrap();
+    assert_eq!((account.kind, account.psk.is_none()), (KIND_ACCOUNT, true));
+    assert_eq!(
+        line(&account.payload),
+        "{\"v\":1,\"stream\":\"account-phone\",\"name\":\"Phone\"}\n"
+    );
+    let addrs = PenSession::Addrs
+        .spec(ChannelTag::Release, &node, &key)
+        .unwrap();
+    assert_eq!((addrs.kind, addrs.psk.is_none()), (KIND_SESSION, true));
+    assert_eq!(line(&addrs.payload), "{\"v\":1,\"stream\":\"addrs\"}\n");
+
+    // Golden: the relay channel of every session the phone can open (vector 03 controlStreams).
+    let r: RelayProtocolFile = read_vector_json("03-relay-protocol.json");
+    let mut checked = 0;
+    for cs in &r.control_streams {
+        let session = match cs.stream.as_str() {
+            "service" => PenSession::Listed {
+                service: cs.name.clone(),
+                ask_refusal: true,
+            },
+            "service-pair" => PenSession::ServicePair {
+                service: cs.name.clone(),
+                invite_secret: Zeroizing::new([1; 32]),
+            },
+            "account-phone" => PenSession::Account {
+                device_label: "Phone".into(),
+            },
+            "addrs" => PenSession::Addrs,
+            _ => continue,
+        };
+        let spec = session.spec(ChannelTag::Release, &node, &key).unwrap();
+        assert_eq!(spec.control, cs.is_control, "{}/{}", cs.stream, cs.name);
+        checked += 1;
+    }
+    assert_eq!(checked, 6, "every phone session kind appears in vector 03");
+
+    // Derived: a failback probe asks the relay's client socket on the control channel.
+    let mut probes = 0;
+    for o in &r.origins {
+        let (Some(origin), Some(path), Some(ws)) = (
+            o.origin.as_deref(),
+            o.ws_path.as_deref(),
+            o.ws_url.as_deref(),
+        ) else {
+            continue;
+        };
+        let Some(probe_node) = path.strip_prefix("/v1/client/") else {
+            continue;
+        };
+        assert!(o.valid);
+        assert_eq!(
+            failback_probe_url(origin, probe_node).unwrap(),
+            format!("{ws}?channel=control")
+        );
+        probes += 1;
+    }
+    assert!(probes >= 2, "vector 03 holds v1 client origins");
+}
