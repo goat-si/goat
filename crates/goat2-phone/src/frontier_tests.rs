@@ -829,6 +829,8 @@ fn status_icon_requires_safe_context_and_consistent_visible_area() {
             assert_eq!(check(json!({"locked":false, (key):[icon]})), None);
             for (field, value) in [
                 ("surface", json!("lockscreen")),
+                ("surface", json!("lock_screen")),
+                ("surface", json!("CoverSheet")),
                 ("isLocked", json!(true)),
                 ("surface", json!("notification_shade")),
                 ("systemSurface", json!("Notification_Center")),
@@ -860,5 +862,58 @@ fn status_icon_requires_safe_context_and_consistent_visible_area() {
                 assert!(check(json!({(key):[entry]})).is_some(), "{key} {field}");
             }
         }
+    }
+}
+
+#[test]
+fn status_icon_checks_area_even_with_valid_visible_area() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+    for area in [
+        json!(50000),
+        json!(578),
+        json!(0),
+        json!(-1),
+        json!("invalid"),
+        json!(null),
+    ] {
+        let detail = json!({"windows":[{
+            "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+            "bounds":{"x":8,"y":4,"width":24,"height":24}, "visibleArea":576, "area":area
+        }]});
+        assert!(
+            detect_sensitive_surface_leak(&guard, &detail).is_some(),
+            "{area}"
+        );
+    }
+}
+
+#[test]
+fn status_icon_checks_both_box_aliases() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+    let small = json!({"x":8,"y":4,"width":24,"height":24});
+    let check = |bounds: Value, bbox: Value| {
+        detect_sensitive_surface_leak(
+            &guard,
+            &json!({"windows":[{
+                "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+                "bounds":bounds, "bbox":bbox, "area":576
+            }]}),
+        )
+    };
+    assert_eq!(check(small.clone(), small.clone()), None);
+    let zero_bounds = json!({"windows":[{
+        "bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+        "bounds":{"x":8,"y":4,"width":0,"height":0}, "bbox":small
+    }]});
+    assert!(detect_sensitive_surface_leak(&guard, &zero_bounds).is_some());
+    for other in [
+        json!({"x":8,"y":4,"width":400,"height":600}),
+        json!({"x":8,"y":40,"width":24,"height":24}),
+        json!({"x":8,"y":4,"width":12,"height":12}),
+        json!({"width":24,"height":24}),
+        Value::Null,
+    ] {
+        assert!(check(small.clone(), other.clone()).is_some(), "{other}");
+        assert!(check(other.clone(), small.clone()).is_some(), "{other}");
     }
 }

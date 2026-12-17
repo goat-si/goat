@@ -362,7 +362,7 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
 
 #[cfg(unix)]
 async fn check_owner_privacy_refusal(code: &str, advertised: Option<bool>) {
-    check_owner_refusal(code, advertised, "lock", "paused").await;
+    check_owner_refusal(code, advertised, "lock", "screen_locked", "paused").await;
 }
 
 #[cfg(unix)]
@@ -370,6 +370,7 @@ async fn check_owner_refusal(
     code: &str,
     advertised: Option<bool>,
     terminal: &str,
+    terminal_code: &str,
     expected_code: &str,
 ) {
     use goat2_contracts::{LiveViewInputEvent, LiveViewInputText};
@@ -380,7 +381,7 @@ async fn check_owner_refusal(
     let log = dir.path().join("driver.jsonl");
     let extra = r#"
         if name == "type_text" and args.get("text") == "rpc":
-            send({"jsonrpc":"2.0", "id":req_id, "error":{"code":-32000, "message":"raw detail", "data":{"code":"screen_locked"}}})
+            send({"jsonrpc":"2.0", "id":req_id, "error":{"code":-32000, "message":"raw detail", "data":{"code":"TERMINAL"}}})
             handled = True
         if name == "type_text" and args.get("text") in ("refuse", "effect", "status", "confirmed", "lock", "permission", "mixed"):
             replies = {
@@ -388,13 +389,13 @@ async fn check_owner_refusal(
                 "effect": {"structuredContent": {"effect": "refused", "code": "REFUSAL"}},
                 "status": {"isError": False, "structuredContent": {"status": "refused", "refusal": {"code": "REFUSAL"}}},
                 "confirmed": {"structuredContent": {"effect": "confirmed", "status": "refused"}},
-                "permission": {"structuredContent": {"effect": "refused", "code": "permission_denied"}},
-                "mixed": {"structuredContent": {"effect": "refused", "code": "accessibility_permission_denied", "refusal": {"code": "REFUSAL"}}},
-                "lock": {"structuredContent": {"effect": "refused", "code": "screen_locked", "refusal": {"code": "REFUSAL"}}},
+                "permission": {"structuredContent": {"effect": "refused", "code": "TERMINAL"}},
+                "mixed": {"structuredContent": {"effect": "refused", "code": "TERMINAL", "refusal": {"code": "REFUSAL"}}},
+                "lock": {"structuredContent": {"effect": "refused", "code": "TERMINAL", "refusal": {"code": "REFUSAL"}}},
             }
             send({"jsonrpc": "2.0", "id": req_id, "result": {"content": [], **replies[args["text"]]}})
             handled = True
-"#.replace("REFUSAL", code);
+"#.replace("REFUSAL", code).replace("TERMINAL", terminal_code);
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let script = if let Some(supported) = advertised {
         let mut props = json!({"text":{"type":"string"}});
@@ -492,7 +493,7 @@ async fn check_owner_refusal(
         .expect("same lease, explicit effect wins over status");
 
     let err = hub.send_input(77, &tid, text(terminal)).await.unwrap_err();
-    assert_eq!(err.code, expected_code);
+    assert_eq!(err.code, expected_code, "{terminal}: {terminal_code}");
     assert!(!err.message.contains("raw detail"));
     assert!(revoked.load(Ordering::SeqCst));
     assert!(!engine.live_control_state.has_thread_lease(&tid));
@@ -522,14 +523,69 @@ async fn check_owner_refusal(
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_terminal_rpc_error_revokes_lease() {
-    check_owner_refusal("password_field_protected", None, "rpc", "paused").await;
+    check_owner_refusal(
+        "password_field_protected",
+        None,
+        "rpc",
+        "screen_locked",
+        "paused",
+    )
+    .await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_terminal_permission_revokes_lease() {
-    for shape in ["permission", "mixed"] {
-        check_owner_refusal("password_field_protected", None, shape, "not_allowed").await;
+    for (shape, denial) in [
+        ("permission", "permission_denied"),
+        ("mixed", "accessibility_permission_denied"),
+    ] {
+        check_owner_refusal(
+            "password_field_protected",
+            None,
+            shape,
+            denial,
+            "not_allowed",
+        )
+        .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_os_denial_rpc_revokes_lease() {
+    for denial in ["accessibility_denied", "automation_denied"] {
+        check_owner_refusal(
+            "password_field_protected",
+            None,
+            "rpc",
+            denial,
+            "not_allowed",
+        )
+        .await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_os_denial_outranks_nested_privacy_and_revokes_lease() {
+    for denial in [
+        "automation_denied",
+        "accessibility_denied",
+        "automation_not_allowed",
+        "automation_pending",
+        "screen_recording_denied",
+        "input_monitoring_denied",
+        "computer_use_permission_missing",
+    ] {
+        check_owner_refusal(
+            "password_field_protected",
+            None,
+            "mixed",
+            denial,
+            "not_allowed",
+        )
+        .await;
     }
 }
 

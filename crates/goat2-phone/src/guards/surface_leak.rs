@@ -50,6 +50,9 @@ fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Opti
         .filter(|s| !s.is_empty())
 }
 
+const AREA_KEYS: [&str; 3] = ["visibleArea", "visible_area", "area"];
+const BOX_KEYS: [&str; 2] = ["bounds", "bbox"];
+
 fn has_positive_visible_area(entry: &Value) -> bool {
     let Some(obj) = entry.as_object() else {
         return true;
@@ -57,22 +60,22 @@ fn has_positive_visible_area(entry: &Value) -> bool {
     // A zero area cannot hide a positive box or another positive area alias.
     // Missing geometry still means potentially visible.
     let mut known = false;
-    for area in ["visibleArea", "visible_area", "area"]
-        .iter()
-        .filter_map(|key| obj.get(*key)?.as_f64())
-    {
+    for area in AREA_KEYS.iter().filter_map(|key| obj.get(*key)?.as_f64()) {
         if area > 0.0 {
             return true;
         }
         known = true;
     }
-    if let Some(bounds) = obj.get("bounds").or_else(|| obj.get("bbox"))
-        && let (Some(w), Some(h)) = (
+    for bounds in BOX_KEYS.iter().filter_map(|key| obj.get(*key)) {
+        if let (Some(w), Some(h)) = (
             bounds.get("width").and_then(Value::as_f64),
             bounds.get("height").and_then(Value::as_f64),
-        )
-    {
-        return w > 0.0 && h > 0.0;
+        ) {
+            if w > 0.0 && h > 0.0 {
+                return true;
+            }
+            known = true;
+        }
     }
     !known
 }
@@ -115,7 +118,6 @@ fn entry_is_secure(entry: &Value) -> bool {
 // A bundle can own a status glyph without exposing its window. Size alone would
 // also exempt small previews. Require a chrome role and a complete top-band box.
 fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
-    const BAND: f64 = 48.0;
     let Some(obj) = entry.as_object() else {
         return false;
     };
@@ -160,9 +162,12 @@ fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
     {
         return false;
     }
-    let Some(bounds) = obj.get("bounds").or_else(|| obj.get("bbox")) else {
-        return false;
-    };
+    let mut boxes = BOX_KEYS.iter().filter_map(|key| obj.get(*key)).peekable();
+    boxes.peek().is_some() && boxes.all(|bounds| valid_icon_box(obj, bounds))
+}
+
+fn valid_icon_box(obj: &serde_json::Map<String, Value>, bounds: &Value) -> bool {
+    const BAND: f64 = 48.0;
     let [Some(x), Some(y), Some(w), Some(h)] =
         ["x", "y", "width", "height"].map(|key| bounds.get(key).and_then(Value::as_f64))
     else {
@@ -174,7 +179,7 @@ fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
         && w <= BAND
         && h > 0.0
         && y + h <= BAND
-        && ["visibleArea", "visible_area"]
+        && AREA_KEYS
             .iter()
             .filter_map(|key| obj.get(*key))
             .all(|value| {
@@ -224,8 +229,10 @@ fn is_lockscreen_or_shade_context(obj: &serde_json::Map<String, Value>) -> bool 
             "keyguardActive",
             "keyguard_active",
         ],
-    ) || surface_contains(obj, &["lockscreen", "keyguard"])
-        || notification_shade_open(obj)
+    ) || surface_contains(
+        obj,
+        &["lockscreen", "lock_screen", "coversheet", "keyguard"],
+    ) || notification_shade_open(obj)
 }
 
 fn notification_shade_open(obj: &serde_json::Map<String, Value>) -> bool {

@@ -1,5 +1,71 @@
 use super::*;
 
+async fn check_live_transport_taint(text: String) {
+    let srv = spawn_fake_sidecar(
+        FakeCaps {
+            fg_binding: true,
+            dispatch_security_guard: true,
+            background_observe: true,
+            ..Default::default()
+        },
+        true,
+    );
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&srv.sock);
+    let target = CommandTarget::with_epoch(DEVICE, 7);
+    let old = adapter.observe(target.clone()).await.snapshot_id.unwrap();
+    srv.state.live_input_busy.store(true, Ordering::SeqCst);
+    let err = adapter
+        .send_live_input(DEVICE, 7, crate::LiveInputEvent::Text { text })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, PhoneError::Transport(ref msg) if msg.contains("accessibility_busy")),
+        "{err:?}"
+    );
+    assert!(adapter.is_tainted(DEVICE).await.unwrap());
+    assert!(matches!(
+        adapter.clear_taint(DEVICE, &old).await,
+        Err(PhoneError::StaleSnapshot { .. })
+    ));
+    let next = || {
+        adapter.send_live_input(
+            DEVICE,
+            7,
+            crate::LiveInputEvent::Text {
+                text: "next".into(),
+            },
+        )
+    };
+    assert!(matches!(
+        next().await,
+        Err(PhoneError::TaintedSession { .. })
+    ));
+    assert_eq!(srv.state.live_input_calls.lock().unwrap().len(), 1);
+    let blocked = adapter
+        .act(
+            target.clone(),
+            PhoneCommand::Button {
+                button: "home".into(),
+            },
+        )
+        .await;
+    assert_eq!(blocked.error_code.as_deref(), Some("tainted_session"));
+    assert!(srv.state.act_calls.lock().unwrap().is_empty());
+    let fresh = adapter.observe(target).await.snapshot_id.unwrap();
+    adapter.clear_taint(DEVICE, &fresh).await.unwrap();
+    assert_eq!(next().await.unwrap(), ActionEffect::Done);
+}
+
+#[tokio::test]
+async fn live_transport_taints_single_event() {
+    check_live_transport_taint("single".into()).await;
+}
+
+#[tokio::test]
+async fn live_transport_taints_first_chunk() {
+    check_live_transport_taint("x".repeat(crate::chunked_typing::MAX_UTF16_CHUNK_UNITS + 1)).await;
+}
+
 #[tokio::test]
 async fn aborted_live_input_swipe_taints_live_generation_and_serializes_recovery() {
     let mut srv = spawn_fake_sidecar(

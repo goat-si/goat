@@ -600,7 +600,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                         "The computer screen is locked.",
                     ))
                 }
-                "permission_denied" | "accessibility_permission_denied" => {
+                code if crate::cua::driver::is_input_permission_denied(code) => {
                     engine.live_control_state.revoke_thread(thread_id);
                     Err(LiveViewControlError::new(
                         "not_allowed",

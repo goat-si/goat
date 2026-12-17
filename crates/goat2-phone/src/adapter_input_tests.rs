@@ -64,6 +64,7 @@ struct FakeSidecarState {
     secure_box_after_n_moves: AtomicUsize,
     seen_moves: AtomicUsize,
     touch_begin_unknown: AtomicBool,
+    live_input_busy: AtomicBool,
     touch_cancel_fail: AtomicBool,
     block_touch_cancel: AtomicBool,
     touch_cancel_entered_tx: mpsc::UnboundedSender<()>,
@@ -115,6 +116,7 @@ impl FakeSidecarState {
             secure_box_after_n_moves: AtomicUsize::new(0),
             seen_moves: AtomicUsize::new(0),
             touch_begin_unknown: AtomicBool::new(false),
+            live_input_busy: AtomicBool::new(false),
             touch_cancel_fail: AtomicBool::new(false),
             block_touch_cancel: AtomicBool::new(false),
             touch_cancel_entered_tx,
@@ -442,7 +444,11 @@ fn spawn_fake_sidecar_at(
                                 .get("expectedForegroundBundle")
                                 .and_then(Value::as_str);
                             let lifts = matches!(ev_type, "touchEnd" | "touchCancel");
-                            if ev_type == "touchBegin"
+                            if st.live_input_busy.swap(false, Ordering::SeqCst) {
+                                json!({"id": id, "ok": false, "error": {
+                                    "code": " Accessibility_Busy ", "message": "occupied"
+                                }})
+                            } else if ev_type == "touchBegin"
                                 && st.touch_begin_unknown.load(Ordering::SeqCst)
                             {
                                 json!({ "id": id, "ok": true, "result": { "effect": "unknown" } })

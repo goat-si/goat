@@ -670,6 +670,23 @@ impl Goat2PhoneAdapter {
     ) -> Result<ActionEffect, PhoneError> {
         let dev_lock = self.device_recovery_lock(device_id);
         let _recovery_guard = dev_lock.lock().await;
+        // Even the first event may have landed before the reply was lost. Record
+        // that uncertainty before releasing the device lock to the next action.
+        let result = self
+            .send_live_input_locked(device_id, control_epoch, event)
+            .await;
+        if matches!(result, Err(PhoneError::Transport(_))) {
+            self.mark_adapter_tainted(device_id);
+        }
+        result
+    }
+
+    async fn send_live_input_locked(
+        &self,
+        device_id: &str,
+        control_epoch: u64,
+        event: LiveInputEvent,
+    ) -> Result<ActionEffect, PhoneError> {
         if let LiveInputEvent::Text { ref text } = event
             && crate::chunked_typing::needs_chunked_typing(
                 text,
