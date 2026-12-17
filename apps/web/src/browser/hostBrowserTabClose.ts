@@ -3,8 +3,10 @@
 // through RemoteBrowserLiveView). Taking the tab out of the right panel alone left the real tab open there: the agent
 // still listed it, and phones kept its "One tab open" button and floating card. A person's close (the panel's x, Cmd+W,
 // close others / to the right / all) now also sends live_view_close_tab, so the host closes the real tab and every
-// client hears its closed owner record. A refused close puts the tab back and says why; a tab already gone is ok.
-// Local threads in the desktop app close their own <webview> tab (desktopTabLifetime.ts), whose relay tells the host.
+// client of that host hears its closed owner record. Closes go one at a time (the host bounds a connection's tab changes
+// in flight). A refused close puts the tab back and says why, unless the host already reported the tab closed; a tab
+// already gone is ok. Local threads in the desktop app close their own <webview> tab (desktopTabLifetime.ts), whose
+// relay tells the host.
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
@@ -12,6 +14,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { readGoat2PreviewBridge } from "../components/preview/previewBridge";
 import { toastManager } from "../components/ui/toast";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { extractRuntimeTabId } from "../host/agentCursor.ts";
 import type { HostClient } from "../host/client.ts";
 import { findThreadCard, threadKey } from "../host/threadIdentity.ts";
 import { webT } from "../i18n/index";
@@ -43,6 +46,13 @@ export function hostServedBrowserThread(
   return hasBridge ? null : { threadId: card.id, machine: null };
 }
 
+/** Every close of this window, in order: separate quick closes (x, x, x) queue behind each other too. */
+let closeQueue: Promise<void> = Promise.resolve();
+
+/** Tabs a close is under way for (panel key + tab id) -> whether their host already reported them closed. */
+const pendingCloses = new Map<string, { confirmed: boolean }>();
+const pendingKey = (panelRef: ScopedThreadRef, tabId: string) => scopedThreadKey(panelRef) + "\0" + tabId;
+
 /** Puts a Browser tab back in its panel without changing what the panel shows (a close the host refused). */
 function restoreBrowserSurface(panelRef: ScopedThreadRef, tabId: string): void {
   const panelKey = scopedThreadKey(panelRef);
@@ -60,50 +70,71 @@ function restoreBrowserSurface(panelRef: ScopedThreadRef, tabId: string): void {
   });
 }
 
+async function closeOne(client: HostBrowserTabCloser, panelRef: ScopedThreadRef, thread: HostServedBrowserThread, tabId: string) {
+  const key = pendingKey(panelRef, tabId);
+  const pending = { confirmed: false };
+  pendingCloses.set(key, pending);
+  let failure: unknown = null;
+  try {
+    const result = await client.liveViewCloseTab({ threadId: thread.threadId, ...(thread.machine ? { machine: thread.machine } : {}), tabId });
+    if (!result.ok) failure = result;
+  } catch (error) {
+    failure = error ?? new Error(webT("browser.remote.closeFailed"));
+  } finally {
+    if (pendingCloses.get(key) === pending) pendingCloses.delete(key);
+  }
+  // A late error for a tab its host already reported closed brings back nothing.
+  if (failure === null || pending.confirmed) return;
+  restoreBrowserSurface(panelRef, tabId);
+  toastManager.add({
+    type: "error",
+    title: webT("browser.remote.closeFailed"),
+    description: remoteBrowserErrorMessage(failure, webT("browser.remote.closeFailed")),
+  });
+}
+
 /**
  * After a person closed these right-panel tabs of `panelRef`: asks the host to close each host-served Browser tab
- * among them. A failed close (refused, unreachable, older host) brings the tab back and shows the reason.
+ * among them, one after another and after this window's earlier closes. A failed close (refused, unreachable, older host) brings the tab back with the reason.
  */
 export function closeHostBrowserTabs(
   client: HostBrowserTabCloser | null,
   panelRef: ScopedThreadRef,
   closed: readonly RightPanelSurface[],
   hasBridge: boolean = readGoat2PreviewBridge() !== null,
-): void {
-  if (!client || typeof client.liveViewCloseTab !== "function") return;
+): Promise<void> {
+  if (!client || typeof client.liveViewCloseTab !== "function") return Promise.resolve();
   const tabIds = closed.flatMap((surface) => (surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : []));
-  if (tabIds.length === 0) return;
+  if (tabIds.length === 0) return Promise.resolve();
   const thread = hostServedBrowserThread(client, panelRef, hasBridge);
-  if (!thread) return;
-  for (const tabId of tabIds) {
-    const failed = (result: unknown) => {
-      restoreBrowserSurface(panelRef, tabId);
-      toastManager.add({
-        type: "error",
-        title: webT("browser.remote.closeFailed"),
-        description: remoteBrowserErrorMessage(result, webT("browser.remote.closeFailed")),
-      });
-    };
-    void Promise.resolve(
-      client.liveViewCloseTab({ threadId: thread.threadId, ...(thread.machine ? { machine: thread.machine } : {}), tabId }),
-    ).then((result) => {
-      if (!result.ok) failed(result);
-    }, failed);
-  }
+  if (!thread) return Promise.resolve();
+  const run = closeQueue.then(async () => {
+    for (const tabId of tabIds) await closeOne(client, panelRef, thread, tabId);
+  });
+  closeQueue = run;
+  return run;
 }
 
 /**
- * A host told this window a browser tab closed (its `browser_tab_owner` closed record): another window, a phone or the
- * agent closed it. A host-served Browser tab of it leaves the panel here too (not remembered for reopening).
+ * A host told this window a browser tab closed (its `browser_tab_owner` closed record, which names a desktop tab by its
+ * runtime id): another window, a phone or the agent closed it. A host-served Browser tab of it leaves the panel here
+ * too (not remembered for reopening), and a close of it this window still waits on will not bring it back.
  */
-export function closeHostServedSurfaceOfClosedTab(client: ClientCards, ownerThreadId: string, tabId: string): void {
+export function closeHostServedSurfaceOfClosedTab(client: ClientCards, ownerThreadId: string, ownerTabId: string): void {
   const cards = (client.getSnapshot().state.cards ?? {}) as Readonly<Record<string, CardLike>>;
   const card = findThreadCard(cards, ownerThreadId);
   if (!card) return;
   const panelRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadKey(card.id, card.machine ?? null)));
   if (!hostServedBrowserThread(client, panelRef)) return;
+  const tabIds = [...new Set([ownerTabId, extractRuntimeTabId(ownerTabId) ?? ownerTabId])];
+  for (const tabId of tabIds) {
+    const pending = pendingCloses.get(pendingKey(panelRef, tabId));
+    if (pending) pending.confirmed = true;
+  }
   const store = useRightPanelStore.getState();
-  const surfaceId = `browser:${tabId}`;
-  if (!selectThreadRightPanelState(store.byThreadKey, panelRef).surfaces.some((surface) => surface.id === surfaceId)) return;
-  closeWithoutReopenRecord(() => store.closeSurface(panelRef, surfaceId));
+  const surfaces = selectThreadRightPanelState(store.byThreadKey, panelRef).surfaces;
+  for (const tabId of tabIds) {
+    const surfaceId = `browser:${tabId}`;
+    if (surfaces.some((surface) => surface.id === surfaceId)) closeWithoutReopenRecord(() => store.closeSurface(panelRef, surfaceId));
+  }
 }

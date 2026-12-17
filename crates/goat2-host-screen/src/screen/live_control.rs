@@ -32,7 +32,7 @@ const CONTROL_OP_DEADLINE: Duration = Duration::from_secs(3);
 
 mod close;
 mod navigate;
-pub use self::close::LiveTabClose;
+pub use self::close::{LiveCloseTabRequest, LiveTabClose};
 pub(crate) use self::navigate::LiveNavigateTabRequest;
 pub use self::navigate::validate_live_navigation_url;
 

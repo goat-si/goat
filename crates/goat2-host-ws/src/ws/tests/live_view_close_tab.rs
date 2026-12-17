@@ -37,10 +37,16 @@ fn ok(value: Value) -> ScreenTabOutcome {
     }
 }
 
+/// The desktop's runtime id of a bare tab id of thread "env:t" (AutomationPortsContract.ts runtimeTabIdFor):
+/// the relay names tabs by it, while the agent's cells and the panel use the bare id.
+fn runtime_id(tab: &str) -> String {
+    format!(r#"["env","t",null,"{tab}"]"#)
+}
+
 fn tab_ref(tab: &str) -> ScreenTabRef {
     ScreenTabRef {
         thread_id: ThreadId::new("env:t"),
-        tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(tab).unwrap(),
+        tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(runtime_id(tab)).unwrap(),
         generation: 1,
     }
 }
@@ -55,7 +61,7 @@ fn attach_desktop(
     let relay = host.screen_relay.clone();
     relay.set_environment("env".into());
     let open: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(
-        tabs.iter().map(|t| (*t).to_owned()).collect(),
+        tabs.iter().map(|t| runtime_id(t)).collect(),
     ));
     let sent: Arc<std::sync::Mutex<Vec<ScreenTabRequest>>> = Arc::default();
     let seq_cell = Arc::new(OnceLock::<u64>::new());
@@ -204,10 +210,12 @@ async fn closing_a_browser_tab_closes_it_on_the_desktop_and_tells_every_client()
     let (desktop, port) = attach_desktop(&host, &["tab-a", "tab-b"], OnClose::Close);
     let mut observer = connect(&url).await;
     let replay = subscribe_owners(&mut observer).await;
-    assert_eq!(replay["tab-a"]["owner"], "agent", "{replay:?}");
-    assert_eq!(replay["tab-b"]["owner"], "agent", "{replay:?}");
-    assert_eq!(desktop_tabs(&port).await, ["tab-a", "tab-b"]);
+    let (a, b) = (runtime_id("tab-a"), runtime_id("tab-b"));
+    assert_eq!(replay[&a]["owner"], "agent", "{replay:?}");
+    assert_eq!(replay[&b]["owner"], "agent", "{replay:?}");
+    assert_eq!(desktop_tabs(&port).await, [a.clone(), b.clone()]);
 
+    // The panel names the tab by the bare id the agent's cell reported.
     let mut closer = connect(&url).await;
     let answer = close_tab(&mut closer, "close-1", "tab-a").await;
     assert_eq!(answer["ok"], true, "{answer}");
@@ -235,16 +243,16 @@ async fn closing_a_browser_tab_closes_it_on_the_desktop_and_tells_every_client()
     )
     .await
     .expect("closed owner record reaches the subscribed client");
-    assert_eq!(closed["tabId"], "tab-a", "{closed}");
+    assert_eq!(closed["tabId"], a.as_str(), "{closed}");
     assert_eq!(closed["closed"], true, "{closed}");
-    assert!(closed["sequence"].as_u64() > replay["tab-a"]["sequence"].as_u64());
+    assert!(closed["sequence"].as_u64() > replay[&a]["sequence"].as_u64());
 
     // The tab is gone from the browser's list and from the host's live owner records.
-    assert_eq!(desktop_tabs(&port).await, ["tab-b"]);
-    assert_eq!(*desktop.open.lock().unwrap(), ["tab-b"]);
+    assert_eq!(desktop_tabs(&port).await, std::slice::from_ref(&b));
+    assert_eq!(*desktop.open.lock().unwrap(), std::slice::from_ref(&b));
     let (live, _) = host.screen_relay.watch_owners(&ThreadId::from("t"));
     let live: Vec<&str> = live.iter().map(|o| o.tab_ref.tab_id.as_str()).collect();
-    assert_eq!(live, ["tab-b"]);
+    assert_eq!(live, [b.as_str()]);
 
     // Closing it again (another window, a retry) is ok and sends nothing more.
     let again = close_tab(&mut closer, "close-2", "tab-a").await;
@@ -268,7 +276,7 @@ async fn a_refused_close_answers_an_error_and_the_tab_stays_open() {
     let answer = close_tab(&mut ws, "close-1", "tab-a").await;
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(answer["error"]["reason"], "not_in_control", "{answer}");
-    assert_eq!(desktop_tabs(&port).await, ["tab-a"]);
+    assert_eq!(desktop_tabs(&port).await, [runtime_id("tab-a")]);
     let (live, _) = host.screen_relay.watch_owners(&ThreadId::from("t"));
     assert_eq!(live.len(), 1);
     assert!(!live[0].closed);
@@ -282,4 +290,16 @@ async fn a_host_without_browser_live_view_refuses_the_close() {
     let answer = close_tab(&mut ws, "close-1", "tab-a").await;
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(answer["error"]["reason"], "not_available", "{answer}");
+}
+
+#[tokio::test]
+async fn a_tab_of_a_detached_desktop_is_not_reported_closed() {
+    let (_dir, host, url) = setup().await;
+    let (desktop, _port) = attach_desktop(&host, &["tab-a"], OnClose::Close);
+    host.screen_relay.detach(desktop.seq);
+    let mut ws = connect(&url).await;
+    let answer = close_tab(&mut ws, "close-1", "tab-a").await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["error"]["reason"], "not_available", "{answer}");
+    assert!(desktop.sent.lock().unwrap().is_empty());
 }

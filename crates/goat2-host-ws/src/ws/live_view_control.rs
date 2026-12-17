@@ -764,14 +764,16 @@ impl LiveViewControlQueue {
         let remote = self.remote_viewer.is_some();
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
-                send(
-                    &tx,
-                    HostFrame::command_err(req_id, super::live_access::denied_error(denied)),
-                );
-                return;
-            }
-            let reply = match close_live_view_tab(&*host, &thread_id, &tab_id, remote).await {
+            // A phone's live control access can end while the close waits for its tab: the hub checks
+            // it again after every wait and before it sends anything.
+            let still_allowed = || super::live_access::ticket_refusal(ticket.as_ref()).is_none();
+            let closed =
+                close_live_view_tab(&*host, &thread_id, &tab_id, remote, &still_allowed).await;
+            let closed = match super::live_access::ticket_refusal(ticket.as_ref()) {
+                Some(denied) if closed.is_err() => Err(super::live_access::denied_error(denied)),
+                _ => closed,
+            };
+            let reply = match closed {
                 Ok(()) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue::default()),
                 Err(error) => HostFrame::command_err(req_id, error),
             };
@@ -787,6 +789,7 @@ pub(crate) async fn close_live_view_tab(
     thread_id: &ThreadId,
     tab_id: &goat2_contracts::screen_relay::ScreenRelayTabId,
     remote: bool,
+    still_allowed: &(dyn Fn() -> bool + Send + Sync),
 ) -> Result<(), goat2_contracts::CommandError> {
     let Some(hub) = host.browser_preview_frames() else {
         return Err(live_view_control_err(
@@ -794,10 +797,17 @@ pub(crate) async fn close_live_view_tab(
             "Browser live view is not available on this host, so the tab could not be closed.",
         ));
     };
-    hub.close_tab_as(thread_id, tab_id.as_str(), remote)
-        .await
-        .map(|_| ())
-        .map_err(|err| live_view_control_err(err.code, err.message))
+    hub.close_tab_as(
+        goat2_host_screen::screen::live_control::LiveCloseTabRequest {
+            thread_id,
+            tab_id: tab_id.as_str(),
+            remote,
+            still_allowed,
+        },
+    )
+    .await
+    .map(|_| ())
+    .map_err(|err| live_view_control_err(err.code, err.message))
 }
 
 /// The owner side of `live_view_close_tab` from another machine (`PeerRpcBody::UiThreadPanel`):
@@ -814,11 +824,12 @@ pub(crate) async fn close_live_view_tab_for_peer(
         goat2_contracts::LiveAccessMode::Control,
     )
     .map_err(super::live_access::denied_error)?;
-    let closed = close_live_view_tab(host, thread_id, tab_id, true).await;
-    if let Some(denied) = super::live_access::ticket_refusal(ticket.as_ref()) {
-        return Err(super::live_access::denied_error(denied));
+    let still_allowed = || super::live_access::ticket_refusal(ticket.as_ref()).is_none();
+    let closed = close_live_view_tab(host, thread_id, tab_id, true, &still_allowed).await;
+    match super::live_access::ticket_refusal(ticket.as_ref()) {
+        Some(denied) if closed.is_err() => Err(super::live_access::denied_error(denied)),
+        _ => closed,
     }
-    closed
 }
 
 /// Gives back this connection's lease on one live view (a take that lost its live access ticket).

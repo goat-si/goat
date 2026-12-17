@@ -3,13 +3,16 @@
 use super::*;
 use std::collections::HashMap as Map;
 
-/// A browser holding open tabs of thread "t-1" (by id, with their generation).
+/// A browser holding open tabs of thread "t-1" (by id, with their generation). Like the desktop and
+/// the headless browser, it refuses to close a tab a live-view takeover holds.
 struct ClosingPort {
     open: Mutex<Map<String, u64>>,
     /// Known tabs whose browser is unreachable now.
     unreachable: Mutex<Vec<String>>,
     /// Answer the next Close with StaleGeneration and give the tab a new generation.
     stale_once: AtomicBool,
+    /// Tabs a person's takeover holds (HumanTakeControl until HumanReleaseControl).
+    held: Mutex<Vec<String>>,
     sent: Mutex<Vec<ScreenTabRequest>>,
 }
 
@@ -19,6 +22,7 @@ impl ClosingPort {
             open: Mutex::new(tabs.iter().map(|t| ((*t).to_owned(), 1)).collect()),
             unreachable: Mutex::new(Vec::new()),
             stale_once: AtomicBool::new(false),
+            held: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
         })
     }
@@ -33,6 +37,19 @@ impl ClosingPort {
             })
             .collect()
     }
+    fn ops(&self) -> Vec<&'static str> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| match r {
+                ScreenTabRequest::HumanTakeControl { .. } => "take",
+                ScreenTabRequest::HumanReleaseControl { .. } => "release",
+                ScreenTabRequest::Close { .. } => "close",
+                _ => "other",
+            })
+            .collect()
+    }
 }
 
 fn tab(id: &str, generation: u64) -> ScreenTabRef {
@@ -41,6 +58,13 @@ fn tab(id: &str, generation: u64) -> ScreenTabRef {
         tab_id: ScreenRelayTabId::new(id).unwrap(),
         generation,
     }
+}
+
+fn refused(reason: ScreenTabRefusalReason) -> TabSend {
+    TabSend::Answered(ScreenTabOutcome::Refused {
+        reason,
+        receipt: None,
+    })
 }
 
 #[async_trait]
@@ -71,22 +95,42 @@ impl BrowserLiveFramePort for ClosingPort {
         _deadline: Instant,
     ) -> TabSend {
         self.sent.lock().unwrap().push(request.clone());
-        if let ScreenTabRequest::Close { tab_ref } = &request {
-            let mut open = self.open.lock().unwrap();
-            let Some(generation) = open.get_mut(tab_ref.tab_id.as_str()) else {
-                return TabSend::Answered(ScreenTabOutcome::Refused {
-                    reason: ScreenTabRefusalReason::TabClosed,
-                    receipt: None,
-                });
-            };
-            if self.stale_once.swap(false, Ordering::SeqCst) || *generation != tab_ref.generation {
-                *generation += 1;
-                return TabSend::Answered(ScreenTabOutcome::Refused {
-                    reason: ScreenTabRefusalReason::StaleGeneration,
-                    receipt: None,
-                });
+        match &request {
+            ScreenTabRequest::HumanTakeControl { tab_ref } => {
+                self.held
+                    .lock()
+                    .unwrap()
+                    .push(tab_ref.tab_id.as_str().to_owned());
             }
-            open.remove(tab_ref.tab_id.as_str());
+            ScreenTabRequest::HumanReleaseControl { tab_ref } => {
+                self.held
+                    .lock()
+                    .unwrap()
+                    .retain(|t| t != tab_ref.tab_id.as_str());
+            }
+            ScreenTabRequest::Close { tab_ref } => {
+                if self
+                    .held
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t == tab_ref.tab_id.as_str())
+                {
+                    return refused(ScreenTabRefusalReason::UserInControl);
+                }
+                let mut open = self.open.lock().unwrap();
+                let Some(generation) = open.get_mut(tab_ref.tab_id.as_str()) else {
+                    return refused(ScreenTabRefusalReason::TabClosed);
+                };
+                if self.stale_once.swap(false, Ordering::SeqCst)
+                    || *generation != tab_ref.generation
+                {
+                    *generation += 1;
+                    return refused(ScreenTabRefusalReason::StaleGeneration);
+                }
+                open.remove(tab_ref.tab_id.as_str());
+            }
+            _ => {}
         }
         TabSend::Answered(ScreenTabOutcome::Ok {
             tab_ref: None,
@@ -95,6 +139,22 @@ impl BrowserLiveFramePort for ClosingPort {
             truncated: false,
         })
     }
+}
+
+const ALLOWED: &(dyn Fn() -> bool + Send + Sync) = &|| true;
+
+async fn close(
+    hub: &Arc<BrowserLiveFramesHub>,
+    tab_id: &str,
+    remote: bool,
+) -> Result<LiveTabClose, LiveViewControlError> {
+    hub.close_tab_as(LiveCloseTabRequest {
+        thread_id: &ThreadId::new("t-1"),
+        tab_id,
+        remote,
+        still_allowed: ALLOWED,
+    })
+    .await
 }
 
 #[tokio::test]
@@ -115,8 +175,10 @@ async fn closing_a_tab_closes_it_in_its_browser_and_ends_control_of_it() {
     .await
     .expect("take");
 
-    let closed = hub.close_tab_as(&tid, "tab-1", false).await.expect("close");
+    // The person's own takeover would make the browser refuse the close: it ends first.
+    let closed = close(&hub, "tab-1", false).await.expect("close");
     assert_eq!(closed, LiveTabClose::Closed);
+    assert_eq!(port.ops(), ["take", "release", "close"]);
     assert_eq!(port.closes(), [tab("tab-1", 1)]);
     assert!(!port.open.lock().unwrap().contains_key("tab-1"));
     assert!(
@@ -129,7 +191,7 @@ async fn closing_a_tab_closes_it_in_its_browser_and_ends_control_of_it() {
     assert!(!hub.is_human_takeover(&tid, "tab-1"));
 
     // Closing it again (another window, a retry) sends nothing and is ok.
-    let again = hub.close_tab_as(&tid, "tab-1", false).await.expect("again");
+    let again = close(&hub, "tab-1", false).await.expect("again");
     assert_eq!(again, LiveTabClose::AlreadyGone);
     assert_eq!(port.closes().len(), 1);
 }
@@ -139,10 +201,7 @@ async fn a_tab_that_moved_on_while_closing_is_closed_at_its_new_generation() {
     let port = ClosingPort::new(&["tab-1"]);
     port.stale_once.store(true, Ordering::SeqCst);
     let hub = BrowserLiveFramesHub::new(port.clone());
-    let closed = hub
-        .close_tab_as(&ThreadId::new("t-1"), "tab-1", false)
-        .await
-        .expect("close");
+    let closed = close(&hub, "tab-1", false).await.expect("close");
     assert_eq!(closed, LiveTabClose::Closed);
     assert_eq!(port.closes(), [tab("tab-1", 1), tab("tab-1", 2)]);
     assert!(port.open.lock().unwrap().is_empty());
@@ -153,10 +212,7 @@ async fn a_tab_on_an_unreachable_browser_is_not_reported_closed() {
     let port = ClosingPort::new(&[]);
     port.unreachable.lock().unwrap().push("tab-1".into());
     let hub = BrowserLiveFramesHub::new(port.clone());
-    let err = hub
-        .close_tab_as(&ThreadId::new("t-1"), "tab-1", false)
-        .await
-        .unwrap_err();
+    let err = close(&hub, "tab-1", false).await.unwrap_err();
     assert_eq!(err.code, "not_available");
     assert!(port.closes().is_empty());
 }
@@ -178,12 +234,47 @@ async fn a_paused_remote_viewer_cannot_close_but_the_person_here_can() {
     .await
     .expect("phone take");
     hub.set_remote_paused(true).await;
-    let err = hub.close_tab_as(&tid, "tab-1", true).await.unwrap_err();
+    let err = close(&hub, "tab-1", true).await.unwrap_err();
     assert_eq!(err.code, "live_view_paused");
     assert!(port.closes().is_empty());
-    let closed = hub
-        .close_tab_as(&tid, "tab-1", false)
-        .await
-        .expect("local close");
+    let closed = close(&hub, "tab-1", false).await.expect("local close");
     assert_eq!(closed, LiveTabClose::Closed);
+}
+
+#[tokio::test]
+async fn access_that_ends_while_the_close_waits_for_its_tab_sends_nothing() {
+    let port = ClosingPort::new(&["tab-1"]);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    // Another operation on the tab (a take, an input, a navigation) holds its lock.
+    let lock = hub.control_tab_lock(&("t-1".to_owned(), "tab-1".to_owned()));
+    let busy = lock.clone().lock_owned().await;
+    let allowed = Arc::new(AtomicBool::new(true));
+    let (closing_hub, flag) = (hub.clone(), allowed.clone());
+    let closing = tokio::spawn(async move {
+        let still_allowed = move || flag.load(Ordering::SeqCst);
+        closing_hub
+            .close_tab_as(LiveCloseTabRequest {
+                thread_id: &ThreadId::new("t-1"),
+                tab_id: "tab-1",
+                remote: true,
+                still_allowed: &still_allowed,
+            })
+            .await
+    });
+    // Wait until the close passed its first checks and waits for the tab's lock (it holds the lock's
+    // Arc next to this test's and the busy guard's).
+    for _ in 0..1000 {
+        if Arc::strong_count(&lock) >= 3 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(Arc::strong_count(&lock) >= 3, "the close waits for the tab");
+    // The phone's live control access is turned off while the close waits.
+    allowed.store(false, Ordering::SeqCst);
+    drop(busy);
+    let err = closing.await.unwrap().unwrap_err();
+    assert_eq!(err.code, "not_allowed");
+    assert!(port.closes().is_empty(), "nothing reached the browser");
+    assert!(port.open.lock().unwrap().contains_key("tab-1"));
 }

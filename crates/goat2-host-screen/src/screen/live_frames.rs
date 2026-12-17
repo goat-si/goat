@@ -134,6 +134,11 @@ pub trait BrowserLiveFramePort: Send + Sync {
     fn holds_unreachable_tab(&self, _thread_id: &ThreadId, _tab_id: &str) -> bool {
         false
     }
+    /// The open tab of `thread_id` a person's close names: `tab_id` as the relay names it, or as
+    /// the panel and the agent's cells do (a desktop tab's bare id inside its runtime id).
+    fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        self.resolve_live_tab(thread_id, Some(tab_id))
+    }
     async fn send_live_frame(
         &self,
         thread_id: &ThreadId,
@@ -166,6 +171,10 @@ impl BrowserLiveFramePort for FallbackTabPort {
 
     fn holds_unreachable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
         FallbackTabPort::holds_unreachable_tab(self, thread_id, tab_id)
+    }
+
+    fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        FallbackTabPort::resolve_closable_tab(self, thread_id, tab_id)
     }
 
     async fn send_live_frame(
@@ -480,13 +489,9 @@ impl BrowserLiveFramesHub {
     /// refused with `live_view_paused` while the person here has paused remote control.
     pub async fn close_tab_as(
         self: &Arc<Self>,
-        thread_id: &ThreadId,
-        tab_id: &str,
-        remote: bool,
+        req: super::live_control::LiveCloseTabRequest<'_>,
     ) -> Result<super::live_control::LiveTabClose, LiveViewControlError> {
-        self.control
-            .close_tab(self, thread_id, tab_id, remote)
-            .await
+        self.control.close_tab(self, req).await
     }
 
     /// A tab closed: ends control leases on it and tells its viewers it is gone (the

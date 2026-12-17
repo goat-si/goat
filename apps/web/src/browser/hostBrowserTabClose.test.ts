@@ -2,7 +2,7 @@
 // Hosted web (no desktop preview bridge): the connected host's own threads show their Browser tabs from the host's live
 // view, so a person's close must close the host's real tab (live_view_close_tab). A local thread in the desktop app
 // closes its own <webview> instead, and non-browser tabs send nothing.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 
@@ -11,11 +11,14 @@ const { thread_card__example } = await import("../../../../packages/contracts-rs
 const { useRightPanelStore, selectThreadRightPanelState } = await import("../rightPanelStore.ts");
 const { GOAT2_ENVIRONMENT_ID } = await import("../environment.ts");
 const { terminalSurfaceCloses } = await import("../terminal/terminalSurfaceClose.ts");
-const { closeHostBrowserTabs, hostServedBrowserThread } = await import("./hostBrowserTabClose.ts");
+const { closeHostBrowserTabs, closeHostServedSurfaceOfClosedTab, hostServedBrowserThread } = await import("./hostBrowserTabClose.ts");
+const { toastManager } = await import("../components/ui/toast");
 
 const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make("t-host"));
 
-function fakeClient() {
+type Answer = { ok: true; value: object } | { ok: false; error: { code: string; reason: string; message: string } };
+
+function fakeClient(answer: () => Promise<Answer> = async () => ({ ok: true, value: {} })) {
   const state = emptyState();
   state.cards["t-host"] = { ...thread_card__example, id: "t-host", archivedAt: null, fenced: null, machine: null } as never;
   const closes: unknown[] = [];
@@ -25,7 +28,7 @@ function fakeClient() {
       getSnapshot: () => ({ state }) as never,
       liveViewCloseTab: async (input: unknown) => {
         closes.push(input);
-        return { ok: true as const, value: {} };
+        return answer();
       },
     },
   };
@@ -54,15 +57,15 @@ describe("closing host-served Browser tabs", () => {
     expect(ids).toEqual(["browser:tab-1", "browser:tab-2", "browser:tab-3", "browser:tab-4", "files"]);
 
     closeOn().closeSurfacesToRight(surfaces[2]!);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(closes).toHaveLength(1));
     expect(closes).toEqual([{ threadId: "t-host", tabId: "tab-4" }]);
 
     closeOn().closeOtherSurfaces(surfaces[1]!);
-    await Promise.resolve();
+    await vi.waitFor(() => expect(closes).toHaveLength(3));
     expect(closes.slice(1)).toEqual([{ threadId: "t-host", tabId: "tab-1" }, { threadId: "t-host", tabId: "tab-3" }]);
 
     closeOn().closeAllSurfaces();
-    await Promise.resolve();
+    await vi.waitFor(() => expect(closes).toHaveLength(4));
     expect(closes.slice(3)).toEqual([{ threadId: "t-host", tabId: "tab-2" }]);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toEqual([]);
   });
@@ -74,5 +77,45 @@ describe("closing host-served Browser tabs", () => {
     closeHostBrowserTabs(client as never, ref, surfaces.filter((surface) => surface.kind !== "preview"), false);
     await Promise.resolve();
     expect(closes).toEqual([]);
+  });
+
+  it("a tab its host reports closed (by its runtime id) leaves the hosted window's panel", () => {
+    const { client, closes } = fakeClient();
+    panel("tab-9", "tab-10");
+    closeHostServedSurfaceOfClosedTab(client as never, "t-host", '["goat2-local","t-host",null,"tab-9"]');
+    const ids = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id);
+    expect(ids).toEqual(["browser:tab-10", "files"]);
+    expect(closes).toEqual([]);
+  });
+
+  it("a refused close brings the tab back with the reason, unless its host already reported it closed", async () => {
+    const message = "The person at that machine controls this browser tab, so it stays open.";
+    const refuse = async (): Promise<Answer> => ({ ok: false, error: { code: "conflict", reason: "not_in_control", message } });
+    const toasts = vi.spyOn(toastManager, "add");
+    try {
+      const refused = fakeClient(refuse);
+      const surfaces = panel("tab-1");
+      terminalSurfaceCloses(ref, null, (closed) => void closeHostBrowserTabs(refused.client as never, ref, closed, false)).closeSurface(surfaces[0]!);
+      await vi.waitFor(() =>
+        expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).toContain("browser:tab-1"),
+      );
+      expect(toasts).toHaveBeenCalledWith(expect.objectContaining({ type: "error", description: message }));
+
+      // The close is still waiting when the host reports the tab closed: its late refusal brings back nothing.
+      toasts.mockClear();
+      let release!: () => void;
+      const late = fakeClient(() => new Promise<Answer>((resolve) => (release = () => void resolve({ ok: false, error: { code: "unavailable", reason: "not_available", message: "late" } }))));
+      const current = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces;
+      const closing = closeHostBrowserTabs(late.client as never, ref, current.filter((s) => s.id === "browser:tab-1"), false);
+      useRightPanelStore.getState().closeSurface(ref, "browser:tab-1");
+      await vi.waitFor(() => expect(late.closes).toHaveLength(1));
+      closeHostServedSurfaceOfClosedTab(late.client as never, "t-host", "tab-1");
+      release();
+      await closing;
+      expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).not.toContain("browser:tab-1");
+      expect(toasts).not.toHaveBeenCalled();
+    } finally {
+      toasts.mockRestore();
+    }
   });
 });

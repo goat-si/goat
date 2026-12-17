@@ -759,7 +759,7 @@ function PresentRightPanel(
     );
   };
   // A person's close of a Browser tab whose page lives in a host's browser closes that tab there too.
-  const closes = terminalSurfaceCloses(ref, terminals, (closed) => closeHostBrowserTabs(client, ref, closed));
+  const closes = terminalSurfaceCloses(ref, terminals, (closed) => void closeHostBrowserTabs(client, ref, closed));
   // The registered closer calls the latest committed closes.
   const closesRef = useLatestRef(closes);
   useEffect(

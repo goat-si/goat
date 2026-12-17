@@ -2,11 +2,15 @@
 //! right panel's Browser tab close on the desktop remote browser panel or the hosted web, a paired
 //! phone, or another machine over `/mesh/rpc`. Never reachable from MCP or agents.
 //!
-//! The close goes to the browser that holds the tab (the desktop relay or the host's headless
-//! browser) under the tab's `tab_op_lock`, after any queued control release, so it never lands in
-//! the middle of a takeover, an input or a navigation of that tab. A tab that is already gone
-//! answers [LiveTabClose::AlreadyGone]; a tab this host knows but cannot reach, or a refusal from
-//! its browser, is an error and the tab stays open.
+//! The panel and the agent's cells name a desktop tab by its bare id while the relay names it by its
+//! runtime id; the port resolves either within the thread ([BrowserLiveFramePort::resolve_closable_tab]),
+//! and the close locks the resolved tab's `tab_op_lock` after any queued control release, so it never
+//! lands in the middle of a takeover, an input or a navigation of that tab. Live-view takeovers of the
+//! tab end first (their holders hear it and the browser gets `HumanReleaseControl`), because a tab a
+//! takeover holds refuses Close; a person at the desktop itself still keeps it (`user_in_control`).
+//! The caller's access is checked again after every wait and before every send. A tab that is
+//! already gone answers [LiveTabClose::AlreadyGone]; a tab this host knows but cannot reach, or a
+//! refusal from its browser, is an error and the tab stays open.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +19,10 @@ use goat2_contracts::ThreadId;
 use goat2_contracts::screen_relay::{ScreenTabOutcome, ScreenTabRefusalReason, ScreenTabRequest};
 use tokio::time::Instant;
 
-use super::{LiveControlTable, LiveViewControlError, PruneTabOpLocksOnDrop};
+use super::{
+    CONTROL_OP_DEADLINE, ControlLease, LiveControlTable, LiveViewControlError,
+    PruneTabOpLocksOnDrop,
+};
 use crate::screen::live_frames::BrowserLiveFramesHub;
 use crate::screen::relay::TabSend;
 
@@ -29,6 +36,17 @@ pub enum LiveTabClose {
     Closed,
     /// No such open tab: it closed before (by the agent, another viewer or its browser).
     AlreadyGone,
+}
+
+/// One person's close of one tab.
+pub struct LiveCloseTabRequest<'a> {
+    pub thread_id: &'a ThreadId,
+    /// The tab as the panel names it (bare) or as the relay does (runtime id).
+    pub tab_id: &'a str,
+    /// A phone or another machine closes: held to the remote pause gate.
+    pub remote: bool,
+    /// The caller's access right now (a phone's or peer's live control ticket); false refuses.
+    pub still_allowed: &'a (dyn Fn() -> bool + Send + Sync),
 }
 
 fn close_refusal_error(reason: &ScreenTabRefusalReason) -> LiveViewControlError {
@@ -56,19 +74,39 @@ fn close_refusal_error(reason: &ScreenTabRefusalReason) -> LiveViewControlError 
     }
 }
 
+fn access_ended() -> LiveViewControlError {
+    LiveViewControlError::new(
+        "not_allowed",
+        "Live control of this machine's browser ended, so the tab stays open.",
+    )
+}
+
 impl LiveControlTable {
-    /// Closes `tab_id` of `thread_id` in the browser that holds it (see the module docs).
+    /// Closes the tab in the browser that holds it (see the module docs).
     pub(crate) async fn close_tab(
         &self,
         hub: &Arc<BrowserLiveFramesHub>,
-        thread_id: &ThreadId,
-        tab_id: &str,
-        remote: bool,
+        req: LiveCloseTabRequest<'_>,
     ) -> Result<LiveTabClose, LiveViewControlError> {
+        let LiveCloseTabRequest {
+            thread_id,
+            tab_id,
+            remote,
+            still_allowed,
+        } = req;
         // Held until the close is answered, so a Pause returns only after it.
         let _gate = self.remote_gate(remote).await;
-        if remote && self.remote_paused() {
-            return Err(super::paused_error());
+        let refused = || {
+            if !still_allowed() {
+                Some(access_ended())
+            } else if remote && self.remote_paused() {
+                Some(super::paused_error())
+            } else {
+                None
+            }
+        };
+        if let Some(err) = refused() {
+            return Err(err);
         }
         if !hub.port().enabled() {
             return Err(LiveViewControlError::new(
@@ -76,7 +114,18 @@ impl LiveControlTable {
                 "Browser automation is not available on this host.",
             ));
         }
-        let key = (thread_id.as_str().to_owned(), tab_id.to_owned());
+        let gone = || {
+            if hub.port().holds_unreachable_tab(thread_id, tab_id) {
+                Err(close_refusal_error(&ScreenTabRefusalReason::Disconnected))
+            } else {
+                Ok(LiveTabClose::AlreadyGone)
+            }
+        };
+        let Some(first) = hub.port().resolve_closable_tab(thread_id, tab_id) else {
+            return gone();
+        };
+        let resolved_id = first.tab_id.as_str().to_owned();
+        let key = (thread_id.as_str().to_owned(), resolved_id.clone());
         let _prune = PruneTabOpLocksOnDrop(&self.tab_op_locks);
         let tab_lock = self.tab_op_lock(&key);
         let _tab_guard = tab_lock.lock_owned().await;
@@ -84,12 +133,16 @@ impl LiveControlTable {
         // A stale generation means the tab got a new page or guest between the lookup and the
         // close: look it up once more and close the newer one.
         for _ in 0..2 {
-            let Some(tab_ref) = hub.port().resolve_live_tab(thread_id, Some(tab_id)) else {
-                if hub.port().holds_unreachable_tab(thread_id, tab_id) {
-                    return Err(close_refusal_error(&ScreenTabRefusalReason::Disconnected));
-                }
-                return Ok(LiveTabClose::AlreadyGone);
+            if let Some(err) = refused() {
+                return Err(err);
+            }
+            let Some(tab_ref) = hub.port().resolve_closable_tab(thread_id, &resolved_id) else {
+                return gone();
             };
+            self.end_takeovers_before_close(hub, &key).await;
+            if let Some(err) = refused() {
+                return Err(err);
+            }
             let sent = hub
                 .port()
                 .send_live_frame(
@@ -126,7 +179,7 @@ impl LiveControlTable {
                     ));
                 }
             };
-            hub.port().forget_live_tab(thread_id, tab_id);
+            hub.port().forget_live_tab(thread_id, &resolved_id);
             hub.tab_closed(&tab_ref);
             hub.wake_viewers_for_thread(thread_id);
             return Ok(outcome);
@@ -135,5 +188,37 @@ impl LiveControlTable {
             "not_available",
             "The tab changed while it was closing; close it again.",
         ))
+    }
+
+    /// Ends every live-view takeover of the tab under its `tab_op_lock`: each holder hears it
+    /// (the tab is about to close for everyone), and the browser gets `HumanReleaseControl` so
+    /// it no longer treats the tab as a person's and refuses the close.
+    async fn end_takeovers_before_close(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        key: &(String, String),
+    ) {
+        let removed: Vec<ControlLease> = {
+            let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+            let removed = leases.remove(key).into_iter().collect::<Vec<_>>();
+            self.publish_remote_locked(&leases);
+            removed
+        };
+        let releases: Vec<_> = removed
+            .iter()
+            .filter(|lease| lease.ready)
+            .map(|lease| (lease.thread_id.clone(), lease.tab_ref.clone()))
+            .collect();
+        self.notify_revoked_leases(hub, removed);
+        for (thread_id, tab_ref) in releases {
+            let _ = hub
+                .port()
+                .send_live_frame(
+                    &thread_id,
+                    ScreenTabRequest::HumanReleaseControl { tab_ref },
+                    Instant::now() + CONTROL_OP_DEADLINE,
+                )
+                .await;
+        }
     }
 }

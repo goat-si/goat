@@ -1,7 +1,8 @@
 // A Browser tab of a thread on another machine shows that machine's live view (RemoteBrowserLiveView). Closing it in the
 // right panel must close the real tab there (live_view_close_tab), not only drop it from this panel: before, the agent
 // still listed the tab and phones kept "One tab open" and its floating card. Runs in Chromium with the desktop bridge
-// (the reported app), the real tab bar and a fake host client.
+// (the reported app), the real tab bar and a fake host client. A machine-scoped owner record never reaches this window
+// (peers do not forward them), so the owner-closed path is covered for the hosted web in hostBrowserTabClose.test.ts.
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -53,7 +54,7 @@ type CloseInput = { readonly threadId: string; readonly machine?: unknown; reado
 type CloseAnswer = { ok: true; value?: unknown } | { ok: false; error: { code: string; reason: string; message: string } };
 type OwnerListener = (event: Record<string, unknown>) => void;
 
-function fakeClient(answer: (input: CloseInput) => CloseAnswer) {
+function fakeClient(answer: (input: CloseInput) => CloseAnswer | Promise<CloseAnswer>) {
   const state = emptyState();
   state.cards[REMOTE_KEY] = {
     ...thread_card__example,
@@ -68,6 +69,7 @@ function fakeClient(answer: (input: CloseInput) => CloseAnswer) {
   state.threads[REMOTE_KEY] = { ...emptyThread(REMOTE_KEY, null), lines: [] } as never;
   const snapshot = { state, connection: "open", fromCache: false, outbox: [], demo: null };
   const closes: CloseInput[] = [];
+  const flight = { now: 0, most: 0 };
   const owners = new Set<OwnerListener>();
   const base: Record<string, unknown> = {
     getSnapshot: () => snapshot,
@@ -84,14 +86,20 @@ function fakeClient(answer: (input: CloseInput) => CloseAnswer) {
     },
     liveViewCloseTab: async (input: CloseInput) => {
       closes.push(input);
-      return answer(input);
+      flight.now += 1;
+      flight.most = Math.max(flight.most, flight.now);
+      try {
+        return await answer(input);
+      } finally {
+        flight.now -= 1;
+      }
     },
   };
   const client = new Proxy(base, {
     get: (target, prop) =>
       typeof prop !== "string" || prop === "then" ? undefined : prop in target ? target[prop] : () => () => undefined,
   });
-  return { client, closes, emitOwner: (event: Record<string, unknown>) => owners.forEach((listener) => listener(event)) };
+  return { client, closes, flight, emitOwner: (event: Record<string, unknown>) => owners.forEach((listener) => listener(event)) };
 }
 
 const cleanups: Array<() => void> = [];
@@ -168,13 +176,20 @@ it("a close the machine refuses puts the tab back and says why", async () => {
   expect(toasts.mock.calls[0]![0]).toMatchObject({ type: "error", title: "Could not close the browser tab", description: message });
 });
 
-it("a tab its machine reports closed leaves this panel too", async () => {
-  const fake = fakeClient(() => ({ ok: true, value: {} }));
-  openRemoteTabs("tab-9", "tab-10");
+it("three quick closes reach the machine one at a time, each with its own tab id", async () => {
+  // Each answer waits until the test releases it: the next close may only go out after the previous answer.
+  const held: Array<() => void> = [];
+  const fake = fakeClient(() => new Promise<CloseAnswer>((resolve) => held.push(() => resolve({ ok: true, value: {} }))));
+  openRemoteTabs("tab-1", "tab-2", "tab-3");
   await mount(fake.client);
-  await expect.poll(() => closeButtons().length).toBe(2);
-  fake.emitOwner({ type: "browser_tab_owner", subId: "s", threadId: REMOTE_KEY, tabId: "tab-9", generation: 1, owner: "unknown", sequence: 7, closed: true });
-  await expect.poll(surfaceIds).toEqual(["browser:tab-10"]);
-  // Learned from the host: nothing is sent back.
-  expect(fake.closes).toEqual([]);
+  await expect.poll(() => closeButtons().length).toBe(3);
+  for (let index = 0; index < 3; index += 1) await userEvent.click(closeButtons().at(-1)!);
+  expect(surfaceIds()).toEqual([]);
+  for (const sent of [["tab-3"], ["tab-3", "tab-2"], ["tab-3", "tab-2", "tab-1"]]) {
+    await expect.poll(() => fake.closes.map((c) => c.tabId)).toEqual(sent);
+    expect(fake.flight.now).toBe(1);
+    held.shift()!();
+  }
+  await expect.poll(() => fake.flight.now).toBe(0);
+  expect(fake.flight.most).toBe(1);
 });
