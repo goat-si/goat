@@ -558,12 +558,24 @@ fn single_header<'a>(
 
 fn valid_range(v: &HeaderValue) -> bool {
     let b = v.as_bytes();
-    b.len() <= MAX_RANGE_HEADER
-        && b.starts_with(b"bytes=")
-        && b.len() > 6
-        && b[6..]
-            .iter()
-            .all(|c| c.is_ascii_digit() || matches!(c, b'-' | b',' | b' '))
+    if b.len() > MAX_RANGE_HEADER {
+        return false;
+    }
+    let Some(specs) = v.to_str().ok().and_then(|s| s.strip_prefix("bytes=")) else {
+        return false;
+    };
+    // Every spec is `first-last`, `first-` or `-suffix` (RFC 9110 14.1.1), with decimal numbers.
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    specs.split(',').all(|spec| match spec.trim().split_once('-') {
+        Some((first, "")) => digits(first),
+        Some(("", suffix)) => digits(suffix),
+        Some((first, last)) => {
+            digits(first)
+                && digits(last)
+                && matches!((first.parse::<u64>(), last.parse::<u64>()), (Ok(a), Ok(b)) if a <= b)
+        }
+        None => false,
+    })
 }
 
 fn valid_if_range(v: &HeaderValue) -> bool {

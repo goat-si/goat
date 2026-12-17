@@ -510,7 +510,8 @@ impl HttpPool {
             // Checked again once the session is in hand: a retirement committed while this request waited never gets
             // a request written.
             if retired() || stop.is_canceled() {
-                inner.release(&key, s, false);
+                // The session is unused: it goes back for the next request (a retired key's is closed by release).
+                inner.release(&key, s, true);
                 return Err(stop_err(retired()));
             }
             let mark = s.stats.read.load(Ordering::Acquire);
@@ -1506,7 +1507,7 @@ pub fn etag_sidecar_path(sink: &Path) -> PathBuf {
 
 fn parse_content_range_start(header: &str) -> Option<u64> {
     let t = header.trim();
-    if t.len() < 6 || !t[..6].eq_ignore_ascii_case("bytes ") {
+    if !t.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("bytes ")) {
         return None;
     }
     let rest = t[6..].trim();
