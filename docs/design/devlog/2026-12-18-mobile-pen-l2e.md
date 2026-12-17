@@ -227,6 +227,36 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
     shared tunnel upgrade while a second dial waits on it; a test shuts the WS manager down while an HTTP service's
     tunnel keeps working.
 
+- 2026-12-18 Astra 6.3 plan review round 2 at fa3a6312a2: FAIL, 3 P1 (single receive budget, invalidation surfaces, 4429
+  and LAN merge resolved; the `penSocket.ts:680-696` point withdrawn). Amendments, implemented and tested at the head
+  that carries this entry:
+  - P1 queued confirmation. A flushed data frame carries its completion to the socket writer, which drops it at dequeue
+    when its waiter is gone (the dial abandoned, timed out or cancelled by an owner retirement, all of which drop the
+    race future through `bounded_dial`); a write already started finishes and the session's CLOSE follows. The same
+    check runs in `dial_outer_ws`'s writer and in the relay-leg writer (`svc/tunnel_v2/link.rs`, `pen/client.rs`).
+    Frames without a waiter (OPEN, CLOSE, plain sends) are never dropped. Tests: `a_flushed_frame_whose_sender_gave_up_never_reaches_the_socket`
+    (a later frame on the same socket still goes out), `a_flushed_send_fails_when_the_socket_ends_before_writing`.
+  - P1 hint store. Dial tokens carry `clear_gen + net_gen`; `note_network_changed` moves `net_gen` and drops the
+    refresh reservations, so a token from before the change reports nothing (`observe_shared` drops no hint and starts
+    no cooldown, `complete_shared` completes nothing) for the WebSocket manager and Go's delegate alike; a refusal is
+    the node's own answer and still forgets. Durable entries are never touched by an old token. The in-memory
+    `drop_raced` and `store_if_current` (no hint store) are fenced by the dial's path generation. Test:
+    `a_network_change_fences_the_reports_and_refreshes_of_older_dials`.
+  - P1 phone slots. Scope is key and node (`close_idle_everywhere(phone_key, node_id)`, Go `session_pool.go:668-675`).
+    Callers: the Rust WS open; every `ServicePair` dial inside `dial_session_over` (the one dial entry of the Rust
+    pairing, Go `pairing.go:43`); JS before a Go socket or pairing dial when the Rust HTTP service runs
+    (`HttpMedia.closeIdleForNode({noiseKey,nodeId})`); and, for a Rust socket when this process made a Go dial
+    (`goTransportUsed`), a new Go export `CloseIdleTunnelSessionsForNode` on both OS, same scope. A pooled session's
+    close waits for its CLOSE to be written: relay legs close through `close_flushed` (writer acknowledgment), and the
+    dialer's stream finishes `poll_shutdown` only after the splice wrote its outer close. Tests (real daemon):
+    `at_four_slots_a_socket_takes_the_idle_http_slot_instead_of_replacing_a_socket` (3 sockets + 1 idle HTTP session;
+    a fourth socket replaces nobody, no 4409), `a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials`
+    (the idle stream ends at the service before the socket's stream opens; the other key's stays).
+  - P2 taken: forget on an observed roam and retire on every resume, each once per event (one helper).
+- 2026-12-18 lead: mutation check, each reverted: no idle-slot freeing, offline before the handshake error, relay legs
+  never on tunnels, no production Z1 processor, winners noted across a path change, an abandoned flushed frame written,
+  4429 without Go's words, a hint store that ignores network changes: each turns its test red.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|

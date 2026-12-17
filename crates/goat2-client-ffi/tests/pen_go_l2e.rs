@@ -405,7 +405,7 @@ fn a_4429_close_on_a_direct_path_is_not_the_nodes_answer() {
 
 // ---- phone slots ----
 
-/// A `goat2` service that answers HTTP/1.1 `GET /ok` with keep-alive and refuses a WebSocket upgrade (404, close). It logs
+/// A `goat2` service that answers HTTP/1.1 `GET /ok` with keep-alive and echoes WebSocket text frames after an upgrade. It logs
 /// "open N" when the node delivers a stream and "closed N" when that stream ends.
 struct HttpService {
     port: u16,
@@ -461,7 +461,7 @@ async fn serve(tcp: tokio::net::TcpStream) {
     let (rd, mut wr) = tcp.into_split();
     let mut rd = BufReader::new(rd);
     loop {
-        let mut upgrade = false;
+        let mut ws_key = None;
         let mut first = true;
         loop {
             let mut line = String::new();
@@ -472,12 +472,38 @@ async fn serve(tcp: tokio::net::TcpStream) {
                 break;
             }
             first = false;
-            upgrade |= line.to_ascii_lowercase().starts_with("upgrade:");
+            if let Some((k, v)) = line.split_once(':')
+                && k.trim().eq_ignore_ascii_case("sec-websocket-key")
+            {
+                ws_key = Some(v.trim().to_owned());
+            }
         }
-        if upgrade {
-            let _ = wr
-                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                .await;
+        if let Some(key) = ws_key {
+            // A WebSocket upgrade: answer 101 and echo text frames (the client sent nothing after its request).
+            use futures_util::{SinkExt, StreamExt};
+            use tokio_tungstenite::tungstenite::Message;
+            use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+            let accept = derive_accept_key(key.as_bytes());
+            let head = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if wr.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let Ok(tcp) = rd.into_inner().reunite(wr) else {
+                return;
+            };
+            let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                tcp,
+                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                None,
+            )
+            .await;
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                if ws.send(Message::Text(t)).await.is_err() {
+                    return;
+                }
+            }
             return;
         }
         if wr
@@ -579,10 +605,10 @@ fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
     let log_before = w.service.log();
     assert_eq!(log_before, ["open 1", "open 2"]);
 
-    // A's socket (its upgrade is refused by this HTTP-only service, which ends it): A's idle session closes first.
+    // A's socket: A's idle session closes first.
     let mgr = PenTransportManager::new(ws_config()).unwrap();
     let s = open(&mgr, &a, &w.node, vec![w.relay.url()], Vec::new());
-    s.closed();
+    assert_eq!(s.opened(), PenPathKind::Relay);
     assert_eq!(http.idle_sessions(), 1, "B's idle session is left alone");
     let log = poll_until("the socket's stream at the service", || {
         let log = w.service.log();
@@ -592,6 +618,40 @@ fn a_socket_frees_its_keys_idle_http_sessions_at_the_node_before_it_dials() {
     let opened_ws = log.iter().position(|l| l == "open 3").unwrap();
     assert!(closed_a < opened_ws, "A's slot went back before the socket's stream: {log:?}");
     assert!(!log.iter().any(|l| l == "closed 2"), "B's stream stays: {log:?}");
+    mgr.shutdown();
+    http.shutdown();
+}
+
+#[test]
+fn at_four_slots_a_socket_takes_the_idle_http_slot_instead_of_replacing_a_socket() {
+    let mut w = http_world(false);
+    let p = phone();
+    list(&mut w.reg, &[&p]);
+    let mgr = PenTransportManager::new(ws_config()).unwrap();
+    let socks: Vec<Sock> = (0..3)
+        .map(|_| {
+            let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
+            assert_eq!(s.opened(), PenPathKind::Relay);
+            s
+        })
+        .collect();
+    // The key's fourth slot: an HTTP session left idle in the pool.
+    let http = PenHttpMedia::new(http_config());
+    let sink = w.dir.path().join("ok");
+    fetch(&http, &p, &w.node, vec![w.relay.url()], &sink, "/ok").expect("fetch");
+    assert_eq!(http.idle_sessions(), 1);
+    // A fourth socket: the idle HTTP session gives its slot back first, so the node admits it within the key's 4 slots
+    // instead of replacing the key's oldest socket (4409, contract "A phone that changed path").
+    let fourth = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
+    assert_eq!(fourth.opened(), PenPathKind::Relay);
+    assert_eq!(http.idle_sessions(), 0);
+    for s in &socks {
+        s.echo(&mgr, "still here");
+    }
+    fourth.echo(&mgr, "the fourth");
+    for s in &socks {
+        assert!(s.rx.try_recv().is_err(), "no socket was replaced");
+    }
     mgr.shutdown();
     http.shutdown();
 }
@@ -610,7 +670,7 @@ fn http_dials_ride_their_own_tunnel_and_outlive_a_ws_manager_shutdown() {
     // A WebSocket manager has tunnels of its own; shutting it down leaves the HTTP service's alone.
     let mgr = PenTransportManager::new(ws_config()).unwrap();
     let s = open(&mgr, &p, &w.node, vec![w.relay.url()], Vec::new());
-    s.closed();
+    assert_eq!(s.opened(), PenPathKind::Relay);
     mgr.shutdown();
     // Eviction (Go EvictTunnelSessions) drops the idle session and retires the tunnels: the next fetch dials a session
     // on a fresh tunnel.
