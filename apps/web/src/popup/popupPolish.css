@@ -1,16 +1,17 @@
-/* GOAT 2 Elevated Precision Surfaces for popups, dialogs, menus, selects, tooltips, toasts, and Command Palette.
-   Harmonizes Light Carbon (#FFFFFF / #FAFAFA / #F5F5F5) and slate Dark (#0E1117 / #11151C / #171B22) without
-   legacy translucent frosted glass, 1px inner bevel pseudo-shadows, or heavy drop shadows. */
+/* GOAT 2 Recessed Precision Overlay Surfaces for popups, dialogs, menus, selects, tooltips, toasts, and Command Palette.
+   100% opaque default overlays (--surface-popover: #FFFFFF Light / #363940 Dark, zero backdrop-filter at rest);
+   Liquid Glass translucency and blur activate strictly behind explicit user opt-in (INV-06, INV-10). */
 
 :root {
-  --goat2-overlay-surface: color-mix(in srgb, #FFFFFF 96%, transparent);
-  --goat2-overlay-surface-solid: #FFFFFF;
-  --goat2-overlay-dialog-surface: #FFFFFF;
-  --goat2-overlay-tooltip-surface: #FFFFFF;
-  --goat2-overlay-border: rgb(0 0 0 / 8%);
-  --goat2-overlay-border-dialog: rgb(0 0 0 / 9%);
-  --goat2-overlay-divider: rgb(0 0 0 / 6.5%);
-  --goat2-overlay-shadow: 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%);
+  --shadow-popover: 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%);
+  --goat2-overlay-surface: var(--surface-popover, #FFFFFF);
+  --goat2-overlay-surface-solid: var(--surface-popover, #FFFFFF);
+  --goat2-overlay-dialog-surface: var(--surface-popover, #FFFFFF);
+  --goat2-overlay-tooltip-surface: var(--surface-popover, #FFFFFF);
+  --goat2-overlay-border: var(--border-subtle, rgb(21 23 27 / 10%));
+  --goat2-overlay-border-dialog: var(--border-subtle, rgb(21 23 27 / 10%));
+  --goat2-overlay-divider: rgb(21 23 27 / 7%);
+  --goat2-overlay-shadow: var(--shadow-popover);
   --goat2-overlay-shadow-dialog: 0 18px 48px -12px rgb(0 0 0 / 16%), 0 4px 12px -2px rgb(0 0 0 / 7%);
   --goat2-overlay-shadow-tooltip: 0 4px 14px -3px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 6%);
   --goat2-overlay-shadow-toast: 0 10px 26px -8px rgb(0 0 0 / 13%), 0 2px 6px -1px rgb(0 0 0 / 6%);
@@ -18,26 +19,29 @@
   --goat2-overlay-item-hover: rgb(0 0 0 / 4.5%);
   --goat2-overlay-item-selected: rgb(0 0 0 / 6.5%);
   --goat2-overlay-kbd-bg: rgb(0 0 0 / 5.5%);
-  --goat2-overlay-kbd-fg: var(--fg-muted, #595D66);
+  --goat2-overlay-kbd-fg: var(--fg-muted, #363E49);
   --goat2-overlay-footer-bg: rgb(0 0 0 / 2.2%);
   --goat2-overlay-radius-popup: 12px;
   --goat2-overlay-radius-dialog: 14px;
   --goat2-overlay-radius-tooltip: 8px;
-  --goat2-overlay-radius-item: 7px;
+  --goat2-overlay-radius-item: 8px;
+  --goat2-overlay-radius-item-compact: 6px;
+  --goat2-overlay-menu-padding: 4px;
   --goat2-overlay-duration: 160ms;
   --goat2-overlay-backdrop-duration: 150ms;
   --goat2-overlay-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.dark {
-  --goat2-overlay-surface: #202023;
-  --goat2-overlay-surface-solid: #202023;
-  --goat2-overlay-dialog-surface: #1B1B1E;
-  --goat2-overlay-tooltip-surface: #27272B;
-  --goat2-overlay-border: rgb(255 255 255 / 10%);
-  --goat2-overlay-border-dialog: rgb(255 255 255 / 10%);
-  --goat2-overlay-divider: rgb(255 255 255 / 7.5%);
-  --goat2-overlay-shadow: 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --shadow-popover: 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%);
+  --goat2-overlay-surface: var(--surface-popover, #363940);
+  --goat2-overlay-surface-solid: var(--surface-popover, #363940);
+  --goat2-overlay-dialog-surface: var(--surface-popover, #363940);
+  --goat2-overlay-tooltip-surface: var(--surface-popover, #363940);
+  --goat2-overlay-border: var(--border-subtle, rgb(255 255 255 / 11%));
+  --goat2-overlay-border-dialog: var(--border-subtle, rgb(255 255 255 / 11%));
+  --goat2-overlay-divider: rgb(255 255 255 / 8%);
+  --goat2-overlay-shadow: var(--shadow-popover);
   --goat2-overlay-shadow-dialog: 0 22px 56px -12px rgb(0 0 0 / 76%), 0 0 0 1px rgb(255 255 255 / 4.5%);
   --goat2-overlay-shadow-tooltip: 0 8px 20px -6px rgb(0 0 0 / 58%), 0 0 0 1px rgb(255 255 255 / 4%);
   --goat2-overlay-shadow-toast: 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%);
@@ -45,7 +49,7 @@ html.dark {
   --goat2-overlay-item-hover: rgb(255 255 255 / 6%);
   --goat2-overlay-item-selected: rgb(255 255 255 / 8.5%);
   --goat2-overlay-kbd-bg: rgb(255 255 255 / 7.5%);
-  --goat2-overlay-kbd-fg: var(--fg-muted, #9EA3B0);
+  --goat2-overlay-kbd-fg: var(--fg-muted, #BCC2CF);
   --goat2-overlay-footer-bg: rgb(255 255 255 / 2.5%);
 }
 
@@ -95,6 +99,7 @@ html.dark[data-high-contrast="true"] {
 /* Only visible surfaces exclude titlebar dragging. The shared portal spans the whole window. */
 [data-goat2-popup],
 [data-rail-more-popover],
+[data-context-menu="true"],
 [data-v1] :is([data-slot$="-popup"], [data-slot="menu-sub-content"], [role="menu"]),
 .goat2-modal-dialog,
 [data-new-bot] [role="dialog"],
@@ -104,10 +109,10 @@ html.dark[data-high-contrast="true"] {
 }
 
 /* Harmonize AnchoredPopup-hosted GOAT 2 surfaces (ModelPicker, EffortLayer, ContextUsageRing) via scoped tokens
-   so inline styles pick up the crisp elevated carbon surface and optical shadow without fighting specificity. */
+   so inline styles pick up the 100% opaque elevated surface and optical shadow without fighting specificity. */
 [data-goat2-popup] {
-  --goat2-popover: var(--goat2-overlay-surface-solid);
-  --goat2-shadow-popover: var(--goat2-overlay-shadow);
+  --goat2-popover: var(--surface-popover, var(--goat2-overlay-surface-solid));
+  --goat2-shadow-popover: var(--shadow-popover);
   animation: goat2-popup-fade 150ms ease-out;
 }
 
@@ -403,6 +408,273 @@ html.dark[data-high-contrast="true"] {
   transition-duration: 0ms;
 }
 
+/* Unified structural and visual surface for contextMenuFallback (works both inside and outside [data-v1]).
+   Shares the exact Recessed Precision concentric geometry (12px outer / 4px padding / 8px item), 13px desktop text,
+   28px row height, --shadow-popover elevation, 12px borderless keycap shortcuts, and 0ms/90ms hover with ui/menu.tsx. */
+[data-context-menu="true"] {
+  position: fixed;
+  z-index: 10000;
+  min-width: 10rem;
+  max-width: min(24rem, calc(100vw - 0.5rem));
+  overflow: hidden;
+  box-sizing: border-box;
+  pointer-events: auto;
+  background: var(--surface-popover, var(--goat2-overlay-surface-solid));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-clip: padding-box;
+  color: var(--fg-primary, var(--contrast-popover-foreground, inherit));
+  border: 1px solid var(--goat2-overlay-border);
+  border-radius: var(--goat2-overlay-radius-popup);
+  box-shadow: var(--shadow-popover);
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", system-ui, sans-serif);
+  outline: none;
+}
+
+[data-context-menu="true"] > [data-slot="menu-content"] {
+  max-height: calc(100vh - 0.5rem);
+  min-width: 0;
+  max-width: 24rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--goat2-overlay-menu-padding);
+  box-sizing: border-box;
+}
+
+[data-context-menu="true"] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-sub-trigger"],
+  [data-slot="menu-radio-item"]
+) {
+  display: flex;
+  width: 100%;
+  min-height: 2rem;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: var(--goat2-overlay-radius-item);
+  background: transparent;
+  padding: 4px 8px;
+  color: var(--fg-primary, var(--contrast-foreground, inherit));
+  font-family: inherit;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  text-align: left;
+  cursor: default;
+  outline: none;
+  user-select: none;
+  box-sizing: border-box;
+  transition-property: background-color, color;
+  transition-duration: 90ms;
+  transition-timing-function: ease-out;
+}
+
+@media (min-width: 640px) {
+  [data-context-menu="true"] :is(
+    [data-slot="menu-item"],
+    [data-slot="menu-sub-trigger"],
+    [data-slot="menu-radio-item"]
+  ) {
+    min-height: 28px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+}
+
+[data-context-menu="true"] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-sub-trigger"],
+  [data-slot="menu-radio-item"]
+):is(:hover, :focus, [data-popup-open]):not([data-disabled]):not(:disabled) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-overlay-item-hover);
+  color: var(--fg-primary, var(--contrast-foreground, inherit));
+}
+
+[data-context-menu="true"] [data-slot="menu-item"][data-variant="destructive"] {
+  color: var(--signal-danger, var(--destructive-foreground));
+}
+
+[data-context-menu="true"] [data-slot="menu-item"][data-variant="destructive"]:is(:hover, :focus):not([data-disabled]):not(:disabled) {
+  background-color: color-mix(in srgb, var(--signal-danger, var(--destructive)) 10%, transparent);
+  color: var(--signal-danger, var(--destructive-foreground));
+}
+
+[data-context-menu="true"] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-sub-trigger"],
+  [data-slot="menu-radio-item"]
+):is([data-disabled], :disabled) {
+  color: var(--fg-faint, var(--contrast-muted-foreground));
+  opacity: 0.64;
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
+[data-context-menu="true"] :is(
+  [data-slot="menu-item-icon"],
+  [data-context-menu-icon-slot="true"],
+  [data-context-menu-chevron="true"]
+) {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+[data-context-menu="true"] [data-slot="menu-item-icon"] {
+  color: var(--fg-muted, var(--contrast-muted-foreground));
+}
+
+[data-context-menu="true"] [data-slot="menu-item"][data-variant="destructive"] [data-slot="menu-item-icon"] {
+  color: currentColor;
+}
+
+[data-context-menu="true"] [data-context-menu-chevron="true"] {
+  margin-inline-start: auto;
+  margin-inline-end: -2px;
+  color: var(--fg-muted, var(--contrast-muted-foreground));
+  opacity: 0.8;
+}
+
+[data-context-menu="true"] [data-slot="menu-item-label"] {
+  min-width: 0;
+  flex: 1 1 0%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-context-menu="true"] [data-slot="menu-shortcut"] {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  background-color: var(--goat2-overlay-kbd-bg);
+  border: 0;
+  border-radius: 5px;
+  box-shadow: none;
+  color: var(--goat2-overlay-kbd-fg);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 16px;
+  padding: 1px 5px;
+}
+
+[data-context-menu="true"] [data-slot="menu-item-detail"] {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  padding-inline-start: 12px;
+  color: var(--fg-faint, var(--contrast-muted-foreground));
+  font-size: 12px;
+  line-height: 16px;
+}
+
+[data-context-menu="true"] [data-slot="menu-separator"] {
+  height: 1px;
+  margin: 4px 6px;
+  background-color: var(--goat2-overlay-divider);
+}
+
+[data-context-menu="true"] [data-slot="menu-label"] {
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--fg-muted, var(--contrast-muted-foreground));
+}
+
+/* Explicit Liquid Glass opt-in for overlays (INV-06, INV-10):
+   Default mode stays 100% opaque with zero backdrop-filter. Translucency and blur activate ONLY when the user
+   explicitly opts in via data-appearance-preset="liquid-glass" or data-liquid-glass, never on win32/linux,
+   solid-glass guards, reduced transparency, high contrast, or forced colors. */
+@media not ((prefers-reduced-transparency: reduce) or (prefers-contrast: more) or (forced-colors: active)) {
+  html:is(
+    [data-appearance-preset="liquid-glass"],
+    [data-liquid-glass]:not([data-liquid-glass="false"])
+  ):not(
+    [data-glass-solid],
+    [data-desktop-glass-opaque],
+    [data-high-contrast="true"],
+    [data-platform="win32"],
+    [data-platform="linux"]
+  ) {
+    [data-v1] .dropdown-glass,
+    [data-v1] :is(
+      [data-slot="menu-popup"],
+      [data-slot="menu-sub-content"],
+      [data-slot="popover-popup"].dropdown-glass,
+      [data-slot="select-popup"] > .dropdown-glass,
+      [data-slot="combobox-positioner"] > .dropdown-glass,
+      [data-slot="autocomplete-positioner"] > span,
+      [data-slot="preview-card-popup"],
+      [data-slot="toast-viewport"] > .dropdown-glass,
+      [data-slot="toast-popup"].dropdown-glass,
+      [data-composer-trigger-menu="true"]
+    ),
+    [data-context-menu="true"] {
+      background: color-mix(
+        in srgb,
+        var(--surface-popover, #FFFFFF) var(--glass-surface-opacity, 82%),
+        transparent
+      );
+      -webkit-backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+      backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+    }
+
+    [data-v1] .dialog-glass,
+    [data-v1] :is(
+      [data-slot="dialog-popup"].dialog-glass,
+      [data-slot="alert-dialog-popup"].dialog-glass,
+      [data-slot="command-dialog-popup"].dialog-glass
+    ),
+    .goat2-modal-dialog {
+      background: color-mix(
+        in srgb,
+        var(--surface-popover, #FFFFFF) var(--glass-surface-opacity, 82%),
+        transparent
+      );
+      -webkit-backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+      backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+    }
+
+    [data-v1] .dialog-backdrop,
+    [data-v1] :is(
+      [data-slot="dialog-backdrop"],
+      [data-slot="alert-dialog-backdrop"],
+      [data-slot="command-dialog-backdrop"],
+      [data-slot="sheet-backdrop"]
+    ),
+    .goat2-modal-backdrop {
+      background: color-mix(in srgb, var(--surface-well, #000000) 56%, transparent);
+      -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-saturation, 1.14));
+      backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-saturation, 1.14));
+    }
+  }
+
+  @layer base {
+    html:is(
+      [data-appearance-preset="liquid-glass"],
+      [data-liquid-glass]:not([data-liquid-glass="false"])
+    ):not(
+      [data-glass-solid],
+      [data-desktop-glass-opaque],
+      [data-high-contrast="true"],
+      [data-platform="win32"],
+      [data-platform="linux"]
+    ) [data-v1] .alert-glass {
+      background:
+        linear-gradient(
+          color-mix(in srgb, var(--alert-glass-tint, transparent) 4%, transparent),
+          color-mix(in srgb, var(--alert-glass-tint, transparent) 4%, transparent)
+        ),
+        color-mix(in srgb, var(--surface-popover, #FFFFFF) var(--glass-surface-opacity, 82%), transparent) !important;
+      -webkit-backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14)) !important;
+      backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14)) !important;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-goat2-popup],
   [data-goat2-popup] [data-model-panel],
@@ -418,6 +690,11 @@ html.dark[data-high-contrast="true"] {
     animation: none;
   }
 
+  [data-context-menu="true"] :is(
+    [data-slot="menu-item"],
+    [data-slot="menu-sub-trigger"],
+    [data-slot="menu-radio-item"]
+  ),
   [data-rail-more-popover] [data-rail-more-item],
   [data-rail-more-popover] [data-rail-more-icon-btn],
   .goat2-modal-close,

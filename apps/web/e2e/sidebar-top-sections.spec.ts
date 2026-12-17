@@ -25,6 +25,7 @@ test("top sections keep project rows, persist order and folds, and release membe
   };
   const assign = async (id: string, title: string) => {
     await original(id).click({ button: "right" });
+    await item("Move").hover();
     await item("Add to section").hover();
     await item(title).click();
   };
@@ -62,6 +63,7 @@ test("top sections keep project rows, persist order and folds, and release membe
   await member("t-auth").click();
   await expect(member("t-auth")).toHaveAttribute("aria-current", "page");
   await member("t-auth").click({ button: "right" });
+  await item("Move").hover();
   await item("Add to section").hover();
   await item("Remove from Release").click();
   await expect(original("t-auth")).toBeVisible();
