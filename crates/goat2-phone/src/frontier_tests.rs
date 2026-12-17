@@ -86,6 +86,22 @@ fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
             assert!(inspect(entry).is_some(), "{key} {field}");
         }
     }
+    for flag in ["recentsVisible", "recents_visible"] {
+        for key in [
+            "windows",
+            "visibleWindows",
+            "overlayBundles",
+            "notifications",
+            "elements",
+        ] {
+            let detail = json!({(flag):true, "notificationShadeOpen":true, (key):[icon]});
+            let leak = detect_sensitive_surface_leak(&guard, &detail)
+                .unwrap_or_else(|| panic!("missed {flag} in {key}"));
+            if matches!(key, "windows" | "visibleWindows") {
+                assert_eq!(leak.code, "recents_sensitive_preview");
+            }
+        }
+    }
     for detail in [
         json!({"recentApps":[icon]}),
         json!({"inRecents":true, "windows":[icon]}),

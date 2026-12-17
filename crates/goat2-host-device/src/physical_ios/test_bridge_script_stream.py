@@ -1008,6 +1008,15 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((await adapter.list_devices())[0]["locked"])
         self.assertNotIn(UDID, adapter._rsds)
 
+        FakeLockdown.paired = False
+        untrusted, = await adapter.list_devices()
+        self.assertTrue(untrusted.get("pairingRequired"))
+        self.assertEqual(untrusted["iosVersion"], "")
+        FakeLockdown.paired = True
+        trusted, = await adapter.list_devices()
+        self.assertFalse(trusted.get("pairingRequired", False))
+        self.assertEqual(trusted["iosVersion"], "27.1")
+
     async def test_viewer_socket_write_failure_does_not_invalidate_device_rsd(self):
         adapter = self._make_adapter()
         real_write = self.mod._ws_write_frame

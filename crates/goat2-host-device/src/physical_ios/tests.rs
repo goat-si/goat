@@ -2876,6 +2876,47 @@ fn sidecar_normalizes_dom_special_keys_modifiers_buttons_and_stream_formats() {
 }
 
 #[tokio::test]
+async fn untrusted_device_stream_reports_pairing_before_version_check() {
+    let Some(python) = find_python310_for_test().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("bridge_script.py");
+    let mut devices = json!(FakeState::default().devices);
+    devices[0]["pairingRequired"] = json!(true);
+    devices[0]["iosVersion"] = json!("");
+    devices[1]["udid"] = json!("ABCD");
+    devices[1]["iosVersion"] = json!("26.4");
+    let fixture = format!(
+        "async def discovery(self):\n    return json.loads(r'{devices}')\nDeviceBridgeManager.list_devices = discovery\n"
+    );
+    let entry = "if __name__ == '__main__':";
+    std::fs::write(
+        &script,
+        EMBEDDED_BRIDGE_SCRIPT.replace(entry, &(fixture + entry)),
+    )
+    .unwrap();
+    let backend = Arc::new(
+        SidecarBackend::new(SidecarConfig {
+            data_dir: dir.path().to_path_buf(),
+            install_mjpeg_fallback: false,
+            python_override: Some(python.into()),
+            script_override: Some(script),
+            extra_env: vec![],
+        })
+        .unwrap(),
+    );
+    let service = PhysicalIosService::new(backend.clone());
+    let devices = service.list_devices().await.unwrap();
+    let untrusted = service.open_stream_viewer(UDID, None).await.err();
+    let older = service.open_stream_viewer("ABCD", None).await.err();
+    backend.stop_sidecar().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    assert_eq!(untrusted, Some(PhysicalIosError::PairingRequired));
+    assert_eq!(older, Some(PhysicalIosError::UnsupportedIosVersion));
+}
+
+#[tokio::test]
 async fn sidecar_stream_ws_endpoint_with_format_preserves_default_and_supports_annexb() {
     let Some(python) = find_python310_for_test().await else {
         return;

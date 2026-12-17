@@ -152,6 +152,8 @@ fn is_recents_or_switcher_context(obj: &serde_json::Map<String, Value>) -> bool 
             "in_recents",
             "recentsActive",
             "recents_active",
+            "recentsVisible",
+            "recents_visible",
             "appSwitcherActive",
             "app_switcher_active",
         ],
@@ -370,7 +372,7 @@ pub fn detect_sensitive_surface_leak(
     }
 
     // 2. Recents / App Switcher preview cards.
-    let in_recents = is_recents_or_switcher_context(obj);
+    let in_overview = is_recents_or_switcher_context(obj) || is_launcher_bundle(fg);
     for key in ["recentApps", "recent_apps", "recents", "cards"] {
         if let Some(items) = obj.get(key).and_then(Value::as_array) {
             for item in items {
@@ -407,7 +409,7 @@ pub fn detect_sensitive_surface_leak(
                 }
                 let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
                 if denied_bundle || entry_is_secure(item) {
-                    if in_recents || is_launcher_bundle(fg) {
+                    if in_overview {
                         return Some(SensitiveSurfaceLeak {
                             code: "recents_sensitive_preview",
                             reason: "a sensitive app card is visible in Recents or launcher overview",
@@ -465,7 +467,7 @@ pub fn detect_sensitive_surface_leak(
                         .filter_map(|k| m.get(*k).and_then(Value::as_str))
                         .any(contains_sensitive_notification_text)
                 });
-                if (denied_bundle && !is_status_icon(item))
+                if (denied_bundle && (in_overview || !is_status_icon(item)))
                     || flagged_sensitive
                     || (shade_open && sensitive_text)
                 {
@@ -484,7 +486,9 @@ pub fn detect_sensitive_surface_leak(
             let Some(m) = el.as_object() else {
                 continue;
             };
-            if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b)) && !is_status_icon(el) {
+            if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b))
+                && (in_overview || !is_status_icon(el))
+            {
                 return Some(SensitiveSurfaceLeak {
                     code: "sensitive_notification_shade",
                     reason: "notification shade contains an element from a sensitive app",

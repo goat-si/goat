@@ -313,6 +313,14 @@ pub enum InputSource {
 #[async_trait]
 pub trait PhysicalIosBackend: Send + Sync {
     async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError>;
+    /// Stream discovery can report a setup failure for the selected device
+    /// without making other devices disappear from ordinary discovery.
+    async fn list_devices_for_stream(
+        &self,
+        _udid: &str,
+    ) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
+        self.list_devices().await
+    }
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError>;
     async fn screenshot_png(&self, udid: &str) -> Result<Vec<u8>, PhysicalIosError>;
     /// The operator receives any pixels the device can supply, with advisory screen status.
@@ -784,11 +792,17 @@ impl PhysicalIosService {
     }
     pub async fn list_devices(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         let _activity = self.activity_gate.read().await;
-        self.list_devices_inner().await
+        self.list_devices_inner(None).await
     }
-    async fn list_devices_inner(&self) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
+    async fn list_devices_inner(
+        &self,
+        stream_for: Option<&str>,
+    ) -> Result<Vec<PhysicalDeviceInfo>, PhysicalIosError> {
         self.ensure_running()?;
-        let mut devices = prefer_usb(self.backend.list_devices().await?);
+        let mut devices = prefer_usb(match stream_for {
+            Some(id) => self.backend.list_devices_for_stream(id).await?,
+            None => self.backend.list_devices().await?,
+        });
         self.apply_usb_control_default(&devices).await;
         self.ensure_running()?;
         *self.last_list_activity.lock().unwrap() = Some(Instant::now());
@@ -1815,7 +1829,7 @@ impl PhysicalIosService {
         self.ensure_for(&id, false, source)?;
         self.has_device_activity.store(true, Ordering::Release);
         self.idle.record_activity_at(&id, Instant::now());
-        let devices = self.list_devices_inner().await?;
+        let devices = self.list_devices_inner(Some(&id)).await?;
         let device = devices
             .iter()
             .find(|d| d.udid.eq_ignore_ascii_case(&id))

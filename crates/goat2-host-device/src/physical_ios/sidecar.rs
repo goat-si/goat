@@ -316,7 +316,14 @@ pub struct SidecarConfig {
 }
 #[derive(serde::Deserialize)]
 struct DevicesWire {
-    devices: Vec<PhysicalDeviceInfo>,
+    devices: Vec<DiscoveredDevice>,
+}
+#[derive(serde::Deserialize)]
+struct DiscoveredDevice {
+    #[serde(flatten)]
+    info: PhysicalDeviceInfo,
+    #[serde(default, rename = "pairingRequired")]
+    pairing_required: bool,
 }
 #[derive(serde::Deserialize)]
 struct AppsWire {
@@ -1089,15 +1096,36 @@ impl SidecarBackend {
         };
         self.ws_with_query(udid, "stream.hevc", query).await
     }
+
+    async fn discover_devices(
+        &self,
+        stream_for: Option<&str>,
+    ) -> SidecarResult<Vec<PhysicalDeviceInfo>> {
+        let devices = self
+            .json::<DevicesWire>(Method::GET, "/devices", None)
+            .await?
+            .devices;
+        // Follow the same transport preference as prefer_usb, using this response only.
+        if let Some(id) = stream_for
+            && devices
+                .iter()
+                .filter(|d| d.info.udid.eq_ignore_ascii_case(id))
+                .min_by_key(|d| d.info.transport != TransportKind::Usb)
+                .is_some_and(|d| d.pairing_required)
+        {
+            return Err(PhysicalIosError::PairingRequired);
+        }
+        Ok(devices.into_iter().map(|d| d.info).collect())
+    }
 }
 
 #[async_trait]
 impl PhysicalIosBackend for SidecarBackend {
     async fn list_devices(&self) -> SidecarResult<Vec<PhysicalDeviceInfo>> {
-        Ok(self
-            .json::<DevicesWire>(Method::GET, "/devices", None)
-            .await?
-            .devices)
+        self.discover_devices(None).await
+    }
+    async fn list_devices_for_stream(&self, udid: &str) -> SidecarResult<Vec<PhysicalDeviceInfo>> {
+        self.discover_devices(Some(udid)).await
     }
     async fn foreground_state(&self, udid: &str) -> SidecarResult<ForegroundState> {
         self.get_device_json(udid, "foreground").await

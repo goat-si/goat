@@ -1866,6 +1866,7 @@ class CoreDeviceTransportAdapter:
             except ValueError:
                 continue
             vals = {}
+            pairing_required = False
             ld = None
             try:
                 ld = await _create_usbmux_lockdown(create_using_usbmux, serial=serial, autopair=False)
@@ -1875,6 +1876,12 @@ class CoreDeviceTransportAdapter:
                 elif hasattr(ld, "get_value"):
                     fetched = await _maybe_await(ld.get_value())
                     vals = fetched if isinstance(fetched, dict) else {}
+            except BridgeError as exc:
+                # Keep other attached devices discoverable. The stream request
+                # for this device must report a trust issue before checking its OS.
+                if exc.code != "pairing_required":
+                    raise
+                pairing_required = True
             except Exception:
                 vals = {}
             finally:
@@ -1888,7 +1895,8 @@ class CoreDeviceTransportAdapter:
                 "name": str(vals.get("DeviceName") or udid),
                 "productType": product_type,
                 "deviceClass": device_class,
-                "iosVersion": str(vals.get("ProductVersion") or "0.0"),
+                "iosVersion": str(vals.get("ProductVersion") or ""),
+                "pairingRequired": pairing_required,
                 "transport": "wifi" if getattr(mux, "is_network", False) else "usb",
                 "pairedWifi": bool(vals.get("EnableWifiDebugging") or vals.get("EnableWifiConnections", False)),
                 "locked": locked,
