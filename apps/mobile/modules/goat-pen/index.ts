@@ -342,6 +342,7 @@ interface NativePen {
   registerMediaProxyRoute?(options: MediaProxyRouteOptions): Promise<string>;
   unregisterMediaProxyRoute?(routeUrl: string): Promise<void>;
   evictPenTunnelSessions?(): Promise<number>;
+  closeIdleTunnelSessionsForNode?(noiseKey: string, nodeId: string): Promise<void>;
   // Owner generations; absent on native builds older than this JS (penOwnerApisAvailable).
   penOwnerGeneration?(owner: string): Promise<number>;
   commitPenOwnerRetirement?(owner: string): Promise<number>;
@@ -826,6 +827,16 @@ export function isMediaProxyAvailable(): boolean {
 export function evictPenTunnelSessions(): Promise<number> {
   if (typeof native.evictPenTunnelSessions !== "function") return Promise.resolve(0);
   return native.evictPenTunnelSessions();
+}
+
+/**
+ * Closes the idle pooled HTTP sessions this phone key holds at nodeId (mobile Pen L2-E): a dial on the Rust transport
+ * that needs a phone slot of its own calls it first when this process made Go dials. Other keys' sessions stay. A
+ * native binary without it resolves at once.
+ */
+export function closeIdleTunnelSessionsForNode(noiseKey: string, nodeId: string): Promise<void> {
+  if (typeof native.closeIdleTunnelSessionsForNode !== "function") return Promise.resolve();
+  return native.closeIdleTunnelSessionsForNode(noiseKey, nodeId);
 }
 
 export function registerMediaProxyRoute(options: MediaProxyRouteOptions): Promise<string> {

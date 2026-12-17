@@ -153,6 +153,20 @@ export function loadPenShell(): Promise<PenShell> {
   return shellPromise;
 }
 
+/**
+ * LAN discovery's candidates for a node from the Go-free shell only (a Rust HTTP request must not load the Go module, which
+ * loadPenShell falls back to on an older native build): an empty list where the shell is missing or its call fails.
+ */
+export async function goFreeLanCandidates(nodeId: string): Promise<string[]> {
+  try {
+    const { requireOptionalNativeModule } = await loadExpo();
+    const native = requireOptionalNativeModule<unknown>("GoatPenShell");
+    return isPenShellNative(native) ? shellOf(native).lanCandidates(nodeId) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function resetPenShellForTests(): void {
   shellPromise = undefined;
 }

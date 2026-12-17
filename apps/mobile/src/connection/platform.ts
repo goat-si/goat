@@ -7,6 +7,7 @@ import { attachMobileClientCore, resolveClientCoreNative } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { rustPenDirectHints } from "./penDirectAddrs";
 import { resolveRustPenAdapter } from "./penTransportBridge";
+import { forgetPenPathsEverywhere } from "./penRustPaths";
 import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
 import {
   ConnectionBlockedError,
@@ -527,21 +528,13 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
  * a JS reload keeps it), since Go holds winners and MagicDNS answers only from its own dials.
  */
 async function forgetAllRelayWinners(shell: Promise<PenShell>): Promise<void> {
-  const hints = rustPenDirectHints();
-  await Promise.all([
-    nativeCall(async () => {
-      if ((await shell).goTransportUsed()) await (await loadPenNative()).forgetRelayWinners();
-    }, undefined),
-    hints && nativeCall(() => hints.directHintsNetworkChanged(), undefined),
-  ]);
-  if (!hints && penTransportLaunch().effectiveBackend === "rust") {
-    await nativeCall(
-      async () => {
-        await (await resolveRustPenAdapter())?.forgetRelayWinners();
-      },
-      undefined,
-    );
-  }
+  await forgetPenPathsEverywhere({
+    goTransportUsed: async () => (await shell).goTransportUsed(),
+    forgetGo: async () => (await loadPenNative()).forgetRelayWinners(),
+    rustHints: rustPenDirectHints(),
+    rustSocketAdapter: async () =>
+      penTransportLaunch().effectiveBackend === "rust" ? await resolveRustPenAdapter() : null,
+  });
 }
 
 function forgetAllRelayWinnersBounded(maxWaitMs: number = FORGET_RELAY_WINNERS_WAIT_MS): Promise<void> {
@@ -604,9 +597,9 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         }
         if (changed) {
           if (reRace === null) {
-            // The Rust store can already be active while the Go path monitor is still loading.
-            const hints = rustPenDirectHints();
-            if (hints) void nativeCall(() => hints.directHintsNetworkChanged(), undefined);
+            // The re-race is still loading: every transport forgets its relay winners and MagicDNS names here (bounded),
+            // the same forget the re-race runs once it exists.
+            void forgetAllRelayWinnersBounded();
             networkChanged({ transportChanged: true });
           } else reRace.urgent(normalized);
           return;

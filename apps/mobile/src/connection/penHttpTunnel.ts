@@ -14,7 +14,8 @@ import {
   type PenHttpBackend,
   type PenHttpMediaNative,
 } from "./penHttpMediaBackend";
-import { loadPenShell } from "./penShell";
+import { goFreeLanCandidates, loadPenShell } from "./penShell";
+import { retireRustPenTunnels } from "./penRustPaths";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import {
   beginPenServiceOperation,
@@ -458,8 +459,14 @@ export function evictNativePenTunnelSessions(): Promise<void> {
         ? modules.Pen.evictPenTunnelSessions()
         : 0,
     );
-  // Rust HTTP (the httpMedia group) only when its service already runs in this process.
-  const rust = resolvePenHttpMediaCleanup().then((native) => (native?.started() ? native.evict() : 0));
+  // Rust: a running HTTP service evicts its pool and retires every Rust relay tunnel of the process (Go
+  // EvictTunnelSessions); without one the tunnels of the Rust sockets are retired alone (process-wide, L2-E).
+  const rust = resolvePenHttpMediaCleanup()
+    .then(async (native) => {
+      if (native?.started()) native.evict();
+      else await retireRustPenTunnels();
+    })
+    .catch(() => retireRustPenTunnels());
   const eviction = Promise.allSettled([go, rust]).then(() => undefined);
   latestEviction = eviction;
   return eviction;
@@ -622,13 +629,23 @@ function loadSecretStore(): Promise<SecretStore> {
   return import("../persistence/namespaced-secure-store").then(({ nativeSecretStore }) => nativeSecretStore);
 }
 
+/** Direct hint lines one request carries at most (LAN discovery's first, then the pairing QR's). */
+export const MAX_PEN_HTTP_DIRECT_HINTS = 64;
+
+/** LAN candidates first, then the target's own addresses, each once, at most MAX_PEN_HTTP_DIRECT_HINTS. */
+export function mergePenDirectHints(lan: readonly string[], direct: readonly string[]): string[] {
+  return [...new Set([...lan, ...direct])].slice(0, MAX_PEN_HTTP_DIRECT_HINTS);
+}
+
 function penNodeOptions(
   target: Goat2PenConnectionTarget,
   noiseKey: string,
   allowed: readonly string[],
   timeoutMs: number,
+  lan: readonly string[] = [],
 ): PenModule.NodeOptions {
-  const direct = [...(target.direct ?? [])];
+  // The Go module adds LAN discovery's candidates natively; a Rust request carries them (the Go-free shell's).
+  const direct = mergePenDirectHints(lan, target.direct ?? []);
   const relays = dialPenRelays(allowed, target.relays, direct);
   return {
     noiseKey,
@@ -699,6 +716,10 @@ async function preparePenHttpRequest(
       // begin can hand out a ticket whose activation already retired: nothing reaches Rust for it.
       if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
       const allowed = rustNative.compiledRelays();
+      // LAN discovery's live candidates, from the Go-free shell only (never the Go module's fallback).
+      const lan = await goFreeLanCandidates(target.nodeId);
+      throwIfAborted(signal);
+      assertOwnerCurrent(fence);
       let owner: PenModule.PenOwnerTag = {};
       if (fence.retirable) {
         const ownerGen = rustNative.ownerGeneration(fence.ref);
@@ -711,7 +732,7 @@ async function preparePenHttpRequest(
       if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
       return {
         backend: rustPenHttpBackend(rustNative),
-        node: penNodeOptions(target, noiseKey, allowed, timeoutMs),
+        node: penNodeOptions(target, noiseKey, allowed, timeoutMs, lan),
         owner,
         mayProxy: true,
         ticket,

@@ -54,6 +54,22 @@ describe("penTransportBridge", () => {
     vi.useRealTimers();
   });
 
+  it("offers client_ws.zstd/1 on a Rust socket only when the native build has the Rust Z1 decoder", async () => {
+    const without = createRustPenAdapter(createFakeNative().native);
+    expect(clientWsZstdNative(without)).toBeUndefined();
+    const { native } = createFakeNative();
+    const offer = vi.fn((_socketId: string, _reqId: string, _sb: boolean) => true);
+    const adapter = createRustPenAdapter({ ...native, penOfferClientWsZstd: offer });
+    const zstd = clientWsZstdNative(adapter);
+    expect(zstd).toBeDefined();
+    await zstd?.offerClientWsZstd("s1", "r1", ["codec/schema-binary-v1", "flow/credit-window-v1", "client_ws.zstd/1"]);
+    await zstd?.offerClientWsZstd("s2", "r2", ["client_ws.zstd/1", "dict:09b78446ef28d6cc"]);
+    expect(offer.mock.calls).toEqual([
+      ["s1", "r1", true],
+      ["s2", "r2", false],
+    ]);
+  });
+
   it("keeps the selected adapter when a competing lookup fails late", async () => {
     const { native } = createFakeNative();
     const expo = { requireOptionalNativeModule: () => native };

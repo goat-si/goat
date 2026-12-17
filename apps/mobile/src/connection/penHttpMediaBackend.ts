@@ -25,6 +25,11 @@ export interface PenHttpMediaNative {
   /** The new generation; 0 when not committed; -1 when this process has no Rust service. */
   commitOwnerRetirement(owner: string): number;
   sweepOwner(owner: string, belowGen: number): number;
+  /**
+   * Closes the idle sessions a phone key holds at a node in the running service (request JSON {noiseKey, nodeId});
+   * never starts one. Absent before L2-E.
+   */
+  closeIdleForNode?(requestJson: string): Promise<string>;
 }
 
 /** The calls penHttpTunnel.ts makes on the backend of one request, with the Go module's names and shapes. */
@@ -134,7 +139,22 @@ function parseJson<T>(text: string): T {
 }
 
 /** A Rust result in the shape of the Go module's, so callers need no second path. */
+let rustHttpUsed = false;
+
+/**
+ * Whether this JS runtime sent a request to the Rust HTTP service: only then can its pool hold idle sessions a socket's
+ * dial should free first (a Go-only launch makes no native lookup for it).
+ */
+export function rustPenHttpUsed(): boolean {
+  return rustHttpUsed;
+}
+
+export function resetRustPenHttpUsedForTests(): void {
+  rustHttpUsed = false;
+}
+
 export function rustPenHttpBackend(native: PenHttpMediaNative): PenHttpBackend {
+  rustHttpUsed = true;
   return {
     kind: "rust",
     fetchToSink: async (options) => parseJson<PenModule.FetchToSinkResult>(await native.fetchToSink(JSON.stringify(options))),

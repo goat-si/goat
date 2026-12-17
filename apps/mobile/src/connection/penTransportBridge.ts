@@ -1,6 +1,7 @@
 import type * as PenModule from "@goat/mobile-pen-native";
 import { MAX_ACTIVE_SOCKETS, isMachineSocketCapEnforced } from "@goat/mobile-pen-native/socketCap";
 import { loadExpo } from "../native/lazyNativeModules";
+import { CODEC_SCHEMA_BINARY_V1 } from "./transportNegotiation";
 
 /**
  * Stage 4 TypeScript adapter over the `GoatPenRs` native module's sync-only Rust Pen transport.
@@ -84,6 +85,8 @@ export interface RustPenNativeModule {
   readonly penSendText: (socketId: string, text: string) => boolean;
   readonly penSendBinary?: (socketId: string, dataBase64: string) => boolean;
   readonly penOfferSchemaBinary: (socketId: string, reqId: string) => boolean;
+  /** Offers client_ws.zstd/1 (+ SchemaBinary when asked) on a Rust socket; absent before L2-E. */
+  readonly penOfferClientWsZstd?: (socketId: string, reqId: string, includeSchemaBinary: boolean) => boolean;
   readonly penSendSchemaBinary: (socketId: string, text: string) => boolean;
   readonly penCloseSocket: (socketId: string, code: number, reason: string) => boolean;
   readonly penSocketPath: (socketId: string) => string;
@@ -124,6 +127,11 @@ export type RustPenSocketAdapter = Pick<
   readonly sendSchemaBinary: (socketId: string, text: string) => Promise<void>;
   /** This build's compiled relay list from Rust; null on an older GoatPenRs without the export; throws when broken. */
   readonly compiledRelays: () => readonly string[] | null;
+  /**
+   * Offers client_ws.zstd/1 on a Rust socket (transportNegotiation.ts ClientWsZstdNative); present only when the native
+   * build has the Rust Z1 decoder (L2-E). Granted Z1 frames then arrive as their JSON text.
+   */
+  readonly offerClientWsZstd?: (socketId: string, reqId: string, offer: readonly string[]) => Promise<void>;
   readonly disposeForTests: () => void;
 };
 
@@ -676,6 +684,15 @@ export function createRustPenAdapter(
     },
   };
 
+  const offerZstd = native.penOfferClientWsZstd;
+  if (typeof offerZstd === "function") {
+    return {
+      ...adapter,
+      async offerClientWsZstd(socketId: string, reqId: string, offer: readonly string[]): Promise<void> {
+        offerZstd(socketId, reqId, offer.includes(CODEC_SCHEMA_BINARY_V1));
+      },
+    };
+  }
   return adapter;
 }
 

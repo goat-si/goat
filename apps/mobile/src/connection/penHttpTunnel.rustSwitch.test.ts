@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   goCalls: [] as string[],
   relayLoads: 0,
   goTransportUsed: true,
+  lan: [] as string[],
   getItemAsync: vi.fn(async (_key: string): Promise<string | null> => "A".repeat(43)),
   requireOptional: vi.fn((_name: string): unknown => null),
   go: {} as Record<string, ReturnType<typeof vi.fn>>,
@@ -54,6 +55,8 @@ vi.mock("./penRelays", () => ({
 // L1-E: Go is evicted only after a Go dial in this process (the native shell records it).
 vi.mock("./penShell", () => ({
   loadPenShell: async () => ({ goTransportUsed: () => mocks.goTransportUsed }),
+  // L2-E: LAN discovery's candidates from the Go-free shell for a Rust request.
+  goFreeLanCandidates: async (_nodeId: string) => mocks.lan,
 }));
 
 vi.mock("expo-secure-store", () => ({ getItemAsync: mocks.getItemAsync }));
@@ -208,6 +211,8 @@ interface World {
   readonly rust: ReturnType<typeof fakeRust>;
   readonly tunnel: typeof import("./penHttpTunnel");
   readonly sw: typeof import("../lib/penServicesSwitch");
+  /** Calls of the process-wide Rust path signals (penRustPaths.ts). */
+  readonly paths: { forget: number; retire: number };
 }
 
 /** A cold JS runtime: fresh modules (the Go module loads only if something imports it), the switch launched once. */
@@ -219,6 +224,11 @@ async function launch(options: { configured: "rust" | "fallback"; version?: numb
   const tunnel = await import("./penHttpTunnel");
   const rust = fakeRust(options.version ?? 1);
   backend.setPenHttpMediaNativeForTests(rust.native);
+  const paths = { forget: 0, retire: 0 };
+  (await import("./penRustPaths")).setRustPenPathsNativeForTests({
+    penForgetPaths: () => void (paths.forget += 1),
+    penRetireTunnels: () => (paths.retire += 1),
+  });
   const kv = options.kv ?? createMemoryKvBackend();
   if (options.configured === "rust") {
     kv.setStringSync(
@@ -229,7 +239,7 @@ async function launch(options: { configured: "rust" | "fallback"; version?: numb
       }),
     );
   }
-  const world = { kv, foreground: true, appState: null, rust, tunnel, sw } as World;
+  const world = { kv, foreground: true, appState: null, rust, tunnel, sw, paths } as World;
   sw.penServicesLaunch({
     kv,
     isDurable: () => true,
@@ -264,6 +274,7 @@ beforeEach(() => {
   mocks.goCalls.length = 0;
   mocks.relayLoads = 0;
   mocks.goTransportUsed = true;
+  mocks.lan = [];
   mocks.files.clear();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
 });
@@ -502,6 +513,31 @@ describe("httpMedia on Rust", () => {
   });
 });
 
+describe("direct hints of a Rust request (L2-E)", () => {
+  it("sends LAN discovery's candidates first, each address once, and Go only the target's", async () => {
+    mocks.lan = ["10.0.0.5:4000", "10.0.0.6:4000"];
+    const withDirect = { ...target(), direct: ["10.0.0.6:4000", "100.64.0.1:4000"] } as Goat2PenConnectionTarget;
+    const w = await launch({ configured: "rust" });
+    await w.tunnel.fetchPenToSink({ target: withDirect, path: "/a", sinkPath: "file:///s" });
+    const sent = w.rust.calls.find((c) => c.name === "fetchToSink")?.arg as { direct?: string[] };
+    expect(sent.direct).toEqual(["10.0.0.5:4000", "10.0.0.6:4000", "100.64.0.1:4000"]);
+    expect(mocks.goLoads).toBe(0);
+    const g = await launch({ configured: "fallback" });
+    await g.tunnel.fetchPenToSink({ target: withDirect, path: "/a", sinkPath: "file:///s" });
+    // The Go module adds LAN discovery's candidates natively.
+    expect(mocks.go.fetchToSink?.mock.calls.at(-1)?.[0]).toMatchObject({ direct: ["10.0.0.6:4000", "100.64.0.1:4000"] });
+  });
+
+  it("bounds the merged hints", async () => {
+    const { mergePenDirectHints, MAX_PEN_HTTP_DIRECT_HINTS } = await import("./penHttpTunnel");
+    const lan = Array.from({ length: 70 }, (_, i) => `10.0.1.${i}:4000`);
+    const merged = mergePenDirectHints(lan, ["10.0.1.0:4000", "100.64.0.1:4000"]);
+    expect(merged).toHaveLength(MAX_PEN_HTTP_DIRECT_HINTS);
+    expect(new Set(merged).size).toBe(merged.length);
+    expect(merged[0]).toBe("10.0.1.0:4000");
+  });
+});
+
 describe("cleanup across both backends", () => {
   it("retires both registries with their own generations, and only a Rust service that runs", async () => {
     const w = await launch({ configured: "fallback" });
@@ -527,14 +563,19 @@ describe("cleanup across both backends", () => {
     mocks.goTransportUsed = false;
     await w.tunnel.evictNativePenTunnelSessions();
     expect(mocks.goLoads).toBe(0);
+    // L2-E: with no Rust HTTP service the Rust sockets' relay tunnels are retired directly.
+    expect(w.paths.retire).toBe(1);
     mocks.goTransportUsed = true;
     await w.tunnel.evictNativePenTunnelSessions();
     expect(mocks.go.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
     expect(w.rust.names()).not.toContain("evict");
+    expect(w.paths.retire).toBe(2);
     await w.tunnel.fetchPenToSink({ target: target(), path: "/a", sinkPath: "file:///s" });
     await w.tunnel.evictNativePenTunnelSessions();
     expect(w.rust.names()).toContain("evict");
     expect(mocks.go.evictPenTunnelSessions).toHaveBeenCalledTimes(2);
+    // The running service's eviction retires every Rust tunnel itself: no second, direct retirement.
+    expect(w.paths.retire).toBe(2);
   });
 
   it("fails the retirement closed when the Rust module cannot be loaded", async () => {
