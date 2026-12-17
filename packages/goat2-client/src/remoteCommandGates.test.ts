@@ -43,6 +43,8 @@ describe("remoteCommandCapabilityBlock", () => {
       ["rotate_secret", "remoteSecrets", "settings"],
       ["memory_search", "remoteMemory", "settings"],
       ["fleet_routing", "remoteFleetRouting", "settings"],
+      ["bot_channel", "remoteBots", "settings"],
+      ["reset_bot_memory", "remoteBots", "settings"],
       ["slack_channel", "remoteBots", "settings"],
       ["remove_mcp_server", "remoteSkillsMcp", "settings"],
       ["subscribe_storage_cleanup", "remoteStorageSupported", "storage"],

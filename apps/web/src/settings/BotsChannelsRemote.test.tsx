@@ -12,6 +12,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { remoteBotsClient } from "../host/remoteBotsClient.ts";
 import type { ConnectionState, Transport } from "../host/transport.ts";
 import { RemoteBotsScope } from "./bot/RemoteBotsScope.tsx";
+import { createBotChannelHostPort } from "./botChannelHostAdapter.ts";
 import { BotsChannelsSettingsMain } from "./BotsChannelsSettingsPage.tsx";
 import { SETTINGS_BOTS_CHANNELS_PATH } from "./SettingsMode.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
@@ -24,6 +25,7 @@ window.matchMedia ??= ((query: string) => ({
 
 const MAC_A: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
 const MAC_B: MachineRef = { nodeId: "node-mac-b", name: "Mac B" };
+const owner = { nodeId: MAC_B.nodeId, generation: "2", rosterRevision: "3", clusterId: "pool" };
 const FLEET: FleetSnapshot = {
   machines: [
     { status: { machine: MAC_A, state: "online", path: null, directRoute: null, lastSeenAt: null }, cached: false },
@@ -65,7 +67,9 @@ function makeHost(remoteBots: boolean) {
           pressure: { level: "ok", since: "2026-12-08T00:00:00.000Z", reasons: [] },
           disk: { level: "ok", availableBytes: 100_000_000_000, totalBytes: 500_000_000_000 },
           admission: { running: 0, waiting: 0, maxRuns: null },
-          remoteSettings: true,
+          remoteSettings: true, botChannels: true,
+          poolMain: { nodeId: MAC_B.nodeId, botId: "bot_b_main" },
+          poolOwner: { v: 1, ...owner, phase: "ready", roster: { "hub/main": "bot_b_main", "hub/scribe": "bot_b_scribe" } },
           ...(remoteBots ? { remoteBots: true } : {}),
         } as unknown as HostFrame));
         return;
@@ -75,6 +79,8 @@ function makeHost(remoteBots: boolean) {
         return;
       }
       if (machine?.nodeId !== MAC_B.nodeId) return;
+      if (frame.type === "bot_channel") reply(reqId, { botChannel: { kind: "connections", connections: [] } });
+      if (frame.type === "reset_bot_memory") reply(reqId, { botMemoryReset: { botId: frame.botId } });
       if (frame.type === "list_bots") reply(reqId, { bots: macB });
       if (frame.type === "update_bot") {
         const target = macB.find((b) => b.botId === (frame as { botId: string }).botId);
@@ -118,6 +124,31 @@ async function mount(client: HostClient, transport: Transport, botId: string | n
 const forMacB = (sent: ClientFrame[]) => sent.filter((f) => (f as { machine?: MachineRef }).machine?.nodeId === MAC_B.nodeId);
 
 describe("Settings > Bots & Channels on another machine", () => {
+  it("loads unified channels through the selected machine", async () => {
+    const { client, sent } = makeHost(true);
+    await flush();
+    const scoped = remoteBotsClient(client, MAC_B, () => {});
+    const result = await createBotChannelHostPort(scoped).load("discord");
+    client.close();
+    expect(result).toEqual({ kind: "ready", connections: [] });
+    expect(sent.filter((f) => f.type === "bot_channel")).toMatchObject([
+      { machine: MAC_B, request: { op: "list_connections", platform: "discord" } },
+    ]);
+  });
+
+  it("confirms a reset for the selected Hub bot and owner", async () => {
+    const { client, transport, sent } = makeHost(true);
+    const container = await mount(client, transport, "bot_b_scribe");
+    const reset = [...container.querySelectorAll("button")].find((button) => /reset.*memory/i.test(button.textContent ?? ""));
+    await act(async () => { reset!.click(); await flush(); });
+    const dialog = document.querySelector('[data-reset-bot-memory-dialog="bot_b_scribe"]');
+    expect(sent.some((f) => f.type === "reset_bot_memory")).toBe(false);
+    await act(async () => { dialog!.querySelectorAll("button")[1]!.click(); await flush(); });
+    expect(sent.filter((f) => f.type === "reset_bot_memory")).toMatchObject([
+      { machine: MAC_B, botId: "bot_b_scribe", expectedPoolOwner: owner },
+    ]);
+  });
+
   it("lists Mac B's bots from this window: they come from Mac B, not from this machine", async () => {
     const { client, transport, sent } = makeHost(true);
     const container = await mount(client, transport);

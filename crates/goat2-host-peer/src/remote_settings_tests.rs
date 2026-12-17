@@ -17,6 +17,8 @@ struct SettingsEnvelope {
 #[test]
 fn deserialize_ui_settings_accepts_allowlisted_frames() {
     let valid_frames = [
+        json!({"type":"reset_bot_memory", "reqId":"reset", "clientRequestId":"key", "botId":"goat",
+            "expectedPoolOwner":{"nodeId":"hub","clusterId":"pool","generation":"1","rosterRevision":"1"}}),
         json!({ "type": "subscribe_settings", "subId": "sub-s" }),
         json!({ "type": "subscribe_providers", "subId": "sub-p" }),
         json!({

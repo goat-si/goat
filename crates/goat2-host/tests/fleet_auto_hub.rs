@@ -137,6 +137,7 @@ impl Desktop {
             path.display().to_string(),
         )
         .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
+        .with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch))
         .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
         .with_control_runtime(Arc::new(goat2_host_control_runtime::ControlRuntimeDispatch));
         opts.bot_runtime = Some(BotService::FACTORY);
@@ -412,3 +413,5 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
 #[path = "fleet_auto_hub/chat_tabs.rs"]
 mod chat_tabs;
 mod remote_settings_support;
+#[path = "fleet_auto_hub/bot_settings.rs"]
+mod bot_settings;
