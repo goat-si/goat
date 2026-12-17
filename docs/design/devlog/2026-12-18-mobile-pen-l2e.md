@@ -293,13 +293,64 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
   socket frees the key's idle Go HTTP sessions when this process made Go dials (`closeIdleTunnelSessionsForNode`, a new
   Go export with a Go test). The Rust adapter offers Z1 only when the native build has `penOfferClientWsZstd`.
 
+- 2026-12-18 Astra 6.3 plan + code review round 4 at aa681bb271: FAIL, 4 P1 (round-3 generation and runtime fixes
+  confirmed). Fixed at 5121c00521:
+  - P1 dial gate. `DialLegs { tunnels, live }`: the dial's owned cancel reading (the WS open's flag, the pool's `Cancel`,
+    which owner retirement sets synchronously) and its deadline form one gate on every leg's link; both socket writers
+    ask it right before a flushed write, while the race future is still alive. Test:
+    `a_relay_leg_writes_no_record_of_a_dial_whose_gate_closed`.
+  - P1 tunnel end. `TunnelSock::fail` ends every session's queue under the state lock in the step that marks the
+    tunnel ended; a v1 send that failed waits (1 s) for the queue's own end code (a separate notify-all), not for the
+    link's stop. Test: `sessions_of_a_tunnel_the_relay_closed_report_its_code`.
+  - P1 mixed slots. `penPhoneSlots.ts` reads `GoatPenRs.HttpMedia.started()` from the Expo module table (process-wide, no
+    module load) at the final Go dispatch of a socket (after any Rust fallback), a pairing and a speech socket.
+  - P1 invalidation. Go and Rust forgets run concurrently; the early roam's bounded forget joins the eviction before the
+    wake; one process forget per native call (the manager's forget covers its own winners only).
+  - P2 taken: the activation is checked again after the LAN read. Left (fix forward): JS/Rust Z1 grant-parse parity
+    (`clientWsZstd` stays off by default) and an observed-close barrier in the 4429 race test.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
 | goat/d02272b2 | L2-E lead | this lane | see PR |
 
 ## Verification Proofs
-(filled as gates run)
+Observed on this Linux lane machine (lidge) at 5121c00521 (base `origin/goat2` 62b313f8f6) unless a line names another
+commit.
+
+- `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi`: 395 passed, 0 failed (30 binaries). New:
+  `tests/pen_go_l2e.rs` 10 tests against a real `goat2-pen relay serve` with and without `--enable-v2-tunnel` and a
+  real daemon (relay legs share one tunnel after the probe and a retirement opens a fresh one; a relay without tunnels
+  keeps v1 sockets; a 4429 relay leaves the race to the next; [4404, 4429] reports 4429 with Go's words on WS and HTTP;
+  a direct 4429 is not the node's; a race that ends after a path change records no winner; a socket frees its key's idle
+  HTTP session before it dials and the other key's stays; at four slots a socket takes the idle HTTP slot instead of
+  replacing a socket (no 4409); HTTP dials ride their own tunnel and outlive a WS manager shutdown; compressed Z1 raw and
+  dict frames arrive as text, an ungranted one closes 1003); `tests/pen_l2e_paths.rs`; unit tests for the name cache,
+  the writer gates, session close codes, the hint-store network fence, the close-idle runtime, the Z1 processor, speech
+  routes and the offer withdrawal.
+- Mutations, each reverted and the tree checked clean: 13 (idle-slot freeing, error precedence, tunnel legs, Z1
+  processor, winner gating, abandoned and gated flushed frames, Go's 4429 words, hint-store fence, close-idle runtime,
+  v1 and tunnel send codes, old-path winner): each turned its test red.
+- `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets --locked -- -D warnings`: ok.
+  `cargo fmt --all -- --check`: ok.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, Apple FFI dependency check
+  passed (ios, ios-sim, darwin). NOT RUN there: the Swift smoke test (no swiftc).
+- Android arm64: `build-goat-pen-rs.sh android` (`GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a`, 16 KB aligned),
+  `build-pen-mobile.sh android` (Go AAR with the new export), `expo prebuild --platform android`, then
+  `./gradlew -PreactNativeArchitectures=arm64-v8a :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest
+  :goat-mobile-pen-native:compileDebugKotlin`: BUILD SUCCESSFUL, `GoatPenRsServiceGroupsTest` 4 tests, 0 failures.
+- `go test ./...` in `apps/mobile/modules/goat-pen/go`: ok (new `TestCloseIdleTunnelSessionsForNodeClosesOnlyThatKeysSessions`).
+- Mobile: `vitest run src/connection src/lib/penServicesSwitch.test.ts src/native`: 724 tests passed, 0 failed; 18 files
+  fail at import with `Cannot read properties of undefined (reading 'config')`, the same 17 connection files fail the same
+  way at base with this slice's sources stashed (and `src/native/composerEditorRevision.test.ts`, untouched here).
+  `pnpm --filter @goat/mobile typecheck`: ok. `pnpm lint:oxlint`: ok. `node scripts/check-ratchets.ts`: pass.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `git diff --check origin/goat2`: ok.
+- NOT RUN: Swift compile, iOS simulator and a Hermes run of the new GoatPenRs functions (no Xcode on this lane; coordinator
+  QA). CI (no labels, per the brief).
 
 ## Open Gaps
-(filled at the end)
+- Swift compile and iOS simulator QA of the new GoatPenRs functions (`penForgetPaths`, `penRetireTunnels`,
+  `penOfferClientWsZstd`, `HttpMedia.closeIdleForNode`) and of GoatPen `closeIdleTunnelSessionsForNode` (coordinator).
+- The app keeps `clientWsZstd` off; turning it on needs the JS and Rust grant parsers made identical first (P2 left).
+- One `Tunnels` per Rust service (WS manager, HTTP service): up to two tunnels per relay and node where Go has one.
+- Speech PCM over the Rust socket is FFI-only: `openPenSpeech` stays on Go.
