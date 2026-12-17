@@ -361,9 +361,9 @@ async fn mdns_advertiser_replies_match_go() {
         let q = bus.join_with_addr(udp_or_mem(s(&c["src"])));
         let probe = bus.join_with_addr(PacketSource::Udp(probe_src));
         q.send_to(&unhex(s(&c["query"])), None).await.unwrap();
-        if rec.addresses.is_empty() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        } else {
+        // An advertiser never sends a record without an address, so then no reply can come at all; otherwise the
+        // probe's reply proves the case's packet was handled first.
+        if !rec.addresses.is_empty() {
             probe.send_to(&probe_query, None).await.unwrap();
             let mut buf = vec![0u8; 4096];
             tokio::time::timeout(Duration::from_secs(10), async {

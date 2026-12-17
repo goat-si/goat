@@ -832,10 +832,9 @@ func discoveryAdvRun(t *testing.T, rec mdns.Record, src string, query []byte) (s
 		t.Fatal(err)
 	}
 	buf := make([]byte, 4096)
-	if len(rec.Addresses) == 0 {
-		// Nothing is ever sent without an address; there is no reply to wait for.
-		time.Sleep(100 * time.Millisecond)
-	} else {
+	// An advertiser never sends a record without an address, so then there is no reply to wait for (and none can come
+	// late); otherwise the probe's reply proves the case's packet was handled.
+	if len(rec.Addresses) > 0 {
 		probeQ := discoveryQueryPkt(discoveryProbeID, []mdns.Question{{Name: mdns.ServiceType, Type: mdns.TypePTR, Class: 1}}, nil)
 		if _, err := probe.WriteTo(probeQ, group); err != nil {
 			t.Fatal(err)
