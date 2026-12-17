@@ -50,10 +50,13 @@ const PEN_TRANSPORT_CALLS = {
   penSendText: "Copies one frame up to 8 MiB and tries a bounded queue. A full queue fails immediately.",
   penSendBinary: "Decodes one bounded PCM chunk and tries a bounded queue without waiting for a socket write.",
   penOfferSchemaBinary: "Builds a fixed capability offer with a request id capped at 128 bytes and tries the outbound queue.",
+  penOfferClientWsZstd: "Builds a fixed zstd capability offer (SchemaBinary optional) with a request id capped at 128 bytes and tries the outbound queue; a full queue takes the offer back.",
   penSendSchemaBinary: "Encodes a single bounded uncompressed control frame in memory and tries the outbound queue.",
   penCloseSocket: "Reserves the terminal queue slot or cancels a pending open. Only the worker flushes and closes the socket.",
   penSocketPath: "One lookup in the bounded slot table and a read of the winning path.",
   penForgetRelayWinners: "Clears the in-memory relay winner list capped at 1024 nodes.",
+  penForgetPaths: "Advances one atomic path generation and clears the MagicDNS name cache under its lock (L2-E). No transport is created and no lookup is awaited.",
+  penRetireTunnels: "Marks each live relay tunnel of the process retired under its state lock; an idle one is ended by signaling its socket task, which closes it (L2-E). No wait on a socket.",
   penForgetNodeRelayWinner: "Removes one node from the bounded relay winner list.",
   penForgetDirectAddrs: "Advances a node epoch and drops its in-memory hints without waiting for a refresh.",
   penClearDirectAddrs: "Advances the global epoch and clears the 32-node cache and bounded refresh bookkeeping.",
@@ -156,6 +159,9 @@ function reviewedServiceGroups(platform: "android" | "ios"): Record<string, stri
   for (const name of ["fetchToSink", "upload", "registerMediaProxyRoute"]) {
     entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = HTTP_MEDIA_HANDOFF;
   }
+  // L2-E: before a Go or listed Rust dial, the key's idle Rust HTTP sessions at the node give their phone slots back.
+  entries[`goat-pen-rs/${platform} async-shared-queue closeIdleForNode`] =
+    `${HANDOFF}: without a running service resolves at once; else parses the request JSON, derives the key's public key (one X25519 base multiplication) and spawns the close on the Rust HTTP service's own runtime, then returns; Rust settles the Promise through its completion`;
   for (const [name, why] of Object.entries(HTTP_MEDIA_SYNC)) entries[`goat-pen-rs/${platform} sync ${name}`] = why;
   for (const [name, why] of Object.entries(OUTBOX_SYNC)) entries[`goat-pen-rs/${platform} sync ${name}`] = why;
   return entries;
