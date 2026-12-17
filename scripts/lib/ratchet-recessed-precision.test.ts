@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   RECESSED_PRECISION_RATCHET_ID,
   analyzeRecessedPrecisionFile,
+  isPositiveOptInGlassPrelude,
   isRecessedPrecisionWebSource,
   listRecessedPrecisionWebFiles,
   measureRecessedPrecisionRatchet,
@@ -14,31 +15,35 @@ import {
 
 const repoRoot = NodePath.resolve(NodePath.dirname(fileURLToPath(import.meta.url)), "../..");
 
-test("recessed-precision discovery includes production CSS and lifted TSX files while excluding tests and paper/parts", () => {
+test("recessed-precision discovery includes production CSS, lifted TSX, and paper/parts while excluding tests and generated files", () => {
   const discovered = new Set(listRecessedPrecisionWebFiles(repoRoot));
-  // Proves CSS and lifted TSX files (which listBudgetedRepoFiles/isBudgetedFile omit) ARE scanned.
+  // Proves CSS, lifted TSX, and paper/parts files ARE scanned.
   assert.ok(discovered.has("apps/web/src/app.css"), "app.css must be scanned");
   assert.ok(discovered.has("apps/web/src/popup/popupPolish.css"), "popupPolish.css must be scanned");
   assert.ok(discovered.has("apps/web/src/timeline/rowVisibility.css"), "rowVisibility.css must be scanned");
   assert.ok(discovered.has("apps/web/src/components/ui/button.tsx"), "lifted ui/button.tsx must be scanned");
   assert.ok(discovered.has("apps/web/src/components/settings/KeybindingsSettings.tsx"), "lifted KeybindingsSettings.tsx must be scanned");
   assert.ok(discovered.has("apps/web/src/components/solar/index.tsx"), "lifted solar/index.tsx must be scanned");
+  assert.ok(discovered.has("apps/web/src/paper/parts/2R-1.tsx"), "runtime paper/parts/2R-1.tsx must be scanned");
 
   assert.equal(isRecessedPrecisionWebSource("apps/web/src/__tests__/recessedPrecisionGate.test.ts"), false);
-  assert.equal(isRecessedPrecisionWebSource("apps/web/src/paper/parts/1OXX-1.tsx"), false);
   assert.equal(isRecessedPrecisionWebSource("apps/web/src/components/solar/solar.generated.ts"), false);
   assert.equal(isRecessedPrecisionWebSource("apps/web/src/types.d.ts"), false);
 });
 
-test("recessed-precision ratchet flags INV-02 side stripes in TSX and CSS and ignores comments", () => {
+test("recessed-precision ratchet flags INV-02 side stripes in TSX and CSS and ignores JSX apostrophes + comments", () => {
   const tsx = [
-    "// border-s-2 in a comment is allowed",
+    "export function Row() {",
+    "  // border-s-2 in a comment is allowed",
+    "  return <p>Don't break comment scanning</p>;",
+    "}",
+    "// backdrop-blur-sm after a JSX apostrophe is still a comment",
     'const a = "border-s-2 border-l-[3px] shadow-[inset_2px_0_0_var(--ring)]";',
     'const b = { borderLeft: "2px solid red" };',
   ].join("\n");
   const tsxFindings = analyzeRecessedPrecisionFile("apps/web/src/sidebar/Row.tsx", tsx);
   assert.equal(tsxFindings.length, 4);
-  assert.ok(tsxFindings.every((f) => f.ratchet === RECESSED_PRECISION_RATCHET_ID && f.line >= 2));
+  assert.ok(tsxFindings.every((f) => f.ratchet === RECESSED_PRECISION_RATCHET_ID && f.line >= 6));
 
   const css = [
     "/* border-inline-start: 2px solid red; */",
@@ -50,7 +55,12 @@ test("recessed-precision ratchet flags INV-02 side stripes in TSX and CSS and ig
   assert.ok(cssFindings.every((f) => f.line === 2));
 });
 
-test("recessed-precision ratchet flags INV-06 blur in TSX and unguarded CSS, allowing only opt-in Liquid Glass blocks", () => {
+test("recessed-precision ratchet rejects negated, false, and comma-mixed CSS blur bypasses while allowing positive opt-in blocks", () => {
+  assert.equal(isPositiveOptInGlassPrelude('html:is([data-appearance-preset="liquid-glass"], [data-liquid-glass]:not([data-liquid-glass="false"]))'), true);
+  assert.equal(isPositiveOptInGlassPrelude('html:not([data-appearance-preset="liquid-glass"]) .menu'), false);
+  assert.equal(isPositiveOptInGlassPrelude('html[data-liquid-glass="false"] .menu'), false);
+  assert.equal(isPositiveOptInGlassPrelude("html[data-liquid-glass] .menu, .default"), false);
+
   const tsx = [
     "// removed backdrop-blur-sm",
     'const ok = "backdrop-blur-none";',
@@ -66,32 +76,37 @@ test("recessed-precision ratchet flags INV-06 blur in TSX and unguarded CSS, all
 
   const popupCss = [
     ".default-popup { backdrop-filter: blur(12px); }",
-    'html:is([data-appearance-preset="liquid-glass"]) {',
+    'html:not([data-appearance-preset="liquid-glass"]) .menu { backdrop-filter: blur(8px); }',
+    'html[data-liquid-glass="false"] .menu { backdrop-filter: blur(8px); }',
+    "html[data-liquid-glass] .menu, .default { backdrop-filter: blur(8px); }",
+    'html:is([data-appearance-preset="liquid-glass"], [data-liquid-glass]:not([data-liquid-glass="false"])) {',
     "  .opt-in { -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }",
     "}",
   ].join("\n");
   const popupFindings = analyzeRecessedPrecisionFile("apps/web/src/popup/popupPolish.css", popupCss);
   assert.deepEqual(
     popupFindings.map((f) => f.line),
-    [1],
+    [1, 2, 3, 4],
   );
 
-  // Even inside an opt-in selector, non-glass files cannot add blur.
+  // Even inside a positive opt-in selector, non-glass files cannot add blur.
   const otherCss = 'html[data-appearance-preset="liquid-glass"] { .x { backdrop-filter: blur(10px); } }';
   assert.equal(analyzeRecessedPrecisionFile("apps/web/src/other.css", otherCss).length, 1);
 });
 
-test("recessed-precision ratchet flags INV-07 <12px font literals while allowing fontSize: 0", () => {
+test("recessed-precision ratchet flags INV-07 <12px numeric, string, Tailwind, and embedded CSS literals while allowing fontSize: 0", () => {
   const tsx = [
-    'const hidden = { fontSize: 0 };',
-    'const ok = { fontSize: 12 };',
+    "const hidden = { fontSize: 0 };",
+    'const ok = { fontSize: 12, fontSizeStr: "12px" };',
     'const badClass = "text-[11px] text-[11.5px]";',
-    'const badInline = { fontSize: 11 };',
+    "const badInline = { fontSize: 11 };",
+    "const badStr = { fontSize: '11px' };",
+    "const embedded = `.x { font-size: 11px !important; }`;",
   ].join("\n");
   const tsxFindings = analyzeRecessedPrecisionFile("apps/web/src/composer/Bar.tsx", tsx);
   assert.deepEqual(
     tsxFindings.map((f) => f.line),
-    [3, 3, 4],
+    [3, 3, 4, 5, 6],
   );
 
   const css = ".a { font-size: 11.5px; }\n.b { font-size: 12px; }";

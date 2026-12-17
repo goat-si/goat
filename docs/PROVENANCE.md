@@ -4903,3 +4903,9 @@ project roots and use the card stream's machine identity.
 matching and the diagnostic language from GOAT 1 `apps/server/src/vcs/gitRemoteParsing.ts:108-117`
 and `apps/server/src/vcs/GitVcsDriverCore.ts:481-494,4623-4725` at `bd37d35b333b`.
 The per-repository fetch queue, bounded backoff and transaction barrier test are new.
+
+### Recessed Precision Phase 18 — Lifted UI Invariant Adaptations (2026-12-18)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `apps/web/src/components/ui/{tooltip.tsx,input-group.tsx,number-field.tsx,scroll-area.tsx}`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/diffs/StyledDiffCodeView.tsx`, `apps/web/src/components/chat/ComposerPrimaryActions.tsx` | Corresponding GOAT 1 lifted files (`apps/web/v1-lift-manifest.json`) | Adapted (INV-07 / INV-10): raised sub-12px literals (`tooltip.tsx`, `SidebarThreadHeader.tsx`, `StyledDiffCodeView.tsx` embedded CSS) to `12px` / `text-xs`, replaced `transition-shadow` with `transition-colors` (`input-group.tsx`, `number-field.tsx`, `scroll-area.tsx`), and narrowed `ComposerPrimaryActions.tsx` send-button `transition-all` to `transition-[background-color,color,opacity,scale]`. |

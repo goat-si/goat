@@ -1,15 +1,16 @@
 // Permanent CI regression ratchet for GOAT 2 Recessed Precision web invariants (Phase 18, DESIGN.md §1–§11).
-// Independently enumerates ALL production files under apps/web/src/**/*.{ts,tsx,css} (including CSS and lifted TSX
-// files that listBudgetedRepoFiles/isBudgetedFile skip) and enforces a zero-regression ceiling (max: 0) on:
+// Independently enumerates ALL production files under apps/web/src/**/*.{ts,tsx,css} (including CSS, lifted TSX,
+// and paper/parts files that listBudgetedRepoFiles/isBudgetedFile skip) and enforces a zero-regression ceiling (max: 0) on:
 //   - INV-02: zero one-sided accent stripes (border-s-2/3/4, border-l-2/3/4, border-inline-start/left 2-4px, inset stripe shadows)
-//   - INV-06: zero default backdrop-blur / backdrop-filter: blur(...) outside opt-in Liquid Glass selectors
-//   - INV-07: zero <12px CSS font-size declarations or explicit <12px Tailwind/inline font sizes (fontSize: 0 allowed)
+//   - INV-06: zero default backdrop-blur / backdrop-filter: blur(...) outside positive opt-in Liquid Glass selector arms
+//   - INV-07: zero <12px CSS font-size (standalone or embedded), Tailwind text-[<12px], or positive numeric/string fontSize < 12
 //   - INV-09: zero solar.ghost / solar.command / solar.brain / solar.rocket / solar.stars bindings in solar.generated consumers
 //   - INV-10: zero standing will-change on ui/button.tsx & ui/dialog-styles.ts, zero CSS box-shadow/all transitions,
 //             zero transition-shadow / transition-[...box-shadow...] in ui/*.tsx, and rowVisibility.css content-visibility: auto intact.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import ts from "typescript";
 import { isTestCode, normalizeRepoPath } from "./ratchet-source.ts";
 import type { RatchetFinding } from "./ratchets.ts";
 
@@ -21,14 +22,33 @@ export const RECESSED_PRECISION_DESCRIPTION =
 const WEB_SRC_PREFIX = "apps/web/src/";
 const SCANNED_EXT = /\.(?:[cm]?tsx?|css)$/u;
 const GENERATED_FILE = /(?:^|\/)(?:generated\/|[^/]+\.gen\.[cm]?tsx?$|solar\.generated\.ts$)/u;
-// Static Paper board reference snapshots under apps/web/src/paper/parts/ are never mounted in runtime UI.
-const PAPER_PARTS_PREFIX = "apps/web/src/paper/parts/";
+
+/**
+ * Frozen shrink-only allowlist for generated Paper board reference slices & the 13px circular rail icon-corner
+ * numeric count badge (`RailBadge`, DESIGN.md §8.1 non-reading indicator badge exception). Any new finding in these
+ * files or any other `paper/parts/` file fails the ratchet.
+ */
+export const RECESSED_PRECISION_PAPER_ALLOWLIST: Readonly<
+  Record<string, { readonly maxFindings: number; readonly reason: string }>
+> = {
+  "apps/web/src/paper/parts/1OXX-1.tsx": {
+    maxFindings: 1,
+    reason: "unmounted Paper board reference QueueBanner (not imported by runtime P.*)",
+  },
+  "apps/web/src/paper/parts/1NEM-1.tsx": {
+    maxFindings: 1,
+    reason: "unmounted Paper board reference ThreadModelChip (not imported by runtime P.*)",
+  },
+  "apps/web/src/paper/parts/2R-1.tsx": {
+    maxFindings: 2,
+    reason: "RailBadge (8.5px non-reading 13px circular rail icon-corner numeric count badge, DESIGN.md §8.1) + unmounted PinnedTile reference",
+  },
+};
 
 const OPT_IN_GLASS_CSS_FILES = new Set([
   "apps/web/src/appearance/liquidGlass.css",
   "apps/web/src/popup/popupPolish.css",
 ]);
-const OPT_IN_GLASS_SELECTOR = /\[data-appearance-preset\s*=\s*["']liquid-glass["']\]|\[data-liquid-glass\b/u;
 
 const ROW_VISIBILITY_CSS = "apps/web/src/timeline/rowVisibility.css";
 const WILL_CHANGE_GUARDED_FILES = new Set([
@@ -52,8 +72,10 @@ const INV06_TS_PATTERNS: ReadonlyArray<{ readonly re: RegExp; readonly label: st
 const INV07_CSS_RE = /\bfont-size\s*:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px\b/gu;
 const INV07_TS_PATTERNS: ReadonlyArray<{ readonly re: RegExp; readonly label: string }> = [
   { re: /\btext-\[(?:[0-9]|1[01])(?:\.[0-9]+)?px\]/gu, label: "INV-07 Tailwind text-[<12px]" },
-  // Allow fontSize: 0 (hidden caret/measurement spans such as WordDocument.tsx); forbid positive <12px literals.
-  { re: /\bfontSize\s*:\s*(?:[1-9]|1[01])(?:\.[0-9]+)?(?=\s*[,}\n])/gu, label: "INV-07 inline fontSize < 12" },
+  // Allow fontSize: 0 (hidden caret/measurement spans such as WordDocument.tsx); forbid positive <12px numeric & string literals.
+  { re: /\bfontSize\s*:\s*(?:[1-9]|1[01])(?:\.[0-9]+)?(?=\s*[,}\n])/gu, label: "INV-07 inline numeric fontSize < 12" },
+  { re: /\bfontSize\s*:\s*["'`](?:[1-9]|1[01])(?:\.[0-9]+)?px["'`]/gu, label: "INV-07 inline string fontSize < 12px" },
+  { re: /\bfont-size\s*:\s*(?:[0-9]|1[01])(?:\.[0-9]+)?px\b/gu, label: "INV-07 embedded CSS font-size < 12px" },
 ];
 
 const SOLAR_GENERATED_IMPORT_RE = /from\s+["'][^"']*solar\.generated(?:\.ts)?["']/u;
@@ -70,7 +92,6 @@ export function isRecessedPrecisionWebSource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!file.startsWith(WEB_SRC_PREFIX)) return false;
   if (!SCANNED_EXT.test(file) || file.endsWith(".d.ts")) return false;
-  if (file.startsWith(PAPER_PARTS_PREFIX)) return false;
   if (isTestCode(file) || GENERATED_FILE.test(file)) return false;
   return true;
 }
@@ -94,53 +115,36 @@ export function stripCssComments(text: string): string {
 }
 
 /**
- * Blank JS/TS line and block comments while keeping strings, template literals, and newlines intact.
- * Prevents doc comments referencing removed classes/tokens from tripping static ratchets.
+ * Blank JS/TS/JSX line and block comments using TypeScript's real AST comment scanner so JSX text apostrophes
+ * (e.g. `Don't`) and template literal expressions never desynchronize comment stripping. Preserves all newlines.
  */
-export function stripTsComments(text: string): string {
+export function stripTsComments(text: string, filePath = "file.tsx"): string {
+  const kind = filePath.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : filePath.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : ts.ScriptKind.TS;
+  const sourceFile = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, false, kind);
   const out = text.split("");
-  let i = 0;
-  const blank = (start: number, end: number) => {
-    for (let k = start; k < end; k++) if (text[k] !== "\n") out[k] = " ";
-  };
-  while (i < text.length) {
-    const ch = text[i];
-    const next = text[i + 1];
-    if (ch === "'" || ch === '"' || ch === "`") {
-      const quote = ch;
-      i++;
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === quote) {
-          i++;
-          break;
-        }
-        i++;
+  const seen = new Set<number>();
+  const blankRanges = (ranges: readonly ts.CommentRange[] | undefined) => {
+    if (!ranges) return;
+    for (const range of ranges) {
+      if (seen.has(range.pos)) continue;
+      seen.add(range.pos);
+      for (let k = range.pos; k < range.end; k++) {
+        if (text[k] !== "\n") out[k] = " ";
       }
-      continue;
     }
-    if (ch === "/" && next === "/") {
-      const start = i;
-      const nl = text.indexOf("\n", i);
-      const end = nl < 0 ? text.length : nl;
-      blank(start, end);
-      i = end;
-      continue;
+  };
+  const visit = (node: ts.Node): void => {
+    if (node.kind !== ts.SyntaxKind.JsxText && node.kind !== ts.SyntaxKind.JsxTextAllWhiteSpaces) {
+      blankRanges(ts.getLeadingCommentRanges(text, node.pos));
+      blankRanges(ts.getTrailingCommentRanges(text, node.end));
     }
-    if (ch === "/" && next === "*") {
-      const start = i;
-      i += 2;
-      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
-      const end = Math.min(text.length, i + 2);
-      blank(start, end);
-      i = end;
-      continue;
-    }
-    i++;
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
   return out.join("");
 }
 
@@ -172,9 +176,103 @@ function pushMatches(
   }
 }
 
+/** Split a CSS selector list by top-level commas (ignoring commas inside `(...)` and `[...]`). */
+function splitTopLevelCommas(selectorList: string): string[] {
+  const arms: string[] = [];
+  let paren = 0;
+  let bracket = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i] ?? "";
+    if (quote !== null) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === "(") paren++;
+    else if (ch === ")" && paren > 0) paren--;
+    else if (ch === "[") bracket++;
+    else if (ch === "]" && bracket > 0) bracket--;
+    else if (ch === "," && paren === 0 && bracket === 0) {
+      arms.push(selectorList.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = selectorList.slice(start).trim();
+  if (tail) arms.push(tail);
+  return arms;
+}
+
+/** Remove every `:not(...)` pseudo-class argument (balanced parens) so negated selectors never satisfy positive checks. */
+function stripNotPseudoClasses(selector: string): string {
+  let result = "";
+  let i = 0;
+  while (i < selector.length) {
+    if (selector.slice(i, i + 5).toLowerCase() === ":not(") {
+      let depth = 0;
+      i += 4;
+      while (i < selector.length) {
+        if (selector[i] === "(") depth++;
+        else if (selector[i] === ")" && --depth === 0) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    result += selector[i] ?? "";
+    i++;
+  }
+  return result;
+}
+
+/**
+ * Returns true iff a single CSS selector arm positively opts into Liquid Glass via
+ * `[data-appearance-preset="liquid-glass"]` or `[data-liquid-glass]` (never `="false"` and never inside `:not(...)`).
+ * Handles `:is(...)` / `:where(...)` wrappers by requiring every arm inside the wrapper that contains the opt-in
+ * to be positive.
+ */
+function isPositiveOptInGlassArm(arm: string): boolean {
+  const positive = stripNotPseudoClasses(arm);
+  // Expand `:is(...)` / `:where(...)` containing a glass attribute so every branch inside `:is(...)` must be positive.
+  const isWrap = /:is\(([^()]+)\)|:where\(([^()]+)\)/iu.exec(positive);
+  if (isWrap) {
+    const inner = (isWrap[1] ?? isWrap[2] ?? "").trim();
+    const innerArms = splitTopLevelCommas(inner);
+    if (innerArms.length > 0 && innerArms.every((sub) => isPositiveSingleAttr(sub))) {
+      return true;
+    }
+  }
+  return isPositiveSingleAttr(positive);
+}
+
+function isPositiveSingleAttr(fragment: string): boolean {
+  if (/\[data-appearance-preset\s*=\s*["']liquid-glass["']\s*\]/iu.test(fragment)) return true;
+  // Accept `[data-liquid-glass]` or `[data-liquid-glass="true"]`, never `[data-liquid-glass="false"]`.
+  if (/\[data-liquid-glass(?:\s*=\s*["']true["'])?\s*\]/iu.test(fragment)) return true;
+  return false;
+}
+
+/**
+ * Returns true iff a CSS rule prelude (not an `@`-rule) positively gates ALL of its comma-separated selector arms
+ * behind explicit Liquid Glass opt-in attributes.
+ */
+export function isPositiveOptInGlassPrelude(prelude: string): boolean {
+  const trimmed = prelude.trim();
+  if (!trimmed || trimmed.startsWith("@")) return false;
+  const arms = splitTopLevelCommas(trimmed);
+  return arms.length > 0 && arms.every((arm) => isPositiveOptInGlassArm(arm));
+}
+
 /**
  * Scan comment-stripped CSS for any non-`none` `backdrop-filter: ...blur(...)` declaration,
- * allowing blur ONLY inside opt-in Liquid Glass selector blocks in `OPT_IN_GLASS_CSS_FILES`.
+ * allowing blur ONLY inside a positively gated Liquid Glass opt-in selector prelude in `OPT_IN_GLASS_CSS_FILES`.
  */
 function collectUnguardedCssBlurFindings(file: string, strippedCss: string, findings: RatchetFinding[]): void {
   const canOptIn = OPT_IN_GLASS_CSS_FILES.has(file);
@@ -206,13 +304,13 @@ function collectUnguardedCssBlurFindings(file: string, strippedCss: string, find
       const decl = strippedCss.slice(tokenStart, i);
       const blurMatch = /\b(?:-webkit-)?backdrop-filter\s*:[^;{}]*\bblur\(/iu.exec(decl);
       if (blurMatch) {
-        const insideOptIn = canOptIn && stack.some((prelude) => OPT_IN_GLASS_SELECTOR.test(prelude));
+        const insideOptIn = canOptIn && stack.some((prelude) => isPositiveOptInGlassPrelude(prelude));
         if (!insideOptIn) {
           findings.push({
             ratchet: RECESSED_PRECISION_RATCHET_ID,
             file,
             line: lineAt(strippedCss, tokenStart + (blurMatch.index ?? 0)),
-            detail: `INV-06 unguarded CSS backdrop-filter blur outside opt-in Liquid Glass selector: ${blurMatch[0].replace(/\s+/gu, " ").trim()}`,
+            detail: `INV-06 unguarded CSS backdrop-filter blur outside positive opt-in Liquid Glass selector: ${blurMatch[0].replace(/\s+/gu, " ").trim()}`,
           });
         }
       }
@@ -238,7 +336,7 @@ export function analyzeRecessedPrecisionFile(filePath: string, text: string): Ra
     return findings;
   }
 
-  const stripped = stripTsComments(text);
+  const stripped = stripTsComments(text, file);
   for (const { re, label } of INV02_TS_PATTERNS) {
     pushMatches(findings, file, stripped, re, label);
   }
@@ -289,7 +387,16 @@ export function measureRecessedPrecisionRatchet(
     const norm = normalizeRepoPath(file);
     const full = NodePath.join(repoRoot, norm);
     const text = NodeFS.readFileSync(full, "utf8");
-    findings.push(...analyzeRecessedPrecisionFile(norm, text));
+    const fileFindings = analyzeRecessedPrecisionFile(norm, text);
+    const cap = RECESSED_PRECISION_PAPER_ALLOWLIST[norm];
+    if (cap) {
+      if (fileFindings.length > cap.maxFindings) {
+        findings.push(...fileFindings.slice(cap.maxFindings));
+      }
+    } else {
+      findings.push(...fileFindings);
+    }
+
     if (norm === ROW_VISIBILITY_CSS) {
       sawRowVisibility = true;
       if (!INV10_ROW_VISIBILITY_AUTO_RE.test(stripCssComments(text))) {

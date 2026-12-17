@@ -18,8 +18,8 @@ import {
   GOAT_LIGHT_THEME_COLORS as WEB_LIGHT_COLORS,
 } from "../lib/themePaletteColors.ts";
 import {
-  analyzeRecessedPrecisionFile,
   isRecessedPrecisionWebSource,
+  measureRecessedPrecisionRatchet,
   stripCssComments,
   stripTsComments,
 } from "../../../../scripts/lib/ratchet-recessed-precision.ts";
@@ -99,13 +99,9 @@ describe("GOAT 2 Recessed Precision — Phase 18 Permanent Regression Gate", () 
 
   it("enforces zero INV-02/INV-06/INV-07/INV-09/INV-10 static regressions across all production apps/web/src files", () => {
     expect(prodFiles.length).toBeGreaterThan(200);
-    const findings: string[] = [];
-    for (const relPath of prodFiles) {
-      const text = readRepo(relPath);
-      for (const finding of analyzeRecessedPrecisionFile(relPath, text)) {
-        findings.push(`${finding.file}:${finding.line} ${finding.detail}`);
-      }
-    }
+    const findings = measureRecessedPrecisionRatchet(REPO_ROOT, prodFiles).map(
+      (finding) => `${finding.file}:${finding.line} ${finding.detail}`,
+    );
     expect(findings).toEqual([]);
   });
 
