@@ -5,7 +5,7 @@ import { useSafeGT } from "../i18n/safeGT";
 import { AppText as Text } from "./ui/AppText";
 import { Button } from "./ui/Button";
 import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
-import { errorDetailsPreview } from "./RenderErrorBoundary.logic";
+import { errorDetailsLocation, errorDetailsPreview } from "./RenderErrorBoundary.logic";
 
 interface RenderErrorBoundaryProps {
   readonly children: ReactNode;
@@ -93,6 +93,7 @@ export function RenderFailureView(
   const [showDetails, setShowDetails] = useState(false);
   const title = props.title ?? gt("This screen couldn't be displayed");
   const preview = errorDetailsPreview(props.details);
+  const location = errorDetailsLocation(props.details);
   return (
     <ScrollView
       className="flex-1 bg-screen"
@@ -131,6 +132,11 @@ export function RenderFailureView(
           <Text selectable className="font-mono text-xs text-danger-foreground">
             {preview}
           </Text>
+          {location ? (
+            <Text selectable className="font-mono text-xs text-foreground-muted">
+              {location}
+            </Text>
+          ) : null}
         </View>
       ) : null}
     </ScrollView>
