@@ -598,15 +598,36 @@ impl Drop for Enrolment {
 }
 
 /// Progress of one streaming response, read by its watchdog.
-#[derive(Default)]
 struct Progress {
+    start: tokio::time::Instant,
     streaming: AtomicBool,
-    bytes: AtomicU64,
+    /// Milliseconds from `start` to the response head or the last chunk.
+    last_ms: AtomicU64,
 }
 
-/// Ends a request that outlives the stream's time cap, or that streams nothing for `idle`: a player that stopped
-/// reading never polls its body again, so the cap cannot live in the body. Cancelling the request drops the player's
-/// connection, which frees its slot. Runs from enrolment until the request ends.
+impl Progress {
+    fn new() -> Self {
+        Self {
+            start: tokio::time::Instant::now(),
+            streaming: AtomicBool::new(false),
+            last_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        let ms = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_ms.store(ms, Ordering::Release);
+    }
+
+    fn last(&self) -> tokio::time::Instant {
+        self.start + Duration::from_millis(self.last_ms.load(Ordering::Acquire))
+    }
+}
+
+/// Ends a request that outlives the stream's time cap (from enrolment), or that streams nothing for `idle` after its
+/// response head or its last chunk (Go resets its idle watch on both): a player that stopped reading never polls its
+/// body again, so neither limit can live in the body. Cancelling the request drops the player's connection, which frees
+/// its slot. Runs from enrolment until the request ends.
 async fn watchdog(
     req: Cancel,
     done: Cancel,
@@ -616,8 +637,12 @@ async fn watchdog(
 ) {
     let deadline = tokio::time::sleep(cap);
     tokio::pin!(deadline);
-    let mut last = 0u64;
     loop {
+        let wake = if progress.streaming.load(Ordering::Acquire) {
+            progress.last() + idle
+        } else {
+            tokio::time::Instant::now() + idle
+        };
         tokio::select! {
             _ = done.canceled() => return,
             _ = req.canceled() => return,
@@ -625,14 +650,12 @@ async fn watchdog(
                 req.cancel();
                 return;
             }
-            _ = tokio::time::sleep(idle) => {
-                if progress.streaming.load(Ordering::Acquire) {
-                    let now = progress.bytes.load(Ordering::Acquire);
-                    if now == last {
-                        req.cancel();
-                        return;
-                    }
-                    last = now;
+            _ = tokio::time::sleep_until(wake) => {
+                if progress.streaming.load(Ordering::Acquire)
+                    && tokio::time::Instant::now() >= progress.last() + idle
+                {
+                    req.cancel();
+                    return;
                 }
             }
         }
@@ -733,7 +756,7 @@ async fn handle(
     };
     // Cancelling the request drops its connection.
     conn_cancel.link_to(&req_cancel);
-    let progress = Arc::new(Progress::default());
+    let progress = Arc::new(Progress::new());
     tokio::spawn(watchdog(
         req_cancel.clone(),
         enrol.done.clone(),
@@ -788,6 +811,7 @@ async fn handle(
             .map_err(|never| match never {})
             .boxed_unsync()
     } else {
+        progress.touch();
         progress.streaming.store(true, Ordering::Release);
         ProxyBody {
             inner: up.body,
@@ -842,9 +866,10 @@ impl Body for ProxyBody {
             ))));
         }
         let r = Pin::new(&mut this.inner).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(frame))) = &r {
-            let n = frame.data_ref().map_or(0, |d| d.len()) as u64;
-            this.progress.bytes.fetch_add(n.max(1), Ordering::AcqRel);
+        if let Poll::Ready(Some(Ok(frame))) = &r
+            && frame.data_ref().is_some_and(|d| !d.is_empty())
+        {
+            this.progress.touch();
         }
         r
     }

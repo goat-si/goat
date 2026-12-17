@@ -264,6 +264,8 @@ struct NodePool {
     live: usize,
     dialing: Option<Cancel>,
     waiters: VecDeque<Waiter>,
+    /// The runtime the key's first request ran on: its dials are scheduled there, whichever thread asks for one.
+    rt: tokio::runtime::Handle,
 }
 
 impl NodePool {
@@ -519,7 +521,7 @@ impl HttpPool {
         let bound = self.inner.cfg.close_bound;
         // A dial that came up after the retirement never sends its request.
         if retired() || stop.is_canceled() {
-            tokio::spawn(s.close(bound));
+            s.spawn_close(bound);
             return Err(if retired() {
                 PoolError::Retired
             } else {
@@ -532,7 +534,7 @@ impl HttpPool {
             r = s.sender.ready() => Some(r),
         };
         if !matches!(ready, Some(Ok(()))) || retired() {
-            tokio::spawn(s.close(bound));
+            s.spawn_close(bound);
             return Err(if retired() {
                 PoolError::Retired
             } else if stop.is_canceled() {
@@ -562,11 +564,11 @@ impl HttpPool {
                 Ok(PooledResponse::new(resp, guard))
             }
             Some(Err(e)) => {
-                tokio::spawn(s.close(bound));
+                s.spawn_close(bound);
                 Err(PoolError::Http(e.into_error().to_string()))
             }
             None => {
-                tokio::spawn(s.close(bound));
+                s.spawn_close(bound);
                 Err(if retired() {
                     PoolError::Retired
                 } else {
@@ -611,6 +613,7 @@ impl PoolInner {
                 live: 0,
                 dialing: None,
                 waiters: VecDeque::new(),
+                rt: tokio::runtime::Handle::current(),
             });
             // The generation is read here under the pool lock: a sweep that runs after this sees the waiter below.
             if np.retired() {
@@ -705,7 +708,7 @@ impl PoolInner {
         self.dials.fetch_add(1, Ordering::Relaxed);
         let me = Arc::clone(self);
         let key = key.to_owned();
-        tokio::spawn(async move {
+        np.rt.spawn(async move {
             let res = if fence.is_retired() {
                 Err(PoolError::Retired)
             } else if fence.is_canceled() {
@@ -728,7 +731,7 @@ impl PoolInner {
         let Some(np) = st.nodes.get_mut(key) else {
             // Unreachable: a key with a dial in flight is never collected. Close what came up.
             if let Ok(s) = res {
-                tokio::spawn(s.close(self.cfg.close_bound));
+                s.spawn_close(self.cfg.close_bound);
             }
             return;
         };
@@ -793,7 +796,7 @@ impl PoolInner {
         let mut st = lock(&self.state);
         let epoch = st.epoch;
         let Some(np) = st.nodes.get_mut(key) else {
-            tokio::spawn(s.close(self.cfg.close_bound));
+            s.spawn_close(self.cfg.close_bound);
             return;
         };
         if !reusable || s.epoch != epoch || np.retired() || !s.healthy() {
@@ -812,26 +815,13 @@ impl PoolInner {
     fn drop_locked(self: &Arc<Self>, key: &str, s: Session) {
         let me = Arc::clone(self);
         let key = key.to_owned();
-        match tokio::runtime::Handle::try_current() {
-            Ok(rt) => {
-                rt.spawn(async move {
-                    s.close(me.cfg.close_bound).await;
-                    me.closed(&key);
-                });
-            }
-            // Outside a runtime (a lease dropped at shutdown): the session is dropped and its slot given back from a
-            // thread, since this one may hold the pool lock.
-            Err(_) => {
-                drop(s);
-                std::thread::spawn(move || {
-                    let mut st = lock(&me.state);
-                    if let Some(np) = st.nodes.get_mut(&key) {
-                        np.live = np.live.saturating_sub(1);
-                    }
-                    me.gc_locked(&mut st, &key);
-                });
-            }
-        }
+        // On the session's own runtime, whichever thread released it: the slot comes back only after the session is
+        // torn down, and waiters resume from there.
+        let rt = s.rt.clone();
+        rt.spawn(async move {
+            s.close(me.cfg.close_bound).await;
+            me.closed(&key);
+        });
     }
 
     fn closed(self: &Arc<Self>, key: &str) {
@@ -847,7 +837,7 @@ impl PoolInner {
         let epoch = st.epoch;
         let now = self.now();
         let Some(np) = st.nodes.get_mut(key) else {
-            tokio::spawn(s.close(self.cfg.close_bound));
+            s.spawn_close(self.cfg.close_bound);
             return;
         };
         if s.epoch != epoch || np.retired() || np.idle.len() >= self.cfg.max_idle {
@@ -859,11 +849,12 @@ impl PoolInner {
         s.idle_at = Some(now);
         s.idle_token = token;
         let id = s.id;
+        let rt = s.rt.clone();
         np.idle.push(s);
         let me = Arc::clone(self);
         let key = key.to_owned();
         let ttl = self.cfg.idle_timeout;
-        tokio::spawn(async move {
+        rt.spawn(async move {
             tokio::time::sleep(ttl).await;
             let mut st = lock(&me.state);
             let Some(np) = st.nodes.get_mut(&key) else {

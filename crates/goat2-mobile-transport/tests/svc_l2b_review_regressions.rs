@@ -415,3 +415,117 @@ async fn players_that_stop_reading_lose_their_slots_to_the_watchdog() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_eviction_from_a_plain_thread_keeps_the_slot_until_the_close_returns() {
+    let (pool, dialer, mut hosts) = test_pool(None);
+    let t = target();
+    let shutdown = Arc::new(Gate::default());
+    *dialer.shutdown_gate.lock().unwrap() = Arc::clone(&shutdown);
+    let p = pool.clone();
+    let req = tokio::spawn(async move {
+        let mut r = p
+            .request(&target(), None, &get("/ok"), &Cancel::new())
+            .await
+            .unwrap();
+        while r.body.chunk().await.is_some() {}
+    });
+    let mut host = hosts.recv().await.unwrap();
+    read_head(&mut host).await;
+    host.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        .await
+        .unwrap();
+    req.await.unwrap();
+    eventually("the session to go idle", || {
+        pool.node_stats(&t, None).idle == 1
+    })
+    .await;
+    // A synchronous caller on a thread without a runtime evicts.
+    let p = pool.clone();
+    let closed = std::thread::spawn(move || p.evict()).join().unwrap();
+    assert_eq!(closed, 1);
+    eventually("the close to be in its shutdown", || {
+        shutdown.polled.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_eq!(
+        pool.node_stats(&t, None).live,
+        1,
+        "counted until the session is torn down"
+    );
+    shutdown.open();
+    eventually("the slot to come back", || {
+        pool.node_stats(&t, None).live == 0
+    })
+    .await;
+}
+
+/// An upstream that answers its head after 150 ms and its one chunk 150 ms later.
+struct Slow;
+
+impl MediaUpstream for Slow {
+    fn fetch(
+        &self,
+        _req: UpstreamRequest,
+    ) -> BoxFuture<'static, Result<UpstreamResponse, PoolError>> {
+        Box::pin(async move {
+            // discipline-allow: test-fixed-sleep the upstream's own answer delay under test, not a wait for a child
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let stream = futures_util::stream::once(async {
+                // discipline-allow: test-fixed-sleep the upstream's own chunk delay under test, not a wait for a child
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                Ok::<_, std::io::Error>(Frame::data(Bytes::from_static(b"slow-but-alive")))
+            });
+            let mut headers = HeaderMap::new();
+            headers.insert(hyper::header::CONTENT_LENGTH, "14".parse().unwrap());
+            Ok(UpstreamResponse {
+                status: StatusCode::OK,
+                headers,
+                body: StreamBody::new(stream.boxed()).boxed_unsync(),
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_idle_limit_counts_from_the_last_progress_not_from_enrolment() {
+    let owners = OwnerRegistry::new();
+    let proxy = MediaProxy::start(
+        Arc::new(Slow),
+        Arc::clone(&owners),
+        MediaProxyConfig {
+            idle_timeout: Duration::from_millis(250),
+            ..MediaProxyConfig::default()
+        },
+    )
+    .await
+    .unwrap();
+    let url = proxy.register_route(target(), "/v.mp4", None).unwrap();
+    let path = url
+        .strip_prefix(&format!("http://127.0.0.1:{}", proxy.port()))
+        .unwrap()
+        .to_owned();
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port()))
+        .await
+        .unwrap();
+    c.write_all(
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            proxy.port()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut got = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(
+        text.ends_with("slow-but-alive"),
+        "the whole body arrived: {text}"
+    );
+}

@@ -50,6 +50,9 @@ use link::{Inbox, InboxRx, Link, LinkEvent, UpgradeError, Ws, inbox, upgrade};
 
 /// Largest payload of one session message (a Noise record, or one write of [RelayIo]).
 pub const MAX_SESSION_MESSAGE: usize = MAX_RELAY_MESSAGE - HEADER_LEN;
+/// Sessions one tunnel carries at most (the relay's default stream cap per tunnel); a full tunnel takes no new session
+/// and the next dial opens another tunnel.
+pub const MAX_TUNNEL_SESSIONS: usize = 256;
 
 /// Timing of the tunnel client (Go parity defaults).
 #[derive(Debug, Clone)]
@@ -633,7 +636,8 @@ impl TunnelSock {
         }
     }
 
-    /// Admits one session: a fresh SID and its OPEN frame. None when the tunnel ended, was retired or went stale.
+    /// Admits one session: a fresh SID and its OPEN frame. None when the tunnel ended, was retired, went stale or is
+    /// full.
     async fn open_stream(self: &Arc<Self>) -> Option<TunnelStream> {
         let link = self.link.get()?;
         let (sid, rx) = {
@@ -646,6 +650,9 @@ impl TunnelSock {
                 st.retired = true;
                 drop(st);
                 self.end_if_retired_and_empty();
+                return None;
+            }
+            if st.streams.len() >= MAX_TUNNEL_SESSIONS {
                 return None;
             }
             loop {

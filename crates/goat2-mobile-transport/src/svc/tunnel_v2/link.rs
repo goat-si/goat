@@ -339,7 +339,8 @@ impl Link {
 
     /// Queues one frame of session data in order, waiting while the socket's write window is full.
     pub(crate) async fn send_data(&self, msg: Message, len: usize) -> Result<(), ()> {
-        let permits = u32::try_from(len.clamp(1, WRITE_WINDOW)).map_err(|_| ())?;
+        // Every queued frame costs its overhead too, so many small sends cannot queue without bound.
+        let permits = u32::try_from((len + MESSAGE_COST).min(WRITE_WINDOW)).map_err(|_| ())?;
         let permit = tokio::select! {
             biased;
             _ = self.stop.canceled() => return Err(()),

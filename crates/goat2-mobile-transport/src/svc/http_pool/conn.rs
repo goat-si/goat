@@ -88,6 +88,8 @@ pub(crate) struct Session {
     pub(crate) epoch: u64,
     pub(crate) idle_at: Option<ClockReading>,
     pub(crate) idle_token: u64,
+    /// The runtime the session's connection runs on: its close is always scheduled there, whoever drops it.
+    pub(crate) rt: tokio::runtime::Handle,
 }
 
 impl Session {
@@ -106,7 +108,8 @@ impl Session {
             .handshake::<_, ReqBody>(TokioIo::new(io))
             .await
             .map_err(|e| PoolError::Http(e.to_string()))?;
-        let conn = tokio::spawn(async move {
+        let rt = tokio::runtime::Handle::current();
+        let conn = rt.spawn(async move {
             let _ = conn.await;
         });
         Ok(Self {
@@ -117,6 +120,7 @@ impl Session {
             epoch,
             idle_at: None,
             idle_token: 0,
+            rt,
         })
     }
 
@@ -134,14 +138,23 @@ impl Session {
         self.stats.wrote.store(false, Ordering::Release);
     }
 
-    /// Closes the session: the connection shuts its stream down, bounded by `bound`.
+    /// Closes the session: the connection shuts its stream down, bounded by `bound`; past it the connection is aborted
+    /// and this waits until its task (and the stream it owns) is gone. It returns only once the session is torn down.
     pub(crate) async fn close(self, bound: Duration) {
-        let Session { sender, conn, .. } = self;
+        let Session {
+            sender, mut conn, ..
+        } = self;
         drop(sender);
-        let abort = conn.abort_handle();
-        if tokio::time::timeout(bound, conn).await.is_err() {
-            abort.abort();
+        if tokio::time::timeout(bound, &mut conn).await.is_err() {
+            conn.abort();
+            let _ = conn.await;
         }
+    }
+
+    /// [Self::close] on the session's own runtime, from any thread.
+    pub(crate) fn spawn_close(self, bound: Duration) {
+        let rt = self.rt.clone();
+        rt.spawn(self.close(bound));
     }
 }
 
@@ -281,9 +294,7 @@ impl Guard {
         match &self.pool {
             Some(pool) => pool.release(&self.key, s, reusable),
             None => {
-                if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                    rt.spawn(s.close(self.close_bound));
-                }
+                s.spawn_close(self.close_bound);
             }
         }
         self.owner = None;
