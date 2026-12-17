@@ -1000,7 +1000,7 @@
   flex-wrap: wrap;
   gap: 5px;
   color: var(--fg-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .board-chip {
@@ -1017,7 +1017,7 @@
   border: 1px solid var(--border-subtle);
   color: var(--fg-secondary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .board-member__details {
   flex: 1;
