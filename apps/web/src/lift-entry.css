@@ -75,7 +75,7 @@
 
 /* Snappy pure CSS hover (MOTION-HOVER-01): 0ms enter / 90ms ease-out leave across rows and buttons. */
 [data-v1] :is(button, [role="button"], [data-sidebar-row]):not([data-composer-primary-action]) {
-  transition-property: background-color, color, border-color, opacity, box-shadow;
+  transition-property: background-color, color, border-color, opacity;
   transition-duration: 90ms;
   transition-timing-function: ease-out;
 }
@@ -530,7 +530,7 @@
 
 @container goat2-markdown-pane (max-width: 480px) {
   [data-v1] .chat-markdown table {
-    font-size: 0.8125rem;
+    font-size: max(12px, 0.8125rem);
   }
 
   [data-v1] .chat-markdown:not(.goat-bot-table *) :is(th, td) {

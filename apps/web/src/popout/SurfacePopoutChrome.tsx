@@ -198,7 +198,7 @@ export function SurfacePopoutStatusPill({ label, state }: { readonly label: stri
         color: "var(--fg-secondary)",
         display: "inline-flex",
         flexShrink: 1,
-        fontSize: 11.5,
+        fontSize: 12,
         fontWeight: 500,
         gap: 6,
         height: 22,

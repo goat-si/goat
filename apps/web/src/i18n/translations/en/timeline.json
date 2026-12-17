@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "Could not run command",
   "timeline.undecodableOne": "1 item in this thread could not be shown.",
   "timeline.undecodableOther": "{count} items in this thread could not be shown.",
+  "timeline.workCommandDirectory": "in {directory}",
   "timeline.working": "Working...",
   "timeline.workingFor": "Working for {duration}"
 }

@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Очистить сессию",
   "sidebar.menu.copyThreadLink": "Ссылка на тред",
   "sidebar.menu.more": "Ещё",
+  "sidebar.menu.move": "Переместить",
   "sidebar.menu.newChatOnBranch": "Новый чат в {branch}",
   "sidebar.move.dropTop": "Отпустите здесь для переноса на верхний уровень",
   "sidebar.move.failed": "Не удалось переместить тред",

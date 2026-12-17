@@ -644,7 +644,7 @@ export function withSectionItem<T extends string>(
     if (!anchor) return items;
     const moveMenu: ContextMenuItem<T> = {
       id: THREAD_MENU_MOVE_ID as unknown as T,
-      label: "Move",
+      label: webT("sidebar.menu.move"),
       icon: "folder-tree",
       ...(organiseAnchor > 0 ? { separatorBefore: true } : {}),
       children: [placed],
@@ -657,7 +657,7 @@ export function withSectionItem<T extends string>(
   const at = lifecycleAnchor >= 0 ? lifecycleAnchor : items.length;
   const moveMenu: ContextMenuItem<T> = {
     id: THREAD_MENU_MOVE_ID as unknown as T,
-    label: "Move",
+    label: webT("sidebar.menu.move"),
     icon: "folder-tree",
     ...(at > 0 ? { separatorBefore: true } : {}),
     children: [placed],

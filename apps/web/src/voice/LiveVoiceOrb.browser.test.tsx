@@ -203,6 +203,49 @@ it("stops rAF after 450ms of silence in an audible state and wakes again when sp
   }
 });
 
+it("pauses CSS sweep and stops rAF while scrolled offscreen, then resumes cleanly when visible again", async () => {
+  await page.viewport(480, 320);
+  updateLiveVoiceAudioLevels(0, 0.85);
+  const view = mount(
+    createElement(
+      "div",
+      { style: { position: "fixed", top: "2400px", left: "0px" } },
+      createElement(LiveVoiceOrbCanvas, { visualState: "working", muted: false, size: 72 }),
+      createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 72 }),
+    ),
+  );
+  const workingOrb = view.querySelector<HTMLElement>('[data-orb-state="working"]')!;
+  const speakingOrb = view.querySelector<HTMLElement>('[data-orb-state="assistant_speaking"]')!;
+  await expect.poll(() => workingOrb.hasAttribute("data-orb-paused")).toBe(true);
+  await expect.poll(() => speakingOrb.hasAttribute("data-orb-paused")).toBe(true);
+  const sweep = workingOrb.querySelector<HTMLElement>(".goat2-live-orb-ring")!;
+  expect(getComputedStyle(sweep).animationPlayState).toBe("paused");
+
+  let requestedOffscreen = 0;
+  const original = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback) => {
+    requestedOffscreen += 1;
+    return original(callback);
+  };
+  try {
+    await new Promise<void>((resolve) => {
+      let left = 6;
+      const step = () => (--left <= 0 ? resolve() : original(step));
+      original(step);
+    });
+    expect(requestedOffscreen).toBe(0);
+  } finally {
+    window.requestAnimationFrame = original;
+  }
+
+  // Bring back into the viewport: data-orb-paused clears and CSS sweep resumes running.
+  const wrapper = view.firstElementChild as HTMLElement;
+  wrapper.style.top = "24px";
+  await expect.poll(() => workingOrb.hasAttribute("data-orb-paused")).toBe(false);
+  await expect.poll(() => speakingOrb.hasAttribute("data-orb-paused")).toBe(false);
+  expect(getComputedStyle(sweep).animationPlayState).toBe("running");
+});
+
 it("a re-render that changes nothing for a resting orb draws no frames", async () => {
   updateLiveVoiceAudioLevels(0, 0);
   const view = mount(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 72 }));

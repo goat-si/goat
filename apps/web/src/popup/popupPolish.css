@@ -599,6 +599,16 @@ html.dark[data-high-contrast="true"] {
     [data-platform="win32"],
     [data-platform="linux"]
   ) {
+    [data-v1] .surface-glass {
+      background: color-mix(
+        in srgb,
+        var(--surface-well, var(--background)) var(--glass-surface-opacity, 82%),
+        transparent
+      );
+      -webkit-backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+      backdrop-filter: blur(var(--glass-surface-blur, 20px)) saturate(var(--glass-saturation, 1.14));
+    }
+
     [data-v1] .dropdown-glass,
     [data-v1] :is(
       [data-slot="menu-popup"],

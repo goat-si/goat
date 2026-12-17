@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "명령을 실행하지 못했어요",
   "timeline.undecodableOne": "이 스레드의 항목 1개를 표시하지 못했어요.",
   "timeline.undecodableOther": "이 스레드의 항목 {count}개를 표시하지 못했어요.",
+  "timeline.workCommandDirectory": "{directory}에서",
   "timeline.working": "작업 중...",
   "timeline.workingFor": "{duration}째 작업 중"
 }
