@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
+pub mod client;
 mod relay;
 
 use super::{
@@ -156,7 +157,9 @@ struct Inner {
     public: [u8; P256_UNCOMPRESSED_LEN],
     max_depth: usize,
     max_payload: usize,
-    queue: VecDeque<Zeroizing<Vec<u8>>>,
+    /// Buffered envelopes with their enqueue sequence (ascending).
+    queue: VecDeque<(u64, Zeroizing<Vec<u8>>)>,
+    next_seq: u64,
     pins: HashMap<[u8; 32], String>,
     require_auth: bool,
     consumed: HashMap<[u8; 32], i64>,
@@ -165,6 +168,11 @@ struct Inner {
     lease_ms: i64,
     ack_in_flight: Option<u64>,
     next_ticket: u64,
+    /// Envelopes handed out by [SleepIngressQueue::drain_reserved] and not yet settled, oldest first.
+    reserved: Vec<(u64, Vec<(u64, Zeroizing<Vec<u8>>)>)>,
+    next_reservation: u64,
+    /// The next relay delivery id (one per [SleepIngressQueue::accept_relay_batch]).
+    next_delivery: u64,
 }
 
 /// The phone's sleep ingress queue: its P-256 key, trusted senders, local FIFO, relay leases and
@@ -538,6 +546,7 @@ impl SleepIngressQueue {
                 max_depth,
                 max_payload,
                 queue: VecDeque::new(),
+                next_seq: 1,
                 pins: HashMap::new(),
                 require_auth: false,
                 consumed: HashMap::new(),
@@ -546,6 +555,9 @@ impl SleepIngressQueue {
                 lease_ms: 0,
                 ack_in_flight: None,
                 next_ticket: 1,
+                reserved: Vec::new(),
+                next_reservation: 1,
+                next_delivery: 1,
             })),
         }
     }
@@ -717,22 +729,44 @@ impl SleepIngressQueue {
 
     /// Validates (bounds, trust, signature, ephemeral key) and buffers an envelope.
     pub fn enqueue_encrypted(&self, envelope: &[u8]) -> Result<()> {
+        self.enqueue_tracked(envelope).map(|_| ())
+    }
+
+    /// [Self::enqueue_encrypted], returning the envelope's enqueue sequence for [Self::withdraw].
+    pub fn enqueue_tracked(&self, envelope: &[u8]) -> Result<u64> {
         let mut inner = self.lock();
         inner.active()?;
         let parts = inner.validate(envelope)?;
         p256_public(parts.eph).ok_or(SleepError::Invalid("invalid ephemeral P-256 key"))?;
-        if inner.queue.len() >= inner.max_depth {
+        let reserved: usize = inner.reserved.iter().map(|(_, envs)| envs.len()).sum();
+        if inner.queue.len() + reserved >= inner.max_depth {
             return Err(SleepError::QueueFull);
         }
-        inner.queue.push_back(Zeroizing::new(envelope.to_vec()));
-        Ok(())
+        let seq = inner.next_seq;
+        inner.next_seq = inner.next_seq.wrapping_add(1);
+        inner.queue.push_back((seq, Zeroizing::new(envelope.to_vec())));
+        Ok(seq)
+    }
+
+    /// Removes the envelope buffered under `seq` (undoes an enqueue whose result was retired). False when it is no longer
+    /// buffered (drained, reserved or withdrawn already).
+    pub fn withdraw(&self, seq: u64) -> Result<bool> {
+        let mut inner = self.lock();
+        inner.active()?;
+        match inner.queue.iter().position(|(s, _)| *s == seq) {
+            Some(i) => {
+                inner.queue.remove(i);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     /// Pops and opens the next buffered envelope; `Ok(None)` when empty.
     pub fn drain_next(&self) -> Result<Option<Opened>> {
         let mut inner = self.lock();
         inner.active()?;
-        let Some(env) = inner.queue.pop_front() else {
+        let Some((_, env)) = inner.queue.pop_front() else {
             return Ok(None);
         };
         inner.open(&env).map(Some)
@@ -748,7 +782,7 @@ impl SleepIngressQueue {
             items: Vec::with_capacity(batch.len()),
             ..DrainResult::default()
         };
-        for env in batch {
+        for (_, env) in batch {
             match inner.open(&env) {
                 Ok(item) => out.items.push(item),
                 Err(e) => {
@@ -758,6 +792,55 @@ impl SleepIngressQueue {
             }
         }
         Ok(out)
+    }
+
+    /// [Self::drain], but the envelopes of the delivered items stay reserved under the returned token until
+    /// [Self::settle_drain]: a caller that must drop the result (a retired activation) rolls them back instead of losing
+    /// them. Reserved envelopes count against the queue depth; rejected ones are dropped as in [Self::drain].
+    pub fn drain_reserved(&self) -> Result<(u64, DrainResult)> {
+        let mut inner = self.lock();
+        inner.active()?;
+        let batch: Vec<_> = inner.queue.drain(..).collect();
+        let mut out = DrainResult {
+            items: Vec::with_capacity(batch.len()),
+            ..DrainResult::default()
+        };
+        let mut kept = Vec::with_capacity(batch.len());
+        for (seq, env) in batch {
+            match inner.open(&env) {
+                Ok(item) => {
+                    out.items.push(item);
+                    kept.push((seq, env));
+                }
+                Err(e) => {
+                    out.rejected += 1;
+                    out.last_error = Some(e);
+                }
+            }
+        }
+        let token = inner.next_reservation;
+        inner.next_reservation = inner.next_reservation.wrapping_add(1);
+        inner.reserved.push((token, kept));
+        Ok((token, out))
+    }
+
+    /// Settles a reservation once: `commit` drops its envelopes, otherwise they go back into the queue at their enqueue
+    /// positions (reservations settled in any order keep the enqueue order). False for a token that is unknown or
+    /// already settled.
+    pub fn settle_drain(&self, token: u64, commit: bool) -> Result<bool> {
+        let mut inner = self.lock();
+        inner.active()?;
+        let Some(i) = inner.reserved.iter().position(|(t, _)| *t == token) else {
+            return Ok(false);
+        };
+        let (_, envs) = inner.reserved.remove(i);
+        if !commit {
+            for (seq, env) in envs {
+                let at = inner.queue.partition_point(|(s, _)| *s < seq);
+                inner.queue.insert(at, (seq, env));
+            }
+        }
+        Ok(true)
     }
 
     /// Verifies and opens one envelope without buffering it.
@@ -792,6 +875,7 @@ impl SleepIngressQueue {
         inner.private.zeroize();
         inner.public.zeroize();
         inner.queue.clear();
+        inner.reserved.clear();
         inner.pins.clear();
         inner.consumed.clear();
         inner.consumed_order.clear();

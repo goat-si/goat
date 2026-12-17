@@ -219,3 +219,15 @@ NOT RUN (planned, coordinator): iOS simulator QA, Android Gradle compile/unit te
   envelopes until the settlement and rolls them back when stale; a stale enqueue is withdrawn and a stale pull releases its
   leases. P2 taken: Go's empty 2xx post answers kept; relay errors carry the status only; ACK binding negatives, an
   independent signer (Go conformance vector), concurrent and cancelled ACK and stale fatal are tested.
+- 2026-12-18 Astra 6.3 plan review round 2 at `b21316c3b6`: FAIL with 3 P1 (the round-1 P1s were confirmed fixed for
+  single operations). Fixed in the implementation, verified by the code review (owner rule: at most two plan rounds):
+  (1) every handle call and post carries the native owner, checked with the handle's owner under the registry lock, and
+  post races the owner's cancel; (2) a stale pin or `requireAuth(false)` retires the handle (stopped in Rust, later calls
+  reject `ERR_PEN_SLEEP_STALE`), so a trust change the caller was told failed never stays in force; a stale
+  `requireAuth(true)` only strengthens trust and is kept; (3) undo is per operation: `enqueue_tracked` returns an enqueue
+  sequence and `withdraw(seq)` removes exactly that entry, a drain rollback reinserts by sequence (any settlement order
+  keeps the enqueue order), and each relay delivery has an id that `release_delivery(id)` matches, so a newer lease of the
+  same digest is never released; undo runs only for `stale`, never for `duplicate`. Core tests
+  `crates/goat2-mobile-transport/tests/svc_l2c_sleep_reserve.rs`; mutation proof: push-front rollback fails
+  `overlapping_drains_rolled_back_out_of_order_keep_the_enqueue_order`, a delivery-blind release fails
+  `releasing_a_stale_delivery_leaves_a_newer_lease_of_the_same_digest_alone`.
