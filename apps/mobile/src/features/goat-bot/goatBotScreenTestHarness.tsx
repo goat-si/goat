@@ -813,11 +813,14 @@ vi.mock("react-native-reanimated", () => {
   };
 });
 vi.mock("react-native-keyboard-controller", () => ({
-  KeyboardAvoidingView: ({ children, behavior }: { children: ReactNode; behavior?: string }) => (
-    <div data-testid="goat-bot-kav" data-behavior={behavior}>
-      {children}
-    </div>
-  ),
+  KeyboardAvoidingView: ({ children, behavior, onLayout }: { children: ReactNode; behavior?: string; onLayout?: LayoutHandler }) => {
+    if (onLayout) layouts.set("goat-bot-kav", onLayout);
+    return (
+      <div data-testid="goat-bot-kav" data-behavior={behavior}>
+        {children}
+      </div>
+    );
+  },
   useReanimatedKeyboardAnimation: () => ({ progress: { value: 0 } }),
 }));
 vi.mock("react-native-safe-area-context", () => ({

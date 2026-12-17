@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import { lazy, Suspense, useState } from "react";
-import { Modal, Pressable, ScrollView, View, type ColorValue } from "react-native";
+import { Pressable, ScrollView, View, type ColorValue } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -27,7 +28,9 @@ export function AssistantReader(props: ResponseProps & { readonly onClose: () =>
   const insets = useSafeAreaInsets();
   const { assistant } = useMarkdownStyles(theme);
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      kind="document"
+      className="flex-1 bg-sheet"
       visible
       presentationStyle="fullScreen"
       animationType="slide"
@@ -61,7 +64,7 @@ export function AssistantReader(props: ResponseProps & { readonly onClose: () =>
           </Suspense>
         </ScrollView>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

@@ -31,6 +31,8 @@ vi.mock("react-native", () => ({
   Platform: mocks.platform,
   Text: (props: MockViewProps) => <span>{props.children}</span>,
   Keyboard: { dismiss: vi.fn() },
+  // MobileBotActionChip draws its hairline border with StyleSheet.hairlineWidth.
+  StyleSheet: { hairlineWidth: 0.5 },
   View: (props: MockViewProps) => (
     <div
       className={props.className}
@@ -278,12 +280,13 @@ describe("WorkspaceTabHeader", () => {
     expect(pill.classList.contains("shrink")).toBe(false);
   });
 
-  it("keeps the 44pt show-more face inside its full platform target", () => {
+  it("keeps the show-more chip's 36pt pill inside its full 44pt platform target", () => {
     const more = vi.fn();
     render(<MobileBotActionChip testID="more" label="Show more" onPress={more} />);
     const action = container.querySelector<HTMLButtonElement>('button[data-testid="more"]')!;
     expect([...action.classList]).toEqual(expect.arrayContaining(minimumTarget));
-    expect(action.firstElementChild?.classList.contains("min-h-[44px]")).toBe(true);
+    // Since #6181 the visible pill is 36pt with a hairline rim; the Pressable around it keeps the 44pt target.
+    expect(action.firstElementChild?.classList.contains("min-h-[36px]")).toBe(true);
     expect(action.firstElementChild?.classList.contains("rounded-full")).toBe(true);
     act(() => action.click());
     expect(more).toHaveBeenCalledOnce();

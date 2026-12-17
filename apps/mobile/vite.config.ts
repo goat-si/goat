@@ -191,6 +191,7 @@ const reactTests = [
   "src/features/goat-bot/GoatBotScreen.events.test.tsx",
   "src/features/goat-bot/GoatBotScreen.unread.test.tsx",
   "src/features/goat-bot/GoatBotScreen.memory.test.tsx",
+  "src/features/goat-bot/GoatBotScreen.readingColumn.test.tsx",
   "src/features/goat-bot/GoatBotTimelineRow.test.tsx",
   "src/features/goat-bot/GoatBotReplyCards.visual.test.tsx",
   "src/features/goat-bot/GoatBotMarkdown.visual.test.tsx",

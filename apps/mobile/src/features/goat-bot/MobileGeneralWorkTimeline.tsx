@@ -5,7 +5,8 @@ import { botTaskWait, type BotWorkTask } from "@goat2/client-runtime/goatBot";
 import { AuthOrchestrationOperateScope, type BotThreadRow, type ChannelUpdateTaskViewInput } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { lazy, Suspense, useState, useSyncExternalStore } from "react";
-import { Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useFormattingLocale, useSafeGT } from "../../i18n/safeGT";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useThreadShell } from "../../state/entities";
@@ -138,11 +139,14 @@ export function MobileGeneralWorkTimeline(props: {
         </Pressable>}
         <Text className="pt-4 text-sm text-foreground-muted">{copy.note}</Text>
       </ScrollView>
-      <Modal visible={!!step || (selected === "result" && !!result)} transparent animationType={reduceMotion ? "none" : "slide"} onRequestClose={close}>
+      <AdaptiveSheetContainer layout="window" visible={!!step || (selected === "result" && !!result)} transparent animationType={reduceMotion ? "none" : "slide"} onRequestClose={close}>
         <SafeAreaProvider style={{ flex: 1 }}>
-          <View className="flex-1 justify-end bg-backdrop">
-            <Pressable accessibilityLabel={copy.close} onPress={close} className="flex-1" />
-            <View className="max-h-[75%] rounded-t-3xl bg-screen px-5 pb-8 pt-3" accessibilityViewIsModal>
+          <View className="flex-1 bg-backdrop">
+            {/* Any tap outside the card closes it, on either side of a fold and beside a capped card. */}
+            <Pressable accessibilityLabel={copy.close} onPress={close} className="absolute inset-0" />
+            <AdaptiveOverlayFrame className="justify-end">
+            <View pointerEvents="none" className="flex-1" />
+            <View className="max-h-[75%] w-full max-w-[640px] self-center rounded-t-3xl bg-screen px-5 pb-8 pt-3" accessibilityViewIsModal>
               <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
                 <View className="h-1 w-9 self-center rounded-full bg-border" />
                 <View className="flex-row items-center justify-between gap-3">
@@ -157,9 +161,10 @@ export function MobileGeneralWorkTimeline(props: {
                 </ScrollView>
               </SafeAreaView>
             </View>
+            </AdaptiveOverlayFrame>
           </View>
         </SafeAreaProvider>
-      </Modal>
+      </AdaptiveSheetContainer>
     </View>
   );
 }

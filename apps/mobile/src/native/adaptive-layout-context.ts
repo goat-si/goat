@@ -1,6 +1,6 @@
 import { createContext, use, useLayoutEffect } from "react";
 
-import type { AdaptiveViewport, Rect } from "../lib/adaptive-viewport";
+import type { AdaptiveViewport, FoldWorkspaceBand, Rect } from "../lib/adaptive-viewport";
 
 /**
  * The adaptive layout's contexts and hooks, apart from the provider so that consumers (Live, the
@@ -9,6 +9,11 @@ import type { AdaptiveViewport, Rect } from "../lib/adaptive-viewport";
 export const AdaptiveViewportContext = createContext<AdaptiveViewport | null>(null);
 export const DetailFrameContext = createContext<Rect | null>(null);
 export const RegisterDetailFrameContext = createContext<((frame: Rect) => () => void) | null>(null);
+/**
+ * The half of a horizontal fold the Android workspace laid its content into, or null. A composer
+ * that sticks to the keyboard reads it so it only lifts by the keyboard reaching above that half.
+ */
+export const WorkspaceFoldBandContext = createContext<FoldWorkspaceBand | null>(null);
 
 /** The window's adaptive viewport, or null outside AdaptiveLayoutProvider (isolated tests). */
 export function useAdaptiveViewport(): AdaptiveViewport | null {

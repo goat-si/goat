@@ -171,8 +171,9 @@ class GoatFoldPostureTest {
     assertTrue(getBooleanField(view, "hasSensorReading"))
     assertTrue(getBooleanField(view, "bent"))
 
-    // Transitioning to FLAT clears bent = false and reports empty hinge.
-    setField(view, "fold", FakeFoldingFeature(state = FoldingFeature.State.FLAT))
+    // Unfolding flat (a single-screen crease, which Jetpack reports as not separating) clears bent
+    // and reports an empty hinge.
+    setField(view, "fold", FakeFoldingFeature(state = FoldingFeature.State.FLAT, isSeparating = false))
     callMethod(view, "report")
     assertFalse(getBooleanField(view, "bent"))
     val flatReported = getField(view, "reported") as Map<*, *>
@@ -375,6 +376,51 @@ class GoatFoldPostureTest {
       ),
     )
     assertTrue("A flat, non-separating fold reports no posture", emitted.last().isEmpty())
+
+    container.removeView(view)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun flatSeparatingVerticalFoldIsReportedWithoutTheAngleSensor() {
+    val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val activity = controller.get()
+    val sensorManager = activity.getSystemService(SensorManager::class.java)
+    val hingeSensor = ShadowSensor.newInstance(Sensor.TYPE_HINGE_ANGLE)
+    shadowOf(sensorManager).addSensor(hingeSensor)
+    val emitted = mutableListOf<Map<String, Any>>()
+    val (view, container) = attachedView(activity, emitted)
+    val density = activity.resources.displayMetrics.density
+    // Lying flat, not occluding, but the platform still splits the window in two at the fold.
+    val flatSeparating = FakeFoldingFeature(
+      bounds = Rect(1080, 0, 1080, 1800),
+      state = FoldingFeature.State.FLAT,
+      isSeparating = true,
+      occlusionType = FoldingFeature.OcclusionType.NONE,
+    )
+
+    view.applyDisplayFeatures(listOf(flatSeparating))
+
+    val event = emitted.last()
+    assertEquals(1080 / density, event["windowX"])
+    val feature = event["feature"] as Map<*, *>
+    assertEquals("vertical", feature["axis"])
+    assertEquals("flat", feature["state"])
+    assertEquals(true, feature["isSeparating"])
+    assertEquals("none", feature["occlusionType"])
+    // No angle is needed to know the window is split, so the sensor stays off, also after a restart.
+    assertFalse(shadowOf(sensorManager).hasListener(view))
+    assertFalse(GoatFoldPostureView.usesHingeSensor(flatSeparating))
+    controller.pause().stop()
+    controller.start().resume()
+    assertFalse(shadowOf(sensorManager).hasListener(view))
+    // A stray flat reading cannot clear it either.
+    view.onSensorChanged(fakeSensorEvent(hingeSensor, 180f))
+    assertTrue(emitted.last().isNotEmpty())
+
+    // The same crease reported as not separating is a plain flat screen: nothing to avoid.
+    view.applyDisplayFeatures(listOf(FakeFoldingFeature(bounds = Rect(1080, 0, 1080, 1800), state = FoldingFeature.State.FLAT, isSeparating = false)))
+    assertTrue(emitted.last().isEmpty())
 
     container.removeView(view)
     controller.pause().stop().destroy()

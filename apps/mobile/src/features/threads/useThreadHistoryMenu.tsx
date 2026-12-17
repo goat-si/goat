@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { createComputerUseHistoryCommand } from "@goat2/client-runtime/state/computer-use-history";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useCallback, useState } from "react";
-import { Modal, Platform, View } from "react-native";
+import { Platform, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { Button } from "../../components/ui/Button";
 import { Menu } from "../../components/ui/Menu";
@@ -31,8 +32,9 @@ export function useThreadHistoryMenu(environmentId: EnvironmentId, threadId: Thr
     select,
     dialog:
       opened === identity && canRead ? (
-        <Modal visible transparent animationType="fade" onRequestClose={close}>
-          <View className="flex-1 items-center justify-center bg-backdrop px-6">
+        <AdaptiveSheetContainer layout="window" visible transparent animationType="fade" onRequestClose={close}>
+          <View className="flex-1 bg-backdrop">
+            <AdaptiveOverlayFrame className="items-center justify-center px-6">
             <View className="w-full max-w-md gap-4 rounded-3xl bg-screen p-6">
               <AppText accessibilityRole="header" className="text-xl font-goat-semibold">
                 Input history
@@ -40,8 +42,9 @@ export function useThreadHistoryMenu(environmentId: EnvironmentId, threadId: Thr
               <ThreadComputerUseHistory environmentId={environmentId} threadId={threadId} />
               <Button label="Close" onPress={close} />
             </View>
+            </AdaptiveOverlayFrame>
           </View>
-        </Modal>
+        </AdaptiveSheetContainer>
       ) : null,
   };
 }

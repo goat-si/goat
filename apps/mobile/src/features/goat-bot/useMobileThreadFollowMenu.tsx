@@ -2,7 +2,8 @@ import { RegistryContext } from "@effect/atom-react";
 import { chooseThreadFollow, threadFollowSupported } from "@goat2/client-runtime/goatBot";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat2/contracts";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -90,19 +91,21 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
     select,
     dialog:
       available && picker ? (
-        <Modal
+        <AdaptiveSheetContainer
+          layout="window"
           visible
           transparent
           navigationBarTranslucent={Platform.OS !== "ios"}
           onRequestClose={() => choose(null)}
         >
-          <View className="flex-1 items-center justify-center bg-backdrop px-6">
+          <View className="flex-1 bg-backdrop">
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Cancel")}
               onPress={() => choose(null)}
               className="absolute inset-0"
             />
+            <AdaptiveOverlayFrame className="items-center justify-center px-6">
             <View className="max-h-[80%] w-full max-w-md gap-3 rounded-3xl border border-border bg-card p-5">
               <AppText accessibilityRole="header">{picker.title}</AppText>
               <ScrollView>
@@ -112,8 +115,9 @@ export function useMobileThreadFollowMenu(thread: ScopedThreadRef) {
               </ScrollView>
               <Button label={gt("Cancel")} onPress={() => choose(null)} />
             </View>
+            </AdaptiveOverlayFrame>
           </View>
-        </Modal>
+        </AdaptiveSheetContainer>
       ) : null,
   };
 }

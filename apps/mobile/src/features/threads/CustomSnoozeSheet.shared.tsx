@@ -9,13 +9,13 @@ import {
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
   TextInput,
   View,
 } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { AppText } from "../../components/ui/AppText";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 
@@ -30,9 +30,11 @@ export function CustomSnoozeSheet(props: {
   const [unit, setUnit] = useState<"minutes" | "hours" | "days">("hours");
   const [error, setError] = useState<string | null>(null);
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={props.onClose}>
+    <AdaptiveSheetContainer layout="window" visible transparent animationType="fade" onRequestClose={props.onClose}>
+      <View className="flex-1 bg-backdrop">
+      <AdaptiveOverlayFrame>
       <KeyboardAvoidingView
-        className="flex-1 items-center justify-center bg-backdrop px-6"
+        className="flex-1 items-center justify-center px-6"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
@@ -169,6 +171,8 @@ export function CustomSnoozeSheet(props: {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-    </Modal>
+      </AdaptiveOverlayFrame>
+      </View>
+    </AdaptiveSheetContainer>
   );
 }

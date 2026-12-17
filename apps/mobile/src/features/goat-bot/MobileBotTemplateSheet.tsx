@@ -3,7 +3,8 @@ import { offerBotTemplateDraft } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat2/contracts";
 import { GOAT_BOT_TEMPLATES } from "@goat2/client/goat-bot-names";
 import { useState } from "react";
-import { Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { uuidv4 } from "../../lib/uuid";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
@@ -58,7 +59,8 @@ export function MobileBotTemplateSheet(props: {
   };
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      className="flex-1 bg-screen"
       visible
       statusBarTranslucent
       navigationBarTranslucent
@@ -160,6 +162,6 @@ export function MobileBotTemplateSheet(props: {
           </Pressable>
         </ScrollView>
       </MobileSheetSafeArea>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

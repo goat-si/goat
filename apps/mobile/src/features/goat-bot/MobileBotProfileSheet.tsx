@@ -19,7 +19,6 @@ import type { MobileBotAvatarActions } from "./useMobileBotAvatarActions";
 import { goatBotAccent } from "@goat2/client-runtime/goatBot";
 import { uuidv4 } from "../../lib/uuid";
 import {
-  Modal,
   Pressable,
   ScrollView,
   Switch,
@@ -28,6 +27,7 @@ import {
   type TextInputInstance,
   View,
 } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 const INPUT = "rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground";
 
@@ -207,7 +207,8 @@ export function MobileBotProfileSheet(props: {
   };
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      className="flex-1 bg-screen"
       visible
       statusBarTranslucent
       navigationBarTranslucent
@@ -631,7 +632,7 @@ export function MobileBotProfileSheet(props: {
           </ScrollView>
         </View>
       </MobileSheetSafeArea>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

@@ -1,6 +1,7 @@
 import type { ChannelBotArtifact, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Image, Modal, Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { type ImagePreview, openBotLibraryFile } from "./openBotLibraryFile";
@@ -94,7 +95,9 @@ export function useBotFileOpener(
       }));
   };
   const viewer = (
-    <Modal
+    <AdaptiveSheetContainer
+      kind="document"
+      className="flex-1 bg-screen"
       visible={preview !== null}
       statusBarTranslucent
       navigationBarTranslucent
@@ -147,7 +150,7 @@ export function useBotFileOpener(
           ) : null}
         </View>
       </MobileSheetSafeArea>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
   return { open, opening, messages, viewer, covered: preview !== null };
 }

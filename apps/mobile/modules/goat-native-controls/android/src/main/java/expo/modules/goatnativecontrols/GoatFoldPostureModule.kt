@@ -196,6 +196,9 @@ class GoatFoldPostureView(
     if (feature.orientation == FoldingFeature.Orientation.HORIZONTAL) {
       return feature.isSeparating || feature.state == FoldingFeature.State.HALF_OPENED
     }
+    // A flat fold the platform still calls separating (two displays, or a crease the window spans
+    // as two areas) splits the window whatever the hinge angle says.
+    if (feature.state == FoldingFeature.State.FLAT && feature.isSeparating) return true
     // Without a hinge sensor (or before its first event), the platform's half-opened posture is the closest signal.
     return if (hingeSensor != null && hasSensorReading) {
       bent
@@ -252,9 +255,13 @@ class GoatFoldPostureView(
         ?: folds.firstOrNull { it.state == FoldingFeature.State.HALF_OPENED }
         ?: folds.firstOrNull()
 
-    /** The angle sensor only refines a vertical crease; a FULL gap or a horizontal fold needs no angle. */
+    /**
+     * The angle sensor only refines a vertical crease; a FULL gap, a flat separating fold or a
+     * horizontal fold needs no angle.
+     */
     fun usesHingeSensor(feature: FoldingFeature): Boolean =
       feature.orientation == FoldingFeature.Orientation.VERTICAL &&
-        feature.occlusionType != FoldingFeature.OcclusionType.FULL
+        feature.occlusionType != FoldingFeature.OcclusionType.FULL &&
+        !(feature.state == FoldingFeature.State.FLAT && feature.isSeparating)
   }
 }

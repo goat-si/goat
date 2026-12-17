@@ -1,4 +1,5 @@
 import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useFullScreenModalLayout } from "../../components/ui/useFullScreenModalLayout";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -155,6 +156,8 @@ function Goat2LiveViewScreen({
   const focused = useIsFocused();
   const foreground = useAppForeground();
   const live = focused && foreground;
+  // Landscape tablets and spanned folds: side safe areas, one side of the fold, a centered control dock.
+  const modalLayout = useFullScreenModalLayout(12);
 
   const canRead = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
   const readDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationReadScope);
@@ -521,7 +524,7 @@ function Goat2LiveViewScreen({
       testID="goat2-live-view-screen"
       behavior="padding"
       className="flex-1 bg-sheet"
-      style={{ paddingBottom: insets.bottom }}
+      style={{ paddingBottom: insets.bottom, paddingLeft: modalLayout.paddingLeft, paddingRight: modalLayout.paddingRight }}
     >
       <AppBar
         title={screenTitle}
@@ -631,7 +634,11 @@ function Goat2LiveViewScreen({
         )}
       </View>
 
-      <View className="gap-2 border-t border-border bg-card px-3 py-2.5">
+      <View
+        testID="goat2-live-view-controls"
+        className="gap-2 border-t border-border bg-card py-2.5"
+        style={{ paddingHorizontal: modalLayout.dockPaddingHorizontal }}
+      >
         {showAddressBar ? (
           <LiveViewAddressBar
             key={`${environmentId}:${threadId}:${activeTabId ?? ""}`}
@@ -842,9 +849,13 @@ function BrowserPreviewScreen({
     setSelectedTabId(next);
   };
   const live = (focused && foreground) || pictureInPicture.active;
+  const modalLayout = useFullScreenModalLayout(8);
 
   return (
-    <View className="flex-1 bg-sheet" style={{ paddingBottom: insets.bottom }}>
+    <View
+      className="flex-1 bg-sheet"
+      style={{ paddingBottom: insets.bottom, paddingLeft: modalLayout.paddingLeft, paddingRight: modalLayout.paddingRight }}
+    >
       <AppBar
         title={tab ? browserTabTitle(tab) : gt("Browser")}
         sidebar={false}
@@ -905,6 +916,7 @@ function BrowserPreviewScreen({
             ready={streaming && canControl}
             onCommand={(input) => streamRef.current?.command(input)}
             onPaste={() => streamRef.current?.paste()}
+            paddingHorizontal={modalLayout.dockPaddingHorizontal}
           />
           {live ? (
             <PreviewStreamWebView

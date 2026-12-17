@@ -7,7 +7,8 @@ import type { Goat2HistorySearchClient } from "../../connection/goat2RuntimeBrid
 import { LegendList } from "@legendapp/list/react-native";
 import * as Effect from "effect/Effect";
 import { memo, useEffect, useRef, useState } from "react";
-import { Modal, Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Chip } from "../../components/ui/Chip";
@@ -125,7 +126,7 @@ export function HistorySearchSheet(props: {
   // Recycled containers re-render a row only when its data or extraData changes.
   const listExtraData = { openHit, showTitle };
   return (
-    <Modal visible animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
+    <AdaptiveSheetContainer kind="document" className="flex-1 bg-sheet" visible animationType="slide" presentationStyle="pageSheet" onRequestClose={props.onClose}>
       <View testID="history-search-sheet" className="flex-1 gap-3 bg-sheet px-4 pt-4">
         <View className="flex-row items-center justify-between">
           <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">
@@ -198,6 +199,6 @@ export function HistorySearchSheet(props: {
           )}
         />
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

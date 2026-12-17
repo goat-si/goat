@@ -144,7 +144,7 @@ describe("Android <-> iOS UI & Live Behavior Parity", () => {
 
     it.each(modalFiles)("sets both statusBarTranslucent and navigationBarTranslucent on every <Modal> in %s", (relPath) => {
       const source = readSrc(relPath);
-      const modals = [...source.matchAll(/<Modal\b[\s\S]*?>/g)];
+      const modals = [...source.matchAll(/<(?:Modal|AdaptiveSheetContainer)\b[\s\S]*?>/g)];
       expect(modals.length).toBeGreaterThan(0);
       for (const match of modals) {
         expect(match[0]).toContain("statusBarTranslucent");

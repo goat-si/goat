@@ -1,7 +1,8 @@
 import type { BotPackageExportResult, BotProfile } from "@goat2/contracts";
 import { botPackageFileName } from "@goat2/contracts";
 import { useState } from "react";
-import { Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { shareGeneratedAttachment } from "../../lib/attachmentDownload";
@@ -41,7 +42,8 @@ export function MobileBotPackageSheet({
   };
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      className="flex-1 bg-screen"
       visible
       statusBarTranslucent
       navigationBarTranslucent
@@ -111,6 +113,6 @@ export function MobileBotPackageSheet({
         </View>
         </View>
       </MobileSheetSafeArea>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

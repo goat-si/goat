@@ -65,6 +65,8 @@ function DockButton(props: {
  * filled in ink, because ending a call loses nothing and needs no danger hue.
  */
 export function LiveDock(props: {
+  /** A short panel above the keyboard: only the controls (the call sheet's header shows the status). */
+  readonly compact?: boolean;
   readonly glyph: LiveGlyphName;
   readonly label: string;
   readonly hint?: string;
@@ -80,8 +82,8 @@ export function LiveDock(props: {
   const gt = useSafeGT();
   const elapsed = useLiveElapsed(props.startedAtMs);
   return (
-    <View className="gap-3 border-t border-border-subtle px-4 pt-3">
-      <View className="min-h-6 flex-row items-center justify-center gap-2">
+    <View className={props.compact ? "border-t border-border-subtle px-4 pt-2" : "gap-3 border-t border-border-subtle px-4 pt-3"}>
+      {props.compact ? null : <View className="min-h-6 flex-row items-center justify-center gap-2">
         {props.needsYou ? <View className="size-1.5 rounded-full bg-attention" /> : null}
         <LiveGlyph name={props.glyph} size={16} />
         <Text
@@ -99,8 +101,8 @@ export function LiveDock(props: {
             {"· " + elapsed}
           </Text>
         ) : null}
-      </View>
-      {props.hint ? (
+      </View>}
+      {props.hint && !props.compact ? (
         <Text className="text-center text-xs text-foreground-muted">{props.hint}</Text>
       ) : null}
       <View className="flex-row items-start justify-evenly">

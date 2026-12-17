@@ -1,11 +1,16 @@
 import type { LiveActivity, LiveTimelineItem } from "@goat2/client/live-transcript";
 import { useState } from "react";
-import { Pressable, Text, useWindowDimensions, View } from "react-native";
+import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { runOnJS, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSafeGT } from "../../i18n/safeGT";
-import { deriveLiveSheetPresentation } from "../../lib/adaptive-viewport";
+import {
+  deriveLiveSheetPresentation,
+  LIVE_PANEL_CONTROLS_MIN_HEIGHT,
+  LIVE_PANEL_STATIC_SCROLL_HEIGHT,
+} from "../../lib/adaptive-viewport";
 import { useAdaptiveViewport, useWindowDetailFrame } from "../../native/adaptive-layout-context";
 import type { LiveErrorCause, LiveTarget } from "../../state/liveCall";
 import { liveNow } from "../../state/liveTimeline";
@@ -134,8 +139,15 @@ export function LiveCallSheet(props: {
   const { height } = useWindowDimensions();
   const viewport = useAdaptiveViewport();
   const detail = useWindowDetailFrame();
-  const presentation = viewport ? deriveLiveSheetPresentation({ viewport, detail }) : null;
+  // The panel ends above a soft keyboard (typing in the thread beside it) so its dock stays reachable.
+  const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
+  const presentation = viewport ? deriveLiveSheetPresentation({ viewport, detail, keyboardHeight }) : null;
   const panel = presentation?.kind === "panel" ? presentation : null;
+  // A short window with the keyboard up: the header and the controls keep the room, the words wait.
+  const tight = panel !== null && panel.height < LIVE_PANEL_CONTROLS_MIN_HEIGHT;
+  // The consent, error and ended steps put their words and (possibly wrapped) actions in a scroll
+  // whenever a panel is short enough to clip them, not only below the call controls' minimum.
+  const scrolls = tight || (panel !== null && props.mode !== "call" && panel.height < LIVE_PANEL_STATIC_SCROLL_HEIGHT);
   const { mode, target, items } = props;
   const [preview, setPreview] = useState<LiveTarget | null>(null);
   const error = useErrorCopy(props.errorCause);
@@ -180,6 +192,74 @@ export function LiveCallSheet(props: {
       }
     />
   );
+  const disclosure = (
+    <Text
+      lineBreakStrategyIOS="hangul-word"
+      style={{ textAlign: "left" }}
+      className="text-base leading-6 text-foreground-muted"
+    >
+      {target.botId
+        ? gt(
+            "Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.",
+          )
+        : gt(
+            "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages.",
+          )}
+    </Text>
+  );
+  const dock = (
+    <LiveDock
+      compact={tight}
+      glyph={props.status.glyph}
+      label={props.status.label}
+      hint={props.state === "muted" ? gt("Turn the mic on to talk.") : undefined}
+      needsYou={props.needsYou}
+      startedAtMs={props.startedAtMs}
+      muted={props.muted}
+      canStop={props.state === "speaking"}
+      onMute={props.onMute}
+      onStop={props.onStop}
+      onType={props.onType}
+      onEnd={props.onEnd}
+    />
+  );
+  const staticDock = (
+    <View className="gap-3 border-t border-border-subtle px-4 pt-3">
+      {mode === "error" ? (
+        <View className="flex-row items-center justify-center gap-2 px-2">
+          <LiveGlyph name="alert" size={18} tone="--color-danger-foreground" />
+          <Text accessibilityRole="alert" className="shrink text-[15px] text-danger-foreground">
+            {error.message}
+          </Text>
+        </View>
+      ) : mode === "ended" ? (
+        <Text className="text-center text-[15px] text-foreground-muted">
+          {gt("Call ended · {elapsed}", {
+            elapsed: formatLiveElapsed((props.endedAtMs ?? 0) - (props.startedAtMs ?? 0)),
+          })}
+        </Text>
+      ) : null}
+      <View className="flex-row flex-wrap items-center justify-center gap-3">
+        {mode === "consent" ? (
+          <Action primary label={gt("Start call")} onPress={props.onStart} />
+        ) : mode === "ended" ? (
+          <Action primary label={gt("Call again")} onPress={props.onStart} />
+        ) : error.recovery === "settings" ? (
+          <>
+            <Action primary label={gt("Open Settings")} onPress={props.onOpenSettings} />
+            <Action label={gt("Try again")} onPress={props.onStart} />
+          </>
+        ) : error.recovery === "close" ? null : (
+          <Action
+            primary
+            label={error.recovery === "reconnect" ? gt("Reconnect") : gt("Try again")}
+            onPress={props.onStart}
+          />
+        )}
+        <Action label={gt("Close")} onPress={props.onClose} />
+      </View>
+    </View>
+  );
   return (
     <View
       testID={panel ? "live-call-panel" : "live-call-sheet"}
@@ -192,7 +272,7 @@ export function LiveCallSheet(props: {
       onAccessibilityEscape={mode === "ended" ? props.onClose : collapse}
       style={
         panel
-          ? { left: panel.x, top: panel.y, width: panel.width, height: panel.height, paddingTop: 4, paddingBottom: 12 }
+          ? { left: panel.x, top: panel.y, width: panel.width, height: panel.height, paddingTop: 4, paddingBottom: tight ? 4 : 12 }
           : {
               paddingTop: insets.top,
               paddingBottom: insets.bottom + 12,
@@ -212,7 +292,11 @@ export function LiveCallSheet(props: {
             <Text numberOfLines={1} className="text-base font-goat-medium text-foreground">
               {target.title}
             </Text>
-            {second ? (
+            {tight && mode === "call" ? (
+              <Text accessibilityLiveRegion="polite" numberOfLines={1} className="text-xs text-foreground-muted">
+                {props.status.label}
+              </Text>
+            ) : second ? (
               <Text numberOfLines={1} className="text-xs text-foreground-muted">
                 {second}
               </Text>
@@ -229,79 +313,30 @@ export function LiveCallSheet(props: {
           )}
         </View>
       </GestureDetector>
-      {mode === "consent" ? (
+      {scrolls ? (
+        // Above a keyboard in a short window: the disclosure, the words and every action stay
+        // reachable by scrolling instead of being clipped by the panel. Taps reach the controls
+        // while the keyboard stays up (one tap mutes or ends the call).
+        <ScrollView
+          testID="live-call-tight-scroll"
+          className="flex-1"
+          keyboardShouldPersistTaps="handled"
+          contentContainerClassName="grow justify-end gap-3 pt-1"
+        >
+          {mode === "consent" ? <View className="px-6">{disclosure}</View> : null}
+          {mode === "call" ? dock : staticDock}
+        </ScrollView>
+      ) : mode === "consent" ? (
         <View className="flex-1 items-center justify-center gap-5 px-6">
           {compact ? null : (
             <LivePresenceOrb size={96} state="consent" level={props.level} animate={false} />
           )}
-          <Text
-            lineBreakStrategyIOS="hangul-word"
-            style={{ textAlign: "left" }}
-            className="text-base leading-6 text-foreground-muted"
-          >
-            {target.botId
-              ? gt(
-                  "Live voice shares recent chat context with the voice provider. Your speech may be sent directly to this chat.",
-                )
-              : gt(
-                  "On this computer, voice follows the thread you open. Recent messages go to the voice provider. Speech can be sent as chat messages.",
-                )}
-          </Text>
+          {disclosure}
         </View>
       ) : (
         transcript
       )}
-      {mode === "call" ? (
-        <LiveDock
-          glyph={props.status.glyph}
-          label={props.status.label}
-          hint={props.state === "muted" ? gt("Turn the mic on to talk.") : undefined}
-          needsYou={props.needsYou}
-          startedAtMs={props.startedAtMs}
-          muted={props.muted}
-          canStop={props.state === "speaking"}
-          onMute={props.onMute}
-          onStop={props.onStop}
-          onType={props.onType}
-          onEnd={props.onEnd}
-        />
-      ) : (
-        <View className="gap-3 border-t border-border-subtle px-4 pt-3">
-          {mode === "error" ? (
-            <View className="flex-row items-center justify-center gap-2 px-2">
-              <LiveGlyph name="alert" size={18} tone="--color-danger-foreground" />
-              <Text accessibilityRole="alert" className="shrink text-[15px] text-danger-foreground">
-                {error.message}
-              </Text>
-            </View>
-          ) : mode === "ended" ? (
-            <Text className="text-center text-[15px] text-foreground-muted">
-              {gt("Call ended · {elapsed}", {
-                elapsed: formatLiveElapsed((props.endedAtMs ?? 0) - (props.startedAtMs ?? 0)),
-              })}
-            </Text>
-          ) : null}
-          <View className="flex-row flex-wrap items-center justify-center gap-3">
-            {mode === "consent" ? (
-              <Action primary label={gt("Start call")} onPress={props.onStart} />
-            ) : mode === "ended" ? (
-              <Action primary label={gt("Call again")} onPress={props.onStart} />
-            ) : error.recovery === "settings" ? (
-              <>
-                <Action primary label={gt("Open Settings")} onPress={props.onOpenSettings} />
-                <Action label={gt("Try again")} onPress={props.onStart} />
-              </>
-            ) : error.recovery === "close" ? null : (
-              <Action
-                primary
-                label={error.recovery === "reconnect" ? gt("Reconnect") : gt("Try again")}
-                onPress={props.onStart}
-              />
-            )}
-            <Action label={gt("Close")} onPress={props.onClose} />
-          </View>
-        </View>
-      )}
+      {scrolls ? null : mode === "call" ? dock : staticDock}
       {preview ? (
         <LiveThreadPreviewSheet
           target={preview}

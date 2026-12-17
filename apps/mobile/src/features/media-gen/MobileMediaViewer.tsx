@@ -3,7 +3,8 @@ import type { MediaLibraryItem } from "@goat2/client";
 import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
 import { useEffect, useRef, useState, type ComponentRef } from "react";
-import { Alert, Modal, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { Alert, Pressable, ScrollView, View, useWindowDimensions } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Extrapolation,
@@ -377,7 +378,8 @@ export function MobileMediaViewer(props: {
       : current?.aspectRatio;
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       visible
       transparent
       animationType="none"
@@ -543,6 +545,6 @@ export function MobileMediaViewer(props: {
           ) : null}
         </View>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

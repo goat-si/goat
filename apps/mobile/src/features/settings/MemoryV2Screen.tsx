@@ -2,7 +2,8 @@ import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueu
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState, type ComponentProps } from "react";
-import { AccessibilityInfo, Modal, Platform, Pressable, View } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
@@ -1554,21 +1555,23 @@ function MemoryV2ConnectedScreen({
       </View>
 
       {forgetTarget ? (
-        <Modal
+        <AdaptiveSheetContainer
+          layout="window"
           visible
           transparent
           navigationBarTranslucent={Platform.OS !== "ios"}
           animationType="none"
           onRequestClose={() => setForgetTarget(null)}
         >
-          <View className="flex-1 justify-center bg-backdrop p-6" accessibilityViewIsModal>
+          <View className="flex-1 bg-backdrop" accessibilityViewIsModal>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt("Cancel")}
               onPress={() => setForgetTarget(null)}
               className="absolute inset-0"
             />
-            <View className="gap-3 rounded-2xl border border-border bg-grouped-card p-5">
+            <AdaptiveOverlayFrame className="justify-center p-6">
+            <View className="w-full max-w-[560px] gap-3 self-center rounded-2xl border border-border bg-grouped-card p-5">
               <Text textRole="headline" className="font-goat-semibold text-foreground">{gt("Permanently forget this memory file?")}</Text>
               <Text textRole="footnote" className="text-foreground-muted">
                 {gt("Removes the file, scrubs its history versions, clears it from search, and prevents it from returning.")}
@@ -1587,8 +1590,9 @@ function MemoryV2ConnectedScreen({
               <SettingsActionRow icon="xmark" label={gt("Cancel")} onPress={() => setForgetTarget(null)} />
               <SettingsActionRow icon="exclamationmark.triangle" label={gt("Permanent Forget")} tone="danger" onPress={() => { void handlePermanentForget(forgetTarget); }} />
             </View>
+            </AdaptiveOverlayFrame>
           </View>
-        </Modal>
+        </AdaptiveSheetContainer>
       ) : null}
     </ScreenScrollView>
     {undoToast ? (

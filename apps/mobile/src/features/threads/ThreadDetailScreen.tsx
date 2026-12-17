@@ -1,6 +1,8 @@
 import { threadStatusLines } from "./thread-status-lines";
 import { isRemoteMachineThread } from "../fleet/threadMachine";
 import { USER_INPUT_TOGGLE_TIMING } from "./threadDetailMotion";
+import { foldBandKeyboardOffset } from "../../lib/adaptive-viewport";
+import { WorkspaceFoldBandContext } from "../../native/adaptive-layout-context";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { CloudTaskStatus } from "./CloudTaskStatus";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -465,7 +467,9 @@ function ThreadDetailBody(
       ? alignedBottomInset - THREAD_COMPOSER_BOTTOM_GUTTER
       : Math.max(bottomSafeArea, 12)) - (hasSidebarTabBar ? 3 : 0),
   );
-  const composerKeyboardOffset = composerBottomInset;
+  // Inside the upper half of a tabletop fold the composer only lifts by the keyboard above that half.
+  const foldGap = useContext(WorkspaceFoldBandContext)?.paddingBottom ?? 0;
+  const composerKeyboardOffset = foldBandKeyboardOffset({ bottomInset: composerBottomInset, foldGap, keyboardHeight: liveKeyboardHeight });
   const contentPresentationKind = props.contentPresentation.kind;
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
@@ -1009,7 +1013,8 @@ function ThreadDetailBody(
     setScreenHeight(event.nativeEvent.layout.height);
   }, []);
   const screenAreaHeight = screenHeight ?? windowHeight;
-  const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - liveKeyboardHeight;
+  // In a tabletop band only the keyboard reaching above that half takes room from the screen.
+  const draftViewportHeight = screenAreaHeight - navigationHeaderHeight - Math.max(0, liveKeyboardHeight - foldGap);
   // The question card reads the keyboard frame on the UI thread, in the same frame the sticky
   // view translates, so it gets the full height while the keyboard is closed and never crosses
   // the header while the keyboard moves.
@@ -1024,7 +1029,7 @@ function ThreadDetailBody(
   const pendingUserInputMaxHeight = useDerivedValue(() =>
     derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
-      keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
+      keyboardHeight: keyboardStickyEnabled ? Math.max(0, -keyboardTranslation.value - foldGap) : 0,
       navigationHeaderHeight,
       composerOverlapHeight: composerBottomInset,
     }),
@@ -1032,7 +1037,7 @@ function ThreadDetailBody(
   const approvalHeightStyle = useAnimatedStyle(() => ({
     maxHeight: derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
-      keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
+      keyboardHeight: keyboardStickyEnabled ? Math.max(0, -keyboardTranslation.value - foldGap) : 0,
       navigationHeaderHeight,
       composerOverlapHeight: composerHeightBesidePending ?? composerOverlapHeight,
     }),

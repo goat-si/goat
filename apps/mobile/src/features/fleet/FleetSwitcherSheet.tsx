@@ -2,7 +2,8 @@ import { TransitionRows } from "../../components/ui/TransitionRows";
 import type { EnvironmentId } from "@goat2/contracts";
 import { LegendList } from "@legendapp/list/react-native";
 import { useDeferredValue, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -322,7 +323,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
       className={cn(
         "bg-sheet-solid",
         Platform.OS !== "ios"
-          ? "h-[88%] max-h-[88%] overflow-hidden rounded-t-[28px] border-t border-border"
+          ? "h-[88%] max-h-[88%] w-full max-w-[640px] self-center overflow-hidden rounded-t-[28px] border-t border-border"
           : "flex-1",
       )}
       style={{ paddingBottom: Math.max(insets.bottom, 16) }}
@@ -521,7 +522,9 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
   );
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout={Platform.OS === "ios" ? "column" : "window"}
+      className="flex-1 bg-sheet-solid"
       visible={props.open}
       transparent={Platform.OS !== "ios"}
       statusBarTranslucent={Platform.OS !== "ios"}
@@ -534,7 +537,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
       {Platform.OS === "ios" ? (
         <View className="flex-1 bg-sheet-solid">{sheetContent}</View>
       ) : (
-        <KeyboardAvoidingView behavior="padding" className="relative flex-1 justify-end bg-backdrop">
+        <View className="flex-1 bg-backdrop">
           <Pressable
             testID="fleet-switcher-backdrop"
             accessibilityRole="button"
@@ -542,9 +545,14 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
             onPress={handleClose}
             className="absolute inset-0"
           />
-          {sheetContent}
-        </KeyboardAvoidingView>
+          {/* On a tablet the card stays a centered bottom sheet; on a spanned fold, on one side of it. */}
+          <AdaptiveOverlayFrame>
+            <KeyboardAvoidingView behavior="padding" pointerEvents="box-none" className="flex-1 justify-end">
+              {sheetContent}
+            </KeyboardAvoidingView>
+          </AdaptiveOverlayFrame>
+        </View>
       )}
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

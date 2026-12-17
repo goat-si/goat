@@ -2,6 +2,8 @@ import { hiddenGoatBotThreadKeysAtom } from "../threads/goatBotThreadVisibility"
 import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
 import { useAtomValue } from "@effect/atom-react";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { commandPaletteSideInsets, deriveOverlaySpan } from "../../lib/adaptive-viewport";
+import { useAdaptiveViewport } from "../../native/adaptive-layout-context";
 import { useSafeGT } from "../../i18n/safeGT";
 import { environmentServerConfigsAtom } from "../../state/server";
 import type { EnvironmentId } from "@goat2/contracts";
@@ -27,7 +29,6 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   Text as NativeText,
@@ -36,6 +37,7 @@ import {
   View,
   type TextInputInstance,
 } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 
@@ -284,8 +286,13 @@ export function CommandPalette(props: {
   const listRef = useRef<LegendListRef>(null);
   const { width, height } = useWindowDimensions();
   // The palette floats above every column, so it keeps itself inside the window's side insets
-  // and to one side of a book fold.
-  const bounds = deriveBottomControlInsets(useNativeLayoutMetrics());
+  // and to one side of a book fold (UIKit's division, or Android's separating fold).
+  const bounds = commandPaletteSideInsets({
+    platform: Platform.OS,
+    native: deriveBottomControlInsets(useNativeLayoutMetrics()),
+    span: deriveOverlaySpan(useAdaptiveViewport(), width),
+    width,
+  });
   const searchEnvironmentIds = useMemo(
     () =>
       environments
@@ -685,7 +692,8 @@ export function CommandPalette(props: {
   };
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       visible={visible}
       transparent
       animationType="fade"
@@ -718,7 +726,7 @@ export function CommandPalette(props: {
               tintColorClassName="accent-sheet/20"
               fallbackColor={themeVariables["--color-sheet"]}
               style={{
-                width: Math.min(600, width - 32 - bounds.left - bounds.right),
+                width: Math.max(0, Math.min(600, width - 32 - bounds.left - bounds.right)),
                 height: Math.min(520, height - 80),
                 borderRadius: 20,
               }}
@@ -818,6 +826,6 @@ export function CommandPalette(props: {
           </KeyboardAvoidingView>
         </GoatKeyboardCommands>
       </GestureHandlerRootView>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

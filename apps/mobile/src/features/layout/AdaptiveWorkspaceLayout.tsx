@@ -70,10 +70,11 @@ import { NativeWorkspaceModeContext, NativeWorkspaceInspectorContext } from "../
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
 import {
   deriveDetailFrame,
+  deriveFoldWorkspaceBand,
   deriveHingeSafeContentPlacement,
   verticalHingeOf,
 } from "../../lib/adaptive-viewport";
-import { useAdaptiveViewport, useRegisterDetailFrame } from "../../native/adaptive-layout-context";
+import { useAdaptiveViewport, useRegisterDetailFrame, WorkspaceFoldBandContext } from "../../native/adaptive-layout-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
 import { openSettings } from "../settings/settings-navigation";
 import { rootStackState } from "../../lib/root-stack-reset";
@@ -570,6 +571,8 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
       ? deriveDetailFrame({
           viewport: rootViewport,
           sidebarVisible: panes.primarySidebarVisible && !workspacePage,
+          // Settings, Inbox and Library keep the Android rail without a list.
+          railVisible: navigationRailWidth > 0,
           inspectorWidth: inspectorColumnTargetWidth,
         })
       : null,
@@ -684,6 +687,8 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
   const viewport = useAdaptiveViewport();
   const separatingVerticalFold =
     Platform.OS === "android" && viewport?.axis === "vertical" && viewport.separating ? viewport.hingeBounds : null;
+  // A tabletop fold keeps the whole workspace in one half; the detail's safe area shrinks to that half.
+  const foldBand = Platform.OS === "android" && viewport ? deriveFoldWorkspaceBand(viewport) : null;
   const legacyHinge = viewport && separatingVerticalFold ? verticalHingeOf(viewport) : null;
   const hingeX = legacyHinge?.x;
   const hingeWidth = legacyHinge?.width;
@@ -701,6 +706,7 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
     revealPrimarySidebar, handleStartNewTask, handleOpenSettings, handleSelectThreadRoute,
   } = core;
   if (railOverlay && !(shouldRenderNavigationRail && navigationRailWidth > 0)) setRailOverlay(false);
+  const bandInsets = foldBand ? { ...safeAreaInsets, top: foldBand.safeTop, bottom: foldBand.safeBottom } : null;
 
   const shouldRenderPrimarySidebar = layout.usesSplitView;
   const activeThread = shouldRenderPrimarySidebar ? parseActiveThreadPath(props.pathname) : null;
@@ -842,6 +848,7 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
       <View
         testID="adaptive-workspace-layout"
         className={Platform.OS === "android" ? "flex-1 flex-row bg-header" : "flex-1 flex-row"}
+        style={foldBand ? { paddingTop: foldBand.paddingTop, paddingBottom: foldBand.paddingBottom } : undefined}
       >
         {shouldRenderNavigationRail ? <Animated.View className="shrink self-stretch" style={railAnimatedStyle} /> : null}
         {shouldRenderPrimarySidebar && layout.listPaneWidth !== null ? (
@@ -851,7 +858,7 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
             collapsable={false}
             importantForAccessibility={panes.primarySidebarVisible ? "auto" : "no-hide-descendants"}
             pointerEvents={panes.primarySidebarVisible ? "auto" : "none"}
-            style={[workspacePage ? { position: "absolute", top: 0, bottom: 0, left: 0 } : null, sidebarAnimatedStyle]}
+            style={[workspacePage ? { position: "absolute", top: foldBand?.paddingTop ?? 0, bottom: foldBand?.paddingBottom ?? 0, left: 0 } : null, sidebarAnimatedStyle]}
           >
             <Animated.View className="flex-1" style={listPaneAnimatedStyle}>
               <RenderErrorBoundary
@@ -915,8 +922,8 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
           >
             <WorkspaceContentWidthContext value={layout.usesSplitView && Platform.OS !== "android" ? renderedContentWidth : null}>
               <WorkspaceSettledContentWidthContext value={Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null}>
-                <SafeAreaInsetsContext value={safeAreaInsets}>
-                  <View className="flex-1">{children}</View>
+                <SafeAreaInsetsContext value={bandInsets ?? safeAreaInsets}>
+                  <WorkspaceFoldBandContext value={foldBand}><View className="flex-1">{children}</View></WorkspaceFoldBandContext>
                 </SafeAreaInsetsContext>
                 {compactAndroidSettings ? (
                   <WorkspaceMuseDock onNewTask={handleStartNewTask} />
@@ -940,7 +947,10 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
         {shouldRenderNavigationRail && navigationRailWidth > 0 ? (
           <View
             className="absolute inset-y-0 left-0 overflow-hidden"
-            style={railOverlay ? { right: 0 } : { right: viewportWidth - navigationRailWidth, maxWidth: navigationRailWidth }}
+            style={[
+              railOverlay ? { right: 0 } : { right: viewportWidth - navigationRailWidth, maxWidth: navigationRailWidth },
+              foldBand ? { top: foldBand.paddingTop, bottom: foldBand.paddingBottom } : null,
+            ]}
           >
             <AndroidWorkspaceNavigation
               onNewThread={handleStartNewTask}
@@ -963,7 +973,7 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
       contentTargetWidth, contentAnchor.end, contentAnchoredEnd, androidNavigatorLimit, renderedContentWidth, safeAreaInsets,
       compactAndroidSettings, workspaceInspector, inspectorPathname, renderedInspectorWidth,
       setAuxiliaryPaneWidth, handleWorkspaceInspectorClosed, shouldObserveSplitKeyboard, setSoftKeyboardVisible,
-      navigationRailWidth, railOverlay, viewportWidth, compactAndroidRail,
+      navigationRailWidth, railOverlay, viewportWidth, compactAndroidRail, foldBand, bandInsets,
     ],
   );
   return (

@@ -1,6 +1,7 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { useEffect, useState } from "react";
-import { Modal, Platform, Pressable, StyleSheet, View } from "react-native";
+import { Platform, Pressable, StyleSheet, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -182,7 +183,8 @@ function OpenAccountMenuPopover(props: {
   };
 
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       transparent
       visible
       animationType="fade"
@@ -319,6 +321,6 @@ function OpenAccountMenuPopover(props: {
           </View>
         </View>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

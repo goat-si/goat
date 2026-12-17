@@ -19,6 +19,7 @@ export function BrowserAddressBar({
   streaming,
   onCommand,
   onPaste,
+  paddingHorizontal,
 }: {
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
@@ -26,6 +27,8 @@ export function BrowserAddressBar({
   readonly streaming: boolean;
   readonly onCommand: PreviewStreamRef["command"];
   readonly onPaste: () => void;
+  /** Wider on a tablet, so the row keeps a centered readable width instead of spanning the window. */
+  readonly paddingHorizontal?: number;
 }) {
   const gt = useSafeGT();
   const url = browserTabUrl(tab);
@@ -45,7 +48,11 @@ export function BrowserAddressBar({
     }
   };
   return (
-    <View className="flex-row items-center gap-1 px-2 pb-2">
+    <View
+      testID="browser-address-bar"
+      className="flex-row items-center gap-1 px-2 pb-2"
+      style={paddingHorizontal === undefined ? undefined : { paddingHorizontal }}
+    >
       <ControlPill
         icon="chevron.left"
         accessibilityLabel={gt("Back")}

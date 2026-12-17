@@ -293,7 +293,8 @@ describe("window-level overlays", () => {
       nativeMetrics: iosMetrics(1366, 1024, "regular", { top: 24, bottom: 20, left: 0, right: 0 }),
     });
     const panel = deriveLiveSheetPresentation({ viewport: pad, detail: deriveDetailFrame({ viewport: pad, sidebarVisible: true }) });
-    expect(panel).toEqual({ kind: "panel", x: 934, y: 36, width: 420, height: 956 });
+    // Below the status bar and the detail's top bar (PR 2), down to the bottom safe area.
+    expect(panel).toEqual({ kind: "panel", x: 934, y: 100, width: 420, height: 892 });
 
     const duo = android(1114, 720, fold({ x: 540, y: 0, width: 34, height: 720 }, "vertical", { occlusion: "full" }));
     const duoPanel = deriveLiveSheetPresentation({ viewport: duo, detail: deriveDetailFrame({ viewport: duo, sidebarVisible: false }) });
@@ -362,7 +363,8 @@ describe("review round 1: folds always win over the tablet gate", () => {
       right: 0,
     });
     const live = deriveLiveSheetPresentation({ viewport: tabletop, detail: deriveDetailFrame({ viewport: tabletop, sidebarVisible: true }) });
-    expect(live).toEqual({ kind: "panel", x: 358, y: 24, width: 483, height: 358 - FOLD_TOUCH_CLEARANCE - 24 });
+    // It leaves the detail's top bar (PR 2) since the controls still fit below it.
+    expect(live).toEqual({ kind: "panel", x: 358, y: 24 + 64, width: 483, height: 358 - FOLD_TOUCH_CLEARANCE - 24 - 64 });
   });
 
   it("places a window-wide sheet column inside one side of a spanned gap", () => {

@@ -12,7 +12,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Animated, Modal, Pressable, useWindowDimensions, View } from "react-native";
+import { Animated, Pressable, useWindowDimensions, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { threadDragGapOffset } from "./threadDragGap";
@@ -445,7 +446,8 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
       (!targetRow.thread || destination?.placement === "after" ? targetRow.height : 0)
     : sourceRow?.offset;
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      className="flex-1 bg-screen"
       visible
       animationType="slide"
       presentationStyle="fullScreen"
@@ -659,6 +661,6 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
           </View>
         </SafeAreaProvider>
       </GestureHandlerRootView>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

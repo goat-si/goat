@@ -15,7 +15,8 @@ import type { BotProfile, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { BotId, CHANNEL_LIST_CHILD_WORK_MAX_TASKS, ChannelTaskId } from "@goat2/contracts";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { useReduceMotionEnabled } from "../../lib/appState";
-import { Modal, Platform, Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
@@ -778,7 +779,9 @@ export function MobileBotWork(props: {
   return (
     <>
       {direct && listed && worker ? (
-        <Modal
+        <AdaptiveSheetContainer
+          kind="document"
+          className="flex-1 bg-screen"
           visible={props.visible}
           statusBarTranslucent
           navigationBarTranslucent
@@ -797,7 +800,7 @@ export function MobileBotWork(props: {
               />
             </View>
           </MobileBotWorkSafeArea>
-        </Modal>
+        </AdaptiveSheetContainer>
       ) : props.taskId ? (
         <MobileTaskHeader
           task={task}
@@ -857,7 +860,9 @@ export function MobileBotWork(props: {
           onOpenThread={(thread) => afterOlderHome.hold(() => props.onOpenThread(thread))}
         />
       ) : null}
-      <Modal
+      <AdaptiveSheetContainer
+        kind="document"
+        className="flex-1 bg-screen"
         visible={open}
         statusBarTranslucent
         navigationBarTranslucent
@@ -930,7 +935,7 @@ export function MobileBotWork(props: {
           ) : null}
           </View>
         </MobileBotWorkSafeArea>
-      </Modal>
+      </AdaptiveSheetContainer>
     </>
   );
 }

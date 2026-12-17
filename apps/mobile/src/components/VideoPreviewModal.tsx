@@ -1,7 +1,9 @@
 import { useIsFocused } from "@react-navigation/native";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { useEffect, useEffectEvent, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
+import { AdaptiveSheetContainer } from "./ui/AdaptiveSheetContainer";
+import { useFullScreenModalLayout } from "./ui/useFullScreenModalLayout";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppActivityIndicator } from "./ui/AppActivityIndicator";
@@ -140,11 +142,14 @@ function OpenVideoPreviewModal(props: {
   const gt = useSafeGT();
   const { playback } = props;
   const insets = useSafeAreaInsets();
+  // Landscape side safe areas, and one side of a spanned fold.
+  const side = useFullScreenModalLayout(0);
   const mediaActions = useMediaActions(playback.actionsSource, props.onRequestClose);
 
   useEffect(() => Keyboard.dismiss(), []);
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       visible
       animationType="fade"
       presentationStyle="fullScreen"
@@ -154,7 +159,7 @@ function OpenVideoPreviewModal(props: {
     >
       <View
         className="flex-1 bg-black"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{ paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: side.paddingLeft, paddingRight: side.paddingRight }}
       >
         <View className="min-h-14 flex-row items-center gap-3 pl-4 pr-2">
           <AppText className="flex-1 font-goat-medium text-base text-white" numberOfLines={2}>
@@ -213,7 +218,7 @@ function OpenVideoPreviewModal(props: {
           </AppText>
         </Pressable>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

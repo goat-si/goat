@@ -1,7 +1,8 @@
 import { Button } from "./ui/Button";
 import * as Dialog from "./ui/Dialog";
 import { useEffect, useEffectEvent } from "react";
-import { Modal, View } from "react-native";
+import { View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "./ui/AdaptiveSheetContainer";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { openAttachmentInViewer } from "../lib/attachmentDownload";
@@ -22,7 +23,9 @@ function PdfDocumentPreview(props: {
   const media = useMediaActions(props.source.actionsSource);
   const save = media.actions.find((action) => action.id === "save");
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      kind="document"
+      className="flex-1 bg-card"
       animationType="slide"
       onRequestClose={props.onRequestClose}
       statusBarTranslucent
@@ -48,7 +51,7 @@ function PdfDocumentPreview(props: {
         </View>
         <PdfPreview uri={props.source.uri} />
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 
@@ -92,14 +95,16 @@ function DocumentPreview(props: {
     return () => controller.abort();
   }, [uri, name, props.source.mimeType, props.source.kind]);
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       transparent
       statusBarTranslucent
       navigationBarTranslucent
       animationType="fade"
       onRequestClose={props.onRequestClose}
     >
-      <View className="flex-1 items-center justify-center bg-backdrop p-6">
+      <View className="flex-1 bg-backdrop">
+        <AdaptiveOverlayFrame className="items-center justify-center p-6">
         <View className="w-full max-w-sm gap-4 rounded-2xl bg-sheet-solid p-6">
           <Text className="font-goat-semibold text-foreground">{gt("Opening document…")}</Text>
           <Text className="text-foreground-muted" numberOfLines={2}>
@@ -109,8 +114,9 @@ function DocumentPreview(props: {
             <Button label={gt("Cancel")} tone="text" onPress={props.onRequestClose} />
           </View>
         </View>
+        </AdaptiveOverlayFrame>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

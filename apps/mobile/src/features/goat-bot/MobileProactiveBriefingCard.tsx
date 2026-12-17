@@ -1,7 +1,8 @@
 import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat2/client";
 import { MAIN_BOT_ID, ThreadId, type EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
@@ -472,7 +473,8 @@ export function MobileProactiveBriefingCard({
         </Text>
       ) : null}
 
-      <Modal
+      <AdaptiveSheetContainer
+        className="flex-1 bg-screen"
         visible={draftModal !== null}
         animationType="slide"
         presentationStyle="pageSheet"
@@ -584,7 +586,7 @@ export function MobileProactiveBriefingCard({
             </View>
           </View>
         ) : null}
-      </Modal>
+      </AdaptiveSheetContainer>
     </View>
   );
 }

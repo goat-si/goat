@@ -1,6 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
@@ -126,7 +126,9 @@ function GoatBotSelectTextSheet(props: {
   const body = useScaledTextRole("body");
   const label = useScaledTextRole("label");
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      kind="document"
+      className="flex-1 bg-screen"
       visible={props.open}
       statusBarTranslucent
       navigationBarTranslucent
@@ -169,7 +171,7 @@ function GoatBotSelectTextSheet(props: {
           )}
         </View>
       </MobileSheetSafeArea>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

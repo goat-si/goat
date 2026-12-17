@@ -2,8 +2,13 @@ import { createContext, use, type ComponentProps } from "react";
 import { Platform } from "react-native";
 import { cn } from "../../lib/cn";
 import { NativeScrollView as ScrollView } from "../../native/NativeScrollViewMarker";
+import { SCREEN_READABLE_MAX_WIDTH } from "../../lib/adaptive-viewport";
+
+export { SCREEN_READABLE_MAX_WIDTH };
 
 export const ScreenScrollViewBottomInset = createContext(0);
+// Settings and other single-column screens keep a centered readable column on every platform.
+const READABLE_COLUMN = { width: "100%", maxWidth: SCREEN_READABLE_MAX_WIDTH, alignSelf: "center" } as const;
 /**
  * The screen's surface class. UIKit's scroll-edge material under the header takes the scroll
  * view's own color; a clear scroll view gets the system's near-white bar over the screen's surface.
@@ -35,11 +40,7 @@ export function ScreenScrollView({
           : androidBottomInset > 0
             ? { paddingBottom: androidBottomInset }
             : undefined,
-        Platform.OS === "android" && {
-          width: "100%",
-          maxWidth: 720,
-          alignSelf: "center",
-        },
+        READABLE_COLUMN,
       ]}
     />
   );

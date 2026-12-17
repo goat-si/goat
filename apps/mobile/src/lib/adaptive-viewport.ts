@@ -322,14 +322,20 @@ export function avoidHorizontalFold(
 export function deriveDetailFrame(input: {
   readonly viewport: AdaptiveViewport;
   readonly sidebarVisible: boolean;
+  /**
+   * Whether the Android rail shows beside the detail. Defaults to the list's visibility; Settings,
+   * Inbox and Library keep the rail without a list.
+   */
+  readonly railVisible?: boolean;
   readonly inspectorWidth?: number;
 }): Rect {
   const { viewport } = input;
   const { layout } = viewport;
+  const listShown = layout.usesSplitView && input.sidebarVisible && !layout.primarySidebarOverlaysContent;
+  const railShown = layout.usesSplitView && (input.railVisible ?? listShown);
   const leading =
-    layout.usesSplitView && input.sidebarVisible && !layout.primarySidebarOverlaysContent
-      ? viewport.railWidth + (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
-      : 0;
+    (railShown ? viewport.railWidth : 0) +
+    (listShown ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0) : 0);
   const end = Math.max(leading, viewport.width - finiteNonNegative(input.inspectorWidth));
   const vertical = viewport.axis === "vertical" ? viewport.hingeBounds : null;
   const horizontal = viewport.axis === "horizontal" ? viewport.hingeBounds : null;
@@ -347,6 +353,13 @@ export function deriveChatColumn(paneWidth: number): { readonly width: number; r
   const width = Math.min(pane, CHAT_COLUMN_MAX_WIDTH);
   return { width, sideMargin: (pane - width) / 2 };
 }
+
+/**
+ * Settings and other single-column screens keep a centered readable column on every platform:
+ * a 13-inch iPad or an Android tablet in landscape never stretches rows across the detail.
+ * Narrower panes (every phone) use their full width.
+ */
+export const SCREEN_READABLE_MAX_WIDTH = 720;
 
 /** Sheet content width: full width on compact windows, a centered card on wider ones. */
 export const SHEET_FORM_MAX_WIDTH = 560;
@@ -426,6 +439,23 @@ export function deriveLivePillFrame(input: {
 export const LIVE_PANEL_MAX_WIDTH = 420;
 export const LIVE_PANEL_MIN_WIDTH = 320;
 export const LIVE_PANEL_MARGIN = 12;
+/**
+ * Room the trailing panel leaves under the safe top for the detail's top bar, so the header's
+ * trailing actions stay reachable: Material's small top app bar (64 dp) is taller than the
+ * 50 pt iPad navigation bar.
+ */
+export const LIVE_PANEL_TOP_BAR_CLEARANCE = 64;
+/**
+ * Height the panel needs for its header and call controls (52 header, the dock's buttons and their
+ * padding). Above a keyboard the panel grows upward into the top bar's room, never above the safe
+ * top, before it goes below this; LiveCallSheet drops the transcript when it must.
+ */
+export const LIVE_PANEL_CONTROLS_MIN_HEIGHT = 200;
+/**
+ * Below this height a Live panel's consent, error or ended step scrolls its words and actions
+ * together (header, a multi-line disclosure and up to two rows of 56 buttons need about 300).
+ */
+export const LIVE_PANEL_STATIC_SCROLL_HEIGHT = 360;
 
 export type LiveSheetPresentation =
   | { readonly kind: "fullscreen" }
@@ -436,28 +466,118 @@ export type LiveSheetPresentation =
  * dual-screen window gets a non-modal panel at the trailing edge of the detail, on one side of any
  * fold, so the list and the thread stay usable during the call. Whenever a fold separates the window
  * the call never crosses it: when no trailing panel fits, it fills the detail's side of the fold.
+ *
+ * The trailing panel starts below the detail's top bar. A soft keyboard (its height in window units)
+ * only shortens a panel so its actions stay above the keys; it never changes the presentation.
  */
 export function deriveLiveSheetPresentation(input: {
   readonly viewport: AdaptiveViewport;
   readonly detail: Rect | null;
+  readonly keyboardHeight?: number;
 }): LiveSheetPresentation {
   const { viewport } = input;
   const folded = viewport.separating && viewport.hingeBounds !== null;
   if (!folded && (!viewport.isTablet || viewport.sizeClass === "compact")) return { kind: "fullscreen" };
   const region = overlayRegion(viewport, input.detail, LIVE_PANEL_MIN_WIDTH + 2 * LIVE_PANEL_MARGIN);
+  const keyboard = finiteNonNegative(input.keyboardHeight);
+  const keyboardTop = keyboard > 0 ? viewport.height - keyboard : Number.POSITIVE_INFINITY;
+  const bottomAbove = (bottom: number) => Math.min(bottom, keyboardTop - LIVE_PANEL_MARGIN);
   const width = Math.min(LIVE_PANEL_MAX_WIDTH, region.width - 2 * LIVE_PANEL_MARGIN);
-  const height = region.height - 2 * LIVE_PANEL_MARGIN;
+  const top = region.y + LIVE_PANEL_TOP_BAR_CLEARANCE + LIVE_PANEL_MARGIN;
+  const bottom = region.y + region.height - LIVE_PANEL_MARGIN;
+  const height = bottom - top;
   if (viewport.isTablet && viewport.sizeClass !== "compact" && width >= LIVE_PANEL_MIN_WIDTH && height >= LIVE_PANEL_MIN_WIDTH) {
+    const panelBottom = bottomAbove(bottom);
+    const panelTop =
+      panelBottom - top >= LIVE_PANEL_CONTROLS_MIN_HEIGHT
+        ? top
+        : Math.max(region.y + LIVE_PANEL_MARGIN, panelBottom - LIVE_PANEL_CONTROLS_MIN_HEIGHT);
     return {
       kind: "panel",
       x: region.x + region.width - LIVE_PANEL_MARGIN - width,
-      y: region.y + LIVE_PANEL_MARGIN,
+      y: panelTop,
       width,
-      height,
+      height: Math.max(0, panelBottom - panelTop),
     };
   }
   if (!folded) return { kind: "fullscreen" };
-  return { kind: "panel", x: region.x, y: region.y, width: region.width, height: region.height };
+  const sideBottom = Math.min(region.y + region.height, keyboardTop);
+  // Filling the detail's side of a fold, it still leaves that side's top bar when the controls fit below it.
+  const barred = region.y + LIVE_PANEL_TOP_BAR_CLEARANCE;
+  const sideTop = sideBottom - barred >= LIVE_PANEL_CONTROLS_MIN_HEIGHT ? barred : region.y;
+  return { kind: "panel", x: region.x, y: sideTop, width: region.width, height: Math.max(0, sideBottom - sideTop) };
+}
+
+/**
+ * The horizontal span a window-wide overlay card may use: the whole window, or the side of a
+ * separating vertical fold that holds `minWidth` (the trailing side first). The backdrop still
+ * covers the window; only the card keeps off the fold.
+ */
+export function deriveOverlaySpan(
+  viewport: AdaptiveViewport | null,
+  windowWidth: number,
+  minWidth: number = SPLIT_DETAIL_MIN_WIDTH,
+): { readonly left: number; readonly width: number } {
+  const width = finiteNonNegative(windowWidth);
+  const hinge = viewport && viewport.axis === "vertical" && viewport.separating ? viewport.hingeBounds : null;
+  const span = avoidVerticalFold({ start: 0, end: width }, hinge, minWidth);
+  return { left: span.start, width: span.end - span.start };
+}
+
+/** The Board sheet's widest card on a tablet: overview and timeline side by side with room for both. */
+export const BOARD_SHEET_MAX_WIDTH = 880;
+/** Space kept above a Board sheet that has been shortened (by a short window or the keyboard). */
+export const BOARD_SHEET_TOP_GAP = 8;
+
+export interface BoardSheetFrame {
+  /** Card position along the window's width. */
+  readonly left: number;
+  readonly width: number;
+  /** The card's height before the keyboard; it may shrink (flexShrink) but never grows past it. */
+  readonly height: number;
+  /** Space kept above the card (safe top plus a gap), so a shrinking card never slides under it. */
+  readonly topInset: number;
+  /** Space kept below the card: a horizontal fold's lower half and its touch clearance. */
+  readonly bottomInset: number;
+}
+
+/**
+ * The Board bottom sheet. A phone keeps the full-width sheet at 62% of the safe height. A window
+ * at least 600 wide gets a centered card (at most 880) at 85%, a short window (landscape phone,
+ * tabletop half) almost all of its height, and the card stays on one side of a separating fold:
+ * the trailing side of a vertical fold, the upper half of a horizontal one when that half can hold it.
+ */
+export function deriveBoardSheetFrame(
+  viewport: AdaptiveViewport,
+  /**
+   * The sheet's own vertical safe insets (the modal's window), which can differ from the window
+   * metrics the viewport was measured with; the phone's 62% sheet has always used them.
+   */
+  insets?: { readonly top: number; readonly bottom: number; readonly height?: number },
+): BoardSheetFrame {
+  const safe = viewport.safeFrame;
+  const safeTop = insets ? finiteNonNegative(insets.top) : safe.y;
+  const safeBottom = insets ? finiteNonNegative(insets.bottom) : viewport.safeArea.bottom;
+  // The modal's own window height (useWindowDimensions), which the phone sheet has always used.
+  const windowHeight = insets?.height !== undefined && insets.height > 0 ? insets.height : viewport.height;
+  const vertical = viewport.axis === "vertical" && viewport.separating ? viewport.hingeBounds : null;
+  const horizontal = viewport.axis === "horizontal" && viewport.separating ? viewport.hingeBounds : null;
+  const folded = vertical !== null;
+  const span = avoidVerticalFold({ start: safe.x, end: safe.x + safe.width }, vertical, SPLIT_DETAIL_MIN_WIDTH);
+  const spanWidth = Math.max(0, span.end - span.start);
+  const wide = spanWidth >= WINDOW_COMPACT_MAX_WIDTH;
+  const width = wide ? Math.min(BOARD_SHEET_MAX_WIDTH, spanWidth - 2 * SHEET_SIDE_MARGIN) : folded ? spanWidth : viewport.width;
+  const left = wide ? span.start + (spanWidth - width) / 2 : folded ? span.start : 0;
+  const band = avoidHorizontalFold({ top: safeTop, bottom: windowHeight }, horizontal);
+  const keepsUpperHalf = horizontal !== null && band.bottom <= horizontal.y + 0.5;
+  const bottomInset = keepsUpperHalf ? windowHeight - band.bottom + FOLD_TOUCH_CLEARANCE : 0;
+  const startsBelowFold = horizontal !== null && band.top >= horizontal.y + horizontal.height - 0.5;
+  const topInset = (startsBelowFold ? band.top + FOLD_TOUCH_CLEARANCE : safeTop) + BOARD_SHEET_TOP_GAP;
+  const safeHeight = Math.max(0, windowHeight - safeTop - safeBottom);
+  const fraction = viewport.compactHeight || horizontal !== null ? 1 : wide ? 0.85 : 0.62;
+  const room = Math.max(0, windowHeight - topInset - bottomInset);
+  const height = Math.round(Math.min(room, safeHeight * fraction));
+  return { left, width: Math.max(0, width), height, topInset, bottomInset };
 }
 
 /**
@@ -474,4 +594,116 @@ export function deriveHingeSafeContentPlacement(input: {
   const safe = avoidVerticalFold(span, input.hinge, SPLIT_DETAIL_MIN_WIDTH);
   if (safe.start === span.start && safe.end === span.end) return null;
   return { width: Math.max(0, safe.end - safe.start), anchorEnd: safe.start > span.start };
+}
+
+export interface FoldWorkspaceBand {
+  /** Padding that moves the workspace into one half of the window. */
+  readonly paddingTop: number;
+  readonly paddingBottom: number;
+  /** Safe-area insets left inside that half (the status bar only when the band starts at the top). */
+  readonly safeTop: number;
+  readonly safeBottom: number;
+}
+
+/**
+ * Keeps the whole workspace (header, feed, composer) inside one half of a separating horizontal fold
+ * (tabletop, or a spanned dual-screen window held in landscape): the upper half when it can hold
+ * them, else the larger one, clear of the fold by the touch clearance. The window behind stays
+ * painted. Null without such a fold.
+ */
+export function deriveFoldWorkspaceBand(viewport: AdaptiveViewport): FoldWorkspaceBand | null {
+  const hinge = viewport.axis === "horizontal" && viewport.separating ? viewport.hingeBounds : null;
+  if (!hinge) return null;
+  const band = avoidHorizontalFold({ top: 0, bottom: viewport.height }, hinge);
+  const hingeEnd = hinge.y + hinge.height;
+  const paddingTop = band.top + (band.top >= hingeEnd - 0.5 && band.top > 0 ? FOLD_TOUCH_CLEARANCE : 0);
+  const below = viewport.height - band.bottom;
+  const paddingBottom = below + (below > 0 && band.bottom <= hinge.y + 0.5 ? FOLD_TOUCH_CLEARANCE : 0);
+  return {
+    paddingTop,
+    paddingBottom,
+    safeTop: Math.max(0, viewport.safeArea.top - paddingTop),
+    safeBottom: Math.max(0, viewport.safeArea.bottom - paddingBottom),
+  };
+}
+
+/**
+ * The opened-keyboard offset for a composer that sticks to the keyboard inside a fold band. The
+ * composer already sits `gap` above the window's bottom, so it only lifts by the part of the keyboard
+ * that reaches above that gap, and never moves down when the keyboard is shorter than the gap.
+ */
+export function foldBandKeyboardOffset(input: {
+  readonly bottomInset: number;
+  readonly foldGap: number;
+  readonly keyboardHeight: number;
+}): number {
+  const inset = finiteNonNegative(input.bottomInset);
+  const gap = finiteNonNegative(input.foldGap);
+  if (gap === 0) return inset;
+  return Math.min(Math.max(finiteNonNegative(input.keyboardHeight), inset), inset + gap);
+}
+
+/**
+ * Side padding that keeps a virtualized list (whose items cannot take a max width) inside the same
+ * centered readable column ScreenScrollView uses: the list's own padding plus half of what the pane
+ * has beyond the column.
+ */
+export function deriveReadableSidePadding(input: {
+  readonly paneWidth: number;
+  readonly padding: number;
+  readonly maxWidth: number;
+}): number {
+  const pane = finiteNonNegative(input.paneWidth);
+  return finiteNonNegative(input.padding) + Math.max(0, (pane - finiteNonNegative(input.maxWidth)) / 2);
+}
+
+/**
+ * Side padding for a full-screen modal (browser, Live View): the side safe areas in landscape and,
+ * on a spanned window, everything on the far side of a separating vertical fold.
+ */
+export function deriveFullScreenSidePadding(input: {
+  readonly viewport: AdaptiveViewport | null;
+  readonly width: number;
+  readonly insets: { readonly left: number; readonly right: number };
+}): { readonly paddingLeft: number; readonly paddingRight: number } {
+  const width = finiteNonNegative(input.width);
+  const span = deriveOverlaySpan(input.viewport, width);
+  return {
+    paddingLeft: Math.max(finiteNonNegative(input.insets.left), span.left),
+    paddingRight: Math.max(finiteNonNegative(input.insets.right), width - span.left - span.width),
+  };
+}
+
+/**
+ * The top and bottom insets that keep a window-wide overlay card inside one half of a separating
+ * horizontal fold (tabletop, a spanned dual-screen window held sideways), clear of it by the touch
+ * clearance: the upper half when it can hold the card, else the larger one. Zero without such a fold.
+ */
+export function deriveOverlayBand(viewport: AdaptiveViewport | null): { readonly top: number; readonly bottom: number } {
+  const hinge = viewport && viewport.axis === "horizontal" && viewport.separating ? viewport.hingeBounds : null;
+  if (!viewport || !hinge) return { top: 0, bottom: 0 };
+  const band = avoidHorizontalFold({ top: 0, bottom: viewport.height }, hinge);
+  const below = viewport.height - band.bottom;
+  return {
+    top: band.top > 0 ? band.top + FOLD_TOUCH_CLEARANCE : 0,
+    bottom: below > 0 ? below + FOLD_TOUCH_CLEARANCE : 0,
+  };
+}
+
+/**
+ * The command palette's side insets. UIKit's metrics already pick a side of a dual-screen division,
+ * so iOS keeps them; Android's native metrics know no fold, so there the palette takes the overlay
+ * span's side of a separating fold (plus any side safe area).
+ */
+export function commandPaletteSideInsets(input: {
+  readonly platform: string;
+  readonly native: { readonly left: number; readonly right: number };
+  readonly span: { readonly left: number; readonly width: number };
+  readonly width: number;
+}): { readonly left: number; readonly right: number } {
+  if (input.platform !== "android") return { left: input.native.left, right: input.native.right };
+  return {
+    left: Math.max(input.native.left, input.span.left),
+    right: Math.max(input.native.right, input.width - input.span.left - input.span.width),
+  };
 }

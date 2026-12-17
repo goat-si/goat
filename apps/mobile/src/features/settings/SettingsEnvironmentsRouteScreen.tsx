@@ -9,6 +9,7 @@ import { Platform, Pressable, RefreshControl, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
+import { deriveReadableSidePadding, SCREEN_READABLE_MAX_WIDTH } from "../../lib/adaptive-viewport";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -75,6 +76,9 @@ export function SettingsEnvironmentsRouteScreen() {
     "relay environment refresh",
   );
   const [isRefreshingCloud, setIsRefreshingCloud] = useState(false);
+  // The list keeps Settings' centered readable column on a wide pane.
+  const [listWidth, setListWidth] = useState(0);
+  const sidePadding = deriveReadableSidePadding({ paneWidth: listWidth, padding: 20, maxWidth: SCREEN_READABLE_MAX_WIDTH });
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const fleetUi = useFleetUiState();
   const cloudRefreshPendingRef = useRef(false);
@@ -339,8 +343,9 @@ export function SettingsEnvironmentsRouteScreen() {
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         style={{ flex: 1 }}
+        onLayout={(event) => setListWidth(event.nativeEvent.layout.width)}
         contentContainerStyle={{
-          paddingHorizontal: 20,
+          paddingHorizontal: sidePadding,
           paddingTop: 16,
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}

@@ -1,6 +1,7 @@
 import { MemoryOperationId } from "@goat2/contracts";
 import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
-import { Modal, Platform, Pressable, TextInput, View } from "react-native";
+import { Platform, Pressable, TextInput, View } from "react-native";
+import { AdaptiveOverlayFrame, AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
 import * as Crypto from "expo-crypto";
 import { AppText as Text } from "../../components/ui/AppText";
 import { fallbackTranslate, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
@@ -73,27 +74,30 @@ export function MemoryConfirmation({
 }) {
   const gt = useSafeGT();
   return (
-    <Modal
+    <AdaptiveSheetContainer
+      layout="window"
       visible
       transparent
       navigationBarTranslucent={Platform.OS !== "ios"}
       animationType="none"
       onRequestClose={onClose}
     >
-      <View className="flex-1 justify-center bg-backdrop p-6" accessibilityViewIsModal>
+      <View className="flex-1 bg-backdrop" accessibilityViewIsModal>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt("Cancel")}
           onPress={onClose}
           className="absolute inset-0"
         />
-        <View className="gap-1 overflow-hidden rounded-[24px] border border-border bg-card p-4">
+        <AdaptiveOverlayFrame className="justify-center p-6">
+        <View className="w-full max-w-[560px] gap-1 self-center overflow-hidden rounded-[24px] border border-border bg-card p-4">
           <Copy>{title}</Copy>
           <Copy>{message}</Copy>
           <Action label={gt("Cancel")} onPress={onClose} />
           <Action label={label} tone="danger" onPress={onConfirm} />
         </View>
+        </AdaptiveOverlayFrame>
       </View>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }

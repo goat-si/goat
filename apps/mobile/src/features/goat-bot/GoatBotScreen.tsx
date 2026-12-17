@@ -56,6 +56,7 @@ import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
+import { deriveChatColumn } from "../../lib/adaptive-viewport";
 import { returnToAndroidWorkspaceList } from "../../lib/android-workspace-navigation";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
@@ -602,6 +603,11 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       : null);
   const { width: windowWidth } = useWindowDimensions();
   const [feedWidth, setFeedWidth] = useState(0);
+  // The chat keeps the thread's 760 reading column on a wide pane (iPad, Android tablet, unfolded
+  // foldable); phones use the full width as before. Only styles change, so nothing remounts.
+  const [paneWidth, setPaneWidth] = useState(0);
+  const chatColumn = deriveChatColumn(paneWidth);
+  const chatColumnStyle = paneWidth > 0 && chatColumn.sideMargin > 0 ? { width: chatColumn.width, alignSelf: "center" as const } : null;
   const markdownImageAvailableWidth = Math.max(
     0,
     (feedWidth > 0 ? feedWidth : windowWidth) - GOAT_BOT_LIST_PADDING * 2 - 28,
@@ -932,7 +938,12 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
       replies={fileReplies}
       opener={opener}
     >
-      <KeyboardAvoidingView className="flex-1 bg-screen" automaticOffset behavior="padding">
+      <KeyboardAvoidingView
+        className="flex-1 bg-screen"
+        automaticOffset
+        behavior="padding"
+        onLayout={(event) => setPaneWidth(event.nativeEvent.layout.width)}
+      >
         {Platform.OS === "ios" ? (
           <GoatBotHeaderFace
             activity={session.activity ?? null}
@@ -1127,7 +1138,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
         ) : null}
         <View
           testID="goat-bot-feed"
-          style={{ flex: 1 }}
+          style={[{ flex: 1 }, chatColumnStyle]}
           onTouchStart={onFeedTouchStart}
           onTouchMove={onFeedTouchMove}
           onTouchEnd={onFeedTouchEnd}
@@ -1295,7 +1306,7 @@ export function GoatBotScreen(props: GoatBotScreenProps & { readonly directRoste
           attachmentSupport={support}
           modelMenu={modelMenu}
           taskChips={session.taskChips}
-          paddingStyle={composerPaddingStyle}
+          paddingStyle={[composerPaddingStyle, chatColumnStyle]}
           triggerBots={triggerBots}
           currentBotId={currentBotId}
           onSend={recipients.sendMessage}

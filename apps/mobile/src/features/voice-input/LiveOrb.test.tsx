@@ -110,6 +110,8 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   useReanimatedKeyboardAnimation: () => ({ height: { get: () => state.keyboard } }),
+  useKeyboardState: (select: (keyboard: { isVisible: boolean; height: number }) => unknown) =>
+    select({ isVisible: state.keyboard !== 0, height: Math.abs(state.keyboard) }),
 }));
 vi.mock("react-native", () => ({
   AppState: {
