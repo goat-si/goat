@@ -257,6 +257,42 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
   never on tunnels, no production Z1 processor, winners noted across a path change, an abandoned flushed frame written,
   4429 without Go's words, a hint store that ignores network changes: each turns its test red.
 
+- 2026-12-18 Astra 6.3 plan review round 3 at f867d5025e: FAIL, 4 P1. Amendments, implemented with regression tests:
+  - P1 relay-leg confirmation gate. The socket writer asks a gate right before it writes a flushed data frame
+    (`WriteGate`, `svc/tunnel_v2/link.rs`); the relay leg's gate reads the dial's own answer slot (`ack_gate` in
+    `pen/client.rs`: true while the dial still waits), so one check covers both queues (the leg's writer task and the
+    socket's FIFO). Dropping the race future (cancel, deadline, owner retirement through `bounded_dial`) closes the
+    slot synchronously. Tests: `a_flushed_frame_whose_gate_closed_is_dropped_at_the_writer`,
+    `a_relay_legs_write_gate_closes_when_its_dial_stops_waiting`. (A test that tried to stage the abandonment between
+    the two writers on a current-thread runtime was not deterministic, since the socket writer ran first; it was
+    replaced by these two, which pin each half.)
+  - P1 generation under the lock. `RelayWinnerCache::note_winner_at(node, relay_won, generation)` checks the dial's
+    generation under the cache's lock; `DirectAddrCache::{drop_raced, begin_refresh, store_if_current}` take the dial's
+    generation and check it under theirs; `refresh_direct_addrs` takes the dial's generation (no re-sampling after the
+    spawn). Test (`tests/pen_l2e_paths.rs`): an old-path race that finishes after the change neither records its winner
+    nor erases the new path's. Correction to round 2: a dial token from before a network change reports nothing to the
+    hint store, a refusal included; the next dial's refusal forgets.
+  - P1 close-idle runtime. `close_idle_for_node` runs each close on the session's own runtime (`s.rt`), so a caller
+    runtime that shuts down mid-close still returns the slot. Test: `a_close_idle_from_a_runtime_that_shuts_down_still_frees_the_slot`
+    (the closing runtime is dropped while the close is gated; live reaches 0 and the key dials again).
+  - P1 session close codes. A tunnel CLOSE ends the session's queue before its SID leaves the table (under the tunnel's
+    lock); a send on a v1 socket that ended waits (bounded, 1 s) for the socket's end and reports the relay's code.
+    Tests: `a_tunnel_session_reports_its_own_close_code_to_a_later_send`, `a_v1_socket_reports_the_relays_close_code_to_a_later_send`.
+  - P2 taken: Z1 test frames are compressed (`page` frames, tags 0x01/0x02 asserted); the tests that retire or count
+    process tunnels hold one lock and wait for the probe's `supported`; the 4429 race test asserts the busy relay's close
+    was sent; a withdrawn zstd offer also takes back the SchemaBinary caps it set; EOF blank lines removed.
+- 2026-12-18 lead: mutation check of the round-3 fixes, each reverted: close-idle task on the caller's runtime, a v1 send
+  reporting 1006, a tunnel send reporting the tunnel's code, a writer ignoring the gate, an old-path winner recorded:
+  each turns its test red.
+- 2026-12-18 lead: JS. `penRustPaths.ts` (`forgetRustPenPaths`, `retireRustPenTunnels`, `forgetPenPathsEverywhere`:
+  hint store, else the Rust socket adapter, else the process forget, each Rust launch once); `platform.ts` routes every
+  forget (early roam included) through it; `evictNativePenTunnelSessions` retires Rust tunnels directly when no Rust HTTP
+  service runs (a running one retires them in its eviction). `penHttpTunnel.ts` sends LAN candidates (Go-free shell
+  only, `goFreeLanCandidates`) first in a Rust request, deduplicated and bounded to 64. `penSocket.ts`: a Go socket or
+  pairing frees the key's idle Rust HTTP sessions when this JS runtime used Rust HTTP (no native lookup otherwise); a Rust
+  socket frees the key's idle Go HTTP sessions when this process made Go dials (`closeIdleTunnelSessionsForNode`, a new
+  Go export with a Go test). The Rust adapter offers Z1 only when the native build has `penOfferClientWsZstd`.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
