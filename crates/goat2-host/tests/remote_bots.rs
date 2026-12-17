@@ -456,29 +456,45 @@ async fn a_remote_bot_model_change_to_an_older_machine_is_remote_outdated() {
 /// A caller bypassing the secondary UI still needs both grants at the receiving peer.
 #[tokio::test]
 async fn bot_settings_require_both_peer_capabilities() {
+    use goat2_host::ws::peer::{Peer, PeerAccess};
+    use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcRequest};
+    let hub = open_test_host("device-b", "Hub").await;
+    let peer = Peer {
+        node_id: "node-a".into(),
+        name: "Secondary".into(),
+    };
     for capability in [
         PeerCapability::ControlThreads,
         PeerCapability::ManageSettings,
     ] {
-        let mesh = Mesh::new().await;
-        mesh.access.deny_capability_for_test("node-a", capability);
-        let hub = serde_json::from_value(remote_machine()).unwrap();
+        let access = PeerAccess::new("node-b");
+        access.set_members(
+            [peer.node_id.clone(), "node-b".into()]
+                .into_iter()
+                .collect(),
+        );
+        access.deny_capability_for_test(&peer.node_id, capability);
         for raw in [
             json!({"type":"reset_bot_memory", "reqId":"reset", "clientRequestId":"reset-key",
-                "botId":"goat", "machine":remote_machine(),
+                "botId":"goat",
                 "expectedPoolOwner":{"nodeId":"device-b","generation":"1","rosterRevision":"1","clusterId":"pool"}}),
             json!({"type":"bot_channel", "reqId":"channels", "clientRequestId":"channel-key",
-                "request":{"op":"list_connections"}, "machine":remote_machine()}),
+                "request":{"op":"list_connections"}}),
         ] {
-            let frame = serde_json::from_value(raw).unwrap();
-            let error = mesh
-                .a
+            let request = PeerRpcRequest {
+                req_id: "r".into(),
+                brain_fence: None,
+                body: PeerRpcBody::UiSettings {
+                    frame: serde_json::from_value(raw).unwrap(),
+                },
+            };
+            let reply = hub
                 .host
-                .remote_settings_rpc(&hub, frame)
-                .await
-                .unwrap_err();
-            assert_eq!(error.reason, "not_allowed", "{error:?}");
+                .handle_peer_rpc_with_access(&peer, request, &access)
+                .await;
+            assert!(!reply.ok);
+            assert_eq!(reply.error.unwrap().reason, "not_allowed");
         }
-        mesh.close().await;
     }
+    hub.host.shutdown().await;
 }
