@@ -228,6 +228,7 @@ async function phone(disk: Map<string, string>, proofs: Map<EnvironmentId, strin
 }
 
 const proofsOf = () => new Map<EnvironmentId, string>([[home, "pa"], [hub, "pb"]]);
+const kept = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.includes("|home:"));
 async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()) {
   const app = await phone(disk, proofs);
   await app.connect();
@@ -235,44 +236,18 @@ async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()
   expect(app.grid.poolRoute?.sourceId).toBe(home);
   expect(app.grid.poolRoute?.environmentId).toBe(hub);
   expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-  expect(JSON.parse(disk.get("home-a|home:pa") ?? "null")?.data).toMatchObject({ destination: hub, destinationScope: "pb" });
+  // Two computers' pairings cannot be retired together on disk: this Home lives for the process.
+  expect(kept(disk)).toEqual([]);
   await app.disconnect();
   expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+  expect(app.grid.displayOnlyRefresh).toBe(true);
   return app;
 }
 
-it("paints the Pool roster on cold start even when only asks were kept for the Home", async () => {
-  const disk = new Map<string, string>();
-  disk.set("home-a|home:pa", JSON.stringify({
-    kind: "home", scope: "pa", readAt: now - 60_000,
-    data: {
-      destination: hub, destinationScope: "pb", clusterId: "fleet",
-      bots: [{ botId: "main", role: "main", name: "GOAT", avatar: null }, { botId: "scout", role: "member", name: "Scout", avatar: null }],
-    },
-  }));
-  disk.set("home-a|asks:pa", JSON.stringify({
-    kind: "asks", scope: "pa", readAt: now - 60_000, data: { asks: [], total: 0, truncated: false },
-  }));
-  const app = await phone(disk, proofsOf());
-  try {
-    expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
-    expect(app.grid.displayOnlyRefresh).toBe(true);
-  } finally {
-    await app.close();
-  }
-});
-
-it("retires the roster when the Hub refuses the read, then and after a restart", async () => {
+it("keeps a secondary Home's roster through a drop but never writes it to disk", async () => {
   const disk = new Map<string, string>();
   const app = await settledThenDropped(disk);
-  try {
-    await act(async () => refuseKeptRead(app.registry, hub, "bots"));
-    await flush();
-    expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home-a|home:pa")).toBe(false);
-  } finally {
-    await app.close();
-  }
+  await app.close();
   const next = await phone(disk, proofsOf());
   try {
     expect(next.grid.bots).toEqual([]);
@@ -281,48 +256,49 @@ it("retires the roster when the Hub refuses the read, then and after a restart",
   }
 });
 
-it("hides the roster when the Hub is paired again with a different key", async () => {
-  const disk = new Map<string, string>();
-  const proofs = proofsOf();
-  const app = await settledThenDropped(disk, proofs);
+it("drops the roster when the Hub refuses the read", async () => {
+  const app = await settledThenDropped(new Map());
   try {
-    proofs.set(hub, "pz");
-    await act(async () => app.registry.set(app.pairings.get(hub)!, "pz"));
+    await act(async () => refuseKeptRead(app.registry, hub, "bots"));
     await flush();
     expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();
   }
-  const next = await phone(disk, proofs);
+});
+
+it("drops the roster for good when the Hub is paired again with a different key", async () => {
+  const app = await settledThenDropped(new Map());
   try {
-    expect(next.grid.bots).toEqual([]);
+    await act(async () => app.registry.set(app.pairings.get(hub)!, "pz"));
+    await flush();
+    expect(app.grid.bots).toEqual([]);
+    await act(async () => app.registry.set(app.pairings.get(hub)!, null));
+    await flush();
+    expect(app.grid.bots).toEqual([]);
   } finally {
-    await next.close();
+    await app.close();
   }
 });
 
 it("does not bring back the previous fleet after the Home joins another one and drops", async () => {
-  const disk = new Map<string, string>();
-  const app = await settledThenDropped(disk);
+  const app = await settledThenDropped(new Map());
   try {
     await app.connect("other");
     expect(names(app.grid)).not.toContain("Echo");
     await app.disconnect();
     expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home-a|home:pa")).toBe(false);
   } finally {
     await app.close();
   }
 });
 
 it("does not bring back the Pool roster after the Home leaves the Pool and drops", async () => {
-  const disk = new Map<string, string>();
-  const app = await settledThenDropped(disk);
+  const app = await settledThenDropped(new Map());
   try {
     await app.connect("none");
     await app.disconnect();
     expect(names(app.grid)).not.toContain("Echo");
-    expect(disk.has("home-a|home:pa")).toBe(false);
   } finally {
     await app.close();
   }

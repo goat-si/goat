@@ -22,6 +22,17 @@ type Persistence = AnswerPersistence & {
 const installed = new WeakMap<AtomRegistry.AtomRegistry, Persistence>();
 export const getKeptSummaryPersistence = (registry: AtomRegistry.AtomRegistry) =>
   installed.get(registry);
+type InstallListener = (registry: AtomRegistry.AtomRegistry, persistence: Persistence) => () => void;
+const installListeners = new Set<InstallListener>();
+const followers = new Map<AtomRegistry.AtomRegistry, Array<() => void>>();
+/** Run alongside every installed persistence, already installed ones included, until it is uninstalled. */
+export function onKeptSummaryInstall(listener: InstallListener): void {
+  installListeners.add(listener);
+  for (const [registry, stops] of followers) {
+    const persistence = installed.get(registry);
+    if (persistence) stops.push(listener(registry, persistence));
+  }
+}
 export const keptSummaryChangeAtom = Atom.make(0).pipe(Atom.keepAlive);
 const writes = new WeakMap<AtomRegistry.AtomRegistry, ReturnType<typeof createAnswerWrites>>();
 const noteSummaryChange = (registry: AtomRegistry.AtomRegistry) =>
@@ -107,7 +118,11 @@ export function installKeptSummaryPersistence(
     writer.retry();
     noteSummaryChange(registry);
   }, reportStorageFailure);
+  const stopFollowers = [...installListeners].map((listener) => listener(registry, persistence));
+  followers.set(registry, stopFollowers);
   return () => {
+    for (const stop of stopFollowers) stop();
+    followers.delete(registry);
     stopAccount();
     stopPen?.();
     stopPairings?.();

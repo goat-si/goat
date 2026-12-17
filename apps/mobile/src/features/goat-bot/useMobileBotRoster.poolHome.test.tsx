@@ -161,6 +161,8 @@ async function phone(disk: Map<string, string>) {
   const registry = AtomRegistry.make();
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
+  // The pairing proof secure storage holds for the hub; a re-pair replaces it.
+  const proof = { scope: "a" };
   const store = createKeptSummaryStore({
     read: async (_id, kind, scope) => disk.get(kind + ":" + scope) ?? null,
     write: async (_id, kind, value, scope) => { disk.set(kind + ":" + scope, value); },
@@ -171,7 +173,7 @@ async function phone(disk: Map<string, string>) {
   });
   const uninstall = installKeptSummaryPersistence(registry, {
     store, accountAtom, pairingAtom: () => pairing,
-    scopes: async () => (registry.get(accountAtom) === "account" ? ["a"] : []),
+    scopes: async () => (registry.get(accountAtom) === "account" ? [proof.scope] : []),
   });
   const stopCatalog = followKeptPerComputerCatalog(registry);
   registry.set(catalogAtom, { isReady: true, entries: new Map([[hub, { enabled: true }]]) });
@@ -195,13 +197,13 @@ async function phone(disk: Map<string, string>) {
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
   await flush();
-  const connect = async () => {
+  const connect = async (frame: HostStatus = status) => {
     await act(async () => {
       link("connected");
       const probe = mobilePoolObserver(hub);
       observers.push(probe);
       probe.hello(hub);
-      probe.status(status);
+      probe.status(frame);
       probe.apply();
     });
     await flush();
@@ -229,13 +231,18 @@ async function phone(disk: Map<string, string>) {
     });
     await flush();
   };
+  let mounted = true;
+  const unmount = async () => {
+    if (mounted) await act(async () => root.unmount());
+    mounted = false;
+  };
   const close = async () => {
-    await act(async () => root.unmount());
+    await unmount();
     stopCatalog();
     uninstall();
     registry.dispose();
   };
-  return Object.assign(seen, { registry, accountAtom, connect, drop, answer, revise, close, link });
+  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, revise, unmount, close, link });
 }
 
 function seededHome(disk: Map<string, string>, readAt = now - 60_000) {
@@ -414,3 +421,62 @@ it("clears the cached roster on sign-out or account switch", async () => {
   }
 });
 
+it("paints the Pool roster on cold start even when only asks were kept for the Home", async () => {
+  const disk = new Map<string, string>();
+  seededHome(disk);
+  disk.set("asks:a", JSON.stringify({ kind: "asks", scope: "a", readAt: now - 60_000, data: { asks: [], total: 0, truncated: false } }));
+  const app = await phone(disk);
+  try {
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    expect(app.grid.displayOnlyRefresh).toBe(true);
+  } finally {
+    await app.close();
+  }
+});
+
+it("drops rows proven through a replaced pairing for good", async () => {
+  const disk = new Map<string, string>();
+  const app = await phone(disk);
+  try {
+    await app.connect();
+    await app.answer(full);
+    await app.drop();
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    await act(async () => {
+      app.proof.scope = "z";
+      app.registry.set(app.pairing, "z");
+    });
+    await flush();
+    expect(app.grid.bots).toEqual([]);
+    // Clearing the preparation, as a drop does, cannot show them again.
+    await act(async () => app.registry.set(app.pairing, null));
+    await flush();
+    expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("retires the kept roster when the Home leaves the Pool while Bot Home is not on screen", async () => {
+  const disk = new Map<string, string>();
+  const app = await phone(disk);
+  try {
+    await app.connect();
+    await app.answer(full);
+    expect(disk.has("home:a")).toBe(true);
+    await app.unmount();
+    await app.drop();
+    const { poolOwner: _pool, ...standalone } = status;
+    await app.connect(standalone as HostStatus);
+    await app.drop();
+    expect(disk.has("home:a")).toBe(false);
+  } finally {
+    await app.close();
+  }
+  const next = await phone(disk);
+  try {
+    expect(next.grid.bots).toEqual([]);
+  } finally {
+    await next.close();
+  }
+});

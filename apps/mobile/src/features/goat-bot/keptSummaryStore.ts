@@ -376,9 +376,18 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await reconcile(now);
         await recoverInvalidation(null);
       }),
-    /** Remove one kept record, after any write already queued. */
-    forget: (id: EnvironmentId, kind: StoredKind, scope: string) =>
-      serialized(() => storage.remove(id, kind, scope)),
+    /** Remove one kept record if `matches` accepts it, after any write already queued. */
+    forget: <K extends StoredKind>(
+      id: EnvironmentId,
+      kind: K,
+      scope: string,
+      matches: (entry: KeptSummary<K>) => boolean,
+    ) =>
+      serialized(async () => {
+        const raw = await storage.read(id, kind, scope);
+        const entry = raw === null ? null : Option.getOrNull(decoders[kind](raw));
+        if (entry !== null && matches(entry)) await storage.remove(id, kind, scope);
+      }),
     pruneRosters: () => serialized(async () => { await storage.pruneRosters?.(); }),
     purge,
     purgeAll: () => purge(null),

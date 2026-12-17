@@ -49,6 +49,15 @@ reproduced by tests):
   back. Also: an asks-only standalone summary no longer blocks the restore, a failed disk replacement
   removes the older record, the quiet window also watches a directly paired Hub, and display
   generations of both computers are subscribed.
+- Review round 2 (head 3dd0c7effa: 0 P0 / 3 P1) showed that a disk record for a Home on one computer
+  naming another (a secondary with a directly paired Hub) cannot be retired durably when the Hub is
+  purged, re-paired or changes fleet. Decision: only a Home whose Pool answers through the Home computer
+  itself is written to disk (every purge of that computer is already durable). The two-computer Home is
+  held for the process only, under both leases and pairings. A follower installed with the summary
+  persistence retires another fleet's records as soon as a computer confirms its fleet or leaves the
+  Pool, mounted Bot Home or not, and deletion checks the record's fleet and age inside the store's write
+  queue. Each settled answer stays bound to the pairings that first accepted it, and rows proven through
+  a replaced pairing are dropped, not hidden.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -63,9 +72,11 @@ reproduced by tests):
 - `pnpm exec vp test run src/features/goat-bot/useMobileBotRoster.poolHome.test.tsx` (apps/mobile):
   5 failed / 1 passed with the implementation stashed, 6 passed with it.
 - `useMobileBotRoster.poolHomeFences.test.tsx` (secondary Home with a directly paired Hub): 5 failed on
-  the round-1 head 0b96735d05, 5 passed after the fixes.
+  the round-1 head 0b96735d05, 5 passed after the fixes. Rewritten for round 2 (two-computer Homes are
+  memory-only); with the two round-2 tests added to the single-computer suite, 7 of 14 fail on
+  3dd0c7effa and 14 pass on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3353 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3356 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
