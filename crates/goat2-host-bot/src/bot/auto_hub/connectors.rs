@@ -622,6 +622,11 @@ pub(super) fn start(host: &Host) {
     host.track(&task);
 }
 #[cfg(test)]
+pub(super) fn test_confirmation(host: &Host) -> Result<()> {
+    confirm_input(host, &view(host)?.fence)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -792,9 +797,4 @@ mod tests {
         assert!(envelope(&host, &req).is_err());
         host.shutdown().await;
     }
-}
-
-#[cfg(test)]
-pub(super) fn test_confirmation(host: &Host) -> Result<()> {
-    confirm_input(host, &view(host)?.fence)
 }
