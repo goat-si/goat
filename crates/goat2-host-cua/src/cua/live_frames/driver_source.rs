@@ -50,6 +50,8 @@ pub(super) enum RawCaptureOutcome {
     Image(Vec<u8>),
     /// Capture refused or failed with a typed no-picture reason.
     Unavailable(PreviewFrameNoPicture),
+    /// Privacy was inferred from a diagnostic, without a recognized privacy code.
+    PrivateAndRevoke,
     /// Driver transport/process exited; caller should notify the hub with `SourceExited`.
     TransportLost,
 }
@@ -221,14 +223,20 @@ pub(super) fn classify_driver_reply(reply: &EnvelopeReply) -> RawCaptureOutcome 
     {
         return RawCaptureOutcome::Image(bytes);
     }
-    RawCaptureOutcome::Unavailable(map_envelope_error_reason(&reply.envelope))
+    let reason = map_envelope_error_reason(&reply.envelope);
+    // Diagnostic text can require a pixel wipe even on a permission failure. Only
+    // an explicit privacy refusal may keep the owner's control lease.
+    if reason == PreviewFrameNoPicture::Private && !is_privacy_code(&capture_code(&reply.envelope))
+    {
+        return RawCaptureOutcome::PrivateAndRevoke;
+    }
+    RawCaptureOutcome::Unavailable(reason)
 }
 
-fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
-    let structured = envelope
+fn capture_code(envelope: &Value) -> String {
+    envelope
         .get("result")
-        .and_then(|r| r.get("structuredContent"));
-    let code = structured
+        .and_then(|r| r.get("structuredContent"))
         .and_then(|s| {
             s.get("code")
                 .or_else(|| s.get("screenshot_code"))
@@ -236,8 +244,26 @@ fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
                 .and_then(Value::as_str)
         })
         .unwrap_or("")
-        .to_ascii_lowercase();
-    let detail = structured
+        .to_ascii_lowercase()
+}
+
+fn is_privacy_code(code: &str) -> bool {
+    matches!(
+        code,
+        "secure_input_active"
+            | "secure_field"
+            | "password_field_protected"
+            | "private_mode"
+            | "privatemode"
+            | "private"
+    )
+}
+
+fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
+    let code = capture_code(envelope);
+    let detail = envelope
+        .get("result")
+        .and_then(|r| r.get("structuredContent"))
         .and_then(|s| {
             s.get("detail")
                 .or_else(|| s.get("screenshot_error"))
@@ -258,7 +284,8 @@ fn map_envelope_error_reason(envelope: &Value) -> PreviewFrameNoPicture {
         .to_ascii_lowercase();
     let combined = format!("{code} {detail} {text}");
 
-    if combined.contains("private")
+    if is_privacy_code(&code)
+        || combined.contains("private")
         || combined.contains("protected")
         || combined.contains("display_mask")
         || combined.contains("excluded")
@@ -500,6 +527,17 @@ impl FrameCaptureSource for DriverFrameSource {
                                     frames_id,
                                     key: target.key.clone(),
                                     reason,
+                                })
+                                .is_err()
+                            {
+                                break 'poll;
+                            }
+                        }
+                        Ok(RawCaptureOutcome::PrivateAndRevoke) => {
+                            if sink
+                                .send(HelperFrameMessage::PrivateAndRevoke {
+                                    frames_id,
+                                    key: target.key.clone(),
                                 })
                                 .is_err()
                             {
@@ -794,13 +832,38 @@ mod tests {
             "private_mode",
             "password_field_protected",
         ] {
-            assert_eq!(
-                map_envelope_error_reason(
-                    &json!({"result": {"structuredContent": {"code": code}}})
+            let reply = EnvelopeReply {
+                envelope: json!({"result": {"structuredContent": {"code": code}}}),
+                images: vec![],
+            };
+            assert!(
+                matches!(
+                    classify_driver_reply(&reply),
+                    RawCaptureOutcome::Unavailable(PreviewFrameNoPicture::Private)
                 ),
-                PreviewFrameNoPicture::Private,
                 "{code}"
             );
+        }
+    }
+
+    #[test]
+    fn owner_privacy_diagnostics_do_not_hide_revocations() {
+        for code in [
+            "permission_denied",
+            "outside_manifest",
+            "screen_locked",
+            "unknown",
+        ] {
+            let reply = EnvelopeReply {
+                envelope: json!({"result": {"structuredContent": {
+                    "code": code, "message": "private window"
+                }}}),
+                images: vec![],
+            };
+            assert!(matches!(
+                classify_driver_reply(&reply),
+                RawCaptureOutcome::PrivateAndRevoke
+            ));
         }
     }
 

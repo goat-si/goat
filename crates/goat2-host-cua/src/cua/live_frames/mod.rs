@@ -151,6 +151,8 @@ pub enum HelperFrameMessage {
         key: String,
         reason: PreviewFrameNoPicture,
     },
+    /// A diagnostic requires a privacy wipe but does not establish a privacy-only refusal.
+    PrivateAndRevoke { frames_id: u64, key: String },
     /// Helper process exited unexpectedly (stdout EOF) while capturing `frames_id`.
     SourceExited { frames_id: u64 },
 }
@@ -159,6 +161,7 @@ impl HelperFrameMessage {
     pub(super) fn frames_id(&self) -> u64 {
         match self {
             Self::Frame { frames_id, .. }
+            | Self::PrivateAndRevoke { frames_id, .. }
             | Self::Unavailable { frames_id, .. }
             | Self::SourceExited { frames_id } => *frames_id,
         }
@@ -345,6 +348,7 @@ pub fn admit_frame(
 ) -> Option<PreviewFrameEvent> {
     let (frames_id, key) = match msg {
         HelperFrameMessage::Frame { frames_id, key, .. }
+        | HelperFrameMessage::PrivateAndRevoke { frames_id, key }
         | HelperFrameMessage::Unavailable { frames_id, key, .. } => (*frames_id, key.as_str()),
         HelperFrameMessage::SourceExited { .. } => return None,
     };
@@ -368,6 +372,9 @@ pub fn admit_frame(
         return None;
     }
     match msg {
+        HelperFrameMessage::PrivateAndRevoke { .. } => Some(PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Private,
+        }),
         HelperFrameMessage::Unavailable { reason, .. } => {
             Some(PreviewFrameEvent::Unavailable { reason: *reason })
         }

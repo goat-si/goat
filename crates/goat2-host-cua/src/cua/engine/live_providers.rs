@@ -568,13 +568,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 .and_then(Value::as_str)
                 .unwrap_or("");
             return match code {
-                "secure_input_active" | "private_mode" => {
-                    engine.live_control_state.revoke_thread(thread_id);
-                    Err(LiveViewControlError::new(
-                        "private",
-                        "Sensitive content is hidden in live view.",
-                    ))
-                }
+                // The driver refused this input, not the owner's admission. Keep the
+                // lease (and the agent exclusion) without retrying or claiming success.
+                "secure_input_active" | "private_mode" => Err(LiveViewControlError::new(
+                    "private",
+                    "The driver refused input on this protected surface.",
+                )),
                 "aborted_by_user" | "emergency_stopped" => {
                     engine.live_control_state.revoke_all();
                     Err(LiveViewControlError::new(

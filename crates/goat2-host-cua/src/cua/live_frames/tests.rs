@@ -1540,7 +1540,13 @@ async fn emit_private(
 }
 
 #[tokio::test]
-async fn owner_privacy_frame_wipes_pixels_but_only_permission_loss_revokes_control() {
+async fn owner_privacy_frame_keeps_control_until_permission_loss_or_ambiguous_failure() {
+    for ambiguous in [false, true] {
+        check_private_frame_revocation(ambiguous).await;
+    }
+}
+
+async fn check_private_frame_revocation(ambiguous: bool) {
     use crate::cua::live_control::{AdmittedDesktopTarget, DesktopLiveControl};
     use goat2_host_screen::screen::live_control::ControlAlive;
     use std::sync::atomic::AtomicBool;
@@ -1587,14 +1593,19 @@ async fn owner_privacy_frame_wipes_pixels_but_only_permission_loss_revokes_contr
     );
     assert!(control.state().has_thread_lease(&tid));
 
-    source.emit(HelperFrameMessage::Unavailable {
-        frames_id,
-        key: targets[0].key.clone(),
-        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    let key = targets[0].key.clone();
+    source.emit(if ambiguous {
+        HelperFrameMessage::PrivateAndRevoke { frames_id, key }
+    } else {
+        HelperFrameMessage::Unavailable {
+            frames_id,
+            key,
+            reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+        }
     });
     tokio::time::timeout(Duration::from_secs(2), revoked.notified())
         .await
-        .expect("permission loss revokes");
+        .expect("a non-privacy failure revokes control");
     assert!(!control.state().has_thread_lease(&tid));
 }
 

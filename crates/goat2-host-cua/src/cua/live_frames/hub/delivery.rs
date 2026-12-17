@@ -164,6 +164,7 @@ impl LiveFramesHub {
                 return;
             }
             HelperFrameMessage::Frame { frames_id, key, .. }
+            | HelperFrameMessage::PrivateAndRevoke { frames_id, key }
             | HelperFrameMessage::Unavailable { frames_id, key, .. } => (*frames_id, key.clone()),
         };
         let (sample_watch, active_frames_id, active_targets) = {
@@ -275,7 +276,7 @@ impl LiveFramesHub {
             }
         }
 
-        let mut revoke_for_unavail = false;
+        let mut revoke_for_unavail = matches!(msg, HelperFrameMessage::PrivateAndRevoke { .. });
         let event_gen = match &event {
             PreviewFrameEvent::Frame { .. } => {
                 st.last_helper_unavailable.remove(&key);
@@ -283,13 +284,12 @@ impl LiveFramesHub {
             }
             PreviewFrameEvent::Unavailable { reason } => {
                 st.last_helper_unavailable.insert(key.clone(), *reason);
-                revoke_for_unavail = true;
                 if *reason == PreviewFrameNoPicture::Private {
-                    // Helper-detected privacy (live private browsing title or focused secure field)
-                    // synchronously advances the shared fence so any queued or stalled in-flight
-                    // JPEG socket write cancels immediately before finishing.
+                    // The owner gate is still open. Wipe queued and in-flight pixels
+                    // without ending control on a private title or secure field.
                     self.state_signal.bump()
                 } else {
+                    revoke_for_unavail = true;
                     gen_before
                 }
             }
