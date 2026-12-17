@@ -521,7 +521,7 @@ async fn preview(
         };
         pending(&mut rec, Stage::PoweroffHook, update);
     }
-    opencodex::preview(host, &mut rec);
+    opencodex::preview(host, &mut rec).await;
     rec.state = State::Planned;
     rec
 }

@@ -174,6 +174,10 @@ impl HomeLinkLedger {
             links,
         })
         .map_err(|_| LedgerError::Unwritable)?;
+        // Never write what the next read would refuse.
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_BYTES) {
+            return Err(LedgerError::Full);
+        }
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, bytes).map_err(|_| LedgerError::Unwritable)?;
         std::fs::rename(&tmp, &self.path).map_err(|_| LedgerError::Unwritable)

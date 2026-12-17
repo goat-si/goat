@@ -260,3 +260,15 @@ No line in `goat2-host-core` (`host-core-src-lines` 91490 / 91495, as on the bas
   fails about half the time when its file's group runs in parallel (`!worktrees.exists()`: B's `worktrees` folder comes back
   after B removed it). Reproduced on untouched `origin/goat2` `e0eb4f4b06`: 3 of 5 runs of
   `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission` failed there; it passes alone.
+
+## Code review r2 (REVISE: r1 fixes verified; 1 P1) and disposition
+
+- P1 a failed first freeze could later read as a first attempt. Any `opencodex` summary already in the stage's data
+  without targets that read back well formed is `Previous::Unreadable`: nothing is asked or changed by that decommission
+  any more (fail closed; another Home's lease expires on its own). A failed first freeze and an unreadable value both keep
+  only the marker `"frozen": "unreadable"`, never the value itself. Test
+  `nothing_changes_when_the_targets_cannot_be_kept_and_no_retry_acts_either` (freeze fails, the stage keeps that summary,
+  a resume finds a replacement link attached and recorded: no call at all).
+- P2: the dry run reads the ledger on a blocking thread under `LEDGER_WAIT`; a ledger write the next read would refuse
+  (over 256 KiB) is refused (`ledger_full`, test `a_write_the_next_read_would_refuse_is_refused`); a Home row whose id is
+  not a link id makes the answer unreadable.

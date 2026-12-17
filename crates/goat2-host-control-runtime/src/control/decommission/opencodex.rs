@@ -155,16 +155,21 @@ pub(super) async fn cleanup(host: &Host, rec: &MachineDecommissionRecord, stage:
         .to_value()
 }
 
-/// What a dry run shows on the cleanup's stage.
-pub(super) fn preview(host: &Host, rec: &mut MachineDecommissionRecord) {
+/// What a dry run shows on the cleanup's stage (the ledger read off the async runtime, bounded like a real attempt's).
+pub(super) async fn preview(host: &Host, rec: &mut MachineDecommissionRecord) {
     let Some(stage) = plan::opencodex_cleanup_stage(rec) else {
         return;
     };
-    let recorded = recorded_for(host, rec).map(|links| links.len());
+    let (owned_host, owned_rec) = (host.clone(), rec.clone());
+    let read = tokio::task::spawn_blocking(move || recorded_for(&owned_host, &owned_rec));
+    let recorded = match tokio::time::timeout(oc::LEDGER_WAIT, read).await {
+        Ok(Ok(Ok(links))) => Some(links.len()),
+        _ => None,
+    };
     let planned = json!({
         "detachChildLink": true,
-        "recordedHomeLinks": recorded.as_ref().ok(),
-        "ledgerUnreadable": recorded.is_err(),
+        "recordedHomeLinks": recorded,
+        "ledgerUnreadable": recorded.is_none(),
     });
     if let Some(receipt) = rec.stages.iter_mut().find(|s| s.stage == stage) {
         receipt.data = Some(oc::with_summary(

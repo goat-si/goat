@@ -119,29 +119,33 @@ impl Frozen {
     }
 }
 
-/// What an earlier attempt of the same decommission left in the stage's data (`opencodex.frozen`).
+/// What an earlier attempt of the same decommission left in the stage's data (`opencodex`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Previous {
-    /// No earlier attempt froze anything: this attempt fixes the targets.
+    /// No earlier attempt ran: this attempt fixes the targets.
     None,
     /// The targets every attempt acts on.
     Frozen(Frozen),
-    /// Something is there but it is not well formed: nothing is changed, and the value is kept as it is.
-    Unreadable(Value),
+    /// An earlier attempt ran but left no targets that read back well formed (its write failed, or the value is
+    /// damaged): nothing is asked or changed by this decommission any more.
+    Unreadable,
 }
+
+/// What a summary keeps in `frozen` when there are no usable targets: never the damaged value itself.
+const UNREADABLE: &str = "unreadable";
 
 impl Previous {
     #[must_use]
     pub fn from_stage_data(data: Option<&Value>) -> Self {
-        let Some(raw) = data
-            .and_then(|d| d.get("opencodex"))
-            .and_then(|o| o.get("frozen"))
-        else {
+        let Some(summary) = data.and_then(|d| d.get("opencodex")) else {
             return Self::None;
         };
-        match serde_json::from_value::<Frozen>(raw.clone()) {
-            Ok(frozen) if frozen.is_valid() => Self::Frozen(frozen),
-            _ => Self::Unreadable(raw.clone()),
+        match summary
+            .get("frozen")
+            .map(|raw| serde_json::from_value::<Frozen>(raw.clone()))
+        {
+            Some(Ok(frozen)) if frozen.is_valid() => Self::Frozen(frozen),
+            _ => Self::Unreadable,
         }
     }
 }
@@ -322,7 +326,11 @@ fn home_rows(json: &str) -> Option<Vec<HomeRow>> {
     let rows = value.get("links")?.as_array()?;
     rows.iter()
         .map(|row| {
-            let id = row.get("id")?.as_str()?.to_owned();
+            let id = row
+                .get("id")?
+                .as_str()
+                .filter(|id| is_open_codex_link_id(id))?
+                .to_owned();
             let lease = row.get("lease").and_then(|lease| {
                 Some((
                     lease.get("instanceId")?.as_str()?.to_owned(),
@@ -341,10 +349,10 @@ pub async fn run(
     child_budget: Duration,
     home_budget: Duration,
 ) -> Cleanup {
-    if let Previous::Unreadable(raw) = previous {
-        // Fail closed: what an earlier attempt froze cannot be read, so nothing is asked or changed, and it is kept.
+    if previous == Previous::Unreadable {
+        // Fail closed: an earlier attempt ran but its targets cannot be read, so nothing is asked or changed.
         return Cleanup {
-            frozen: Some(raw),
+            frozen: Some(json!(UNREADABLE)),
             child: ChildOutcome {
                 reason: Some("frozen_unreadable"),
                 ..ChildOutcome::of("not_run")
@@ -364,7 +372,7 @@ pub async fn run(
     // Fix the targets once, before anything changes; every later attempt acts only on them.
     let frozen = match previous {
         Previous::Frozen(frozen) => frozen,
-        Previous::None | Previous::Unreadable(_) => {
+        Previous::None | Previous::Unreadable => {
             let recorded = tokio::time::timeout(LEDGER_WAIT, effects.recorded_links()).await;
             let mut frozen = match recorded {
                 Ok(Ok(links)) => Frozen {
@@ -387,9 +395,10 @@ pub async fn run(
                 frozen.child_link_id = Some(id.clone());
             }
             if !frozen.is_valid() || !effects.freeze(&frozen) {
-                // Nothing changes when the targets could not be kept: a retry would not know them.
+                // Nothing changes when the targets could not be kept, and no later attempt acts either: the summary
+                // marks this decommission's targets unreadable.
                 return Cleanup {
-                    frozen: None,
+                    frozen: Some(json!(UNREADABLE)),
                     child: ChildOutcome {
                         reason: Some("not_frozen"),
                         ..ChildOutcome::of("not_run")

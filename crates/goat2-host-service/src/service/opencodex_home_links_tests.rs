@@ -109,3 +109,25 @@ fn the_ledger_stays_bounded() {
         Err(LedgerError::Unreadable)
     );
 }
+
+#[test]
+fn a_write_the_next_read_would_refuse_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = HomeLinkLedger::new(dir.path());
+    // The longest names every field allows: the byte cap is reached before the link cap.
+    let (device, pen) = ("d".repeat(256), "p".repeat(256));
+    let mut refused = None;
+    for i in 0..MAX_LINKS {
+        let entry = IssuedHomeLink {
+            instance_id: "i".repeat(64),
+            ..link(&device, &pen, &format!("lnk_{i:016x}"), 1)
+        };
+        if let Err(e) = ledger.record_issued(entry) {
+            refused = Some((i, e));
+            break;
+        }
+    }
+    let (written, error) = refused.expect("long entries reach the byte cap first");
+    assert_eq!(error, LedgerError::Full);
+    assert_eq!(ledger.for_machine(&device, &pen).unwrap().len(), written);
+}

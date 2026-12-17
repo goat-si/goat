@@ -304,7 +304,7 @@ async fn a_retry_acts_only_on_its_frozen_targets() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn nothing_changes_when_the_targets_cannot_be_kept() {
+async fn nothing_changes_when_the_targets_cannot_be_kept_and_no_retry_acts_either() {
     let fake = Fake {
         freeze_ok: false,
         ..Fake::new()
@@ -317,21 +317,32 @@ async fn nothing_changes_when_the_targets_cannot_be_kept() {
         (out.child.outcome, out.home.outcome),
         ("not_run", "not_run")
     );
-    assert_eq!(out.frozen, None);
+    // The stage then fails and keeps this summary; a resumed decommission finds a replacement link attached and
+    // recorded, and still asks and changes nothing.
+    let kept = with_summary(Some(json!({"phase": "failed"})), out.to_value());
+    assert_eq!(Previous::from_stage_data(Some(&kept)), Previous::Unreadable);
+    let retry = Fake::new();
+    *retry.status.lock().unwrap() = Some(owned(OTHER, OpenCodexChildLinkState::Attached));
+    *retry.ledger.lock().unwrap() = Some(Ok(vec![issued(OTHER, 2)]));
+    let out = run_with(&retry, Previous::from_stage_data(Some(&kept))).await;
+    assert!(retry.calls().is_empty(), "{:?}", retry.calls());
+    assert_eq!(
+        (out.child.outcome, out.child.reason),
+        ("not_run", Some("frozen_unreadable"))
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn unreadable_earlier_targets_change_nothing_and_are_kept() {
+async fn unreadable_earlier_targets_change_nothing_and_are_never_echoed() {
     let fake = Fake::new();
     *fake.status.lock().unwrap() = Some(owned(LINK, OpenCodexChildLinkState::Attached));
-    let raw = json!({"homeLinks": "garbage"});
-    let out = run_with(&fake, Previous::Unreadable(raw.clone())).await;
+    let out = run_with(&fake, Previous::Unreadable).await;
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     assert_eq!(
         (out.child.outcome, out.child.reason),
         ("not_run", Some("frozen_unreadable"))
     );
-    assert_eq!(out.to_value()["frozen"], raw);
+    assert_eq!(out.to_value()["frozen"], "unreadable");
 }
 
 #[tokio::test(start_paused = true)]
@@ -357,15 +368,19 @@ async fn past_the_home_budget_no_revoke_starts() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_home_row_without_an_id_is_never_read_as_gone() {
-    let fake = Fake::new();
-    *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1)]));
-    *fake.home.lock().unwrap() = Some(HomeLinksRead::Links(
-        json!({"links": [{"alias": "vm-1"}]}).to_string(),
-    ));
-    let out = run_with(&fake, Previous::None).await;
-    assert_eq!(out.home.outcome, "unreadable");
-    assert!(!fake.calls().iter().any(|c| c.starts_with("forget")));
+async fn a_home_row_without_a_valid_id_is_never_read_as_gone() {
+    for rows in [
+        json!([{"alias": "vm-1"}]),
+        json!([{"id": "not-a-link", "alias": "vm-1"}]),
+    ] {
+        let fake = Fake::new();
+        *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1)]));
+        *fake.home.lock().unwrap() =
+            Some(HomeLinksRead::Links(json!({ "links": rows }).to_string()));
+        let out = run_with(&fake, Previous::None).await;
+        assert_eq!(out.home.outcome, "unreadable");
+        assert!(!fake.calls().iter().any(|c| c.starts_with("forget")));
+    }
 }
 
 #[test]
@@ -401,12 +416,16 @@ fn frozen_targets_are_read_back_only_when_well_formed() {
         json!({"linkId": LINK, "instanceId": KEY, "generation": 1}),
     ] {
         let data = json!({"opencodex": {"frozen": {"homeLinks": [bad]}}});
-        assert!(matches!(
-            Previous::from_stage_data(Some(&data)),
-            Previous::Unreadable(_)
-        ));
+        assert!(Previous::from_stage_data(Some(&data)) == Previous::Unreadable);
     }
     assert_eq!(Previous::from_stage_data(None), Previous::None);
+    // A summary of an earlier attempt without targets is never read as a first attempt.
+    assert_eq!(
+        Previous::from_stage_data(Some(
+            &json!({"opencodex": {"child": {"outcome": "not_run"}}})
+        )),
+        Previous::Unreadable
+    );
     assert_eq!(
         Previous::from_stage_data(Some(&json!({"wiped": []}))),
         Previous::None
