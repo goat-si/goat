@@ -163,7 +163,7 @@
         }
       }
     ],
-    "guide": "Retry with the same clientRequestId and payload to get the same event (replayed: true). Replies count hops; hop_limit, loop_detected, cooldown and rate_limited mean stop and let a person step in. Attachments must be uploads of the board owner's thread; a member's own uploads are refused with attachment_rejected (post the file's path or text instead). New boards are board_only: an owner not parked in board.wait is woken only by an emergency, or by an ask or blocked with urgent: true that names it in to (or a broadcast); any other post waits on the board until the owner reads it.",
+    "guide": "Retry with the same clientRequestId and payload to get the same event (replayed: true). Replies count hops; hop_limit, loop_detected, cooldown and rate_limited mean stop and let a person step in. Attachments must be uploads of the board owner's thread; a member's own uploads are refused with attachment_rejected (post the file's path or text instead). New boards are board_only unless the child that created one has an escalation_only parent link. On a board_only board an owner not parked in board.wait is woken only by an emergency, or by an ask or blocked with urgent: true that names the owner in to; any other post waits on the board until the owner reads it.",
     "annotations": {
       "title": "Post to a thread board",
       "idempotentHint": false,
@@ -367,7 +367,7 @@
     "path": "board.join",
     "name": "goat_board_join",
     "summary": "Join a thread board",
-    "description": "Join the board of a thread you were placed under (in the sidebar or by launch lineage), creating it if its owner never used it. You see only events posted after you join.",
+    "description": "Join the board of a thread you were placed under (in the sidebar or by launch lineage); on the owner's host this creates the board if its owner never used it. You see only events posted after you join.",
     "effect": "write",
     "capability": "none",
     "capabilityReason": "Adds the calling thread to a board in its own owner's tree and trust partition; nothing else changes.",
@@ -397,7 +397,7 @@
         }
       }
     ],
-    "guide": "The owner and its direct children are members without joining. A thread moved under the owner in the sidebar (thread.organize reparent), or a deeper descendant, joins here; it must be in the owner's trust partition and not run in a lower runtime mode than the owner. A join that passes these checks creates the owner's board when the owner never used it; a refused join creates nothing. not_found means the owner thread is not on this host. joinedAtSeq in the answer is the first event you can see.",
+    "guide": "The owner and its direct children are members without joining. A thread moved under the owner in the sidebar (thread.organize reparent), or a deeper descendant, joins here: it must be in the owner's trust partition, may read the owner's history, and must not run in a lower runtime mode than the owner. On the owner's host such a join creates the owner's board when the owner never used it; a refused join creates nothing. not_found means the owner thread is not on this host, or, for a join forwarded from another machine, that its board does not exist yet. joinedAtSeq in the answer is the first event you can see.",
     "annotations": {
       "title": "Join a thread board",
       "idempotentHint": true,

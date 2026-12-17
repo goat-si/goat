@@ -63,8 +63,9 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         }
     };
     // Admission covers lazy creation and enrolment as well as the post itself. A worker
-    // posting to a bot's board needs the same guard as a remote child on that board.
-    let write = if tool == BoardTool::Post {
+    // posting to a bot's board needs the same guard as a remote child on that board. A join
+    // writes a membership and may create the owner's board (#6220), so it is admitted too.
+    let write = if matches!(tool, BoardTool::Post | BoardTool::Join) {
         match host.begin_board_write(&board_id).await {
             Ok(guard) => guard,
             Err(reason) => {
@@ -89,12 +90,17 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
         })
         .await
         .unwrap_or_else(|_| {
-            SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "board_post_interrupted",
-                "The board post was interrupted. Retry with the same clientRequestId.",
-                true,
-            )
+            let (reason, message) = match tool {
+                BoardTool::Join => (
+                    "board_join_interrupted",
+                    "The board join was interrupted. Retry: joining again returns the current membership.",
+                ),
+                _ => (
+                    "board_post_interrupted",
+                    "The board post was interrupted. Retry with the same clientRequestId.",
+                ),
+            };
+            SurfaceResult::err(ErrorCode::Unavailable, reason, message, true)
         });
     }
     finish(host, caller, access, tool, args).await

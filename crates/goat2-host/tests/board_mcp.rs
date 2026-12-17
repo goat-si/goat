@@ -1354,6 +1354,35 @@ async fn hub_freeze_refuses_worker_mcp_post_before_commit() {
     ));
 }
 
+/// #6220 review: a join that would create a bot's unused board takes the same Hub write admission as
+/// a post, so a frozen Hub creates nothing and the retry after the thaw joins.
+#[tokio::test]
+async fn hub_freeze_refuses_a_join_that_would_create_a_bot_board() {
+    let rig = Rig::new().await;
+    // The owner's own (LocalOwner) main bot is in the personal partition, so a personal thread
+    // moved under its session thread may join; nothing used the board yet.
+    let bot = rig
+        .host
+        .bots_snapshot()
+        .into_iter()
+        .find(|bot| bot.role == goat2_contracts::BotRole::Main)
+        .expect("the main bot");
+    let board = BoardId::for_owner(&bot.session_thread_id);
+    let moved = rig.create_thread("thr_join_moved", None, ThreadKind::Worker);
+    rig.organize_under(&moved.thread_id, &bot.session_thread_id);
+    assert!(rig.host.board().store().summary(&board).unwrap().is_none());
+    rig.host.bot_admission().freeze(rig._data.path()).unwrap();
+    let join = json!({"boardId": board});
+    let result = rig.direct(&moved, "board.join", join.clone()).await;
+    assert_eq!(reason(&result), "board_frozen", "{result:?}");
+    assert!(matches!(result, SurfaceResult::Error { error } if error.retryable));
+    assert!(rig.host.board().store().summary(&board).unwrap().is_none());
+    rig.host.bot_admission().thaw(rig._data.path()).unwrap();
+    let joined = rig.direct(&moved, "board.join", join).await;
+    assert!(matches!(joined, SurfaceResult::Ok { .. }), "{joined:?}");
+    assert!(rig.host.board().store().summary(&board).unwrap().is_some());
+}
+
 #[tokio::test]
 async fn hub_freeze_refuses_person_ws_post_before_commit() {
     use futures_util::{SinkExt, StreamExt};
