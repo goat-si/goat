@@ -131,7 +131,10 @@ esac
             pen_home_env: "GOAT2_PEN_HOME",
             pen_home: dir.path().join("pen-node"),
             ocx_child: Some(dir.path().join("ocx-child")),
-            lock_file: dir.path().join("locks").join("home.lock"),
+            lock_files: vec![
+                dir.path().join("locks").join("opencodex.lock"),
+                dir.path().join("locks").join("codex.lock"),
+            ],
         };
         Self { dir, programs }
     }
@@ -306,7 +309,10 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     assert!(!theirs.owned_by_caller && theirs.link_id.is_none() && theirs.forward_pid.is_none());
 
     // Detach: ocx-child detach --expect-link, then the forward ends and the record goes. Again: nothing runs.
-    let detached = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    let detached = sup
+        .detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
     assert_eq!(detached.state, OpenCodexChildLinkState::Detached);
     assert!(
         fake.read("ocx.argv")
@@ -315,7 +321,10 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     assert!(!alive(pid), "the forward outlived the detach");
     assert!(!accepts(port));
     assert!(!fake.record("host").exists());
-    let again = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    let again = sup
+        .detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
     assert_eq!(again.state, OpenCodexChildLinkState::Detached);
     assert_eq!(fake.ocx_calls("detach"), 1);
 }
@@ -349,10 +358,13 @@ async fn a_failed_attach_stops_its_forward_and_stays_uncertain_until_the_owner_d
         Err(Refusal::Uncertain)
     );
     assert_eq!(
-        sup.detach(&other(), LINK, &fake.programs).await,
+        sup.detach(&other(), LINK, &fake.programs, allow()).await,
         Err(Refusal::NotOwner)
     );
-    let settled = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    let settled = sup
+        .detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
     assert_eq!(settled.state, OpenCodexChildLinkState::Detached);
     assert!(!fake.record("host").exists());
 
@@ -491,10 +503,12 @@ async fn one_change_at_a_time_across_hosts_sharing_an_opencodex_home() {
         Err(Refusal::AlreadyAttached)
     );
     assert_eq!(
-        a.detach(&other(), LINK, &fake.programs).await,
+        a.detach(&other(), LINK, &fake.programs, allow()).await,
         Err(Refusal::NotOwner)
     );
-    a.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    a.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -584,7 +598,9 @@ async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up
             .await,
         Err(Refusal::Uncertain)
     );
-    next.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    next.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
     assert!(!fake.record("host").exists());
     // Another status than this link's (here: another link) also stays uncertain, with no forward.
     let sup = fake.supervisor("host");
@@ -605,7 +621,9 @@ async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up
     );
     assert_eq!(fake.pen_pid(), pid_before);
     fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
-    next.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    next.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
 
     // A forward that keeps failing is given up after the quick-failure ceiling.
     let sup = fake.supervisor("host");
@@ -640,6 +658,13 @@ fn the_home_lock_is_keyed_by_the_opencodex_home() {
         opencodex_home_lock(home, Path::new("/srv/other-opencodex"))
     );
     assert!(a.starts_with("/home/someone/.cache/goat2/locks"));
+    // OpenCodex's own defaults under the home ocx-child resolves.
+    if std::env::var_os("OPENCODEX_HOME").is_none() {
+        assert_eq!(effective_opencodex_home(home), home.join(".opencodex"));
+    }
+    if std::env::var_os("CODEX_HOME").is_none() {
+        assert_eq!(effective_codex_home(home), home.join(".codex"));
+    }
 }
 
 #[test]
@@ -706,10 +731,11 @@ async fn shutdown_during_readiness_or_a_running_attach_keeps_no_forward() {
     .await;
     let pid = fake.pen_pid().unwrap();
     sup.shutdown().await;
-    std::fs::remove_file(fake.path("ocx.attach.block")).unwrap();
-    assert_eq!(attaching.await.unwrap(), Err(Refusal::ShuttingDown));
+    // Gone as soon as shutdown returns, while ocx-child attach still runs.
     assert!(!alive(pid), "the forward outlived the shutdown");
     assert!(!accepts(port));
+    std::fs::remove_file(fake.path("ocx.attach.block")).unwrap();
+    assert_eq!(attaching.await.unwrap(), Err(Refusal::ShuttingDown));
     assert_eq!(
         sup.status(&owner()).state,
         OpenCodexChildLinkState::Uncertain
@@ -777,7 +803,7 @@ async fn a_detach_that_does_not_finish_stops_the_forward_and_keeps_the_record() 
     ] {
         fake.set("ocx.detach.code", code);
         assert_eq!(
-            sup.detach(&owner(), LINK, &fake.programs).await,
+            sup.detach(&owner(), LINK, &fake.programs, allow()).await,
             Err(refusal)
         );
         assert!(!alive(pid), "exit {code}: the forward outlived the detach");
@@ -799,7 +825,9 @@ async fn a_detach_that_does_not_finish_stops_the_forward_and_keeps_the_record() 
         "a restart started a new forward after the detach"
     );
     fake.set("ocx.detach.code", "0");
-    sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    sup.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
     assert!(!fake.record("host").exists());
     assert_eq!(
         sup.status(&owner()).state,
@@ -832,4 +860,40 @@ async fn status_details_go_only_to_the_exact_owner_identity() {
     }
     assert!(sup.status(&owner()).owned_by_caller);
     sup.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_detach_from_an_owner_that_lost_its_place_changes_nothing() {
+    let fake = Fake::new();
+    let sup = fake.supervisor("host");
+    let port = free_port();
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
+    let gone = Arc::new(Allow(AtomicBool::new(false)));
+    assert_eq!(
+        sup.detach(&owner(), LINK, &fake.programs, gone).await,
+        Err(Refusal::OwnerRevoked)
+    );
+    assert_eq!(fake.ocx_calls("detach"), 0);
+    assert!(
+        std::fs::read_to_string(fake.record("host"))
+            .unwrap()
+            .contains("\"phase\": \"attached\"")
+    );
+    // Another host of this user holding the Codex-home lock: busy, nothing runs.
+    let other_host = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fake.programs.lock_files[1])
+        .unwrap();
+    other_host.lock().unwrap();
+    assert_eq!(
+        sup.detach(&owner(), LINK, &fake.programs, allow()).await,
+        Err(Refusal::Busy)
+    );
+    assert_eq!(fake.ocx_calls("detach"), 0);
+    drop(other_host);
+    sup.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
 }

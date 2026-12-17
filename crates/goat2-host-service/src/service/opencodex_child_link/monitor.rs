@@ -52,22 +52,20 @@ pub(super) async fn run(
         } else if !w.check.still_owner(&w.owner) {
             Ended::Revoked
         } else {
-            let start = forward::start(&w.spec, &w.config, w.closing.clone());
-            tokio::select! {
-                _ = stop.changed() => Ended::Stopped,
-                started = start => match started {
-                    Ok(fwd) => {
-                        let pid = fwd.pid;
-                        current = Some(fwd);
-                        up_since = tokio::time::Instant::now();
-                        set(&w.state, |s| {
-                            s.forward_running = true;
-                            s.forward_pid = pid;
-                        });
-                        continue;
-                    }
-                    Err(()) => Ended::Failed(std::time::Duration::ZERO),
+            // A detach or shutdown while it gets ready makes the start stop and reap the forward itself.
+            match forward::start(&w.spec, &w.config, stop.clone()).await {
+                Ok(fwd) => {
+                    let pid = fwd.pid;
+                    current = Some(fwd);
+                    up_since = tokio::time::Instant::now();
+                    set(&w.state, |s| {
+                        s.forward_running = true;
+                        s.forward_pid = pid;
+                    });
+                    continue;
                 }
+                Err(()) if *stop.borrow() || *w.closing.borrow() => Ended::Stopped,
+                Err(()) => Ended::Failed(std::time::Duration::ZERO),
             }
         };
         if let Some(fwd) = current.take() {

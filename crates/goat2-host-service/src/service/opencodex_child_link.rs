@@ -100,32 +100,51 @@ pub struct ChildLinkPrograms {
     pub pen_home: PathBuf,
     /// OpenCodex Remote Link's `ocx-child`.
     pub ocx_child: Option<PathBuf>,
-    /// The lock shared by every GOAT host of this user that uses the same OpenCodex home ([opencodex_home_lock]).
-    pub lock_file: PathBuf,
+    /// The locks shared by every GOAT host of this user that uses the same OpenCodex and Codex homes
+    /// ([opencodex_home_lock]); all are held for an attach or detach.
+    pub lock_files: Vec<PathBuf>,
 }
 
-/// The lock file for an OpenCodex home: `<home>/.cache/goat2/locks/opencodex-child-link-<hash>.lock`, the hash being
-/// the first 16 hex digits of the SHA-256 of the home's path (canonical when it exists).
+/// The lock file for one of the homes `ocx-child` changes:
+/// `<lock root>/.cache/goat2/locks/opencodex-child-link-<hash>.lock`, the hash being the first 16 hex digits of the
+/// SHA-256 of the home's path (canonical when it exists). The lock root is this user's own home as GOAT resolves it,
+/// the same for every GOAT host of the user whatever its environment says about OpenCodex.
 #[must_use]
-pub fn opencodex_home_lock(user_home: &Path, opencodex_home: &Path) -> PathBuf {
+pub fn opencodex_home_lock(lock_root: &Path, home: &Path) -> PathBuf {
     use sha2::{Digest as _, Sha256};
-    let path =
-        std::fs::canonicalize(opencodex_home).unwrap_or_else(|_| opencodex_home.to_path_buf());
+    let path = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let digest = Sha256::digest(path.to_string_lossy().as_bytes());
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    user_home
+    lock_root
         .join(".cache")
         .join("goat2")
         .join("locks")
         .join(format!("opencodex-child-link-{hex}.lock"))
 }
 
-/// The OpenCodex home `ocx-child` uses: `$OPENCODEX_HOME`, else `<home>/.opencodex` (OpenCodex `platform.rs`).
+/// The user home `ocx-child` resolves: `$HOME`, else `%USERPROFILE%` (OpenCodex `platform.rs resolve_user_home`).
+#[must_use]
+pub fn ocx_user_home() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|key| std::env::var_os(key).filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// The OpenCodex home `ocx-child` uses: `$OPENCODEX_HOME`, else `<user home>/.opencodex` (OpenCodex `platform.rs`).
 #[must_use]
 pub fn effective_opencodex_home(user_home: &Path) -> PathBuf {
     std::env::var_os("OPENCODEX_HOME")
         .filter(|v| !v.is_empty())
         .map_or_else(|| user_home.join(".opencodex"), PathBuf::from)
+}
+
+/// The Codex home `ocx-child` changes: `$CODEX_HOME`, else `<user home>/.codex` (OpenCodex `platform.rs`).
+#[must_use]
+pub fn effective_codex_home(user_home: &Path) -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| user_home.join(".codex"), PathBuf::from)
 }
 
 /// Where `ocx-child` is planted, in the order OpenCodex Remote Link uses (`~/.local/bin`, `~/.cache/opencodex/bin`,
@@ -283,6 +302,8 @@ struct Session {
     restarts: u32,
     failed: Option<&'static str>,
     monitor: Option<Monitor>,
+    /// The forward of an attach still running `ocx-child attach` (shutdown stops it).
+    pending: Option<forward::Forward>,
 }
 
 impl Session {
@@ -296,6 +317,7 @@ impl Session {
             restarts: 0,
             failed: None,
             monitor: None,
+            pending: None,
         }
     }
 
@@ -365,37 +387,47 @@ pub struct ChildLinkSupervisor {
     closing: tokio::sync::watch::Sender<bool>,
 }
 
-/// The cross-host lock of one OpenCodex home, held while it lives.
+/// The cross-host locks of one attach or detach, held while it lives.
 struct HomeLock {
-    _file: std::fs::File,
+    _files: Vec<std::fs::File>,
 }
 
-/// How long the OpenCodex-home lock is waited for. A process this host is starting can hold a copy of the lock's
-/// descriptor until it execs (a fork from another thread), so a just released lock may look held for a moment; a lock
-/// another host holds for its own attach or detach is still held past this.
+/// How long each lock is waited for. A process this host is starting can hold a copy of a lock's descriptor until it
+/// execs (a fork from another thread), so a just released lock may look held for a moment; a lock another host holds
+/// for its own attach or detach is still held past this.
 const HOME_LOCK_WAIT: Duration = Duration::from_secs(2);
 
-async fn home_lock(path: &Path) -> Result<HomeLock, Refusal> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|_| Refusal::Busy)?;
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|_| Refusal::Busy)?;
-    let deadline = tokio::time::Instant::now() + HOME_LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(HomeLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            Err(_) => return Err(Refusal::Busy),
+async fn home_lock(paths: &[PathBuf]) -> Result<HomeLock, Refusal> {
+    let mut paths: Vec<&PathBuf> = paths.iter().collect();
+    paths.sort();
+    paths.dedup();
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|_| Refusal::Busy)?;
         }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|_| Refusal::Busy)?;
+        let deadline = tokio::time::Instant::now() + HOME_LOCK_WAIT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock)
+                    if tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(_) => return Err(Refusal::Busy),
+            }
+        }
+        files.push(file);
     }
+    Ok(HomeLock { _files: files })
 }
 
 type Admitted<'a> = (
@@ -508,17 +540,15 @@ impl ChildLinkSupervisor {
         }
         let pen = programs.pen.clone().ok_or(Refusal::PenMissing)?;
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_file).await?;
+        let _home = home_lock(&programs.lock_files).await?;
         let _hold = self.hold()?;
         match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
             ocx::Connect::Disconnected => {}
             ocx::Connect::Connected { .. } => return Err(Refusal::UnmanagedAttachment),
             ocx::Connect::Unknown => return Err(Refusal::OcxChildStateUnknown),
         }
-        // Before anything changes: the asker still holds its place here.
-        if !check.still_owner(&owner) {
-            return Err(Refusal::OwnerRevoked);
-        }
+        // Before anything changes: the host is not stopping and the asker still holds its place here.
+        self.still_allowed(&check, &owner)?;
         let AttachRequest {
             link_id,
             api_key_id,
@@ -549,28 +579,27 @@ impl ChildLinkSupervisor {
         };
         let started = forward::start(&spec, &self.config, self.closing.subscribe()).await;
         // A forward that did not start, a host that is stopping, or an asker that lost its place: nothing reaches
-        // ocx-child, and nothing stays behind.
-        let fwd = match started {
-            Ok(fwd) if !*self.closing.borrow() && check.still_owner(&owner) => fwd,
-            other => {
-                let refusal = match &other {
-                    Err(()) if !*self.closing.borrow() => Refusal::ForwardFailed,
-                    _ if *self.closing.borrow() => Refusal::ShuttingDown,
-                    _ => Refusal::OwnerRevoked,
-                };
-                if let Ok(fwd) = other {
-                    fwd.stop(self.config.stop_grace).await;
-                }
-                let _ = record::remove(&path);
-                lock(&self.state).session = None;
-                return Err(refusal);
-            }
+        // ocx-child, and nothing stays behind. Otherwise the forward is parked in the session, where a shutdown finds
+        // and stops it while ocx-child runs.
+        let parked = match started {
+            Ok(fwd) => match self.still_allowed(&check, &owner) {
+                Ok(()) => match self.park(fwd) {
+                    None => Ok(()),
+                    Some(fwd) => Err((Some(fwd), Refusal::ShuttingDown)),
+                },
+                Err(refusal) => Err((Some(fwd), refusal)),
+            },
+            Err(()) if *self.closing.borrow() => Err((None, Refusal::ShuttingDown)),
+            Err(()) => Err((None, Refusal::ForwardFailed)),
         };
-        let pid = fwd.pid;
-        self.update(|s| {
-            s.forward_running = true;
-            s.forward_pid = pid;
-        });
+        if let Err((fwd, refusal)) = parked {
+            if let Some(fwd) = fwd {
+                fwd.stop(self.config.stop_grace).await;
+            }
+            let _ = record::remove(&path);
+            lock(&self.state).session = None;
+            return Err(refusal);
+        }
         let end = ocx::attach(
             &ocx_path,
             &link_id,
@@ -581,6 +610,11 @@ impl ChildLinkSupervisor {
         )
         .await;
         drop(key);
+        // Shutdown may have taken (and stopped) the parked forward meanwhile.
+        let fwd = lock(&self.state)
+            .session
+            .as_mut()
+            .and_then(|s| s.pending.take());
         let refusal = match end {
             ocx::End::Exited(Some(0)) => {
                 match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
@@ -593,7 +627,9 @@ impl ChildLinkSupervisor {
             }
             // Refused before it changed anything (usage or the credential's shape).
             ocx::End::Exited(Some(2)) | ocx::End::NotStarted => {
-                fwd.stop(self.config.stop_grace).await;
+                if let Some(fwd) = fwd {
+                    fwd.stop(self.config.stop_grace).await;
+                }
                 let _ = record::remove(&path);
                 lock(&self.state).session = None;
                 return Err(if end == ocx::End::NotStarted {
@@ -605,78 +641,96 @@ impl ChildLinkSupervisor {
             ocx::End::Exited(code) => Some(Refusal::AttachFailed(code)),
             ocx::End::TimedOut => Some(Refusal::AttachFailed(None)),
         };
-        // Attached, but the host is stopping or the asker lost its place meanwhile: no forward is kept, and the record
-        // stays for the owner's detach (uncertain).
-        let refusal = refusal.or_else(|| {
-            if *self.closing.borrow() {
-                Some(Refusal::ShuttingDown)
-            } else if !check.still_owner(&owner) {
-                Some(Refusal::OwnerRevoked)
-            } else {
-                None
-            }
-        });
-        if let Some(refusal) = refusal {
-            fwd.stop(self.config.stop_grace).await;
-            self.update(|s| {
-                s.in_flight = false;
-                s.uncertain = true;
-                s.forward_running = false;
-                s.forward_pid = None;
-            });
-            return Err(refusal);
-        }
-        record.phase = Phase::Attached;
-        let saved = record::save(&path, &record);
-        // Published under the lock that shutdown takes: either shutdown sees this monitor and stops it, or this sees
-        // shutdown and keeps no forward.
-        let published: Result<OpenCodexChildLinkStatus, forward::Forward> = {
-            let mut state = lock(&self.state);
-            if state.closed {
-                Err(fwd)
-            } else {
-                let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
-                let session = state
-                    .session
-                    .get_or_insert_with(|| Session::new(record.clone()));
-                session.record = record;
-                session.in_flight = false;
-                session.monitor = Some(monitor);
-                if saved.is_err() {
-                    session.failed = Some("record_unwritable");
+        let refusal = refusal
+            .or_else(|| self.still_allowed(&check, &owner).err())
+            .or_else(|| fwd.is_none().then_some(Refusal::ShuttingDown));
+        // Published (record `attached` on disk and the monitor) under the lock shutdown takes: either shutdown sees it
+        // and stops it, or this sees shutdown and keeps neither. Every other outcome keeps the `attaching` record for
+        // the owner's detach (uncertain).
+        let published = match (refusal, fwd) {
+            (None, Some(fwd)) => {
+                let mut state = lock(&self.state);
+                if state.closed {
+                    Err((Some(fwd), Refusal::ShuttingDown))
+                } else {
+                    record.phase = Phase::Attached;
+                    let saved = record::save(&path, &record);
+                    let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
+                    let session = state
+                        .session
+                        .get_or_insert_with(|| Session::new(record.clone()));
+                    session.record = record;
+                    session.in_flight = false;
+                    session.monitor = Some(monitor);
+                    if saved.is_err() {
+                        session.failed = Some("record_unwritable");
+                    }
+                    Ok(session.status(&owner))
                 }
-                Ok(session.status(&owner))
             }
+            (refusal, fwd) => Err((fwd, refusal.unwrap_or(Refusal::ShuttingDown))),
         };
-        let status = match published {
-            Ok(status) => status,
-            Err(fwd) => {
-                fwd.stop(self.config.stop_grace).await;
+        match published {
+            Ok(status) => {
+                tracing::info!(link_id = %link_id, tunnel_port, home_listener_port, "OpenCodex Child link attached");
+                Ok(status)
+            }
+            Err((fwd, refusal)) => {
+                if let Some(fwd) = fwd {
+                    fwd.stop(self.config.stop_grace).await;
+                }
                 self.update(|s| {
                     s.in_flight = false;
+                    s.uncertain = true;
                     s.forward_running = false;
                     s.forward_pid = None;
                 });
-                return Err(Refusal::ShuttingDown);
+                Err(refusal)
             }
+        }
+    }
+
+    /// Not stopping, and `owner` still holds its place here.
+    fn still_allowed(&self, check: &Arc<dyn OwnerCheck>, owner: &LinkOwner) -> Result<(), Refusal> {
+        if *self.closing.borrow() {
+            Err(Refusal::ShuttingDown)
+        } else if !check.still_owner(owner) {
+            Err(Refusal::OwnerRevoked)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Parks a ready forward in the session (where shutdown finds it); gives it back when the host is stopping.
+    fn park(&self, fwd: forward::Forward) -> Option<forward::Forward> {
+        let mut state = lock(&self.state);
+        if state.closed {
+            return Some(fwd);
+        }
+        let Some(session) = state.session.as_mut() else {
+            return Some(fwd);
         };
-        tracing::info!(link_id = %link_id, tunnel_port, home_listener_port, "OpenCodex Child link attached");
-        Ok(status)
+        session.forward_running = true;
+        session.forward_pid = fwd.pid;
+        session.pending = Some(fwd);
+        None
     }
 
     /// Detaches the link `caller` attached, keeping new work out meanwhile. With nothing supervised it changes nothing
-    /// and answers detached. Whatever ocx-child answers, the forward stops; only a clean detach forgets the record.
+    /// and answers detached. Once it begins, whatever ocx-child answers, the forward stops; only a clean detach
+    /// forgets the record.
     pub async fn detach(
         &self,
         caller: &LinkOwner,
         link_id: &str,
         programs: &ChildLinkPrograms,
+        check: Arc<dyn OwnerCheck>,
     ) -> Result<OpenCodexChildLinkStatus, Refusal> {
         if !is_open_codex_link_id(link_id) {
             return Err(Refusal::InvalidRequest);
         }
         let (_ops, _flight, path) = self.admit()?;
-        let mut record = {
+        {
             let state = lock(&self.state);
             let Some(session) = &state.session else {
                 return Ok(OpenCodexChildLinkStatus::detached());
@@ -687,11 +741,17 @@ impl ChildLinkSupervisor {
             if session.record.link_id != link_id {
                 return Err(Refusal::LinkMismatch);
             }
-            session.record.clone()
-        };
+        }
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_file).await?;
+        let _home = home_lock(&programs.lock_files).await?;
         let _hold = self.hold()?;
+        // After the waits, before anything changes.
+        self.still_allowed(&check, caller)?;
+        let mut record = lock(&self.state)
+            .session
+            .as_ref()
+            .map(|s| s.record.clone())
+            .ok_or(Refusal::Uncertain)?;
         record.phase = Phase::Detaching;
         record::save(&path, &record).map_err(|_| Refusal::RecordUnwritable)?;
         let monitor = {
@@ -708,17 +768,19 @@ impl ChildLinkSupervisor {
             s.forward_running = false;
             s.forward_pid = None;
         });
-        let end = ocx::detach(&ocx_path, link_id, self.config.detach_timeout).await;
-        let refusal = match end {
-            ocx::End::Exited(Some(0)) => None,
-            ocx::End::Exited(Some(5)) => Some(Refusal::LinkMismatch),
-            ocx::End::Exited(Some(6)) => Some(Refusal::DetachResidual),
-            ocx::End::Exited(code) => Some(Refusal::DetachFailed(code)),
-            ocx::End::TimedOut => Some(Refusal::DetachFailed(None)),
-            ocx::End::NotStarted => Some(Refusal::OcxChildMissing),
+        // Begun: a refusal from here keeps the record (`detaching`, uncertain) for the owner's next detach.
+        let refusal = match self.still_allowed(&check, caller) {
+            Err(refusal) => Some(refusal),
+            Ok(()) => match ocx::detach(&ocx_path, link_id, self.config.detach_timeout).await {
+                ocx::End::Exited(Some(0)) => None,
+                ocx::End::Exited(Some(5)) => Some(Refusal::LinkMismatch),
+                ocx::End::Exited(Some(6)) => Some(Refusal::DetachResidual),
+                ocx::End::Exited(code) => Some(Refusal::DetachFailed(code)),
+                ocx::End::TimedOut => Some(Refusal::DetachFailed(None)),
+                ocx::End::NotStarted => Some(Refusal::OcxChildMissing),
+            },
         };
         if let Some(refusal) = refusal {
-            // The record stays (`detaching`): the owner's next detach settles it.
             self.update(|s| {
                 s.in_flight = false;
                 s.uncertain = true;
@@ -800,18 +862,30 @@ impl ChildLinkSupervisor {
         state.session = Some(session);
     }
 
-    /// Host shutdown: no new attach, restore or restart; a forward still getting ready gives up; the running one stops
-    /// and its monitor is joined. An attach past its readiness settles by itself (bounded by its deadline) and keeps
-    /// no forward. `ocx-child` stays attached for the next start.
+    /// Host shutdown: no new attach, restore or restart; a forward still getting ready gives up; the running forward and
+    /// the one an attach in flight has parked stop (the monitor is joined); then admitted operations get
+    /// [ChildLinkConfig::stop_grace] to settle. An attach still in `ocx-child attach` settles by itself (bounded by its
+    /// deadline), keeps no forward, and leaves its record `attaching` (uncertain). `ocx-child` stays attached for the
+    /// next start.
     pub async fn shutdown(&self) {
-        let monitor = {
+        let (monitor, pending) = {
             let mut state = lock(&self.state);
             state.closed = true;
             self.closing.send_replace(true);
-            state.session.as_mut().and_then(|s| s.monitor.take())
+            match state.session.as_mut() {
+                Some(s) => (s.monitor.take(), s.pending.take()),
+                None => (None, None),
+            }
         };
         stop_monitor(monitor).await;
-        self.update(|s| s.forward_running = false);
+        if let Some(fwd) = pending {
+            fwd.stop(self.config.stop_grace).await;
+        }
+        self.update(|s| {
+            s.forward_running = false;
+            s.forward_pid = None;
+        });
+        let _ = tokio::time::timeout(self.config.stop_grace, self.ops.lock()).await;
     }
 
     fn update(&self, change: impl FnOnce(&mut Session)) {

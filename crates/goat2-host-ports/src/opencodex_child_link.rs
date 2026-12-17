@@ -12,7 +12,8 @@ use std::sync::Arc;
 use goat2_contracts::opencodex_child_link::{OpenCodexChildLinkRequest, OpenCodexChildLinkStatus};
 use goat2_host_service::service::opencodex_child_link::{
     AttachRequest, ChildLinkPrograms, ChildLinkSupervisor, LinkOwner, OwnerCheck, Refusal,
-    effective_opencodex_home, locate_ocx_child, opencodex_home_lock,
+    effective_codex_home, effective_opencodex_home, locate_ocx_child, ocx_user_home,
+    opencodex_home_lock,
 };
 
 use crate::api::{ErrorCode, WsHost};
@@ -110,22 +111,28 @@ impl OwnerCheck for HostOwnerCheck {
     }
 }
 
-/// This channel's `goat2-pen` and node, `ocx-child`, and the lock of the OpenCodex home `ocx-child` uses.
+/// This channel's `goat2-pen` and node, `ocx-child`, and the locks of the homes `ocx-child` changes.
 fn programs(supervisor: &ChildLinkSupervisor) -> Option<ChildLinkPrograms> {
     let node = goat2_host_peer::pen::pen_node(supervisor.data_dir()?);
     let user_home = goat2_engine_api::home::host_home();
-    // The OpenCodex home as ocx-child resolves it: $HOME first (OpenCodex platform.rs), then the profile.
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
+    // Keyed by the homes ocx-child itself resolves; rooted in this user's own home, the same for every GOAT host.
+    let ocx_home = ocx_user_home()
         .or_else(|| user_home.clone())
         .unwrap_or_default();
+    let lock_root = user_home.clone().unwrap_or_else(|| ocx_home.clone());
+    let lock_files = [
+        effective_opencodex_home(&ocx_home),
+        effective_codex_home(&ocx_home),
+    ]
+    .iter()
+    .map(|home| opencodex_home_lock(&lock_root, home))
+    .collect();
     Some(ChildLinkPrograms {
         pen: crate::pen_links::pen_binary(node.channel),
         pen_home_env: node.channel.home_env(),
         pen_home: node.dir,
         ocx_child: locate_ocx_child(user_home.as_deref()),
-        lock_file: opencodex_home_lock(&home, &effective_opencodex_home(&home)),
+        lock_files,
     })
 }
 
@@ -175,7 +182,7 @@ pub async fn serve(
                 .await
         }
         OpenCodexChildLinkRequest::Detach { link_id } => {
-            supervisor.detach(&owner, &link_id, &programs).await
+            supervisor.detach(&owner, &link_id, &programs, check).await
         }
         OpenCodexChildLinkRequest::Status {} => Ok(supervisor.status(&owner)),
     }
