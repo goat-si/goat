@@ -276,7 +276,14 @@ async function phone(
     uninstall();
     registry.dispose();
   };
-  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link, ownerQuery, reader });
+  // The spare computer comes on line as a standalone Home (no Pool), or drops again.
+  const spareOnline = (on: boolean) => act(async () => {
+    const current = registry.get(presentationsAtom) as Map<EnvironmentId, unknown>;
+    registry.set(presentationsAtom, new Map(current).set(spare, on
+      ? { connection: { phase: "connected" }, serverConfig: { environment: { capabilities: { channelLedger: true, goatBotProfiles: true, goatBotMembers: true } } } }
+      : { connection: { phase: "offline" }, serverConfig: null }));
+  });
+  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link, ownerQuery, reader, spareOnline });
 }
 
 const homeRecords = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.startsWith("home"));
@@ -580,6 +587,25 @@ it("keeps the roster through a drop on a phone paired to several computers with 
     // Back on line, the Pool route returns before its read answers: the kept rows stay.
     await app.connect();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("forgets the dropped Pool Home once another Home becomes current", async () => {
+  const app = await phone(new Map(), { spare: true });
+  try {
+    await app.connect();
+    await app.answer(full);
+    await app.drop("offline");
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    // The standalone spare becomes Home, then drops: the Pool Home's rows must not come back.
+    await app.spareOnline(true);
+    await flush();
+    expect(app.grid.environmentId).toBe(EnvironmentId.make("spare"));
+    await app.spareOnline(false);
+    await flush();
+    expect(names(app.grid)).not.toContain("Scout");
   } finally {
     await app.close();
   }

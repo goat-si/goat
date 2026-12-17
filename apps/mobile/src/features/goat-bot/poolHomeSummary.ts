@@ -43,8 +43,8 @@ interface Held extends PoolHomeRows {
 // The rows live for this process only, per registry, so a remount, a tab switch, a dropped or
 // waiting route and a resumed session repaint in the same frame. Nothing is written to disk.
 const held = new WeakMap<Registry, Map<EnvironmentId, Held>>();
-// The Home computer whose rows were held last. When that computer drops and nothing connected or
-// picked resolves a Home, Bot Home still knows whose rows to show.
+// The Home computer that resolved live last, Pool or standalone. When it drops and nothing connected
+// or picked resolves a Home, Bot Home still knows whose rows (if any are held) to show.
 const lastHome = new WeakMap<Registry, EnvironmentId>();
 // The last answer accepted per Home under one identity, so an older one cannot replace it and the
 // same one is not applied twice. Retiring a Home forgets it; the identity gate does the rest.
@@ -282,7 +282,6 @@ export function rememberPoolHome(
   const targetLease = direct ? sourceLease : persistence.store.lease(destination);
   let map = held.get(registry);
   if (!map) held.set(registry, (map = new Map()));
-  lastHome.set(registry, sourceId);
   map.set(sourceId, {
     rows, readAt, destination, clusterId,
     account: registry.get(persistence.accountAtom), source, target, sourceRoute, targetRoute,
@@ -291,9 +290,18 @@ export function rememberPoolHome(
   notify();
 }
 
-/** The Home computer whose Pool rows were held last in this process, for when no Home resolves live. */
-export function useLastPoolHome(): EnvironmentId | null {
+/**
+ * Note the Home that resolves live now, and return the one that resolved live last, for when no Home
+ * resolves (its computer dropped and none is picked). Only its held Pool rows, if any, are shown.
+ */
+export function useLastLiveHome(live: EnvironmentId | null): EnvironmentId | null {
   const registry = useContext(RegistryContext);
+  // oxlint-disable-next-line goat/react-effect-budget -- Remember the Home that resolved live last; a drop keeps it.
+  useEffect(() => {
+    if (live === null || lastHome.get(registry) === live) return;
+    lastHome.set(registry, live);
+    notify();
+  }, [registry, live]);
   return useSyncExternalStore(subscribe, () => lastHome.get(registry) ?? null);
 }
 

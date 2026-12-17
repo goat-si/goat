@@ -118,8 +118,10 @@ reproduced by tests):
   (inferred from code, reproduced by a test): on the drop the Pool reading closes, the Home re-resolves
   through pickMobileGoatBotEnvironment, which only accepts connected computers, and the one-computer
   fallback does not apply, so the Home source became null and the held rows were never looked up.
-  Fix: with no Home resolving live and none picked, Bot Home falls back to the Home whose Pool rows
-  were held last this process (display-only, same fences; cleared when those rows retire).
+  Fix: with no Home resolving live and none picked, Bot Home falls back to the Home that resolved live
+  last this process, Pool or standalone, and shows only its held Pool rows (display-only, same fences).
+  The exact-head check on the first version (2e40ae80f6: 0 P0 / 1 P1) showed that tracking the last
+  cache write could show another Home's rows; the pointer now follows the live Home.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -148,9 +150,10 @@ reproduced by tests):
   failing cases fail on 3dbb46e0f1 and pass on the next head. Round 4 added the unnoted-read case for
   both identity changes (22 tests); both fail on 92aafd3d12 and pass on the next head. The simulator
   finding added a drop on a phone paired to several computers (23 tests); it fails on ccd3199482 and
-  passes on the next head.
+  passes on the next head. A Pool Home followed by a standalone Home that drops was added (24 tests);
+  it fails on 2e40ae80f6 and passes on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3365 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3366 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
