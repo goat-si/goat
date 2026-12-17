@@ -723,9 +723,36 @@ pub(super) async fn execute(
     )
     .await?;
     if let (Some(head), Some((reference, previous))) = (pinned_head.as_deref(), tracking) {
-        git.run("git_actions.push.update_tracking", cwd, &["update-ref", &reference, head, &previous], GitOptions {
-            env: non_interactive_env(), timeout: Some(QUICK_TIMEOUT), ..Default::default()
-        }).await.map_err(|_| PushFailure { pushed: true, error: GitActionError::GitFailed("The push succeeded, but the local tracking ref changed or could not be updated. Fetch the remote before retrying.".into()) })?;
+        // Git 2.56 can update a matching remote's tracking ref even for a URL push.
+        // Keep the compare-and-swap for older Git. Never retry a failed write with
+        // a new expected value: only an exact match for the pinned commit suffices.
+        let update = git
+            .run(
+                "git_actions.push.update_tracking",
+                cwd,
+                &["update-ref", &reference, head, &previous],
+                GitOptions {
+                    env: non_interactive_env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await;
+        if update.is_err()
+            && !git
+                .stdout(
+                    "git_actions.push.verify_tracking",
+                    cwd,
+                    &["show-ref", "--verify", "--hash", &reference],
+                )
+                .await
+                .is_ok_and(|actual| actual == head)
+        {
+            return Err(PushFailure {
+                pushed: true,
+                error: GitActionError::GitFailed("The push succeeded, but the local tracking ref changed or could not be updated. Fetch the remote before retrying.".into()),
+            });
+        }
     }
     let set_upstream = if d.publishes {
         record_pushed_upstream(git, cwd, branch, &d.remote, &d.branch).await.map_err(|_| PushFailure { pushed: true, error: GitActionError::GitFailed("The push succeeded, but its upstream could not be recorded. Refresh before retrying.".into()) })?

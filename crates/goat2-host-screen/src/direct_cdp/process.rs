@@ -115,7 +115,9 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--hide-scrollbars".into(),
         "--disable-dev-shm-usage".into(),
         "--disable-gpu".into(),
-        // Popups are allowed: each attaches paused and is adopted as a guarded tab (popup.rs).
+        // Full Chrome blocks scripted popups by default. Each target attaches paused
+        // for guard installation and tab-limit enforcement before it runs (popup.rs).
+        "--disable-popup-blocking".into(),
         format!("--proxy-server={}", spec.proxy_url).into(),
         "--proxy-bypass-list=<-loopback>".into(),
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),

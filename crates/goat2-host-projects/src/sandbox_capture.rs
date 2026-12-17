@@ -108,6 +108,31 @@ where
 #[cfg(all(test, unix))]
 #[test]
 fn captured_command_keeps_only_the_host_search_path() {
+    // Exercise the real host PATH lookup without mutating the parallel test process.
+    const SAFE: &str = "/usr/bin:/bin";
+    const UNSAFE: &str = "/tmp:/usr/bin:/bin";
+    if std::env::var_os("CAPTURE_PATH_CASE").is_none() {
+        for path in [SAFE, UNSAFE] {
+            let output = std::process::Command::new(crate::test_self_exe())
+                .args([
+                    "--exact",
+                    "sandbox_capture::captured_command_keeps_only_the_host_search_path",
+                ])
+                .env_clear()
+                .env("CAPTURE_PATH_CASE", path)
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+        }
+        return;
+    }
+    let path = std::env::var("CAPTURE_PATH_CASE").unwrap();
+    assert_eq!(std::env::var("PATH").unwrap(), path);
     let policy = SandboxPolicy::default();
     let exe = std::env::current_exe().unwrap();
     let command = prepare_sandboxed_captured_tokio_command(
@@ -123,8 +148,18 @@ fn captured_command_keeps_only_the_host_search_path() {
         ],
         &policy,
         Some(&exe),
-    )
-    .unwrap();
+    );
+    if path == UNSAFE {
+        assert!(matches!(
+            command,
+            Err(HostSandboxError::Policy(
+                goat2_sandbox::SandboxError::ExecHijackBlocked { .. }
+            ))
+        ));
+        return;
+    }
+    assert_eq!(path, SAFE);
+    let command = command.unwrap();
     let value = |name: &str| {
         command
             .as_std()

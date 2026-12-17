@@ -1229,6 +1229,17 @@ exec git "$@"
 #[cfg(unix)]
 #[tokio::test]
 async fn fork_push_reports_success_if_tracking_ref_changes_during_push() {
+    fork_push_with_tracking_update("HEAD^").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_push_accepts_git_updating_the_tracking_ref_to_the_pinned_commit() {
+    fork_push_with_tracking_update("HEAD").await;
+}
+
+#[cfg(unix)]
+async fn fork_push_with_tracking_update(tracking_commit: &str) {
     use std::os::unix::fs::PermissionsExt;
     let (dir, cwd) = repo();
     let fork = dir.path().join("origin.git");
@@ -1248,6 +1259,11 @@ async fn fork_push_reports_success_if_tracking_ref_changes_during_push() {
     );
     git(&cwd, &["fetch", "upstream", "main"]);
     let parent_before = git(&parent, &["rev-parse", "refs/heads/main"]);
+    // HEAD^ differs from both the original tracking ref and the pushed commit.
+    git(
+        &cwd,
+        &["commit", "--allow-empty", "-m", "concurrent update"],
+    );
     git(&cwd, &["add", "file"]);
     git(&cwd, &["commit", "-m", "fork change"]);
     git(
@@ -1259,9 +1275,7 @@ async fn fork_push_reports_success_if_tracking_ref_changes_during_push() {
         ],
     );
     let wrapper = dir.path().join("git-wrapper");
-    std::fs::write(
-        &wrapper,
-        r#"#!/bin/sh
+    let script = r#"#!/bin/sh
 HOME="$(dirname "$0")/isolated-home"
 XDG_CONFIG_HOME="$HOME/.config"
 GIT_CONFIG_GLOBAL="$HOME/gitconfig"
@@ -1278,9 +1292,15 @@ if [ "$1" = remote ] && [ "$2" = get-url ]; then
     upstream) echo 'https://github.com/upstream/project.git'; exit 0;;
   esac
 fi
-if [ "$1" = push ]; then git update-ref refs/remotes/origin/main HEAD; fi
+if [ "$1" = push ]; then
+  git "$@" || exit $?
+  exec git update-ref refs/remotes/origin/main "$TRACKING_COMMIT"
+fi
 exec git "$@"
-"#,
+"#;
+    std::fs::write(
+        &wrapper,
+        script.replace("$TRACKING_COMMIT", tracking_commit),
     )
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1304,9 +1324,19 @@ exec git "$@"
         &GitTextOptions::default(),
     )
     .await;
-    let failure = result.unwrap_err();
-    assert_eq!(failure.push.status, GitPushStepStatus::Pushed);
-    assert!(failure.error.to_string().contains("push succeeded"));
+    assert_eq!(
+        git(&cwd, &["rev-parse", "refs/remotes/origin/main"]),
+        git(&cwd, &["rev-parse", tracking_commit])
+    );
+    if tracking_commit == "HEAD" {
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(driver.created.lock().unwrap().len(), 1);
+    } else {
+        let failure = result.unwrap_err();
+        assert_eq!(failure.push.status, GitPushStepStatus::Pushed);
+        assert!(failure.error.to_string().contains("push succeeded"));
+        assert!(driver.created.lock().unwrap().is_empty());
+    }
     assert_eq!(
         git(&fork, &["rev-parse", "refs/heads/main"]),
         git(&cwd, &["rev-parse", "HEAD"])

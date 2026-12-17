@@ -24,6 +24,7 @@ fn launch_args_force_the_proxy_and_turn_local_dns_off() {
         "--remote-debugging-address=127.0.0.1",
         "--user-data-dir=/p",
         "--disable-breakpad",
+        "--disable-popup-blocking",
         "--proxy-server=socks5://127.0.0.1:9",
         "--proxy-bypass-list=<-loopback>",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",

@@ -3032,6 +3032,20 @@ mod removal_tests {
             .unwrap_or(0)
     }
 
+    // A normal GOAT checkout schedules a deferred index refresh. It can replace the
+    // backdated index during preview or confirmation, making the worktree fresh again.
+    fn old_worktree(f: &Fixture, name: &str) -> PathBuf {
+        let dir = f.data.join("worktrees").join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        sh(
+            &f.root,
+            &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
+        );
+        age_worktree(&path);
+        path.canonicalize().unwrap()
+    }
+
     /// Two old worktrees no thread uses, cleanup with preview on, and the first run's preview.
     async fn previewed(
         name: &str,
@@ -3042,10 +3056,8 @@ mod removal_tests {
         goat2_contracts::storage_cleanup::StorageCleanupReport,
     ) {
         let f = fixture().await;
-        let a = worktree(&f, &format!("r/{name}-a")).await;
-        let b = worktree(&f, &format!("r/{name}-b")).await;
-        age_worktree(&a);
-        age_worktree(&b);
+        let a = old_worktree(&f, &format!("{name}-a"));
+        let b = old_worktree(&f, &format!("{name}-b"));
         let host = project_host(&f).await;
         cleanup_rules(&host, true);
         let first = cleanup_command(
@@ -3252,19 +3264,8 @@ mod removal_tests {
         use goat2_contracts::storage_cleanup::StorageCleanupOutcome;
 
         let f = fixture().await;
-        let wt_dir = f.data.join("worktrees").join("project");
-        std::fs::create_dir_all(&wt_dir).unwrap();
-        let add_old = |name: &str| {
-            let path = wt_dir.join(name);
-            sh(
-                &f.root,
-                &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
-            );
-            age_worktree(&path);
-            path.canonicalize().unwrap()
-        };
-        let a = add_old("wc-starve-a");
-        let b = add_old("wc-starve-b");
+        let a = old_worktree(&f, "wc-starve-a");
+        let b = old_worktree(&f, "wc-starve-b");
         let host = project_host(&f).await;
         cleanup_rules(&host, true);
 
@@ -3295,7 +3296,7 @@ mod removal_tests {
         write_preview(&f.data, &state).unwrap();
 
         // Add a 3rd aged worktree that has never been previewed yet.
-        let c = add_old("wc-starve-c");
+        let c = old_worktree(&f, "wc-starve-c");
 
         // Running cleanup must remove matured [a, b] while keeping unseen [c] in preview.
         let report = cleanup_command(
@@ -4158,9 +4159,8 @@ mod removal_tests {
         use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, StorageCleanupTrigger};
 
         let f = fixture().await;
-        let wt = worktree(&f, "r/sized").await;
+        let wt = old_worktree(&f, "sized");
         let host = project_host(&f).await;
-        age_worktree(&wt);
         cleanup_rules(&host, false);
         let report = run(&host, StorageCleanupTrigger::Manual).await.unwrap();
         let entry = report
@@ -4223,7 +4223,7 @@ mod removal_tests {
         use goat2_contracts::storage_cleanup::{StorageCleanupOutcome, StorageCleanupTrigger};
 
         let f = fixture().await;
-        let wt = worktree(&f, "r/term-open").await;
+        let wt = old_worktree(&f, "term-open");
         let core = FakeCore::start(vec![]).await;
         let data = f.data.clone();
         let socket = core.socket.clone();
@@ -4237,7 +4237,6 @@ mod removal_tests {
             });
         })
         .await;
-        age_worktree(&wt);
         cleanup_rules(&host, false);
         let terminals = host.files_state().terminals().clone();
         let now = chrono::Utc::now().timestamp_millis();

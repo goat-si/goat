@@ -7,7 +7,8 @@ use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const UPLOAD_PAGE: &str = r#"<html><body>
+// Keep Chrome's automatic favicon request out of the upload network assertion.
+const UPLOAD_PAGE: &str = r#"<html><head><link rel="icon" href="data:,"></head><body>
 <input type="file" id="many" multiple onchange="report(this, 'many')">
 <input type="file" id="one" onchange="report(this, 'one')">
 <input type="text" id="text">

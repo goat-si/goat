@@ -190,7 +190,8 @@ mod tests {
             );
         }
 
-        assert!(validate_posix_path_env("/usr/local/bin:/usr/bin:/bin").is_ok());
+        // The runner may grant all users write access to /usr/local/bin.
+        validate_posix_path_env("/usr/bin:/bin").unwrap();
     }
 
     #[test]
