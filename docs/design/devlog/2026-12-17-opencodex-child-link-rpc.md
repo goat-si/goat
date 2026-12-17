@@ -303,3 +303,12 @@ host-mesh (same logic, covered by the host-ports test).
    block each other.
 3. P2 a failed final record write no longer starts the monitor: the forward stops and the attach answers
    `record_unwritable` with the record left `attaching` (uncertain).
+## Code review r4 (REVISE at `5a229bfb28`: r3 #1 and the P2 resolved; 1 P1 on lock identity) and disposition
+
+- P1 a home named through a trailing `..` (or any other alias of its final folder) got another sibling lock file. The
+  lock now lives inside each home (`<home>/.goat2-child-link.lock`): every name that reaches the same directory opens
+  the same inode. As `ocx-child` does (`platform.rs ensure_private_dir`), a symlinked home is refused
+  (`opencodex_home_unusable`, before any process runs) and a missing one is created private (0700). One directory
+  named twice is locked once (deduplicated by device and inode). Test:
+  `every_name_of_one_home_takes_the_same_lock_and_a_symlinked_home_is_refused` (`o`, `o/sub/..` and a symlinked
+  ancestor block each other).
