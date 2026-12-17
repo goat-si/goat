@@ -688,6 +688,9 @@ The P2 item was fixed forward: the Rust-path probe reuses the compact status.
 Round 5, same reviewer, on `c81388c4a7`: 0 P0, 1 P1. Adding a field to `Snapshot` would break two exhaustive initializers
 outside P1-C. Fixed: the marker is checked on the raw frame in `run_watch`, and `Snapshot` stays unchanged.
 
+Round 6, same reviewer, on `57c0abf013`: APPROVE, 0 P0 and 0 P1. Rounds 3 to 6 go past the two-round default in AGENTS.md
+because every round up to 5 still found P0 or P1 problems, and this blueprint had to finish with none.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
