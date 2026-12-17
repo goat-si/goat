@@ -107,14 +107,32 @@ Failure-first unit tests; harness 50 runs under load; `scripts/check-apple-deps.
 - 2026-12-17 lead: Account and ServicePair get the closed-set dial and state machine here; their real-daemon proof and UniFFI exposure stay in L2-A (design 5.1).
 - 2026-12-17 lead: register the test service over the control socket (same op the CLI holder sends) to avoid an extra child per test.
 - 2026-12-17 lead: probe timeout uses real time (a bound); every scheduler wait uses the injected clock.
+- 2026-12-17 Astra 6.3 plan review (FAIL, 3 P1) and the fixes taken:
+  - P1 `goat2-pen relay add` restarts every uplink and would drop the B session under test (`pen/internal/daemon/daemon.go` startUplinks). Fix: the node starts with both relays; its link to A goes through a test TCP proxy that holds connections until opened (`GatedProxy`), so B is never touched.
+  - P1 the primary must come from the dial's own merged list (learned relays first, then saved, allowlist-filtered), as Go builds the node. Fix: `PenDialed.primary` = first relay of the list the race used.
+  - P1 a queued Close(4000) does not win against a stuck writer or the reader. Fix: `redial_on_move` claims the socket (fails when it already ended or is closing for another reason, so an earlier close wins), and a `redial` branch in the lifecycle select gives the writer 250 ms and ends with 4000. Doubling is recorded only when some socket accepted the move.
+  - P2 coalescing is delay-only (wake at earliest due + 5 s, never early); probe results and moves are fenced by entry generation; in-flight probes abort on pause or when the last watch goes; the driver exits under the state lock.
+  - P2 20-node tests stay at scheduler level (the FFI caps sockets at 16); PQ require, classical fallback, relay loss and more than 4 MiB of traffic are in the harness; loser cleanup is not claimed (on loopback the direct path wins inside its head start, so the relay candidate never starts).
+  - P2 account: platform lowercased, raw assertion compacted with Go's HTML escaping, request capped at 4096 bytes like the daemon, label cut on a character boundary.
+  - P2 CI: transport-only PRs also run the FFI tests (`PR_TEST_COMPANIONS`); dev-edge `default-features = false`.
+- 2026-12-17 Lane 7 (battery) confirmed the failback invariants: one driver per manager alive only while a socket sits on a non-primary relay; one schedule per node; delay-only coalescing +5 s; at most 4 probes in flight; failed probes back off 60 s x 2^(k-1) up to 30 min (Go keeps 60 s); moves spaced >= 2 s + 0-2 s jitter; a pause hook for background quiesce (`set_failback_paused`, Rust-only until the native shell wires it).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| (this worktree) | L1-C/L1-D lead | harness + failback + dial API | base e75a058c83 |
+| (this lane's branch) | L1-C/L1-D lead | harness + failback + dial API | see PR |
 
 ## Verification Proofs
-NOT RUN: everything (plan stage).
+Observed on this lane machine, base e75a058c83 plus the lane commits:
+- `cargo test -p goat2-mobile-transport -p goat2-client-ffi`: all suites ok (transport lib 47, vectors 7, Rust-to-Go 7, FFI pen_transport 12, pen_go_interop 10, others unchanged).
+- `pen_go_interop` 50 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops (one per core): 50 pass, 0 fail, 124 s; no child or temp root left.
+- Mutation checks (each reverted): 2 good probes -> 1 fails the harness; no failed-probe backoff fails its unit test; early coalescing makes the driver spin (test never finishes); dropping the relay identity fails the harness; no move pacing fails its unit test; no redial wake fails the harness (the move waited 13.6 s for the stuck writer).
+- `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets -- -D warnings`, `cargo fmt --check`: ok.
+- `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin.
+- `cargo metadata ... | scripts/check-layers.py`: 0 violations. `node scripts/check-discipline.ts e75a058c83 HEAD`: 0 findings. `pnpm check:ratchets`: pass. `git diff --check`: clean.
+- `scripts/ci-select-rust-crates.test.py` (Python 3.12): 27 tests ok.
+- NOT RUN: iOS/Android device or simulator (no app code changed); Windows (the harness is unix-only, the daemon's control socket is AF_UNIX); CI.
 
 ## Open Gaps
-1. Battery lane invariants (coalescing window, probe concurrency, move spacing, failed-probe backoff) requested on the board; numbers above are the draft.
+1. The native shell does not call `set_failback_paused` yet (L1-B1/L1-E own the shell); until then failback timers keep running while sockets live in the background, as Go's do.
+2. Account admission against a real signed-in daemon and its UniFFI exposure: L2-A.
