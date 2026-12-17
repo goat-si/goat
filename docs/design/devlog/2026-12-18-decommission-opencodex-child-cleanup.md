@@ -197,3 +197,42 @@ These replace the matching parts of the design above.
   fallback; no capability is advertised for the Home side.
 - P2 tests added to the list: abort while the cleanup stage runs, a replacement generation recorded between attempts
   (not revoked on retry), and `GOAT2_CONTRACTS_BLESS` generation checked by `cargo test -p goat2-contracts --test generated`.
+
+## Implementation (as built)
+
+| Layer | Path | What |
+|---|---|---|
+| contract | `crates/goat2-contracts/src/machine_decommission.rs` | `MachineDecommissionRecord.opencodexCleanup` (optional bool; TS and schema regenerated) |
+| fleet | `crates/goat2-fleet/src/decommission.rs` | `retires_machine`, `opencodex_cleanup_stage`; `new_record` sets the flag |
+| ledger | `crates/goat2-host-service/src/service/opencodex_home_links.rs` | links GOAT issued on this Home, pinned to device and Pen node; reader and `record_issued` (the sender, next PR, writes it) |
+| hub `ocx` | `crates/goat2-host-service/src/service/fleet_updater/live_backend_home.rs` | `ocx link status --json`, plain `ocx link revoke --link-id <id> --json`, argv only; `native_command` and the probe's `sh` scrub the host runtime environment |
+| Child | `crates/goat2-host-service/src/service/opencodex_child_link.rs`, `crates/goat2-host-ports/src/opencodex_child_link.rs` | `restored_status`: status after the one-time restore |
+| cleanup | `crates/goat2-host-ports/src/control/decommission_opencodex.rs` | freeze, Child status/detach, Home revoke, budgets, known refusal tokens, summary |
+| hub | `crates/goat2-host-control-runtime/src/control/decommission/{opencodex.rs,stages.rs}`, `decommission.rs`, `gate.rs` | real `opencodex_child_link` call (capability-checked), hooks, freeze into the record, `run_stage` wiring, dry-run disclosure, approval text |
+
+No line in `goat2-host-core` (`host-core-src-lines` 91490 / 91495, as on the base).
+
+## Verification proofs (this lane, macOS arm64, head of this branch)
+
+- Red first, behavioural: the seams and the two-host tests were committed before the wiring; on that commit
+  `cargo test -p goat2-host --test pen_links_two_hosts fleet_decommission` ran 23 tests: 10 of the 11 new OpenCodex tests
+  FAILED (no cleanup ran: missing `opencodex` stage data, no Child call before the finalizer), the eleventh (old record,
+  drain-only plan) is a negative guard. After the wiring: 23 passed.
+- Unit: `goat2-host-ports` `decommission_opencodex` 11 (paused time: hanging Child, hanging Home, retry on frozen
+  targets, freeze failure, refusal tokens); `goat2-fleet` decommission 10; `goat2-host-service` ledger 3, the scrubbed
+  command builders, a fake `ocx` run through the real probe (argv, null stdin, only `{"linkId"}` counts), the restarted
+  Child's status.
+- `fleet_forget_6212_removes_learner_and_keeps_voter` (control-runtime) passes; control-runtime lib 12 passed.
+- clippy `-D warnings` on goat2-contracts, goat2-fleet, goat2-host-service, goat2-host-ports, goat2-host-control-runtime,
+  goat2-host (all targets); `cargo fmt --all --check`; `node scripts/check-ratchets.ts`;
+  `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings); `git diff --check`.
+- NOT RUN: Windows and Linux (the Windows `ocx` path shares `native_command` with the existing Windows probe), a live
+  decommission against a real OpenCodex Home and a real attached Child (the Home-side attach sender is the next PR; until
+  it lands the ledger is empty and the Home step reports `none`), CI.
+
+## Open gaps
+
+- The Home-side attach sender (next PR) writes the ledger with `record_issued` right after `ocx link issue --ephemeral`
+  answered, and should refuse to issue for a machine with a decommission in flight.
+- Another Home's links to a decommissioned machine expire with their lease (OpenCodex sweep); `machine.forget` and
+  `MachineForget` are unchanged.
