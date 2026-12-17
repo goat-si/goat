@@ -488,7 +488,8 @@ it("joins queued delivery to the in-flight draft upload and preserves its comman
   });
   const queue = worker();
   await started.promise;
-  const message = await enqueueAndReadBack(queuedMessage());
+  const input = queuedMessage();
+  const message = await enqueueAndReadBack(input);
   const preparing = prepareQueuedMessageAttachments(message, true);
   release.resolve();
   await preparing;
@@ -496,7 +497,7 @@ it("joins queued delivery to the in-flight draft upload and preserves its comman
   const [persisted] = flattenQueuedThreadMessages(
     appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
   );
-  expect(persisted?.commandId).toBe(message.commandId);
+  expect(persisted?.commandId).toBe(input.commandId);
   expect(persisted?.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
   expect(native.transfer).toHaveBeenCalledTimes(1);
   if (!persisted) throw new Error("Queued message missing");
