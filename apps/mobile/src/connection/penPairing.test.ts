@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
 import { toBase64Url } from "../../../../packages/pen-protocol/src/client/bytes";
 import { createPenPairing, pairingDevice, PenPairingBusyError, PenPairingDecodeError, type PenPairingOptions } from "./penPairing";
+import { dialGoAfterFreeingSlots, setRunningRustHttpForTests, type GoDialGuard } from "./penPhoneSlots";
 
 const relay = "wss://relay.example";
 const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -51,7 +52,20 @@ function setup(polls: Array<{status: number; body: string} | Error>, probe?: () 
 const pendingRecord = (publicKey: string, stage = "pre-202") => JSON.stringify({ pending: { key: { publicKey, privateKeyRef: `goat.pen.key.${publicKey}` },
   stage, server: { nodeId, noisePub: toBase64Url(new Uint8Array(32).fill(1)), relays: [relay] }, startedAt: 1 } });
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  setRunningRustHttpForTests(undefined);
+});
+
+/** A running Rust HTTP service whose idle close for the dial's key is held until `release`. */
+function heldSlotClose() {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let asked!: () => void;
+  const waiting = new Promise<void>((resolve) => { asked = resolve; });
+  setRunningRustHttpForTests({ started: () => true, closeIdleForNode: async () => { asked(); await released; } });
+  return { release, waiting };
+}
 
 describe("Pen mobile pairing", () => {
   it("resumes a stored post-202 key accepted while the app was closed", async () => {
@@ -69,7 +83,8 @@ describe("Pen mobile pairing", () => {
     expect(await s.client.resume(nodeId)).toMatchObject({ tag: "paired" });
     expect(await s.client.identified()).toBe("completed");
     expect(s.native.pairRequest).not.toHaveBeenCalled();
-    expect(s.native.openSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ noiseKey: privateKey }));
+    expect(s.native.openSocket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ noiseKey: privateKey }),
+      expect.objectContaining({ cancelled: expect.any(Function) }));
     expect(s.targets).toEqual([expect.objectContaining({ nodeId, environmentId: answer.environmentId, phoneKeyRef })]);
     expect(await s.client.listPendingNodeIds()).toEqual([]);
   });
@@ -551,5 +566,46 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     await s.client.cancelActivePairing({ discardPending: true });
     expect(await pending).toEqual({ tag: "superseded" });
     expect(await s.client.pairingNodeIds()).toEqual([]);
+  });
+
+  it("a pairing cancelled while its dial waits for a phone slot never calls Go pair", async () => {
+    const slot = heldSlotClose();
+    const s = setup([]);
+    const goPair = vi.fn(async () => ({ pairingId: "pair", code: "000000", sas: "", handshakeHash: hash }));
+    // The production bridge shape (penPairingPlatform): free the slots, load GoatPen, dial.
+    s.native.pair.mockImplementation(((options: never, guard?: GoDialGuard) =>
+      dialGoAfterFreeingSlots(options, guard, async () => ({ pair: goPair }), (pen) => pen.pair())) as never);
+
+    const pairing = s.client.pair(qr);
+    await slot.waiting;
+    await s.client.cancelActivePairing({ discardPending: true });
+    expect(await pairing).toEqual({ tag: "superseded" });
+    slot.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(goPair).not.toHaveBeenCalled();
+    expect(s.native.closePairing).not.toHaveBeenCalled();
+    expect(await s.client.pairingNodeIds()).toEqual([]);
+  });
+
+  it("a resume cancelled while its probe waits for a phone slot never opens a Go socket", async () => {
+    const slot = heldSlotClose();
+    const s = setup([]);
+    const goOpenSocket = vi.fn(async () => "socket");
+    s.native.openSocket.mockImplementation(((options: never, guard?: GoDialGuard) =>
+      dialGoAfterFreeingSlots(options, guard, async () => ({ openSocket: goOpenSocket }), (pen) => pen.openSocket())) as never);
+    const publicKey = toBase64Url(new Uint8Array(32).fill(3));
+    s.values.set("goat.pen.pairings", JSON.stringify([nodeId]));
+    s.values.set(`goat.pen.pairing.${nodeId}`, pendingRecord(publicKey, "post-202"));
+    s.keys.set(`goat.pen.key.${publicKey}`, toBase64Url(new Uint8Array(32).fill(4)));
+
+    const resuming = s.client.resume(nodeId);
+    await slot.waiting;
+    await s.client.cancelActivePairing();
+    await resuming.catch(() => undefined);
+    slot.release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(goOpenSocket).not.toHaveBeenCalled();
+    expect(s.native.closeSocket).not.toHaveBeenCalled();
+    expect(s.targets).toEqual([]);
   });
 });

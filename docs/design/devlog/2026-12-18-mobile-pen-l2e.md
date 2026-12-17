@@ -289,7 +289,8 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
   forget (early roam included) through it; `evictNativePenTunnelSessions` retires Rust tunnels directly when no Rust HTTP
   service runs (a running one retires them in its eviction). `penHttpTunnel.ts` sends LAN candidates (Go-free shell
   only, `goFreeLanCandidates`) first in a Rust request, deduplicated and bounded to 64. `penSocket.ts`: a Go socket or
-  pairing frees the key's idle Rust HTTP sessions when this JS runtime used Rust HTTP (no native lookup otherwise); a Rust
+  pairing frees the key's idle Rust HTTP sessions when this JS runtime used Rust HTTP (superseded at 5121c00521: the
+  process-wide `HttpMedia.started()` decides, so a service a JS reload left running is reached too); a Rust
   socket frees the key's idle Go HTTP sessions when this process made Go dials (`closeIdleTunnelSessionsForNode`, a new
   Go export with a Go test). The Rust adapter offers Z1 only when the native build has `penOfferClientWsZstd`.
 
@@ -308,6 +309,20 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
     wake; one process forget per native call (the manager's forget covers its own winners only).
   - P2 taken: the activation is checked again after the LAN read. Left (fix forward): JS/Rust Z1 grant-parse parity
     (`clientWsZstd` stays off by default) and an observed-close barrier in the 4429 race test.
+
+- 2026-12-18 Astra 6.3 code review round 2 at 5121c00521: FAIL, 1 P1 (all four round-4 P1s confirmed fixed).
+  - P1 pairing cancellation. The lazy pairing bridge awaited the Rust slot close and the GoatPen load, then called Go
+    `pair`/`openSocket` unconditionally, so a pairing cancelled during that wait still dialed and spent the invite's
+    handshake budget (`pen/internal/daemon/clients.go:277-283`). Fix: `penPhoneSlots.ts` `createGoDialGuard` and
+    `dialGoAfterFreeingSlots` (the slot wait and the module load each end at once on cancel, and the guard is read
+    synchronously right before the Go call); `penPairing.ts` makes one guard per `pair`/`resume` attempt, passes it to
+    both dials and `cancelActivePairing` cancels it; `penPairingPlatform.ts` routes both wrappers through the helper.
+    Tests: `dialGoAfterFreeingSlots` (held slot close, held module load, pre-cancelled) and two controller tests (a
+    pair and a resume probe cancelled while the slot close is held: zero Go `pair`/`openSocket` calls after release).
+    Mutation: the guard checks removed turn all four red.
+  - P2 taken: `dial_session_over` takes one absolute deadline (on tokio's clock, so a paused test clock moves both)
+    before the pairing slot wait and discovery and shares it between `bounded_dial` and the writers' gate. P3 taken: the
+    stale JS-flag note above is marked superseded.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |

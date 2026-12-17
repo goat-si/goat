@@ -1004,21 +1004,26 @@ pub async fn dial_session_over(
     // A service pairing holds a phone slot of its own: the node's idle HTTP sessions of this key give theirs back first
     // (Go `go/pairing.go:43`), within the dial's deadline and cancellation.
     let pairing = matches!(session, PenSession::ServicePair { .. });
-    bounded_dial(
-        opts.timeout.min(DIAL_RACE_TIMEOUT),
-        cancel,
-        canceled_flag,
-        async {
-            if pairing {
-                crate::svc::http_pool::close_idle_everywhere(
-                    &identity.noise_pub_b64(),
-                    &opts.node_id,
-                )
+    // One absolute deadline, taken before the slot wait and discovery: bounded_dial ends the dial there and the socket
+    // writers' gate refuses a handshake record from then on.
+    let deadline = tokio::time::Instant::now() + opts.timeout.min(DIAL_RACE_TIMEOUT);
+    bounded_dial(deadline, cancel, canceled_flag, async {
+        if pairing {
+            crate::svc::http_pool::close_idle_everywhere(&identity.noise_pub_b64(), &opts.node_id)
                 .await;
-            }
-            dial_session_inner(opts, identity, winners, cached, canceled_flag, spec, legs).await
-        },
-    )
+        }
+        dial_session_inner(
+            opts,
+            identity,
+            winners,
+            cached,
+            canceled_flag,
+            spec,
+            legs,
+            deadline,
+        )
+        .await
+    })
     .await
 }
 
@@ -1148,7 +1153,7 @@ pub async fn dial_pen_session_with_hints(
 // One deadline covers discovery, both races and the actual confirmation write.
 // Register before reading the flag so notify_waiters cannot fall between them.
 async fn bounded_dial<T>(
-    timeout: Duration,
+    deadline: tokio::time::Instant,
     cancel: &Notify,
     flag: &AtomicBool,
     work: impl Future<Output = Result<T, PenClientError>>,
@@ -1160,11 +1165,15 @@ async fn bounded_dial<T>(
     tokio::select! {
         biased;
         _ = canceled => Err(PenClientError::Canceled),
-        _ = tokio::time::sleep(timeout) => Err(PenClientError::Timeout),
+        _ = tokio::time::sleep_until(deadline) => Err(PenClientError::Timeout),
         result = work => result,
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the dial's inputs plus the deadline its caller's bound shares with the socket writers"
+)]
 async fn dial_session_inner(
     opts: &PenDialOptions,
     identity: &PenIdentity,
@@ -1173,6 +1182,7 @@ async fn dial_session_inner(
     canceled_flag: &AtomicBool,
     spec: SessionSpec,
     legs: DialLegs<'_>,
+    deadline: tokio::time::Instant,
 ) -> Result<PenDialed, PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
     // Taken before the first await: a race that ends after a path change records nothing about it.
@@ -1262,11 +1272,11 @@ async fn dial_session_inner(
         return Err(PenClientError::Transport("relay: no relays".into()));
     }
 
-    // The dial's gate for its socket writers: its own cancel reading and its deadline (bounded_dial's).
-    let deadline = Instant::now() + opts.timeout.min(DIAL_RACE_TIMEOUT);
+    // The dial's gate for its socket writers: its own cancel reading and its deadline (the one bounded_dial ends it at).
     let live = legs.live.clone();
-    let dial_gate: WriteGate =
-        Arc::new(move || Instant::now() < deadline && live.as_ref().is_none_or(|g| g()));
+    let dial_gate: WriteGate = Arc::new(move || {
+        tokio::time::Instant::now() < deadline && live.as_ref().is_none_or(|g| g())
+    });
     let legs = RelayLegs {
         dial_gate,
         tunnels: legs.tunnels.cloned(),
@@ -1385,6 +1395,7 @@ pub async fn fetch_direct_answer(
             spec,
             // The direct-address refresh keeps v1 sockets (its own short control session).
             DialLegs::default(),
+            tokio::time::Instant::now() + opts.timeout.min(DIAL_RACE_TIMEOUT),
         )
         .await
         .ok()?;
@@ -2566,7 +2577,7 @@ pub async fn upgrade_inner_websocket_with_cancel(
     canceled_flag: &AtomicBool,
 ) -> Result<WebSocketStream<PenIo>, PenClientError> {
     bounded_dial(
-        timeout,
+        tokio::time::Instant::now() + timeout,
         cancel,
         canceled_flag,
         upgrade_inner_websocket(io, node_id, ws_path),
@@ -3143,9 +3154,12 @@ mod recovery_tests {
             let flag = AtomicBool::new(false);
             let mut write = None;
             let (result, ()) = tokio::join!(
-                bounded_dial(Duration::from_secs(5), &cancel, &flag, async move {
-                    link.send_binary_flushed(vec![1]).await
-                }),
+                bounded_dial(
+                    tokio::time::Instant::now() + Duration::from_secs(5),
+                    &cancel,
+                    &flag,
+                    async move { link.send_binary_flushed(vec![1]).await }
+                ),
                 async {
                     write = writes.recv().await;
                     if cancel_now {

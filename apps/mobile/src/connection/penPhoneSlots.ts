@@ -52,3 +52,72 @@ export function freeRustHttpSlotsBeforeGoDial(noiseKey: string, nodeId: string):
 export function setRunningRustHttpForTests(native: RustHttpSlotsNative | null | undefined): void {
   override = native === undefined ? null : { native };
 }
+
+/** A pairing attempt's cancellation, as the Go dial it starts sees it. */
+export interface GoDialGuard {
+  readonly cancelled: () => boolean;
+  /** Calls `fn` once when the attempt is cancelled (at once if it already is); returns an unsubscribe. */
+  readonly onCancel: (fn: () => void) => () => void;
+}
+
+export class GoDialCancelledError extends Error {
+  constructor() {
+    super("pairing cancelled");
+    this.name = "GoDialCancelledError";
+  }
+}
+
+/** One guard per pairing attempt; `cancel` is synchronous, so a dial checked after it never starts. */
+export function createGoDialGuard(): GoDialGuard & { cancel(): void } {
+  let cancelled = false;
+  const listeners = new Set<() => void>();
+  return {
+    cancelled: () => cancelled,
+    onCancel(fn) {
+      if (cancelled) {
+        fn();
+        return () => undefined;
+      }
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      for (const fn of [...listeners]) fn();
+      listeners.clear();
+    },
+  };
+}
+
+/** Settles with `work`, or rejects with GoDialCancelledError as soon as the guard is cancelled. */
+function untilCancelled<T>(work: Promise<T>, guard: GoDialGuard | undefined): Promise<T> {
+  if (guard === undefined) return work;
+  let stop = () => undefined as unknown;
+  const cancelled = new Promise<never>((_, reject) => {
+    stop = guard.onCancel(() => reject(new GoDialCancelledError()));
+  });
+  // The losing side may still settle; its result is not wanted and its failure is not reported.
+  work.catch(() => undefined);
+  cancelled.catch(() => undefined);
+  return Promise.race([work, cancelled]).finally(() => stop());
+}
+
+/**
+ * A pairing's Go dial (pair, the probe socket): frees the key's idle Rust HTTP slots at the node, loads GoatPen, then
+ * checks the attempt once more, synchronously before `dial`. A cancel during either wait ends it at once, and Go is
+ * never asked, so a cancelled pairing spends none of the invite's handshake budget.
+ */
+export async function dialGoAfterFreeingSlots<N, T>(
+  target: { readonly noiseKey: string; readonly nodeId: string },
+  guard: GoDialGuard | undefined,
+  load: () => Promise<N>,
+  dial: (native: N) => Promise<T>,
+): Promise<T> {
+  if (guard?.cancelled()) throw new GoDialCancelledError();
+  await untilCancelled(freeRustHttpSlotsBeforeGoDial(target.noiseKey, target.nodeId), guard);
+  if (guard?.cancelled()) throw new GoDialCancelledError();
+  const native = await untilCancelled(load(), guard);
+  if (guard?.cancelled()) throw new GoDialCancelledError();
+  return dial(native);
+}
