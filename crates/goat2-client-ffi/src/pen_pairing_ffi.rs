@@ -208,6 +208,10 @@ impl PenPairingService {
         &self,
         f: impl FnOnce() -> Result<T, PenServiceError>,
     ) -> Result<T, PenServiceError> {
+        // After shutdown every call fails the same way, whatever its arguments name.
+        if self.inner.canceled.load(Ordering::Acquire) {
+            return Err(shut_down());
+        }
         guard(Some(&self.inner.canceled), f)
     }
 
@@ -919,7 +923,7 @@ impl PenPairingService {
     /// Close admission, wake every in-flight call, release every stream and room and stop the runtime (idempotent).
     /// Every later call fails `ERR_PEN_RS_SHUT_DOWN`.
     pub fn shutdown(&self) {
-        let _ = self.guarded(|| {
+        let _ = guard(None, || {
             self.close_all();
             Ok(())
         });

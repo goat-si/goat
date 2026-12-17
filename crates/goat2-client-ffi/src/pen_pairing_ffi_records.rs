@@ -96,19 +96,19 @@ pub struct PenPushRegistered {
     pub registered_at_ms: i64,
 }
 
-/// The one error of this surface: `code` is the JS error code, `message` a constant text (for a dial failure it
+/// The one error of this surface: `code` is the JS error code, `detail` the JS message, a constant text (for a dial failure it
 /// starts with the code, like the Go bridge's).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum PenServiceError {
-    #[error("{code}: {message}")]
-    Failed { code: String, message: String },
+    #[error("{code}: {detail}")]
+    Failed { code: String, detail: String },
 }
 
 impl PenServiceError {
     pub(super) fn new(code: &str, message: impl Into<String>) -> Self {
         Self::Failed {
             code: code.to_owned(),
-            message: message.into(),
+            detail: message.into(),
         }
     }
 
@@ -122,7 +122,7 @@ impl PenServiceError {
     /// The constant message.
     pub fn message(&self) -> &str {
         match self {
-            Self::Failed { message, .. } => message,
+            Self::Failed { detail, .. } => detail,
         }
     }
 }

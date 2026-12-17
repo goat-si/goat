@@ -152,6 +152,7 @@ struct SmokeMain {
     try boardSmoke()
     try feedReducerConformance()
     try wave2BatcherAndFleetSmoke()
+    try PairingSmoke.run()
     print("smoke: ok")
   }
 

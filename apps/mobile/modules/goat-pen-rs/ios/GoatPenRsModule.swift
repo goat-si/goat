@@ -144,6 +144,7 @@ public final class GoatPenRsModule: Module {
       self.transport = nil
       self.board = nil
       self.lock.unlock()
+      self.pairingTeardown()
       transport?.destroy()
       sockets?.detachAll()
     }
