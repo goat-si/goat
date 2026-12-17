@@ -190,6 +190,23 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
   a Range without a dash was forwarded (`malformed_byte_range_without_a_dash_never_reaches_upstream`); a Content-Range
   with a multibyte character panicked on a byte slice (`malformed_content_range_unit_is_a_resume_error`).
 
+- 2026-12-18 Astra 6.3 code review round 1 (FAIL, 6 P1) and the fixes (da38f51a98, f0c6b9082e), each with a regression
+  that failed on 367ae8cef8 and passes now (`tests/svc_l2b_review_regressions.rs`, `tunnel_v2/link.rs` unit tests,
+  `svc_l2b_relay_interop::sessions_dropped_right_after_open_are_closed_at_the_node`):
+  - P1 a request future dropped before its response (a fetch timeout) leaked its pool slot: sessions out of the pool are
+    leases that release on drop, hand-overs carry leases, idle closes run detached and always give their slot back.
+  - P1 hyper writes the request on its own task, after the pool's last check: the owner fence is now checked by the
+    stream itself before the first byte of each request, on every poll until a byte went out.
+  - P1 a dropped tunnel session's CLOSE could overtake its OPEN (the relay ignores it, the node keeps the session): every
+    frame of a socket goes through one FIFO; session data waits for a 1 MiB write window; closing never awaits.
+  - P1 the media proxy's time cap lived in the body, which a player that stopped reading never polls: a request watchdog
+    from enrolment cancels it (dropping the player's connection) at the cap or after 30 s without progress.
+  - P1 empty messages were free in a receive queue and control text was queued without bound: every message costs its
+    length plus 64 bytes, an overflow drops the backlog at once (4408), control text is coalesced.
+  - P1 40 000 header entries panicked `HeaderMap::insert`: headers JSON <= 64 KiB and <= 100 entries, `try_insert`.
+  - P2 taken: the probe runs in its own task; only the exact text `pong` counts; a queued close is flushed (bounded) when
+    the socket stops; a 4408 setup failure after an eviction is redialed.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
@@ -197,11 +214,12 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
 
 ## Verification Proofs
 Observed on this lane machine (Linux), base 9c6d9c4d62 plus the lane commits:
-- `cargo test --locked -p goat2-mobile-transport`: all suites ok (lib 60 incl. 6 svc, `svc_l2b_relay_interop` 7,
-  `svc_l2b_pool` 18, `svc_l2b_media_proxy` 6, existing suites unchanged).
+- `cargo test --locked -p goat2-mobile-transport` at f0c6b9082e: all suites ok (lib 62 incl. 8 svc,
+  `svc_l2b_relay_interop` 8, `svc_l2b_pool` 18, `svc_l2b_media_proxy` 6, `svc_l2b_review_regressions` 5, existing suites
+  unchanged).
 - `svc_l2b_relay_interop` runs a real `goat2-pen relay serve --plain` built from this checkout, with and without
   `--enable-v2-tunnel`, and a Rust node on a real uplink. 20 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops
-  (one per core): 20 pass, 0 fail, 23 s; no relay process left.
+  (one per core): 20 pass, 0 fail, 23 s; repeated at f0c6b9082e: 20 pass, 0 fail, 24 s; no relay process left.
 - Mutation checks (each reverted, each turned its relay test red): no 404 fallback; `POOL_MAX_LIVE` 3; no sleep-gap
   check; no token check; no response header allowlist; sweep keeping idle sessions.
 - `svc_l2b_pool` and `svc_l2b_media_proxy`: 5 runs in a row, all pass.
