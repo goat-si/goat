@@ -100,9 +100,11 @@ export class PenHttpMediaPresenceUnknownError extends Error {
 
 /**
  * GoatPenRs.HttpMedia for cleanup, or null only when this binary certainly has no Rust HTTP service: the Expo module
- * table exists and has no GoatPenRs, or HttpMedia is older than version 1. Expo's optional lookup returns null for a
- * registry error too, so null from it is checked against the table; anything uncertain (no table, a version 1 group
- * without the cleanup calls) throws, and a sign-out then fails instead of skipping a service a JS reload left running.
+ * table's registered names (enumerated on their own) do not include GoatPenRs, the module has no HttpMedia group (a
+ * build from before the service groups), or HttpMedia.version() is exactly 0. Expo's optional lookup returns null for a
+ * registry error, and the iOS module getter returns undefined for a registered module that failed to build, so a null
+ * lookup of a registered name, a missing table, a missing or invalid version, and a version 1 group without the cleanup
+ * calls all throw: a sign-out then fails instead of skipping a service a JS reload left running.
  */
 export async function resolvePenHttpMediaCleanup(): Promise<PenHttpMediaCleanupNative | null> {
   if (override) return override.native;
@@ -111,13 +113,18 @@ export async function resolvePenHttpMediaCleanup(): Promise<PenHttpMediaCleanupN
   if (mod === null || mod === undefined) {
     const modules = (globalThis as { expo?: { modules?: Record<string, unknown> | null } }).expo?.modules;
     if (modules === undefined || modules === null) throw new PenHttpMediaPresenceUnknownError();
-    if (modules.GoatPenRs === undefined || modules.GoatPenRs === null) return null;
-    throw new PenHttpMediaPresenceUnknownError();
+    // The names, not the getter: a registered module whose build failed reads as undefined.
+    if (Object.keys(modules).includes("GoatPenRs")) throw new PenHttpMediaPresenceUnknownError();
+    return null;
   }
   const group = mod.HttpMedia as Record<string, unknown> | null | undefined;
   if (group === null || group === undefined) return null;
-  const version = typeof group.version === "function" ? (group.version as () => unknown)() : 0;
-  if (typeof version !== "number" || version < 1) return null;
+  if (typeof group.version !== "function") throw new PenHttpMediaPresenceUnknownError();
+  const version = (group.version as () => unknown)();
+  if (version === 0) return null;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new PenHttpMediaPresenceUnknownError();
+  }
   if (!CLEANUP_METHODS.every((name) => typeof group[name] === "function")) throw new PenHttpMediaPresenceUnknownError();
   return group as unknown as PenHttpMediaCleanupNative;
 }

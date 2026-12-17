@@ -486,7 +486,7 @@ describe("httpMedia on Rust", () => {
     w.rust.pending.fetchToSink.push(() => hold.promise);
     const running = w.tunnel.fetchPenToSink({ target: target(), path: "/a", sinkPath: "file:///s" });
     await vi.waitFor(() => expect(w.rust.names()).toContain("fetchToSink"));
-    expect(w.tunnel.resetPenHttpAfterResume({ startedBeforeMs: Date.now() + 1_000 })).toBe(1);
+    expect(w.tunnel.resetPenHttpAfterResume({ startedBeforeMs: Number.MAX_SAFE_INTEGER })).toBe(1);
     const retirement = w.tunnel.retirePenOwnerMedia(ACCOUNT_REF);
     hold.reject(Object.assign(new Error("canceled"), { code: "ERR_PEN_HTTP_CANCELED" }));
     await expect(running).rejects.toBeInstanceOf(w.tunnel.PenOwnerRetiredError);
@@ -540,7 +540,7 @@ describe("cleanup across both backends", () => {
     expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
   });
 
-  it("treats Expo's null lookup as absent only when the module table has no GoatPenRs", async () => {
+  it("treats Rust HTTP as absent only when the binary certainly has none", async () => {
     const w = await launch({ configured: "fallback" });
     const backend = await import("./penHttpMediaBackend");
     backend.setPenHttpMediaNativeForTests(undefined);
@@ -551,13 +551,22 @@ describe("cleanup across both backends", () => {
       mocks.requireOptional.mockReturnValue(null);
       slot.expo = undefined;
       await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
-      // The table says GoatPenRs is there although the lookup gave null: still unknown.
-      slot.expo = { modules: { GoatPenRs: { HttpMedia: {} } } };
+      // GoatPenRs is a registered name although the lookup gave null (a module whose build failed reads as undefined).
+      slot.expo = { modules: {} };
+      Object.defineProperty(slot.expo.modules, "GoatPenRs", { enumerable: true, get: () => undefined });
       await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
-      // The table has no GoatPenRs: this binary has no Rust HTTP, the retirement completes on Go.
+      // No GoatPenRs among the registered names: this binary has no Rust HTTP, the retirement completes on Go.
       slot.expo = { modules: {} };
       expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
-      // A version 1 group that lacks the cleanup calls is unknown, an older group (version 0) is absent.
+      // A module from before the service groups (no HttpMedia) is absent.
+      mocks.requireOptional.mockReturnValue({});
+      expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
+      // A group without a version, or with an invalid one, is unknown, even when it says its service runs.
+      mocks.requireOptional.mockReturnValue({ HttpMedia: { started: () => true } });
+      await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+      mocks.requireOptional.mockReturnValue({ HttpMedia: { version: () => "1", started: () => true } });
+      await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+      // A version 1 group that lacks the cleanup calls is unknown, an explicit version 0 is absent.
       mocks.requireOptional.mockReturnValue({ HttpMedia: { version: () => 1, started: () => true } });
       await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
       mocks.requireOptional.mockReturnValue({ HttpMedia: { version: () => 0 } });

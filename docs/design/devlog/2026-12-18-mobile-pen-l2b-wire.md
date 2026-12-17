@@ -250,6 +250,13 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
     version 1 group lacks a cleanup call; retirement then fails closed (`treats Expo's null lookup as absent only when the
     module table has no GoatPenRs`).
   - Round 3 runs although the repository caps local review at two rounds: the lane brief requires 0 P0 / 0 P1.
+- 2026-12-18 Astra 6.3 code review round 3 at cbbfe1f0eb: FAIL, 1 P1 (cold cancellation resolved). Expo iOS reads a
+  module through a getter that returns undefined for a registered module that failed to build
+  (`ExpoRuntimeInstaller.swift:58-67`, `ModuleHolder.swift:131-149`), and a group with a missing version read as absent.
+  Fixed: absence needs GoatPenRs missing from the registered names (`Object.keys`), a module without HttpMedia, or an
+  explicit `version() === 0`; a registered but unreadable module, a missing or invalid version, and a version 1 group
+  without the cleanup calls throw (`treats Rust HTTP as absent only when the binary certainly has none`). The resume
+  eviction test no longer reads the wall clock (discipline).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
