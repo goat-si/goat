@@ -61,6 +61,7 @@ use self::cards_remote::*;
 use self::feeds_fleet::*;
 use self::feeds_inbox::*;
 use self::feeds_status::*;
+pub(crate) use self::live_view_control::close_live_view_tab_for_peer;
 use self::live_view_control::*;
 use self::preview::*;
 use self::replay::*;

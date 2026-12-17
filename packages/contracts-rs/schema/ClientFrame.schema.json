@@ -9835,6 +9835,42 @@
       "type": "object"
     },
     {
+      "description": "Close one browser tab of a thread from an interactive live-view surface: the person\nclosed its Browser tab in the right panel (desktop remote browser panel or hosted web)\nor on a paired phone; never exposed to MCP/agents. The host closes the real tab (the\ndesktop relay or its own headless browser), ends any live-view control of it and tells\nevery subscribed client through `browser_tab_owner` (`closed: true`). A tab already gone\nanswers ok; a refusal answers an error and the tab stays open.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "$ref": "#/$defs/ScreenRelayTabId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "live_view_close_tab",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "tabId"
+      ],
+      "type": "object"
+    },
+    {
       "additionalProperties": false,
       "description": "The person at this machine reads, pauses, resumes or cuts remote viewers' live-view\ncontrol here (the \"Remote viewer active\" indicator). This machine's own UI only:\nphones and peers are refused `not_allowed`. Answer: `command_result` with\n`liveViewRemote`.",
       "properties": {

@@ -373,6 +373,26 @@ impl FallbackTabPort {
             .forget(&key);
     }
 
+    /// True when `tab_id` of `thread` was opened here on a browser that cannot be reached now
+    /// (its desktop detached, or the headless browser stopped): [Self::resolve_live_tab] answers
+    /// None for it, yet the tab is not known to be closed.
+    pub fn holds_unreachable_tab(&self, thread: &ThreadId, tab_id: &str) -> bool {
+        let Some(thread_key) = self.desktop.thread_key(thread) else {
+            return false;
+        };
+        let key = (thread_key.as_str().to_owned(), tab_id.to_owned());
+        let backend = self
+            .tab_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key);
+        match backend {
+            Some(TabBackend::Desktop) => !self.desktop_ready(),
+            Some(TabBackend::Headless) => self.headless.as_ref().is_none_or(|h| h.is_closed()),
+            None => false,
+        }
+    }
+
     /// Subscribes to desktop tab owner/close events for immediate live-view gate fencing.
     pub fn subscribe_desktop_owners(
         &self,

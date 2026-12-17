@@ -458,6 +458,7 @@ pub(super) async fn connection(
                                 | ClientFrame::PullRequestDiffFileContents { .. }
                                 | ClientFrame::PullRequestLinkedThreads { .. }
                                 | ClientFrame::LiveViewNavigate { .. }
+                                | ClientFrame::LiveViewCloseTab { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {

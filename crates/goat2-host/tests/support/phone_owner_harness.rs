@@ -265,6 +265,148 @@
         );
     }
 
+    /// A paired phone closes the thread's browser tab it shows as "One tab open" (`live_view_close_tab`):
+    /// the desktop relay closes the real tab, and the phone's own thread subscription hears the
+    /// closed owner record, so its tab button and floating card go away.
+    #[tokio::test]
+    async fn phone_closes_a_browser_tab_and_hears_it_closed() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayTabId, ScreenRelayThreadKey, ScreenRelayValue,
+            ScreenTabController, ScreenTabEventKind, ScreenTabOutcome, ScreenTabRef,
+            ScreenTabRequest, ScreenTabReset,
+        };
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        let h = start_phone_harness(false).await;
+        h.host.set_machine(
+            serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
+        );
+        let relay = h.host.tab_relay().clone();
+        let key = ScreenRelayThreadKey::new(format!("goat2-local:{}", h.thread_id)).unwrap();
+        let tab = ScreenTabRef {
+            thread_id: ThreadId::new(key.as_str()),
+            tab_id: ScreenRelayTabId::new("phone-close-tab").unwrap(),
+            generation: 1,
+        };
+        // A desktop that closes a tab as AutomationPorts does: the closed state event, then the answer.
+        let closes: Arc<std::sync::Mutex<Vec<ScreenTabRef>>> = Arc::default();
+        let seq_cell = Arc::new(std::sync::OnceLock::<u64>::new());
+        let (weak, seen, seq_for_sink) = (Arc::downgrade(&relay), closes.clone(), seq_cell.clone());
+        let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate: crate::screen::relay::WriteGate| {
+            let (weak, seen, seq) = (weak.clone(), seen.clone(), seq_for_sink.clone());
+            tokio::spawn(async move {
+                let mut frame = frame;
+                if gate.admit(&mut frame).is_none() {
+                    return;
+                }
+                let goat2_contracts::subscribe::HostFrame::ScreenTabRequest { id, thread_key, request, .. } = frame else {
+                    return;
+                };
+                let (Some(relay), Some(seq)) = (weak.upgrade(), seq.get().copied()) else { return };
+                let ScreenTabRequest::Close { tab_ref } = request else { return };
+                seen.lock().unwrap().push(tab_ref.clone());
+                relay.event_with_controller(
+                    seq,
+                    &thread_key,
+                    &tab_ref,
+                    &ScreenTabEventKind::State,
+                    Some(&ScreenTabReset::Closed),
+                    Some(&ScreenTabController::Agent),
+                );
+                relay.reply(
+                    seq,
+                    &id,
+                    ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({})),
+                        receipt: None,
+                        truncated: false,
+                    },
+                );
+            });
+            true
+        });
+        let seq = relay.attach(ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(), sink);
+        seq_cell.set(seq).unwrap();
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent),
+        ));
+
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        h.streams
+            .send((peer_io(Vec::new(), server_io), h.paired.clone()))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .unwrap();
+        async fn next<S, E>(ws: &mut S) -> serde_json::Value
+        where
+            S: futures_util::Stream<Item = Result<WsMsg, E>> + Unpin,
+            E: std::fmt::Debug,
+        {
+            loop {
+                let message = futures_util::StreamExt::next(ws).await.unwrap().unwrap();
+                let WsMsg::Text(text) = message else { continue };
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
+        ws.send(WsMsg::Text(
+            json!({"type":"subscribe_thread", "subId":"s", "threadId":h.thread_id}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let replayed = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut owner = None;
+            loop {
+                let value = next(&mut ws).await;
+                if value["type"] == "browser_tab_owner" {
+                    owner = Some(value);
+                } else if value["type"] == "browser_tab_owners_caught_up" {
+                    return owner;
+                }
+            }
+        })
+        .await
+        .expect("owner replay")
+        .expect("the agent tab is replayed");
+        assert_eq!(replayed["owner"], "agent");
+        assert_eq!(replayed["tabId"], "phone-close-tab");
+
+        ws.send(WsMsg::Text(
+            json!({"type":"live_view_close_tab", "reqId":"close-1", "clientRequestId":"c-close-1", "threadId":h.thread_id, "tabId":"phone-close-tab"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let (answer, closed) = tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut answer, mut closed) = (None, None);
+            while answer.is_none() || closed.is_none() {
+                let value = next(&mut ws).await;
+                if value["type"] == "command_result" && value["reqId"] == "close-1" {
+                    answer = Some(value);
+                } else if value["type"] == "browser_tab_owner" {
+                    closed = Some(value);
+                }
+            }
+            (answer.unwrap(), closed.unwrap())
+        })
+        .await
+        .expect("the phone hears the answer and the closed owner record");
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(closed["tabId"], "phone-close-tab", "{closed}");
+        assert_eq!(closed["closed"], true, "{closed}");
+        assert_eq!(*closes.lock().unwrap(), [tab]);
+        let (live, _) = relay.watch_owners(&h.thread_id);
+        assert!(live.is_empty(), "no live owner record is left");
+    }
+
     /// ART-UX (owner 2026-12-08): the owner's hosted web (a same-account verified browser on this
     /// host's Pen service) views this host's artifacts: it lists them, opens a render for the hosted
     /// shell and reads that render through the same Pen session, with the route's frame policy. It

@@ -1,0 +1,7 @@
+{
+  "clientRequestId": "cr-close-1",
+  "reqId": "req-close-1",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_close_tab"
+}

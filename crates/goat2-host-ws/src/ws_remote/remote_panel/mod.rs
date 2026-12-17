@@ -242,6 +242,12 @@ pub(crate) async fn execute_peer_panel_frame(
             };
             super::remote_settings::run_filtered_codex_hooks(host, own_request).await
         }
+        // The person closed this thread's Browser tab in its live view on another machine.
+        ClientFrame::LiveViewCloseTab { tab_id, .. } => {
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Write).await?;
+            crate::ws::close_live_view_tab_for_peer(host, &thread_id, tab_id).await?;
+            Ok(serde_json::json!({}))
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",

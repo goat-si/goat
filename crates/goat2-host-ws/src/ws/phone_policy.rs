@@ -363,7 +363,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LiveViewTakeControl { .. }
         | ClientFrame::LiveViewReleaseControl { .. }
         | ClientFrame::LiveViewInput { .. }
-        | ClientFrame::LiveViewNavigate { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        | ClientFrame::LiveViewNavigate { .. }
+        // Closing a browser tab from the phone's live view (dispatch admits live control first)
+        | ClientFrame::LiveViewCloseTab { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
         // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
         ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
 

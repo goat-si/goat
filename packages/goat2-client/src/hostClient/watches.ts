@@ -2,13 +2,13 @@
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
 import { remoteThreadOp, type BoardEpoch, type BoardId, type BoardUpdate, type BoardWsAction, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef, type SignInChangeKind } from "@goat2/contracts-rs";
-import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewCloseTabBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
 import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
 import { threadKey } from "../threadIdentity.ts";
-import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
+import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewCloseTabInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
 import type { NotificationDismissedFrame } from "./state.ts";
 import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
@@ -242,6 +242,13 @@ export abstract class HostClientWatches extends HostClientFeeds {
       }
     }
     return result;
+  }
+  /** Close a host-served Browser tab the person closed: the thread's machine closes the real tab (its desktop relay or
+   * headless browser) and every subscribed client hears `browser_tab_owner` closed. Ok also when it was already gone;
+   * an error means the tab is still open. */
+  liveViewCloseTab(input: LiveViewCloseTabInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return this.command(liveViewCloseTabBody(target, input), undefined, { timeoutMs: 25_000 });
   }
   /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */
   liveViewInput(input: LiveViewTargetInput & { readonly event: LiveViewInputEvent }): Promise<CommandResult> {

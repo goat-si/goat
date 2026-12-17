@@ -18,6 +18,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { closeHostBrowserTabs } from "../browser/hostBrowserTabClose.ts";
 import { worktreeNotReadyReason } from "../host/threadCwd.ts";
 import { useWebT } from "../i18n/index.ts";
 import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
@@ -757,7 +758,8 @@ function PresentRightPanel(
       },
     );
   };
-  const closes = terminalSurfaceCloses(ref, terminals);
+  // A person's close of a Browser tab whose page lives in a host's browser closes that tab there too.
+  const closes = terminalSurfaceCloses(ref, terminals, (closed) => closeHostBrowserTabs(client, ref, closed));
   // The registered closer calls the latest committed closes.
   const closesRef = useLatestRef(closes);
   useEffect(

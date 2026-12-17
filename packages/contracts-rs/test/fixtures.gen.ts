@@ -2642,6 +2642,14 @@ export const client_frame__list_secrets = {
   "type": "list_secrets"
 } satisfies ClientFrame;
 
+export const client_frame__live_view_close_tab = {
+  "clientRequestId": "cr-close-1",
+  "reqId": "req-close-1",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_close_tab"
+} satisfies ClientFrame;
+
 export const client_frame__live_view_input = {
   "event": {
     "action": "down",

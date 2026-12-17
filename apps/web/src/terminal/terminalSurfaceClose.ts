@@ -8,6 +8,8 @@
 // since v1 shows that failure nowhere, the terminal comes back in an open terminal tab whose place shows the error.
 // Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). When side chat tabs are among a multi-tab close
 // they leave through their archive path and the rest close here with closeListed. Listed in docs/PROVENANCE.md (P3-T panel move).
+// onClosed hears every tab that left the panel this way (after the store close), so a Browser tab whose page lives in a
+// host's browser is closed there too (browser/hostBrowserTabClose.ts); a cancelled terminal close reports nothing.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
 import { focusPanelTerminalAfterClose } from "../lib/terminalFocus";
@@ -46,17 +48,25 @@ function finishClose(ref: ScopedThreadRef, registry: ThreadTerminals, toClose: r
  * The right panel's four close actions over the store's own closes. registry null (no workspace folder, so no host
  * terminals: v1 without terminal access) or no terminal tab among the closed ones: the store close alone.
  */
-export function terminalSurfaceCloses(ref: ScopedThreadRef, registry: ThreadTerminals | null) {
+export function terminalSurfaceCloses(
+  ref: ScopedThreadRef,
+  registry: ThreadTerminals | null,
+  onClosed: (closed: readonly RightPanelSurface[]) => void = () => undefined,
+) {
   const store = useRightPanelStore.getState;
   const surfaces = () => selectThreadRightPanelState(store().byThreadKey, ref).surfaces;
   const closeMany = (toClose: readonly RightPanelSurface[], closeInStore: () => void) => {
     if (registry === null || !toClose.some((surface) => surface.kind === "terminal")) closeInStore();
     else finishClose(ref, registry, toClose, closeInStore);
+    onClosed(toClose);
   };
   return {
     /** One tab. A terminal tab asks first; cancel keeps the tab and its terminals. */
     closeSurface(surface: RightPanelSurface): void {
-      const closeInStore = () => store().closeSurface(ref, surface.id);
+      const closeInStore = () => {
+        store().closeSurface(ref, surface.id);
+        onClosed([surface]);
+      };
       if (registry === null || surface.kind !== "terminal") {
         closeInStore();
         return;
