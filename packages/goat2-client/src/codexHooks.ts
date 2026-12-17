@@ -191,7 +191,7 @@ export function summarizeCodexHooks(hooks: ReadonlyArray<CodexHookMetadata>): Co
   };
 }
 
-/** Human-readable one-line summary of a hook's handler (command or MCP tool). */
+/** Verbatim one-line handler string (full command or MCP tool) for Details, Copy, and security approval surfaces. */
 export function codexHookHandlerSummary(hook: CodexHookMetadata): string {
   switch (hook.handlerType) {
     case "command":
@@ -203,6 +203,331 @@ export function codexHookHandlerSummary(hook: CodexHookMetadata): string {
     case "agent":
       return "agent";
   }
+}
+
+const SCRIPT_RUNNERS = new Set([
+  "node",
+  "bun",
+  "deno",
+  "tsx",
+  "ts-node",
+  "python",
+  "python3",
+  "bash",
+  "sh",
+  "zsh",
+  "ruby",
+  "perl",
+  "pwsh",
+  "powershell",
+]);
+
+const INLINE_EVAL_FLAGS = new Set([
+  "-e",
+  "--eval",
+  "-p",
+  "--print",
+  "-c",
+  "-m",
+  "-command",
+  "-encodedcommand",
+  "-enc",
+]);
+
+const SCRIPT_EXTENSION_RE = /\.(?:mjs|cjs|js|ts|mts|cts|py|sh|bash|zsh|rb|pl|ps1)$/i;
+
+const GENERIC_SCRIPT_STEMS = new Set([
+  "index",
+  "main",
+  "cli",
+  "run",
+  "hook",
+  "hooks",
+  "start",
+  "entry",
+  "app",
+  "server",
+  "script",
+]);
+
+const GENERIC_PARENT_DIRS = new Set([
+  "dist",
+  "build",
+  "bin",
+  "scripts",
+  "hooks",
+  "src",
+  "lib",
+  "out",
+  "esm",
+  "cjs",
+]);
+
+function normalizeIdent(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normalizePathKey(path: string): string {
+  return path.trim().replace(/\\/g, "/");
+}
+
+function tokenizeSimpleShellCommand(command: string): string[] | null {
+  if (/[\r\n]/.test(command)) return null;
+  const tokens: string[] = [];
+  const chars: string[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let hasToken = false;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command.charAt(i);
+    const prev = i > 0 ? command.charAt(i - 1) : " ";
+    const next = i + 1 < command.length ? command.charAt(i + 1) : "";
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      else chars.push(ch);
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\" && next !== "") {
+        if (next === '"' || next === "\\" || next === "$" || next === "`") {
+          chars.push(next);
+          i += 1;
+        } else {
+          chars.push(ch);
+        }
+      } else if (ch === '"') {
+        inDouble = false;
+      } else if (ch === "`" || (ch === "$" && next === "(")) {
+        return null;
+      } else {
+        chars.push(ch);
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && next !== "") {
+      chars.push(next);
+      hasToken = true;
+      i += 1;
+      continue;
+    }
+    // Reject shell comments, pipes, chains, redirections, and command substitutions.
+    if (
+      (ch === "#" && /\s/.test(prev)) ||
+      ch === "|" ||
+      ch === ";" ||
+      ch === "&" ||
+      ch === ">" ||
+      ch === "<" ||
+      ch === "`" ||
+      (ch === "$" && next === "(")
+    ) {
+      return null;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(chars.join(""));
+        chars.length = 0;
+        hasToken = false;
+      }
+      continue;
+    }
+    chars.push(ch);
+    hasToken = true;
+  }
+  if (inSingle || inDouble) return null;
+  if (hasToken) tokens.push(chars.join(""));
+  return tokens;
+}
+
+function basenameOf(rawPath: string): string {
+  const parts = rawPath.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? rawPath;
+}
+
+function extractScriptCompactLabel(
+  scriptPath: string,
+  pluginId: string | null | undefined,
+  eventName: string,
+): string {
+  const segments = scriptPath.split(/[\\/]/).filter(Boolean);
+  const rawBase = segments.at(-1) ?? scriptPath;
+  const stem = rawBase.replace(SCRIPT_EXTENSION_RE, "") || rawBase;
+  const cleanPlugin = pluginId?.trim() || "";
+  const normStem = normalizeIdent(stem);
+  const normEvent = normalizeIdent(eventName);
+  const isGenericStem = GENERIC_SCRIPT_STEMS.has(stem.toLowerCase());
+
+  if (cleanPlugin) {
+    if (isGenericStem || (normEvent.length > 0 && normStem === normEvent)) {
+      return cleanPlugin;
+    }
+    const normPlugin = normalizeIdent(cleanPlugin);
+    if (normPlugin.length > 0 && normStem.includes(normPlugin)) {
+      return stem;
+    }
+    return `${cleanPlugin}/${stem}`;
+  }
+
+  if (isGenericStem) {
+    for (let i = segments.length - 2; i >= 0; i -= 1) {
+      const candidate = segments[i];
+      if (candidate && !GENERIC_PARENT_DIRS.has(candidate.toLowerCase()) && !candidate.endsWith(":")) {
+        return stem.toLowerCase() === "index" || stem.toLowerCase() === "main"
+          ? candidate
+          : `${candidate}/${stem}`;
+      }
+    }
+  }
+  return stem;
+}
+
+function isInlineEvalFlag(flag: string, runnerBase: string): boolean {
+  const lower = flag.toLowerCase();
+  if (INLINE_EVAL_FLAGS.has(lower)) return true;
+  if (lower.startsWith("--eval=") || lower.startsWith("--print=")) return true;
+  if ((runnerBase === "bash" || runnerBase === "sh" || runnerBase === "zsh") && /^-[a-z]*c[a-z]*$/.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Short, human-readable summary label for compact trusted/managed hook rows so UI never dumps
+ * 140-char raw node CLI paths into summary rows. Security approval surfaces must ALWAYS render
+ * the verbatim `codexHookHandlerSummary(hook)` alongside or instead of this label.
+ */
+export function codexHookCompactSummary(hook: CodexHookMetadata): string {
+  if (hook.handlerType !== "command") {
+    return codexHookHandlerSummary(hook);
+  }
+  const raw = hook.command;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return raw.length > 0 ? raw : "command";
+  }
+  if (trimmed.startsWith("#")) return trimmed;
+
+  const tokens = tokenizeSimpleShellCommand(trimmed);
+  if (!tokens || tokens.length === 0) return trimmed;
+
+  let idx = 0;
+  // Unwrap leading `env` / `/usr/bin/env` and `KEY=VALUE` assignments.
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok === undefined) break;
+    const base = basenameOf(tok).toLowerCase().replace(/\.(?:exe|cmd)$/i, "");
+    if (base === "env") {
+      idx += 1;
+      while (idx < tokens.length) {
+        const flag = tokens[idx];
+        if (!flag || !flag.startsWith("-")) break;
+        idx += 1;
+        if (flag === "-u" && idx < tokens.length) idx += 1;
+      }
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+
+  const first = tokens[idx];
+  if (first === undefined) return trimmed;
+
+  const firstBase = basenameOf(first).toLowerCase().replace(/\.(?:exe|cmd)$/i, "");
+
+  if (SCRIPT_RUNNERS.has(firstBase)) {
+    let scan = idx + 1;
+    while (scan < tokens.length) {
+      const flag = tokens[scan];
+      if (!flag || !flag.startsWith("-")) break;
+      if (isInlineEvalFlag(flag, firstBase)) return trimmed;
+      if (flag === "--") {
+        scan += 1;
+        break;
+      }
+      // Flags that take a separate argument value (e.g. `--loader foo`, `-r preload`) are ambiguous: bail out.
+      if (
+        (flag === "-r" || flag === "--require" || flag === "--import" || flag === "--loader" || flag === "--env-file") &&
+        !flag.includes("=")
+      ) {
+        return trimmed;
+      }
+      scan += 1;
+    }
+    const scriptToken = tokens[scan];
+    if (!scriptToken) return trimmed;
+    if (/[\\/]/.test(scriptToken) || SCRIPT_EXTENSION_RE.test(scriptToken)) {
+      const label = extractScriptCompactLabel(scriptToken, hook.pluginId, hook.eventName).trim();
+      return label || trimmed;
+    }
+    return trimmed;
+  }
+
+  // Direct path execution (e.g. `/Users/.../scripts/notify-turn-complete.sh` or `scripts/notify.sh`).
+  if (/[\\/]/.test(first)) {
+    const label = extractScriptCompactLabel(first, hook.pluginId, hook.eventName).trim();
+    return label || trimmed;
+  }
+
+  return trimmed;
+}
+
+/** True when any entry error matches this hook's `sourcePath`. */
+export function codexHookHasSourceError(
+  hook: CodexHookMetadata,
+  entries: ReadonlyArray<CodexHooksListEntry>,
+): boolean {
+  const target = normalizePathKey(hook.sourcePath);
+  if (!target) return false;
+  for (const entry of entries) {
+    for (const err of entry.errors) {
+      const errPath = normalizePathKey(err.path);
+      if (errPath && errPath === target) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when any error in `entries` maps to a plugin hook or cannot be confidently attributed to a
+ * non-plugin hook, in which case the plugin group must stay expanded so errors are never hidden.
+ */
+export function codexHooksPluginGroupHasError(
+  entries: ReadonlyArray<CodexHooksListEntry>,
+): boolean {
+  const nonPluginPaths = new Set<string>();
+  const pluginPaths = new Set<string>();
+  for (const entry of entries) {
+    for (const hook of entry.hooks) {
+      const key = normalizePathKey(hook.sourcePath);
+      if (!key) continue;
+      if (codexHookSourceGroup(hook.source) === "plugins") pluginPaths.add(key);
+      else nonPluginPaths.add(key);
+    }
+  }
+  for (const entry of entries) {
+    if (entry.errors.length === 0) continue;
+    for (const err of entry.errors) {
+      const errPath = normalizePathKey(err.path);
+      if (!errPath || pluginPaths.has(errPath) || !nonPluginPaths.has(errPath)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export interface CodexHooksCommandScope {

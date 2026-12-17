@@ -132,7 +132,22 @@ describe("MemoryEffectivePromptDrawer", () => {
 
     const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
+    // Raw L1 hash and file paths stay collapsed behind Show metadata by default; bot name stays visible on the bot slot.
+    expect(container.querySelector("[data-memory-prompt-hash]")).toBeNull();
+    expect(container.querySelector('[data-memory-prompt-slot="bot"]')?.textContent).toContain("Ops Bot");
+    const metaToggle = container.querySelector<HTMLButtonElement>("[data-memory-prompt-meta-toggle]");
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+    act(() => {
+      metaToggle?.click();
+    });
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(container.querySelector("[data-memory-prompt-hash]")?.textContent).toBe("9a3f1c8d2e7b");
+    expect(container.querySelector('[data-memory-slot-path="bot"]')?.textContent).toBe("bots/ops-bot/MEMORY.md");
+    act(() => {
+      metaToggle?.click();
+    });
+    expect(metaToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("[data-memory-prompt-hash]")).toBeNull();
     expect(container.querySelector("[data-memory-prompt-isolated-badge]")?.textContent).toContain(
       "Shared memory excluded",
     );
