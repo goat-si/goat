@@ -8,7 +8,6 @@ import * as Haptics from "expo-haptics";
 import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { I18nManager, Platform, Pressable, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, { useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
@@ -28,6 +27,7 @@ import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { useDockKeyboardVisible } from "./workspace-dock-keyboard";
 import {
   dockIndicator,
   dockSlotAt,
@@ -81,7 +81,7 @@ export function WorkspaceMuseDock(props: {
   const selectDetail = useSelectWorkspaceDetail();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const keyboardVisible = useDockKeyboardVisible();
   const inboxSummary = useAtomValueWhileVisible(decisionInbox.summaryAtom, true);
   const demo = useMobilePreviewDemoState();
   const reduceMotion = useReducedMotion();

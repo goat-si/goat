@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   keyboardDismiss: vi.fn(),
   keyboardVisible: false,
+  keyboardListeners: new Map<string, Set<() => void>>(),
+  appStateListeners: new Set<(state: string) => void>(),
   inboxCount: 2,
   summaryAtom: Symbol("summaryAtom"),
   threadShellsAtom: Symbol("threadShellsAtom"),
@@ -64,6 +66,13 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   I18nManager: { isRTL: false },
   Keyboard: { dismiss: mocks.keyboardDismiss },
+  AppState: {
+    currentState: "active",
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      mocks.appStateListeners.add(listener);
+      return { remove: () => mocks.appStateListeners.delete(listener) };
+    },
+  },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
   ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
@@ -109,10 +118,32 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: mocks.navigate }),
 }));
 vi.mock("expo-haptics", () => ({ selectionAsync: async () => {} }));
-vi.mock("react-native-keyboard-controller", () => ({
-  useKeyboardState: (selector: (state: { isVisible: boolean }) => boolean) =>
-    selector({ isVisible: mocks.keyboardVisible }),
-}));
+vi.mock("react-native-keyboard-controller", async () => {
+  const { useEffect, useState } = await vi.importActual<typeof import("react")>("react");
+  // Like the library: its visible flag is read again on each keyboard event, and only keyboardDidHide clears it.
+  const KeyboardEvents = {
+    addListener: (event: string, listener: () => void) => {
+      const listeners = mocks.keyboardListeners.get(event) ?? new Set<() => void>();
+      mocks.keyboardListeners.set(event, listeners);
+      listeners.add(listener);
+      return { remove: () => listeners.delete(listener) };
+    },
+  };
+  return {
+    KeyboardController: { isVisible: () => mocks.keyboardVisible },
+    KeyboardEvents,
+    useKeyboardState: (selector: (state: { isVisible: boolean }) => boolean) => {
+      const [, rerender] = useState(0);
+      useEffect(() => {
+        const subscriptions = ["keyboardWillShow", "keyboardDidShow", "keyboardDidHide"].map((event) =>
+          KeyboardEvents.addListener(event, () => rerender((count) => count + 1)),
+        );
+        return () => subscriptions.forEach((subscription) => subscription.remove());
+      }, []);
+      return selector({ isVisible: mocks.keyboardVisible });
+    },
+  };
+});
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
 }));
@@ -460,6 +491,45 @@ describe("WorkspaceMuseDock", () => {
       });
       expect(mocks.selectDetail).toHaveBeenCalledWith({ name: "GoatBot", params: {} });
       expect(mocks.navigate).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("comes back when the app returns from the background without a keyboard hide event", () => {
+    const emitKeyboard = (event: string) => {
+      for (const listener of mocks.keyboardListeners.get(event) ?? []) listener();
+    };
+    const emitAppState = (state: string) => {
+      for (const listener of mocks.appStateListeners) listener(state);
+    };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const dockShown = () => host.querySelector('[data-testid="muse-tab-bots"]') !== null;
+    try {
+      act(() => {
+        root.render(<WorkspaceMuseDock onNewTask={() => {}} />);
+      });
+      expect(dockShown()).toBe(true);
+      // A chat composer above Home raises the keyboard: the dock steps aside.
+      mocks.keyboardVisible = true;
+      act(() => emitKeyboard("keyboardWillShow"));
+      expect(dockShown()).toBe(false);
+      // iOS sends no keyboardWillHide on the way to the background, and the chat is reset away before the
+      // keyboard returns, so keyboard-controller keeps reporting it visible.
+      act(() => emitAppState("inactive"));
+      expect(dockShown()).toBe(false);
+      act(() => {
+        emitAppState("background");
+        emitAppState("active");
+      });
+      expect(dockShown()).toBe(true);
+      // A keyboard that really comes back on return still hides it, and its hide brings it back.
+      act(() => emitKeyboard("keyboardWillShow"));
+      expect(dockShown()).toBe(false);
+      mocks.keyboardVisible = false;
+      act(() => emitKeyboard("keyboardDidHide"));
+      expect(dockShown()).toBe(true);
     } finally {
       act(() => root.unmount());
     }
