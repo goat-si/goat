@@ -117,3 +117,9 @@ query id's complement, never a fixed id that could match; new timing tests isola
 the UDP resend and the re-announce interval. Kept as recorded differences: decoded mDNS names are Go-lossy text
 (equal to Go after `NormalizeName`, which every comparison applies); a handler's send is not interrupted by `stop`
 (UDP and memory sends do not block).
+
+Round 2, same reviewer, on `3aa73ffb5a`: APPROVE, 0 P0 and 0 P1; both unsafe-read fixes verified. Its two P3s were
+taken before the push (the resend test asserts at least three sends; each TLS case reads its ClientHello within a
+bound). Open P2s, fix forward: a concurrent `stop` and restart of one `Advertiser` could let an earlier start clear a
+later run's mark (a generation counter would close it); a pending send can delay shutdown by its own duration; the
+invalid UTF-8 label bytes noted above.

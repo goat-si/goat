@@ -704,14 +704,15 @@ async fn magicdns_tls_dial_matches_go() {
             .await;
         let got = if res.is_ok() { "ok" } else { "error" };
         assert_eq!(got, s(&v["results"][name]), "tls {name}: {:?}", res.err());
-    }
-    // Three handshakes reached the server (the other-name case is refused before any dial), each naming the
-    // MagicDNS name, never the IP.
-    for _ in 0..3 {
-        assert_eq!(
-            sni_rx.recv().await.unwrap().as_deref(),
-            Some("node.tailnet.ts.net")
-        );
+        // Every case but the other-name one (refused before any dial) reaches the server and names the MagicDNS
+        // name, never the IP.
+        if name != "test_ca_other" {
+            assert_eq!(
+                next_sni(&mut sni_rx).await.as_deref(),
+                Some("node.tailnet.ts.net"),
+                "tls {name}"
+            );
+        }
     }
     // A caller config with SNI turned off still sends the name, as Go always does.
     let mut no_sni = (*test_ca_again).clone();
@@ -726,9 +727,17 @@ async fn magicdns_tls_dial_matches_go() {
         .await;
     assert!(res.is_ok(), "{:?}", res.err());
     assert_eq!(
-        sni_rx.recv().await.unwrap().as_deref(),
+        next_sni(&mut sni_rx).await.as_deref(),
         Some("node.tailnet.ts.net")
     );
+}
+
+/// The SNI of the next ClientHello the TLS test server read, within a bound.
+async fn next_sni(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Option<String>>) -> Option<String> {
+    tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("a ClientHello")
+        .expect("the server task")
 }
 
 fn addrs_kind(e: &directaddrs::Error) -> &'static str {
