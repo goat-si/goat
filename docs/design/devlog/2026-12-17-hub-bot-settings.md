@@ -24,3 +24,7 @@ Review of 4aca37cc12 reported two P1 findings. Both reproduced on that revision.
 - The Web confirmation retried a lost reply with a fresh request key. The dialog now keeps one key for its lifetime. The Web suite passed 36 tests, including two distinct transport calls with one confirmed key.
 - Revoking access while unlink waited on the memory send fence still advanced the policy generation from 0 to 1. The receiver now pins the membership revision and both grants, checks on each resumption of the channel operation inside the Hub writer, and checks the reply. The queued unlink test passed with the generation unchanged.
 - Full client and client-runtime suites passed 2,541 and 5,039 tests. The revised Web typecheck, lint, workspace Clippy, format and layer checks passed. The host-core ratchet fell to 91,487 of 91,495.
+
+## Mixed versions
+
+The follow-up review of afa4d15f32 confirmed both fixes and identified a remaining P1 for older channel peers. A legacy peer advertising generic remote bots received the unlink and returned an unknown outcome. Require `ui_remote_settings.bot_channel_writes/1` before sending any operation classified as mutating. List and get operations retain their existing capability. The capability check runs before the peer RPC is sent.

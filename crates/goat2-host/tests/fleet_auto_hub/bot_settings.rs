@@ -130,7 +130,7 @@ async fn secondary_bot_settings_follow_the_applied_hub() {
 }
 
 #[tokio::test]
-async fn older_bots_peer_cannot_receive_resets() {
+async fn older_bots_peer_cannot_receive_resets_or_channel_writes() {
     use super::remote_settings_support::{CapsDialer, open_test_host};
     use goat2_host_peer::peer::{
         MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_REMOTE_BOTS, MESH_CAP_UI_REMOTE_SETTINGS,
@@ -152,5 +152,19 @@ async fn older_bots_peer_cannot_receive_resets() {
     })).unwrap();
     let err = a.host.remote_settings_rpc(&hub, frame).await.unwrap_err();
     assert_eq!(err.reason, "remote_outdated", "{err:?}");
+    let unlink = serde_json::from_value(json!({
+        "type":"bot_channel", "reqId":"unlink", "clientRequestId":"unlink-key", "machine":hub,
+        "request":{"op":"unlink_user","platform":"discord","connectionId":"test","externalUserId":"user"}
+    })).unwrap();
+    let err = a.host.remote_settings_rpc(&hub, unlink).await.unwrap_err();
+    assert_eq!(err.reason, "remote_outdated", "{err:?}");
+    // The same peer still receives compatible reads. CapsDialer drops after receiving one.
+    let list = serde_json::from_value(json!({
+        "type":"bot_channel", "reqId":"list", "clientRequestId":"list-key", "machine":hub,
+        "request":{"op":"list_connections"}
+    }))
+    .unwrap();
+    let err = a.host.remote_settings_rpc(&hub, list).await.unwrap_err();
+    assert_eq!(err.reason, "remote_unreachable", "{err:?}");
     a.host.shutdown().await;
 }

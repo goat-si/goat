@@ -500,12 +500,15 @@ pub fn is_phone_bot_model_frame(frame: &ClientFrame) -> bool {
         if req_id.starts_with(crate::peer::PHONE_BOT_MODEL_REQUEST_PREFIX))
 }
 
-/// Extra capability required on top of remote bots for writes that check the applied Hub owner.
+/// Extra capability required on top of remote bots for owner-checked or revocable writes.
 pub fn hub_bot_capability(frame: &ClientFrame) -> Option<&'static str> {
     use crate::peer::*;
     match frame {
         ClientFrame::BotChatTab { .. } => Some(MESH_CAP_UI_BOT_CHAT_TABS),
         ClientFrame::ResetBotMemory { .. } => Some(MESH_CAP_UI_BOT_MEMORY_RESET),
+        ClientFrame::BotChannel { .. } if is_mutating_settings_frame(frame) => {
+            Some(MESH_CAP_UI_BOT_CHANNEL_WRITES)
+        }
         _ if is_phone_bot_model_frame(frame) => Some(MESH_CAP_UI_PHONE_BOT_MODEL),
         _ => None,
     }
