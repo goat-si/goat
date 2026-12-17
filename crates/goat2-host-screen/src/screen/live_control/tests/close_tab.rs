@@ -481,3 +481,146 @@ async fn a_close_the_desktop_admitted_finishes_even_if_the_grant_ends() {
         .expect("an admitted close reports its result");
     assert_eq!(closed, LiveTabClose::Closed);
 }
+
+/// A policy source the test turns restrictive (agent browser access off) at will.
+struct SwitchedPolicy(Arc<AtomicBool>);
+
+impl crate::screen::browser_policy::BrowserPolicySource for SwitchedPolicy {
+    fn browser_policy(&self) -> crate::screen::browser_policy::BrowserPolicy {
+        crate::screen::browser_policy::BrowserPolicy {
+            agent_access: !self.0.load(Ordering::SeqCst),
+            skill_disabled: false,
+            blocked_hosts: Vec::new(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_hosts_own_policy_closes_are_never_held_to_a_viewers_grant() {
+    use goat2_contracts::screen_relay::{
+        ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+        ScreenTabReset,
+    };
+    // An older desktop (it cannot enforce blocked hosts) showing agent tabs of two threads.
+    let relay = Arc::new(crate::screen::relay::TabRelay::with_credential(
+        crate::screen::relay::new_credential(),
+    ));
+    relay.set_environment("env".into());
+    let queued: Arc<Mutex<Vec<(HostFrame, crate::screen::relay::WriteGate)>>> = Arc::default();
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let (q, a) = (queued.clone(), arrived.clone());
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        if matches!(
+            &frame,
+            HostFrame::ScreenTabRequest {
+                request: ScreenTabRequest::Close { .. },
+                ..
+            }
+        ) {
+            q.lock().unwrap().push((frame, gate));
+            a.notify_one();
+        }
+        true
+    });
+    let seq = relay.attach_with_caps(
+        ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+        sink,
+        false,
+        false,
+    );
+    let tab_b = ScreenTabRef {
+        thread_id: ThreadId::new("env:t-2"),
+        tab_id: ScreenRelayTabId::new("tab-b").unwrap(),
+        generation: 1,
+    };
+    for (key, tab_ref) in [("env:t-1", tab("tab-1", 1)), ("env:t-2", tab_b.clone())] {
+        assert!(relay.event_with_controller(
+            seq,
+            &ScreenRelayThreadKey::new(key).unwrap(),
+            &tab_ref,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent),
+        ));
+    }
+    let port = Arc::new(crate::screen::headless_browser::FallbackTabPort::new(
+        relay.clone(),
+        None,
+    ));
+    let deny = Arc::new(AtomicBool::new(false));
+    let (_settings, settings_rx) =
+        tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+    port.set_browser_policy(Arc::new(SwitchedPolicy(deny.clone())), settings_rx);
+    // The settings watcher applies the permissive policy and waits.
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    let hub = BrowserLiveFramesHub::from_tabs(port);
+    // Agent browser access is turned off; a viewer's close of tab-1 is the first send to see it.
+    deny.store(true, Ordering::SeqCst);
+    let allowed = Arc::new(AtomicBool::new(true));
+    let closing = spawn_close(&hub, &allowed);
+    let mut admitted = Vec::new();
+    for _ in 0..2 {
+        loop {
+            if let Some(held) = queued.lock().unwrap().pop() {
+                let (mut frame, gate) = held;
+                // The viewer lost its grant while the host's own teardown waits at the writer.
+                allowed.store(false, Ordering::SeqCst);
+                assert!(
+                    gate.admit(&mut frame).is_some(),
+                    "the host's policy close is written"
+                );
+                let HostFrame::ScreenTabRequest {
+                    id,
+                    thread_key,
+                    request: ScreenTabRequest::Close { tab_ref },
+                    ..
+                } = frame
+                else {
+                    unreachable!()
+                };
+                assert!(relay.event_with_controller(
+                    seq,
+                    &thread_key,
+                    &tab_ref,
+                    &ScreenTabEventKind::State,
+                    Some(&ScreenTabReset::Closed),
+                    None,
+                ));
+                relay.reply(
+                    seq,
+                    &id,
+                    ScreenTabOutcome::Ok {
+                        tab_ref: None,
+                        value: ScreenRelayValue::new(json!({})),
+                        receipt: None,
+                        truncated: false,
+                    },
+                );
+                admitted.push(tab_ref.tab_id.as_str().to_owned());
+                break;
+            }
+            tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+                .await
+                .expect("the policy teardown reaches the desktop");
+        }
+    }
+    admitted.sort();
+    assert_eq!(
+        admitted,
+        ["tab-1", "tab-b"],
+        "both agent tabs closed by the host"
+    );
+    // The viewer's own close finds its tab already gone: nothing of the viewer's was written.
+    let closed = tokio::time::timeout(Duration::from_secs(10), closing)
+        .await
+        .expect("the close ends")
+        .unwrap()
+        .expect("the tab is gone");
+    assert_eq!(closed, LiveTabClose::AlreadyGone);
+    assert!(
+        queued.lock().unwrap().is_empty(),
+        "no further close was queued"
+    );
+}

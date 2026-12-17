@@ -36,6 +36,13 @@ impl Admission {
     }
 }
 
+/// Runs `fut` as this host's own work, outside any caller's grant: a policy teardown a caller's
+/// request happened to trigger (an older desktop that cannot enforce a new browser policy loses its
+/// agent tabs) is never refused because that caller lost its grant.
+pub async fn host_owned<F: Future>(fut: F) -> F::Output {
+    GRANT.scope(Admission(Arc::new(|| true)), fut).await
+}
+
 /// The grant of the caller the current task works for, if any.
 pub fn current() -> Option<Admission> {
     GRANT.try_with(Clone::clone).ok()

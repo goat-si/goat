@@ -76,6 +76,13 @@ Baseline: `origin/goat2` at `ef62e52a1f` (2026-12-17).
     tab's op lock, right before `close_tab_checked`.
   - P1: no cancellation after admission any more (the 20 ms poll is gone): a close a browser admitted always
     finishes, its headless context cleanup included.
+- Review round 4 (0 P0, 1 P1; round-3 items resolved), fixed: the fallback port applies the browser policy
+  before each send, and on an older desktop that cannot enforce it the host closes every agent tab itself. That
+  step now runs as the host's own work (`admission::host_owned`), so those closes never inherit, and are never
+  refused for, the grant of the viewer whose close happened to run it. Test
+  `the_hosts_own_policy_closes_are_never_held_to_a_viewers_grant` (real relay without blocked-hosts support,
+  tabs of two threads, viewer revoked while the teardown waits at the writer: both host closes are written;
+  fail-first: fails without `host_owned`; 20 consecutive passes).
 
 ## Active Branches/SHAs
 
@@ -93,7 +100,7 @@ On the branch over `ef62e52a1f`:
   with the runtime tab ref, and the other subscribed client hears `closed: true`. `list_tabs` and the owner
   table drop the tab. A refusal keeps the tab; a detached desktop and a host without a live view answer
   `not_available`.
-- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 9 passed. Covers the takeover
+- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 10 passed. Covers the takeover
   released before Close, a release queued inside the locked close (fail-first: fails without the second drain),
   stale-generation retry, unreachable browser, remote pause, access lost while waiting for the tab, a real
   `TabRelay` whose writer reaches a revoked close at once (the real `WriteGate::admit` refuses it; fail-first:

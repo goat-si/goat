@@ -598,8 +598,10 @@ impl TabPort for FallbackTabPort {
                 receipt: None,
             });
         }
-        // Never send under a policy older than the settings (the watch may not have woken yet).
-        self.apply_browser_policy().await;
+        // Never send under a policy older than the settings (the watch may not have woken yet). The
+        // policy step is this host's own work (it may close an older desktop's agent tabs), never
+        // held to the grant of the caller whose request ran it.
+        crate::screen::admission::host_owned(self.apply_browser_policy()).await;
         let sent = match backend {
             TabBackend::Desktop => self.desktop.send(thread, request, deadline).await,
             TabBackend::Headless => match &self.headless {
