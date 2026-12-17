@@ -35,7 +35,7 @@ export function mobileBotLibraryItems(
 ): MobileBotHomeItem[] {
   const { environmentId, connected, active, botName, member, capabilities } = props;
   return [
-    sectionLabel("files-label", gt("Files"), true),
+    sectionLabel("files-label", gt("Files")),
     {
       key: "library",
       card: "only",

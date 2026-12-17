@@ -14,6 +14,7 @@ import {
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadDetail, useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
@@ -47,11 +48,12 @@ export function MobileBotPeek(props: {
   readonly onOpenTask: (id: ChannelTaskId) => void;
 }) {
   const { entry } = props;
+  const gt = useSafeGT();
   const label = useScaledTextRole("label");
   const { row } = entry;
   const first = entry.threads[0] ?? null;
   const attempt = taskAttemptLabel(row.task.generation);
-  const status = mobileBotTaskStatus(row, props.chips);
+  const status = mobileBotTaskStatus(row, props.chips, gt);
   const titleOf = (thread: { environmentId: EnvironmentId; threadId: ThreadId }) => {
     const coding = props.rows.find(
       (candidate) =>
@@ -59,17 +61,17 @@ export function MobileBotPeek(props: {
         candidate.environmentId === thread.environmentId &&
         candidate.threadId === thread.threadId,
     );
-    return coding?.kind === "coding" && coding.title ? coding.title : "Work thread";
+    return coding?.kind === "coding" && coding.title ? coding.title : gt("Work thread");
   };
   const threadsSection =
     entry.threads.length + entry.remote.length + entry.subagents.length > 0 ? (
       <View className="gap-1">
-        <Text className="text-xs font-medium text-foreground-muted">Threads</Text>
+        <Text className="text-xs font-medium text-foreground-muted">{gt("Threads")}</Text>
         {entry.threads.map((thread) => (
           <Pressable
             key={thread.environmentId + ":" + thread.threadId}
             accessibilityRole="button"
-            accessibilityLabel={`Open ${titleOf(thread)}`}
+            accessibilityLabel={gt("Open {title}", { title: titleOf(thread) })}
             className="min-h-[44px] justify-center"
             onPress={() =>
               props.onOpenThread({ environmentId: thread.environmentId, id: thread.threadId })
@@ -89,7 +91,7 @@ export function MobileBotPeek(props: {
         ))}
         {entry.subagents.map((agent) => (
           <Text key={agent.childWorkId} className="text-foreground-muted">
-            {agent.host ?? agent.destinationHint ?? "Subagent"} · {agent.label}
+            {agent.host ?? agent.destinationHint ?? gt("Subagent")} · {agent.label}
           </Text>
         ))}
       </View>
@@ -101,7 +103,7 @@ export function MobileBotPeek(props: {
       <View className="gap-1.5 pb-2">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Back to home. ${row.task.title}`}
+          accessibilityLabel={gt("Back to home. {title}", { title: row.task.title })}
           onPress={props.onBack}
           className="min-h-[44px] flex-row items-center gap-1 self-start rounded-full bg-goat-bot-message px-3"
         >
@@ -111,7 +113,7 @@ export function MobileBotPeek(props: {
           </Text>
         </Pressable>
         <Text className="text-foreground-muted" style={label}>
-          {[status, attempt, row.unread ? "Unread" : null, row.view.pinnedAt ? "Pinned" : null]
+          {[status, attempt, row.unread ? gt("Unread") : null, row.view.pinnedAt ? gt("Pinned") : null]
             .filter(Boolean)
             .join(" · ")}
         </Text>
@@ -134,7 +136,7 @@ export function MobileBotPeek(props: {
       <View className="gap-2 pb-4 pt-2">
         {first !== null ? (
           <Button
-            label="Go to thread"
+            label={gt("Go to thread")}
             tone="contrast"
             fullWidth
             onPress={() =>
@@ -143,7 +145,7 @@ export function MobileBotPeek(props: {
           />
         ) : null}
         <Button
-          label="Open task"
+          label={gt("Open task")}
           tone="secondary"
           fullWidth
           onPress={() => props.onOpenTask(row.task.taskId)}

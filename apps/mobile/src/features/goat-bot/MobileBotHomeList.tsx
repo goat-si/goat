@@ -6,8 +6,6 @@ import type { MobileBotHomeItem } from "./MobileBotTaskList";
 // Section labels and one-line card rows, Home's most common entries, are about this tall; the
 // list measures every entry it mounts and places the rest by their average.
 const ESTIMATED_ENTRY_HEIGHT = 48;
-// The status card scrolls away above the tab row, which sticks to the top.
-const STICKY_TABS = [1];
 
 /** One Home entry; a carded entry draws its share of the grouped card's border. */
 const MobileBotHomeEntry = memo(function MobileBotHomeEntry(props: {
@@ -19,7 +17,7 @@ const MobileBotHomeEntry = memo(function MobileBotHomeEntry(props: {
   const bottom = card === "last" || card === "only";
   return (
     <View
-      className={`min-h-[44px] justify-center border-border bg-grouped-card px-3 ${top ? "rounded-t-2xl" : ""} ${bottom ? "rounded-b-2xl" : ""}`}
+      className={`min-h-[44px] justify-center border-border bg-grouped-card px-4 ${top ? "rounded-t-2xl" : ""} ${bottom ? "rounded-b-2xl" : ""}`}
       style={{
         borderLeftWidth: StyleSheet.hairlineWidth,
         borderRightWidth: StyleSheet.hairlineWidth,
@@ -65,7 +63,6 @@ export function MobileBotHomeList({
       renderItem={renderEntry}
       recycleItems
       estimatedItemSize={ESTIMATED_ENTRY_HEIGHT}
-      stickyHeaderIndices={STICKY_TABS}
       contentContainerStyle={{ paddingBottom: bottomInset }}
       // The keyboard insets the list, so a note's wording field and its buttons can scroll above
       // it, and a tap on a button lands while the keyboard is up.

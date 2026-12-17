@@ -466,11 +466,11 @@ it("a routine's event line opens Home with that routine scrolled into view, even
   await press(view.button("Routine Daily check ran. Open routine Daily check"));
   expect(view.sheet()?.textContent).toContain("Daily check");
   expect(view.sheet()?.textContent).toContain("Routines");
-  // Home lists the routine and the list scrolls to its row, clear of the sticky tabs.
+  // Home lists the routine and the list scrolls to its row, with the clearance the list leaves above it.
   expect(session.scrollToIndex).toHaveBeenCalledTimes(1);
   const [scroll] = session.scrollToIndex.mock.calls[0] ?? [];
   expect(session.homeKeys[scroll?.index ?? -1]).toBe("routines");
-  expect(scroll).toMatchObject({ viewPosition: 0, viewOffset: 56 - 240 });
+  expect(scroll).toMatchObject({ viewPosition: 0, viewOffset: 8 - 240 });
   await view.unmount();
 });
 
@@ -629,10 +629,10 @@ it("a routine below Home's window is scrolled to by its entry first, then onto i
   await press(view.button("Routine Daily check ran. Open routine Daily check"));
   const calls = session.scrollToIndex.mock.calls.map(([params]) => params);
   const routinesIndex = session.homeKeys.indexOf("routines");
-  // The entry comes into the window clear of the tabs, and its row then refines the place.
+  // The entry comes into the window with that clearance, and its row then refines the place.
   expect(calls).toEqual([
-    { index: routinesIndex, viewPosition: 0, viewOffset: 56 },
-    { index: routinesIndex, viewPosition: 0, viewOffset: 56 - 240 },
+    { index: routinesIndex, viewPosition: 0, viewOffset: 8 },
+    { index: routinesIndex, viewPosition: 0, viewOffset: 8 - 240 },
   ]);
   await view.unmount();
 });

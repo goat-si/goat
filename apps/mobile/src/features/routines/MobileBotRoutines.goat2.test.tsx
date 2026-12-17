@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -181,7 +182,7 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     container.remove();
   });
 
-  it("hides creation form, shows desktop-only note, and confirms machine on Run now", async () => {
+  it("hides the check-in form, says only editing and deleting stay on desktop, and confirms machine on Run now", async () => {
     await act(async () => {
       root.render(
         <MobileBotRoutines
@@ -202,8 +203,9 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     });
 
     expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
-    expect(container.textContent).not.toContain("New routine");
-    expect(container.textContent).toContain("Create, edit, or delete routines on desktop.");
+    // New routine drafts a request in the chat, which works on a GOAT 2 phone: the note never says creating is desktop-only.
+    expect(container.textContent).toContain("Edit or delete routines on desktop.");
+    expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
 
     const runBtn = [...container.querySelectorAll("button")].find(
       (btn) => btn.textContent === "Run now",
@@ -245,7 +247,44 @@ describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
     });
 
     expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
-    expect(container.textContent).not.toContain("New routine");
     expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
+    expect(container.textContent).not.toContain("Edit or delete routines on desktop.");
+  });
+
+  it("an empty list points at New routine when the chat can draft, and never calls creating desktop-only", async () => {
+    const empty = (onNewRoutine: (() => void) | undefined) => (
+      <MobileBotRoutines
+        environmentId={ENV_ID}
+        connected
+        botThreadId={BOT_THREAD_ID}
+        botName="GOAT Bot"
+        tasks={[]}
+        error={false}
+        onRetry={vi.fn()}
+        showAll={false}
+        onShowAllChange={vi.fn()}
+        onNewRoutine={onNewRoutine}
+        checkInDraft={MOBILE_CHECK_IN_DRAFT}
+        onCheckInDraftChange={vi.fn()}
+      />
+    );
+    await act(async () => {
+      root.render(empty(vi.fn()));
+    });
+    // The section header's New routine is on screen in this state, so the card says how to use it.
+    expect(container.textContent).toContain("No routines yet");
+    expect(container.textContent).toContain(
+      "Ask GOAT Bot in chat to set up a routine, or start with New routine.",
+    );
+    expect(container.textContent).toContain("Edit or delete routines on desktop.");
+    expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
+    expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
+
+    await act(async () => {
+      root.render(empty(undefined));
+    });
+    // Without a chat that can draft there is no New routine anywhere, and the card does not name one.
+    expect(container.textContent).toContain("Ask GOAT Bot in chat to set up a routine.");
+    expect(container.textContent).not.toContain("New routine");
   });
 });

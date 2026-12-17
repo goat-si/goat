@@ -2,6 +2,7 @@ import { isRetryableTaskStatus } from "@goat2/client-runtime/goatBot";
 import type { BotWorkResult, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { MobileBotRemoteWork } from "./MobileBotRemoteWork";
 import { MobileTaskRetry } from "./MobileTaskRetry";
 import { MobileWorkThreadLink } from "./MobileWorkThreadLink";
@@ -12,13 +13,18 @@ type OpenThread = (thread: { environmentId: EnvironmentId; id: ThreadId }) => vo
 
 /** What the looked-up result says it left out, for a task whose state is known or not. */
 export function MobileTaskLookupNotices(props: { readonly result: BotWorkResult }) {
+  const gt = useSafeGT();
   return (
     <>
       {props.result.launchesTruncated ? (
-        <Text className="text-foreground-muted">More of this task's work isn't shown here.</Text>
+        <Text className="text-foreground-muted">
+          {gt("More of this task's work isn't shown here.")}
+        </Text>
       ) : null}
       {props.result.partial ? (
-        <Text className="text-foreground-muted">Some task details could not be checked.</Text>
+        <Text className="text-foreground-muted">
+          {gt("Some task details could not be checked.")}
+        </Text>
       ) : null}
     </>
   );

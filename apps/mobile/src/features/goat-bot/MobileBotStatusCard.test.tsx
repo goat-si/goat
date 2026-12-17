@@ -14,6 +14,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
   ),

@@ -33,6 +33,8 @@ vi.mock("./GoatBotLinkedText", () => ({ GoatBotLinkedText: () => null }));
 vi.mock("./GoatBotMarkdown", () => ({ GoatBotMarkdown: () => null }));
 
 import { GoatBotTaskRow } from "./GoatBotTaskRow";
+import { SafeGTContext } from "../../i18n/safeGT";
+import { koreanGt, latinWords } from "./koreanGt.test-support";
 
 const card = {
   key: "task-old",
@@ -133,5 +135,26 @@ it("shows and says what waits on a person first, and no missing-report line unde
       expect(row?.querySelector("span")?.textContent, status).toBe(status);
       expect(row?.getAttribute("aria-label"), status).toContain(`Summarize the README. ${status}.`);
     }
+  await act(async () => root.unmount());
+});
+
+it("an earlier-in-chat row shows and says its status, what it asks and its action in Korean", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const asks = { ...card, title: "README 요약", attentionLabel: "2 questions · 1 approval" };
+  await act(async () =>
+    root.render(
+      <SafeGTContext value={koreanGt}>
+        <GoatBotTaskRow card={asks as GoatBotTaskCard} onSelectThread={vi.fn()} onOpenTask={vi.fn()} offline />
+      </SafeGTContext>,
+    ),
+  );
+  const row = container.querySelector("button");
+  expect(row?.textContent).toContain("입력 필요 · 질문 2개 · 승인 1건");
+  expect(row?.textContent).toContain("작업 열기");
+  expect(latinWords(row?.textContent ?? "", ["README"])).toEqual([]);
+  expect(latinWords(row?.getAttribute("aria-label") ?? "", ["README"])).toEqual([]);
+  expect(row?.getAttribute("aria-label")).toContain("오프라인에서는 사용할 수 없음");
   await act(async () => root.unmount());
 });

@@ -2,6 +2,7 @@ import type { ChannelBotArtifact, EnvironmentId } from "@goat2/contracts";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Image, Modal, Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { type ImagePreview, openBotLibraryFile } from "./openBotLibraryFile";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
@@ -32,6 +33,7 @@ export function useBotFileOpener(
   /** An image is shown over the screen that owns this opener. */
   readonly covered: boolean;
 } {
+  const gt = useSafeGT();
   // Each is kept with the scope it belongs to and shows only while that scope is current.
   const [openingIn, setOpening] = useState<Scoped<string> | null>(null);
   const [messagesIn, setMessages] = useState<Scoped<Readonly<Record<string, string>>> | null>(null);
@@ -108,7 +110,7 @@ export function useBotFileOpener(
               onPress={closePreview}
               className="min-h-[44px] min-w-[44px] justify-center px-2"
             >
-              <Text className="text-foreground">Close</Text>
+              <Text className="text-foreground">{gt("Close")}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -121,13 +123,13 @@ export function useBotFileOpener(
                     setPreviewError(
                       error instanceof Error
                         ? error.message
-                        : "Could not open the share sheet. Try again.",
+                        : gt("Could not open the share sheet. Try again."),
                     );
                 });
               }}
               className="min-h-[44px] min-w-[44px] justify-center px-2"
             >
-              <Text className="text-foreground">Share</Text>
+              <Text className="text-foreground">{gt("Share")}</Text>
             </Pressable>
           </View>
           {previewError !== null ? (

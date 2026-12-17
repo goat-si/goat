@@ -592,11 +592,11 @@ it("an older task's peek marks it read and its unread mark goes", async () => {
   state.run.mockClear();
   await open();
   await showOlder(fiveOlder(older("o1", "Old report", true)));
-  expect(button("Old report")?.getAttribute("aria-label")).toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).toContain("Unread");
   await press("Old report");
   expect(reads()).toEqual([{ taskId: "o1", readThrough: at }]);
   await press("Back to home. Old report");
-  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("Unread");
 });
 
 it("keeps older rows offline with nothing to open, and offers no Show more", async () => {
@@ -796,7 +796,7 @@ it("a failed read mark marks nothing in Home's walk", async () => {
   await press("Old report");
   await press("Back to home. Old report");
   expect(reads()).toEqual([{ taskId: "o1", readThrough: at }]);
-  expect(button("Old report")?.getAttribute("aria-label")).toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).toContain("Unread");
 });
 
 function deferAck() {
@@ -820,11 +820,11 @@ it("a mark accepted before the reopened Home read the task shows it read on the 
   await press("Show more");
   await act(async () => ack.accept({ _tag: "Success" }));
   await state.pages.at(-1)?.answer(page(fiveOlder(older("o1", "Old report", true))));
-  expect(button("Old report")?.getAttribute("aria-label")).toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).toContain("Unread");
   await press("Old report");
   await press("Back to home. Old report");
   expect(reads()).toHaveLength(1);
-  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("Unread");
 });
 
 it("a late accepted mark rereads the task list only for the Home that is still showing its computer", async () => {
@@ -865,9 +865,9 @@ it("a read mark sent before Home closed lands in the reopened Home's walk", asyn
   await press("Old report");
   await press("Back to home. Old report");
   expect(reads()).toEqual([{ taskId: "o1", readThrough: at }]);
-  expect(button("Old report")?.getAttribute("aria-label")).toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).toContain("Unread");
   await act(async () => accept({ _tag: "Success" }));
-  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("unread");
+  expect(button("Old report")?.getAttribute("aria-label")).not.toContain("Unread");
 });
 
 const runningCard = (): { taskCard: ReactNode; taskCardInfo: GoatBotTaskCard } => ({

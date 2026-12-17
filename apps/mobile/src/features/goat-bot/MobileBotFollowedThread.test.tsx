@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   Alert: { alert: mocks.alert },
   Text: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
   View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,

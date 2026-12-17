@@ -64,7 +64,7 @@ export function MobileBotChannelsRow(props: {
     const configured = legacyState?.kind === "ready" && !mobileSlackNeedsSetup(legacyState.config);
     const statusLabel = localizedLegacySlackStatus(legacyState, gt);
     return (
-      <View className="gap-2">
+      <View className="gap-1 py-2">
         <View
           accessible
           accessibilityLabel={gt("Slack, {status}", { status: statusLabel })}
@@ -95,7 +95,7 @@ export function MobileBotChannelsRow(props: {
   const channelsTitle = gt("Channels");
 
   return (
-    <View className="gap-2">
+    <View className="gap-1 py-2">
       <View
         accessible
         accessibilityLabel={gt("{channels}, {status}", {

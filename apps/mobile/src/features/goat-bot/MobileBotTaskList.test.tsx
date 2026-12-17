@@ -105,6 +105,8 @@ vi.mock("./GoatBotTaskRow", () => ({
   ),
 }));
 import { minuteTick } from "@goat2/client/clock";
+import { SafeGTContext } from "../../i18n/safeGT";
+import { koreanGt, latinWords } from "./koreanGt.test-support";
 import { mobileBotTaskListItems } from "./MobileBotTaskList";
 import { taskChip } from "./mobileTaskChipFixture";
 
@@ -182,7 +184,10 @@ afterEach(async () => {
   alert.mockClear();
   commits.clear();
 });
-async function show(props: Partial<Parameters<typeof mobileBotTaskListItems>[0]> = {}) {
+async function show(
+  props: Partial<Parameters<typeof mobileBotTaskListItems>[0]> = {},
+  wrap: (list: ReactNode) => ReactNode = (list) => list,
+) {
   const calls = {
     open: vi.fn(),
     peek: vi.fn(),
@@ -192,7 +197,7 @@ async function show(props: Partial<Parameters<typeof mobileBotTaskListItems>[0]>
   root ??= createRoot(container);
   await act(async () =>
     root?.render(
-      <TaskList
+      wrap(<TaskList
         botName="GOAT Bot"
         chips={new Map()}
         ticking
@@ -210,11 +215,48 @@ async function show(props: Partial<Parameters<typeof mobileBotTaskListItems>[0]>
         onOpenThread={calls.thread}
         onUpdate={calls.update}
         {...props}
-      />,
+      />),
     ),
   );
   return calls;
 }
+
+it("a Korean Home row shows and says its status, time, unread state and kind in Korean", async () => {
+  using _clock = pinClock("2026-11-11T04:00:00.000Z");
+  const done = decode({
+    kind: "task",
+    task: { taskId: "task-ko", title: "주간 보고", status: "completed", updatedAt: at },
+    view: { taskId: "task-ko", pinnedAt: null, doneAt: null, readThrough: null },
+    lastActivityAt: at,
+    unread: true,
+    mainMessagesSinceQuiet: 0,
+  }) as Extract<BotThreadRow, { kind: "task" }>;
+  const chore = decode({
+    kind: "coding",
+    taskId: "task-ko",
+    environmentId: "env",
+    threadId: "thread-ko",
+    title: "주간 보고",
+    state: "bound",
+    workKind: "chore",
+    lastActivityAt: at,
+  });
+  await show(
+    {
+      gt: koreanGt,
+      work: { running: [], waiting: [], finished: [{ ...listedTask, row: done }] },
+      rows: [done, chore],
+    },
+    (list) => <SafeGTContext value={koreanGt}>{list}</SafeGTContext>,
+  );
+  // The owner's screenshot read "Done · 1h · Chore" here.
+  expect(container.textContent).toContain("완료 · 2시간 · 읽지 않음");
+  expect(container.textContent).toContain("일반 작업");
+  expect(latinWords(container.textContent ?? "")).toEqual([]);
+  expect(container.querySelector("button")?.getAttribute("aria-label")).toBe(
+    "주간 보고, 완료, 2시간 전, 읽지 않음, 일반 작업",
+  );
+});
 
 it("a task marked done reads Done, whatever its worker still asks", async () => {
   using _clock = pinClock("2026-11-11T04:00:00.000Z");
@@ -239,7 +281,7 @@ it("lists a task with its status, unread and pinned state, and the actions the b
   using _clock = pinClock("2026-11-11T04:00:00.000Z");
   const calls = await show({ work: work([listedTask]), rows: [task] });
   const row = container.querySelector(
-    '[aria-label="Review, Waiting for you, 2 hours ago, unread, pinned"]',
+    '[aria-label="Review, Waiting for you, 2 hours ago, Unread, Pinned"]',
   );
   expect(row).not.toBeNull();
   // Assistive actions are the menu's own choices.
@@ -276,7 +318,7 @@ it("opens the same row actions on a long press of the task, as the bot list did"
   using _clock = pinClock("2026-11-11T04:00:00.000Z");
   const calls = await show({ work: work([listedTask]), rows: [task] });
   const row = container.querySelector(
-    '[aria-label="Review, Waiting for you, 2 hours ago, unread, pinned"]',
+    '[aria-label="Review, Waiting for you, 2 hours ago, Unread, Pinned"]',
   );
   await act(async () =>
     row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
@@ -425,8 +467,8 @@ it("a work row renders compact single-line PR chip with +N overflow while VoiceO
   expect(container.textContent).not.toContain("#8");
   expect(container.textContent).not.toContain("#7");
   expect(rowNamed("Fix the slow test")?.getAttribute("aria-label")).toBe(
-    "Fix the slow test, Done, 2 hours ago, Pull request goat-si/goat#9, open, " +
-      "Pull request goat-si/goat#8, state unknown, 5 more pull requests",
+    "Fix the slow test, Done, 2 hours ago, Pull request goat-si/goat#9, Open, " +
+      "Pull request goat-si/goat#8, State unknown, 5 more pull requests",
   );
 });
 
@@ -444,7 +486,7 @@ it("pull requests across repositories name their repository, in full where short
   expect(container.textContent).toContain("+1");
   expect(container.textContent).toContain("alpha/app#42");
   expect(rowNamed("Twins")?.getAttribute("aria-label")).toContain(
-    "Pull request alpha/app#42, open, Pull request beta/app#42, closed",
+    "Pull request alpha/app#42, Open, Pull request beta/app#42, Closed",
   );
 });
 

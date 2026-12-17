@@ -1,6 +1,6 @@
 import type { ChannelPlatform } from "@goat2/client/bot-channels";
 import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
 
@@ -318,8 +318,9 @@ export function MobileBotMetaChip(props: {
 }
 
 /**
- * Neutral hairline pill action button (44pt / 48dp minimum touch target, monochrome icon, zero chromatic
- * fill per FE-COLOR-RESTRAINT-01). Replaces bare underlined links across bot Home and Library.
+ * Neutral pill action button (44pt / 48dp minimum touch target, monochrome icon, zero chromatic fill per
+ * FE-COLOR-RESTRAINT-01). The 36pt pill is the sheet's own surface with a hairline rim, so it reads as one crisp
+ * control on a grouped card instead of a second outline in the card's colour.
  */
 export function MobileBotActionChip(props: {
   readonly label: string;
@@ -341,7 +342,10 @@ export function MobileBotActionChip(props: {
       onPress={props.onPress}
       className="min-h-[44px] min-w-[44px] self-start justify-center active:opacity-75 android:min-h-[48px] android:min-w-[48px]"
     >
-      <View className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-grouped-card px-3.5 py-2">
+      <View
+        className={`min-h-[36px] flex-row items-center justify-center gap-1.5 rounded-full border-input-border bg-screen px-3.5 ${props.disabled ? "opacity-45" : ""}`}
+        style={{ borderWidth: StyleSheet.hairlineWidth }}
+      >
         {props.leading ?? null}
         {props.icon ? (
           <MobileBotSvgIcon name={props.icon} size={15} colorClassName="accent-icon" />

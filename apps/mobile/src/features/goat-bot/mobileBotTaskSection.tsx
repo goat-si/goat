@@ -1,6 +1,7 @@
 import type { BotWorkTask, HomeCurrentOpenableLink } from "@goat2/client-runtime/goatBot";
 import type { BotThreadRow, ChannelTaskId, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
+import { fallbackTranslate } from "../../i18n/safeGT";
 import { message } from "./mobileBotHomeItems";
 import { mobileBotTaskListItems, type MobileBotHomeItem } from "./MobileBotTaskList";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
@@ -22,7 +23,8 @@ type Input = Omit<Parameters<typeof mobileBotTaskListItems>[0], "details"> & {
 
 export function mobileBotTaskSectionItems(input: Input): readonly MobileBotHomeItem[] {
   const items: MobileBotHomeItem[] = [];
-  if (input.loading) items.push(message("tasks-loading", <PerceivedLatencySkeleton variant="bot-hub" label="Loading tasks…" />));
+  const gt = input.gt ?? fallbackTranslate;
+  if (input.loading) items.push(message("tasks-loading", <PerceivedLatencySkeleton variant="bot-hub" label={gt("Loading tasks…")} />));
   if (input.showList) items.push(...mobileBotTaskListItems({
     ...input,
     details: (id) => {

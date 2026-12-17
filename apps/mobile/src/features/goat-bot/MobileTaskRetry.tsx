@@ -8,6 +8,7 @@ import {
 import type { ChannelTaskId, EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { channelEnvironment } from "../../state/channels";
@@ -19,6 +20,7 @@ export function MobileTaskRetry(props: {
   /** Offline the button stays, closed, and any problem it showed stays with it. */
   readonly disabled?: boolean;
 }) {
+  const gt = useSafeGT();
   const canRetry = useAtomValue(channelEnvironment.retryTask.permissionAtom(props.environmentId));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -55,7 +57,7 @@ export function MobileTaskRetry(props: {
         onPress={() => void run()}
         className="min-h-[44px] justify-center"
       >
-        <Text className="text-foreground">Retry</Text>
+        <Text className="text-foreground">{gt("Retry")}</Text>
       </Pressable>
       {problem !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">

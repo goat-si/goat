@@ -16,6 +16,7 @@ import { localizeStatusOrProse } from "../../components/ui/statusLabels";
 import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { MobileBotSectionHeader } from "./mobileBotHomeLayout";
 
 function MobileBotFollowedThread({
   environmentId,
@@ -54,7 +55,7 @@ function MobileBotFollowedThread({
   };
   const statusText = row.status ? localizeStatusOrProse(row.status, gt) : null;
   return (
-    <View className="gap-1.5 px-2 py-2">
+    <View className="gap-1.5 py-2">
       <Button
         label={thread?.title ?? gt("Open followed thread")}
         onPress={() => onOpen({ environmentId: row.environmentId, id: row.threadId })}
@@ -74,28 +75,17 @@ function MobileBotFollowedThread({
 
 function FollowedThreadsSectionLabel() {
   const gt = useSafeGT();
-  return (
-    <View className="mt-5 flex-row items-center justify-between">
-      <AppText className="text-xs font-medium text-foreground-muted">
-        {gt("Followed threads")}
-      </AppText>
-    </View>
-  );
+  return <MobileBotSectionHeader title={gt("Followed threads")} />;
 }
 
+/** One section heading of the bot sheet; every section shares the same rhythm. */
 export const sectionLabel = (
   key: string,
   text: string,
-  first = false,
   action?: ReactNode,
 ): MobileBotHomeItem => ({
   key,
-  render: () => (
-    <View className={`${first ? "mt-2" : "mt-5"} flex-row items-center justify-between`}>
-      <AppText className="text-xs font-medium text-foreground-muted">{text}</AppText>
-      {action}
-    </View>
-  ),
+  render: () => <MobileBotSectionHeader title={text} action={action} />,
 });
 
 export function mobileBotFollowedItems(

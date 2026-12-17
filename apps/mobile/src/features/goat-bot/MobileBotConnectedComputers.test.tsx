@@ -7,6 +7,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import { remoteMachineKey } from "../fleet/threadMachine";
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   View: ({
     children,
     accessibilityLabel,

@@ -3,7 +3,6 @@ import {
   BOT_RUNNING_TASK_STATUSES,
   botComputers,
   goatBotTaskWait,
-  presentTaskStatus,
 } from "@goat2/client-runtime/goatBot";
 import {
   BotId,
@@ -19,6 +18,7 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import { MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
+import { localizedTaskStatus, localizedTaskWait } from "./mobileBotTaskCopy";
 
 /** This bot's running work, grouped by the computer each task runs on, from its task list. */
 export function MobileBotComputer(props: {
@@ -119,12 +119,14 @@ export function MobileBotComputer(props: {
           </View>
           {group.tasks.map((task) => {
             const waiting = task.openQuestions.length > 0;
+            // The task's own open questions and what its worker asks decide the wait, as before.
+            const wait = goatBotTaskWait({
+              status: task.status,
+              openQuestionCount: task.openQuestions.length,
+              observed: task.observed,
+            });
             const statusText =
-              goatBotTaskWait({
-                status: task.status,
-                openQuestionCount: task.openQuestions.length,
-                observed: task.observed,
-              }) ?? presentTaskStatus(task.status, null).label;
+              wait !== null ? localizedTaskWait(wait, gt) : localizedTaskStatus(task.status, false, gt);
             return (
               <View key={task.taskId} className="gap-1">
                 <Text className="text-foreground">{task.title}</Text>

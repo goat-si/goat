@@ -192,6 +192,10 @@ function MobileNoteList(props: {
   const places = mobileNotePlaces(view.current);
   const { attached, apart } = placeMobileNoteWordings(places, props.revision, props.wordings);
   const heldBack = goatBotNotesHeldBack({ notes: props.notes, truncated: props.truncated });
+  // A row draws its hairline only when another row follows, so none sits against the card's edge.
+  const divided = (index: number, count: number, more: boolean) =>
+    index < count - 1 || more ? NOTE_ROW_DIVIDED : NOTE_ROW;
+  const afterCurrent = apart.length > 0 || view.replaced.length > 0;
   return (
     <View className="gap-1">
       {props.truncated ? (
@@ -213,7 +217,7 @@ function MobileNoteList(props: {
       ) : view.empty === "no_current" ? (
         <Text className="text-foreground-muted">{gt("No current notes.")}</Text>
       ) : (
-        places.map(({ note, identity, nth, alike }) => {
+        places.map(({ note, identity, nth, alike }, index) => {
           const held = attached.get(note.index);
           // A wording keeps its key while it stays on its note, and records where it is now.
           const key = held?.key ?? JSON.stringify([identity, props.revision, nth]);
@@ -222,6 +226,7 @@ function MobileNoteList(props: {
               // An index is a line's place in this read only, so a new read starts every row over.
               key={JSON.stringify([props.revision, note.index])}
               note={note}
+              className={divided(index, places.length, afterCurrent)}
               heldBack={heldBack.get(note.index) ?? null}
               botName={props.botName}
               source={goatBotNoteSourceLabel(note.source, { now })}
@@ -240,8 +245,8 @@ function MobileNoteList(props: {
           );
         })
       )}
-      {apart.map(({ key, kept, reason }) => (
-        <View key={key} className="gap-1 border-b border-border py-2">
+      {apart.map(({ key, kept, reason }, index) => (
+        <View key={key} className={divided(index, apart.length, view.replaced.length > 0)}>
           <Text className="text-foreground-muted">
             {reason === "gone"
               ? gt("“{text}” changed while you wrote. Your new wording:", { text: kept.text })
@@ -285,13 +290,13 @@ function MobileNoteList(props: {
         </Pressable>
       ) : null}
       {showReplaced
-        ? view.replaced.map((note) => {
+        ? view.replaced.map((note, index) => {
             const replacing = view.replacingText(note);
             const source = goatBotNoteSourceLabel(note.source, { now });
             return (
               <View
                 key={`${props.revision}:${note.index}`}
-                className="gap-1 border-b border-border py-2"
+                className={divided(index, view.replaced.length, false)}
               >
                 <Text className="text-foreground-muted">{noteDateLabel(note)}</Text>
                 {source !== null ? <Text className="text-foreground-muted">{source}</Text> : null}
@@ -309,9 +314,14 @@ function MobileNoteList(props: {
   );
 }
 
+const NOTE_ROW = "gap-1 py-2";
+const NOTE_ROW_DIVIDED = "gap-1 border-b border-border py-2";
+
 function MobileNoteRow(props: {
   readonly scope: ChannelBotNoteScope | undefined;
   readonly note: ChannelBotNote;
+  /** The row's own classes: with a hairline below when another row follows. */
+  readonly className: string;
   /** Why a change or forget request naming this note by its words could act on another note. */
   readonly heldBack: GoatBotNoteHeldBack | null;
   readonly botName: string;
@@ -328,7 +338,7 @@ function MobileNoteRow(props: {
   // A forget request names its note by its words too, so it is held back the same way.
   const [forgetting, setForgetting] = useState(false);
   return (
-    <View className="gap-1 border-b border-border py-2">
+    <View className={props.className}>
       <Text className="text-foreground-muted">{noteDateLabel(note)}</Text>
       {props.source !== null ? <Text className="text-foreground-muted">{props.source}</Text> : null}
       <Text className="text-foreground">{note.text}</Text>

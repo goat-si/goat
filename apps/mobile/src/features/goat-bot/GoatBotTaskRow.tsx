@@ -4,10 +4,12 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { useRemoteEnvironmentConnected } from "../../state/use-remote-environment-registry";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { GoatBotLinkedText } from "./GoatBotLinkedText";
 import { GoatBotMarkdown } from "./GoatBotMarkdown";
+import { localizedTaskAttention, localizedTaskStatusLabel } from "./mobileBotTaskCopy";
 
 type ThreadSelection = Pick<EnvironmentThreadShell, "environmentId" | "id">;
 
@@ -40,6 +42,7 @@ export function GoatBotTaskRow(props: {
   readonly statusHidden?: boolean;
 }) {
   const { card } = props;
+  const gt = useSafeGT();
   const titleText = useScaledTextRole("body");
   const metaText = useScaledTextRole("label");
   const target = card.target;
@@ -51,13 +54,18 @@ export function GoatBotTaskRow(props: {
   const opensThread = target.kind === "thread" && unreachableHost === null;
   const taskClosed = props.onOpenTask !== undefined && props.offline === true;
   const action = props.onOpenTask
-    ? "Open task"
+    ? gt("Open task")
     : target.kind !== "thread"
       ? target.label
       : unreachableHost !== null
-        ? `Connect ${unreachableHost} to open`
-        : "Open thread";
-  const status = [card.statusLabel, card.attemptLabel, card.attentionLabel]
+        ? gt("Connect {host} to open", { host: unreachableHost })
+        : gt("Open thread");
+  // The card's status and what it asks of the person arrive in English from the shared reader.
+  const status = [
+    localizedTaskStatusLabel(card.statusLabel, gt),
+    card.attemptLabel,
+    card.attentionLabel ? localizedTaskAttention(card.attentionLabel, gt) : null,
+  ]
     .filter(Boolean)
     .join(" · ");
   const detailed = !props.onOpenTask;
@@ -66,7 +74,7 @@ export function GoatBotTaskRow(props: {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${card.title}.${spokenStatus}${detailed && card.continuationLabel ? ` ${card.continuationLabel}.` : ""}${detailed ? ` ${(card.evidenceLabels ?? []).join(". ")}` : ""} ${action}${taskClosed ? ", unavailable while offline" : ""}`}
+      accessibilityLabel={`${card.title}.${spokenStatus}${detailed && card.continuationLabel ? ` ${card.continuationLabel}.` : ""}${detailed ? ` ${(card.evidenceLabels ?? []).join(". ")}` : ""} ${action}${taskClosed ? `, ${gt("unavailable while offline")}` : ""}`}
       accessibilityState={{ disabled: closed }}
       disabled={closed}
       onPress={() => {
@@ -107,7 +115,9 @@ export function GoatBotTaskRow(props: {
       ) : null}
       {detailed && card.pullRequests.length > 0 ? (
         <Text className="text-foreground-muted" style={metaText}>
-          {"Pull requests: " + card.pullRequests.map((pullRequest) => pullRequest.label).join(", ")}
+          {gt("Pull requests: {list}", {
+            list: card.pullRequests.map((pullRequest) => pullRequest.label).join(", "),
+          })}
         </Text>
       ) : null}
       {detailed
@@ -135,6 +145,7 @@ function GoatBotTaskSummary(props: {
   readonly environmentId: EnvironmentId | null;
   readonly onSelectThread: (thread: ThreadSelection) => void;
 }) {
+  const gt = useSafeGT();
   const bodyText = useScaledTextRole("body");
   const metaText = useScaledTextRole("label");
   // Home's list reuses a row for another task as it scrolls, so the open state names its work.
@@ -169,7 +180,7 @@ function GoatBotTaskSummary(props: {
           hitSlop={8}
         >
           <Text className="font-medium text-foreground-muted" style={metaText}>
-            {expanded ? "Show less" : "Show more"}
+            {expanded ? gt("Show less") : gt("Show more")}
           </Text>
         </Pressable>
       ) : null}

@@ -426,9 +426,9 @@ it("shows the Pool primary card on the main bot Home but not a member Home", asy
     // The card is a lazy chunk: load it before Home renders so Suspense shows it at once.
     await act(async () => { await import("./pool/PoolPrimaryCard"); });
     await open();
-    expect(home()?.textContent).toContain("Answering for the main bot now");
+    expect(home()?.textContent).toContain("Primary computer · Answering now");
     await act(async () => root?.render(<WorkWithChip visible seen={state.seen} onOpenTask={state.openTask} onOpenThread={state.openThread} member={{ botId: BotId.make("member"), environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("member-thread"), name: "Member", defaultModelSelection: null }} />));
-    expect(home()?.textContent).not.toContain("Answering for the main bot now");
+    expect(home()?.textContent).not.toContain("Primary computer · Answering now");
   } finally { await act(async () => clearPoolBrainStatus("env", owner)); }
 });
 

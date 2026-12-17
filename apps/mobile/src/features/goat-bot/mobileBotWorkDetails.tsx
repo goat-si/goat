@@ -16,6 +16,7 @@ import type {
 } from "@goat2/contracts";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useThreadShell } from "../../state/entities";
 import type { MobileBotHomeItem } from "./MobileBotTaskList";
 import { MobileBotRemoteWork } from "./MobileBotRemoteWork";
@@ -165,24 +166,40 @@ export function mobileBotWorkDetails(props: {
   if (supported && props.error)
     items.push({
       key: JSON.stringify(["task-detail-status", id]),
-      render: () => <Text className="text-danger-foreground">Couldn't load subagents.</Text>,
+      render: () => <WorkDetailNote kind="failed" />,
     });
   else if (supported && props.groupChildren === null && props.pending)
     items.push({
       key: JSON.stringify(["task-detail-status", id]),
-      render: () => <Text className="text-foreground-muted">Loading work…</Text>,
+      render: () => <WorkDetailNote kind="loading" />,
     });
   else if (entry.truncated)
     items.push({
       key: JSON.stringify(["task-detail-status", id]),
-      render: () => <Text className="text-foreground-muted">More work is available.</Text>,
+      render: () => <WorkDetailNote kind="more" />,
     });
   else if (supported && props.groupChildren === 0 && items.length === 0)
     items.push({
       key: JSON.stringify(["task-detail-status", id]),
-      render: () => <Text className="text-foreground-muted">No other work.</Text>,
+      render: () => <WorkDetailNote kind="none" />,
     });
   return items;
+}
+
+/** The one line under a task's listed work that says what the list could not show. */
+function WorkDetailNote(props: { readonly kind: "failed" | "loading" | "more" | "none" }) {
+  const gt = useSafeGT();
+  if (props.kind === "failed")
+    return <Text className="text-danger-foreground">{gt("Couldn't load subagents.")}</Text>;
+  return (
+    <Text className="text-foreground-muted">
+      {props.kind === "loading"
+        ? gt("Loading work…")
+        : props.kind === "more"
+          ? gt("More work is available.")
+          : gt("No other work.")}
+    </Text>
+  );
 }
 
 function TaskActivityRow({
@@ -194,6 +211,7 @@ function TaskActivityRow({
   readonly workers: BotWorkResult["codingRows"];
   readonly fallbackName: string | undefined;
 }) {
+  const gt = useSafeGT();
   const thread = useThreadShell(botTaskActivityWorkerRef(entry));
   return (
     <View className="pb-2">
@@ -202,13 +220,14 @@ function TaskActivityRow({
       </Text>
       <Text className="text-xs text-foreground-muted">
         {new Date(entry.at).toLocaleString()} ·{" "}
-        {entry.actor === "goat" ? "GOAT" : entry.actor === "bot" ? "Bot" : "Person"}
+        {entry.actor === "goat" ? gt("GOAT") : entry.actor === "bot" ? gt("Bot") : gt("Person")}
       </Text>
     </View>
   );
 }
 
 export function MobileBotTaskActivity({ work }: { readonly work: BotWorkResult }) {
+  const gt = useSafeGT();
   const [expanded, setExpanded] = useState(false);
   const activity = work.activity;
   if (activity === undefined || (activity.entries.length === 0 && !activity.incompleteBefore))
@@ -222,7 +241,7 @@ export function MobileBotTaskActivity({ work }: { readonly work: BotWorkResult }
         className="min-h-[44px] justify-center"
         onPress={() => setExpanded((value) => !value)}
       >
-        <Text className="font-medium text-foreground">Activity</Text>
+        <Text className="font-medium text-foreground">{gt("Activity")}</Text>
       </Pressable>
       {expanded && (
         <ScrollView className="max-h-52" nestedScrollEnabled>

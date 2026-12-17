@@ -6,12 +6,13 @@ import { AuthOrchestrationOperateScope, type BotThreadRow, type ChannelUpdateTas
 import * as Option from "effect/Option";
 import { lazy, Suspense, useState, useSyncExternalStore } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
-import { useFormattingLocale } from "../../i18n/safeGT";
+import { useFormattingLocale, useSafeGT } from "../../i18n/safeGT";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useThreadShell } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { useThreadDetail, useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import type { MobileTaskChips } from "./mobileBotTaskStatus";
+import { localizedTaskWait } from "./mobileBotTaskCopy";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
@@ -41,6 +42,7 @@ export function MobileGeneralWorkTimeline(props: {
   const { entry: { row }, worker, connected } = props;
   const { task, view } = row;
   const copy = generalWorkCopy(useFormattingLocale());
+  const gt = useSafeGT();
   const reduceMotion = useReduceMotionEnabled();
   const shell = useThreadShell(scopeThreadRef(worker.environmentId, worker.threadId));
   const mayOperate = useEnvironmentScope(worker.environmentId, AuthOrchestrationOperateScope);
@@ -97,7 +99,7 @@ export function MobileGeneralWorkTimeline(props: {
         <View className="flex-row items-center gap-2 py-1">
           <View className="size-2 rounded-full bg-foreground-muted" />
           <Text className="shrink text-foreground-muted tabular-nums">
-            {!connected ? copy.offline : error ? copy.loadError : wait ?? copy[state]}{elapsed && " · " + elapsed}
+            {!connected ? copy.offline : error ? copy.loadError : wait ? localizedTaskWait(wait, gt) : copy[state]}{elapsed && " · " + elapsed}
           </Text>
         </View>
         <View className="flex-row flex-wrap gap-5">

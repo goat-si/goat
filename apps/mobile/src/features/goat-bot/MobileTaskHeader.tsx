@@ -115,9 +115,9 @@ export function MobileTaskHeader(props: {
     ? newestBotTaskSummary(props.task.row.task, details)
     : (task?.row.task ?? unavailable?.task.task);
   const status = task
-    ? mobileBotTaskStatus({ ...task.row, task: summary ?? task.row.task }, props.chips)
+    ? mobileBotTaskStatus({ ...task.row, task: summary ?? task.row.task }, props.chips, gt)
     : unavailable
-      ? mobileTaskSummaryStatus(unavailable.task.task, props.chips)
+      ? mobileTaskSummaryStatus(unavailable.task.task, props.chips, gt)
       : null;
   const generation = summary?.generation;
   const doneMeans = summary?.doneMeans;

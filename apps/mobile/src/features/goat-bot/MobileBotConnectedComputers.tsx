@@ -96,7 +96,7 @@ export function MobileBotConnectedComputers(props: {
     );
   if (rows.length === 0)
     return (
-      <View className="py-1">
+      <View className="py-2">
         <MobileBotPanelEmpty
           title={gt("No computers on this phone yet")}
           next={gt("Pair a computer so {name} can run work there.", { name: props.botName })}

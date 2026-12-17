@@ -5,7 +5,7 @@ import {
 } from "@goat2/client-runtime/goatBot";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { channelEnvironment } from "../../state/channels";
@@ -17,7 +17,9 @@ import {
   MOBILE_LIBRARY_PAGE,
   mobileLibraryGroups,
   type MobileLibraryFilter,
+  type MobileLibraryPeriod,
 } from "./mobileBotLibraryView";
+import { MobileBotSegmented } from "./mobileBotHomeControls";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import {
   classifyLibraryFileIcon,
@@ -103,6 +105,10 @@ export function MobileBotLibrary(props: {
     );
   const matching = filterMobileLibraryFiles(listed, filter, query);
   const { groups, hidden } = mobileLibraryGroups(matching, nowMs, limit);
+  const filterLabel = (id: MobileLibraryFilter) =>
+    id === "all" ? gt("All") : id === "media" ? gt("Media") : gt("Files");
+  const periodLabel = (period: MobileLibraryPeriod) =>
+    period === "today" ? gt("Today") : period === "week" ? gt("This week") : gt("Older");
   return (
     <View className="gap-2 py-2">
       <TextInput
@@ -121,36 +127,19 @@ export function MobileBotLibrary(props: {
         clearButtonMode="while-editing"
         className="min-h-[44px] rounded-lg border border-border-subtle px-3 py-2 text-base text-foreground"
       />
-      <View accessibilityRole="tablist" className="flex-row gap-1.5">
-        {MOBILE_LIBRARY_FILTERS.map((pill) => {
-          const selected = filter === pill.id;
-          return (
-            <Pressable
-              key={pill.id}
-              accessibilityRole="tab"
-              accessibilityState={{ selected }}
-              onPress={() => {
-                setFilter(pill.id);
-                setLimit(MOBILE_LIBRARY_PAGE);
-              }}
-              className={
-                selected
-                  ? "min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border bg-goat-bot-message px-3.5"
-                  : "min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full border border-border-subtle px-3.5"
-              }
-            >
-              <MobileBotSvgIcon
-                name={FILTER_ICON[pill.id]}
-                size={14}
-                colorClassName={selected ? "accent-icon" : "accent-icon-muted"}
-              />
-              <Text className={selected ? "font-medium text-foreground" : "text-foreground-muted"}>
-                {pill.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+      {/* The same segmented control as the sheet's Home / Library, so both read as one family. */}
+      <MobileBotSegmented
+        options={MOBILE_LIBRARY_FILTERS.map((pill) => ({
+          value: pill.id,
+          label: filterLabel(pill.id),
+          icon: FILTER_ICON[pill.id],
+        }))}
+        selected={filter}
+        onSelect={(id) => {
+          setFilter(id);
+          setLimit(MOBILE_LIBRARY_PAGE);
+        }}
+      />
       <Text className="text-sm text-foreground-muted">{scopeCopy}</Text>
       {files.data.truncated ? (
         <Text className="text-sm text-foreground-muted">
@@ -170,16 +159,21 @@ export function MobileBotLibrary(props: {
         {groups.flatMap((group) => [
           <View key={`heading:${group.key}`} className="pt-2">
             <Text accessibilityRole="header" className="text-xs font-medium text-foreground-muted">
-              {group.label}
+              {periodLabel(group.key)}
             </Text>
           </View>,
-          ...group.files.map((file) => {
+          ...group.files.map((file, index) => {
             const name = botArtifactName(file.relativePath);
             const folder = file.relativePath.slice(0, -name.length).replace(/\/$/, "");
             const fileIcon = classifyLibraryFileIcon(file.relativePath);
             const metaLine = [folder, botArtifactSizeLabel(file.size)].filter(Boolean).join(" · ");
             return (
-              <View key={file.relativePath} className="border-b border-border py-1.5">
+              // A hairline between the files of one day only: a heading already parts the days.
+              <View
+                key={file.relativePath}
+                className="border-border py-1.5"
+                style={index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth } : undefined}
+              >
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={gt("Open {name}", { name })}

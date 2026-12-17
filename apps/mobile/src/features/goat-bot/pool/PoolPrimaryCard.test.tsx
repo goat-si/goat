@@ -1,23 +1,16 @@
-// Bot Home > Primary computer on the phone (W2-Pool Step 3): the two availability axes stay apart (who answers for the
-// main bot vs whether the primary computer is awake), and a pick runs the desktop's flow: confirm, Switching, done with
-// Switch back, or the host's reason with Try again; another client's change ends a stale done state.
+// Bot Home > Primary computer on the phone (W2-Pool Step 3): the two availability axes (who answers for the main bot
+// vs whether the primary computer is awake) draw as one row while the awake primary is the machine answering and as
+// two rows whenever they can differ, and a pick runs the desktop's flow: confirm, Switching, done with Switch back,
+// or the host's reason with Try again; another client's change ends a stale done state.
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   View: (props: { children?: ReactNode; accessibilityLabel?: string }) => <div aria-label={props.accessibilityLabel}>{props.children}</div>,
 }));
 vi.mock("../../../components/ui/AppText", () => ({ AppText: (props: { children?: ReactNode }) => <span>{props.children}</span> }));
-vi.mock("../../../components/ui/ListSection", () => ({
-  ListSection: (props: { title?: string; footer?: string; children?: ReactNode }) => (
-    <section>
-      <h3>{props.title}</h3>
-      {props.children}
-      <footer>{props.footer}</footer>
-    </section>
-  ),
-}));
 vi.mock("../../../components/ui/ListRowLayout", () => ({
   ListRowLayout: (props: { icon?: string; label: string; description?: string }) => (
     <div data-icon={props.icon}>
@@ -45,8 +38,8 @@ vi.mock("../../../components/ui/Button", () => ({
 }));
 vi.mock("./mobilePoolCommand", () => ({ useSetMobilePoolPrimary: () => vi.fn() }));
 
-import type { PoolBrainStatus, PoolMachine, PoolPrimaryOutcome } from "@goat2/client/pool-brain";
-import { PoolPrimaryCard } from "./PoolPrimaryCard";
+import { poolAvailability, type PoolBrainStatus, type PoolMachine, type PoolPrimaryOutcome } from "@goat2/client/pool-brain";
+import { PoolPrimaryCard, poolPrimaryRows } from "./PoolPrimaryCard";
 
 const machines: PoolMachine[] = [
   { nodeId: "studio", name: "Studio", online: false },
@@ -79,13 +72,37 @@ async function press(label: string) {
   await act(async () => button!.click());
 }
 
-it("shows the brain and the primary computer as two axes for each availability", () => {
+it("draws one machine row only while the awake primary computer is the one answering", () => {
+  const kinds = (
+    [
+      { machine: "studio", primary: "studio", answering: "studio" },
+      { machine: "laptop", primary: "studio", answering: "laptop", failover: { id: "f", sleepingMachine: "studio", answeredBy: "laptop" } },
+      { machine: "laptop", primary: "studio", failover: { id: "f2", sleepingMachine: "studio" } },
+      { machine: "laptop" },
+      { machine: "laptop", primary: "studio", answering: "laptop" },
+    ] satisfies PoolBrainStatus[]
+  ).map((brain) => {
+    const availability = poolAvailability(brain);
+    return [availability.kind, poolPrimaryRows(availability)];
+  });
+  expect(kinds).toEqual([
+    ["primary", "single"],
+    ["standIn", "split"],
+    ["waiting", "split"],
+    ["starting", "split"],
+    ["elsewhere", "split"],
+  ]);
+});
+
+it("names the awake primary computer once, and keeps two rows whenever the axes differ", () => {
   const onSet = vi.fn<(target: string | null) => Promise<PoolPrimaryOutcome>>();
   render({ machine: "studio", primary: "studio", answering: "studio" }, onSet);
-  expect(rows()).toEqual([
-    ["brain", "Studio", "Answering for the main bot now"],
-    ["desktopcomputer", "Studio", "Primary computer · Awake"],
-  ]);
+  // The answering machine is the awake primary: one row says both, and so does its spoken label.
+  expect(rows()).toEqual([["desktopcomputer", "Studio", "Primary computer · Answering now"]]);
+  expect(container.querySelector('[aria-label="Answering now: Studio, Primary computer · Awake"]')).not.toBeNull();
+  // Among the card's rows the machine is named once; the picker's trailing "Auto · Studio" is that setting's value.
+  expect(container.textContent?.match(/Studio/g)).toHaveLength(1);
+  expect(container.querySelector("[data-detail]")?.getAttribute("data-detail")).toBe("Auto · Studio");
   render({ machine: "laptop", primary: "studio", answering: "laptop", failover: { id: "f", sleepingMachine: "studio", answeredBy: "laptop" } }, onSet);
   expect(rows()).toEqual([
     ["brain", "Laptop", "Answering for the main bot now"],
@@ -98,6 +115,12 @@ it("shows the brain and the primary computer as two axes for each availability",
   ]);
   render({ machine: "laptop" }, onSet);
   expect(rows()[1]).toEqual(["desktopcomputer", "Not known yet", "Primary computer"]);
+  // Another machine answers while the primary's state is unknown: both stay named.
+  render({ machine: "laptop", primary: "studio", answering: "laptop" }, onSet);
+  expect(rows()).toEqual([
+    ["brain", "Laptop", "Answering for the main bot now"],
+    ["desktopcomputer", "Studio", "Primary computer"],
+  ]);
   expect(onSet).not.toHaveBeenCalled();
 });
 

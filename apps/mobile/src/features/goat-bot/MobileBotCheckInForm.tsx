@@ -14,6 +14,7 @@ import {
 import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat2/contracts";
 import { useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
+import { useSafeGT } from "../../i18n/safeGT";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useThreadShell } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
@@ -39,6 +40,7 @@ export function MobileBotCheckInForm(props: {
   readonly draft: MobileCheckInDraft;
   readonly onDraftChange: MobileCheckInDraftUpdate;
 }) {
+  const gt = useSafeGT();
   const bot = useThreadShell(scopeThreadRef(props.environmentId, props.botThreadId));
   const canCreate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(props.environmentId),
@@ -63,7 +65,7 @@ export function MobileBotCheckInForm(props: {
         onPress={() => setOpen(true)}
         className="min-h-[44px] justify-center self-start"
       >
-        <Text className="text-foreground">Check in on me</Text>
+        <Text className="text-foreground">{gt("Check in on me")}</Text>
       </Pressable>
     );
   }
@@ -124,7 +126,7 @@ export function MobileBotCheckInForm(props: {
         onPress={() => setPickingTime((value) => !value)}
         className="min-h-[44px] flex-row items-center justify-between"
       >
-        <Text className="text-foreground">Time</Text>
+        <Text className="text-foreground">{gt("Time")}</Text>
         <Text className="text-foreground-muted">{timeOfDay}</Text>
       </Pressable>
       {pickingTime ? (
@@ -169,7 +171,7 @@ export function MobileBotCheckInForm(props: {
           onPress={() => setOpen(false)}
           className="min-h-[44px] justify-center"
         >
-          <Text className="text-foreground">Cancel</Text>
+          <Text className="text-foreground">{gt("Cancel")}</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -178,7 +180,7 @@ export function MobileBotCheckInForm(props: {
           onPress={() => void save()}
           className="min-h-[44px] justify-center"
         >
-          <Text className="font-semibold text-foreground">Save</Text>
+          <Text className="font-semibold text-foreground">{gt("Save")}</Text>
         </Pressable>
       </View>
     </View>

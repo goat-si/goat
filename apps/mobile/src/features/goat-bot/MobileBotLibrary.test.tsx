@@ -70,6 +70,7 @@ const LIBRARY_NOW = Date.parse("2026-11-08T12:00:00.000Z");
 const clock = vi.hoisted(() => ({ now: 0 }));
 vi.mock("../../lib/clock", () => ({ useNowMinuteMs: () => clock.now || LIBRARY_NOW }));
 vi.mock("react-native", () => ({
+  StyleSheet: { hairlineWidth: 1 },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   TextInput: (props: {
     accessibilityLabel?: string;

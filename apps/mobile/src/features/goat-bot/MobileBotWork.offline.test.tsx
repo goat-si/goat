@@ -841,7 +841,7 @@ it("keeps an offline row's pull requests on screen and in its name, while the ro
   await open();
   expect(home()?.textContent).toContain("#42 Merged");
   const row = button("Fix the slow test");
-  expect(row?.getAttribute("aria-label")).toContain("Pull request goat-si/goat#42, merged");
+  expect(row?.getAttribute("aria-label")).toContain("Pull request goat-si/goat#42, Merged");
   expect(row?.hasAttribute("disabled")).toBe(true);
 });
 

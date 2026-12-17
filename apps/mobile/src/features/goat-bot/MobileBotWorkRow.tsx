@@ -5,8 +5,15 @@ import {
 import type { BotThreadRow } from "@goat2/contracts";
 import { Pressable, Text, View } from "react-native";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
+import {
+  localizedMorePullRequests,
+  localizedPullRequestName,
+  localizedPullRequestState,
+  localizedRowTime,
+  localizedWorkKind,
+} from "./mobileBotTaskCopy";
 import { mobileBotTaskStatus, type MobileTaskChips } from "./mobileBotTaskStatus";
 import { useMobileRowTime } from "./useMobileRowTime";
 
@@ -26,20 +33,25 @@ const CHIP_TEXT_CLASS: Record<GoatBotRowPullRequestChip["state"], string> = {
 
 /**
  * The words a task row says and VoiceOver reads: title, status, how long ago, unread and pinned,
- * then each pull request shown and how many more there are.
+ * its kind, then each pull request shown and how many more there are, all in the person's language.
  */
-export function mobileBotTaskLabel(row: TaskRow, chips: MobileTaskChips, spoken = ""): string {
+export function mobileBotTaskLabel(
+  row: TaskRow,
+  chips: MobileTaskChips,
+  gt: SafeGTFn,
+  spoken = "",
+  workKind: "coding" | "chore" | null = null,
+): string {
   const pullRequests = goatBotRowPullRequests(row, SPOKEN_VISIBLE_PULL_REQUESTS);
   return [
     row.task.title,
-    mobileBotTaskStatus(row, chips),
+    mobileBotTaskStatus(row, chips, gt),
     ...(spoken ? [spoken] : []),
-    ...(row.unread ? ["unread"] : []),
-    ...(row.view.pinnedAt ? ["pinned"] : []),
-    ...pullRequests.chips.map((chip) => chip.accessibleName),
-    ...(pullRequests.more > 0
-      ? [`${pullRequests.more} more pull request${pullRequests.more === 1 ? "" : "s"}`]
-      : []),
+    ...(row.unread ? [gt("Unread")] : []),
+    ...(row.view.pinnedAt ? [gt("Pinned")] : []),
+    ...(workKind ? [localizedWorkKind(workKind, gt)] : []),
+    ...pullRequests.chips.map((chip) => localizedPullRequestName(chip, gt)),
+    ...(pullRequests.more > 0 ? [localizedMorePullRequests(pullRequests.more, gt)] : []),
   ].join(", ");
 }
 
@@ -65,14 +77,15 @@ export function MobileBotWorkRow(props: {
   readonly remoteHosts?: ReadonlyArray<string> | undefined;
 }) {
   const { row, section } = props;
-  const time = useMobileRowTime(row.lastActivityAt, props.ticking);
+  const gt = useSafeGT();
+  const time = localizedRowTime(useMobileRowTime(row.lastActivityAt, props.ticking).text, gt);
   const pullRequests = goatBotRowPullRequests(row, COMPACT_VISIBLE_PULL_REQUESTS);
   const primaryChip = pullRequests.chips[0] ?? null;
   const primaryHost = (props.remoteHosts ?? [])[0] ?? null;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={mobileBotTaskLabel(row, props.chips, time.spoken)}
+      accessibilityLabel={mobileBotTaskLabel(row, props.chips, gt, time.spoken, props.workKind ?? null)}
       accessibilityActions={props.actions}
       onAccessibilityAction={(event) => props.onAction(event.nativeEvent.actionName)}
       accessibilityState={{ disabled: !props.openable }}
@@ -116,14 +129,14 @@ export function MobileBotWorkRow(props: {
             />
           ) : null}
           <Text numberOfLines={1} className="shrink text-xs text-foreground-muted">
-            {mobileBotTaskStatus(row, props.chips)}
+            {mobileBotTaskStatus(row, props.chips, gt)}
             {time.text ? ` · ${time.text}` : ""}
-            {row.unread ? " · Unread" : ""}
+            {row.unread ? ` · ${gt("Unread")}` : ""}
           </Text>
           {props.workKind ? (
             <MobileBotMetaChip
               icon={props.workKind === "coding" ? "code" : "briefcase"}
-              label={props.workKind === "coding" ? "Coding" : "Chore"}
+              label={localizedWorkKind(props.workKind, gt)}
               className="shrink-0 flex-row items-center gap-1 rounded-full border border-border bg-grouped-card px-2 py-0.5"
             />
           ) : null}
@@ -139,7 +152,7 @@ export function MobileBotWorkRow(props: {
                   key={primaryChip.key}
                   label={
                     pullRequests.more === 0 && primaryChip.state !== "unknown"
-                      ? `${primaryChip.text} ${primaryChip.stateLabel}`
+                      ? `${primaryChip.text} ${localizedPullRequestState(primaryChip.state, gt)}`
                       : primaryChip.text
                   }
                   className="max-w-[140px] shrink-0 flex-row items-center rounded-full border border-border bg-grouped-card px-2 py-0.5"
@@ -148,14 +161,15 @@ export function MobileBotWorkRow(props: {
               ) : null}
               {pullRequests.more > 0 ? (
                 <Text numberOfLines={1} className="shrink-0 text-xs text-foreground-muted">
-                  {primaryChip !== null ? `+${pullRequests.more}` : pullRequests.moreLabel}
+                  {primaryChip !== null
+                    ? `+${pullRequests.more}`
+                    : gt("+{count} more", { count: pullRequests.more })}
                 </Text>
               ) : null}
             </View>
           ) : null}
         </View>
       </View>
-      <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
     </Pressable>
   );
 }

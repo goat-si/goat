@@ -35,13 +35,13 @@ import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
 import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import {
   type MobileBotHomeItem,
   isMobileWorkRowCollapsed,
   carded,
 } from "./MobileBotTaskList";
-import { message, MobileBotWorkIdentity, MobileBotWorkTabs } from "./mobileBotHomeItems";
+import { message, MobileBotWorkIdentity } from "./mobileBotHomeItems";
+import { MobileBotSectionAction, MobileBotSheetHeader } from "./mobileBotHomeControls";
 import { choreWorker, MobileGeneralWorkTimeline } from "./MobileGeneralWorkTimeline";
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotTaskSectionItems } from "./mobileBotTaskSection";
@@ -59,13 +59,13 @@ import { MobileTaskHeader } from "./MobileTaskHeader";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { useSafeGT } from "../../i18n/safeGT";
 import { MobileBotRoutines } from "./MobileBotRoutines";
-import { MobileBotActionChip } from "./MobileBotSvgChips";
 import type { MobileBotHomeFocus } from "./useGoatBotEventTargets";
 import { NO_TASK_CHIPS, type MobileTaskChips } from "./mobileBotTaskStatus";
 import { MobileBotHomeList } from "./MobileBotHomeList";
 import { createMobileBotHomeScroll, type MobileBotHomeScrollTarget } from "./mobileBotHomeScroll";
 
-const STICKY_TABS_CLEARANCE = 56;
+// Room left above an entry the list scrolls to; the header sits outside the list, so nothing sticks.
+const SCROLL_TARGET_CLEARANCE = 8;
 const NO_WORDINGS: MobileNoteWordings = new Map();
 import {
   MOBILE_CHECK_IN_DRAFT,
@@ -482,17 +482,6 @@ export function MobileBotWork(props: {
         />
       ),
     },
-    {
-      key: "tabs",
-      // One row that scrolls sideways, so large text does not stack the tabs; it sticks to the top.
-      render: () => (
-        <MobileBotWorkTabs
-          tabs={[homeTab, libraryTab]}
-          active={tab === "Home" ? homeTab : libraryTab}
-          onSelect={(label) => setTab(label === homeTab ? "Home" : "Library")}
-        />
-      ),
-    },
   ];
   if (tab === "Home") {
     homeItems.push({
@@ -520,11 +509,9 @@ export function MobileBotWork(props: {
     // The Pool's primary computer (host_status.poolBrain), on the main bot's Home only, as on the desktop Bot home.
     if (poolBrain !== null) {
       homeItems.push({ key: "pool-primary", render: () => (
-          <View className="mt-5">
-            <Suspense fallback={null}>
-              <HostPoolPrimaryCard environmentId={environmentId} />
-            </Suspense>
-          </View>
+          <Suspense fallback={null}>
+            <HostPoolPrimaryCard environmentId={environmentId} />
+          </Suspense>
         ),
       });
     }
@@ -549,7 +536,7 @@ export function MobileBotWork(props: {
         />
       ),
     });
-    homeItems.push(sectionLabel("work-label", gt("Work", { $context: "botHome.workHeading" }), true));
+    homeItems.push(sectionLabel("work-label", gt("Work", { $context: "botHome.workHeading" })));
     const workStart = homeItems.length;
     homeItems.push(
       ...mobileBotFollowedItems(
@@ -570,7 +557,7 @@ export function MobileBotWork(props: {
             onOpenTask={openTaskFromHome}
             // Lift the field under the tabs so the results below it stay above the keyboard.
             onNeedsRoom={() =>
-              scrollHome({ key: "task-search", viewPosition: 0, viewOffset: STICKY_TABS_CLEARANCE })
+              scrollHome({ key: "task-search", viewPosition: 0, viewOffset: SCROLL_TARGET_CLEARANCE })
             }
           />,
         ),
@@ -702,7 +689,7 @@ export function MobileBotWork(props: {
             scrollHome({
               key: "routines",
               viewPosition: 0,
-              viewOffset: STICKY_TABS_CLEARANCE - y,
+              viewOffset: SCROLL_TARGET_CLEARANCE - y,
             });
           }}
           onNewRoutine={newRoutine}
@@ -715,8 +702,8 @@ export function MobileBotWork(props: {
       sectionLabel(
         "routines-label",
         gt("Routines"),
-        false,
-        newRoutine ? <MobileBotActionChip icon="repeat" label={gt("New routine")} onPress={newRoutine} /> : null,
+        // Drafting a routine request in the chat works on every host, so the action follows the chat alone.
+        newRoutine ? <MobileBotSectionAction icon="repeat" label={gt("New routine")} onPress={newRoutine} /> : null,
       ),
       ...carded([routinesItem]),
     );
@@ -763,7 +750,7 @@ export function MobileBotWork(props: {
   // oxlint-disable-next-line goat/react-effect-budget -- Return to a newly revealed task after the list has mounted it.
   useEffect(() => {
     if (returnKey === null || !open) return;
-    scrollHome({ key: returnKey, viewPosition: 0, viewOffset: STICKY_TABS_CLEARANCE });
+    scrollHome({ key: returnKey, viewPosition: 0, viewOffset: SCROLL_TARGET_CLEARANCE });
     // oxlint-disable-next-line react/set-state-in-effect -- Consume this one-shot scroll after the list has mounted the revealed row.
     setReturnKey(null);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The request, not list rebuilds, initiates this scroll.
@@ -773,7 +760,7 @@ export function MobileBotWork(props: {
     if (routineFocus === null || routinesIndex < 0) return;
     if (routineLanded.current === routineFocus.seq) return;
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The focus and target index drive the landing, not list rebuilds.
-    scrollHome({ key: "routines", viewPosition: 0, viewOffset: STICKY_TABS_CLEARANCE });
+    scrollHome({ key: "routines", viewPosition: 0, viewOffset: SCROLL_TARGET_CLEARANCE });
   }, [routineFocus, routinesIndex, listRef, routineLanded, homeScroll]);
   const peekWorker = choreWorker(peekEntry, homeRows);
   const listed = task ?? (actions.lookup.state === "known" ? actions.lookup.task : null);
@@ -882,28 +869,19 @@ export function MobileBotWork(props: {
         onRequestClose={Platform.OS === "android" ? goBack : closeSheet}
       >
         <MobileBotWorkSafeArea>
-          <View className="flex-1 bg-screen px-4 pt-4">
-          <View className="flex-row items-center justify-between">
-            <Pressable
-              accessibilityRole="button"
-              onPress={closeSheet}
-              className="min-h-14 min-w-14 self-start justify-center px-2"
-            >
-              <Text className="text-foreground">{gt("Close")}</Text>
-            </Pressable>
-            {props.onEditBot ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt("Edit bot")}
-                onPress={props.onEditBot}
-                className="min-h-14 min-w-14 items-center justify-center"
-              >
-                <SymbolView name="pencil" size={18} tintColorClassName="accent-icon-muted" />
-              </Pressable>
-            ) : null}
-          </View>
-          {/* The status card scrolls away and the tab row sticks, so large text still leaves
-              room for the list. */}
+          <View className="flex-1 bg-screen px-4 pt-2">
+          {/* One compact header row above the list: Close, the Home / Library control, Edit. */}
+          <MobileBotSheetHeader
+            tabs={[
+              { value: "Home", label: homeTab },
+              { value: "Library", label: libraryTab },
+            ]}
+            active={tab}
+            onSelect={setTab}
+            onClose={closeSheet}
+            onEdit={props.onEditBot}
+            covered={peekEntry !== null || boardPane !== null}
+          />
           <MobileBotHomeList
             ref={listRef}
             items={homeItems}

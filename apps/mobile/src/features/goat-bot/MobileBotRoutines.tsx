@@ -7,7 +7,7 @@ import {
 } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentId, ScheduledTask, ThreadId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -23,7 +23,9 @@ import {
 } from "../routines/operationalRoutines";
 import { MobileBotCheckInForm } from "./MobileBotCheckInForm";
 import type { MobileCheckInDraft, MobileCheckInDraftUpdate } from "./mobileCheckInDraft";
+import { MobileBotCardDivider } from "./mobileBotHomeLayout";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
+import { mobileBotRoutineEntry } from "./mobileBotRoutineEntry";
 import { MobileBotActionChip, MobileBotMetaChip, MobileBotSvgIcon } from "./MobileBotSvgChips";
 import { MobileRoutineRunStrip } from "./MobileRoutineRunStrip";
 
@@ -52,9 +54,17 @@ export function MobileBotRoutines(props: {
   const { presentationById } = useEnvironments();
   const environmentPresentation = environmentId ? presentationById?.get(environmentId) : undefined;
   const isGoat2Phone = isGoat2PairedPhonePresentation(environmentPresentation);
-  // Avoid flashing desktop-only creation controls before the environment presentation loads.
-  const hideMobileCreation =
-    isGoat2Phone || (environmentId !== null && environmentPresentation === undefined);
+  // One decision for the form, the empty card's next step and the desktop note; the section
+  // header's New routine (MobileBotWork) follows the same rule: it shows whenever the chat can draft.
+  const entry = mobileBotRoutineEntry(
+    {
+      goat2Phone: isGoat2Phone,
+      presentationKnown: environmentId === null || environmentPresentation !== undefined,
+      canDraft: props.onNewRoutine !== undefined,
+    },
+    botName,
+    gt,
+  );
   const machineLabel =
     environmentPresentation?.entry?.target?.label ??
     environmentPresentation?.serverConfig?.environment?.label ??
@@ -63,14 +73,12 @@ export function MobileBotRoutines(props: {
   const now = useNowMinuteMs();
   const rows =
     props.tasks && props.botThreadId ? botRoutineRows(props.tasks, props.botThreadId, now) : [];
-  // Asking the bot for a routine needs no list, so the entry point never waits on it.
-  const newRoutine =
-    !hideMobileCreation && props.onNewRoutine ? (
-      <MobileBotActionChip icon="repeat" label={gt("New routine")} onPress={props.onNewRoutine} />
-    ) : null;
+  const shown = props.showAll ? rows : rows.slice(0, 5);
+  const listed = props.connected && !props.error && props.tasks !== null;
+  const footnote = listed ? entry.footnote : null;
   return (
     <>
-      {!hideMobileCreation && props.connected && props.tasks && environmentId && props.botThreadId ? (
+      {entry.checkInForm && props.connected && props.tasks && environmentId && props.botThreadId ? (
         <MobileBotCheckInForm
           environmentId={environmentId}
           botThreadId={props.botThreadId}
@@ -95,35 +103,27 @@ export function MobileBotRoutines(props: {
       ) : !props.tasks ? (
         <Text className="text-foreground-muted">{gt("Loading routines…")}</Text>
       ) : rows.length && environmentId ? (
-        (props.showAll ? rows : rows.slice(0, 5)).map((routine) => (
-          <MobileRoutineRow
-            key={routine.id}
-            environmentId={environmentId}
-            row={routine}
-            task={props.tasks?.find((task) => task.id === routine.id)}
-            botName={botName}
-            machineLabel={machineLabel}
-            confirmRunOnMachine={isGoat2Phone}
-            onLayout={
-              routine.id === props.focusRoutineId && props.onFocusedRowLayout
-                ? (y) => props.onFocusedRowLayout?.(y)
-                : undefined
-            }
-          />
+        shown.map((routine, index) => (
+          // A hairline above every row but the first, so none meets the card's own edge.
+          <Fragment key={routine.id}>
+            {index > 0 ? <MobileBotCardDivider /> : null}
+            <MobileRoutineRow
+              environmentId={environmentId}
+              row={routine}
+              task={props.tasks?.find((task) => task.id === routine.id)}
+              botName={botName}
+              machineLabel={machineLabel}
+              confirmRunOnMachine={isGoat2Phone}
+              onLayout={
+                routine.id === props.focusRoutineId && props.onFocusedRowLayout
+                  ? (y) => props.onFocusedRowLayout?.(y)
+                  : undefined
+              }
+            />
+          </Fragment>
         ))
       ) : (
-        <MobileBotPanelEmpty
-          title={gt("No routines yet")}
-          next={
-            isGoat2Phone
-              ? gt("Create, edit, or delete routines on desktop.")
-              : newRoutine
-                ? gt("Ask {name} in chat to set up a routine, or start with New routine.", {
-                    name: botName,
-                  })
-                : gt("Ask {name} in chat to set up a routine.", { name: botName })
-          }
-        />
+        <MobileBotPanelEmpty title={gt("No routines yet")} next={entry.emptyNext} />
       )}
       {rows.length > 5 ? (
         <Pressable
@@ -131,13 +131,13 @@ export function MobileBotRoutines(props: {
           onPress={() => props.onShowAllChange(!props.showAll)}
           className="min-h-[44px] items-center justify-center"
         >
-          <Text className="text-foreground">{props.showAll ? "Show less" : "Show more"}</Text>
+          <Text className="text-foreground">
+            {props.showAll ? gt("Show less") : gt("Show more")}
+          </Text>
         </Pressable>
       ) : null}
-      {isGoat2Phone && rows.length > 0 ? (
-        <Text className="pt-1 text-sm text-foreground-muted">
-          {gt("Create, edit, or delete routines on desktop.")}
-        </Text>
+      {footnote !== null ? (
+        <Text className="pb-3 text-xs text-foreground-muted">{footnote}</Text>
       ) : null}
     </>
   );
@@ -233,7 +233,7 @@ function MobileRoutineRow(props: {
   };
   return (
     <View
-      className="gap-1 border-b border-border py-2"
+      className="gap-1 py-2"
       onLayout={
         props.onLayout ? (event) => props.onLayout?.(event.nativeEvent.layout.y) : undefined
       }
@@ -266,7 +266,11 @@ function MobileRoutineRow(props: {
           </View>
         </Pressable>
         <ThemedSwitch
-          accessibilityLabel={`${row.enabled ? "Pause" : "Resume"} ${row.title}`}
+          accessibilityLabel={
+            row.enabled
+              ? gt("Pause {title}", { title: row.title })
+              : gt("Resume {title}", { title: row.title })
+          }
           disabled={busy || !canOperate || (row.workTrigger && !canManageTrigger)}
           value={row.enabled}
           onValueChange={(enabled) => void toggle(enabled)}
@@ -294,15 +298,11 @@ function MobileRoutineRow(props: {
         </Text>
       ) : null}
       {showRun ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ disabled: running }}
+        <MobileBotActionChip
+          label={gt("Run now")}
           disabled={running}
           onPress={requestRunNow}
-          className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
-        >
-          <Text className="text-sm font-medium text-foreground">{gt("Run now")}</Text>
-        </Pressable>
+        />
       ) : null}
       {error !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">

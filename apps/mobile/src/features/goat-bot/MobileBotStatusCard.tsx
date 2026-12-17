@@ -23,7 +23,7 @@ import type {
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
-import { Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { useNowMinuteMs } from "../../lib/clock";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -177,12 +177,14 @@ export function MobileBotStatusCard(props: {
     return null;
   return (
     <View
-      accessibilityLabel={`${props.botName ?? "GOAT Bot"} status`}
+      accessibilityLabel={gt("{botName} status", { botName: props.botName ?? "GOAT Bot" })}
+      // On Home the card shares the sheet's card grammar: radius 16, hairline rim, 16pt inset.
       className={
         props.quietWhenReady
-          ? "mt-2 mb-3 gap-2 rounded-2xl border border-border bg-grouped-card px-3 py-3"
+          ? "mt-4 gap-2 rounded-2xl border-border bg-grouped-card px-4 py-3"
           : "gap-2 border-b border-border pb-3"
       }
+      style={props.quietWhenReady ? { borderWidth: StyleSheet.hairlineWidth } : undefined}
     >
       <Text className="font-semibold text-foreground">{diagnostics.title}</Text>
       {diagnostics.lines.map((line) => (
