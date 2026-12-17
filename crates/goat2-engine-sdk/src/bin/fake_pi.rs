@@ -230,6 +230,16 @@ fn main() {
                         .and_then(Value::as_str)
                         != Some("image/jpeg") =>
             {
+                let message = request["message"].as_str().unwrap_or_default();
+                if message.starts_with("inspect-attachments-size-delta") {
+                    emit(
+                        json!({"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"begun"}}),
+                    );
+                } else if message.starts_with("inspect-attachments-size-tool") {
+                    emit(
+                        json!({"type":"tool_execution_start","toolCallId":"work","toolName":"read","args":{}}),
+                    );
+                }
                 emit(
                     json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"HTTP 413 Request Entity Too Large"}),
                 );

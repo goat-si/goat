@@ -151,3 +151,105 @@ async fn retry_requires_a_new_permit() {
     assert_eq!(fixture.frames("turn/start").len(), 1);
     handle.session.shutdown().await;
 }
+
+#[tokio::test]
+async fn size_retry_ambiguous_reply_never_resends_or_declines() {
+    use goat2_engine_api::SteerResult;
+    for method in ["turn/start", "turn/steer"] {
+        for image in [false, true] {
+            let fixture = Fixture::new(json!({"ambiguousSize":method}));
+            let (factory, inputs) = with_image(&fixture);
+            let inputs = if image { inputs } else { input("describe") };
+            let handle = factory
+                .start(fixture.spec(RuntimeMode::FullAccess))
+                .await
+                .unwrap();
+            let mode = settings(RuntimeMode::FullAccess);
+            let unknown = if method == "turn/start" {
+                matches!(
+                    handle.session.start_turn(inputs, &mode).await,
+                    TurnStartResult::Unknown { .. }
+                )
+            } else {
+                let TurnStartResult::Accepted { turn_id } =
+                    handle.session.start_turn(input("first"), &mode).await
+                else {
+                    panic!("first start declined")
+                };
+                matches!(
+                    handle.session.steer(&turn_id, inputs).await,
+                    SteerResult::Unknown { .. }
+                )
+            };
+            assert_eq!(fixture.frames(method).len(), 1);
+            assert!(unknown, "{method}, image={image}");
+            handle.session.shutdown().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn size_retry_exhaustion_restores_adopted_continuation() {
+    use goat2_contracts::TurnItemBody;
+    use goat2_engine_api::EngineEvent;
+    let fixture = Fixture::new(
+        json!({"rejectFrom":1,"rejectLarge":4,"after":{"turn/start":[[
+            {"method":"turn/completed","params":{"sessionId":"$sessionId","turnId":"$turnId","terminal":"completed"}},
+            {"method":"turn/started","params":{"sessionId":"$sessionId","turnId":"wake"}},
+            {"method":"item/completed","params":{"sessionId":"$sessionId","turnId":"wake","item":{"itemId":"note","turnId":"wake","kind":"agentMessage","revision":1,"status":"completed","text":"buffered reply"}}},
+            {"method":"turn/completed","params":{"sessionId":"$sessionId","turnId":"wake","terminal":"completed"}}
+        ]]}}),
+    );
+    let (factory, inputs) = with_image(&fixture);
+    let mut handle = factory
+        .start(fixture.spec(RuntimeMode::FullAccess))
+        .await
+        .unwrap();
+    let mode = settings(RuntimeMode::FullAccess);
+    assert!(matches!(
+        handle.session.start_turn(input("first"), &mode).await,
+        TurnStartResult::Accepted { .. }
+    ));
+    async fn next(handle: &mut goat2_engine_api::EngineHandle) -> EngineEvent {
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    let first = loop {
+        if let EngineEvent::ContinuationRequested { key, .. } = next(&mut handle).await {
+            break key;
+        }
+    };
+    assert!(
+        matches!(handle.session.start_turn(inputs,&mode).await, TurnStartResult::Declined{reason} if reason.contains("compression_exhausted"))
+    );
+    let mut withdrawn = false;
+    let restored = loop {
+        match next(&mut handle).await {
+            EngineEvent::ContinuationWithdrawn { key } if key == first => withdrawn = true,
+            EngineEvent::ContinuationRequested { key, .. } => break key,
+            _ => {}
+        }
+    };
+    assert!(withdrawn);
+    assert_ne!(first, restored);
+    assert!(matches!(
+        handle
+            .session
+            .start_continuation(&restored, input("continue"), &mode)
+            .await,
+        TurnStartResult::Accepted { .. }
+    ));
+    loop {
+        match next(&mut handle).await {
+            EngineEvent::ItemCompleted { item, .. } if matches!(&item.body,TurnItemBody::AssistantMessage{text,..} if text=="buffered reply") =>
+            {
+                break;
+            }
+            EngineEvent::TurnFinished { .. } => panic!("lost buffered reply"),
+            _ => {}
+        }
+    }
+    handle.session.shutdown().await;
+}

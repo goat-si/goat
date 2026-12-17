@@ -443,3 +443,23 @@ async fn futures_poll_once<F: Future + Unpin>(future: &mut F) -> Option<F::Outpu
     })
     .await
 }
+
+#[tokio::test(start_paused = true)]
+async fn size_retry_stalled_writer_closes_input_and_releases_permit() {
+    let (conn, mut child_in, _child_out) = connection(8);
+    let (gate, fence) = gate(1);
+    let permit = gate.acquire().await.unwrap();
+    let record = json!({"images":[{"data":"a".repeat(1024)}]});
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        conn.send_retry(&record, Some(permit), Duration::from_secs(1)),
+    )
+    .await
+    .expect("bounded retry");
+    assert!(matches!(result, Err(CallError::Timeout(_))));
+    assert!(fence.try_write().is_ok());
+    assert!(conn.send(&json!({"type":"next"})).await.is_err());
+    let mut partial = Vec::new();
+    child_in.read_to_end(&mut partial).await.unwrap();
+    assert_eq!(partial.len(), 8);
+}

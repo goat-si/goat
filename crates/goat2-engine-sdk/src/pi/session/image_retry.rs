@@ -75,7 +75,7 @@ impl Shared {
 
 pub(super) enum RetryFailure {
     Declined(String),
-    UnknownSteer,
+    Exited,
 }
 
 impl From<String> for RetryFailure {
@@ -90,6 +90,7 @@ impl ImagePrompt {
         id: &str,
         shared: &Mutex<Shared>,
         client: &Client,
+        tx: &mpsc::UnboundedSender<EngineEvent>,
     ) -> Result<Option<String>, RetryFailure> {
         self.request = self
             .recovery
@@ -122,12 +123,20 @@ impl ImagePrompt {
         if let Some(next) = &next {
             self.request["id"] = Value::String(next.clone());
         }
-        if client.send_under(&self.request, permit).await.is_err() {
-            return Err(if start {
-                RetryFailure::Declined("Image retry delivery is unknown.".into())
-            } else {
-                RetryFailure::UnknownSteer
-            });
+        if client
+            .conn
+            .send_retry(&self.request, permit, TIMEOUT)
+            .await
+            .is_err()
+        {
+            // Delivery is uncertain. Drop the pending steer sender (Unknown)
+            // and reject any further writes before releasing the state lock.
+            let process = state.exit("Image retry delivery is unknown.", tx);
+            drop(state);
+            if let Some(process) = process {
+                process.lock().await.kill_group();
+            }
+            return Err(RetryFailure::Exited);
         }
         if let Some(next) = next {
             state.pending_prompts.remove(id);

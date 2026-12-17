@@ -68,17 +68,14 @@ pub(super) async fn pump(
                         size_failure = Some(crate::inline_image::SizeError::Payload.to_string());
                         if let Some(prompt) = state.take_image_prompt(id) {
                             drop(state);
-                            match prompt.retry(id, &shared, &client).await {
+                            match prompt.retry(id, &shared, &client, &tx).await {
                                 Ok(next) => {
                                     if let Some(next) = next {
                                         watch_start_ack(shared.clone(), tx.clone(), next);
                                     }
                                     continue;
                                 }
-                                Err(image_retry::RetryFailure::UnknownSteer) => {
-                                    engine::finish_uncertain_steer(&shared, &client, &tx, id).await;
-                                    continue;
-                                }
+                                Err(image_retry::RetryFailure::Exited) => return,
                                 Err(image_retry::RetryFailure::Declined(reason)) => {
                                     size_failure = Some(reason)
                                 }
@@ -363,9 +360,28 @@ pub(super) async fn pump(
                             });
                         }
                     }
-                    if record.get("type").and_then(Value::as_str) == Some("agent_start") {
+                    if record_type == "agent_start" {
                         state.saw_activity = true;
                         state.idle_probe = None;
+                    }
+                    // An output record can precede agent_start. Invalidate
+                    // replay without changing settlement of unrelated prompts.
+                    if !state.saw_activity
+                        && (matches!(
+                            record_type,
+                            "turn_start"
+                                | "message_update"
+                                | "tool_execution_start"
+                                | "tool_execution_update"
+                                | "tool_execution_end"
+                        ) || (matches!(record_type, "message_start" | "message_end")
+                            && record["message"]["role"] == "assistant"))
+                    {
+                        for pending in state.pending_prompts.values_mut() {
+                            if let PendingPrompt::Start(slot) = pending {
+                                *slot = None;
+                            }
+                        }
                     }
                     if record.get("type").and_then(Value::as_str) == Some("compaction_start") {
                         state.idle_probe = None;

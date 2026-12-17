@@ -123,17 +123,18 @@ fn remote_error(error: &Value) -> RemoteError {
         .and_then(Value::as_str);
     match (code_ok, message, kind) {
         (true, Some(message), Some(kind)) => RemoteError {
-            code: Some(
-                if error["code"] == 413
+            // A nested status describes the upstream request, not whether
+            // this command was admitted. Preserve the protocol's verdict.
+            code: Some(kind.to_string()),
+            message: if ADMISSION_REFUSALS.contains(&kind)
+                && (error["code"] == 413
                     || error["data"]["status"] == 413
-                    || error["data"]["statusCode"] == 413
-                {
-                    "inputTooLarge".to_owned()
-                } else {
-                    kind.to_string()
-                },
-            ),
-            message: message.to_string(),
+                    || error["data"]["statusCode"] == 413)
+            {
+                "HTTP 413".to_owned()
+            } else {
+                message.to_string()
+            },
         },
         (true, Some(_), None) => protocol_violation("MSP error response has no data.kind"),
         _ => protocol_violation("error response has an invalid error object"),
@@ -446,11 +447,8 @@ impl MspClient {
                 }
                 Err(MspError::Remote { kind, message })
                     if matches!(method, "turn/start" | "turn/steer")
-                        && (matches!(
-                            kind.as_str(),
-                            "inputTooLarge" | "payloadTooLarge" | "requestTooLarge"
-                        ) || too_large(&kind)
-                            || too_large(&message)) =>
+                        && ADMISSION_REFUSALS.contains(&kind.as_str())
+                        && (kind == "inputTooLarge" || too_large(&message)) =>
                 {
                     // This rejection admitted nothing. Keep the command identity and acquire
                     // a fresh permit on the next write. A local resize timeout is a decline.

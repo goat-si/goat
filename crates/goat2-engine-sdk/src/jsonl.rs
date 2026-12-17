@@ -168,6 +168,7 @@ pub struct Connection {
     closing: watch::Sender<bool>,
     /// Set by the writer task when it ends (stdin dropped: the child reads EOF).
     writer_ended: watch::Receiver<bool>,
+    abort_writer: tokio::task::AbortHandle,
     pending: Mutex<Pending>,
     down: Mutex<Option<String>>,
 }
@@ -284,10 +285,10 @@ impl Connection {
             writer: Mutex::new(Some(out_tx)),
             closing: watch::Sender::new(false),
             writer_ended: ended_rx,
+            abort_writer: tokio::spawn(write_records(stdin, out_rx, ended_tx)).abort_handle(),
             pending: Mutex::new(HashMap::new()),
             down: Mutex::new(None),
         });
-        tokio::spawn(write_records(stdin, out_rx, ended_tx));
         let (tx, rx) = mpsc::unbounded_channel();
         let reader = Arc::clone(&connection);
         tokio::spawn(async move {
@@ -405,6 +406,27 @@ impl Connection {
         permit: SendPermit,
     ) -> Result<(), CallError> {
         self.send_plain(record, Some(permit)).await
+    }
+
+    /// A stalled retry may have written part of a line. Retire the entire
+    /// stream and its queue before returning control to the session, which
+    /// then stops the child. Dropping the acknowledgement alone leaves both
+    /// the write and its permit live.
+    pub(crate) async fn send_retry(
+        &self,
+        record: &Value,
+        permit: Option<SendPermit>,
+        timeout: Duration,
+    ) -> Result<(), CallError> {
+        match tokio::time::timeout(timeout, self.send_plain(record, permit)).await {
+            Ok(result) => result,
+            Err(_) => {
+                self.mark_down("Image retry write timed out");
+                self.abort_writer.abort();
+                self.close_input().await;
+                Err(CallError::Timeout(timeout))
+            }
+        }
     }
 
     async fn send_plain(

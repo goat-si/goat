@@ -2138,3 +2138,43 @@ async fn image_recovery_exhaustion_has_a_nonretryable_code() {
     ));
     h.session.shutdown().await;
 }
+
+mod send_gate_support;
+
+#[tokio::test]
+async fn size_retry_does_not_replay_after_assistant_or_tool_activity() {
+    for activity in ["delta", "tool"] {
+        let (dir, log) = send_gate_support::record_file(activity);
+        let path = dir.path().join("image.png");
+        image::RgbImage::from_fn(192, 128, |x, y| {
+            image::Rgb([(x * y) as u8, x as u8, y as u8])
+        })
+        .save(&path)
+        .unwrap();
+        let mut session = spec(activity);
+        launch_mut(&mut session)
+            .env
+            .insert("FAKE_PI_RECORD".into(), log.to_string_lossy().into_owned());
+        let mut h = factory(PiProfile::Pi)
+            .with_attachment_resolver(Arc::new(move |_, _| Some(path.clone())))
+            .start(session)
+            .await
+            .unwrap();
+        let mut inputs = input(&format!("inspect-attachments-size-{activity}"));
+        inputs[0]
+            .attachments
+            .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+        accepted(h.session.start_turn(inputs, &settings()).await);
+        let events = finished(&mut h).await;
+        let records = send_gate_support::received(&log).unwrap();
+        assert_eq!(records.iter().filter(|r| r["type"] == "prompt").count(), 1);
+        assert!(matches!(
+            events.last(),
+            Some(EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { .. },
+                ..
+            })
+        ));
+        h.session.shutdown().await;
+    }
+}

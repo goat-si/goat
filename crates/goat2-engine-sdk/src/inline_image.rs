@@ -23,8 +23,6 @@ pub(crate) fn too_large(message: &str) -> bool {
     let normalized = text.replace(['-', '_'], " ");
     let words = normalized.trim();
     words == "413"
-        || words.starts_with("413 ")
-        || words.starts_with("413:")
         || [
             "http 413",
             "http/1.1 413",
@@ -171,6 +169,7 @@ mod tests {
             "HTTP 4130",
             "model-413",
             "input has 413 tokens",
+            "413 tokens remaining",
             "HTTP 429",
             "context length exceeded",
         ] {
