@@ -16,15 +16,22 @@ export function errorDetailsPreview(details: string) {
 }
 
 const COMPONENT_STACK_MARKER = "\nComponent stack:\n";
-// "    at name (address at main.jsbundle:1:812345)" in Hermes, "    in Name" in older component stacks.
-const FRAME_NAME = /^\s*(?:at|in)\s+([^\s(]+)/;
+// A whole indented frame line: "    at name (address at main.jsbundle:1:812345)" or "    at name (native)" in
+// Hermes, "    at Name" or "    in Name" in component stacks. The name is a (dotted) identifier, so a bare
+// path ("at brokenScreen.tsx:42"), a URL or a line of prose never reads as one.
+const FRAME = /^\s+(?:at|in)\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)(?:\s+\(([^()]*)\))?\s*$/;
+const SOURCE_FILE = /\.(?:[cm]?[jt]sx?|jsbundle|bundle|hbc)$/;
 // Frames that name no code of ours: Hermes' unnamed closures and the call/apply trampolines.
-const UNNAMED_FRAMES = new Set(["anonymous", "apply", "call", "<anonymous>"]);
+const UNNAMED_FRAMES = new Set(["anonymous", "apply", "call"]);
 
 function firstFrameName(lines: ReadonlyArray<string>): string | null {
   for (const line of lines) {
-    const name = FRAME_NAME.exec(line)?.[1];
-    if (name && !UNNAMED_FRAMES.has(name) && !name.startsWith("?anon_")) return name;
+    const frame = FRAME.exec(line);
+    const name = frame?.[1];
+    if (!name || UNNAMED_FRAMES.has(name) || SOURCE_FILE.test(name)) continue;
+    // Builtins such as Array.prototype.map run as "(native)" frames before the code that called them.
+    if (frame[2] === "native") continue;
+    return name;
   }
   return null;
 }
