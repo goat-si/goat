@@ -100,6 +100,15 @@ html.dark[data-high-contrast="true"] {
   animation: goat2-popup-fade 150ms ease-out;
 }
 
+/* Let the picker shrink its list while keeping its search and options in view. */
+[data-goat2-popup] > [data-model-panel] {
+  max-width: 100%;
+}
+
+[data-goat2-popup-constrained] > [data-model-panel] {
+  max-height: inherit;
+}
+
 [data-goat2-popup] [data-model-panel],
 [data-goat2-popup] [data-effort-layer],
 [data-goat2-popup] [data-context-usage-popover],

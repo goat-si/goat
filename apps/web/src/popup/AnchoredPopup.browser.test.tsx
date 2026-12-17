@@ -15,6 +15,7 @@ import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
+import { ModelChip } from "../providers/ModelChip.tsx";
 import { ScopedProviderEntries } from "../providers/context.tsx";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,9 +51,15 @@ for (const theme of ["light", "dark"]) {
       const panel = popup.querySelector<HTMLElement>("[data-model-panel]")!;
       await Promise.all(popup.getAnimations({ subtree: true }).map((animation) => animation.finished));
       await page.screenshot({ element: host.querySelector<HTMLElement>("[data-new-bot]")!, path: `../../../../.vitest/new-bot-${theme}.png` });
-      for (const width of [1024, 900]) {
-        if (width === 900) await page.viewport(width, 700);
-        const { top, bottom } = panel.getBoundingClientRect();
+      for (const [width, height] of [[1024, 720], [900, 700], [380, 320]] as const) {
+        await page.viewport(width, height);
+        await expect.poll(() => [window.innerWidth, window.innerHeight]).toEqual([width, height]);
+        dialog.scrollTop = dialog.scrollHeight;
+        await expect.poll(() => panel.getBoundingClientRect().bottom - trigger.getBoundingClientRect().top).toBe(-6);
+        await expect.poll(() => panel.getBoundingClientRect().right).toBeLessThanOrEqual(width - 8);
+        const { top, bottom, left, right } = panel.getBoundingClientRect();
+        expect(left).toBeGreaterThanOrEqual(8);
+        expect(right).toBeLessThanOrEqual(width - 8);
         expect(bottom).toBeLessThanOrEqual(window.innerHeight - 8);
         expect(top).toBeGreaterThanOrEqual(8);
         expect(bottom).toBeLessThanOrEqual(trigger.getBoundingClientRect().top);
@@ -109,5 +116,53 @@ it("repositions on content growth and scrolling, then releases the height limit 
     act(() => root.unmount());
     host.remove();
     anchor.remove();
+  }
+});
+
+it("flips the composer effort controls down near the top edge", async () => {
+  await page.viewport(768, 400);
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;top:12px;right:12px";
+  document.body.append(host);
+  const root = createRoot(host);
+  const entries = demoProviderEntries("2026-12-01T00:00:00Z");
+  const entry = entries[0]!;
+  try {
+    await act(async () => root.render(
+      <ModelChip label="Thread" entriesOverride={entries} onChange={() => {}}
+        selection={{ instanceId: entry.instanceId, model: entry.probe.models[0]!.slug }} />,
+    ));
+    const trigger = host.querySelector<HTMLButtonElement>("[data-model-effort]")!;
+    await act(async () => trigger.click());
+    const popup = document.querySelector<HTMLElement>("[data-effort-popup]")!;
+    expect(popup.dataset.goat2PopupSide).toBe("bottom");
+    expect(popup.getBoundingClientRect().top).toBe(trigger.getBoundingClientRect().bottom + 8);
+    expect(popup.getBoundingClientRect().bottom).toBeLessThanOrEqual(392);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it("reconsiders the full model panel when more space becomes available above a field", async () => {
+  await page.viewport(768, 400);
+  const host = document.createElement("div");
+  host.style.cssText = "position:fixed;top:calc(75vh - 100px);left:20px";
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <ModelChip variant="field" label="Model" entriesOverride={[]} selection={null} onChange={() => {}} />,
+    ));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    const panel = document.querySelector<HTMLElement>("[data-model-panel]")!;
+    await Promise.all(panel.getAnimations().map((animation) => animation.finished));
+    await expect.poll(() => panel.offsetHeight).toBe(186);
+    await page.viewport(768, 700);
+    await expect.poll(() => panel.getBoundingClientRect().bottom).toBe(419);
+    expect(panel.offsetHeight).toBe(360);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
   }
 });

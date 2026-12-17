@@ -229,7 +229,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   error?: string | null;
   /** A started thread's provider lock (providers/lock.ts): only matching or handoff-eligible providers are offered. */
   locked?: ProviderLock | null;
-  /** composer: the compact chip that opens upward; field: the settings field that opens below. */
+  /** The compact composer chip prefers above, the settings field prefers below. */
   variant?: "composer" | "field";
   /** Horizontal alignment of the popup panel relative to the trigger (defaults to "end" for composer, "start" for field). */
   popupAlign?: "start" | "end";
@@ -824,8 +824,9 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
         </RailButton>}
       </div>
-      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
-        <div style={{ display: "flex", flex: "1 1 0%", minHeight: 0 }}>
+      {/* On very short screens keep the list usable even when the options need their own scroll. */}
+      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflowY: "auto" }}>
+        <div style={{ display: "flex", flex: "1 1 0%", minHeight: "8rem" }}>
           <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 0 }}>
             <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
               <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
