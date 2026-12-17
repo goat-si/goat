@@ -36,6 +36,24 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("echoes Android lowercase text once when keydown precedes insertText", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Linux; Android 14)");
+  await start();
+  surface.write("$ ");
+  for (const [key, code, data] of [["a", "KeyA", "a"], ["Process", "", "q"]] as const) {
+    const input = surface.input;
+    input.dispatchEvent(new KeyboardEvent("keydown", { key, code, cancelable: true }));
+    input.dispatchEvent(new InputEvent("beforeinput", { data, inputType: "insertText" }));
+    input.value = data;
+    input.dispatchEvent(new InputEvent("input", { data, inputType: "insertText" }));
+    input.dispatchEvent(new KeyboardEvent("keyup", { key, code }));
+  }
+  surface.write(sent.join(""));
+  await frame();
+  await page.screenshot({ element: mount, path: "__screenshots__/android-terminal.png" });
+  expect(sent).toEqual(["a", "q"]);
+});
+
 for (const scheme of ["dark", "light"]) {
   it("composites the cursor over a populated " + scheme + " grid", async () => {
     rendererName("Hardware test adapter");

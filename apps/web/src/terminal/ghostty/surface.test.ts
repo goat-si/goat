@@ -221,6 +221,54 @@ describe("GhosttyTerminalSurface visibility", () => {
     surface.input.dispatchEvent(Object.assign(new Event(type), { data }));
   }
 
+  it("sends Android lowercase text once when keydown precedes textarea input", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux armv8l", userAgent: "Mozilla/5.0 (Linux; Android 14)" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    const first = key(surface, "a", "KeyA", { keyCode: 65 });
+    typeChar(surface, "a");
+    key(surface, "a", "KeyA", {}, "keyup");
+    key(surface, "Process", "", { keyCode: 229 });
+    typeChar(surface, "q");
+    expect(harness.onData.mock.calls.map(([data]) => data)).toEqual(["a", "q"]);
+    expect(first.defaultPrevented).toBe(false);
+  });
+
+  it("lets Android composition own the initial lowercase key even with Kitty releases", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux armv8l", userAgent: "Android" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    surface.write("\x1b[>11u");
+    key(surface, "a", "KeyA");
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionend", "aq");
+    key(surface, "a", "KeyA", {}, "keyup");
+    expect(harness.onData.mock.calls).toEqual([["aq"]]);
+  });
+
+  it("keeps Android uppercase, symbols and hardware shortcuts on the key encoder", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux armv8l", userAgent: "Android" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    const encode = vi.spyOn(GhosttyTerminalCore.prototype, "encodeKey");
+    key(surface, "A", "KeyA");
+    key(surface, "!", "Digit1");
+    key(surface, "a", "KeyA", { ctrlKey: true });
+    key(surface, "b", "KeyB", { altKey: true });
+    key(surface, "c", "KeyC", { metaKey: true });
+    key(surface, "d", "KeyD", { shiftKey: true });
+    expect(encode.mock.calls.map(([event]) => event.key)).toEqual(["A", "!", "a", "b", "c", "d"]);
+    expect(harness.onData.mock.calls.slice(0, 3)).toEqual([["A"], ["!"], ["\x01"]]);
+  });
+
+  it("still sends desktop lowercase on keydown without an input event", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    expect(key(surface, "a", "KeyA").defaultPrevented).toBe(true);
+    expect(harness.onData.mock.calls).toEqual([["a"]]);
+  });
+
   it("shows a Korean IME composition at the cursor until it commits, then sends it once", async () => {
     vi.stubGlobal("navigator", { platform: "MacIntel" });
     const harness = createHarness();

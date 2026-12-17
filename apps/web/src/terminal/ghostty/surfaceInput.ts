@@ -456,6 +456,18 @@ export abstract class SurfaceInput {
       return;
     }
     this.clearPrimedCopy();
+    // Android IMEs can report the first letter before composition starts, then
+    // insert it again. Let the textarea deliver it via input or compositionend.
+    if (
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      /^[a-z]$/.test(event.key) &&
+      /Android/i.test(navigator.userAgent)
+    ) {
+      return;
+    }
     const control = hangulControl(event);
     if (control !== null) {
       event.preventDefault();
