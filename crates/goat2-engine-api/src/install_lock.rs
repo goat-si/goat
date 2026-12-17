@@ -1,8 +1,8 @@
 //! Install locks every installer of a machine takes: one async turn per lock path inside this
 //! process, then an OS advisory lock on the file (`flock(2)` on Unix, `LockFileEx` on Windows) across
 //! processes. The file is never deleted (deleting a lock by path lets a third waiter lock a file
-//! nobody else sees); the OS releases the lock when its handle closes or its process ends, so a lock
-//! is never stale and never stolen while its holder runs (#4769).
+//! nobody else sees); dropping a lock unlocks it, and the OS releases it when its process ends, so a
+//! lock is never stale and never stolen while its holder runs (#4769).
 //!
 //! [npm_global_path] is the lock every `npm install -g` GOAT starts on a machine takes: the host's
 //! provider installs, the fleet updater's local updates, and (through `flock`/`perl` in the update
@@ -29,8 +29,19 @@ static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>> =
 /// A held install lock: released when dropped (its file stays).
 #[derive(Debug)]
 pub struct InstallLock {
-    _file: std::fs::File,
+    file: std::fs::File,
     _turn: OwnedMutexGuard<()>,
+}
+
+impl Drop for InstallLock {
+    /// Unlocks before the handle closes (the fields drop after this, the file before the turn).
+    /// A child that another thread forks holds a copy of this handle until it execs, and the
+    /// lock belongs to the open file both copies share: closing only ours would keep it held,
+    /// and the next holder waiting, until that child execs. If unlocking fails, closing the
+    /// handle still releases the lock once no such copy is left.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Why an install lock was not taken.
@@ -88,10 +99,7 @@ pub async fn acquire(path: &Path, wait: Duration) -> Result<InstallLock, Install
     loop {
         match file.try_lock() {
             Ok(()) => {
-                return Ok(InstallLock {
-                    _file: file,
-                    _turn: turn,
-                });
+                return Ok(InstallLock { file, _turn: turn });
             }
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Err(io(e)),
@@ -120,6 +128,20 @@ mod tests {
         drop(first);
         let _second = acquire(&path, Duration::from_secs(1)).await.unwrap();
         assert!(path.exists(), "the lock file stays");
+    }
+
+    /// A child that another thread forks holds a copy of the lock's handle until it execs (here
+    /// a second handle of the same open file stands in for that copy). Dropping the lock still
+    /// releases it at once, so the next holder never waits on that child.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_lock_is_released_while_a_forked_copy_of_its_handle_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.lock");
+        let first = acquire(&path, Duration::from_secs(1)).await.unwrap();
+        let forked_copy = first.file.try_clone().unwrap();
+        drop(first);
+        let _second = acquire(&path, Duration::from_secs(1)).await.unwrap();
+        drop(forked_copy);
     }
 
     /// Another process's lock (here another handle of the same file) is never stolen, however
