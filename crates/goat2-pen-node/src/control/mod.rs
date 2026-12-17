@@ -7,5 +7,6 @@
 //! Ports: `pen/internal/daemon/control.go`, `snapshot.go`.
 //!
 //! Owner: lane P2-A (runtime + control).
-//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2"). The lane adds its
-//! files in this folder and declares them here; `lib.rs` and `Cargo.toml` belong to the P2-A integrator.
+//! Scaffolded by P2-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md` ("Phase 2").
+//! The lane adds its files in this folder and declares them here; `lib.rs` and `Cargo.toml` belong to the P2-A
+//! integrator.

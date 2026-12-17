@@ -21,8 +21,13 @@ goat2-pen-discovery.workspace = true
 goat2-pen-net.workspace = true
 goat2-pen-proto.workspace = true
 goat2-pen-store.workspace = true
+# scrub_host_runtime_env for every child the node starts (tailscale serve, pen/internal/daemon/serve.go) and for the Go
+# relay, daemon and logintest children of its live tests (AGENTS.md self-hosting rule). Layer 0, so D10 holds.
+goat2-engine-api.workspace = true
 base64.workspace = true
 bytes = "1"
+# Go's time formats: RFC3339Nano revocation times (account_room_key.go) and local times in answers and the dashboard.
+chrono.workspace = true
 futures-util.workspace = true
 # PENSVC/1 delivery and the dashboard session (pen/internal/daemon/services.go, dashboard.go: crypto/hmac).
 hmac.workspace = true
@@ -61,7 +66,5 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
-# Live tests against Go relay, daemon and logintest children: scrub_host_runtime_env for the children.
-goat2-engine-api.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -486,6 +486,12 @@ class PrRustTestShardTests(unittest.TestCase):
         for crate in ("goat2-pen-node", "goat2-pen-cli", "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"):
             self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
 
+    def test_a_node_change_also_runs_the_cli_harness(self) -> None:
+        # D8: the process-level differential harness that exercises the node lives in goat2-pen-cli.
+        self.assertEqual(self.plan("crates/goat2-pen-node/src/runtime/mod.rs"), {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-pen-cli -p goat2-pen-node"],
+        })
+
     def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:
         for paths in (("Cargo.lock",), (".github/workflows/ci.yml",), ("rust-toolchain.toml", "docs/a.md")):
             with self.subTest(paths=paths):

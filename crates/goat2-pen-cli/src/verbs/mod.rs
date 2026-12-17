@@ -2,7 +2,8 @@
 //! own file (P2-0), so the Phase 2 lanes port verbs without editing this one: `up`, `down`, `ls`, `identity`
 //! (P2-A); `invite`, `join`, `revoke`, `leave` (P2-B); `relay` (P2-C, with `relay serve` and `relay check` from
 //! P3-0); `pipe`, `forward`, `service` (P2-E); `login`, `logout`, `lock`, `approve`, `deny`, `account` (P2-G);
-//! `dashboard`, `ssh_config` (P2-I). A verb not ported yet answers [`unsupported`].
+//! `dashboard`, `ssh_config` (P2-I). The helpers several verbs share are in `common` (P2-A). A verb not ported yet
+//! answers [`unsupported`].
 //!
 //! Owner: lane P1-C, then the P2-A integrator from P2-0 on. Ports: `pen/main.go`, `pen/internal/cli`.
 //! The scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
@@ -10,6 +11,7 @@ use crate::{channel::Channel, control_client, pq_flag, usage};
 
 mod account;
 mod approve;
+mod common;
 mod dashboard;
 mod deny;
 mod down;
@@ -29,12 +31,14 @@ mod service;
 mod ssh_config;
 mod up;
 
-/// One verb call: the channel the binary fixes (D2), the verb as typed and the arguments after it, with the global
-/// PQ flag already removed.
+/// One verb call: the channel the binary fixes (D2), the verb as typed, the arguments after it with the global
+/// `--require-pq` flag removed, and whether that flag was given (`pen/internal/cli/pqflag.go:17-34`; `up` saves it
+/// as the `pq-require` marker, `pen/internal/cli/up.go:142-149`).
 pub struct Invocation<'a> {
     pub channel: Channel,
     pub verb: &'a str,
     pub args: &'a [String],
+    pub require_pq: bool,
 }
 
 pub fn run(channel: Channel) -> i32 {
@@ -49,7 +53,7 @@ pub fn run(channel: Channel) -> i32 {
             pq_flag::quote(&pq)
         );
     }
-    let (args, _) = pq_flag::strip(
+    let (args, require_pq) = pq_flag::strip(
         std::env::args_os()
             .skip(1)
             .map(|v| v.to_string_lossy().into_owned())
@@ -63,6 +67,7 @@ pub fn run(channel: Channel) -> i32 {
         channel,
         verb,
         args: rest,
+        require_pq,
     };
     match verb.as_str() {
         "version" | "--version" | "-v" => {

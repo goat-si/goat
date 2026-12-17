@@ -115,6 +115,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # harness lives in goat2-client-ffi.
 PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("goat2-mobile-transport", ("goat2-client-ffi",)),
+    # The Rust Pen node is driven end to end by goat2-pen-cli's process-level harness against Go (D8).
+    ("goat2-pen-node", ("goat2-pen-cli",)),
 )
 
 # Implicit cross-crate edges not declared in Cargo.toml (verified `include_str!`
