@@ -39,7 +39,7 @@ function setup(cards: Goat2SidebarCard[], actions: Partial<ShortcutActions> = {}
   const cardByKey = new Map(threads.map((thread, index) => [keyOf(thread), cards[index]!]));
   localStorage.setItem(storageKey, JSON.stringify({ sections: [{ id: "rel", title: "Release", collapsed: false, members: cards.map(card => threadKey(card.id, card.machine)) }], hideInProjects: false }));
   const full: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn(), ...actions };
-  const props = { state: readTopSections(), threads, keyOf, cardByKey, actions: full, active: null, ...extra };
+  const props = { state: readTopSections(), threads, keyOf, cardByKey, actions: full, active: null, sortOrder: "updated_at" as const, ...extra };
   return { ...mount(createElement(TopSectionList, props)), props, threads, actions: full };
 }
 

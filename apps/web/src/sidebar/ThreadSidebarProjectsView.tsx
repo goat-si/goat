@@ -336,7 +336,8 @@ export function ThreadSidebarProjectsView({
     onNewThreadInProject(draft.projectId, draft.logicalProjectKey);
   };
   const topList = <DeferredTopSectionList state={top} threads={shortcutThreads ?? roots} keyOf={keyOf}
-    cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} onNewThread={startNewThreadInSection} />;
+    cardByKey={cardByKey} actions={shortcuts} active={activeThreadId} sortOrder={sidebarThreadSortOrder}
+    onNewThread={startNewThreadInSection} />;
   const hiddenKeys = top.hideInProjects ? new Set(top.sections.flatMap(section => section.members)) : null;
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
   const [savedKeys, setCollapsedKeys] = useState(readCollapsedProjects);

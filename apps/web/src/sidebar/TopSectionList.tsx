@@ -2,6 +2,7 @@ import { cardProjectLabel } from "@goat2/contracts-rs";
 import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ContextMenuItem } from "@goat2/contracts";
+import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon.tsx";
 import type { SidebarProviderEntry, ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
 import type { SidebarChildAttention } from "../components/Sidebar.logic.ts";
@@ -17,6 +18,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { compareSettledSidebarThreads, settledSidebarTimestamp } from "./sidebarProjects.ts";
 import { TopSectionRowStatus } from "./TopSectionRowStatus.tsx";
 import { changeTopSections, type TopSection, type TopSections } from "./topSections.ts";
 
@@ -82,12 +84,14 @@ interface Props {
   cardByKey: ReadonlyMap<string, Goat2SidebarCard>;
   actions: ShortcutActions | undefined;
   active: string | null;
+  /** The sidebar's thread sort (Recent activity or Creation date): rows inside each section follow it (#6198). */
+  sortOrder: SidebarThreadSortOrder;
   /** + on a section header: a new thread that joins this section once it starts (#6109). */
   onNewThread?: ((section: TopSection) => void) | undefined;
 }
 const iconButton = "flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-sm text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
-export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active, onNewThread }: Props) {
+export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active, sortOrder, onNewThread }: Props) {
   const t = useWebT();
   const [editing, setEditing] = useState<TopSection | null | undefined>(undefined);
   const rows = new Map<string, { card: Goat2SidebarCard; thread: EnvironmentThreadShell }>();
@@ -100,6 +104,15 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       if (wanted.has(id)) rows.set(id, { card, thread });
     }
   }
+  // #6198: a section's rows follow the sidebar's thread sort with the project rows' timestamps and tie-breaks, so the
+  // thread that just ran rises to the top of its section. The sections keep the order the person gave them.
+  const present = (section: TopSection) => section.members
+    .flatMap(id => {
+      const row = rows.get(id);
+      return row ? [{ id, thread: row.thread, at: settledSidebarTimestamp(row.thread, row.card, sortOrder) }] : [];
+    })
+    .sort((a, b) => compareSettledSidebarThreads(a.thread, a.at, b.thread, b.at))
+    .map(entry => entry.id);
   async function menu(event: MouseEvent<HTMLButtonElement>, section: TopSection, index: number) {
     const rect = event.currentTarget.getBoundingClientRect();
     const items: ContextMenuItem[] = [
@@ -149,7 +162,7 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
         </span> : null}
       </li>
       {state.sections.map((section, index) => {
-        const members = section.members.filter(id => rows.has(id));
+        const members = present(section);
         return (
           <li key={section.id} data-top-section={section.id} className="min-w-0 list-none">
             <div className="mx-0.5 flex h-8 items-center rounded-md pr-1 hover:bg-sidebar-accent">

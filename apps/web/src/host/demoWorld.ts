@@ -193,6 +193,12 @@ export function withUnreadCompletion(w: FakeWorld): FakeWorld {
   const t = w.threads["t-copy"];
   if (!t) throw new Error("demo world is missing t-copy");
   t.card = { ...t.card, unread: true, latestRunOutcome: "completed", latestRunCompletedAt: at(15, 12), latestAnswerExcerpt: "Updated the onboarding copy." };
+  // #6198: creation times that order differently from recent activity, so the sidebar's two thread sorts are told apart.
+  for (const [id, hour] of [["t-copy", 9], ["t-auth", 10], ["t-billing", 11], ["t-csv", 12], ["t-mem", 8], ["t-cron", 13]] as const) {
+    const entry = w.threads[id];
+    if (!entry) throw new Error("demo world is missing " + id);
+    entry.card = { ...entry.card, createdAt: at(hour, 0) };
+  }
   return w;
 }
 
