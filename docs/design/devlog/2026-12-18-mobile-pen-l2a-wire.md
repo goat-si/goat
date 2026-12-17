@@ -176,3 +176,63 @@ suites (`penPairing`, `mobileCloudSession`, `mobileOAuth`, `mobileAppleSignIn`, 
 NOT RUN (planned, coordinator): iOS simulator QA (`GOAT Dev iPhone` Release Hermes with the group on Rust), Android Gradle
 compile and unit tests (no kotlinc / Android SDK on this lane machine), real-device login against the production login service.
 
+
+## Plan review round 1 (Astra 6.3 high/default, FAIL: 5 P1, 3 P2) and the plan changes
+
+Every item is taken; the decisions above stay unless amended here.
+
+- **P1-1 retirement paths.** The facade cannot see a fatal settle of another operation or a reload retirement through
+  AppState. `penServicesSwitch.ts` gains two read-only exports (additive; no persisted format or existing behavior
+  changes): `isPenServiceActivationCurrent(group, activationId)` and `subscribePenServiceRetirements(listener(group,
+  activationId, reason))`, `reason` one of `background` | `reload` | `fatal`, called from `emit()` after the state change
+  like the counters. Every Rust handle (pairing stream, account room) records the activation it opened under. On a
+  retirement the facade releases that group's Rust handles at once (stream closed, room stopped, its queued events
+  discarded), and every later result or event of a released or non-current handle is dropped. Tests: a fatal settle of an
+  unrelated pairing operation, reload retirement with and without `restore()`, a stale fatal, late queued events.
+- **P1-2 zero Go.** The facade becomes the only account room network broadcaster: `platform.ts` calls
+  `updateRoutedAccountRoomsNetworkState`, which reaches each room on the backend that owns it (Go is loaded only when a Go
+  room exists). The machine identity read after a lost 200 or an account approval (`penPairingPlatform.ts
+  readMachineIdentity`, a `PenSocket` with purpose `pairing`, which `penSocket.ts` never sends to Rust) gets a Rust path:
+  FFI `pair_read_first_frame(dial, ws_path, timeout_ms) -> text` (listed dial, inner WebSocket upgrade, the first text
+  frame, close 1000); the facade's `readIdentity` feeds it to the unchanged `readPhoneHello` and keeps the refusal codes
+  (`ERR_PEN_REFUSED: ERR_PEN_UNLISTED:`) that `identify` reads. Boundary: the compiled relay list (`penRelays.ts
+  loadPenRelays`) and the network path observation (`subscribePenNetworkPath`) move off Go in #6258 (L1-E, files this lane
+  must not edit). The zero-Go tests inject the relay list (`createPenPairing`'s `relays` option) and make every GoatPen
+  loader throw for the pairing controller (pair, lost 200 + Checking + identity read, account approval), login, Apple,
+  admission, room key, the room with network changes, and push.
+- **P1-3 room restart and credentials.** The facade keeps no credentials. A Rust room that is released (retirement) or a
+  subscribe whose result is stale leaves a suspended virtual handle; the bridge gains `onAccountRoomEnded(roomId, cb)`
+  (early events buffered like the others), raised once per suspension: at once for a `fatal` or `reload` retirement while
+  in the foreground, and for `background` on the next foreground or network update. `mobileCloudSession` answers it with
+  its existing fenced `startAccountRoomIfProvisioned()` (sessionGen and roomOpGen checks, keychain re-read, stop of the
+  old handle), so a restart after sign-out or behind a newer start never subscribes. `stopAccountRoom` tombstones the
+  virtual handle synchronously (no event after it), releases its backend room, and resolves even when the handle is
+  suspended; a backend stop failure rejects with the virtual id kept for the session's existing retry. Tests: sign-out
+  during a restart, duplicate foreground notifications, a failed stop and its retry, background during the initial restore.
+- **P1-4 native lifetime.** `GoatPenRsModule` `OnDestroy` (Swift and Kotlin) calls one narrow group helper
+  `pairingTeardown()` (one line each; the module file is shared, the helper lives in the Pairing file). The Rust service's
+  `shutdown()` closes admission atomically, wakes every in-flight dial through one service cancel (`Notify` +
+  flag passed to every dial) and every blocking call (`select!` on the shutdown signal), releases a handle that an open
+  or subscribe returns after it, drains both tables outside the lock, stops rooms, and shuts the runtime down off its
+  workers with a bound. No lock is held across `block_on`, a callback or `stop()`. The room event adapter wraps each
+  foreign call in `catch_unwind` (the core calls listeners on a spawned task). Tests: shutdown during an open, during a
+  held poll and during a callback; calls after shutdown fail `ERR_PEN_RS_SHUT_DOWN`.
+- **P1-5 early room events.** Native emits with the Rust room id, which the service allocates before `subscribe` starts
+  the callbacks. The facade installs its GoatPenRs listeners once, before the first subscribe, buffers per Rust id (64
+  events per id, 16 ids, oldest dropped) until the subscribe resolves, then moves them to the virtual handle, whose queue
+  drains when a JS listener registers (the Go `index.ts` semantics). Queues of released or retired rooms are discarded.
+  Tests: events before the subscribe resolves and before each listener registers.
+- **P2-6 error allowlist.** Errors are mapped from typed variants to constant messages; the refusal markers come only
+  from an authenticated `unlisted` / `unregistered` reason; peer text, JSON parse errors, OS error text and panic payloads
+  never cross. Push keeps `push: <op> answered <status>` (the registrar logs the status only). Apple is one opaque
+  message for every failure. A sentinel test covers every error and event path.
+- **P2-7 handles and settlement.** A handle's backend is fixed when it opens; later operations on it go to that backend
+  without a new ticket (a Go handle stays Go; a Rust handle must still have a current activation, checked before and after
+  the call). Tickets are taken only where the backend is chosen (open, subscribe, stateless calls, the identity read,
+  the probe), each settled exactly once; only `processed` keeps a result. Release is unconditional and idempotent.
+- **P2-8 verification.** `zeroize` becomes a direct dependency of `goat2-client-ffi`. Tests add the admission JSON shape
+  and SAS code, identity generation/restoration equality, timeout bounds (1..=120000 ms) and propagation, the Apple
+  failure matrix. A linked Hermes check of `GoatPenRs.Pairing.version()` and one async call/event on both platforms is
+  NOT RUN here (coordinator simulator and Gradle QA).
+- **GOAT 1 parity note.** Only an error after the post-202 marker leads to Checking; before it the attempt is not paired
+  (`pairingFlow.ts` unchanged; decision 7 reads that way).
