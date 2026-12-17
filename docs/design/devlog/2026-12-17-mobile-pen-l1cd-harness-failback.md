@@ -117,6 +117,9 @@ Failure-first unit tests; harness 50 runs under load; `scripts/check-apple-deps.
   - P2 CI: transport-only PRs also run the FFI tests (`PR_TEST_COMPANIONS`); dev-edge `default-features = false`.
 - 2026-12-17 Lane 7 (battery) confirmed the failback invariants: one driver per manager alive only while a socket sits on a non-primary relay; one schedule per node; delay-only coalescing +5 s; at most 4 probes in flight; failed probes back off 60 s x 2^(k-1) up to 30 min (Go keeps 60 s); moves spaced >= 2 s + 0-2 s jitter; a pause hook for background quiesce (`set_failback_paused`, Rust-only until the native shell wires it).
 
+- 2026-12-17 Astra 6.3 code review round 1 (FAIL, 1 P1): a successful Close(4000) push did not claim the socket's ending, so an app close, cancel, shutdown or the reader could still finish it with another code. Fix: a first-wins terminal cause on the slot, claimed under its lock by the move and reported by every finish path (unit tests for move-then-finish, finish-then-move, a queued app close and socket id reuse; dropping the override fails them). P2s fixed in the same commit: a ready move does not survive a pause, the probe abort is armed before a batch is claimed, one schedule per node, the account dial gets the admission's bound and any cancel ends the admission, the primary is the first dialable relay, the wrong-code test can no longer match by chance.
+- 2026-12-17 Astra 6.3 code review round 2: APPROVE, 0 P0 / 0 P1. Of its P2s, the pause race (a pause just before the abort was armed could leave a schedule probing forever) was fixed before the push: no batch is claimed while paused and a result that arrives paused returns the entry to waiting. The account cancel contract (flag, then notify) is documented.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
@@ -125,7 +128,7 @@ Failure-first unit tests; harness 50 runs under load; `scripts/check-apple-deps.
 ## Verification Proofs
 Observed on this lane machine, base e75a058c83 plus the lane commits:
 - `cargo test -p goat2-mobile-transport -p goat2-client-ffi`: all suites ok (transport lib 47, vectors 7, Rust-to-Go 7, FFI pen_transport 12, pen_go_interop 10, others unchanged).
-- `pen_go_interop` 50 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops (one per core): 50 pass, 0 fail, 124 s; no child or temp root left.
+- `pen_go_interop` 50 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops (one per core): 50 pass, 0 fail, 124 s; no child or temp root left. Repeated after the review-1 fixes: 50 pass, 0 fail, 123 s.
 - Mutation checks (each reverted): 2 good probes -> 1 fails the harness; no failed-probe backoff fails its unit test; early coalescing makes the driver spin (test never finishes); dropping the relay identity fails the harness; no move pacing fails its unit test; no redial wake fails the harness (the move waited 13.6 s for the stuck writer).
 - `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets -- -D warnings`, `cargo fmt --check`: ok.
 - `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin.
@@ -134,5 +137,6 @@ Observed on this lane machine, base e75a058c83 plus the lane commits:
 - NOT RUN: iOS/Android device or simulator (no app code changed); Windows (the harness is unix-only, the daemon's control socket is AF_UNIX); CI.
 
 ## Open Gaps
+0. Review-2 P2 follow-ups: when a later socket of a node names a different primary than the schedule's, the schedule keeps the first one (reconcile primaries); account cancellation needs the caller to notify after setting the flag (a single waking token would remove that contract).
 1. The native shell does not call `set_failback_paused` yet (L1-B1/L1-E own the shell); until then failback timers keep running while sockets live in the background, as Go's do.
 2. Account admission against a real signed-in daemon and its UniFFI exposure: L2-A.
