@@ -354,7 +354,7 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
             </div>
             {copyErrorHookId === hook.hookId ? (
               <span role="alert" style={text(12, "var(--goat2-danger, #B51D2B)")}>
-                {tr("settings.computerUse.copyFailed")}
+                {tr("settings.channels.oauth.copyFailed")}
               </span>
             ) : null}
             <div>

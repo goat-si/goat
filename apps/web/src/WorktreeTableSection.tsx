@@ -121,14 +121,14 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   );
   const copyRowPath = (path: string) => {
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      setErrors((previous) => ({ ...previous, [path]: t("settings.computerUse.copyFailed") }));
+      setErrors((previous) => ({ ...previous, [path]: t("sidebar.workspace.copyPathFailed") }));
       return;
     }
     void navigator.clipboard
       .writeText(path)
       .then(() => {
         setCopiedPath(path);
-        const copyErr = t("settings.computerUse.copyFailed");
+        const copyErr = t("sidebar.workspace.copyPathFailed");
         setErrors((previous) => {
           if (previous[path] !== copyErr) return previous;
           const next = { ...previous };
@@ -143,7 +143,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
       })
       .catch(() => {
         setCopiedPath(null);
-        setErrors((previous) => ({ ...previous, [path]: t("settings.computerUse.copyFailed") }));
+        setErrors((previous) => ({ ...previous, [path]: t("sidebar.workspace.copyPathFailed") }));
       });
   };
   const fail = (path: string, error: unknown) => setErrors(previous => ({ ...previous, [path]: error instanceof Error ? error.message : String(error) }));
