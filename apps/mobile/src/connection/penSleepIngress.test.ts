@@ -48,8 +48,10 @@ function deferred<T>(): Deferred<T> {
 class FakeRustSleep {
   version = () => 1;
   readonly calls: Array<[string, unknown[]]> = [];
-  /** When set, the next call of that name waits for the test. */
+  /** When set, the next call of that name waits for the test before it runs. */
   readonly gates = new Map<string, Deferred<void>>();
+  /** When set, the next call of that name runs at once (its effect is in place) and its result waits for the test. */
+  readonly afterGates = new Map<string, Deferred<void>>();
   readonly failures = new Map<string, unknown>();
   private nextId = 0;
   private nextSeq = 0;
@@ -69,7 +71,13 @@ class FakeRustSleep {
       this.failures.delete(name);
       throw failure;
     }
-    return body();
+    const result = body();
+    const after = this.afterGates.get(name);
+    if (after) {
+      this.afterGates.delete(name);
+      await after.promise;
+    }
+    return result;
   }
   names(): string[] { return this.calls.map(([n]) => n); }
   create = (...a: unknown[]) => this.call("create", a, () => { const id = "rs-" + ++this.nextId; this.queues.set(id, []); return { handleId: id, publicKey: "rp", privateKey: "rk" }; });
@@ -265,8 +273,9 @@ describe("penSleepIngress routing", () => {
     expect(rust!.queues.get(handleId)).toEqual([]);
     await retireDuring("pull", () => sleepApi.pullSleepIngressFromRelay({ handleId, ...RELAY }));
     expect(rust!.calls.filter(([n]) => n === "releaseDelivery").map(([, a]) => a)).toEqual([[handleId, 7]]);
+    // An auto-ACK pull whose ACK failed still holds leases: its delivery is released too (consumed ones are gone).
     await retireDuring("pull", () => sleepApi.pullSleepIngressFromRelay({ handleId, ...RELAY, autoAck: true }));
-    expect(rust!.calls.filter(([n]) => n === "releaseDelivery")).toHaveLength(1);
+    expect(rust!.calls.filter(([n]) => n === "releaseDelivery")).toHaveLength(2);
     await retireDuring("create", () => sleepApi.createSleepIngress());
     expect(rust!.calls.filter(([n]) => n === "stop").map(([, a]) => a)).toEqual([["rs-2"]]);
     // The stopped handle was never registered: its id is not a Rust handle of this runtime.
@@ -373,5 +382,89 @@ describe("penSleepIngress routing", () => {
     await sleepApi.stopSleepIngress(handleId);
     expect(rust!.names()).toEqual(["create", "stop"]);
     expect(penServicesCounters().sleep.eligible).toBe(before);
+  });
+
+  it("fences calls behind an unsettled trust change, so a stale requireAuth(false) never lets an open through", async () => {
+    const h = rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    const gate = deferred<void>();
+    rust!.afterGates.set("setRequireAuth", gate);
+    const relaxing = sleepApi.setSleepIngressRequireAuth(handleId, false);
+    await vi.waitFor(() => expect(rust!.names()).toContain("setRequireAuth"));
+    h.foreground = false;
+    h.appState!("background");
+    h.foreground = true;
+    h.appState!("active");
+    // Dispatched in the new activation while the relaxation (already applied natively) is unsettled.
+    const opening = sleepApi.openSleepIngressEnvelope(handleId, "unsigned");
+    // Give an unfenced open time to reach native before the relaxation settles.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.resolve();
+    expect(await rejection(relaxing)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
+    expect(await rejection(opening)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE, reason: "stale-trust" });
+    expect(rust!.names()).not.toContain("open");
+  });
+
+  it("fences a drain behind an unsettled enqueue, so a stale enqueue is withdrawn before it can be delivered", async () => {
+    const h = rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    const gate = deferred<void>();
+    rust!.afterGates.set("enqueue", gate);
+    const enqueuing = sleepApi.enqueueSleepIngressEnvelope(handleId, "stale");
+    await vi.waitFor(() => expect(rust!.names()).toContain("enqueue"));
+    h.foreground = false;
+    h.appState!("background");
+    h.foreground = true;
+    h.appState!("active");
+    const draining = sleepApi.drainSleepIngress(handleId);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gate.resolve();
+    expect(await rejection(enqueuing)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
+    expect((await draining).items).toEqual([]);
+  });
+
+  it("a create that settles alongside another call's fatal ends stopped", async () => {
+    rustHarness();
+    const first = await sleepApi.createSleepIngress();
+    const createGate = deferred<void>();
+    const openGate = deferred<void>();
+    rust!.gates.set("open", openGate);
+    rust!.failures.set("open", Object.assign(new Error("panic"), { code: "ERR_PEN_SLEEP_FATAL" }));
+    const opening = sleepApi.openSleepIngressEnvelope(first.handleId, "env");
+    await vi.waitFor(() => expect(rust!.names()).toContain("open"));
+    rust!.gates.set("create", createGate);
+    const creating = sleepApi.createSleepIngress();
+    await vi.waitFor(() => expect(rust!.names().filter((n) => n === "create")).toHaveLength(2));
+    createGate.resolve();
+    openGate.resolve();
+    await rejection(opening);
+    const second = await creating.then((c) => c.handleId, () => null);
+    if (second !== null) {
+      await vi.waitFor(() => expect(rust!.calls.filter(([n]) => n === "stop").map(([, a]) => a[0])).toContain(second));
+      expect(await rejection(sleepApi.exportSleepIngressState(second))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE });
+    } else {
+      expect(rust!.calls.filter(([n]) => n === "stop").map(([, a]) => a[0])).toContain("rs-2");
+    }
+  });
+
+  it("a drain whose commit fails returns its items, counts a fault and retires the handle", async () => {
+    rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    await sleepApi.enqueueSleepIngressEnvelope(handleId, "a");
+    const realSettle = rust!.settleDrain;
+    rust!.settleDrain = (h: string, token: number, commit: boolean) =>
+      commit ? Promise.reject(Object.assign(new Error("panic"), { code: "ERR_PEN_SLEEP_FATAL" })) : realSettle(h, token, commit);
+    expect((await sleepApi.drainSleepIngress(handleId)).items).toEqual(["a"]);
+    expect(penServicesCounters().sleep.fatal).toBe(1);
+    expect(await rejection(sleepApi.openSleepIngressEnvelope(handleId, "env"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE });
+  });
+
+  it("a stopped Rust handle never falls through to Go", async () => {
+    rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    await sleepApi.stopSleepIngress(handleId);
+    await sleepApi.stopSleepIngress(handleId);
+    expect(await rejection(sleepApi.openSleepIngressEnvelope(handleId, "env"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "stopped" });
+    expect(goCalls).toEqual([]);
   });
 });
