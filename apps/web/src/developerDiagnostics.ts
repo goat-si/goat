@@ -135,6 +135,7 @@ export const KNOWN_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "devinCloud",
   "fx",
   "grok",
+  "mhc",
   "muse",
   "omo",
   "opencode",

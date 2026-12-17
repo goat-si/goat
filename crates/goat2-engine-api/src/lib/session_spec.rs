@@ -511,7 +511,9 @@ pub fn classify_input(
     }
     let args = match driver {
         goat2_contracts::EngineDriver::Codex => codex_compact_arguments(text),
-        goat2_contracts::EngineDriver::Pi | goat2_contracts::EngineDriver::Omo => {
+        goat2_contracts::EngineDriver::Pi
+        | goat2_contracts::EngineDriver::Omo
+        | goat2_contracts::EngineDriver::Mhc => {
             let rest = text.trim().strip_prefix("/compact");
             rest.filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
                 .map(str::trim)

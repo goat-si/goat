@@ -472,3 +472,22 @@ async fn remote_phone_batch_is_aborted_on_peer_disconnect_while_single_tap_runs_
     drop(tx);
     server.abort();
 }
+/// `opencodex_child_link` attach and detach finish once admitted (they start or stop processes); status does not.
+#[test]
+fn opencodex_child_link_changes_finish_once_admitted_and_its_op_is_known() {
+    let body = |request: Value| PeerRpcBody::OpencodexChildLink {
+        request: serde_json::from_value(request).unwrap(),
+    };
+    assert!(super::rpc::is_mutating_peer_rpc(&body(json!({
+        "action": "attach", "linkId": "lnk_00000000000000ab", "apiKeyId": "key_1",
+        "key": "ocx_data_0123456789abcdef0123456789abcdef01234567",
+        "tunnelPort": 19200, "homeListenerPort": 4510
+    }))));
+    assert!(super::rpc::is_mutating_peer_rpc(&body(
+        json!({"action": "detach", "linkId": "lnk_00000000000000ab"})
+    )));
+    assert!(!super::rpc::is_mutating_peer_rpc(&body(
+        json!({"action": "status"})
+    )));
+    assert!(super::rpc::KNOWN_PEER_RPC_OPS.contains(&"opencodex_child_link"));
+}

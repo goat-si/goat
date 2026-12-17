@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 // The cache shared with another transport in this process (the phone's Rust Pen transport, through the native
@@ -159,7 +160,7 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 		c.persistLater(change)
 		if current && has && e.Key == key {
 			for _, a := range e.Addrs {
-				if bare, ok := strings.CutPrefix(a, "ws://"); ok {
+				if bare, ok := phoneoracle.SharedDirect(a); ok {
 					out.Direct = append(out.Direct, bare)
 				}
 			}
@@ -322,17 +323,7 @@ func (c *DirectAddrCache) ObserveDialResultFenced(epoch int64, token string, id 
 // canonicalLines parses newline-separated direct candidates into the cache's canonical form, dropping undialable
 // ones and duplicates and keeping at most maxDirectCandidates.
 func canonicalLines(raw string) []string {
-	var out []string
-	for _, line := range parseLines(raw) {
-		canon, err := parseDirectCandidate(line)
-		if err != nil || slices.Contains(out, canon) {
-			continue
-		}
-		if out = append(out, canon); len(out) == maxDirectCandidates {
-			break
-		}
-	}
-	return out
+	return phoneoracle.CanonicalDirectLines(raw, allowLoopbackDirect.Load())
 }
 
 func rangeContainsAny(have, want []string) bool {

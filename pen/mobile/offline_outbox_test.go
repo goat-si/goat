@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 const (
@@ -86,7 +87,7 @@ func grantedOutbox(t *testing.T, depth, payload int) *OfflineOutbox {
 func resignDownlink(t *testing.T, o *OfflineOutbox, env []byte) []byte {
 	t.Helper()
 	body := append([]byte(nil), env[:len(env)-ed25519.SignatureSize]...)
-	msg := append([]byte(offlineSigPrefix), o.RecipientPublicKey()...)
+	msg := append([]byte(phoneoracle.OfflineSigPrefix), o.RecipientPublicKey()...)
 	msg = append(msg, body...)
 	return append(body, ed25519.Sign(offSeed(9), msg)...)
 }
@@ -169,17 +170,17 @@ func TestOfflineApprovalIsBoundAndSignedForTheHost(t *testing.T) {
 		t.Fatalf("lease: %v", err)
 	}
 	env := l.Envelope(0)
-	h, at, err := decodeOfflineHeader(env)
+	h, at, err := phoneoracle.DecodeOfflineHeader(env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := offlineHeader{kind: OfflineKindApproval, seq: 1, issuedMs: uint64(offT0 + 10), expiresMs: uint64(offT0 + 10 + offHour), epoch: 1, deviceID: "phone-a", hostID: "host-1", requestID: "req-1"}
+	want := phoneoracle.OfflineHeader{Kind: OfflineKindApproval, Seq: 1, IssuedMs: uint64(offT0 + 10), ExpiresMs: uint64(offT0 + 10 + offHour), Epoch: 1, DeviceID: "phone-a", HostID: "host-1", RequestID: "req-1"}
 	if h != want {
 		t.Fatalf("header %+v", h)
 	}
 	body, sig := env[:len(env)-ed25519.SignatureSize], env[len(env)-ed25519.SignatureSize:]
 	if !bytes.Equal(env[at:at+ed25519.PublicKeySize], offPhoneIdentity().id.SignPub) ||
-		!ed25519.Verify(offPhoneIdentity().id.SignPub, append([]byte(offlineSigPrefix), body...), sig) {
+		!ed25519.Verify(offPhoneIdentity().id.SignPub, append([]byte(phoneoracle.OfflineSigPrefix), body...), sig) {
 		t.Fatal("approval is not signed by the phone")
 	}
 	if bytes.Contains(env, []byte("accept")) {

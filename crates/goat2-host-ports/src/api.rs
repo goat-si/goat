@@ -945,6 +945,11 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         self.handle_peer_rpc(peer, request).await
     }
+    /// This machine's OpenCodex Child link supervisor (`opencodex_child_link`, [crate::opencodex_child_link]); None
+    /// when this host does not serve it.
+    fn opencodex_child_link(&self) -> Option<crate::opencodex_child_link::Handle> {
+        None
+    }
     /// List Git refs on a remote peer machine (`list_refs` with `machine`).
     async fn remote_list_refs(
         &self,

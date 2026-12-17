@@ -464,6 +464,7 @@ impl EngineSession for PiSession {
             return Err(EngineError::Transport("expired Pi UI request".into()));
         }
         let method = request.method.clone();
+        let permission = request.permission;
         let approval_key = request.approval_key.clone();
         let route = request.route.clone();
         let mut body = json!({"type":"extension_ui_response","id":key});
@@ -473,6 +474,16 @@ impl EngineSession for PiSession {
                     body["confirmed"] = json!(true)
                 }
                 RequestOutcome::Decline => body["confirmed"] = json!(false),
+                _ => body["cancelled"] = json!(true),
+            }
+        } else if permission {
+            // mhc's "Allow always" is stored on disk for the project, so a session-only approval
+            // answers "Allow once" and GOAT remembers it below.
+            match answer.outcome {
+                RequestOutcome::Accept | RequestOutcome::AcceptForSession => {
+                    body["value"] = json!(MHC_ALLOW_ONCE)
+                }
+                RequestOutcome::Decline => body["value"] = json!(MHC_DENY),
                 _ => body["cancelled"] = json!(true),
             }
         } else if let Some(value) = answer.text.or_else(|| {
@@ -523,7 +534,7 @@ impl EngineSession for PiSession {
             shared.custom.total += 1;
         }
         shared.requests.remove(key);
-        if method == "confirm"
+        if (method == "confirm" || permission)
             && matches!(answer.outcome, RequestOutcome::AcceptForSession)
             && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
         {

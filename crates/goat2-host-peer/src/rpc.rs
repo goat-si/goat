@@ -122,6 +122,16 @@ pub fn remote_app_off_socket() -> SurfaceResult {
     )
 }
 
+/// `opencodex_child_link` off `/mesh/rpc`: no Pen session proved the caller's key, so it is refused whoever asks.
+pub fn child_link_off_socket() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "not_pen_member",
+        "Only a bound Pen member of this machine, asking over its own Pen session, may link it to OpenCodex",
+        false,
+    )
+}
+
 impl PeerRpcBody {
     /// An agent-origin operation that changes something on the receiving machine (starts, sends
     /// to, stops or interrupts a thread, answers a decision, delivers a report). From the Pool's
@@ -192,6 +202,7 @@ impl PeerRpcBody {
             | Self::UiPatchProviderInstance { .. }
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
+            | Self::OpencodexChildLink { .. }
             | Self::FleetUpdateReport { .. }
             | Self::MachineDrain { .. }
             | Self::MachineDecommission { .. }

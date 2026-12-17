@@ -383,6 +383,8 @@ pub struct FleetUpdater {
     apply_flight: tokio::sync::Mutex<()>,
     /// One fenced Child sync at a time on this machine; a second request meanwhile is deferred as busy.
     child_flight: Arc<tokio::sync::Mutex<()>>,
+    /// This machine's OpenCodex Child link over Pen 2 (`opencodex_child_link`); shares [Self::child_flight].
+    child_link: Arc<super::opencodex_child_link::ChildLinkSupervisor>,
     /// `<dataDir>/fleet-rollout.json` (#4768): Child servers to update once this Hub is back.
     rollout: std::sync::OnceLock<std::path::PathBuf>,
 }
@@ -398,6 +400,7 @@ impl FleetUpdater {
     #[must_use]
     pub fn with_config(backend: Arc<dyn FleetBackend>, config: FleetUpdaterConfig) -> Self {
         let probe_semaphore = Arc::new(Semaphore::new(config.effective_max_concurrency()));
+        let child_flight = Arc::new(tokio::sync::Mutex::new(()));
         Self {
             backend,
             config,
@@ -411,9 +414,19 @@ impl FleetUpdater {
             activity: std::sync::OnceLock::new(),
             sync_flight: tokio::sync::Mutex::new(()),
             apply_flight: tokio::sync::Mutex::new(()),
-            child_flight: Arc::new(tokio::sync::Mutex::new(())),
+            child_link: Arc::new(super::opencodex_child_link::ChildLinkSupervisor::new(
+                super::opencodex_child_link::ChildLinkConfig::default(),
+                Arc::clone(&child_flight),
+            )),
+            child_flight,
             rollout: std::sync::OnceLock::new(),
         }
+    }
+
+    /// This machine's OpenCodex Child link supervisor (peer RPC `opencodex_child_link`).
+    #[must_use]
+    pub fn child_link(&self) -> &Arc<super::opencodex_child_link::ChildLinkSupervisor> {
+        &self.child_link
     }
 
     /// Lets `opencodex_sync` ask Children over Pen for a fenced sync (P1-03.1). The first call wins.
@@ -423,6 +436,7 @@ impl FleetUpdater {
 
     /// Lets the Update dialog's applies wait for idle machines (#4750). The first call wins.
     pub fn set_activity_reader(&self, reader: Arc<dyn ActivityReader>) {
+        self.child_link.set_activity(Arc::clone(&reader));
         let _ = self.activity.set(reader);
     }
 

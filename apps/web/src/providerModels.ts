@@ -23,6 +23,7 @@ const RUNTIME_MODEL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
   "cursorCloud",
   "pi",
   "omo",
+  "mhc",
   "acpRegistry",
   "fx",
   "grok",
@@ -44,6 +45,7 @@ export function isRuntimeModelDefaultAlias(
     case "acpRegistry":
     case "pi":
     case "omo":
+    case "mhc":
     case "fx":
     case "muse":
       return model === "default";

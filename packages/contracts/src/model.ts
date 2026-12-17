@@ -181,6 +181,8 @@ export const DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER: Partial<
   [OPENCODE_DRIVER_KIND]: "opencode/big-pickle",
   // OmO's text generation keeps the model OmO is configured with.
   [ProviderDriverKind.make("omo")]: "default",
+  // mhc, like OmO, keeps the model it is configured with.
+  [ProviderDriverKind.make("mhc")]: "default",
 };
 
 export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<

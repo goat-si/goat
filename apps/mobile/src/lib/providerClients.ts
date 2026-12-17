@@ -2,7 +2,7 @@ import { isProviderDriverKind } from "@goat2/contracts";
 import {
   acpRegistryClient, makeProviderClientRegistry, cursorClient, cursorCloudClient,
   devinCloudClient, claudeCloudClient, fxClient, grokClient, museClient,
-  openCodeClient, piClient, omoClient, type ProviderClientMeta,
+  openCodeClient, piClient, omoClient, mhcClient, type ProviderClientMeta,
 } from "@goat2/client/provider-meta";
 
 const providerClients = makeProviderClientRegistry<ProviderClientMeta>([
@@ -15,6 +15,7 @@ const providerClients = makeProviderClientRegistry<ProviderClientMeta>([
   openCodeClient,
   piClient,
   omoClient,
+  mhcClient,
   acpRegistryClient,
   devinCloudClient,
 ]);

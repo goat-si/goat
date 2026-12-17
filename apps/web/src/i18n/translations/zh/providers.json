@@ -235,6 +235,7 @@
   "providers.driver.cursor.blurb": "Cursor 的智能体。使用你的 Cursor 账户。",
   "providers.driver.fx.blurb": "在你的终端环境中运行。",
   "providers.driver.grok.blurb": "xAI 的编程智能体。使用你的 Grok 登录。",
+  "providers.driver.mhc.blurb": "运行 mhc，一个与 OmO 共享设置的原生编程智能体。",
   "providers.driver.muse.blurb": "Meta 的编程智能体。测试版。",
   "providers.driver.omo.blurb": "在 Pi 上运行，并带有一组辅助智能体。",
   "providers.driver.opencode.blurb": "开源智能体，可运行来自多个提供方的模型。",

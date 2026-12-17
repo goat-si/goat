@@ -30,6 +30,8 @@ pub const TEXT_GENERATION_MODEL_BY_DRIVER: &[(&str, &str)] = &[
     ("cursor", "composer-2"),
     // OmO's text generation keeps the model OmO is configured with.
     ("omo", CONFIGURED_MODEL),
+    // mhc, like OmO, keeps the model it is configured with.
+    ("mhc", CONFIGURED_MODEL),
     ("opencode", "opencode/big-pickle"),
 ];
 

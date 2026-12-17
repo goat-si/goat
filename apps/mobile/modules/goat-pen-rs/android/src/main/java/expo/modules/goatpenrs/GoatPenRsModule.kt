@@ -19,6 +19,7 @@ internal val GOAT_PEN_RS_CORE_EVENTS = listOf(
   "onCoreError",
   "onPenSocketOpen",
   "onPenSocketMessage",
+  "onPenSocketMessages",
   "onPenSocketBinary",
   "onPenSocketClose",
 )
@@ -321,4 +322,3 @@ class GoatPenRsModule : Module() {
     }
   }
 }
-

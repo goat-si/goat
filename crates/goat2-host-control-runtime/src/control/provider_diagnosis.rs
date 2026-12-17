@@ -254,6 +254,7 @@ fn project_addable_drivers(
                 "muse" => "Muse Code",
                 "pi" => "Pi",
                 "omo" => "OmO",
+                "mhc" => "mhc",
                 "fx" => "fx",
                 _ => &driver,
             };
@@ -268,7 +269,7 @@ fn project_addable_drivers(
                     .any(|e| e.setup.as_ref().is_some_and(|s| s.can_authenticate));
             let kind = match driver.as_str() {
                 "codex" | "cursor" | "antigravity" => "browser",
-                "claudeAgent" | "omo" => "terminal",
+                "claudeAgent" | "omo" | "mhc" => "terminal",
                 "acpRegistry" => "agent",
                 "grok" => "credentials",
                 "opencode" => "command",

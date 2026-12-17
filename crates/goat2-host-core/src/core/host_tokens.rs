@@ -26,6 +26,7 @@ impl Host {
                             | "opencode2"
                             | "pi"
                             | "omo"
+                            | "mhc"
                             | "muse"
                             | "antigravity"
                             | "acpRegistry"

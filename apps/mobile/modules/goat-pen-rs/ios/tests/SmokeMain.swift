@@ -151,6 +151,7 @@ struct SmokeMain {
     try conversationCache()
     try boardSmoke()
     try feedReducerConformance()
+    try wave2BatcherAndFleetSmoke()
     print("smoke: ok")
   }
 

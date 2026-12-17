@@ -16,14 +16,9 @@ package mobile
 // tombstone, after which every call fails closed.
 
 import (
-	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/hkdf"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -33,44 +28,37 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"unicode/utf8"
+
+	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 const (
 	// OfflineKindMessage is a host-to-phone message.
-	OfflineKindMessage = 1
+	OfflineKindMessage = phoneoracle.OfflineKindMessage
 	// OfflineKindUplinkKeyGrant carries epoch(4) | uplink key(32) from the host.
-	OfflineKindUplinkKeyGrant = 2
+	OfflineKindUplinkKeyGrant = phoneoracle.OfflineKindUplinkKeyGrant
 	// OfflineKindApproval is a phone-to-host approval.
-	OfflineKindApproval = 3
+	OfflineKindApproval = phoneoracle.OfflineKindApproval
 	// OfflineMaxQueueEntries caps the outbox.
 	OfflineMaxQueueEntries = 256
 	// OfflineMaxPayload caps one plaintext payload.
-	OfflineMaxPayload = 64 << 10
+	OfflineMaxPayload = phoneoracle.OfflineMaxPayload
 	// OfflineMaxTTLMs is the longest lifetime an envelope may claim (7 days).
-	OfflineMaxTTLMs int64 = 7 * 24 * 60 * 60 * 1000
+	OfflineMaxTTLMs = phoneoracle.OfflineMaxTTLMs
 
-	offlineEnvelopeVersion byte = 3
-	offlineMaxIDLen             = 128
-	offlineFixedHeaderLen       = 1 + 1 + 8 + 8 + 8 + 4
-	offlineUplinkSaltLen        = 32
-	offlineUplinkKeyLen         = 32
-	offlineAADPrefix            = "goat-offline-trust-v3-aad\x00"
-	offlineSigPrefix            = "goat-offline-trust-v3-sig\x00"
-	offlineDownlinkInfo         = "goat-offline-trust-v3/downlink"
-	offlineUplinkInfo           = "goat-offline-trust-v3/uplink"
-	offlineStateAAD             = "goat-offline-outbox-state-v1"
-	offlineStateVersion         = 1
-	offlineMaxSeenDown          = 4096
+	offlineStateAAD     = "goat-offline-outbox-state-v1"
+	offlineStateVersion = 1
+	offlineMaxSeenDown  = 4096
 )
 
 var (
 	// ErrOfflineEnvelopeInvalid is a malformed or out-of-range envelope or argument.
-	ErrOfflineEnvelopeInvalid = errors.New("mobile: invalid offline envelope")
+	ErrOfflineEnvelopeInvalid = phoneoracle.ErrOfflineEnvelopeInvalid
 	// ErrOfflineUntrusted is a signer other than the pinned one, or a signature that does not verify.
-	ErrOfflineUntrusted = errors.New("mobile: untrusted offline envelope signer")
+	ErrOfflineUntrusted = phoneoracle.ErrOfflineUntrusted
 	// ErrOfflineTampered is an envelope that failed authenticated decryption.
-	ErrOfflineTampered = errors.New("mobile: offline envelope failed authenticated decryption")
+	ErrOfflineTampered = phoneoracle.ErrOfflineTampered
 	// ErrOfflineMisaddressed is an envelope for another device or host.
 	ErrOfflineMisaddressed = errors.New("mobile: offline envelope addressed to another device or host")
 	// ErrOfflineExpired is an expired envelope.
@@ -80,7 +68,7 @@ var (
 	// ErrOfflineQueueFull is a full outbox.
 	ErrOfflineQueueFull = errors.New("mobile: offline outbox is full")
 	// ErrOfflinePayloadTooLarge is a payload over the outbox cap.
-	ErrOfflinePayloadTooLarge = errors.New("mobile: offline payload too large")
+	ErrOfflinePayloadTooLarge = phoneoracle.ErrOfflinePayloadTooLarge
 	// ErrOfflineAlreadyAnswered is a second answer for a request (first reply wins).
 	ErrOfflineAlreadyAnswered = errors.New("mobile: offline request already answered")
 	// ErrOfflineRevoked is any call after Revoke.
@@ -94,207 +82,6 @@ var (
 	// ErrOfflineUnknownLease is an ack for a lease that no longer holds.
 	ErrOfflineUnknownLease = errors.New("mobile: unknown or expired offline lease")
 )
-
-type offlineHeader struct {
-	kind      byte
-	seq       uint64
-	issuedMs  uint64
-	expiresMs uint64
-	epoch     uint32
-	deviceID  string
-	hostID    string
-	requestID string
-}
-
-func validOfflineID(id string) bool {
-	return id != "" && len(id) <= offlineMaxIDLen && utf8.ValidString(id)
-}
-
-func (h offlineHeader) validate() error {
-	if h.kind < OfflineKindMessage || h.kind > OfflineKindApproval {
-		return fmt.Errorf("%w: unknown kind", ErrOfflineEnvelopeInvalid)
-	}
-	if !validOfflineID(h.deviceID) || !validOfflineID(h.hostID) || !validOfflineID(h.requestID) {
-		return fmt.Errorf("%w: id is empty or too long", ErrOfflineEnvelopeInvalid)
-	}
-	if h.seq == 0 {
-		return fmt.Errorf("%w: sequence starts at 1", ErrOfflineEnvelopeInvalid)
-	}
-	if h.expiresMs <= h.issuedMs || h.expiresMs-h.issuedMs > uint64(OfflineMaxTTLMs) {
-		return fmt.Errorf("%w: expiry outside the allowed window", ErrOfflineEnvelopeInvalid)
-	}
-	return nil
-}
-
-func (h offlineHeader) encode() ([]byte, error) {
-	if err := h.validate(); err != nil {
-		return nil, err
-	}
-	out := make([]byte, 0, offlineFixedHeaderLen+6+len(h.deviceID)+len(h.hostID)+len(h.requestID))
-	out = append(out, offlineEnvelopeVersion, h.kind)
-	out = binary.BigEndian.AppendUint64(out, h.seq)
-	out = binary.BigEndian.AppendUint64(out, h.issuedMs)
-	out = binary.BigEndian.AppendUint64(out, h.expiresMs)
-	out = binary.BigEndian.AppendUint32(out, h.epoch)
-	for _, id := range []string{h.deviceID, h.hostID, h.requestID} {
-		out = binary.BigEndian.AppendUint16(out, uint16(len(id)))
-		out = append(out, id...)
-	}
-	return out, nil
-}
-
-func decodeOfflineHeader(b []byte) (offlineHeader, int, error) {
-	var h offlineHeader
-	if len(b) < offlineFixedHeaderLen {
-		return h, 0, fmt.Errorf("%w: truncated header", ErrOfflineEnvelopeInvalid)
-	}
-	if b[0] != offlineEnvelopeVersion {
-		return h, 0, fmt.Errorf("%w: unsupported version", ErrOfflineEnvelopeInvalid)
-	}
-	h.kind = b[1]
-	h.seq = binary.BigEndian.Uint64(b[2:])
-	h.issuedMs = binary.BigEndian.Uint64(b[10:])
-	h.expiresMs = binary.BigEndian.Uint64(b[18:])
-	h.epoch = binary.BigEndian.Uint32(b[26:])
-	at := offlineFixedHeaderLen
-	ids := make([]string, 0, 3)
-	for range 3 {
-		if len(b) < at+2 {
-			return h, 0, fmt.Errorf("%w: truncated header", ErrOfflineEnvelopeInvalid)
-		}
-		n := int(binary.BigEndian.Uint16(b[at:]))
-		at += 2
-		if n > offlineMaxIDLen || len(b) < at+n {
-			return h, 0, fmt.Errorf("%w: truncated or oversized id", ErrOfflineEnvelopeInvalid)
-		}
-		ids = append(ids, string(b[at:at+n]))
-		at += n
-	}
-	h.deviceID, h.hostID, h.requestID = ids[0], ids[1], ids[2]
-	if err := h.validate(); err != nil {
-		return h, 0, err
-	}
-	return h, at, nil
-}
-
-func offlineAAD(header, signerPub []byte, extra ...[]byte) []byte {
-	aad := make([]byte, 0, len(offlineAADPrefix)+len(header)+len(signerPub)+2*p256UncompressedLen)
-	aad = append(aad, offlineAADPrefix...)
-	aad = append(aad, header...)
-	aad = append(aad, signerPub...)
-	for _, e := range extra {
-		aad = append(aad, e...)
-	}
-	return aad
-}
-
-func offlineGCM(key []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	return cipher.NewGCM(block)
-}
-
-// sealOfflineUplink builds a phone-to-host approval envelope.
-func sealOfflineUplink(signer *Identity, uplinkKey []byte, h offlineHeader, plaintext []byte) ([]byte, error) {
-	if signer == nil || signer.id == nil || len(signer.id.SignPriv) != ed25519.PrivateKeySize {
-		return nil, errors.New("mobile: signer identity is required")
-	}
-	if h.kind != OfflineKindApproval {
-		return nil, fmt.Errorf("%w: not an uplink kind", ErrOfflineEnvelopeInvalid)
-	}
-	if len(plaintext) > OfflineMaxPayload {
-		return nil, ErrOfflinePayloadTooLarge
-	}
-	hdr, err := h.encode()
-	if err != nil {
-		return nil, err
-	}
-	salt := make([]byte, offlineUplinkSaltLen)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, err
-	}
-	key, err := hkdf.Key(sha256.New, uplinkKey, salt, offlineUplinkInfo, 32)
-	if err != nil {
-		return nil, err
-	}
-	defer zeroBytes(key)
-	gcm, err := offlineGCM(key)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	signerPub := []byte(signer.id.SignPub)
-	out := make([]byte, 0, len(hdr)+ed25519.PublicKeySize+offlineUplinkSaltLen+len(nonce)+len(plaintext)+sleepGCMTagLen+ed25519.SignatureSize)
-	out = append(out, hdr...)
-	out = append(out, signerPub...)
-	out = append(out, salt...)
-	out = append(out, nonce...)
-	out = gcm.Seal(out, nonce, plaintext, offlineAAD(hdr, signerPub))
-	msg := append([]byte(offlineSigPrefix), out...)
-	return append(out, ed25519.Sign(signer.id.SignPriv, msg)...), nil
-}
-
-// openOfflineDownlink verifies (host signature first) and decrypts a host-to-phone envelope.
-func openOfflineDownlink(recip *ecdh.PrivateKey, hostSignPub, envelope []byte) (offlineHeader, []byte, error) {
-	h, at, err := decodeOfflineHeader(envelope)
-	if err != nil {
-		return h, nil, err
-	}
-	if h.kind != OfflineKindMessage && h.kind != OfflineKindUplinkKeyGrant {
-		return h, nil, fmt.Errorf("%w: not a downlink kind", ErrOfflineEnvelopeInvalid)
-	}
-	if len(envelope) < at+ed25519.PublicKeySize+p256UncompressedLen+sleepGCMNonceLen+sleepGCMTagLen+ed25519.SignatureSize {
-		return h, nil, fmt.Errorf("%w: truncated envelope", ErrOfflineEnvelopeInvalid)
-	}
-	signerPub := envelope[at : at+ed25519.PublicKeySize]
-	if !bytes.Equal(signerPub, hostSignPub) {
-		return h, nil, ErrOfflineUntrusted
-	}
-	recipPub := recip.PublicKey().Bytes()
-	body, sig := envelope[:len(envelope)-ed25519.SignatureSize], envelope[len(envelope)-ed25519.SignatureSize:]
-	msg := make([]byte, 0, len(offlineSigPrefix)+len(recipPub)+len(body))
-	msg = append(msg, offlineSigPrefix...)
-	msg = append(msg, recipPub...)
-	msg = append(msg, body...)
-	if !ed25519.Verify(ed25519.PublicKey(hostSignPub), msg, sig) {
-		return h, nil, ErrOfflineUntrusted
-	}
-	ephPub := body[at+ed25519.PublicKeySize : at+ed25519.PublicKeySize+p256UncompressedLen]
-	sealed := body[at+ed25519.PublicKeySize+p256UncompressedLen:]
-	eph, err := ecdh.P256().NewPublicKey(ephPub)
-	if err != nil {
-		return h, nil, fmt.Errorf("%w: bad ephemeral key", ErrOfflineEnvelopeInvalid)
-	}
-	shared, err := recip.ECDH(eph)
-	if err != nil {
-		return h, nil, ErrOfflineTampered
-	}
-	defer zeroBytes(shared)
-	salt := append(append([]byte(nil), ephPub...), recipPub...)
-	key, err := hkdf.Key(sha256.New, shared, salt, offlineDownlinkInfo, 32)
-	if err != nil {
-		return h, nil, err
-	}
-	defer zeroBytes(key)
-	gcm, err := offlineGCM(key)
-	if err != nil {
-		return h, nil, err
-	}
-	pt, err := gcm.Open(nil, sealed[:sleepGCMNonceLen], sealed[sleepGCMNonceLen:], offlineAAD(body[:at], signerPub, ephPub, recipPub))
-	if err != nil {
-		return h, nil, ErrOfflineTampered
-	}
-	if len(pt) > OfflineMaxPayload {
-		zeroBytes(pt)
-		return h, nil, ErrOfflinePayloadTooLarge
-	}
-	return h, pt, nil
-}
 
 type offlineEntry struct {
 	Seq          int64  `json:"seq"`
@@ -346,7 +133,7 @@ func clampOfflineLimits(maxDepth, maxPayload int) (int, int) {
 // scalar (the host seals downlink envelopes to its public key), hostSignPub the host's pinned
 // Ed25519 key, signer this phone's identity (its Ed25519 key signs approvals).
 func NewOfflineOutbox(deviceID, hostNodeID string, recipientPriv []byte, signer *Identity, hostSignPub []byte, maxDepth, maxPayload int) (*OfflineOutbox, error) {
-	if !validOfflineID(deviceID) || !validOfflineID(hostNodeID) {
+	if !phoneoracle.ValidOfflineID(deviceID) || !phoneoracle.ValidOfflineID(hostNodeID) {
 		return nil, fmt.Errorf("%w: device or host id", ErrOfflineEnvelopeInvalid)
 	}
 	if signer == nil || signer.id == nil || len(signer.id.SignPriv) != ed25519.PrivateKeySize {
@@ -449,37 +236,37 @@ func (o *OfflineOutbox) OpenDownlink(envelope []byte, nowMs int64) (*OfflineDown
 	if err := o.activeLocked(); err != nil {
 		return nil, err
 	}
-	h, pt, err := openOfflineDownlink(o.recip, o.st.HostSignPub, envelope)
+	h, pt, err := phoneoracle.OpenOfflineDownlink(o.recip, o.st.HostSignPub, envelope)
 	if err != nil {
 		return nil, err
 	}
-	if h.deviceID != o.st.DeviceID || h.hostID != o.st.HostNodeID {
+	if h.DeviceID != o.st.DeviceID || h.HostID != o.st.HostNodeID {
 		zeroBytes(pt)
 		return nil, ErrOfflineMisaddressed
 	}
-	if nowMs < 0 || h.expiresMs <= uint64(nowMs) {
+	if nowMs < 0 || h.ExpiresMs <= uint64(nowMs) {
 		zeroBytes(pt)
 		return nil, ErrOfflineExpired
 	}
-	if o.seenDownLocked(h.seq) {
+	if o.seenDownLocked(h.Seq) {
 		zeroBytes(pt)
 		return nil, ErrOfflineReplay
 	}
-	d := &OfflineDownlink{kind: int(h.kind), requestID: h.requestID, seq: int64(h.seq)}
-	if h.kind == OfflineKindUplinkKeyGrant {
+	d := &OfflineDownlink{kind: int(h.Kind), requestID: h.RequestID, seq: int64(h.Seq)}
+	if h.Kind == OfflineKindUplinkKeyGrant {
 		defer zeroBytes(pt)
-		if len(pt) != 4+offlineUplinkKeyLen || binary.BigEndian.Uint32(pt) != h.epoch {
+		if len(pt) != 4+phoneoracle.OfflineUplinkKeyLen || binary.BigEndian.Uint32(pt) != h.Epoch {
 			return nil, fmt.Errorf("%w: bad key grant", ErrOfflineEnvelopeInvalid)
 		}
-		if h.epoch <= o.st.UplinkEpoch {
+		if h.Epoch <= o.st.UplinkEpoch {
 			return nil, ErrOfflineStaleKey
 		}
 		zeroBytes(o.st.UplinkKey)
 		o.st.UplinkKey = append([]byte(nil), pt[4:]...)
-		o.st.UplinkEpoch = h.epoch
+		o.st.UplinkEpoch = h.Epoch
 		// approvals sealed under the old key would be refused by the host: drop them
-		o.st.Entries = slicesDeleteFunc(o.st.Entries, func(e offlineEntry) bool { return e.Epoch != h.epoch })
-		o.recordDownLocked(h.seq)
+		o.st.Entries = slicesDeleteFunc(o.st.Entries, func(e offlineEntry) bool { return e.Epoch != h.Epoch })
+		o.recordDownLocked(h.Seq)
 	} else {
 		d.payload = pt
 	}
@@ -532,13 +319,13 @@ func (o *OfflineOutbox) EnqueueApproval(requestID string, payload []byte, ttlMs,
 	if err := o.activeLocked(); err != nil {
 		return 0, err
 	}
-	if !validOfflineID(requestID) || ttlMs <= 0 || ttlMs > OfflineMaxTTLMs || nowMs < 0 {
+	if !phoneoracle.ValidOfflineID(requestID) || ttlMs <= 0 || ttlMs > OfflineMaxTTLMs || nowMs < 0 {
 		return 0, fmt.Errorf("%w: request id, ttl or time", ErrOfflineEnvelopeInvalid)
 	}
 	if len(payload) > o.st.MaxPayload {
 		return 0, ErrOfflinePayloadTooLarge
 	}
-	if len(o.st.UplinkKey) != offlineUplinkKeyLen {
+	if len(o.st.UplinkKey) != phoneoracle.OfflineUplinkKeyLen {
 		return 0, ErrOfflineNoUplinkKey
 	}
 	o.purgeLocked(nowMs)
@@ -549,9 +336,13 @@ func (o *OfflineOutbox) EnqueueApproval(requestID string, payload []byte, ttlMs,
 		return 0, ErrOfflineQueueFull
 	}
 	seq := o.st.NextSeq
-	env, err := sealOfflineUplink(o.signer, o.st.UplinkKey, offlineHeader{
-		kind: OfflineKindApproval, seq: uint64(seq), issuedMs: uint64(nowMs), expiresMs: uint64(nowMs + ttlMs),
-		epoch: o.st.UplinkEpoch, deviceID: o.st.DeviceID, hostID: o.st.HostNodeID, requestID: requestID,
+	var signer *ident.Identity
+	if o.signer != nil {
+		signer = o.signer.id
+	}
+	env, err := phoneoracle.SealOfflineUplink(signer, o.st.UplinkKey, phoneoracle.OfflineHeader{
+		Kind: OfflineKindApproval, Seq: uint64(seq), IssuedMs: uint64(nowMs), ExpiresMs: uint64(nowMs + ttlMs),
+		Epoch: o.st.UplinkEpoch, DeviceID: o.st.DeviceID, HostID: o.st.HostNodeID, RequestID: requestID,
 	}, payload)
 	if err != nil {
 		return 0, err
@@ -740,7 +531,7 @@ func (o *OfflineOutbox) ExportSealedState(dek []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer zeroBytes(plain)
-	gcm, err := offlineGCM(dek)
+	gcm, err := phoneoracle.OfflineGCM(dek)
 	if err != nil {
 		return nil, err
 	}
@@ -757,7 +548,7 @@ func RestoreOfflineOutbox(sealed, dek []byte, signer *Identity) (*OfflineOutbox,
 	if len(dek) != 32 {
 		return nil, ErrSealedKeyLost
 	}
-	gcm, err := offlineGCM(dek)
+	gcm, err := phoneoracle.OfflineGCM(dek)
 	if err != nil {
 		return nil, ErrSealedKeyLost
 	}

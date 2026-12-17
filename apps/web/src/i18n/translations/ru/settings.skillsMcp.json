@@ -102,6 +102,7 @@
   "settings.skillsMcp.sdk.agentSdk": "Agent SDK",
   "settings.skillsMcp.sdk.codex": "Codex",
   "settings.skillsMcp.sdk.cursor": "Cursor",
+  "settings.skillsMcp.sdk.mhc": "mhc",
   "settings.skillsMcp.sdk.muse": "Muse",
   "settings.skillsMcp.sdk.omo": "OMO",
   "settings.skillsMcp.sdk.opencode": "OpenCode",

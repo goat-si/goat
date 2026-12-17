@@ -56,6 +56,16 @@ class GoatPenTransportBridge(
   private val lock = Any()
   private var manager: PenTransportManager? = null
   private var destroyed = false
+  private val pipeline = GoatPenFramePipeline { socketId, generation, frames ->
+    emit(
+      "onPenSocketMessages",
+      mapOf(
+        "socketId" to socketId,
+        "generation" to generation.toDouble(),
+        "frames" to frames,
+      ),
+    )
+  }
 
   private fun ensureManager(): PenTransportManager = synchronized(lock) {
     if (destroyed) throw PenTransportException.ShutDown()
@@ -126,6 +136,7 @@ class GoatPenTransportBridge(
 
   fun stats(): Map<String, Any>? {
     val stats = existingManager()?.stats() ?: return null
+    val batcher = pipeline.stats()
     return mapOf(
       "activeSockets" to stats.activeSockets.toDouble(),
       "pendingOpens" to stats.pendingOpens.toDouble(),
@@ -140,16 +151,20 @@ class GoatPenTransportBridge(
       "hintStoreUnowned" to !stats.directHintCache,
       "runtimeStarted" to stats.runtimeStarted,
       "shutdown" to stats.shutdown,
+      "batcherFramesIn" to (batcher["framesIn"] ?: 0.0),
+      "batcherBatchesOut" to (batcher["batchesOut"] ?: 0.0),
+      "fleetFramesSuppressed" to (batcher["fleetFramesSuppressed"] ?: 0.0),
     )
   }
 
-  /** Releases the manager outside [lock] so terminal [onClose] callbacks never deadlock. */
+  /** Releases the manager outside [lock] so terminal [onClose] callbacks complete before [pipeline.destroy]. */
   fun destroy() {
     val mgr = synchronized(lock) {
       destroyed = true
       manager.also { manager = null }
     }
     mgr?.shutdown()
+    pipeline.destroy()
   }
 
   private fun handleOpen(socketId: String, generation: ULong, path: PenPathKind) {
@@ -175,18 +190,12 @@ class GoatPenTransportBridge(
       }
     }
     if (decision.deliverToJs) {
-      emit(
-        "onPenSocketMessage",
-        mapOf(
-          "socketId" to socketId,
-          "generation" to generation.toDouble(),
-          "data" to text,
-        ),
-      )
+      pipeline.enqueueText(socketId, generation, text)
     }
   }
 
   private fun handleBinaryFrame(socketId: String, generation: ULong, data: ByteArray) {
+    pipeline.flushSocket(socketId, generation)
     val b64 = Base64.encodeToString(data, Base64.NO_WRAP)
     emit(
       "onPenSocketBinary",
@@ -209,7 +218,9 @@ class GoatPenTransportBridge(
     )
     event.refusalReason?.let { body["refusalReason"] = it }
     event.error?.let { body["error"] = it }
-    emit("onPenSocketClose", body)
+    pipeline.finishSocket(event.socketId, event.generation) {
+      emit("onPenSocketClose", body)
+    }
   }
 
   companion object {

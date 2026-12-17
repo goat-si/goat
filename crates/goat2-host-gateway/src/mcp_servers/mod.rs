@@ -93,7 +93,7 @@ pub enum McpTransportKind {
 /// `GOAT_MCP_SERVER_SUPPORT`, `packages/contracts/src/mcpServers.ts:76-86` @ `916b5ccc1b2`).
 pub fn supported_transports_for_driver_kind(driver_kind: &str) -> &'static [McpTransportKind] {
     match driver_kind {
-        "codex" | "claudeAgent" | "cursor" | "opencode" | "muse" | "pi" | "omo" => {
+        "codex" | "claudeAgent" | "cursor" | "opencode" | "muse" | "pi" | "omo" | "mhc" => {
             &[McpTransportKind::Stdio, McpTransportKind::Http]
         }
         "grok" | "antigravity" | "acpRegistry" | "fx" => &[McpTransportKind::Stdio],
