@@ -119,12 +119,16 @@ pub fn check_view(v: &View) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Judges a merge before it is committed: `set` is left untouched; the merge runs on a copy and its view is checked.
-/// A batch that also carries a revoke is refused whole, so the caller must stop trusting its old view (fail closed).
+/// Judges a merge before it is committed: `set` is left untouched; the merge runs on a copy and the view replayed
+/// from the copy's records is checked. A batch that also carries a revoke is refused whole, so the caller must stop
+/// trusting its old view (fail closed).
+///
+/// The view is computed afresh, never taken from the set's cache: as in Go, a shared-epoch merge that only drops
+/// records (a resent record taking a share place again) replaces the kept set but leaves the cached view as it was.
 pub fn check_merge(set: &RecordSet, incoming: &[Record]) -> Result<(), Refusal> {
     let mut candidate = set.clone();
     candidate.merge(incoming);
-    check_view(candidate.view())
+    check_view(&candidate.compute_view())
 }
 
 /// The startup probe of D7a: `Ok(())` when `dir` holds no account or deletion state; otherwise the first file found.

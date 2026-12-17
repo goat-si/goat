@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use goat2_pen_proto::login::login_kid;
 use goat2_pen_proto::mesh::b64;
 use goat2_pen_proto::mesh::record::{
-    Account, LoginKey, Record, RecordFields, TYPE_ACCOUNT, TYPE_LOCK, TYPE_REVOKE,
+    self, Account, Card, LoginKey, Record, RecordFields, TYPE_ACCOUNT, TYPE_LOCK, TYPE_REVOKE,
 };
+use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_store::account_state::{check_home, check_merge, check_view};
 use goat2_pen_store::mesh_file::MeshFile;
 use goat2_pen_store::pq_marker::marker_applies;
@@ -262,6 +263,78 @@ fn a_home_is_private_to_its_owner() {
             p.display()
         );
     }
+}
+
+/// A shared-epoch founder mesh with 15 lock-on records and a later lock-off whose hash sorts last among the 16 lock
+/// records, so a resent lock takes a share place again and pushes the unlock out.
+fn locked_by_replay() -> (RecordSet, Record) {
+    let ch = ChannelTag::Release;
+    for attempt in 0..2000i64 {
+        let me =
+            goat2_pen_proto::identity::PenIdentity::from_seeds([5; 32], [6; 32]).expect("identity");
+        let card = Card::make(&me, ch, "-", "-", &b64::encode(&[1; 16]), "founder").expect("card");
+        let f = RecordFields {
+            card: Some(card),
+            ..RecordFields::default()
+        };
+        let found = record::sign_v(
+            record::EPOCH_SHARED,
+            &me,
+            ch,
+            "-",
+            "found",
+            1,
+            None,
+            1_000,
+            &f,
+        )
+        .expect("found");
+        let mut set = RecordSet::new(ch, &record::mesh_id_of(&found));
+        set.self_key = me.sign_pub_b64();
+        set.merge(std::slice::from_ref(&found));
+        let mut locks = Vec::new();
+        for k in 0..15 {
+            let on = RecordFields {
+                on: true,
+                ..RecordFields::default()
+            };
+            locks.push(set.append(&me, TYPE_LOCK, 2_000 + k, &on).expect("lock"));
+        }
+        let off = set
+            .append(&me, TYPE_LOCK, 10_000 + attempt, &RecordFields::default())
+            .expect("unlock");
+        if locks.iter().all(|l| l.sum < off.sum) {
+            let smallest = locks.iter().min_by_key(|l| l.sum).expect("locks").clone();
+            return (set, Record::new(smallest.body, smallest.sig));
+        }
+    }
+    panic!("no unlock sorted last in 2000 attempts");
+}
+
+#[test]
+fn a_replay_that_only_drops_records_is_judged_on_the_replayed_view() {
+    let (mut set, resent) = locked_by_replay();
+    assert!(!set.view().locked, "the unlock is in force");
+    // Warm cache: the set's cached view stays unlocked after the replay, as Go's does; the guard must not trust it.
+    assert!(
+        check_merge(&set, std::slice::from_ref(&resent)).is_err(),
+        "the replay re-locks the mesh"
+    );
+    let mut warm = set.clone();
+    let merged = warm.merge(std::slice::from_ref(&resent));
+    assert!(merged.added.is_empty());
+    assert!(
+        !warm.view().locked,
+        "Go keeps the cached view after a drop-only merge (kept as Go does it)"
+    );
+    assert!(
+        warm.compute_view().locked,
+        "the replayed records are locked"
+    );
+    // Cold cache: the same answer.
+    let mut cold = set.clone();
+    cold.invalidate();
+    assert!(check_merge(&cold, std::slice::from_ref(&resent)).is_err());
 }
 
 #[test]

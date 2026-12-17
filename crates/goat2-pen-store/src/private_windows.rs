@@ -125,7 +125,7 @@ fn owner_only_with(p: &Path, inherit: bool, protected: bool) -> io::Result<bool>
         if unsafe { GetSecurityDescriptorControl(d.sd, &mut control, &mut rev) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if control & (SE_DACL_PROTECTED as u16) == 0 {
+        if control & SE_DACL_PROTECTED == 0 {
             return Ok(false);
         }
     }
