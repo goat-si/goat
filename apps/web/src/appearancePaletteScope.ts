@@ -12,14 +12,17 @@ function parseOpaqueSrgb(value: string | undefined): Rgb | null {
   if (!value) return null;
   const trimmed = value.trim();
   const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed);
-  if (hex6) {
-    const h = hex6[1]!;
+  if (hex6?.[1] !== undefined) {
+    const h = hex6[1];
     return [Number.parseInt(h.slice(0, 2), 16), Number.parseInt(h.slice(2, 4), 16), Number.parseInt(h.slice(4, 6), 16)];
   }
   const hex3 = /^#([0-9a-f]{3})$/i.exec(trimmed);
-  if (hex3) {
-    const h = hex3[1]!;
-    return [Number.parseInt(h[0]! + h[0]!, 16), Number.parseInt(h[1]! + h[1]!, 16), Number.parseInt(h[2]! + h[2]!, 16)];
+  if (hex3?.[1] !== undefined) {
+    const h = hex3[1];
+    const r = h.slice(0, 1);
+    const g = h.slice(1, 2);
+    const b = h.slice(2, 3);
+    return [Number.parseInt(r + r, 16), Number.parseInt(g + g, 16), Number.parseInt(b + b, 16)];
   }
   const rgbMatch = /^rgb\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\s*\)$/i.exec(trimmed);
   if (rgbMatch) {
@@ -28,16 +31,21 @@ function parseOpaqueSrgb(value: string | undefined): Rgb | null {
   return null;
 }
 
+function linearizeSrgbChannel(byte: number): number {
+  const c = Math.min(255, Math.max(0, byte)) / 255;
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
 function srgbLuminance(rgb: Rgb): number {
-  const linear = rgb.map((byte) => {
-    const c = Math.min(255, Math.max(0, byte)) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * linear[0]! + 0.7152 * linear[1]! + 0.0722 * linear[2]!;
+  const [r, g, b] = rgb;
+  return 0.2126 * linearizeSrgbChannel(r) + 0.7152 * linearizeSrgbChannel(g) + 0.0722 * linearizeSrgbChannel(b);
 }
 
 function srgbContrast(a: Rgb, b: Rgb): number {
-  const [hi, lo] = [srgbLuminance(a), srgbLuminance(b)].sort((x, y) => y - x) as [number, number];
+  const lumA = srgbLuminance(a);
+  const lumB = srgbLuminance(b);
+  const hi = Math.max(lumA, lumB);
+  const lo = Math.min(lumA, lumB);
   return (hi + 0.05) / (lo + 0.05);
 }
 
