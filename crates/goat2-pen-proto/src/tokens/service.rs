@@ -50,14 +50,25 @@ pub fn parse_answer(line: &[u8]) -> Option<([u8; 32], [u8; 32])> {
 
 /// Computes the delivery proof, `pen/internal/daemon/services.go:440-448`.
 pub fn service_mac(key: &[u8], label: &str, parts: &[&[u8]]) -> [u8; 32] {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(label.as_bytes());
-    for part in parts {
-        mac.update(part);
+    use sha2::{Digest, Sha256};
+    // HMAC-SHA256 (RFC 2104): a key longer than the 64-byte block is hashed first, a shorter one is zero-padded.
+    let mut block = zeroize::Zeroizing::new([0u8; 64]);
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
     }
-    mac.finalize().into_bytes().into()
+    let mut inner = Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(label.as_bytes());
+    for part in parts {
+        inner.update(part);
+    }
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner);
+    outer.finalize().into()
 }
 
 /// Encodes delivery line three, `pen/internal/daemon/services.go:396-397`.

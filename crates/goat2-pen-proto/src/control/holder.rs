@@ -83,13 +83,12 @@ struct RefusalLine<'a> {
 
 /// opRefusal (clientops.go:127-134): {"t":"refused","op":...,"reason":...} with the extra members, keys sorted.
 pub fn refusal_line(op: &str, extra: &Extra, reason: &str) -> Vec<u8> {
-    super::goencode::line(&RefusalLine {
+    super::goencode::json_line(&RefusalLine {
         extra,
         op,
         reason,
         t: "refused",
     })
-    .expect("serializing strings and integers to memory cannot fail")
 }
 
 /// One client of a service.clients list (clientops.go:73-77).
@@ -422,7 +421,7 @@ pub fn invite_window_ok(expires_at_ms: i64, now_unix_ns: i128) -> bool {
 }
 
 fn line<T: Serialize>(value: &T) -> Vec<u8> {
-    super::goencode::line(value).expect("serializing strings and integers to memory cannot fail")
+    super::goencode::json_line(value)
 }
 
 /// {"t":"clients","gen":gen} (clientops.go:383).

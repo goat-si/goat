@@ -64,8 +64,7 @@ pub const IMPL_UNVERIFIED: &[u8] =
 pub fn error_line(message: &str) -> Vec<u8> {
     let mut error = std::collections::BTreeMap::new();
     error.insert("error", message);
-    // A map of strings cannot fail to serialize into a Vec.
-    goencode::line(&error).expect("serializing strings to memory cannot fail")
+    goencode::encoder_line(&error)
 }
 
 /// The error message of an op nobody serves: `fmt.Errorf("unknown op %q", op)` (control.go:588).

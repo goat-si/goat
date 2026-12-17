@@ -31,7 +31,7 @@ fn null_if_empty<T: Serialize, S: Serializer>(
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
-    super::goencode::line(value).expect("serializing plain data to memory cannot fail")
+    super::goencode::encoder_line(value)
 }
 
 /// RelayTraffic (pen/internal/daemon/traffic.go:31-36).
