@@ -174,7 +174,9 @@ pub fn verify_phone_admit_reply(
     })
 }
 
-/// Run one account phone admission with `opts.node_id`, bounded by `opts.timeout` (15 s when zero).
+/// Run one account phone admission with `opts.node_id`, bounded by `opts.timeout` (15 s when zero). A caller
+/// cancels by setting `canceled_flag` and then notifying `cancel` (as a socket's cancel does): the flag alone is
+/// read only before the dial and by the dial itself.
 // discipline-allow: suppression-reason the admission takes the same dial inputs as dial_session plus its request
 #[allow(clippy::too_many_arguments)]
 pub async fn account_phone_admit(

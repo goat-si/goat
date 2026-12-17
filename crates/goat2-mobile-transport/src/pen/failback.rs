@@ -536,6 +536,10 @@ fn take_move(shared: &Shared, now: Duration) -> Option<MoveJob> {
 fn take_probes(shared: &Shared, now: Duration) -> Vec<ProbeJob> {
     let mut st = lock(&shared.state);
     let mut out = Vec::new();
+    // A pause between the driver's wake and this claim: claim nothing (the driver exits on its next turn).
+    if st.paused {
+        return out;
+    }
     for (key, entry) in st.entries.iter_mut() {
         if entry.phase == Phase::Waiting && entry.due <= now {
             entry.phase = Phase::Probing;
@@ -559,9 +563,13 @@ fn apply_results(shared: &Shared, results: Vec<(ProbeJob, bool)>) {
         let Some(entry) = st.entries.get_mut(&job.key) else {
             continue;
         };
-        // A result belongs to the schedule that asked: a schedule removed and made again meanwhile, or one
-        // paused meanwhile, ignores it.
-        if entry.generation != job.generation || entry.phase != Phase::Probing || paused {
+        // A result belongs to the schedule that asked: a schedule removed and made again meanwhile ignores it,
+        // and one paused meanwhile drops it and waits to probe again after the pause.
+        if entry.generation != job.generation || entry.phase != Phase::Probing {
+            continue;
+        }
+        if paused {
+            entry.phase = Phase::Waiting;
             continue;
         }
         if ok {
