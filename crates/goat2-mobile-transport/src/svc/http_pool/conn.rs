@@ -411,3 +411,106 @@ impl Body for PooledBody {
         self.inner.size_hint()
     }
 }
+
+/// The pool's entry in an owner registry (held weakly by the registry, owned by the pool).
+pub(crate) struct PoolSweeper(pub(crate) std::sync::Weak<PoolInner>);
+
+impl OwnerSweeper for PoolSweeper {
+    /// Stops the pools of `owner`'s generations below `below`: cancels their dial's setup (a session that comes up
+    /// anyway is closed when the dial returns), fails their waiting requests and closes their idle sessions (each stays
+    /// counted until its close returns). A busy session belongs to a request, which the owner's tag cancels; it is
+    /// closed when it comes back.
+    fn sweep_owner(&self, owner: &Arc<Owner>, below: u64) -> usize {
+        let Some(pool) = self.0.upgrade() else {
+            return 0;
+        };
+        let mut st = lock(&pool.state);
+        let keys: Vec<String> = st
+            .nodes
+            .iter()
+            .filter(|(_, np)| np.owner.as_ref().is_some_and(|o| o.is_below(owner, below)))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut n = 0;
+        for key in keys {
+            let Some(np) = st.nodes.get_mut(&key) else {
+                continue;
+            };
+            if let Some(d) = &np.dialing {
+                d.cancel();
+                n += 1;
+            }
+            n += np.waiters.len();
+            fail_waiters(np, PoolError::Retired);
+            let idle = std::mem::take(&mut np.idle);
+            n += idle.len();
+            for s in idle {
+                pool.drop_locked(&key, s);
+            }
+            pool.gc_locked(&mut st, &key);
+        }
+        n
+    }
+}
+
+/// Gives `s` to the oldest waiter still waiting, as a lease; returns it when there is none. A waiter whose request was
+/// dropped (its receiver closed) is skipped, so the session is never stranded in a dead hand-over.
+pub(crate) fn hand_locked(
+    pool: &Arc<PoolInner>,
+    np: &mut NodePool,
+    key: &str,
+    s: Session,
+    reused: bool,
+) -> Option<Session> {
+    let mut lease = Lease::new(pool, key, s);
+    while let Some(w) = np.waiters.pop_front() {
+        match w.tx.send(Ok((lease, reused))) {
+            Ok(()) => return None,
+            Err(Ok((back, _))) => lease = back,
+            Err(Err(_)) => return None,
+        }
+    }
+    lease.take()
+}
+
+/// A session out of the pool for one request. Dropping it gives the slot back (the session is closed); [Lease::release]
+/// gives it back reusable.
+pub(crate) struct Lease {
+    pool: Arc<PoolInner>,
+    key: String,
+    session: Option<Session>,
+}
+
+impl Lease {
+    pub(crate) fn new(pool: &Arc<PoolInner>, key: &str, s: Session) -> Self {
+        Self {
+            pool: Arc::clone(pool),
+            key: key.to_owned(),
+            session: Some(s),
+        }
+    }
+
+    pub(crate) fn session_mut(&mut self) -> Result<&mut Session, PoolError> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| PoolError::Http("the session lease was already spent".into()))
+    }
+
+    pub(crate) fn take(&mut self) -> Option<Session> {
+        self.session.take()
+    }
+
+    pub(crate) fn release(mut self, reusable: bool) {
+        if let Some(s) = self.session.take() {
+            self.pool.release(&self.key, s, reusable);
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(s) = self.session.take() {
+            self.pool.release(&self.key, s, false);
+        }
+    }
+}
