@@ -21,8 +21,12 @@ export interface LiveUtterance {
   readonly folded: boolean;
   readonly state: LiveUtteranceState;
   readonly providerFinal: boolean;
-  /** Typed by the person (never heard by a recognizer), so nothing that cleans up recognized speech applies to it. */
-  readonly typed?: boolean;
+  /**
+   * Every part of this user line came from a recognizer (sourceKind "audio"). Only such lines get speech clean-up; a
+   * typed line or one of unknown provenance (a v2 host caption, which may echo typed text) is shown as it is. Kept on
+   * the row, so it survives the call ending and the transcript being archived.
+   */
+  readonly heard?: boolean;
   readonly lang: "ko" | "en" | "und";
   readonly startedAtMs: number;
   readonly paragraphBreaks: readonly number[];

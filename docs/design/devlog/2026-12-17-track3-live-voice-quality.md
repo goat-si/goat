@@ -96,20 +96,42 @@ the lead; no third review ran.
   (`reduce.ts`).
 - P1 host loops of numbers: `transcript_guard.rs` no longer collapses a repeated phrase that holds a digit ("7 7 7").
 
-NOT RUN: a third independent review of these five fixes (owner rule: at most two rounds).
+NOT RUN: a third independent review of these five fixes (owner rule: at most two rounds); the coordinator then ran an
+exact-head review (next section).
+
+## Coordinator exact-head review of f326572e2d7 (Astra, 3 P0 / 3 P1)
+
+Each finding has a test that fails on f326572e2d7 and passes after:
+
+- P0 Live > switch to the bot sent only `bot:<id>`, so a Hub bot's call read as this host's bot. The shell context now
+  carries the open bot chat under its store key (`activeBotChatKey`, from `Workspace.tsx` `botThreadKey`) and
+  `liveVoiceHeaderTarget.ts` names it, so the remote gate sees the machine.
+- P0 a BYOK proposal resolved a peer's thread by its store key but saved the raw id, so approving it dispatched to a
+  same-id local thread and Thread Live refused its own remote thread. The pending approval and its card keep the key.
+- P0 a line whose empty reservation started on target A, expired, and settled after a follow to B sat after the marker
+  and offered a fix that would go to B. A line now offers a fix only if it started after the last scope change
+  (`correctableFrom` returns the marker; `ItemRow` compares `startedAtMs`), and the editor captures the call's binding
+  when it opens; `sendLiveVoiceCorrection` refuses a fix whose binding changed.
+- P1 speech clean-up used the call's protocol, which resets when the call ends, so archived typed lines got cleaned.
+  Each line now carries its provenance (`LiveUtterance.heard`: every part came from a recognizer); only heard lines are
+  cleaned, during and after the call.
+- P1 an empty on-device preview now withdraws settled parts of its turn also while a newer preview of the turn is open.
+- P1 digits of any script (`\p{Nd}` on web, `char::is_numeric` on the host) keep a repeated phrase ("７ ７ ７").
+- P2 (optional, done): while an orb draws no frames (rest, reduced motion) it reads the meter every 200 ms, so the
+  latched "hearing you" state lets go.
 
 ## Verification (lead)
 
-- `@goat2/client` vitest `src/liveTranscript`: 47 passed, including the phantom, repetition, digit and late withdrawal cases.
-- `apps/web` vitest unit + unit-compiled `src/voice`: 161 passed after round 2; `orbMotion.test.ts` 13, meter timing 4 new.
+- `@goat2/client` vitest `src/liveTranscript`: 49 passed, including the phantom, repetition, digit, provenance and withdrawal cases.
+- `apps/web` vitest unit + unit-compiled `src/voice`: 163 passed after the coordinator review fixes; `orbMotion.test.ts` 13, meter timing 4 new.
   `liveVoiceV2Scope.test.ts` 3 new tests failed on the base binding and session (v1 start posted for a remote thread and
   the Hub bot) and pass now; round 1 replaced the v2 peer naming tests with ones that expect `remote_machine`, and added
   the v2 correction text test (red on the earlier session) and `correctableFrom`.
-- Chromium (`--project browser src/voice`): 16 passed after round 2, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
+- Chromium (`--project browser src/voice`): 17 passed after the coordinator review fixes, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
   only for the person's voice, barge-in contraction, ring per state; motion: no frame carries more than a third of a
   level step; reduced motion ring; tentative tail, a hidden phantom line, a loop shown once and the correction form in light and dark).
 - `pnpm typecheck` in `apps/web`, `pnpm check:ratchets`, `pnpm lint:oxlint` on the touched folders, `check:entry-bundle`
-  (session 20,945 / 21,000 B, panel 21,473 / 24,000 B gzip): pass.
+  (session 20,944 / 21,000 B, panel 21,719 / 24,000 B gzip): pass.
 
 NOT RUN: a real microphone in a real room and a listening test with the trained on-device model; motion was checked with
 synthetic levels in Chromium. NOT RUN: mobile UI (no mobile file changed; the shared transcript change reaches mobile

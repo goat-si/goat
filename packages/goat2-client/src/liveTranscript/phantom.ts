@@ -14,8 +14,8 @@ export function isSilencePhantom(text: string): boolean {
   return key.length > 0 && PHANTOM.test(key);
 }
 
-/** Keeps a repeated unit that holds a digit: amounts and identifiers repeat digits on purpose. */
-const once = (match: string, unit: string) => (/\d/u.test(unit) ? match : unit);
+/** Keeps a repeated unit that holds a digit of any script ("7", "７", "٧"): amounts and identifiers repeat on purpose. */
+const once = (match: string, unit: string) => (/\p{Nd}/u.test(unit) ? match : unit);
 
 /**
  * Collapses a phrase of one to six words said three or more times in a row (a speech model stuck in a loop) back to

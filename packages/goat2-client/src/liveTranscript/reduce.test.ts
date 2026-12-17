@@ -394,3 +394,18 @@ it("withdraws a rejected on-device line even after the timeout settled its previ
   // Another turn's empty preview leaves the line alone.
   expect(rows(reduceLiveTimeline(settled, preview("", 9_500, "8"))).map((r) => r.text)).toEqual(["시청해 주셔서"]);
 });
+
+it("withdraws every settled part of a rejected on-device turn, also while a newer preview of it is open", () => {
+  const preview = (text: string, atMs: number): LiveTimelineEvent => ({ kind: "transcript", role: "user", turnId: "9", text, mode: "replace", sourceKind: "audio", atMs });
+  const timedOut = reduceLiveTimeline(play([preview("시청해 주셔서", 0)]), tick(9_000));
+  const reopened = reduceLiveTimeline(timedOut, preview("시청해 주셔서 감사", 9_100));
+  expect(rows(reopened).length).toBeGreaterThan(0);
+  expect(rows(reduceLiveTimeline(reopened, preview("", 9_500)))).toEqual([]);
+});
+
+it("marks a user line heard only when every part came from a recognizer", () => {
+  const heard = play([{ kind: "transcript", role: "user", itemId: "a", text: "안녕", mode: "final", sourceKind: "audio", atMs: 0 }]);
+  const typed = play([{ kind: "transcript", role: "user", itemId: "b", text: "안녕", mode: "final", sourceKind: "text", atMs: 0 }]);
+  const unknown = play([{ kind: "transcript", role: "user", itemId: "c", text: "안녕", mode: "final", atMs: 0 }]);
+  expect([rows(heard)[0]?.heard, rows(typed)[0]?.heard, rows(unknown)[0]?.heard]).toEqual([true, false, false]);
+});

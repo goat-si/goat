@@ -95,7 +95,7 @@ function rowFor(parts: readonly LiveSegment[]): LiveUtterance | undefined {
     startedAtMs: first.started,
     lang: detectLang(text),
     providerFinal: parts.every((p) => p.status === "final"),
-    typed: first.role === "user" && parts.every((p) => p.owner === "text"),
+    heard: first.role === "user" && parts.every((p) => p.owner === "audio"),
     state: interrupted
       ? "interrupted"
       : open
@@ -260,10 +260,12 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
     if (prior.owner && event.sourceKind && prior.owner !== event.sourceKind && mode !== "final")
       return state;
   }
-  // An empty preview from the on-device route withdraws a line its recognizer rejected, also one the 8 s timeout
-  // already settled (realtime/ws.rs commit_composable_turn).
-  if (!prior && role === "user" && mode === "replace" && !event.text && turnId !== undefined)
-    return change(state, (s) => (s.role === "user" && s.turn === turnId && s.status === "timeout" ? { ...s, status: "discarded" } : s));
+  // An empty preview from the on-device route withdraws a line its recognizer rejected, also any part the 8 s timeout
+  // already settled, whether or not a newer preview of the turn is still open (realtime/ws.rs commit_composable_turn).
+  if (role === "user" && mode === "replace" && !event.text && turnId !== undefined) {
+    state = change(state, (s) => (s.role === "user" && s.turn === turnId && s.status === "timeout" ? { ...s, status: "discarded" } : s));
+    if (!prior) return state;
+  }
   const previous = state.items.at(-1);
   const tail =
     previous?.kind === "utterance"

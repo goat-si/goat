@@ -15,7 +15,9 @@ import {
 } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
 import { correctableFrom, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
-import { recentLiveVoiceTargets } from "./liveVoiceContext.ts";
+import { evaluateLiveVoiceToolCall, recentLiveVoiceTargets } from "./liveVoiceContext.ts";
+import { liveBotSwitchTarget } from "./liveVoiceHeaderTarget.ts";
+import { liveTargetIsRemote } from "./liveVoiceV2Binding.ts";
 import { LiveV2Channel, liveV2TargetRef, parseLiveV2Capabilities, pickLiveV2Transport, type LiveV2Effect } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 
@@ -549,12 +551,24 @@ describe("a running v2 call on a moving target (v2 host)", () => {
 });
 
 describe("which transcript rows a correction may come from", () => {
-  it("only rows after the last scope change or earlier session, since a correction goes to the current target", () => {
-    expect(correctableFrom([{ id: "a" }, { id: "b" }])).toBe(0);
-    expect(correctableFrom([{ id: "h1:a" }, { id: "h1:b" }, { id: "c" }])).toBe(2);
-    expect(correctableFrom([{ id: "a" }, { id: "marker-3" }, { id: "b" }])).toBe(2);
-    expect(correctableFrom([{ id: "a" }, { id: "scope-2" }, { id: "b" }, { id: "c" }])).toBe(2);
-    expect(correctableFrom([{ id: "a" }, { id: "marker-1" }])).toBe(2);
+  it("only rows after the last scope change or earlier session, and only lines that started after the change", () => {
+    expect(correctableFrom([{ id: "a" }, { id: "b" }])).toEqual({ index: 0, markerId: null });
+    expect(correctableFrom([{ id: "h1:a" }, { id: "h1:b" }, { id: "c" }])).toEqual({ index: 2, markerId: null });
+    expect(correctableFrom([{ id: "a" }, { id: "marker-3" }, { id: "b" }])).toEqual({ index: 2, markerId: "marker-3" });
+    expect(correctableFrom([{ id: "a" }, { id: "scope-2" }, { id: "b" }, { id: "c" }])).toEqual({ index: 2, markerId: "scope-2" });
+    expect(correctableFrom([{ id: "a" }, { id: "marker-1" }, { id: "h2:x" }])).toEqual({ index: 3, markerId: null });
+  });
+});
+
+describe("Live > switch to the bot", () => {
+  it("names a Hub bot's chat under its machine key, so the call is recognized as remote", () => {
+    const hub = liveBotSwitchTarget({ activeBotId: "goat", activeBotName: "GOAT", activeBotChatKey: ':remote:["hub-1","hub-chat"]' }, { botId: null, botName: null });
+    // Before: { scopeKey: "bot:goat", botId: "goat" } with no thread, which the host and the v1 start read as this host's bot.
+    expect(hub).toMatchObject({ scopeKey: ':remote:["hub-1","hub-chat"]', mode: "bot_live", botId: "goat", threadId: ':remote:["hub-1","hub-chat"]' });
+    expect(liveTargetIsRemote(hub!)).toBe(true);
+    const local = liveBotSwitchTarget({ activeBotId: "goat", activeBotName: "GOAT", activeBotChatKey: "bot-session" }, { botId: null, botName: null });
+    expect(local).toMatchObject({ scopeKey: "bot-session", threadId: "bot-session" });
+    expect(liveBotSwitchTarget(null, { botId: "goat", botName: null })).toMatchObject({ scopeKey: "bot:goat", botId: "goat" });
   });
 });
 
@@ -569,5 +583,19 @@ describe("the recent threads in the target menu", () => {
       { threadId: ':remote:["node-a","x"]', title: "Studio x" },
       { threadId: "x", title: "Local x" },
     ]);
+  });
+});
+
+describe("a proposal for a thread another machine holds", () => {
+  it("keeps the machine key through approval, so it never runs on a same-id thread of this host", () => {
+    const remote = ':remote:["node-a","x"]';
+    const cards = {
+      x: { id: "x", kind: "user", title: "Local x", status: "idle" },
+      [remote]: { id: "x", kind: "user", title: "Studio x", status: "idle", machine: { nodeId: "node-a", name: "Studio" } },
+    };
+    const client = { getSnapshot: () => ({ state: { cards } }) } as never;
+    const outcome = evaluateLiveVoiceToolCall("call-1", "steer_current_thread", JSON.stringify({ text: "PR 올려줘" }), { client, mode: "thread_live", activeThreadId: remote, activeBotId: null, activeBotName: null });
+    // Before: pending.threadId was the raw "x", which the dispatcher resolves to the local thread.
+    expect(outcome).toMatchObject({ kind: "confirm", pending: { threadId: remote, machineName: "Studio" }, card: { target: { threadId: remote } } });
   });
 });

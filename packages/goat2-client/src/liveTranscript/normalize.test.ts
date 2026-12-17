@@ -59,5 +59,5 @@ it("collapses a speech model's repetition loop but keeps doubled words", () => {
   expect(collapseRepeats("네 네 알겠어요")).toBe("네 네 알겠어요");
   expect(collapseRepeats("PR 올려줘 그리고 리뷰 요청해줘")).toBe("PR 올려줘 그리고 리뷰 요청해줘");
   // Digits repeat on purpose; short emphasis is speech.
-  for (const kept of ["예산은 1000000원", "123123123", "100 100 100", "그래그래그래", "하하하하하하"]) expect(collapseRepeats(kept)).toBe(kept);
+  for (const kept of ["예산은 1000000원", "123123123", "100 100 100", "７ ７ ７", "그래그래그래", "하하하하하하"]) expect(collapseRepeats(kept)).toBe(kept);
 });

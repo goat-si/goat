@@ -31,6 +31,7 @@ import {
 } from "./liveVoiceSession.ts";
 import { LIVE_VOICE_SHORTCUTS, type LiveVoiceOrbVisualState } from "./liveVoiceStateMachine.ts";
 import { readLiveVoiceShellContext } from "./liveVoiceStore.ts";
+import { liveBotSwitchTarget } from "./liveVoiceHeaderTarget.ts";
 
 function connectionKey(snap: LiveVoiceUiSnapshot): WebTranslationKey {
   // The negotiated provider, never a neighbour's name: Gemini bills its own key and is not "this computer".
@@ -60,14 +61,15 @@ export function LiveHeader({ snap, visualState, active, onOpenVoiceSettings }: L
   const openThreadTitle = openThreadId && client ? (client.getSnapshot().state.cards[openThreadId]?.title ?? null) : null;
   const botId = shell?.activeBotId ?? snap.activeBotId;
   const botName = shell?.activeBotName ?? snap.botName;
+  const botTarget = liveBotSwitchTarget(shell, { botId: snap.activeBotId, botName: snap.botName });
   const targetValue = snap.mode === "bot_live" ? "bot" : snap.targetMode === "follow" ? "follow" : "thread:" + (snap.activeThreadId ?? "");
 
   const pickTarget = (value: string) => {
     if (value === targetValue) return;
     if (value === "follow" && openThreadId) {
       void switchLiveVoiceTarget({ scopeKey: openThreadId, mode: "thread_live", threadId: openThreadId, contextLabel: openThreadTitle ?? undefined, targetMode: "follow" });
-    } else if (value === "bot" && botId) {
-      void switchLiveVoiceTarget({ scopeKey: "bot:" + botId, mode: "bot_live", botId, botName: botName ?? undefined, targetMode: "pinned" });
+    } else if (value === "bot" && botTarget) {
+      void switchLiveVoiceTarget(botTarget);
     } else if (value.startsWith("thread:")) {
       const threadId = value.slice("thread:".length);
       const title = recent.find((entry) => entry.threadId === threadId)?.title;

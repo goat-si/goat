@@ -80,6 +80,8 @@ export interface LiveVoiceShellContext {
   readonly activeThreadId: string | null;
   readonly activeBotId: string | null;
   readonly activeBotName: string | null;
+  /** The open bot chat under the key this page stores it by (a Hub bot's chat keeps its machine). */
+  readonly activeBotChatKey?: string | null | undefined;
 }
 
 let liveSnapshot: LiveVoiceUiSnapshot | null = null;

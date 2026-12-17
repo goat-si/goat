@@ -13,7 +13,7 @@ import { useWebT } from "../i18n/index.ts";
 import { StreamingWordReveal } from "../motion/StreamingWordReveal.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
+import { liveCorrectionBinding, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import { LiveTip } from "./LiveDock.tsx";
 import { LiveIcon } from "./liveVoiceIcons.tsx";
 
@@ -41,6 +41,8 @@ function tentativeTail(text: string, held: string, source: string): string {
 function CorrectionForm({ initial, onDone }: { readonly initial: string; readonly onDone: (sent: boolean) => void }) {
   const t = useWebT();
   const [value, setValue] = useState(initial);
+  // The call's binding when the editor opened: if the call moves on while the person types, the fix is not sent.
+  const [binding] = useState(liveCorrectionBinding);
   const [focus] = useState(() => (node: HTMLInputElement | null) => {
     node?.focus();
     node?.select();
@@ -57,7 +59,7 @@ function CorrectionForm({ initial, onDone }: { readonly initial: string; readonl
       data-slot="live-correct-popup"
       onSubmit={(event) => {
         event.preventDefault();
-        if (changed && sendLiveVoiceCorrection(value)) onDone(true);
+        if (changed && sendLiveVoiceCorrection(value, binding)) onDone(true);
       }}
     >
       <input
@@ -92,15 +94,11 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
   item,
   assistantName,
   canCorrect = false,
-  cleanSpeech = true,
 }: {
   readonly item: LiveUtterance;
   readonly assistantName: string | null;
   /** The call takes typed input, so a settled line of the person's can be fixed in place. */
   readonly canCorrect?: boolean;
-  /** Every user line here is recognized speech or marked typed, so speech clean-up may apply (false on a v2 call that
-   * takes typed input: the host's echo of typed text is not marked). */
-  readonly cleanSpeech?: boolean;
 }) {
   const t = useWebT();
   const [showAll, setShowAll] = useState(false);
@@ -108,8 +106,9 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
   const [corrected, setCorrected] = useState(false);
   const full = showAll && item.folded;
   const spoken = full ? normalizeDisplay(item.source) : item.text;
-  // Recognized speech only: typed lines and GOAT's words are shown as they are.
-  const heard = cleanSpeech && item.role === "user" && item.typed !== true;
+  // Recognized speech only (the line's own provenance): typed lines, lines of unknown origin and GOAT's words are shown
+  // as they are, also after the call ends.
+  const heard = item.role === "user" && item.heard === true;
   const text = heard ? collapseRepeats(spoken) : spoken;
   const paragraphs = paragraphsOf(text, full ? [] : item.paragraphBreaks);
   const streaming = item.state === "streaming";

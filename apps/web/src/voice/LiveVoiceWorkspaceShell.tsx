@@ -15,6 +15,8 @@ export interface LiveVoiceWorkspaceShellProps {
   readonly activeThreadId: string | null;
   readonly activeBotId: string | null;
   readonly activeBotName: string | null;
+  /** The open bot chat under the key this page stores it by (a Hub bot's chat keeps its machine). */
+  readonly activeBotChatKey?: string | null | undefined;
   readonly workspaceBlocked: boolean;
   readonly onOpenVoiceSettings?: (() => void) | undefined;
   /** Opens a thread from a Live card. The call continues. */

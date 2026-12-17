@@ -894,7 +894,7 @@ describe("live transcript, recovery and approvals", () => {
     await start("byok_realtime");
     expect(sendLiveVoiceCorrection("  PR 4532 머지해줘  ")).toBe(true);
     const typed = sentDc.map((raw) => JSON.parse(raw) as { type: string; item?: { content?: unknown[] } }).filter((ev) => ev.type === "conversation.item.create").at(-1);
-    expect([typed?.item?.content?.[0], utterances().at(-1), sendLiveVoiceCorrection("   ")]).toEqual([{ type: "input_text", text: LIVE_CORRECTION_PREFIX + "PR 4532 머지해줘" }, ["user", "PR 4532 머지해줘", "final"], false]);
+    expect([typed?.item?.content?.[0], utterances().at(-1), sendLiveVoiceCorrection("   "), sendLiveVoiceCorrection("고침", "a binding from before the call moved")]).toEqual([{ type: "input_text", text: LIVE_CORRECTION_PREFIX + "PR 4532 머지해줘" }, ["user", "PR 4532 머지해줘", "final"], false, false]);
   });
 
 

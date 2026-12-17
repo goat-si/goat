@@ -378,7 +378,7 @@ export function evaluateLiveVoiceToolCall(
         activity: "thread_read",
         state: "done",
         title: { key: "liveVoiceOrb.cardThreadRead", params: { thread: title } },
-        target: { threadId: card.id, title },
+        target: { threadId: targetId, title },
       },
     };
   }
@@ -412,7 +412,9 @@ export function evaluateLiveVoiceToolCall(
       pending: {
         callId,
         toolName,
-        threadId: card.id,
+        // The key this page stores the card by (a peer's thread keeps its machine), so approving it dispatches to that
+        // card and never to a same-id thread of this host, and Thread Live recognizes its own bound thread.
+        threadId: targetId,
         threadTitle,
         machineName,
         text: text.slice(0, 1_500),
@@ -421,7 +423,7 @@ export function evaluateLiveVoiceToolCall(
         activity: "thread_send",
         state: "needs_approval",
         title: { key: "liveVoiceOrb.approveSendTitle", params: { thread: threadTitle } },
-        target: { threadId: card.id, title: threadTitle },
+        target: { threadId: targetId, title: threadTitle },
         ...(machineName ? { machineName } : {}),
       },
     };

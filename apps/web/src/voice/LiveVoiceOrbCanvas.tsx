@@ -24,6 +24,8 @@ export interface LiveVoiceOrbCanvasProps {
 const SILENCE_LEVEL = 0.02;
 const SILENCE_STOP_MS = 450;
 const WAKE_CHECK_MS = 120;
+/** While no frame loop runs (rest, reduced motion), the meter is still read this often, so its speech latch lets go. */
+const METER_FRESH_MS = 200;
 /** The halo ring's outer edge at full voice, as a fraction of the resting radius. */
 const HALO_REACH = 0.08;
 
@@ -91,6 +93,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     };
     let rafId: number | null = null;
     let wakeId: ReturnType<typeof setTimeout> | null = null;
+    let freshId: ReturnType<typeof setTimeout> | null = null;
     let lastFrameMs: number | null = null;
     let quietSinceMs: number | null = null;
     const first = orbPoseTarget(stateRef.current.visualState, sampleLiveVoiceAudioLevels(stateRef.current.muted));
@@ -140,6 +143,13 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
         if (level >= SILENCE_LEVEL) startLoop();
         else scheduleWake();
       }, WAKE_CHECK_MS);
+    };
+    // Keeps the shared meter (and its "hearing you" latch) current while this orb draws no frames; drawing stays off.
+    const keepMeterFresh = () => {
+      freshId = setTimeout(() => {
+        if (rafId === null && document.visibilityState === "visible") sampleLiveVoiceAudioLevels(stateRef.current.muted);
+        keepMeterFresh();
+      }, METER_FRESH_MS);
     };
     function frame(nowMs: number) {
       rafId = null;
@@ -198,6 +208,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     controllerRef.current = { sync };
     paint();
     sync();
+    keepMeterFresh();
     const themeObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(onTheme);
     themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-reduced-motion"] });
     document.addEventListener("visibilitychange", sync);
@@ -206,6 +217,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       controllerRef.current = null;
       stopLoop();
       stopWake();
+      if (freshId !== null) clearTimeout(freshId);
       themeObserver?.disconnect();
       document.removeEventListener("visibilitychange", sync);
       mediaQuery?.removeEventListener?.("change", sync);

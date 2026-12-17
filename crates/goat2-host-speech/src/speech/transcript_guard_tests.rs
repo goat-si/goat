@@ -81,3 +81,10 @@ fn keeps_repeated_numbers_that_are_said_on_purpose() {
     }
     assert_eq!(guard("가자 가자 가자 7", 3000), Some("가자 7".into()));
 }
+
+#[test]
+fn keeps_repeated_full_width_and_other_script_digits() {
+    for spoken in ["７ ７ ７", "٣ ٣ ٣"] {
+        assert_eq!(guard(spoken, 3000), Some(spoken.to_owned()));
+    }
+}

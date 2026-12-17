@@ -7,27 +7,38 @@ import { getLiveVoiceSnapshot, isLiveVoiceSessionActive, sendLiveVoiceTypedInput
 /** What the model reads before the corrected words. Plain words, so every provider and language model understands it. */
 export const LIVE_CORRECTION_PREFIX = "Correction: you misheard what I just said. I meant: ";
 
+/** What the call is bound to right now. A correction opened under one binding is never sent under another. */
+export function liveCorrectionBinding(): string {
+  const snap = getLiveVoiceSnapshot();
+  return [snap.callId, snap.sessionId, snap.mode, snap.activeThreadId, snap.activeBotId].join("|");
+}
+
 /**
  * Sends the corrected words. False when this call cannot take typed input, runs on v2 (the host owns that transcript
- * and replays it on a scope change, so the line's target cannot be known here), or nothing would be sent.
+ * and replays it on a scope change, so the line's target cannot be known here), moved to another target or session
+ * since the editor opened (expectedBinding), or nothing would be sent.
  */
-export function sendLiveVoiceCorrection(raw: string): boolean {
+export function sendLiveVoiceCorrection(raw: string, expectedBinding?: string): boolean {
   const text = raw.trim().slice(0, 4_000 - LIVE_CORRECTION_PREFIX.length);
   const snap = getLiveVoiceSnapshot();
   if (!text || !isLiveVoiceSessionActive(snap) || !snap.canType || snap.protocol === 2) return false;
+  if (expectedBinding !== undefined && expectedBinding !== liveCorrectionBinding()) return false;
   if (snap.state === "speaking" || snap.state === "thinking") void triggerLiveVoiceBargeIn();
   return sendLiveVoiceTypedInput(LIVE_CORRECTION_PREFIX + text, text);
 }
 
 /**
- * The first transcript row a correction may come from. Rows before the last scope change (a marker row) or from an
- * earlier session (archived ids, "h<n>:") were said to another target, and a correction always goes to the call's
- * current target, so only the rows after them offer it.
+ * Where corrections may start: the first row after the last scope change (a marker row) or earlier session (archived
+ * ids, "h<n>:"), and the marker whose time a line must have started after. A line that started before the change and
+ * settled after it (an earlier reservation filled late) is still the old target's line.
  */
-export function correctableFrom(rows: readonly { readonly id: string }[]): number {
-  let from = 0;
-  rows.forEach((row, index) => {
-    if (/^(?:h\d+:|marker-|scope-)/u.test(row.id)) from = index + 1;
+export function correctableFrom(rows: readonly { readonly id: string }[]): { readonly index: number; readonly markerId: string | null } {
+  let index = 0;
+  let markerId: string | null = null;
+  rows.forEach((row, i) => {
+    if (!/^(?:h\d+:|marker-|scope-)/u.test(row.id)) return;
+    index = i + 1;
+    markerId = /^h\d+:/u.test(row.id) ? null : row.id;
   });
-  return from;
+  return { index, markerId };
 }

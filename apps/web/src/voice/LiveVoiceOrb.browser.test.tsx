@@ -15,6 +15,8 @@ import { setWebLocaleForTest } from "../i18n/index";
 import { escapeOwnedAbove } from "../ui-state/escapeStack";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas";
 import { LiveUtteranceBlock } from "./LiveUtteranceBlock";
+import { LiveTranscript } from "./LiveTranscript";
+import { addLiveMarker, dispatchLiveTimeline, liveTimelineNow, resetLiveTimeline } from "./liveVoiceTimeline";
 import { resetAllLiveVoiceMeters, updateLiveVoiceAudioLevels } from "./liveVoiceAudioMeter";
 import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine";
 
@@ -184,9 +186,9 @@ for (const theme of ["light", "dark"] as const) {
     const base = { kind: "utterance", role: "user", source: "", folded: false, providerFinal: false, lang: "ko", startedAtMs: 0, paragraphBreaks: [] } as const;
     const interim: LiveUtterance = { ...base, id: "u1", source: "오늘 배포 전에 PR 리뷰 먼저", text: "오늘 배포 전에", held: "PR 리뷰 먼저", state: "interim" };
     const settled: LiveUtterance = { ...base, id: "u2", text: "PR 4523 머지해줘", held: "", state: "final", providerFinal: true };
-    const phantom: LiveUtterance = { ...base, id: "u3", text: "시청해 주셔서 감사합니다.", held: "", state: "final", providerFinal: true };
-    const looped: LiveUtterance = { ...base, id: "u4", text: "다음 단계로 가자 다음 단계로 가자 다음 단계로 가자", held: "", state: "final", providerFinal: true };
-    const typed: LiveUtterance = { ...base, id: "u5", text: "Thanks for watching", held: "", state: "final", providerFinal: true, typed: true, lang: "en" };
+    const phantom: LiveUtterance = { ...base, id: "u3", text: "시청해 주셔서 감사합니다.", held: "", state: "final", providerFinal: true, heard: true };
+    const looped: LiveUtterance = { ...base, id: "u4", text: "다음 단계로 가자 다음 단계로 가자 다음 단계로 가자", held: "", state: "final", providerFinal: true, heard: true };
+    const typed: LiveUtterance = { ...base, id: "u5", text: "Thanks for watching", held: "", state: "final", providerFinal: true, lang: "en" };
     const view = mount(
       createElement(
         "div",
@@ -196,7 +198,7 @@ for (const theme of ["light", "dark"] as const) {
         createElement(LiveUtteranceBlock, { item: phantom, assistantName: "GOAT" }),
         createElement(LiveUtteranceBlock, { item: looped, assistantName: "GOAT" }),
         createElement(LiveUtteranceBlock, { item: typed, assistantName: "GOAT" }),
-        createElement("div", { "data-echo": "" }, createElement(LiveUtteranceBlock, { item: { ...phantom, id: "u6" }, assistantName: "GOAT", cleanSpeech: false })),
+        createElement("div", { "data-echo": "" }, createElement(LiveUtteranceBlock, { item: { ...phantom, id: "u6", heard: false }, assistantName: "GOAT" })),
       ),
     );
     // A settled heard line that is only a silence phantom is not shown; a speech model's loop is shown once; a line the
@@ -204,7 +206,7 @@ for (const theme of ["light", "dark"] as const) {
     expect(view.textContent?.match(/시청해/gu)).toHaveLength(1);
     expect(view.textContent?.match(/다음 단계로 가자/gu)).toHaveLength(1);
     expect(view.textContent).toContain("Thanks for watching");
-    // On a v2 call that takes typed input the host's echo of typed text is not marked, so nothing is cleaned up there.
+    // A line of unknown provenance (a v2 host caption may echo typed text) is never cleaned up, during or after the call.
     expect(view.querySelector("[data-echo]")?.textContent).toContain("시청해 주셔서 감사합니다.");
     const tail = view.querySelector<HTMLElement>("[data-live-tentative]")!;
     expect(tail.textContent).toBe(" PR 리뷰 먼저");
@@ -230,3 +232,31 @@ for (const theme of ["light", "dark"] as const) {
     expect(view.querySelector("[data-live-correct-form]")).toBeNull();
   });
 }
+
+it("a line that started before the call moved, but settled after it, offers no fix; a line said after does", async () => {
+  await page.viewport(520, 420);
+  resetLiveTimeline();
+  const start = liveTimelineNow() - 50;
+  act(() => {
+    dispatchLiveTimeline({ kind: "speech_start", role: "user", itemId: "early", atMs: start });
+    addLiveMarker("target_changed", "B");
+    // The empty reservation expires on screen, then its final arrives late and lands after the marker.
+    dispatchLiveTimeline({ kind: "tick", nowMs: start + 9_000 });
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "early", mode: "final", text: "A에서 한 말", sourceKind: "audio", atMs: start + 9_100 });
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "late", mode: "final", text: "B에서 한 말", sourceKind: "audio", atMs: start + 9_200 });
+  });
+  const summary = { hasItems: true, approvalCount: 0, runningCount: 0, running: null, tail: "", userSpeechStartedAtMs: null };
+  const view = mount(createElement(LiveTranscript, { visualState: "listening", muted: false, assistantName: "GOAT", canType: true, protocol: 1, active: true, summary, onPreviewThread: () => {} }));
+  try {
+    await expect.poll(() => view.querySelectorAll('[data-live-utterance][data-role="user"]').length).toBe(2);
+    const lines = [...view.querySelectorAll<HTMLElement>('[data-live-utterance][data-role="user"]')];
+    const early = lines.find((line) => line.textContent?.includes("A에서 한 말"));
+    const late = lines.find((line) => line.textContent?.includes("B에서 한 말"));
+    expect(early).toBeDefined();
+    // Before: the late-filled line sat after the marker and offered a fix that would have gone to B.
+    expect(early?.querySelector("[data-live-correct]")).toBeNull();
+    expect(late?.querySelector("[data-live-correct]")).not.toBeNull();
+  } finally {
+    act(() => resetLiveTimeline());
+  }
+});
