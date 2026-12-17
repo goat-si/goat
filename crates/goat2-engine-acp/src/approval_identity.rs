@@ -416,6 +416,8 @@ struct Recorded {
     call_id: String,
     /// Identity-relevant fields merged in arrival order.
     state: ToolState,
+    /// A replacement or dropped input cannot prove which command would run.
+    input_changed: bool,
     first: Option<(String, String, Option<String>)>,
     partial: Option<(Option<String>, Option<String>)>,
     screen: bool,
@@ -516,6 +518,7 @@ impl CallRecords {
                         tool_call_id: call_id.to_owned(),
                         ..ToolState::default()
                     },
+                    input_changed: false,
                     first: None,
                     partial: None,
                     screen: false,
@@ -532,6 +535,9 @@ impl CallRecords {
             if let Some(value) = update.get(key) {
                 relevant.insert(key.to_owned(), value.clone());
             }
+        }
+        if let (Some(previous), Some(next)) = (&entry.state.raw_input, relevant.get("rawInput")) {
+            entry.input_changed |= previous != next;
         }
         entry.state.merge(&Value::Object(relevant));
         let sent_conflict = crate::mcp_tool::call_identity_conflict(&entry.state);
@@ -556,8 +562,36 @@ impl CallRecords {
             .as_ref()
             .is_some_and(|input| input.to_string().len() > MAX_RECORDED_INPUT_BYTES)
         {
+            entry.input_changed = true;
             entry.state.raw_input = None;
         }
+    }
+
+    /// Child sessions have no root projector entry. Compare their original input under the
+    /// same session and call id, including updates received since identity resolution.
+    pub(crate) fn agrees_with_shell(
+        &self,
+        session: &str,
+        call_id: &str,
+        input: &Value,
+        was_recorded: bool,
+    ) -> bool {
+        let Some(call) = self
+            .calls
+            .iter()
+            .find(|c| c.session == session && c.call_id == call_id)
+        else {
+            return !was_recorded;
+        };
+        !call.input_changed
+            && call.state.raw_input.as_ref() == Some(input)
+            && call.state.kind.as_deref().is_none_or(|k| k == "execute")
+            && call
+                .state
+                .name
+                .as_deref()
+                .is_none_or(|n| n == "run_command")
+            && call.state.meta.is_none()
     }
 
     pub fn view(&self, session: &str, call_id: &str) -> Option<RecordView> {

@@ -647,3 +647,30 @@ async fn agy_background_notice_does_not_mark_a_pending_steer_read() {
     let state = shared.state.lock().unwrap();
     assert_eq!(state.turn.as_ref().unwrap().steered_inputs.len(), 1);
 }
+
+#[tokio::test]
+async fn agy_background_notice_preserves_the_unsteered_final_answer() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    let mut turn = antigravity_turn(&shared);
+    turn.background_command_tasks.insert("sess-1/task-2".into());
+    shared.state.lock().unwrap().turn = Some(turn);
+    session_update(&shared, text_chunk("The report is ready."));
+    session_update(&shared, usage_update());
+    let events = drain(&mut rx);
+    assert_eq!(followup_notices(&events), 1);
+    assert!(assistant_messages(&events).is_empty());
+    shared
+        .state
+        .lock()
+        .unwrap()
+        .turn
+        .as_mut()
+        .unwrap()
+        .background_command_tasks
+        .clear();
+    assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason":"end_turn"}))));
+    assert_eq!(
+        assistant_messages(&drain(&mut rx)),
+        vec![("The report is ready.".into(), FINAL)]
+    );
+}

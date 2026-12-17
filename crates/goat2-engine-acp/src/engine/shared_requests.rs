@@ -470,6 +470,14 @@ impl Shared {
                 if policy_disposition == Disposition::Allow
                     && !in_plan_mode
                     && identity.is_none()
+                    && id.as_deref().is_some_and(|id| {
+                        state.call_records.agrees_with_shell(
+                            &call_session,
+                            id,
+                            &tool_call["rawInput"],
+                            recorded,
+                        )
+                    })
                     && crate::agents::antigravity_protocol::shell_approval_matches(
                         &tool_call, &options, tracked,
                     )

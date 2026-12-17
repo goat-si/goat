@@ -153,6 +153,16 @@ impl TurnProjector {
     /// Emit a system notice (unfinished stop reasons, auth hints).
     pub fn notice(&mut self, message: String, warning: bool, out: &mut Vec<EngineEvent>) {
         self.close_segments(out);
+        self.notice_preserving_segments(message, warning, out);
+    }
+
+    /// In-turn information does not decide the phase of the still-open reply.
+    pub(crate) fn notice_preserving_segments(
+        &mut self,
+        message: String,
+        warning: bool,
+        out: &mut Vec<EngineEvent>,
+    ) {
         let id = self.new_item_id("notice");
         let item = self.item(
             id,

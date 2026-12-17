@@ -47,7 +47,7 @@ pub(super) fn surface_background_hold(state: &mut State, out: &mut Vec<EngineEve
     }
     if let Some(turn) = state.turn.as_mut() {
         turn.steps.followup_notice_sent = true;
-        turn.projector.notice(
+        turn.projector.notice_preserving_segments(
             "Antigravity still has background work running. Queued follow-ups wait until this turn ends. To send a message now, choose Steer on the queued message if available.".into(),
             false,
             out,

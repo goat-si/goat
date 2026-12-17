@@ -830,3 +830,39 @@ async fn agy_auto_shell_keeps_plan_conflicts_and_persistent_grants_gated() {
         );
     }
 }
+
+#[tokio::test]
+async fn agy_child_shell_approval_checks_the_same_sessions_raw_update() {
+    for previous in ["pwd", "other", "replaced"] {
+        let (shared, mut rx) = antigravity_steering_shared();
+        shared.state.lock().unwrap().turn = Some(antigravity_turn(&shared));
+        shared.policy.lock().unwrap().runtime_mode = goat2_contracts::RuntimeMode::Auto;
+        for (session, command) in [("sess-1", "pwd"), ("child-1", previous)] {
+            shared.on_notification(
+                "session/update",
+                json!({"sessionId":session,"update":{
+                "sessionUpdate":"tool_call","toolCallId":"cmd","kind":"execute",
+                "title":"Run command?","rawInput":{"CommandLine":command},"status":"pending"}}),
+            );
+        }
+        if previous == "replaced" {
+            shared.on_notification("session/update", json!({"sessionId":"child-1","update":{
+                "sessionUpdate":"tool_call_update","toolCallId":"cmd","rawInput":{"CommandLine":"pwd"}}}));
+        }
+        let params = json!({"sessionId":"child-1",
+            "toolCall":{"toolCallId":"cmd","title":"Run command?","kind":"execute",
+                "rawInput":{"CommandLine":"pwd"}},
+            "options":[{"optionId":"once","kind":"allow_once","name":"Once"},
+                {"optionId":"deny","kind":"reject_once","name":"Deny"}]});
+        let (responder, _answers) =
+            test_responder("session/request_permission", params.clone()).await;
+        shared.on_permission(params, responder);
+        assert_eq!(
+            drain(&mut rx)
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+            previous != "pwd",
+            "{previous}"
+        );
+    }
+}
