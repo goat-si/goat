@@ -19,6 +19,7 @@ import {
   penServicesCounters,
   penServicesLaunch,
   resetPenServicesSwitchForTests,
+  retirePenServicesForReload,
   subscribePenServicesCounters,
   type PenServicesNative,
 } from "../lib/penServicesSwitch";
@@ -415,6 +416,38 @@ describe("penOfflineOutbox", () => {
     expect([...files.keys()].some((name) => name.endsWith(".sealed"))).toBe(true);
     expect(await store.tombstone("env")).toBeNull();
     expect(penServicesCounters().outbox.fatal).toBe(0);
+  });
+
+  it("dispatches nothing native when the activation retires or the group latches while the identity is read", async () => {
+    for (const retirement of ["background", "reload", "latch"] as const) {
+      resetPenServicesSwitchForTests();
+      resetPenOfflineOutboxForTests();
+      const fake = fakeOutboxClass();
+      const { h } = launch("rust", { Outbox: fake.cls });
+      const warm = createPenOfflineOutboxFactory({ identity: () => IDENTITY, native: () => fake.cls });
+      const handle = await warm.create(CREATE);
+      const identity = Promise.withResolvers<typeof IDENTITY>();
+      const factory = createPenOfflineOutboxFactory({ identity: () => identity.promise, native: () => fake.cls });
+      const before = fake.calls.length;
+      const creating = factory.create(CREATE);
+      await Promise.resolve();
+      if (retirement === "background") {
+        h.foreground = false;
+        h.appState?.("background");
+      } else if (retirement === "reload") {
+        retirePenServicesForReload();
+      } else {
+        fake.impl.pendingCount = () => {
+          throw new Coded("ERR_OFFLINE_INTERNAL");
+        };
+        await handle.pendingCount().catch(() => undefined);
+      }
+      const settledBefore = fake.calls.length;
+      identity.resolve(IDENTITY);
+      await expect(creating).rejects.toMatchObject({ code: "ERR_OFFLINE_UNAVAILABLE" });
+      expect(fake.calls.length).toBe(settledBefore);
+      expect(fake.calls.slice(before).filter((c) => c === "create" || c === "closeAll")).toEqual([]);
+    }
   });
 
   it("calls closeAll once per JS runtime, before the first Rust create or restore", async () => {

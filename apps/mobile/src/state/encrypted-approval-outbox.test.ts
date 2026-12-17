@@ -604,3 +604,50 @@ describe("encrypted approval outbox ownership and key loss (L2-D-wire)", () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+describe("encrypted approval outbox delivery edges (L2-D-wire review round 2)", () => {
+  it("a data key deleted before a delivery sends nothing", async () => {
+    const s = setup();
+    const native = fakeNative(s.sealedKeys);
+    const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    s.keys.clear();
+    const send = vi.fn(async (items: ReadonlyArray<{ sequence: number }>) => items.map((i) => i.sequence));
+    expect(await outbox.deliver(send)).toBe(0);
+    expect(send).not.toHaveBeenCalled();
+    expect(await s.store.tombstone(ENV)).toMatchObject({ reason: "sealed-key-lost" });
+  });
+
+  it("reopening the environment from inside a send does not deadlock, and the old delivery acks nothing", async () => {
+    const s = setup();
+    const native = fakeNative(s.sealedKeys);
+    const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    const ack = vi.spyOn(native, "ack");
+    let reopened: Awaited<ReturnType<typeof openEncryptedApprovalOutbox>> | null = null;
+    const delivery = outbox.deliver(async (items) => {
+      reopened = await openEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, factory: s.factory, now: s.now });
+      return items.map((i) => i.sequence);
+    });
+    const timeout = new Promise<"deadlock">((resolve) => setTimeout(() => resolve("deadlock"), 1_000));
+    expect(await Promise.race([delivery, timeout])).toBe(0);
+    expect(reopened).toMatchObject({ kind: "open" });
+    expect(ack).not.toHaveBeenCalled();
+  });
+
+  it("a superseded wrapper's fail closed revokes through the live one", async () => {
+    const s = setup();
+    const first = fakeNative(s.sealedKeys);
+    const old = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native: first, now: s.now });
+    const opened = await openEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, factory: s.factory, now: s.now });
+    if (opened.kind !== "open") throw new Error(opened.kind);
+    const live = s.natives.at(-1)!;
+    const tombstone = await old.failClosed("ws-4401");
+    expect(tombstone).toMatchObject({ reason: "ws-4401", active: true });
+    expect(live.revokedWith).toBe("ws-4401");
+    expect(await opened.outbox.answer({ requestId: "req-1", payload: bytes("x"), decidedAtMs: s.now() + 1 })).toEqual({
+      kind: "refused",
+      tombstone,
+    });
+  });
+});

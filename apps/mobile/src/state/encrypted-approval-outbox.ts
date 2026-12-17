@@ -140,7 +140,10 @@ export interface EncryptedApprovalOutbox {
 
 /** The live wrapper of one store and environment, and the queue that serializes opening it. */
 interface OwnerSlot {
-  owner: { readonly supersede: () => Promise<void> } | null;
+  owner: {
+    readonly supersede: () => Promise<void>;
+    readonly failClosed: (reason: OfflineTombstoneReason) => Promise<OfflineTombstone>;
+  } | null;
   turn: Promise<unknown>;
 }
 
@@ -216,6 +219,7 @@ function makeOutbox(deps: {
       await chain;
       await invalidate();
     },
+    failClosed: (reason: OfflineTombstoneReason) => failClosed(reason),
   };
   deps.slot.owner = owner;
   /** The existing data key; a vanished one fails the outbox closed (`sealed-key-lost`) and returns its tombstone. */
@@ -255,6 +259,9 @@ function makeOutbox(deps: {
    * any change in flight, then zeroes the native outbox.
    */
   const failClosed = (reason: OfflineTombstoneReason): Promise<OfflineTombstone> => {
+    // a superseded wrapper revokes through the live one, whose keys must go too
+    const live = deps.slot.owner;
+    if (live !== null && live !== owner && closing === null) return live.failClosed(reason);
     fenced = true;
     closing ??= (async () => {
       try {
@@ -315,23 +322,31 @@ function makeOutbox(deps: {
         }
         return { kind: "queued", sequence };
       }),
-    deliver: (send, max = MAX_OFFLINE_APPROVALS) =>
-      serial(async () => {
-        if (fenced || invalid || stopping) return 0;
-        await native.purge(now());
-        const lease = parseLease(await native.leaseJSON(max, DELIVERY_LEASE_MS, now()));
-        if (lease.items.length === 0 || fenced || invalid) return 0;
-        const leased = new Set(lease.items.map((item) => item.sequence));
-        const taken = (await send(lease.items)).filter((sequence) => leased.has(sequence));
-        // revoked while the send was out: nothing is acked or saved
-        if (taken.length === 0 || fenced || invalid) return 0;
+    deliver: async (send, max = MAX_OFFLINE_APPROVALS) => {
+      // the send runs outside the change queue, so a reopen inside it never waits on itself
+      const lease = await serial(async () => {
+        if (fenced || invalid || stopping) return null;
+        // a data key that vanished fails closed before anything is sent
         const key = await dataKey();
-        if ("tombstone" in key || fenced || invalid) return 0;
-        const { dek } = key;
+        if ("tombstone" in key || fenced || invalid || stopping) return null;
+        await native.purge(now());
+        const leased = parseLease(await native.leaseJSON(max, DELIVERY_LEASE_MS, now()));
+        return leased.items.length === 0 || fenced || invalid || stopping ? null : leased;
+      });
+      if (lease === null) return 0;
+      const leased = new Set(lease.items.map((item) => item.sequence));
+      const taken = (await send(lease.items)).filter((sequence) => leased.has(sequence));
+      if (taken.length === 0) return 0;
+      return serial(async () => {
+        // revoked, superseded or closed while the send was out: nothing is acked or saved (the lease runs out)
+        if (fenced || invalid || stopping) return 0;
+        const key = await dataKey();
+        if ("tombstone" in key || fenced || invalid || stopping) return 0;
         const acked = await native.ack(lease.token, taken.join(","), now());
-        await persist(dek);
+        await persist(key.dek);
         return acked;
-      }),
+      });
+    },
     pendingCount: () =>
       invalid || stopping ? Promise.reject(new OfflineOutboxClosedError()) : native.pendingCount(),
     failClosed,

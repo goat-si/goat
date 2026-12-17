@@ -2,7 +2,9 @@ import { requireOptionalNativeModule } from "expo";
 
 import {
   beginPenServiceOperation,
+  penServicesLaunch,
   settlePenServiceOperation,
+  type PenServiceBackend,
   type PenServiceOutcome,
   type PenServiceTicket,
   type PenServiceTicketReason,
@@ -16,9 +18,9 @@ import { type OfflineOutboxFactory, type OfflineOutboxNative, offlineErrorCode }
  * of encrypted-approval-outbox.ts.
  *
  * Every call goes through the `outbox` group of penServicesSwitch.ts: it takes a ticket right before dispatch, calls the
- * synchronous native function and settles the ticket in the same JS turn (`create` and `restore` take theirs before
- * reading the phone identity, so a group that is off never reads it; a failed read is `ERR_OFFLINE_IDENTITY`, never a
- * lost key). A ticket that is not `rust` (the default
+ * synchronous native function and settles the ticket in the same JS turn, so an activation that retires (background,
+ * reload, a fatal latch) before the call leaves nothing dispatched. `create` and `restore` read the phone identity first,
+ * and only when the group launched on Rust; a failed read is `ERR_OFFLINE_IDENTITY`, never a lost key. A ticket that is not `rust` (the default
  * record, an older binary, a latch, the background, an app update reload) rejects with `ERR_OFFLINE_UNAVAILABLE` and
  * runs no native code: the outbox has no Go implementation. A Rust fault (`ERR_OFFLINE_INTERNAL`) or a broken binary
  * settles `fatal` and latches the group. A result whose activation retired is dropped: the native handle is closed and
@@ -100,6 +102,8 @@ export interface PenOfflineOutboxFactory extends OfflineOutboxFactory {
 export interface PenOfflineOutboxDependencies {
   readonly identity: () => PenOutboxIdentity | Promise<PenOutboxIdentity>;
   readonly native?: () => PenOutboxNativeClass | null | undefined;
+  /** The outbox group's backend for this launch (default: `penServicesLaunch().outbox.backend`). */
+  readonly launchBackend?: () => PenServiceBackend;
   readonly begin?: (group: "outbox") => PenServiceTicket;
   readonly settle?: (ticket: PenServiceTicket, outcome: PenServiceOutcome) => ReturnType<typeof settlePenServiceOperation>;
 }
@@ -160,6 +164,7 @@ export function resetPenOfflineOutboxForTests(): void {
 
 interface Resolved {
   readonly native: () => PenOutboxNativeClass | null | undefined;
+  readonly launchBackend: () => PenServiceBackend;
   readonly begin: (group: "outbox") => PenServiceTicket;
   readonly settle: (ticket: PenServiceTicket, outcome: PenServiceOutcome) => ReturnType<typeof settlePenServiceOperation>;
 }
@@ -269,23 +274,27 @@ function makeHandle(deps: Resolved, handle: number): PenOfflineOutboxHandle {
 export function createPenOfflineOutboxFactory(dependencies: PenOfflineOutboxDependencies): PenOfflineOutboxFactory {
   const deps: Resolved = {
     native: dependencies.native ?? defaultNative,
+    launchBackend: dependencies.launchBackend ?? (() => penServicesLaunch().outbox.backend),
     begin: dependencies.begin ?? beginPenServiceOperation,
     settle: dependencies.settle ?? settlePenServiceOperation,
   };
   const open = async (call: (native: PenOutboxNativeClass, identity: PenOutboxIdentity) => number) => {
-    const ticket = admit(deps);
+    // a group that did not launch on Rust is refused (and counted) without reading the identity
+    if (deps.launchBackend() !== "rust") {
+      const ticket = deps.begin("outbox");
+      deps.settle(ticket, "ok");
+      throw new PenOutboxError("ERR_OFFLINE_UNAVAILABLE", ticket.reason);
+    }
     let identity: PenOutboxIdentity;
     try {
       const { noiseKey, signKey } = await dependencies.identity();
       identity = signKey === undefined ? { noiseKey } : { noiseKey, signKey };
     } catch {
-      if (deps.settle(ticket, "error") === "stale") throw stale();
       throw new PenOutboxError("ERR_OFFLINE_IDENTITY", "identity");
     }
-    // the ticket was held across the identity read: an activation that retired meanwhile makes the result stale
-    const handle = run(
+    // ticket, native call and settlement in one turn: a retirement during the read leaves nothing to dispatch
+    const handle = dispatch(
       deps,
-      ticket,
       (native) => {
         if (slot.__GOAT_PEN_OUTBOX_RUNTIME_CLEARED__ !== true) {
           native.closeAll();
