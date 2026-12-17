@@ -22,6 +22,7 @@ pub mod frame;
 pub mod pen;
 #[cfg(feature = "quic")]
 pub mod quic;
+pub mod svc;
 
 pub use capability::{Capabilities, GrantError, OfferError};
 pub use frame::{DecodeLimits, Frame, FrameError, FrameKind, StreamId};
