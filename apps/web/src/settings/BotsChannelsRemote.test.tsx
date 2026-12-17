@@ -190,6 +190,8 @@ describe("Settings > Bots & Channels on another machine", () => {
     let changed = 0;
     const scoped = remoteBotsClient(client, MAC_B, () => { changed += 1; });
     const before = sent.length;
+    const mismatch = await scoped.command({ type: "reset_bot_memory", machine: MAC_A, botId: "bot_b_scribe" });
+    expect(mismatch.ok).toBe(false);
     const other = await scoped.command({ type: "start_thread", text: "hi" } as never);
     expect(other.ok).toBe(false);
     expect(sent.length).toBe(before);

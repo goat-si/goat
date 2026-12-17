@@ -11595,6 +11595,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedPoolOwner": {
+          "$ref": "#/$defs/ExpectedPoolOwner",
+          "description": "Required for a remote reset. Both ends verify the confirmed Hub and roster."
+        },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
           "description": "Settings > Bots & Channels for another Pen-linked machine."

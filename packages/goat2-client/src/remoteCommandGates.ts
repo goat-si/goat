@@ -43,6 +43,7 @@ export const REMOTE_PROVIDER_FLOW_COMMAND_TYPES: ReadonlySet<string> = new Set<s
 /** Settings > Bots & Channels frames a client sends with machine only when host_status.remoteBots. */
 export const REMOTE_BOT_COMMAND_TYPES: ReadonlySet<string> = new Set<string>([
   "list_bots", "create_bot", "update_bot", "archive_bot", "restore_bot", "delete_bot", "slack_channel",
+  "bot_channel", "reset_bot_memory",
 ]);
 /** Settings > Skills & MCP for another machine (host_status.remoteSkillsMcp). A rescan with a thread is the composer's
  * thread skills path (remoteSkills), gated elsewhere. */

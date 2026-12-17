@@ -452,3 +452,33 @@ async fn a_remote_bot_model_change_to_an_older_machine_is_remote_outdated() {
     a.host.shutdown().await;
     server.abort();
 }
+
+/// A caller bypassing the secondary UI still needs both grants at the receiving peer.
+#[tokio::test]
+async fn bot_settings_require_both_peer_capabilities() {
+    for capability in [
+        PeerCapability::ControlThreads,
+        PeerCapability::ManageSettings,
+    ] {
+        let mesh = Mesh::new().await;
+        mesh.access.deny_capability_for_test("node-a", capability);
+        let hub = serde_json::from_value(remote_machine()).unwrap();
+        for raw in [
+            json!({"type":"reset_bot_memory", "reqId":"reset", "clientRequestId":"reset-key",
+                "botId":"goat", "machine":remote_machine(),
+                "expectedPoolOwner":{"nodeId":"device-b","generation":"1","rosterRevision":"1","clusterId":"pool"}}),
+            json!({"type":"bot_channel", "reqId":"channels", "clientRequestId":"channel-key",
+                "request":{"op":"list_connections"}, "machine":remote_machine()}),
+        ] {
+            let frame = serde_json::from_value(raw).unwrap();
+            let error = mesh
+                .a
+                .host
+                .remote_settings_rpc(&hub, frame)
+                .await
+                .unwrap_err();
+            assert_eq!(error.reason, "not_allowed", "{error:?}");
+        }
+        mesh.close().await;
+    }
+}

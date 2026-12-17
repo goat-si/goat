@@ -409,10 +409,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::FleetRouting
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
-    } else if goat2_host_peer::remote_settings::is_phone_bot_model_frame(&frame) {
-        RemoteMachineSurface::HubBot(goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL)
-    } else if matches!(frame, goat2_contracts::ClientFrame::BotChatTab { .. }) {
-        RemoteMachineSurface::HubBot(goat2_host_peer::peer::MESH_CAP_UI_BOT_CHAT_TABS)
+    } else if let Some(capability) = goat2_host_peer::remote_settings::hub_bot_capability(&frame) {
+        RemoteMachineSurface::HubBot(capability)
     } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
         RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {

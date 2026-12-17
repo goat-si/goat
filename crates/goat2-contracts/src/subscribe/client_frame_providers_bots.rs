@@ -517,6 +517,15 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// Required for a remote reset. Both ends verify the confirmed Hub and roster.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
+                #[schemars(with = "crate::ExpectedPoolOwner")]
+                expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
             },
             /// Permanently delete an archived member bot, its notes, its bound scheduled tasks, and its
             /// session thread. Requires the bot to be archived first; the main bot cannot be deleted.

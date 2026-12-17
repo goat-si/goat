@@ -260,6 +260,8 @@ pub const MESH_CAP_UI_REMOTE_MEMORY: &str = "ui_remote_settings.memory/1";
 pub const MESH_CAP_UI_REMOTE_BOTS: &str = "ui_remote_settings.bots_channels/1";
 /// The peer checks the applied Pool owner and device binding before editing Hub chats.
 pub const MESH_CAP_UI_BOT_CHAT_TABS: &str = "ui_remote_settings.bot_chat_tabs/1";
+/// Peer checks the applied Hub owner and bound caller before resetting one bot's memory.
+pub const MESH_CAP_UI_BOT_MEMORY_RESET: &str = "ui_remote_settings.reset_bot_memory/1";
 /// Peer applies a paired phone's model-only `update_bot` for one of its Pool-mapped bots when a
 /// secondary relays it (request id [PHONE_BOT_MODEL_REQUEST_PREFIX] plus a digest bound to the
 /// relaying device's grant, the Pool owner, the bot and the model): it checks the bound device, its own
@@ -472,6 +474,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_BOTS,
     MESH_CAP_UI_PHONE_BOT_MODEL,
     MESH_CAP_UI_BOT_CHAT_TABS,
+    MESH_CAP_UI_BOT_MEMORY_RESET,
     MESH_CAP_UI_REMOTE_SECRETS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,

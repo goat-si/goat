@@ -2,7 +2,7 @@
 // shows them (P5-U2: disk usage, disk warnings, "This Mac is busy", "Waiting for a build slot"). One subscription,
 // owned by its watchers: sent while at least one watches and the connection is open, renewed on reconnect, dropped
 // with the last watcher. The latest frame is replayed to a new watcher; null while unknown or refused.
-import type { ClientFrame, HostFrame, PoolOwner } from "@goat2/contracts-rs";
+import type { ClientFrame, ExpectedPoolOwner, HostFrame, PoolOwner } from "@goat2/contracts-rs";
 import type { OutboxTarget } from "./outbox.ts";
 
 export type HostStatus = Extract<HostFrame, { type: "host_status" }>;
@@ -44,6 +44,14 @@ export class HostStatusFeed {
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextId: () => string;
   constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
+  /** Pin the owner shown when a destructive action is opened, including the roster revision. */
+  remoteBotOwner(nodeId: string, botId: string): ExpectedPoolOwner | null {
+    const owner = this.latest && readyPoolOwner(this.latest);
+    if (this.lastEvent !== "status" || !owner || owner === "waiting" || this.latest?.poolMain?.nodeId !== nodeId
+      || owner.nodeId !== nodeId || !Object.values(owner.roster).includes(botId)) return null;
+    const { clusterId, generation, rosterRevision } = owner;
+    return { clusterId, nodeId, generation, rosterRevision };
+  }
   /** A reconnect clears the live view. Never replay a held send against another incarnation. */
   checkPoolTarget({ expectedPoolOwner: expected, machine, botId }: OutboxTarget): "defer" | string | null {
     if (!expected && (!botId || !this.latest || !("poolOwner" in this.latest))) return null;

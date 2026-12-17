@@ -192,6 +192,14 @@ impl Host {
             }
         }
 
+        // The reset can wait on the bot, Hub writer and memory send fence. Check the
+        // caller again at the last reversible point, before crash recovery owns the wipe.
+        if !goat2_host_mesh::caller_authority::still_allowed() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Bot memory reset access ended",
+            ));
+        }
         // Persist durable `in_progress = true`, bumped `reset_epoch`, and all pre-wipe refs
         // BEFORE releasing the send pause or deleting any memory file.
         let reset_epoch = goat2_host_ports::core::bot_reset_fence::begin_reset(

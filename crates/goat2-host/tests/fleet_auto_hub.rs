@@ -410,8 +410,8 @@ async fn earlier_founder_joins_richer_desktop_over_proved_pen_deliveries() {
     tokio::join!(a.host.shutdown(), b.host.shutdown());
 }
 
+#[path = "fleet_auto_hub/bot_settings.rs"]
+mod bot_settings;
 #[path = "fleet_auto_hub/chat_tabs.rs"]
 mod chat_tabs;
 mod remote_settings_support;
-#[path = "fleet_auto_hub/bot_settings.rs"]
-mod bot_settings;

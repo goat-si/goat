@@ -558,6 +558,21 @@ describe("pooled outbox", () => {
     return { client, status, deliver, sends: () => sent.filter((f) => f.type === "send_input") };
   }
 
+  it("only pins a ready remote Hub owner for a mapped bot", () => {
+    const { client, status } = connected();
+    const read = () => client.remoteBotOwner("hub", "goat-2");
+    expect(read()).toBeNull();
+    status(owner);
+    expect(read()).toEqual(expectedPoolOwner);
+    expect(client.remoteBotOwner("other", "goat-2")).toBeNull();
+    expect(client.remoteBotOwner("hub", "unmapped")).toBeNull();
+    status({ ...owner, phase: "pending" });
+    expect(read()).toBeNull();
+    status(owner, true);
+    expect(read()).toBeNull();
+    client.close();
+  });
+
   it("waits for live owner status, preserves scope and refuses an old retry after A → B → A", () => {
     const { client, status, sends, deliver } = connected();
     const entry = client.sendMessage(target, "hello", "followup");

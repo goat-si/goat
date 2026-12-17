@@ -45,6 +45,8 @@ export abstract class HostClientSettings extends HostClientWatches {
    */
   watchHostStatus(cb: (status: HostStatus | null, event: HostStatusEvent) => void): () => void { return this.hostStatusFeed.watch(cb); }
 
+  remoteBotOwner(nodeId: string, botId: string) { return this.hostStatusFeed.remoteBotOwner(nodeId, botId); }
+
   /** host_status.lanConnections (docs/design/pen-lan-off.md): connections on this network, null on a host without the
    * switch (an older host, or before host_status arrives). */
   watchLanConnections(cb: (lan: LanConnectionsStatus | null) => void): () => void {

@@ -79,6 +79,7 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "create_bot",
     "update_bot",
     "bot_chat_tab",
+    "reset_bot_memory",
     "archive_bot",
     "restore_bot",
     "delete_bot",
@@ -497,6 +498,17 @@ pub fn is_secrets_frame(frame: &ClientFrame) -> bool {
 pub fn is_phone_bot_model_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpdateBot { req_id, .. }
         if req_id.starts_with(crate::peer::PHONE_BOT_MODEL_REQUEST_PREFIX))
+}
+
+/// Extra capability required on top of remote bots for writes that check the applied Hub owner.
+pub fn hub_bot_capability(frame: &ClientFrame) -> Option<&'static str> {
+    use crate::peer::*;
+    match frame {
+        ClientFrame::BotChatTab { .. } => Some(MESH_CAP_UI_BOT_CHAT_TABS),
+        ClientFrame::ResetBotMemory { .. } => Some(MESH_CAP_UI_BOT_MEMORY_RESET),
+        _ if is_phone_bot_model_frame(frame) => Some(MESH_CAP_UI_PHONE_BOT_MODEL),
+        _ => None,
+    }
 }
 
 /// True for the Settings > Memory frames that only a peer advertising

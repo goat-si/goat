@@ -63,6 +63,15 @@ fn deserialize_ui_settings_accepts_allowlisted_frames() {
         let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": raw }))
             .expect("allowlisted settings frame must deserialize");
         assert!(settings_machine(&parsed.frame).is_none());
+        if matches!(*parsed.frame, ClientFrame::ResetBotMemory { .. }) {
+            assert!(needs_thread_control(&parsed.frame));
+            assert!(is_mutating_settings_frame(&parsed.frame));
+            let mut forwarded = serde_json::to_value(&parsed.frame).unwrap();
+            forwarded["machine"] = json!({"nodeId":"other","name":"Other"});
+            assert!(
+                serde_json::from_value::<SettingsEnvelope>(json!({"frame":forwarded})).is_err()
+            );
+        }
     }
 }
 

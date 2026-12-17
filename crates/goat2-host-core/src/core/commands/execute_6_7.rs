@@ -9,6 +9,31 @@ pub(super) async fn execute_6(
     frame: Command,
     arrived: tokio::time::Instant,
 ) -> Executed {
+    // Peer permissions may have changed while acquiring the bot lock and Hub writer.
+    if let Command::BotChatTab {
+        machine,
+        expected_pool_owner,
+        ..
+    }
+    | Command::ResetBotMemory {
+        machine,
+        expected_pool_owner,
+        ..
+    } = &frame
+    {
+        if machine.is_some() {
+            return Err(command_error(Reason::InvalidRequest, "unrouted bot command").into());
+        }
+        if let Some(owner) = expected_pool_owner {
+            let local = host
+                .this_machine()
+                .ok_or_else(|| command_error(Reason::NotAvailable, "Hub unavailable"))?;
+            send_owner::check_forwarded_owner(host, &local.node_id, owner)?;
+        }
+        if !goat2_host_mesh::caller_authority::still_allowed() {
+            return Err(command_error(Reason::NotAllowed, "Hub access ended").into());
+        }
+    }
     let store = host.inner.store.clone();
     match frame {
         Command::CreateBot {
@@ -224,26 +249,7 @@ pub(super) async fn execute_6(
         Command::RestoreBot { bot_id, .. } => crate::bot::commands::restore_bot(host, &bot_id)
             .await
             .map_err(Refused::from),
-        Command::BotChatTab {
-            bot_id,
-            action,
-            machine,
-            expected_pool_owner,
-            ..
-        } => {
-            if machine.is_some() {
-                return Err(command_error(Reason::InvalidRequest, "unrouted bot chat").into());
-            }
-            if let Some(owner) = expected_pool_owner {
-                let local = host
-                    .this_machine()
-                    .ok_or_else(|| command_error(Reason::NotAvailable, "Hub unavailable"))?;
-                send_owner::check_forwarded_owner(host, &local.node_id, &owner)?;
-            }
-            // Peer permissions may have changed while acquiring the bot lock and Hub writer.
-            if !goat2_host_mesh::caller_authority::still_allowed() {
-                return Err(command_error(Reason::NotAllowed, "Hub chat access ended").into());
-            }
+        Command::BotChatTab { bot_id, action, .. } => {
             crate::bot::chat_tabs::bot_chat_tab(host, &bot_id, action)
                 .await
                 .map_err(Refused::from)

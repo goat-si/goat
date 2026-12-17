@@ -15,6 +15,11 @@ fn machine() -> Value {
 fn settings_and_provider_client_frames_roundtrip_optional_machine() {
     let cases: Vec<Value> = vec![
         json!({
+            "type": "reset_bot_memory", "reqId": "reset", "clientRequestId": "reset-key",
+            "botId": "goat", "machine": machine(),
+            "expectedPoolOwner": {"nodeId":"device-b", "clusterId":"pool", "generation":"2", "rosterRevision":"3"}
+        }),
+        json!({
             "type": "subscribe_settings",
             "subId": "sub-s1",
             "machine": machine()

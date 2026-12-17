@@ -34,7 +34,7 @@ use crate::ws::peer::{
 };
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
-pub(crate) mod chat_tabs;
+pub(crate) mod hub_bot;
 mod stream;
 use self::stream::{StreamKind, forward_settings_stream};
 
@@ -284,6 +284,20 @@ pub(in crate::ws) fn handle_ui_frame(
         conn.unsubscribe(sub_id);
         return Some(frame);
     }
+    if let ClientFrame::ResetBotMemory {
+        machine: None,
+        expected_pool_owner: Some(_),
+        req_id,
+        ..
+    } = &frame
+    {
+        // A confirmation for the Hub cannot turn into a local reset by losing its target.
+        send(
+            &tx.unbounded(),
+            HostFrame::command_err(req_id.clone(), hub_bot::denied()),
+        );
+        return None;
+    }
     let Some(machine) = settings_machine(&frame)
         .or_else(|| provider_flow_machine(&frame))
         .cloned()
@@ -291,10 +305,12 @@ pub(in crate::ws) fn handle_ui_frame(
         clear_reused_local_sub(conn, &frame);
         return Some(frame);
     };
-    if let ClientFrame::BotChatTab { ref req_id, .. } = frame {
+    if let ClientFrame::BotChatTab { ref req_id, .. }
+    | ClientFrame::ResetBotMemory { ref req_id, .. } = frame
+    {
         let (host, tx, id) = (host.clone(), tx.clone(), req_id.clone());
         goat2_host_mesh::caller_authority::spawn(async move {
-            let reply = chat_tabs::relay(host, machine, frame).await;
+            let reply = hub_bot::relay(host, machine, frame).await;
             send(
                 &tx,
                 match reply {
@@ -576,7 +592,6 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::ArchiveBot { req_id, .. }
                 | ClientFrame::RestoreBot { req_id, .. }
                 | ClientFrame::DeleteBot { req_id, .. }
-                | ClientFrame::ResetBotMemory { req_id, .. }
                 | ClientFrame::SlackChannel { req_id, .. }
                 | ClientFrame::BotChannel { req_id, .. }
                 | ClientFrame::ListSecrets { req_id, .. }

@@ -1,20 +1,11 @@
-// Settings > Bots & Channels for another machine of the fleet (host_status remoteBots): the page's bot and Slack commands
+// Settings > Bots & Channels for another machine of the fleet (host_status remoteBots): the page's bot and channel commands
 // go to that machine over Pen 2 with `machine`. A command that already names a machine (the model list of that machine)
 // passes unchanged; any other command is refused here instead of running on this host. Everything else (connection
 // state, host status) reads this host's client.
+import { REMOTE_BOT_COMMAND_TYPES } from "@goat2/client";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { HostClient } from "./client.ts";
 import type { CommandBody, CommandResult } from "./wire.ts";
-
-const REMOTE_BOT_COMMAND_TYPES: ReadonlySet<string> = new Set([
-  "list_bots",
-  "create_bot",
-  "update_bot",
-  "archive_bot",
-  "restore_bot",
-  "delete_bot",
-  "slack_channel",
-]);
 
 const label = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 
@@ -22,7 +13,8 @@ const label = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 export function remoteBotsClient(base: HostClient, machine: MachineRef, onChanged: () => void): HostClient {
   const command = async (body: CommandBody, ...rest: unknown[]): Promise<CommandResult> => {
     const scoped = REMOTE_BOT_COMMAND_TYPES.has(body.type);
-    if (!scoped && (body as { machine?: MachineRef }).machine === undefined) {
+    const target = (body as { machine?: MachineRef }).machine;
+    if (scoped ? target !== undefined && target.nodeId !== machine.nodeId : target === undefined) {
       return {
         type: "command_result",
         reqId: "",

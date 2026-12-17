@@ -702,7 +702,11 @@ expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "reset_bot_memory", reqId: 
 /**
  * Settings > Bots & Channels for another Pen-linked machine.
  */
-machine?: MachineRef, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef,
+/**
+ * Required for a remote reset. Both ends verify the confirmed Hub and roster.
+ */
+expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "delete_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

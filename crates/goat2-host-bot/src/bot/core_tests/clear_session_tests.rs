@@ -375,6 +375,7 @@ async fn reset_bot_memory_wipes_only_target_bot_and_withdraws_live_session_memor
     // Execute reset_bot_memory for "goat".
     let res = host
         .command(ClientFrame::ResetBotMemory {
+            expected_pool_owner: None,
             req_id: "r-mem-reset".into(),
             client_request_id: "c-mem-reset-1".into(),
             bot_id: BotId::new("goat"),
@@ -505,6 +506,7 @@ async fn reset_bot_memory_invalidates_stopped_session_across_host_restart() {
 
     let res = host2
         .command(ClientFrame::ResetBotMemory {
+            expected_pool_owner: None,
             req_id: "r-stopped-reset".into(),
             client_request_id: "c-stopped-reset-1".into(),
             bot_id: BotId::new("goat"),
@@ -767,6 +769,7 @@ async fn reset_bot_memory_refused_before_wipe_lifts_fence_and_bot_keeps_working(
 
         let refused = host
             .command(ClientFrame::ResetBotMemory {
+                expected_pool_owner: None,
                 req_id: "r-mem-reset-refused".into(),
                 client_request_id: "c-mem-reset-refused".into(),
                 bot_id: BotId::new("goat"),
@@ -913,6 +916,7 @@ async fn a_stale_start_shuts_down_its_engine_without_holding_the_memory_send_fen
     tokio::time::timeout(
         Duration::from_secs(30),
         host.command(ClientFrame::ResetBotMemory {
+            expected_pool_owner: None,
             req_id: "r-stale-start".into(),
             client_request_id: "c-stale-start".into(),
             bot_id: BotId::new("goat"),
@@ -976,6 +980,7 @@ async fn startup_recovery_keeps_the_fence_when_the_interrupted_wipe_is_refused()
     // missing journal does not prove the earlier wipe left memory untouched.
     let retry = host
         .command(ClientFrame::ResetBotMemory {
+            expected_pool_owner: None,
             req_id: "r-mem-reset-retry".into(),
             client_request_id: "c-mem-reset-retry".into(),
             bot_id: BotId::new("goat"),

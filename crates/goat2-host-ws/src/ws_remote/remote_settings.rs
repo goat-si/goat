@@ -962,8 +962,8 @@ pub(crate) async fn execute_peer_settings_frame(
             // Settings > Bots & Channels (MESH_CAP_UI_REMOTE_BOTS): this machine's bots and its Slack
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.
-            own @ ClientFrame::BotChatTab { .. } => {
-                crate::ws::remote_settings::chat_tabs::serve(host, peer_node_id, own, |frame| {
+            own @ (ClientFrame::BotChatTab { .. } | ClientFrame::ResetBotMemory { .. }) => {
+                crate::ws::remote_settings::hub_bot::serve(host, peer_node_id, own, |frame| {
                     run_filtered(host, &filter, frame)
                 }).await
             }
@@ -1001,7 +1001,6 @@ pub(crate) async fn execute_peer_settings_frame(
             | ClientFrame::ArchiveBot { .. }
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
-            | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }) => run_filtered(host, &filter, own).await,
             own @ ClientFrame::BotChannel { .. } => {
                 if !host.bot_channels_enabled() {

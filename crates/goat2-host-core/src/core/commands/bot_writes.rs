@@ -198,6 +198,7 @@ mod tests {
                 scheduled_task_id: task.scheduled_task_id.clone(),
             },
             Command::ResetBotMemory {
+                expected_pool_owner: None,
                 machine: None,
                 req_id: "reset".into(),
                 client_request_id: "reset".into(),
