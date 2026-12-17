@@ -243,6 +243,28 @@ struct LeaseOutput<'a> {
     items: Vec<LeaseItemOutput<'a>>,
 }
 
+/// The Go bridge's `OpenDownlinkJSON` shape; like Go's `omitempty`, an empty payload is left out.
+fn downlink_json(
+    kind: u8,
+    request_id: &str,
+    sequence: i64,
+    payload: Option<&[u8]>,
+) -> Result<String> {
+    let payload = payload
+        .filter(|p| !p.is_empty())
+        .map(|p| Zeroizing::new(encode_b64url(p)));
+    let json = Zeroizing::new(
+        serde_json::to_string(&DownlinkOutput {
+            kind,
+            request_id,
+            sequence,
+            payload: payload.as_deref().map(String::as_str),
+        })
+        .map_err(|_| invalid("downlink encoding"))?,
+    );
+    Ok(json.to_string())
+}
+
 fn dek_from_hex(hex: &str) -> Result<Zeroizing<[u8; 32]>> {
     let bytes = hex.as_bytes();
     if bytes.len() != 64 {
@@ -477,17 +499,12 @@ impl PenOutboxRegistry {
                 return Err(invalid("sequence beyond 2^53-1"));
             }
             let d = o.open_downlink(&env, now)?;
-            let payload = d.payload.as_ref().map(|p| Zeroizing::new(encode_b64url(p)));
-            let json = Zeroizing::new(
-                serde_json::to_string(&DownlinkOutput {
-                    kind: d.kind,
-                    request_id: &d.request_id,
-                    sequence: d.seq,
-                    payload: payload.as_deref().map(String::as_str),
-                })
-                .map_err(|_| invalid("downlink encoding"))?,
-            );
-            Ok(json.to_string())
+            downlink_json(
+                d.kind,
+                &d.request_id,
+                d.seq,
+                d.payload.as_deref().map(Vec::as_slice),
+            )
         })
     }
 
@@ -681,6 +698,23 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn downlink_json_omits_an_empty_payload_like_go() {
+        // apps/mobile/modules/goat-pen/go/offline_outbox.go OpenDownlinkJSON: `payload,omitempty`
+        assert_eq!(
+            downlink_json(1, "r", 3, Some(b"")).expect("json"),
+            r#"{"kind":1,"requestId":"r","sequence":3}"#
+        );
+        assert_eq!(
+            downlink_json(2, "g", 4, None).expect("json"),
+            r#"{"kind":2,"requestId":"g","sequence":4}"#
+        );
+        assert_eq!(
+            downlink_json(1, "r", 3, Some(b"hi")).expect("json"),
+            r#"{"kind":1,"requestId":"r","sequence":3,"payload":"aGk"}"#
+        );
     }
 
     #[test]

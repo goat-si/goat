@@ -241,11 +241,13 @@ describe("penOfflineOutbox", () => {
   it("keeps the outbox off by default: no native outbox call and no Go", async () => {
     const fake = fakeOutboxClass();
     launch("default", { Outbox: fake.cls });
-    const factory = createPenOfflineOutboxFactory({ identity: () => IDENTITY, native: () => fake.cls });
+    const identity = vi.fn(() => IDENTITY);
+    const factory = createPenOfflineOutboxFactory({ identity, native: () => fake.cls });
     const create = factory.create(CREATE);
     await expect(create).rejects.toMatchObject({ code: "ERR_OFFLINE_UNAVAILABLE", reason: "default" });
     expect(await codeOf(factory.restore("sealed", "ab".repeat(32)))).toBe("ERR_OFFLINE_UNAVAILABLE");
     expect(fake.calls).toEqual([]);
+    expect(identity).not.toHaveBeenCalled();
     expect(goLoader).not.toHaveBeenCalled();
     expect(penServicesCounters().outbox).toMatchObject({ eligible: 0, actual: 0, fallback: 0 });
   });
@@ -395,6 +397,24 @@ describe("penOfflineOutbox", () => {
       expect(fake.calls.filter((c) => c === "revoke").length).toBe(before);
       expect(fake.open.size).toBe(0);
     }
+  });
+
+  it("turns a failed identity read into ERR_OFFLINE_IDENTITY, which never wipes the saved state", async () => {
+    const fake = fakeOutboxClass();
+    const { h } = launch("rust", { Outbox: fake.cls });
+    const { store, files } = offlineStore();
+    const good = createPenOfflineOutboxFactory({ identity: () => IDENTITY, native: () => fake.cls });
+    await adoptEncryptedApprovalOutbox({ environmentId: "env", store, native: await good.create(CREATE), now: () => h.nowMs });
+    const lostKeyLike = Object.assign(new Error("ERR_SEALED_KEY_LOST: keychain"), { code: "ERR_SEALED_KEY_LOST" });
+    const factory = createPenOfflineOutboxFactory({ identity: () => Promise.reject(lostKeyLike), native: () => fake.cls });
+    const before = fake.calls.length;
+    await expect(
+      openEncryptedApprovalOutbox({ environmentId: "env", store, factory, now: () => h.nowMs }),
+    ).rejects.toMatchObject({ code: "ERR_OFFLINE_IDENTITY" });
+    expect(fake.calls.slice(before)).toEqual(["close"]); // only the superseded wrapper's handle
+    expect([...files.keys()].some((name) => name.endsWith(".sealed"))).toBe(true);
+    expect(await store.tombstone("env")).toBeNull();
+    expect(penServicesCounters().outbox.fatal).toBe(0);
   });
 
   it("calls closeAll once per JS runtime, before the first Rust create or restore", async () => {

@@ -16,7 +16,9 @@ import { type OfflineOutboxFactory, type OfflineOutboxNative, offlineErrorCode }
  * of encrypted-approval-outbox.ts.
  *
  * Every call goes through the `outbox` group of penServicesSwitch.ts: it takes a ticket right before dispatch, calls the
- * synchronous native function and settles the ticket in the same JS turn. A ticket that is not `rust` (the default
+ * synchronous native function and settles the ticket in the same JS turn (`create` and `restore` take theirs before
+ * reading the phone identity, so a group that is off never reads it; a failed read is `ERR_OFFLINE_IDENTITY`, never a
+ * lost key). A ticket that is not `rust` (the default
  * record, an older binary, a latch, the background, an app update reload) rejects with `ERR_OFFLINE_UNAVAILABLE` and
  * runs no native code: the outbox has no Go implementation. A Rust fault (`ERR_OFFLINE_INTERNAL`) or a broken binary
  * settles `fatal` and latches the group. A result whose activation retired is dropped: the native handle is closed and
@@ -104,8 +106,8 @@ export interface PenOfflineOutboxDependencies {
 
 /** A refusal of this layer: `ERR_OFFLINE_UNAVAILABLE` (the switch served the fallback) or `ERR_OFFLINE_STALE`. */
 export class PenOutboxError extends Error {
-  readonly code: "ERR_OFFLINE_UNAVAILABLE" | "ERR_OFFLINE_STALE" | "ERR_OFFLINE_CLOSED";
-  readonly reason: PenServiceTicketReason | "stale" | "closed";
+  readonly code: "ERR_OFFLINE_UNAVAILABLE" | "ERR_OFFLINE_STALE" | "ERR_OFFLINE_CLOSED" | "ERR_OFFLINE_IDENTITY";
+  readonly reason: PenServiceTicketReason | "stale" | "closed" | "identity";
   constructor(code: PenOutboxError["code"], reason: PenOutboxError["reason"]) {
     super(`${code}: the offline outbox is not available (${reason})`);
     this.name = "PenOutboxError";
@@ -165,16 +167,31 @@ interface Resolved {
 const defaultNative = () =>
   requireOptionalNativeModule<{ readonly Outbox?: PenOutboxNativeClass }>("GoatPenRs")?.Outbox;
 
-/**
- * One ticketed native call, synchronous from begin to settle. `onStale` sees the native result (undefined when the
- * call threw) of a call whose activation retired; the call then rejects ERR_OFFLINE_STALE.
- */
-function dispatch<T>(deps: Resolved, call: (native: PenOutboxNativeClass) => T, onStale: (value: T | undefined) => void): T {
+/** A Rust ticket for one operation, or ERR_OFFLINE_UNAVAILABLE (the fallback ticket is settled, nothing runs). */
+function admit(deps: Resolved): PenServiceTicket {
   const ticket = deps.begin("outbox");
   if (ticket.backend !== "rust") {
     deps.settle(ticket, "ok");
     throw new PenOutboxError("ERR_OFFLINE_UNAVAILABLE", ticket.reason);
   }
+  return ticket;
+}
+
+/**
+ * One ticketed native call, synchronous from begin to settle. `onStale` sees the native result (undefined when the
+ * call threw) of a call whose activation retired; the call then rejects ERR_OFFLINE_STALE.
+ */
+function dispatch<T>(deps: Resolved, call: (native: PenOutboxNativeClass) => T, onStale: (value: T | undefined) => void): T {
+  return run(deps, admit(deps), call, onStale);
+}
+
+/** Calls native under an admitted Rust ticket and settles it once. */
+function run<T>(
+  deps: Resolved,
+  ticket: PenServiceTicket,
+  call: (native: PenOutboxNativeClass) => T,
+  onStale: (value: T | undefined) => void,
+): T {
   let value: T;
   try {
     const native = deps.native();
@@ -256,10 +273,19 @@ export function createPenOfflineOutboxFactory(dependencies: PenOfflineOutboxDepe
     settle: dependencies.settle ?? settlePenServiceOperation,
   };
   const open = async (call: (native: PenOutboxNativeClass, identity: PenOutboxIdentity) => number) => {
-    const { noiseKey, signKey } = await dependencies.identity();
-    const identity: PenOutboxIdentity = signKey === undefined ? { noiseKey } : { noiseKey, signKey };
-    const handle = dispatch(
+    const ticket = admit(deps);
+    let identity: PenOutboxIdentity;
+    try {
+      const { noiseKey, signKey } = await dependencies.identity();
+      identity = signKey === undefined ? { noiseKey } : { noiseKey, signKey };
+    } catch {
+      if (deps.settle(ticket, "error") === "stale") throw stale();
+      throw new PenOutboxError("ERR_OFFLINE_IDENTITY", "identity");
+    }
+    // the ticket was held across the identity read: an activation that retired meanwhile makes the result stale
+    const handle = run(
       deps,
+      ticket,
       (native) => {
         if (slot.__GOAT_PEN_OUTBOX_RUNTIME_CLEARED__ !== true) {
           native.closeAll();

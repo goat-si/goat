@@ -161,6 +161,11 @@ export interface EncryptedOfflineStore {
   readonly load: (environmentId: string) => Promise<OfflineStoreLoad>;
   /** The environment's data key (hex), made on first use. Refused while tombstoned. */
   readonly ensureDek: (environmentId: string) => Promise<string>;
+  /**
+   * The environment's existing data key (hex), or null when it is gone: an open outbox never makes a new one, because a
+   * vanished key means its sealed state can no longer be trusted (fail closed). Refused while tombstoned.
+   */
+  readonly existingDek: (environmentId: string) => Promise<string | null>;
   /** Saves the native outbox's sealed state (base64). Refused while tombstoned. */
   readonly save: (environmentId: string, sealed: string) => Promise<void>;
   /**
@@ -248,6 +253,11 @@ export function makeEncryptedOfflineStore(deps: {
       await keys.setItem(dekKeyName(environmentId), dek);
       return dek;
     },
+    existingDek: async (environmentId) => {
+      await refuseIfActive(environmentId);
+      const existing = await keys.getItem(dekKeyName(environmentId));
+      return existing !== null && DEK_PATTERN.test(existing) ? existing : null;
+    },
     save: async (environmentId, sealed) => {
       const record = await refuseIfActive(environmentId);
       if (sealed.length === 0 || sealed.length > MAX_SEALED_STATE_CHARS) {
@@ -292,6 +302,7 @@ export function makeEncryptedOfflineStore(deps: {
   return {
     load: (id) => exclusive(id, () => methods.load(id)),
     ensureDek: (id) => exclusive(id, () => methods.ensureDek(id)),
+    existingDek: (id) => exclusive(id, () => methods.existingDek(id)),
     save: (id, sealed) => exclusive(id, () => methods.save(id, sealed)),
     wipe: (id, reason, atMs, options) =>
       exclusive(id, () => methods.wipe(id, reason, atMs, options)),
