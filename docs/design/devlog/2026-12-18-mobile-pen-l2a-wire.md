@@ -236,3 +236,27 @@ Every item is taken; the decisions above stay unless amended here.
   NOT RUN here (coordinator simulator and Gradle QA).
 - **GOAT 1 parity note.** Only an error after the post-202 marker leads to Checking; before it the attempt is not paired
   (`pairingFlow.ts` unchanged; decision 7 reads that way).
+## Plan review round 2 (Astra 6.3, continueFrom: FAIL, 2 open + 1 new P1) and the plan changes
+
+Round 2 closed P1-1, P1-4, P1-5, P2-6 and P2-8. Changes for the rest:
+
+- **P1-2 relay list under a machine transport rollback.** At #6258's head `loadPenRelays` reads Go whenever the Rust
+  direct-hint store is not claimed (machine transport rolled back, or hint start failed), independent of the pairing
+  group. The Pairing class gets its own `compiledRelays()` (FFI `PenPairingService::compiled_relays()`, the channel's
+  checked-in list from `pen::wire::compiled_relays`, the same files Go reads), and the facade hands `createPenPairing` a
+  `relays` provider that takes a pairing ticket: Rust list on a `rust` ticket, `loadPenRelays` otherwise. Test: pairing on
+  Rust with no Rust hint owner and every GoatPen loader throwing.
+- **P1-3 restart timing.** A suspended room asks for a restart (`onAccountRoomEnded`) only when the app is active and no
+  reload retirement is pending: on the AppState `active` edge, on the switch's `restored` notification while active, and
+  at once only for a `fatal` retirement while active (the genuine failback to Go). Network updates while backgrounded or
+  during a reload only record the state. The switch export becomes `subscribePenServiceLifecycle(listener)` with events
+  `{kind: "retired", group, activationId, reason}`, `{kind: "reloading"}` and `{kind: "restored"}` (the last two from
+  `retirePenServicesForReload` and its `restore()`), plus `isPenServiceActivationCurrent`. Tests: offline while
+  backgrounded, reload rejected then restored, each ending in no Go subscription and exactly one fresh Rust subscription.
+- **New P1 fatal on handle operations.** Every non-release operation on a Rust handle (`pairRequest`, a room network
+  update) takes its own ticket: it must be `rust` with the handle's activation, otherwise the ticket is settled (`error`
+  for a `rust` ticket, plain for a fallback one), the handle is released and the call rejects `ERR_PEN_STALE`. A matching
+  ticket dispatches and settles exactly once (`fatal` for `ERR_PEN_RS_FAULT` or a missing native function, which latches the
+  group at once); a `stale` settlement drops the result. Operations on a Go handle take no ticket (a Go handle stays on
+  Go for its life, so a later `rust` ticket never sends it to Rust). Release stays ticketless and idempotent. Tests: a
+  fault in a current `pairRequest` latches the group, a fault in a retired request latches nothing.
