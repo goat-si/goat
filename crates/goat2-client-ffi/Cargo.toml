@@ -44,6 +44,8 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 uniffi.workspace = true
+# The pairing group's secrets (src/pen_pairing_ffi.rs): invite secret, keys and tokens are zeroized when dropped.
+zeroize.workspace = true
 
 [dev-dependencies]
 # In-process Swift and Kotlin generation from the built cdylib (tests/bindgen.rs).
