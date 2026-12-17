@@ -105,21 +105,19 @@ pub struct ChildLinkPrograms {
     pub lock_files: Vec<PathBuf>,
 }
 
-/// The lock file for one of the homes `ocx-child` changes:
-/// `<lock root>/.cache/goat2/locks/opencodex-child-link-<hash>.lock`, the hash being the first 16 hex digits of the
-/// SHA-256 of the home's path (canonical when it exists). The lock root is this user's own home as GOAT resolves it,
-/// the same for every GOAT host of the user whatever its environment says about OpenCodex.
+/// The lock file for one of the homes `ocx-child` changes: `<parent>/.<name>.goat2-child-link.lock`, next to the
+/// home itself. Every GOAT host that reaches the same home, through whatever `$HOME`, variable or symlinked path,
+/// opens the same file and so takes the same lock; nothing is hashed or canonicalized, and creating the home later
+/// changes nothing.
 #[must_use]
-pub fn opencodex_home_lock(lock_root: &Path, home: &Path) -> PathBuf {
-    use sha2::{Digest as _, Sha256};
-    let path = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
-    let digest = Sha256::digest(path.to_string_lossy().as_bytes());
-    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    lock_root
-        .join(".cache")
-        .join("goat2")
-        .join("locks")
-        .join(format!("opencodex-child-link-{hex}.lock"))
+pub fn opencodex_home_lock(home: &Path) -> PathBuf {
+    let name = home.file_name().map_or_else(
+        || "home".into(),
+        |n| n.to_string_lossy().trim_start_matches('.').to_owned(),
+    );
+    home.parent()
+        .unwrap_or(home)
+        .join(format!(".{name}.goat2-child-link.lock"))
 }
 
 /// The user home `ocx-child` resolves: `$HOME`, else `%USERPROFILE%` (OpenCodex `platform.rs resolve_user_home`).
@@ -610,11 +608,6 @@ impl ChildLinkSupervisor {
         )
         .await;
         drop(key);
-        // Shutdown may have taken (and stopped) the parked forward meanwhile.
-        let fwd = lock(&self.state)
-            .session
-            .as_mut()
-            .and_then(|s| s.pending.take());
         let refusal = match end {
             ocx::End::Exited(Some(0)) => {
                 match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
@@ -627,6 +620,10 @@ impl ChildLinkSupervisor {
             }
             // Refused before it changed anything (usage or the credential's shape).
             ocx::End::Exited(Some(2)) | ocx::End::NotStarted => {
+                let fwd = lock(&self.state)
+                    .session
+                    .as_mut()
+                    .and_then(|s| s.pending.take());
                 if let Some(fwd) = fwd {
                     fwd.stop(self.config.stop_grace).await;
                 }
@@ -641,34 +638,32 @@ impl ChildLinkSupervisor {
             ocx::End::Exited(code) => Some(Refusal::AttachFailed(code)),
             ocx::End::TimedOut => Some(Refusal::AttachFailed(None)),
         };
-        let refusal = refusal
-            .or_else(|| self.still_allowed(&check, &owner).err())
-            .or_else(|| fwd.is_none().then_some(Refusal::ShuttingDown));
-        // Published (record `attached` on disk and the monitor) under the lock shutdown takes: either shutdown sees it
-        // and stops it, or this sees shutdown and keeps neither. Every other outcome keeps the `attaching` record for
-        // the owner's detach (uncertain).
-        let published = match (refusal, fwd) {
-            (None, Some(fwd)) => {
-                let mut state = lock(&self.state);
-                if state.closed {
-                    Err((Some(fwd), Refusal::ShuttingDown))
-                } else {
+        let refusal = refusal.or_else(|| self.still_allowed(&check, &owner).err());
+        // Published (record `attached` on disk and the monitor) under the lock shutdown takes, which is also where the
+        // parked forward is taken back: either shutdown took and stopped it, or this sees shutdown and keeps nothing.
+        // Every other outcome keeps the `attaching` record for the owner's detach (uncertain).
+        let published = {
+            let mut state = lock(&self.state);
+            let fwd = state.session.as_mut().and_then(|s| s.pending.take());
+            match (refusal, fwd) {
+                (None, Some(fwd)) if !state.closed => {
                     record.phase = Phase::Attached;
-                    let saved = record::save(&path, &record);
-                    let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
-                    let session = state
-                        .session
-                        .get_or_insert_with(|| Session::new(record.clone()));
-                    session.record = record;
-                    session.in_flight = false;
-                    session.monitor = Some(monitor);
-                    if saved.is_err() {
-                        session.failed = Some("record_unwritable");
+                    if record::save(&path, &record).is_err() {
+                        Err((Some(fwd), Refusal::RecordUnwritable))
+                    } else {
+                        let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
+                        let session = state
+                            .session
+                            .get_or_insert_with(|| Session::new(record.clone()));
+                        session.record = record;
+                        session.in_flight = false;
+                        session.monitor = Some(monitor);
+                        Ok(session.status(&owner))
                     }
-                    Ok(session.status(&owner))
                 }
+                (None, fwd) => Err((fwd, Refusal::ShuttingDown)),
+                (Some(refusal), fwd) => Err((fwd, refusal)),
             }
-            (refusal, fwd) => Err((fwd, refusal.unwrap_or(Refusal::ShuttingDown))),
         };
         match published {
             Ok(status) => {

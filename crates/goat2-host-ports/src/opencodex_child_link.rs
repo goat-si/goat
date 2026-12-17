@@ -115,17 +115,16 @@ impl OwnerCheck for HostOwnerCheck {
 fn programs(supervisor: &ChildLinkSupervisor) -> Option<ChildLinkPrograms> {
     let node = goat2_host_peer::pen::pen_node(supervisor.data_dir()?);
     let user_home = goat2_engine_api::home::host_home();
-    // Keyed by the homes ocx-child itself resolves; rooted in this user's own home, the same for every GOAT host.
+    // One lock next to each home ocx-child changes, as ocx-child itself resolves them.
     let ocx_home = ocx_user_home()
         .or_else(|| user_home.clone())
         .unwrap_or_default();
-    let lock_root = user_home.clone().unwrap_or_else(|| ocx_home.clone());
     let lock_files = [
         effective_opencodex_home(&ocx_home),
         effective_codex_home(&ocx_home),
     ]
     .iter()
-    .map(|home| opencodex_home_lock(&lock_root, home))
+    .map(|home| opencodex_home_lock(home))
     .collect();
     Some(ChildLinkPrograms {
         pen: crate::pen_links::pen_binary(node.channel),

@@ -108,7 +108,13 @@ printf '%s\n' "$@" >> "$D/ocx.argv"
 echo --- >> "$D/ocx.argv"
 env | grep -c ocx_data_ > "$D/ocx.envkey.$1"
 case "$1" in
-  connect) cat "$D/ocx.connect" 2>/dev/null || echo '{{"state":"disconnected"}}' ;;
+  connect)
+    if [ -f "$D/ocx.attach.done" ] && [ -f "$D/ocx.connect.block" ]; then
+      touch "$D/ocx.connect.waiting"
+      n=0
+      while [ -f "$D/ocx.connect.block" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done
+    fi
+    cat "$D/ocx.connect" 2>/dev/null || echo '{{"state":"disconnected"}}' ;;
   attach)
     cat > "$D/ocx.stdin"
     n=0
@@ -116,6 +122,7 @@ case "$1" in
     code=$(cat "$D/ocx.attach.code" 2>/dev/null || echo 0)
     if [ "$code" = 0 ]; then
       printf '{{"state":"connected","link":{{"linkId":"%s","tunnelPort":%s}}}}' "$3" "$5" > "$D/ocx.connect"
+      touch "$D/ocx.attach.done"
     fi
     exit "$code" ;;
   detach)
@@ -646,18 +653,26 @@ async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up
 }
 
 #[test]
-fn the_home_lock_is_keyed_by_the_opencodex_home() {
+fn the_home_lock_sits_next_to_the_home_it_guards() {
     let home = Path::new("/home/someone");
-    let a = opencodex_home_lock(home, Path::new("/home/someone/.opencodex"));
     assert_eq!(
-        a,
-        opencodex_home_lock(home, Path::new("/home/someone/.opencodex"))
+        opencodex_home_lock(&home.join(".opencodex")),
+        home.join(".opencodex.goat2-child-link.lock")
     );
-    assert_ne!(
-        a,
-        opencodex_home_lock(home, Path::new("/srv/other-opencodex"))
-    );
-    assert!(a.starts_with("/home/someone/.cache/goat2/locks"));
+    // Two spellings of one home through a symlinked folder open the same lock file (the same inode).
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+    let a = opencodex_home_lock(&dir.path().join("real").join(".opencodex"));
+    let b = opencodex_home_lock(&dir.path().join("link").join(".opencodex"));
+    std::fs::write(&a, "").unwrap();
+    let held = std::fs::OpenOptions::new().write(true).open(&a).unwrap();
+    held.lock().unwrap();
+    let other = std::fs::OpenOptions::new().write(true).open(&b).unwrap();
+    assert!(matches!(
+        other.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
     // OpenCodex's own defaults under the home ocx-child resolves.
     if std::env::var_os("OPENCODEX_HOME").is_none() {
         assert_eq!(effective_opencodex_home(home), home.join(".opencodex"));
@@ -896,4 +911,40 @@ async fn a_detach_from_an_owner_that_lost_its_place_changes_nothing() {
     sup.detach(&owner(), LINK, &fake.programs, allow())
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_while_the_attach_is_verified_still_stops_the_forward() {
+    let fake = Fake::new();
+    let sup = Arc::new(fake.supervisor("host"));
+    let port = free_port();
+    // The second connect status (after ocx-child attach) blocks until released.
+    fake.set("ocx.connect.block", "");
+    let attaching = {
+        let sup = Arc::clone(&sup);
+        let programs = fake.programs.clone();
+        tokio::spawn(async move {
+            sup.attach(owner(), attach_request(port), &programs, allow())
+                .await
+        })
+    };
+    until("the attach never reached its verification", || {
+        fake.path("ocx.connect.waiting").exists()
+    })
+    .await;
+    let pid = fake.pen_pid().unwrap();
+    sup.shutdown().await;
+    assert!(!alive(pid), "the forward outlived the shutdown");
+    assert!(!accepts(port));
+    std::fs::remove_file(fake.path("ocx.connect.block")).unwrap();
+    assert_eq!(attaching.await.unwrap(), Err(Refusal::ShuttingDown));
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Uncertain
+    );
+    assert!(
+        std::fs::read_to_string(fake.record("host"))
+            .unwrap()
+            .contains("\"phase\": \"attaching\"")
+    );
 }
