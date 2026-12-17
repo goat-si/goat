@@ -3,6 +3,7 @@
 //! A routine with a gate script or a webhook trigger is local-only: it stays on the
 //! computer that holds it and runs there while that computer is the Hub. Every copy
 //! and move leaves it out, so it can never hold back the bot's other routines (#6215).
+//! A computer that installs its own archive (late-solo adoption) rebinds them.
 use super::*;
 use crate::scheduled_tasks::{
     LastRunRecord, LastRunStatus, StoredNotificationPolicy, StoredSchedule, StoredTiming,
@@ -79,6 +80,37 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec
         }
     }
     clean(host, &tasks)
+}
+
+/// Installing an archive gives each chat a new id. Local-only routines never travel, but
+/// the computer that holds them can be the one installing its own archive: rebind them to
+/// the installed chats so they keep running. Other computers have none to rebind.
+pub(super) fn rebind_local(host: &Host, map: &Mapping) -> ResultOf<()> {
+    let mut store = host
+        .scheduled_tasks()
+        .store()
+        .lock()
+        .map_err(|_| "scheduler lock")?;
+    for (from, to) in &map.threads {
+        for mut task in store
+            .list_tasks_by_bound_thread(from.as_str())
+            .map_err(|_| "cannot read bound tasks")?
+        {
+            if !local_only(&task) {
+                continue;
+            }
+            task.bound_thread_id = Some(to.to_string());
+            for run in task.last_run.iter_mut().chain(task.recent_runs.iter_mut()) {
+                if run.thread_id.as_deref() == Some(from.as_str()) {
+                    run.thread_id = Some(to.to_string());
+                }
+            }
+            store
+                .update_task(&task)
+                .map_err(|_| "cannot rebind local routine")?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate(tasks: &[Routine], map: &Mapping) -> ResultOf<()> {

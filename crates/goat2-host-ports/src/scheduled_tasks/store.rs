@@ -681,9 +681,10 @@ impl ScheduleStore {
     }
 
     /// Put back occurrences whose claim could not be confirmed, so nothing that never fired is
-    /// lost: each `(id, due_at_ms, claimed_next_ms)` becomes due again and records `error` as
-    /// `last_run_error`. A row edited, paused or reclaimed since the claim keeps its state.
-    /// Returns how many rows were put back.
+    /// lost: each `(id, due_at_ms, claimed_next_ms)` becomes due again and shows `error` as a
+    /// failed last run (a run still in progress keeps `running`). A row paused, rescheduled or
+    /// reclaimed since the claim (its watermark moved) keeps its state. Returns how many rows
+    /// were put back.
     pub fn release_claimed_tasks(
         &mut self,
         claims: &[(String, i64, Option<i64>)],
@@ -696,7 +697,11 @@ impl ScheduleStore {
             released += tx
                 .execute(
                     "UPDATE scheduled_tasks
-                     SET next_run_at_ms = ?2, last_run_error = ?3, updated_at_ms = ?4
+                     SET next_run_at_ms = ?2,
+                         last_run_error = ?3,
+                         last_run_status = CASE last_run_status
+                             WHEN 'running' THEN 'running' ELSE 'failed' END,
+                         updated_at_ms = ?4
                      WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5",
                     params![id, due_at_ms, error, now_ms, claimed_next_ms],
                 )

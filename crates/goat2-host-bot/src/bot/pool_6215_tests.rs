@@ -78,36 +78,55 @@ async fn add_routines(host: &Host, tasks: &[TaskRecord]) {
     write.finish(host).await.unwrap();
 }
 
-/// The scheduler's bot timer claim: the sealed result, the claimed ids and any release reasons.
+/// The scheduler's bot timer claim (runner/dispatch.rs): the sealed result, the claimed ids
+/// and any release reasons. A release puts the claimed occurrences back, as the runner does.
 async fn claim_due(
     host: &Host,
     thread: &ThreadId,
     now: i64,
 ) -> (Result<(), String>, Vec<String>, Vec<String>) {
-    let mut claimed = Vec::new();
+    let claimed = std::sync::Mutex::new(Vec::<(String, i64, Option<i64>)>::new());
     let mut released = Vec::new();
+    let store = host.scheduled_tasks().store();
     let sealed = host
         .bot_runtime()
         .claim_bot_timers(
             host,
             &mut || {
-                claimed = host
-                    .scheduled_tasks()
-                    .store()
+                let due = std::cell::RefCell::new(BTreeMap::new());
+                *claimed.lock().unwrap() = store
                     .lock()
                     .unwrap()
                     .claim_due_tasks_if(now, |t| {
-                        t.bound_thread_id.as_deref() == Some(thread.as_str())
+                        let mine = t.bound_thread_id.as_deref() == Some(thread.as_str());
+                        if mine {
+                            due.borrow_mut()
+                                .insert(t.id.clone(), t.next_run_at_ms.unwrap());
+                        }
+                        mine
                     })
                     .unwrap()
                     .into_iter()
-                    .map(|t| t.id)
+                    .map(|t| (t.id.clone(), due.borrow()[&t.id], t.next_run_at_ms))
                     .collect();
             },
-            &mut |error: &str| released.push(error.to_owned()),
+            &mut |error: &str| {
+                store
+                    .lock()
+                    .unwrap()
+                    .release_claimed_tasks(&claimed.lock().unwrap(), error, now)
+                    .unwrap();
+                released.push(error.to_owned());
+            },
         )
         .await;
-    (sealed, claimed, released)
+    let ids = claimed
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    (sealed, ids, released)
 }
 
 #[tokio::test]
@@ -133,7 +152,7 @@ async fn local_only_routines_never_block_the_bots_other_timers_or_copies() {
     // Replication carries the portable routine and leaves the local-only ones out.
     assert_eq!(
         copied_routines(owner, receiver).await,
-        BTreeSet::from(["plain".to_owned()])
+        BTreeMap::from([("plain".to_owned(), Some(now))])
     );
 
     // The timer claim seals, so both the plain routine and the Hub's own gate routine fire here.
@@ -146,7 +165,9 @@ async fn local_only_routines_never_block_the_bots_other_timers_or_copies() {
         assert!(task.gate_script.is_some() || task.schedule.is_webhook());
     }
 
-    // A claim whose seal fails is handed back to the scheduler before admission ends.
+    // A claim whose seal fails is handed back to the scheduler before admission ends. The
+    // sender already saved a copy holding the claim, so the release gets a revision of its
+    // own: once the receiver recovers, the certified copy shows the occurrence still due.
     let due = owner.scheduled_tasks().now_ms();
     add_routines(owner, &[routine("retry", &thread, Some(due))]).await;
     refuse_copies(receiver, true);
@@ -154,7 +175,17 @@ async fn local_only_routines_never_block_the_bots_other_timers_or_copies() {
     let error = sealed.expect_err("the receiver refused the copy");
     assert_eq!(claimed, ["retry"]);
     assert_eq!(released, [error]);
+    let retry = owner.scheduled_tasks().get_task("retry").unwrap().unwrap();
+    assert_eq!(retry.next_run_at_ms, Some(due));
+    assert_eq!(retry.last_run_status, LastRunStatus::Failed);
     refuse_copies(receiver, false);
+    assert_eq!(
+        copied_routines(owner, receiver).await.get("retry"),
+        Some(&Some(due))
+    );
+    let (sealed, claimed, _) = claim_due(owner, &thread, due).await;
+    assert_eq!(sealed, Ok(()));
+    assert_eq!(claimed, ["retry"]);
     for host in hosts.values() {
         host.shutdown().await;
         host.control_plane().shutdown().await;
@@ -207,7 +238,11 @@ async fn a_hub_move_carries_portable_routines_and_leaves_local_only_ones_behind(
     let _mesh = link(first, second).await;
     move_home(first, second).await;
 
-    let moved = main_of(first).unwrap();
+    eventually("installed roster is available", || {
+        first.roster_main().is_some()
+    })
+    .await;
+    let moved = first.roster_main().unwrap();
     assert_ne!(moved.session_thread_id, thread);
     let titles: BTreeSet<String> = first
         .scheduled_tasks()
@@ -220,7 +255,9 @@ async fn a_hub_move_carries_portable_routines_and_leaves_local_only_ones_behind(
     assert_eq!(titles, BTreeSet::from(["plain".to_owned()]));
     // The local-only routines stay on the desktop that holds their script or credentials.
     for id in ["gate-on", "gate-off", "hook"] {
-        assert!(second.scheduled_tasks().get_task(id).unwrap().is_some());
+        let task = second.scheduled_tasks().get_task(id).unwrap().unwrap();
+        assert!(task.gate_script.is_some() || task.webhook_token.is_some());
+        assert!(first.scheduled_tasks().get_task(id).unwrap().is_none());
     }
     first.shutdown().await;
     second.shutdown().await;

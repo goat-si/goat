@@ -299,8 +299,12 @@ pub(crate) async fn clean(owner: &Host) -> goat2_control::state::HubReceipt {
     .unwrap_or_else(|_| panic!("compatible learner did not certify the snapshot: {last_error:?}"))
 }
 
-/// The routine ids in the owner's next verified copy, read back from the receiver (#6215).
-pub(crate) async fn copied_routines(owner: &Host, receiver: &Host) -> BTreeSet<String> {
+/// Each routine's next run in the owner's next verified copy, read back from the receiver
+/// (#6215).
+pub(crate) async fn copied_routines(
+    owner: &Host,
+    receiver: &Host,
+) -> BTreeMap<String, Option<i64>> {
     let receipt = clean(owner).await;
     let body = transfer::replica_bytes(receiver, &receipt).await;
     let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -308,7 +312,12 @@ pub(crate) async fn copied_routines(owner: &Host, receiver: &Host) -> BTreeSet<S
         .as_array()
         .unwrap()
         .iter()
-        .map(|routine| routine["id"].as_str().unwrap().to_owned())
+        .map(|routine| {
+            (
+                routine["id"].as_str().unwrap().to_owned(),
+                routine["next"].as_i64(),
+            )
+        })
         .collect()
 }
 

@@ -347,6 +347,9 @@ impl Gates {
 // When the seal fails nothing has fired yet: release() puts the claimed
 // occurrences back under the same exclusive admission (#6215). Firing stays at
 // most once, because only an owner whose later claim seals can dispatch it.
+// The sender may already hold an immutable copy of the claim. Like any write
+// after a sealed copy, the release then needs a revision of its own, so no
+// move or takeover installs that stale copy over the released occurrence.
 pub(super) async fn claim_timers(
     host: &Host,
     claim: &mut (dyn FnMut() + Send),
@@ -369,6 +372,9 @@ pub(super) async fn claim_timers(
     let sealed = seal_pending(host, &v).await;
     if let Err(error) = &sealed {
         release(error);
+        if let Err(reason) = reserve_write(host, &g, true).await {
+            tracing::warn!(%reason, "released Hub timer claim awaits a new revision");
+        }
     }
     sealed
 }

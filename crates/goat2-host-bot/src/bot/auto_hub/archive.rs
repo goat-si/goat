@@ -518,6 +518,7 @@ fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<R
         }
         ledger::install(host, &manifest.ledger, &map)?;
         routines::install(host, &manifest.routines, &map, &key)?;
+        routines::rebind_local(host, &map)?;
         registry::register_hub_profiles(host, &profiles)?;
         publish(&dir.join("active"), &receipt)?;
     } else if action == Operation::Stage {

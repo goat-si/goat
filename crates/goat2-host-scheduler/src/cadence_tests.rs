@@ -1398,7 +1398,8 @@ async fn unsealed_bot_timer_claim_stays_due_records_why_and_fires_once_later() {
     assert!(claimed.is_empty());
     let task = svc.task_record_for_test(&id);
     assert_eq!(task.next_run_at_ms, Some(due), "the occurrence stays due");
-    assert_eq!(task.last_run_status, LastRunStatus::Never);
+    assert_eq!(task.last_run_status, LastRunStatus::Failed);
+    assert_eq!(task.run_count, 0);
     assert!(task.recent_runs.is_empty());
     let error = task
         .last_run_error
