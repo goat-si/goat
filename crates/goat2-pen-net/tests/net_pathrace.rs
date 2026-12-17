@@ -1,0 +1,526 @@
+//! The path race runtime on the injected clock (Go `pen/internal/pathrace` tests: head starts, primary and fallback
+//! relays, refusals, the winner cache, cancellation). Links are in-memory pipes and the handshake is scripted, so every
+//! dial time below is exact.
+
+use futures_util::future::BoxFuture;
+use goat2_pen_net::clock::{Cancel, ManualClock};
+use goat2_pen_net::conn::{BoxConn, LinkError, close_code, pipe};
+use goat2_pen_net::limits::{DIRECT_HEAD_START, FALLBACK_HEAD_START, PRIMARY_HEAD_START};
+use goat2_pen_net::pathrace::plan::RelayWinnerCache;
+use goat2_pen_net::pathrace::runtime::{PathDialer, Pending, Race, RaceError, StartError, StartFn};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// What a path does.
+#[derive(Clone, Copy)]
+enum Path {
+    /// Dials and answers message 2.
+    Answer,
+    /// Dials, and the node closes with this code before message 2.
+    Close(u16),
+    /// Dials, and message 2 is the node's explained refusal.
+    Refuse,
+    /// Dials and never answers.
+    Silent,
+    /// Never connects.
+    Hang,
+    /// The dial fails.
+    Fail,
+}
+
+/// A scripted dialer that records when each URL was dialed on the clock.
+struct Script {
+    clock: Arc<ManualClock>,
+    paths: HashMap<String, Path>,
+    dialed: Mutex<Vec<(String, Duration)>>,
+}
+
+impl Script {
+    fn new(clock: &Arc<ManualClock>, paths: &[(&str, Path)]) -> Arc<Self> {
+        Arc::new(Self {
+            clock: clock.clone(),
+            paths: paths.iter().map(|(u, p)| ((*u).to_owned(), *p)).collect(),
+            dialed: Mutex::default(),
+        })
+    }
+
+    fn dialed(&self) -> Vec<(String, u128)> {
+        self.dialed
+            .lock()
+            .expect("dialed")
+            .iter()
+            .map(|(u, d)| (u.clone(), d.as_millis()))
+            .collect()
+    }
+
+    fn dial(&self, url: String) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.dialed
+            .lock()
+            .expect("dialed")
+            .push((url.clone(), self.clock.elapsed()));
+        let path = self.paths.get(&url).copied().unwrap_or(Path::Fail);
+        Box::pin(async move {
+            match path {
+                Path::Hang => std::future::pending().await,
+                Path::Fail => Err(LinkError::Failed("connection refused".into())),
+                p => {
+                    let (a, b) = pipe();
+                    let tag = match p {
+                        Path::Answer => "answer".to_owned(),
+                        Path::Close(c) => format!("close {c}"),
+                        Path::Refuse => "refuse".to_owned(),
+                        _ => "silent".to_owned(),
+                    };
+                    b.send(tag.as_bytes()).await.expect("script");
+                    std::mem::forget(b);
+                    Ok(a)
+                }
+            }
+        })
+    }
+}
+
+impl PathDialer for Script {
+    fn dial_relay(
+        &self,
+        url: String,
+        _node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.dial(url)
+    }
+
+    fn dial_direct(
+        &self,
+        url: String,
+        _node: String,
+    ) -> BoxFuture<'static, Result<BoxConn, LinkError>> {
+        self.dial(url)
+    }
+}
+
+/// A handshake at message 2.
+struct Answered {
+    conn: BoxConn,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+impl Pending for Answered {
+    type Secure = BoxConn;
+
+    fn confirm(self) -> BoxFuture<'static, Result<BoxConn, StartError>> {
+        Box::pin(async move { Ok(self.conn) })
+    }
+
+    fn abort(self, code: u16) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            self.log.lock().expect("log").push(format!("abort {code}"));
+            self.conn.close(code).await;
+        })
+    }
+
+    fn close_secure(sec: BoxConn, code: u16) -> BoxFuture<'static, ()> {
+        Box::pin(async move { sec.close(code).await })
+    }
+}
+
+fn start(log: Arc<Mutex<Vec<String>>>) -> StartFn<Answered> {
+    Arc::new(move |c: BoxConn| {
+        let log = log.clone();
+        Box::pin(async move {
+            let first = c.recv().await.map_err(StartError::Link)?;
+            match std::str::from_utf8(&first).unwrap_or_default() {
+                "answer" => Ok(Answered { conn: c, log }),
+                "refuse" => Err(StartError::Refused("unlisted".into())),
+                "silent" => std::future::pending().await,
+                close => Err(StartError::Link(LinkError::closed(
+                    close.trim_start_matches("close ").parse().expect("code"),
+                ))),
+            }
+        })
+    })
+}
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| (*x).to_owned()).collect()
+}
+
+const D: &str = "ws://10.0.0.5:7000/v1/client/n";
+const P: &str = "https://primary.example";
+const Q: &str = "https://second.example";
+const F: &str = "https://fallback.example";
+
+#[tokio::test]
+async fn relays_wait_the_direct_head_start_and_a_relay_win_starts_the_next_race_at_once() {
+    let clock = ManualClock::new();
+    let winners = RelayWinnerCache::new();
+    let race = Race::new(clock.clone(), winners.clone());
+    let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
+    let log = Arc::default();
+    let (r, sc) = (race.clone(), script.clone());
+    let task = tokio::spawn(async move {
+        r.open(sc, &s(&[D]), &s(&[P]), &[], "n", start(log), &Cancel::new())
+            .await
+    });
+    // The relay waits on the clock: only the direct candidate is dialed.
+    clock.wait_for_sleepers(2).await;
+    assert_eq!(clock.next_sleep(), Some(DIRECT_HEAD_START));
+    assert_eq!(script.dialed(), [(D.to_owned(), 0)]);
+    clock.advance(DIRECT_HEAD_START);
+    let won = task.await.expect("join").expect("relay wins");
+    assert_eq!((won.label.as_str(), won.url.as_str()), (P, P));
+    assert_eq!(script.dialed(), [(D.to_owned(), 0), (P.to_owned(), 100)]);
+    assert!(winners.relay_won_last("n"));
+    // Next race: the relay starts with the direct candidate.
+    let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
+    let won = race
+        .open(
+            script.clone(),
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("relay");
+    assert_eq!(won.url, P);
+    let at = clock.elapsed().as_millis();
+    assert!(
+        script.dialed().iter().all(|(_, t)| *t == at),
+        "both at once: {:?}",
+        script.dialed()
+    );
+    // A direct win takes the node out of the cache again.
+    let script = Script::new(&clock, &[(D, Path::Answer), (P, Path::Hang)]);
+    let won = race
+        .open(
+            script,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("direct");
+    assert_eq!((won.label.as_str(), won.url.as_str()), ("direct", D));
+    assert!(!winners.relay_won_last("n"));
+}
+
+#[tokio::test]
+async fn relays_start_at_once_when_every_direct_candidate_failed() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let script = Script::new(&clock, &[(D, Path::Fail), (P, Path::Answer)]);
+    let won = race
+        .open(
+            script.clone(),
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("relay");
+    assert_eq!(won.url, P);
+    assert_eq!(script.dialed(), [(D.to_owned(), 0), (P.to_owned(), 0)]);
+}
+
+#[tokio::test]
+async fn the_primary_relay_gets_150_ms_and_a_later_relay_starts_at_once_when_it_fails() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    // The primary hangs: the second relay joins after PRIMARY_HEAD_START and wins.
+    let script = Script::new(&clock, &[(P, Path::Hang), (Q, Path::Answer)]);
+    let (r, sc) = (race.clone(), script.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+    });
+    clock.wait_for_sleepers(2).await;
+    assert_eq!(clock.next_sleep(), Some(PRIMARY_HEAD_START));
+    clock.advance(PRIMARY_HEAD_START);
+    assert_eq!(task.await.expect("join").expect("second wins").url, Q);
+    assert_eq!(script.dialed(), [(P.to_owned(), 0), (Q.to_owned(), 150)]);
+    // The primary fails: the second relay starts at once.
+    let script = Script::new(&clock, &[(P, Path::Fail), (Q, Path::Answer)]);
+    let won = race
+        .open(
+            script.clone(),
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("second");
+    assert_eq!(won.url, Q);
+    let at = clock.elapsed().as_millis();
+    assert_eq!(script.dialed(), [(P.to_owned(), at), (Q.to_owned(), at)]);
+}
+
+#[tokio::test]
+async fn a_fallback_joins_after_250_ms_or_once_every_relay_failed() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let script = Script::new(&clock, &[(P, Path::Silent), (F, Path::Answer)]);
+    let (r, sc) = (race.clone(), script.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &[],
+            &s(&[P]),
+            &s(&[F]),
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+    });
+    clock.wait_for_sleepers(2).await;
+    assert_eq!(clock.next_sleep(), Some(FALLBACK_HEAD_START));
+    clock.advance(FALLBACK_HEAD_START);
+    assert_eq!(task.await.expect("join").expect("fallback wins").url, F);
+    assert_eq!(script.dialed(), [(P.to_owned(), 0), (F.to_owned(), 250)]);
+    // The caller's relay closes 4404 (not the node's refusal): the fallback starts at once.
+    let script = Script::new(
+        &clock,
+        &[(P, Path::Close(close_code::OFFLINE)), (F, Path::Answer)],
+    );
+    let won = race
+        .open(
+            script.clone(),
+            &[],
+            &s(&[P]),
+            &s(&[F]),
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("fallback");
+    assert_eq!(won.url, F);
+    let at = clock.elapsed().as_millis();
+    assert!(
+        script.dialed().iter().all(|(_, t)| *t == at),
+        "{:?}",
+        script.dialed()
+    );
+}
+
+#[tokio::test]
+async fn the_node_s_close_on_a_relay_ends_the_race_but_a_direct_close_does_not() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    // 4401 on a relay is the node's answer: the race ends while the other relay is still silent.
+    let script = Script::new(
+        &clock,
+        &[
+            (P, Path::Close(close_code::NOT_ADMITTED)),
+            (Q, Path::Silent),
+        ],
+    );
+    let (r, sc) = (race.clone(), script.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+    });
+    let err = task.await.expect("join").err().expect("refused");
+    assert_eq!(
+        err,
+        RaceError::Start(StartError::Link(LinkError::closed(
+            close_code::NOT_ADMITTED
+        )))
+    );
+    // 4401 on a direct candidate is unauthenticated: the relay still wins.
+    let script = Script::new(
+        &clock,
+        &[
+            (D, Path::Close(close_code::NOT_ADMITTED)),
+            (P, Path::Answer),
+        ],
+    );
+    let won = race
+        .open(
+            script,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("relay");
+    assert_eq!(won.url, P);
+    // An explained refusal (a verified message 2) ends the race on a direct path too.
+    let script = Script::new(&clock, &[(D, Path::Refuse), (P, Path::Hang)]);
+    let err = race
+        .open(
+            script,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(
+        err,
+        RaceError::Start(StartError::Refused("unlisted".into()))
+    );
+    // A 4429 on one relay leaves the race to the other.
+    let script = Script::new(
+        &clock,
+        &[(P, Path::Close(close_code::CAPS)), (Q, Path::Answer)],
+    );
+    assert_eq!(
+        race.open(
+            script,
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new()
+        )
+        .await
+        .expect("second")
+        .url,
+        Q
+    );
+}
+
+#[tokio::test]
+async fn failures_are_reported_as_go_does() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    // Only direct candidates, all failed: no close among them is the node's.
+    let script = Script::new(&clock, &[(D, Path::Close(close_code::NOT_ADMITTED))]);
+    let err = race
+        .open(
+            script,
+            &s(&[D]),
+            &[],
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .err()
+        .expect("failed");
+    assert_eq!(err, RaceError::DirectFailed);
+    // A handshake failure beats an offline relay and a failed dial.
+    let script = Script::new(
+        &clock,
+        &[(P, Path::Fail), (Q, Path::Close(close_code::CAPS))],
+    );
+    let err = race
+        .open(
+            script,
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .err()
+        .expect("failed");
+    assert_eq!(
+        err,
+        RaceError::Start(StartError::Link(LinkError::closed(close_code::CAPS)))
+    );
+    assert_eq!(
+        race.open(
+            Script::new(&clock, &[]),
+            &[],
+            &[],
+            &[],
+            "n",
+            start(Arc::default()),
+            &Cancel::new()
+        )
+        .await
+        .err(),
+        Some(RaceError::NoPaths)
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_owner_never_confirms_or_records_a_winner() {
+    let clock = ManualClock::new();
+    let winners = RelayWinnerCache::new();
+    let race = Race::new(clock.clone(), winners.clone());
+    let owner = Cancel::new();
+    owner.cancel();
+    let script = Script::new(&clock, &[(D, Path::Answer), (P, Path::Answer)]);
+    let err = race
+        .open(
+            script,
+            &s(&[D]),
+            &s(&[P]),
+            &[],
+            "n",
+            start(Arc::default()),
+            &owner,
+        )
+        .await
+        .err();
+    assert_eq!(err, Some(RaceError::Canceled));
+    assert!(!winners.relay_won_last("n"));
+}
+
+#[tokio::test]
+async fn a_primary_that_answers_first_wins_before_a_later_relay_is_dialed() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let script = Script::new(&clock, &[(P, Path::Answer), (Q, Path::Answer)]);
+    let won = race
+        .open(
+            script.clone(),
+            &[],
+            &s(&[P, Q]),
+            &[],
+            "m",
+            start(Arc::default()),
+            &Cancel::new(),
+        )
+        .await
+        .expect("primary");
+    assert_eq!(won.url, P);
+    // The later relay's head start ends with the decision: it is never dialed.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(script.dialed(), [(P.to_owned(), 0)]);
+    assert_eq!(clock.sleepers(), 0, "no timer outlives the race");
+}
