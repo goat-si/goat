@@ -150,6 +150,7 @@ function resolveEffectiveColors(
         ...base,
         canvas: pickSafe(overrides, "canvas", base.canvas),
         surface: pickSafe(overrides, "surface", base.surface),
+        surfaceRaised: pickSafe(overrides, "surfaceRaised", base.surfaceRaised),
         surfaceOverlay: pickSafe(overrides, "surfaceOverlay", base.surfaceOverlay),
         text: pickSafe(overrides, "text", base.text),
         muted: pickSafe(overrides, "muted", base.muted),
