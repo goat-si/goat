@@ -28,12 +28,15 @@ server archives (`package-mac-release.ts` and `package-platform-release.ts` serv
 updater's `required_entries`) keep their Node and are unchanged.
 
 **app.asar (observed: `apps/web` and `apps/desktop` built at the baseline and measured).** The archive is
-`apps/web/dist` plus `apps/desktop/dist` (1.6 MB) plus `build-info.json` and an icon. `pack-app-asar.ts` already
+`apps/web/dist` plus `apps/desktop/dist` (1.6 MB) plus a generated `package.json`, `build-info.json` and an icon
+(`scripts/build-dev-app.sh` app stage). `pack-app-asar.ts` already
 drops sourcemaps, test files and OS metadata, and the build emits no `.map`. A reference walk from the HTML entry
 points over every filename mentioned in a JS, CSS, HTML or JSON asset reaches all but three files: `third-party-licenses.json`
 (0.8 MB, must ship), `_headers` (3 KB, a static-host file) and one 3 KB JSON. By type (MB = 10^6 bytes): JS 55.2,
-WASM 54.4 (office engines: `docx_edit` 23.2, `docx_parse` 9.8, `pptx` 6.9, `xlsx` 6.7 and `xlsx_lean` 5.8, both
-loaded by the spreadsheet worker), zstd office fonts 31.4 (Noto CJK 26.7 of it), device frame models 12.1, other fonts
+WASM 54.4 (office engines: `docx_edit` 23.2, `docx_parse` 9.8, `pptx` 6.9, `xlsx` 6.7 and `xlsx_lean` 5.8; both
+`xlsx` builds are referenced by the spreadsheet worker, but `apps/web/src/office/spreadsheet.worker.ts` calls
+`initWasm()` with defaults, which selects the full build, so the lean one ships without being loaded on the current
+path), zstd office fonts 31.4 (Noto CJK 26.7 of it), device frame models 12.1, other fonts
 and PDF.js data about 6. About 6 MB of the JS is a second copy of the Shiki grammars: one `shiki@4.6.0` is installed,
 but the `@pierre/diffs` diff worker is bundled apart from the main graph (`langs-*.js` reached from the worker's
 `shiki-*.js` and from the main `resolveLanguages-*.js`). Electron's 55 `.lproj` locale folders total 8.7 MB.
@@ -43,8 +46,9 @@ but the `@pierre/diffs` diff worker is bundled apart from the main graph (`langs
 - Stop staging Node in the desktop app on every platform (this lane). The Linux launcher drops its `ldd` probe of that
   Node. The signing script's Node entitlement branch and the fuse verifier stay as they are, so a future helper can
   bring a Node back under the same checks.
-- No packaging cut in `app.asar`: everything large in it is loaded at runtime. The real savings there are web-side
-  (follow-ups below). Dropping `_headers` saves 3 KB and was not worth a change.
+- No packaging cut in `app.asar`: everything large in it is referenced by the web build, and removing a referenced
+  asset from the archive would break the import that names it. The real savings there are web-side (follow-ups
+  below). Dropping `_headers` saves 3 KB and was not worth a change.
 - Electron locales stay: removing a locale changes `navigator.language` and default date and number formats for users
   whose system language has no pack, for about 7 MB.
 
@@ -97,6 +101,7 @@ release packaging on their CI runners and a Windows install or update run; a ful
 
 1. Web-side `app.asar` savings, for the `apps/web` owners: lazy-fetch or system-font fallback for the 26.7 MB of
    Noto CJK office fonts; share one Shiki grammar set between the main graph and the diff worker (about 6 MB); review
-   whether both `xlsx` WASM builds are needed (5.8 to 6.7 MB).
-2. Linux in-place updates keep the previous app, including its Node, in `.previous-*` until the next update
-   (`apps/desktop/src/updates/prepareInPlaceUpdate.ts`); that is by design.
+   whether the `xlsx` lean WASM build (5.8 MB, not selected on the current path) needs to ship.
+2. Linux in-place updates keep the previous app, including its Node, in a `.previous-*` folder beside the install
+   (`apps/desktop/src/updates/prepareInPlaceUpdate.ts`); leftover cleanup skips those folders
+   (`apps/desktop/src/updates/updateLeftovers.ts`). That is by design and unchanged here.
