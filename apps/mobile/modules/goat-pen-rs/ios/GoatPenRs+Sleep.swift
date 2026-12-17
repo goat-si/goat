@@ -10,16 +10,16 @@ extension GoatPenRsServiceGroup {
 /// settles FATAL, and anything it does not know, as a fatal Rust fault that latches the group).
 final class GoatPenRsSleepException: Exception, @unchecked Sendable {
   private let errorCode: String
-  private let message: String
+  private let errorReason: String
 
   init(_ code: String, _ message: String) {
     self.errorCode = code
-    self.message = message
+    self.errorReason = message
     super.init()
   }
 
   override var code: String { errorCode }
-  override var reason: String { message }
+  override var reason: String { errorReason }
 
   static func from(_ error: Error) -> GoatPenRsSleepException {
     switch error as? PenSleepError {
