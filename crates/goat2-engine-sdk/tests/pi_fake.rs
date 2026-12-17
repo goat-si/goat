@@ -2050,3 +2050,91 @@ async fn probe_returns_none_when_version_output_is_empty_or_whitespace() {
     assert!(probe.installed);
     assert_eq!(probe.version, None);
 }
+
+#[tokio::test]
+async fn image_recovery_on_prompt_rejection() {
+    let path = std::env::temp_dir().join(format!("{}.png", uuid::Uuid::now_v7()));
+    image::RgbImage::from_fn(320, 240, |x, y| {
+        image::Rgb([(x * y) as u8, x as u8, y as u8])
+    })
+    .save(&path)
+    .unwrap();
+    let resolved = path.clone();
+    let mut h = factory(PiProfile::Pi)
+        .with_attachment_resolver(Arc::new(move |_, _| Some(resolved.clone())))
+        .start(spec("size-rejection"))
+        .await
+        .unwrap();
+    let mut inputs = input("inspect-attachments-size");
+    inputs[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    accepted(h.session.start_turn(inputs.clone(), &settings()).await);
+    let events = finished(&mut h).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Done,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    let payload: serde_json::Value = serde_json::from_str(&text(&events)).unwrap();
+    assert_eq!(payload["images"][0]["mimeType"], "image/jpeg");
+    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    assert_eq!(h.session.steer(&turn, inputs).await, SteerResult::Accepted);
+    std::fs::remove_file(path).unwrap();
+    h.session.interrupt(&turn).await.unwrap();
+    let events = finished(&mut h).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::SteerUpdated {
+            status: SteerStatus::Cancelled { .. },
+            ..
+        }
+    )));
+    h.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn image_recovery_exhaustion_has_a_nonretryable_code() {
+    let path = std::env::temp_dir().join(format!("{}.png", uuid::Uuid::now_v7()));
+    image::RgbImage::new(1, 1).save(&path).unwrap();
+    let resolved = path.clone();
+    let mut h = factory(PiProfile::Pi)
+        .with_attachment_resolver(Arc::new(move |_, _| Some(resolved.clone())))
+        .start(spec("size-failure"))
+        .await
+        .unwrap();
+    let mut inputs = input("inspect-attachments-size");
+    inputs[0]
+        .attachments
+        .push(attachment("image", ChatAttachmentType::Image, "image/png"));
+    accepted(h.session.start_turn(inputs, &settings()).await);
+    std::fs::remove_file(path).unwrap();
+    let events = finished(&mut h).await;
+    assert!(events.iter().any(|event| matches!(event, EngineEvent::ItemCompleted {item,..}
+        if matches!(&item.body, TurnItemBody::Error {failure,..} if failure.code.as_deref() == Some("compression_exhausted") && failure.retryable == Some(false)))));
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Failed { .. },
+            ..
+        })
+    ));
+    accepted(
+        h.session
+            .start_turn(input("inspect-attachments"), &settings())
+            .await,
+    );
+    assert!(matches!(
+        finished(&mut h).await.last(),
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Done,
+            ..
+        })
+    ));
+    h.session.shutdown().await;
+}

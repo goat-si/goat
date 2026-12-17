@@ -98,7 +98,7 @@ pub(super) fn watch_start_ack(
             let mut state = shared.lock().await;
             if !matches!(
                 state.pending_prompts.get(&id),
-                Some(PendingPrompt::Start | PendingPrompt::CompactStart)
+                Some(PendingPrompt::Start(_) | PendingPrompt::CompactStart)
             ) {
                 return;
             }

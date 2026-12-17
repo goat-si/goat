@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod catalog;
 /// Redaction of engine events and diagnostics.
 pub mod event_redaction;
+mod inline_image;
 mod jsonl;
 pub mod muse;
 pub mod pi;

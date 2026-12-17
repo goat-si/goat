@@ -135,6 +135,9 @@ pub(super) fn safe(text: Option<&str>, fallback: &str) -> String {
         Some(Category::UsageLimit) => USAGE_TEXT,
         Some(Category::Billing) => BILLING_TEXT,
         Some(Category::ModelNotFound) => MODEL_TEXT,
+        None if text.is_some_and(crate::inline_image::too_large) => {
+            return crate::inline_image::SizeError::Payload.to_string();
+        }
         None => fallback,
     }
     .to_owned()

@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 mod engine;
 mod factory;
+mod image_retry;
 mod prompt;
 mod pump;
 mod turn_control;
@@ -258,8 +259,13 @@ impl Client {
     }
 }
 enum PendingPrompt {
-    Start,
-    Steer(oneshot::Sender<Result<(), String>>),
+    Start(Option<Box<image_retry::ImagePrompt>>),
+    // A rejection ended the acknowledgement deadline. No write is outstanding.
+    ResizingStart,
+    Steer(
+        oneshot::Sender<Result<(), String>>,
+        Option<Box<image_retry::ImagePrompt>>,
+    ),
     CompactStart,
     /// A compact steer, answered Accepted once written (v1 adapter.ts:2946-2962) and settled by
     /// compaction_start, its reply, or the turn ending.

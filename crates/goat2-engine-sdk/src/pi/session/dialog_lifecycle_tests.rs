@@ -782,7 +782,7 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
         requests: HashMap::new(),
         approvals: HashSet::new(),
         custom: CustomAnswers::default(),
-        pending_prompts: HashMap::from([("steer".into(), PendingPrompt::Steer(ack_tx))]),
+        pending_prompts: HashMap::from([("steer".into(), PendingPrompt::Steer(ack_tx, None))]),
         steer_inputs: HashMap::new(),
         unread_steers: VecDeque::new(),
         idle_probe: None,
@@ -845,7 +845,7 @@ async fn missing_start_ack_exits_after_bounded_wait() {
         .lock()
         .await
         .pending_prompts
-        .insert("start".into(), PendingPrompt::Start);
+        .insert("start".into(), PendingPrompt::Start(None));
     watch_start_ack(session.shared.clone(), tx, "start".into());
     tokio::time::advance(TIMEOUT).await;
     tokio::task::yield_now().await;
@@ -863,7 +863,7 @@ async fn start_ack_watch_preserves_open_dialog_and_ignores_late_timer_after_ack(
         let mut state = session.shared.lock().await;
         state
             .pending_prompts
-            .insert("start".into(), PendingPrompt::Start);
+            .insert("start".into(), PendingPrompt::Start(None));
         state.requests.insert(
             "dialog".into(),
             UiRequest {
@@ -935,7 +935,7 @@ async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
         .lock()
         .await
         .pending_prompts
-        .insert("start".into(), PendingPrompt::Start);
+        .insert("start".into(), PendingPrompt::Start(None));
     assert_eq!(
         session.steer("turn", compact_input("compact-steer")).await,
         SteerResult::Accepted
@@ -1074,7 +1074,7 @@ async fn start_rejection_waits_for_a_written_compact_steer() {
             .lock()
             .await
             .pending_prompts
-            .insert("start".into(), PendingPrompt::Start);
+            .insert("start".into(), PendingPrompt::Start(None));
         assert_eq!(
             session.steer("turn", compact_input("compact-steer")).await,
             SteerResult::Accepted
@@ -1152,7 +1152,7 @@ async fn steer_after_exited_declines_and_nothing_follows_exited() {
         .lock()
         .await
         .pending_prompts
-        .insert("start".into(), PendingPrompt::Start);
+        .insert("start".into(), PendingPrompt::Start(None));
     let process = session.process.clone();
     let held = process.lock().await;
     tokio::time::pause();
@@ -1193,7 +1193,7 @@ async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
         .lock()
         .await
         .pending_prompts
-        .insert("start".into(), PendingPrompt::Start);
+        .insert("start".into(), PendingPrompt::Start(None));
     tokio::time::pause();
     watch_start_ack(
         session.shared.clone(),

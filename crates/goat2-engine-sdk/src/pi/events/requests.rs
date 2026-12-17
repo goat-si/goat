@@ -39,6 +39,14 @@ impl Translator {
         )
     }
     pub(super) fn error(&mut self, turn: &str, id: &str, message: String) -> EngineEvent {
+        use crate::inline_image::SizeError;
+        let code = if message == SizeError::Exhausted.to_string() {
+            Some("compression_exhausted".to_owned())
+        } else if message == SizeError::Payload.to_string() {
+            Some("payload_too_large".to_owned())
+        } else {
+            None
+        };
         self.emit(
             turn,
             id,
@@ -48,8 +56,8 @@ impl Translator {
                 failure: ProviderFailure {
                     class: super::super::failure::class_of(&message).0,
                     message,
-                    code: None,
-                    retryable: None,
+                    retryable: code.as_ref().map(|_| false),
+                    code,
                     reset_at: None,
                     log: None,
                 },

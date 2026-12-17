@@ -301,11 +301,24 @@ pub(crate) fn turn_failure(
         .as_str()
         .or_else(|| payload["reason"].as_str())
         .unwrap_or("");
-    let classified = super::failure::turn_category(&payload["error"], detail)
-        .map(|category| super::failure::safe_failure("Muse", category));
-    let message = classified
-        .as_ref()
-        .map_or("Muse turn failed", |f| f.message.as_str());
+    // A terminal event follows admission. Never replay a turn that may have run tools.
+    let size_error = payload["error"]["status"] == 413
+        || payload["error"]["code"] == 413
+        || crate::inline_image::too_large(detail);
+    let classified = if size_error {
+        None
+    } else {
+        super::failure::turn_category(&payload["error"], detail)
+            .map(|category| super::failure::safe_failure("Muse", category))
+    };
+    let size_message = crate::inline_image::SizeError::Payload.to_string();
+    let message = if size_error {
+        &size_message
+    } else {
+        classified
+            .as_ref()
+            .map_or("Muse turn failed", |f| f.message.as_str())
+    };
     let kind = classified.as_ref().map_or("provider_error", |f| f.kind);
     let failure = item(
         turn_id,
@@ -315,7 +328,7 @@ pub(crate) fn turn_failure(
         "failed",
         Value::Null,
         "error",
-        json!({"failure":{"class":kind,"message":message,"code":null,"retryable":null}}),
+        json!({"failure":{"class":kind,"message":message,"code":size_error.then_some("payload_too_large"),"retryable":size_error.then_some(false)}}),
     );
     let auth = classified.as_ref().filter(|f| f.auth).map(|_| json!({"type":"auth_required","turnId":turn_id,"url":null,"message":"Muse requires sign-in"}));
     (
@@ -451,6 +464,21 @@ mod tests {
             let result = serde_json::from_value::<goat2_contracts::TurnItem>(projected.clone());
             assert!(result.is_ok(), "{projected}: {result:?}");
         }
+    }
+
+    #[test]
+    fn terminal_size_error_never_echoes_provider_text() {
+        let (outcome, item, auth) = turn_failure(
+            &json!({"terminal":"failed","error":{"status":413,"message":"private detail"}}),
+            "t",
+            false,
+            "now",
+        );
+        let item = item.unwrap();
+        assert_eq!(item["failure"]["code"], "payload_too_large");
+        assert_eq!(item["failure"]["retryable"], false);
+        assert!(!outcome.to_string().contains("private detail"));
+        assert!(auth.is_none());
     }
 
     #[test]

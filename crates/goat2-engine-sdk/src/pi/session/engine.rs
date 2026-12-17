@@ -101,10 +101,11 @@ impl EngineSession for PiSession {
         );
         let id = self.client.next_id();
         let gate = gate.or_else(|| self.gate.clone());
-        let (permit, mut state) = match self.permitted_state(gate.as_ref()).await {
-            Ok(permitted) => permitted,
-            Err(reason) => return TurnStartResult::Declined { reason },
-        };
+        let (permit, mut state) =
+            match turn_control::permitted_state(&self.shared, &self.client, gate.as_ref()).await {
+                Ok(permitted) => permitted,
+                Err(reason) => return TurnStartResult::Declined { reason },
+            };
         {
             if state.exited {
                 return TurnStartResult::Declined {
@@ -125,7 +126,7 @@ impl EngineSession for PiSession {
                 if compact.is_some() {
                     PendingPrompt::CompactStart
                 } else {
-                    PendingPrompt::Start
+                    PendingPrompt::Start(None)
                 },
             );
             state.idle_probe = None;
@@ -156,6 +157,7 @@ impl EngineSession for PiSession {
                     reason: error.to_string(),
                 };
             }
+            state.retain_images(&id, request, gate);
             let wake = state.wake.take();
             if let Some((key, records)) = wake {
                 state.unowned = false;
@@ -271,10 +273,13 @@ impl EngineSession for PiSession {
             Ok(v) => v,
             Err(reason) => return SteerResult::Declined { reason },
         };
-        let (permit, mut state) = match self.permitted_state(self.gate.as_ref()).await {
-            Ok(permitted) => permitted,
-            Err(reason) => return SteerResult::Declined { reason },
-        };
+        let (permit, mut state) =
+            match turn_control::permitted_state(&self.shared, &self.client, self.gate.as_ref())
+                .await
+            {
+                Ok(permitted) => permitted,
+                Err(reason) => return SteerResult::Declined { reason },
+            };
         if state.exited
             || state.turn.as_deref() != Some(turn_id)
             || state.deferred_failure.is_some()
@@ -296,7 +301,7 @@ impl EngineSession for PiSession {
             if is_compact {
                 PendingPrompt::CompactSteer
             } else {
-                PendingPrompt::Steer(ack_tx)
+                PendingPrompt::Steer(ack_tx, None)
             },
         );
         let request = match compact {
@@ -306,6 +311,7 @@ impl EngineSession for PiSession {
             }
         };
         let sent = self.client.send_under(&request, permit).await;
+        state.retain_images(&id, request, self.gate.clone());
         drop(state);
         drop(_guard);
         if let Err(e) = sent {

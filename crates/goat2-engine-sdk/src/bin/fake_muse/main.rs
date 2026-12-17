@@ -76,6 +76,13 @@ fn main() {
             initialized = true;
         }
         if let Some(id) = frame.get("id") {
+            if method == "turn/start" && occurrence < scenario["rejectLarge"].as_u64().unwrap_or(0)
+            {
+                emit(
+                    &json!({"jsonrpc":"2.0","id":id,"error":{"code":413,"message":"HTTP 413 Payload Too Large","data":{"kind":"inputTooLarge"}}}),
+                );
+                continue;
+            }
             let overloaded = scenario
                 .get("overloaded")
                 .and_then(|v| v.get(method))

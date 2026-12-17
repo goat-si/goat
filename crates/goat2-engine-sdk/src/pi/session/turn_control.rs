@@ -1,35 +1,36 @@
 //! Turn admission, idle barrier, abort settlement and per-turn config for a Pi session.
 use super::*;
 
-impl PiSession {
-    /// P0-01.8: the state lock, with a permit of `gate` when there is one. The permit is taken
-    /// first and never held while waiting for the lock (the pump holds it up to 2 s around a
-    /// stats call when a turn settles): a busy lock drops the permit, waits and asks again.
-    /// `Err` is the reason to decline with: the gate refused, or Pi's input closed while it
-    /// waited. Nothing was written.
-    pub(super) async fn permitted_state(
-        &self,
-        gate: Option<&Arc<dyn SendGate>>,
-    ) -> Result<(Option<SendPermit>, tokio::sync::MutexGuard<'_, Shared>), String> {
-        let Some(gate) = gate else {
-            return Ok((None, self.shared.lock().await));
+/// P0-01.8: the state lock, with a permit of `gate` when there is one. The permit is taken
+/// first and never held while waiting for the lock (the pump holds it up to 2 s around a
+/// stats call when a turn settles): a busy lock drops the permit, waits and asks again.
+/// `Err` is the reason to decline with: the gate refused, or Pi's input closed while it
+/// waited. Nothing was written.
+pub(super) async fn permitted_state<'a>(
+    shared: &'a Mutex<Shared>,
+    client: &Client,
+    gate: Option<&Arc<dyn SendGate>>,
+) -> Result<(Option<SendPermit>, tokio::sync::MutexGuard<'a, Shared>), String> {
+    let Some(gate) = gate else {
+        return Ok((None, shared.lock().await));
+    };
+    loop {
+        let permit = match client.conn.permit(gate).await {
+            Ok(permit) => permit,
+            Err(CallError::SendRefused) => return Err(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
+            Err(_) => return Err("Pi exited; the session is over".into()),
         };
-        loop {
-            let permit = match self.client.conn.permit(gate).await {
-                Ok(permit) => permit,
-                Err(CallError::SendRefused) => return Err(SEND_REFUSED_MEMORY_WITHDRAWN.into()),
-                Err(_) => return Err("Pi exited; the session is over".into()),
-            };
-            match self.shared.try_lock() {
-                Ok(state) => return Ok((Some(permit), state)),
-                Err(_) => {
-                    drop(permit);
-                    drop(self.shared.lock().await);
-                }
+        match shared.try_lock() {
+            Ok(state) => return Ok((Some(permit), state)),
+            Err(_) => {
+                drop(permit);
+                drop(shared.lock().await);
             }
         }
     }
+}
 
+impl PiSession {
     /// Pi's state, read behind every earlier native event (the reply is routed through the
     /// pump). None when Pi is idle and the turn may start.
     pub(super) async fn idle_barrier(&self) -> Option<TurnStartResult> {

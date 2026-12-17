@@ -221,6 +221,19 @@ fn main() {
                     response(&request, json!({}));
                 }
             }
+            "prompt"
+                if request["message"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("inspect-attachments-size"))
+                    && request
+                        .pointer("/images/0/mimeType")
+                        .and_then(Value::as_str)
+                        != Some("image/jpeg") =>
+            {
+                emit(
+                    json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"HTTP 413 Request Entity Too Large"}),
+                );
+            }
             "prompt" if active && request["streamingBehavior"] == "steer" => {
                 if let Some((start, mode)) = held_start.take() {
                     if mode == "hold-start-reject" {

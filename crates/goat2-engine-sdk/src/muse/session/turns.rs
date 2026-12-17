@@ -293,6 +293,7 @@ fn admission_failed(inner: &Arc<Inner>, error: &MspError, sent: bool) -> TurnSta
     }
     // P0-01.8: refused by the send gate, or never written: nothing reached Muse.
     match error {
+        MspError::Size(error) => return declined(&error.to_string()),
         MspError::Cancelled => return declined("Muse turn was stopped before it started"),
         MspError::SendRefused => return declined(SEND_REFUSED_MEMORY_WITHDRAWN),
         MspError::NotSent(reason) => return declined(reason),
@@ -407,6 +408,9 @@ pub(super) async fn steer(
             }));
             SteerResult::Accepted
         }
+        Err(MspError::Size(error)) => SteerResult::Declined {
+            reason: error.to_string(),
+        },
         Err(MspError::SendRefused) => SteerResult::Declined {
             reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
         },

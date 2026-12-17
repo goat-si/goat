@@ -63,6 +63,29 @@ pub(super) async fn pump(
                         let _ = barrier.send(idle);
                         continue;
                     }
+                    let mut size_failure = None;
+                    if image_retry::rejected(&record) {
+                        size_failure = Some(crate::inline_image::SizeError::Payload.to_string());
+                        if let Some(prompt) = state.take_image_prompt(id) {
+                            drop(state);
+                            match prompt.retry(id, &shared, &client).await {
+                                Ok(next) => {
+                                    if let Some(next) = next {
+                                        watch_start_ack(shared.clone(), tx.clone(), next);
+                                    }
+                                    continue;
+                                }
+                                Err(image_retry::RetryFailure::UnknownSteer) => {
+                                    engine::finish_uncertain_steer(&shared, &client, &tx, id).await;
+                                    continue;
+                                }
+                                Err(image_retry::RetryFailure::Declined(reason)) => {
+                                    size_failure = Some(reason)
+                                }
+                            }
+                            state = shared.lock().await;
+                        }
+                    }
                     if let Some(pending) = state.pending_prompts.remove(id) {
                         let success = record.get("success").and_then(Value::as_bool) == Some(true);
                         if let Some(input_ids) = state.steer_inputs.remove(id)
@@ -94,7 +117,8 @@ pub(super) async fn pump(
                         }
                         let is_start = matches!(
                             pending,
-                            PendingPrompt::Start
+                            PendingPrompt::Start(_)
+                                | PendingPrompt::ResizingStart
                                 | PendingPrompt::CompactStart
                                 | PendingPrompt::CompactTaken { start: true }
                         );
@@ -110,7 +134,7 @@ pub(super) async fn pump(
                         {
                             state.start_user_pending = false;
                         }
-                        if let PendingPrompt::Steer(sender) = pending {
+                        if let PendingPrompt::Steer(sender, _) = pending {
                             // Pi's error text is never passed on (fixed reason).
                             let reason = crate::pi::failure::safe(
                                 record.get("error").and_then(Value::as_str),
@@ -119,7 +143,7 @@ pub(super) async fn pump(
                             let _ = sender.send(if success {
                                 Ok(())
                             } else {
-                                Err(reason.to_owned())
+                                Err(size_failure.clone().unwrap_or(reason))
                             });
                         }
                         // A failed compact steer only settles that steer (Cancelled above, or
@@ -130,6 +154,8 @@ pub(super) async fn pump(
                                 // Pi's compact error text is not passed on (fixed reason).
                                 let reason = if is_compact {
                                     "Pi compact failed.".to_owned()
+                                } else if let Some(reason) = size_failure {
+                                    reason
                                 } else {
                                     crate::pi::failure::safe(
                                         record.get("error").and_then(Value::as_str),
