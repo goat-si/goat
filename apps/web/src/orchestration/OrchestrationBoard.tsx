@@ -3,7 +3,7 @@
 // each member's status, tokens, the reason it needs you and its open pull requests, with Open and Force stop (this
 // machine: thread.force_stop's hard teardown) or Stop (another machine: the ordinary stop, relayed to it).
 import { SummaryPreview } from "../CardPreview.tsx";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { ThreadCard, ThreadGroup } from "@goat2/contracts-rs";
 import { Dialog, DialogDescription, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../components/ui/dialog.tsx";
 import { CircleStopIcon, ExternalLinkIcon, GitPullRequestArrowIcon, LaptopIcon, ServerIcon, TriangleAlertIcon } from "../components/solar/index.tsx";
@@ -11,9 +11,55 @@ import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
-import { boardView, forceStopRequest, formatCost, statusKey, stoppable, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
+import { boardView, closeOrchestrationBoard, forceStopRequest, formatCost, statusKey, stoppable, useThreadGroups, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
 import { sectionTitle } from "./sectionMenu.ts";
 import { ContinueOnMachineDialog, type HandoffPeerMachine } from "./ContinueOnMachineDialog.tsx";
+
+export interface OpenOrchestrationBoardProps {
+  readonly groupId: string;
+  readonly client: BoardClient;
+  readonly onOpenThread: (key: string) => void;
+  readonly onError: (message: string) => void;
+}
+
+export function OpenOrchestrationBoard({ groupId, client, onOpenThread, onError }: OpenOrchestrationBoardProps) {
+  const feed = useThreadGroups(client);
+  const snapshot = useSyncExternalStore(client.subscribe, client.getSnapshot, client.getSnapshot);
+  const group = feed.groups.find((g) => g.groupId === groupId) ?? null;
+  const peerMachines = group
+    ? boardView(group, snapshot.state.cards)
+        .machines.filter((m) => !m.local)
+        .map((m) => ({ nodeId: m.machineId, name: m.name, online: true }))
+    : [];
+  const handleContinueOnMachine = async (targetNodeId: string) => {
+    const answer = await client.changeOrchestration({
+      op: "update_group",
+      input: {
+        groupId,
+        expectedRevision: group?.revision ?? 0,
+        ...(group?.title ? { title: group.title } : {}),
+      },
+    });
+    if (!answer.ok) {
+      throw new Error(answer.error?.message ?? `Failed to hand off to ${targetNodeId}`);
+    }
+  };
+  return (
+    <OrchestrationBoard
+      group={group}
+      cards={snapshot.state.cards}
+      client={client}
+      peerMachines={peerMachines}
+      onContinueOnMachine={peerMachines.length > 0 ? handleContinueOnMachine : undefined}
+      onClose={closeOrchestrationBoard}
+      onOpenThread={(key) => {
+        closeOrchestrationBoard();
+        onOpenThread(key);
+      }}
+      onError={onError}
+    />
+  );
+}
 
 export interface OrchestrationBoardProps {
   readonly group: ThreadGroup | null;
