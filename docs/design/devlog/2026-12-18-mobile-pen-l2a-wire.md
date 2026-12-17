@@ -260,3 +260,17 @@ Round 2 closed P1-1, P1-4, P1-5, P2-6 and P2-8. Changes for the rest:
   group at once); a `stale` settlement drops the result. Operations on a Go handle take no ticket (a Go handle stays on
   Go for its life, so a later `rust` ticket never sends it to Rust). Release stays ticketless and idempotent. Tests: a
   fault in a current `pairRequest` latches the group, a fault in a retired request latches nothing.
+## Plan review round 3 (Astra 6.3, confirmation: fatal on handle operations CLOSED, 2 P1 narrowed) and the changes
+
+- **P1-2.** Two more production callers load the relay list before pairing: `features/connection/IncomingPenLinkCard.tsx`
+  (deep-link inspection) and `features/connection/penHubPairing.ts` (route invitation check). Both take the facade's
+  ticketed `loadPairingRelays()` instead of `loadPenRelays()`; tested with pairing on Rust, no Rust hint owner and every
+  GoatPen loader throwing.
+- **P1-3.** Restart eligibility is checked again where the subscription is dispatched: a subscribe whose ticket falls back
+  for `background` or `reloading` while the group is launched on Rust never starts a Go room; it returns a suspended
+  virtual handle that asks for a restart on the next eligible edge (active, restored). Fallbacks for other reasons (latch,
+  storage, exhausted, native missing, default) are real failbacks and start Go. Test: a restart whose credential reads are
+  held while the app backgrounds (and, separately, while a reload retires), then released: zero Go subscriptions and
+  exactly one Rust subscription after the next active edge.
+
+These two narrowed items are confirmed in the code review (the repository's review rules cap plan rounds).
