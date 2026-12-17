@@ -100,24 +100,17 @@ pub struct ChildLinkPrograms {
     pub pen_home: PathBuf,
     /// OpenCodex Remote Link's `ocx-child`.
     pub ocx_child: Option<PathBuf>,
-    /// The locks shared by every GOAT host of this user that uses the same OpenCodex and Codex homes
-    /// ([opencodex_home_lock]); all are held for an attach or detach.
-    pub lock_files: Vec<PathBuf>,
+    /// The homes `ocx-child` changes (OpenCodex and Codex, as it resolves them); an attach or detach holds the lock
+    /// inside each ([home_lock_file]).
+    pub lock_homes: Vec<PathBuf>,
 }
 
-/// The lock file for one of the homes `ocx-child` changes: `<parent>/.<name>.goat2-child-link.lock`, next to the
-/// home itself. Every GOAT host that reaches the same home, through whatever `$HOME`, variable or symlinked path,
-/// opens the same file and so takes the same lock; nothing is hashed or canonicalized, and creating the home later
-/// changes nothing.
+/// The lock file inside one of the homes `ocx-child` changes (`<home>/.goat2-child-link.lock`). Every GOAT host that
+/// reaches the same home directory, through whatever `$HOME`, variable, `..` or symlinked ancestor, opens the same
+/// file (the same inode) and so takes the same lock.
 #[must_use]
-pub fn opencodex_home_lock(home: &Path) -> PathBuf {
-    let name = home.file_name().map_or_else(
-        || "home".into(),
-        |n| n.to_string_lossy().trim_start_matches('.').to_owned(),
-    );
-    home.parent()
-        .unwrap_or(home)
-        .join(format!(".{name}.goat2-child-link.lock"))
+pub fn home_lock_file(home: &Path) -> PathBuf {
+    home.join(".goat2-child-link.lock")
 }
 
 /// The user home `ocx-child` resolves: `$HOME`, else `%USERPROFILE%` (OpenCodex `platform.rs resolve_user_home`).
@@ -188,6 +181,7 @@ pub enum Refusal {
     PenMissing,
     OcxChildMissing,
     RecordUnwritable,
+    HomeUnusable,
     ForwardFailed,
     AttachFailed(Option<i32>),
     AttachUnverified,
@@ -212,6 +206,7 @@ impl Refusal {
             Self::PenMissing => "pen_missing",
             Self::OcxChildMissing => "ocx_child_missing",
             Self::RecordUnwritable => "record_unwritable",
+            Self::HomeUnusable => "opencodex_home_unusable",
             Self::ForwardFailed => "forward_failed",
             Self::AttachFailed(_) => "attach_failed",
             Self::AttachUnverified => "attach_unverified",
@@ -250,6 +245,10 @@ impl Refusal {
             Self::PenMissing => "this machine has no goat2-pen for its Pen channel".to_owned(),
             Self::OcxChildMissing => {
                 "OpenCodex Remote Link's ocx-child is not installed on this machine".to_owned()
+            }
+            Self::HomeUnusable => {
+                "the OpenCodex or Codex home is a symlink, not a folder, or cannot be created"
+                    .to_owned()
             }
             Self::RecordUnwritable => {
                 "could not write the link record in this host's data folder".to_owned()
@@ -395,22 +394,57 @@ struct HomeLock {
 /// for its own attach or detach is still held past this.
 const HOME_LOCK_WAIT: Duration = Duration::from_secs(2);
 
-async fn home_lock(paths: &[PathBuf]) -> Result<HomeLock, Refusal> {
-    let mut paths: Vec<&PathBuf> = paths.iter().collect();
-    paths.sort();
-    paths.dedup();
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|_| Refusal::Busy)?;
+/// Opens a home for its lock as `ocx-child` would use it: a symlinked home is refused (`ocx-child` refuses it too), a
+/// missing one is created private (0700, as `ocx-child` creates it).
+fn open_home_lock(home: &Path) -> Result<std::fs::File, Refusal> {
+    match std::fs::symlink_metadata(home) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(Refusal::HomeUnusable),
+        Ok(meta) if !meta.is_dir() => return Err(Refusal::HomeUnusable),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(home).map_err(|_| Refusal::HomeUnusable)?;
         }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-            .map_err(|_| Refusal::Busy)?;
+        Err(_) => return Err(Refusal::HomeUnusable),
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home_lock_file(home))
+        .map_err(|_| Refusal::HomeUnusable)
+}
+
+/// The identity of an open lock file: one directory reached twice (the same home under two names) is locked once.
+fn file_identity(file: &std::fs::File, home: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = file.metadata() {
+            return format!("{}:{}", meta.dev(), meta.ino());
+        }
+    }
+    let _ = file;
+    home.to_string_lossy().into_owned()
+}
+
+async fn home_lock(homes: &[PathBuf]) -> Result<HomeLock, Refusal> {
+    let mut opened: Vec<(String, std::fs::File)> = Vec::with_capacity(homes.len());
+    for home in homes {
+        let file = open_home_lock(home)?;
+        let identity = file_identity(&file, home);
+        if !opened.iter().any(|(seen, _)| *seen == identity) {
+            opened.push((identity, file));
+        }
+    }
+    // A fixed order across hosts: by identity.
+    opened.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut files = Vec::with_capacity(opened.len());
+    for (_, file) in opened {
         let deadline = tokio::time::Instant::now() + HOME_LOCK_WAIT;
         loop {
             match file.try_lock() {
@@ -538,7 +572,7 @@ impl ChildLinkSupervisor {
         }
         let pen = programs.pen.clone().ok_or(Refusal::PenMissing)?;
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_files).await?;
+        let _home = home_lock(&programs.lock_homes).await?;
         let _hold = self.hold()?;
         match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
             ocx::Connect::Disconnected => {}
@@ -738,7 +772,7 @@ impl ChildLinkSupervisor {
             }
         }
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_files).await?;
+        let _home = home_lock(&programs.lock_homes).await?;
         let _hold = self.hold()?;
         // After the waits, before anything changes.
         self.still_allowed(&check, caller)?;

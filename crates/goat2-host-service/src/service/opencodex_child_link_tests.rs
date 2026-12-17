@@ -138,9 +138,9 @@ esac
             pen_home_env: "GOAT2_PEN_HOME",
             pen_home: dir.path().join("pen-node"),
             ocx_child: Some(dir.path().join("ocx-child")),
-            lock_files: vec![
-                dir.path().join("locks").join("opencodex.lock"),
-                dir.path().join("locks").join("codex.lock"),
+            lock_homes: vec![
+                dir.path().join("opencodex-home"),
+                dir.path().join("codex-home"),
             ],
         };
         Self { dir, programs }
@@ -653,26 +653,70 @@ async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up
 }
 
 #[test]
-fn the_home_lock_sits_next_to_the_home_it_guards() {
-    let home = Path::new("/home/someone");
-    assert_eq!(
-        opencodex_home_lock(&home.join(".opencodex")),
-        home.join(".opencodex.goat2-child-link.lock")
-    );
-    // Two spellings of one home through a symlinked folder open the same lock file (the same inode).
+fn the_home_lock_is_the_home_directory_itself_under_any_name() {
+    let home = Path::new("/home/someone/.opencodex");
+    assert_eq!(home_lock_file(home), home.join(".goat2-child-link.lock"));
+}
+
+#[tokio::test]
+async fn every_name_of_one_home_takes_the_same_lock_and_a_symlinked_home_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("real")).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
-    let a = opencodex_home_lock(&dir.path().join("real").join(".opencodex"));
-    let b = opencodex_home_lock(&dir.path().join("link").join(".opencodex"));
-    std::fs::write(&a, "").unwrap();
-    let held = std::fs::OpenOptions::new().write(true).open(&a).unwrap();
-    held.lock().unwrap();
-    let other = std::fs::OpenOptions::new().write(true).open(&b).unwrap();
-    assert!(matches!(
-        other.try_lock(),
-        Err(std::fs::TryLockError::WouldBlock)
-    ));
+    let real = dir.path().join("o");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join("alias")).unwrap();
+    // The same directory as /o, /o/sub/.. and /alias/o (a symlinked ancestor).
+    let held = home_lock(std::slice::from_ref(&real)).await.unwrap();
+    for other in [
+        real.join("sub").join(".."),
+        dir.path().join("alias").join("o"),
+    ] {
+        let started = std::time::Instant::now();
+        assert!(
+            home_lock(std::slice::from_ref(&other)).await.is_err(),
+            "{}",
+            other.display()
+        );
+        assert!(
+            started.elapsed() >= HOME_LOCK_WAIT,
+            "{}: gave up before its wait",
+            other.display()
+        );
+    }
+    drop(held);
+    // One home named twice is locked once (it never waits for itself).
+    let twice = home_lock(&[real.clone(), real.join("sub").join("..")]).await;
+    assert!(twice.is_ok());
+    drop(twice);
+    // A missing home is created private, as ocx-child creates it.
+    let fresh = dir.path().join("fresh-home");
+    drop(home_lock(std::slice::from_ref(&fresh)).await.unwrap());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // A symlinked home is refused (ocx-child refuses it too), before anything runs.
+    std::os::unix::fs::symlink(&real, dir.path().join("o-link")).unwrap();
+    assert_eq!(
+        home_lock(&[dir.path().join("o-link")]).await.err(),
+        Some(Refusal::HomeUnusable)
+    );
+    let fake = Fake::new();
+    let mut linked = fake.programs.clone();
+    linked.lock_homes = vec![dir.path().join("o-link")];
+    let sup = fake.supervisor("host");
+    assert_eq!(
+        sup.attach(owner(), attach_request(free_port()), &linked, allow())
+            .await,
+        Err(Refusal::HomeUnusable)
+    );
+    assert_eq!(fake.ocx_calls("connect"), 0);
+    assert!(fake.pen_pid().is_none());
+}
+
+#[test]
+fn opencodex_resolves_its_homes_under_the_user_home() {
+    let home = Path::new("/home/someone");
     // OpenCodex's own defaults under the home ocx-child resolves.
     if std::env::var_os("OPENCODEX_HOME").is_none() {
         assert_eq!(effective_opencodex_home(home), home.join(".opencodex"));
@@ -899,7 +943,7 @@ async fn a_detach_from_an_owner_that_lost_its_place_changes_nothing() {
     // Another host of this user holding the Codex-home lock: busy, nothing runs.
     let other_host = std::fs::OpenOptions::new()
         .write(true)
-        .open(&fake.programs.lock_files[1])
+        .open(home_lock_file(&fake.programs.lock_homes[1]))
         .unwrap();
     other_host.lock().unwrap();
     assert_eq!(

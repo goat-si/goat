@@ -13,7 +13,6 @@ use goat2_contracts::opencodex_child_link::{OpenCodexChildLinkRequest, OpenCodex
 use goat2_host_service::service::opencodex_child_link::{
     AttachRequest, ChildLinkPrograms, ChildLinkSupervisor, LinkOwner, OwnerCheck, Refusal,
     effective_codex_home, effective_opencodex_home, locate_ocx_child, ocx_user_home,
-    opencodex_home_lock,
 };
 
 use crate::api::{ErrorCode, WsHost};
@@ -115,23 +114,20 @@ impl OwnerCheck for HostOwnerCheck {
 fn programs(supervisor: &ChildLinkSupervisor) -> Option<ChildLinkPrograms> {
     let node = goat2_host_peer::pen::pen_node(supervisor.data_dir()?);
     let user_home = goat2_engine_api::home::host_home();
-    // One lock next to each home ocx-child changes, as ocx-child itself resolves them.
+    // The homes ocx-child changes, as ocx-child itself resolves them; the lock is inside each.
     let ocx_home = ocx_user_home()
         .or_else(|| user_home.clone())
         .unwrap_or_default();
-    let lock_files = [
+    let lock_homes = vec![
         effective_opencodex_home(&ocx_home),
         effective_codex_home(&ocx_home),
-    ]
-    .iter()
-    .map(|home| opencodex_home_lock(home))
-    .collect();
+    ];
     Some(ChildLinkPrograms {
         pen: crate::pen_links::pen_binary(node.channel),
         pen_home_env: node.channel.home_env(),
         pen_home: node.dir,
         ocx_child: locate_ocx_child(user_home.as_deref()),
-        lock_files,
+        lock_homes,
     })
 }
 
