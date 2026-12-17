@@ -167,6 +167,12 @@ impl DialFence {
     pub async fn canceled(&self) {
         self.cancel.canceled().await
     }
+
+    /// The pool's cancellation of this dial. A dialer that hands a flag to code it does not own makes a child of it
+    /// ([Cancel::child]), so the pool's cancel reaches that flag synchronously.
+    pub fn cancel(&self) -> &Cancel {
+        &self.cancel
+    }
 }
 
 /// Opens one Pen service stream for the pool. See the module docs for the fence contract.

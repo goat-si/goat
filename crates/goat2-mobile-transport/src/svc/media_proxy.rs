@@ -82,6 +82,8 @@ pub enum MediaProxyError {
 /// One upstream request of the proxy.
 pub struct UpstreamRequest {
     pub target: PoolTarget,
+    /// The context the route was registered with ([MediaProxy::register_route_with_context]), held for this request.
+    pub context: Option<RouteContext>,
     /// The request's owner tag: the upstream holds it until the body ends and checks it right before the first byte.
     pub owner: Option<super::owner_gen::OwnerTag>,
     pub method: Method,
@@ -96,6 +98,10 @@ pub struct UpstreamResponse {
     pub headers: HeaderMap,
     pub body: ProxyBodyBox,
 }
+
+/// What a route carries for its upstream besides its target (the FFI's dial context: the phone identity and the node's
+/// addresses). It lives exactly as long as the route, as Go keeps identity and node with each route.
+pub type RouteContext = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Where the proxy gets its bytes.
 pub trait MediaUpstream: Send + Sync + 'static {
@@ -170,6 +176,7 @@ struct Route {
     dedup: String,
     file_name: String,
     target: PoolTarget,
+    context: Option<RouteContext>,
     path: String,
     owner: Option<OwnerFence>,
     last_used: u64,
@@ -307,6 +314,18 @@ impl MediaProxy {
         path: &str,
         owner: Option<(&str, u64)>,
     ) -> Result<Zeroizing<String>, MediaProxyError> {
+        self.register_route_with_context(target, path, owner, None)
+    }
+
+    /// [Self::register_route] with a context the route keeps and hands to every upstream request it starts. Refreshing a
+    /// route replaces its target and context.
+    pub fn register_route_with_context(
+        &self,
+        target: PoolTarget,
+        path: &str,
+        owner: Option<(&str, u64)>,
+        context: Option<RouteContext>,
+    ) -> Result<Zeroizing<String>, MediaProxyError> {
         let inner = &self.inner;
         if target.service.trim().is_empty() || target.node_id.is_empty() {
             return Err(MediaProxyError::Invalid(
@@ -350,6 +369,7 @@ impl MediaProxy {
         if let Some(r) = st.routes.iter_mut().find(|r| r.dedup == dedup) {
             r.last_used = tick;
             r.target = target;
+            r.context = context;
             return Ok(inner.route_url(&r.id, &r.file_name));
         }
         let id = random_token(ROUTE_ID_BYTES).ok_or(MediaProxyError::Random)?;
@@ -369,6 +389,7 @@ impl MediaProxy {
             dedup,
             file_name,
             target,
+            context,
             path: path.to_owned(),
             owner: fence,
             last_used: tick,
@@ -700,7 +721,7 @@ async fn handle(
     // Look the route up and enrol the request in one critical section, before it waits for a stream slot: a route
     // whose owner was retired answers 410, and a retirement committed after this finds the enrolled request.
     let req_cancel = inner.shutdown.child();
-    let (target, path, tag, enrol) = {
+    let (target, context, path, tag, enrol) = {
         let mut st = lock(&inner.state);
         let Some(i) = find_route(&st.routes, route_id).filter(|_| !st.closed) else {
             return plain(StatusCode::NOT_FOUND);
@@ -727,8 +748,9 @@ async fn handle(
         if let Some(t) = &tag {
             req_cancel.link_to(t.cancel());
         }
-        let (target, path, dedup, owner) = (
+        let (target, context, path, dedup, owner) = (
             route.target.clone(),
+            route.context.clone(),
             route.path.clone(),
             route.dedup.clone(),
             route.owner.clone(),
@@ -745,6 +767,7 @@ async fn handle(
         );
         (
             target,
+            context,
             path,
             tag,
             Enrolment {
@@ -783,6 +806,7 @@ async fn handle(
     let up_cancel = req_cancel.child();
     let fetch = inner.upstream.fetch(UpstreamRequest {
         target,
+        context,
         owner: tag.clone(),
         method: method.clone(),
         path,

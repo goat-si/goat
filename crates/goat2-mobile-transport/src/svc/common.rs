@@ -136,6 +136,17 @@ impl Cancel {
         self.0.flag.load(Ordering::Acquire)
     }
 
+    /// The flag [Self::cancel] sets, for code that takes a plain `&AtomicBool` (the Pen dial's `canceled_flag`). It is
+    /// set before [Self::notifier] is notified, and a parent's cancellation sets it synchronously.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0.flag
+    }
+
+    /// The wakeup [Self::cancel] notifies (`notify_waiters`) after setting [Self::flag].
+    pub fn notifier(&self) -> &Notify {
+        &self.0.notify
+    }
+
     /// Resolves once cancelled.
     pub async fn canceled(&self) {
         loop {

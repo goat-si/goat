@@ -304,6 +304,11 @@ impl Node {
     /// Registers `goat2` for the service on `port` (contract "Registration"); the registration lives as long as
     /// the returned value.
     pub fn register_goat2(&self, service: &EchoService) -> Registration {
+        self.register_goat2_at(service.port, &service.key)
+    }
+
+    /// [Self::register_goat2] for any loopback service on `port` with the PENSVC/1 `key`.
+    pub fn register_goat2_at(&self, port: u16, key: &[u8; 32]) -> Registration {
         let stream = UnixStream::connect(self.socket()).expect("control socket");
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -315,8 +320,8 @@ impl Node {
         };
         let answer = reg.op(&format!(
             r#"{{"op":"service.register","name":"goat2","port":{},"key":"{}"}}"#,
-            service.port,
-            encode_b64url(&service.key)
+            port,
+            encode_b64url(key)
         ));
         assert_eq!(answer["t"], "registered", "{answer}");
         reg
@@ -440,7 +445,7 @@ async fn read_line_bytewise(tcp: &mut tokio::net::TcpStream, cap: usize) -> Opti
 }
 
 /// The program's side of PENSVC/1. Line 3 is read byte by byte so nothing of the stream after it is consumed.
-async fn greet(
+pub async fn greet(
     mut tcp: tokio::net::TcpStream,
     key: &[u8; 32],
 ) -> Option<(tokio::net::TcpStream, serde_json::Value)> {

@@ -39,6 +39,12 @@ goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features 
 futures-util.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+# The HTTP side of Pen (src/pen_http_media_ffi.rs, L2-B-wire): request types of svc::http_pool, file:// URIs, upload
+# bodies in base64, zeroized request text. All already in the lockfile through goat2-mobile-transport.
+base64.workspace = true
+hyper = { version = "1.13", default-features = false }
+url.workspace = true
+zeroize.workspace = true
 # Raw host frames (src/raw_ingress.rs): one pass that keeps unread fields as raw spans.
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

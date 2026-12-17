@@ -1684,6 +1684,7 @@ dependencies = [
 name = "goat2-client-ffi"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
  "camino",
  "futures-util",
  "getrandom 0.4.3",
@@ -1692,6 +1693,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-mobile-transport",
  "hmac 0.12.1",
+ "hyper",
  "libc",
  "rusqlite",
  "serde",
@@ -1702,6 +1704,8 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.28.0",
  "uniffi 0.33.0",
+ "url",
+ "zeroize",
  "zstd",
 ]
 
