@@ -129,6 +129,7 @@ swiftc -swift-version 6 -parse-as-library \
   "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift" \
   "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift" "$module_dir/ios/tests/BoardSmoke.swift" \
   "$module_dir/ios/tests/Wave2Smoke.swift" \
+  "$module_dir/ios/tests/SleepSmoke.swift" \
   -o "$scratch/smoke"
 DYLD_LIBRARY_PATH="$repo_root/target/debug" "$scratch/smoke"
 echo "check: Swift 6 smoke test passed"
