@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type { ClientFrame } from "./frames.ts";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
-import { makeGoat2RpcSession } from "./session.ts";
+import { applyPenSession, makeGoat2RpcSession, retirePenSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
   FleetInterestSession,
@@ -111,6 +111,8 @@ it("subscribes to fleet and elevates online remote machines", async () => {
         yield* session.ready;
         yield* Queue.take(events);
         yield* Queue.take(events);
+        expect(getMobileFleetSnapshots().some((snapshot) => snapshot.environmentId === "machine")).toBe(false);
+        applyPenSession(session);
         expect(getMobileFleetSnapshots().find((snapshot) => snapshot.environmentId === "machine")?.homeNodeId)
           .toBe("remote2");
         if (exercise) {
@@ -127,6 +129,9 @@ it("subscribes to fleet and elevates online remote machines", async () => {
         } else {
           yield* Queue.take(events);
         }
+        retirePenSession(session);
+        expect(getMobileFleetSnapshots().some((snapshot) => snapshot.environmentId === "machine")).toBe(false);
+        expect(getMobileExecutionSettings("machine")).toBeUndefined();
       }),
     );
   await Effect.runPromise(run(host, true));
@@ -382,6 +387,7 @@ it("publishes settings changes on the existing phone subscription and forgets th
       httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null,
     }, host.socket);
     yield* session.ready;
+    applyPenSession(session);
     yield* Effect.yieldNow;
     const subscriptions = host.sent.filter((frame) => frame.type === "subscribe_settings");
     expect(subscriptions).toHaveLength(1);

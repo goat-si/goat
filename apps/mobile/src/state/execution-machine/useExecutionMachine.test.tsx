@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { GOAT2_NOTIFICATIONS_METHODS } from "@goat2/client/notifications";
 import { FleetInterestSession } from "@goat2/client/fleet-interest";
+import { HostExecutionMachineSetting } from "../../features/settings/HostExecutionMachineSetting";
 import { useExecutionMachine } from "./useExecutionMachine";
 
 const data = vi.hoisted(() => ({
@@ -29,9 +30,57 @@ vi.mock("../hostNotificationSettingsReader", () => ({
 vi.mock("../../persistence/hot-shell-store", () => ({
   defaultHotShellKvStore: { getStringSync: () => null },
 }));
+vi.mock("react-native", () => import("../../features/terminal/rnDomTestDoubles.test-support"));
+vi.mock("../../components/ui/AppText", async () => ({
+  AppText: (await import("../../features/terminal/rnDomTestDoubles.test-support")).Text,
+}));
+vi.mock("../../features/settings/components/SettingsSection", () => ({
+  SettingsSection: ({ children }: { children: ReactNode }) => <section>{children}</section>,
+}));
+vi.mock("../../i18n/safeGT", async () => {
+  const { gtStub } = await import("../../features/terminal/rnDomTestDoubles.test-support");
+  return { useSafeGT: () => gtStub };
+});
 function studioSession() {
   return new FleetInterestSession("studio", "studio", { openMachine: vi.fn(), setMachineInterest: vi.fn() });
 }
+
+it("keeps the default machine row and resolves the relay's next Hub after a discarded upgrade", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  data.primary = "studio";
+  const relay = studioSession();
+  relay.update([], "studio");
+  relay.updateExecutionSettings({ defaultExecutionMachine: "last", canWrite: true });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  function Target() {
+    const host = useExecutionMachine();
+    return <output>{host.environmentId ?? host.resolution.kind}</output>;
+  }
+  try {
+    await act(() => root.render(<><Target /><HostExecutionMachineSetting /></>));
+    expect(container.textContent).toContain("Last used");
+    await act(() => {
+      const candidate = new FleetInterestSession("studio", "studio", {
+        openMachine: vi.fn(), setMachineInterest: vi.fn(),
+      }, "candidate");
+      candidate.update([], null);
+      candidate.updateExecutionSettings({ defaultExecutionMachine: "studio", canWrite: false });
+      candidate.close();
+    });
+    expect(container.textContent).toContain("Last used");
+    await act(() => {
+      relay.updateExecutionSettings({ defaultExecutionMachine: "hub", canWrite: true });
+      relay.update([], "lab");
+    });
+    expect(container.querySelector("output")?.textContent).toBe("lab");
+    expect(container.textContent).toContain("Default machine");
+    expect(container.textContent).toContain("Hub · lab");
+  } finally {
+    await act(() => root.unmount());
+    relay.close();
+  }
+});
 
 it("targets only the primary host and waits for destination readback, including after a switch", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

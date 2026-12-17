@@ -976,7 +976,7 @@ export interface PenSessionObserver {
 }
 
 const socketObservers = new WeakMap<Socket.WebSocketLike, PenSessionObserver>();
-const sessionObservers = new WeakMap<RpcSession, PenSessionObserver>();
+const sessionObservers = new WeakMap<RpcSession, Pick<PenSessionObserver, "apply" | "retire">>();
 
 export function observePenSocket(socket: Socket.WebSocketLike, observer: PenSessionObserver) {
   socketObservers.set(socket, observer);
@@ -1105,6 +1105,7 @@ export const makeGoat2RpcSession = (
             hello.environmentId,
             hello.environmentId,
             machineInterestSinkFromTransport({ send: (frame) => send(wire.command(frame)) }),
+            "candidate",
           );
         }
         observer?.identified(hello.environmentId, hello.scopes);
@@ -1513,6 +1514,19 @@ export const makeGoat2RpcSession = (
       ...(options.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
       closed,
     };
-    if (observer) sessionObservers.set(session, observer);
+    // A validated upgrade can still lose to the relay. Keep both feeds private until
+    // the supervisor publishes this session, even on clients without a socket observer.
+    if (options.recordIdentity !== false) {
+      sessionObservers.set(session, {
+        apply() {
+          fleet?.apply();
+          observer?.apply();
+        },
+        retire() {
+          fleet?.close();
+          observer?.retire();
+        },
+      });
+    }
     return session;
   });
