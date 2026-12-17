@@ -185,13 +185,13 @@ const MemberFace = memo(function MemberFace({
           {!isFlat ? (
             <defs>
               <radialGradient id={domeId} cx="38%" cy="30%" r="68%" fx="36%" fy="26%">
-                <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.2" />
-                <stop offset="48%" stopColor="#FFFFFF" stopOpacity="0" />
-                <stop offset="100%" stopColor="#000000" stopOpacity="0.22" />
+                <stop offset="0%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0.2" />
+                <stop offset="48%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0" />
+                <stop offset="100%" stopColor="var(--g3d-member-shade, rgb(0 0 0))" stopOpacity="0.22" />
               </radialGradient>
               <radialGradient id={sheenId} cx="62%" cy="86%" r="54%">
-                <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.1" />
-                <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+                <stop offset="0%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0.1" />
+                <stop offset="100%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0" />
               </radialGradient>
             </defs>
           ) : null}

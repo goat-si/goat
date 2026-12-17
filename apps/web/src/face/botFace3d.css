@@ -10,6 +10,8 @@
   --g3d-sheen: rgb(255 255 255 / 0.06);
   --g3d-ground: rgb(0 0 0 / 0.14);
   --g3d-eye: #FFFFFF;
+  --g3d-member-highlight: rgb(255 255 255);
+  --g3d-member-shade: rgb(0 0 0);
 }
 
 html.dark {
