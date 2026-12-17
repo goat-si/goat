@@ -175,3 +175,22 @@ These replace the matching parts of the design above.
 8. P2 compatibility: no sender in this PR; the Home side (later PR) sends only to a peer advertising the capability.
    `tunnelPort` and `homeListenerPort` must be 1024..=65535 before anything runs.
 9. P3: trailing blank line removed.
+## Plan review r2 (REVISE: r1 #1, #2, #4, #6 resolved; #3 and #5 still P1) and dispositions
+
+3. Competing attachment and unreadable state. Before an attach GOAT reads `ocx-child connect status --json`
+   (OpenCodex `cli.rs cmd_connect_status`): only `{"state":"disconnected"}` lets the attach run; `invalid`, an
+   unreadable answer, a nonzero exit or `connected` (any link) is refused (`ocx_child_state_unknown` or
+   `unmanaged_attachment`). `ocx-child attach` has no attach-if-absent mode (it replaces a link), so the check and the
+   attach are two calls. GOAT's own link operations and Child syncs are serialized (one slot and the shared
+   `child_flight`), so the remaining window is a same-user local process running `ocx-child` between the two calls;
+   that actor already owns `ocx-child`'s state. After exit 0 GOAT reads `connect status` again and needs `connected`
+   with this link id and tunnel port; anything else is `attach_unverified` (forward stopped, record kept as uncertain
+   for the owner's detach). Host start: record `attached` plus `connect status` naming this link restarts the forward;
+   `disconnected` clears the record; anything else stays uncertain. Open gap: an attach-if-absent flag in OpenCodex.
+5. Orphan forward without PIDs. No PID is recorded and nothing is ever killed by PID or name. The forward runs with the
+   new `goat2-pen forward --stop-on-stdin-eof` (this PR: `pen/internal/cli/forward.go`, test
+   `TestForwardStopsWhenItsParentsStdinEnds`, contract paragraph): its stdin is a pipe only the host holds (made under the
+   spawn lock, close-on-exec), so the host's exit or crash at any moment, also before the record exists or before the
+   forward listens, ends it. On Windows the kill-on-close job ends it too. Readiness is the forward's own
+   `forwarding 127.0.0.1:<tunnelPort> -> ...` stdout line, now in the contract; stdout keeps being drained. A
+   `goat2-pen` older than the flag refuses it (exit 2): `forward_failed`, nothing else runs.
