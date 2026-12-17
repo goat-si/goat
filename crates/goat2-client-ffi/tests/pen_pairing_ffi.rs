@@ -479,6 +479,7 @@ impl PenAccountRoomEvents for Sink {
 fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ok() {
+        // discipline-allow: test-wall-clock the readiness bound of a poll; no deadline under test is armed here
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         // discipline-allow: test-fixed-sleep the 20 ms step of a poll bounded by the 10 s deadline above
         std::thread::sleep(Duration::from_millis(20));
