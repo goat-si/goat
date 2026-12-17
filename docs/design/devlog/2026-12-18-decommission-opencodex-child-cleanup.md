@@ -180,4 +180,3 @@ These replace the matching parts of the design above.
    forget-only plan (cleanup at `fleet_forget`), hostile reasons (`ocx_data_` + 40 `a`) kept out of answers, records
    and traces. host-service: ledger unit tests and the live `ocx` calls against a fake `ocx` (argv, null stdin, scrubbed
    environment, scratch home). Also run `fleet_forget_6212_removes_learner_and_keeps_voter` (control-runtime).
-
