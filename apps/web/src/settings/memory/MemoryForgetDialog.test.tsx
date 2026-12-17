@@ -137,3 +137,12 @@ describe("MemoryForgetDialog anti-slop blockquote, purge scope, and .git warning
     expect(container.textContent).not.toContain("—");
   });
 });
+
+it("bounds the confirmation and keeps actions outside the scrolling warning text", () => {
+  const { container } = mountDialog({ target: { kind: "sentence", path: "Notes.md", sentence: "Long note. ".repeat(200) } });
+  const dialog = container.querySelector<HTMLElement>("[role=dialog]")!;
+  const body = dialog.querySelector("blockquote")!.parentElement!.parentElement!;
+  expect(dialog.style.maxHeight).toBeTruthy();
+  expect(body.style.overflowY).toBe("auto");
+  expect(body.contains(dialog.querySelector("[data-memory-forget-confirm]"))).toBe(false);
+});
