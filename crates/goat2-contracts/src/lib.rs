@@ -42,6 +42,7 @@ pub mod desktop_apps;
 pub mod dev_import;
 pub mod device_settings;
 pub mod discord_tools;
+pub mod execution_machine;
 pub mod fleet_control;
 pub mod fleet_routing;
 pub mod fleet_update;

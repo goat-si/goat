@@ -368,6 +368,12 @@ finalConfirm?: boolean,
  */
 promptSuggestions?: boolean,
 /**
+ * Sets [crate::HostSettings::default_execution_machine]: `"last"`, `"hub"` or a
+ * machine node id. Absent leaves it; null or any other value refuses the update.
+ * A person's setting (#6216).
+ */
+defaultExecutionMachine?: string,
+/**
  * Sets [crate::HostSettings::enable_agent_browser_access]. Absent leaves it; null is
  * invalid. A person's setting: when false, agents cannot use browser tabs.
  */
@@ -674,6 +680,12 @@ runtimeMode?: RuntimeMode,
  * Sets `BotProfile.finalConfirm` (absent leaves it unchanged).
  */
 finalConfirm?: boolean,
+/**
+ * Sets `BotProfile.defaultWorkMachineId` (#6216): a machine node id sets it, null clears
+ * it, absent leaves it. An invalid id refuses the update. A host that does not advertise
+ * `host_status.executionMachineDefaults` ignores it, so a client checks the answer.
+ */
+defaultWorkMachineId?: string | null,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
