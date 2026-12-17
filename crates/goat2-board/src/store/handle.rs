@@ -24,7 +24,7 @@ use super::journal::{self, JournalHeader, Recovery};
 use super::layout::BoardLayout;
 use super::records::{
     FORMAT_VERSION, IdempotencyEntry, OFFSET_STRIDE, PlanFile, Record, RecordBody, SNAPSHOT_EVERY,
-    Snapshot,
+    SNAPSHOT_PERSON_RESOLVED_VERSION, Snapshot,
 };
 use super::snapshot;
 
@@ -616,8 +616,14 @@ impl BoardHandle {
         self.state.released_aliases.retain(|_, at| {
             self.last_at_ms.saturating_sub(*at) < crate::limits::IDEMPOTENCY_WINDOW_MS
         });
+        // A board with a person resolution writes a snapshot older stores refuse (see the constant).
+        let v = if (self.state.events.values()).any(|event| event.person_resolved.is_some()) {
+            SNAPSHOT_PERSON_RESOLVED_VERSION
+        } else {
+            FORMAT_VERSION
+        };
         let snapshot = Snapshot {
-            v: FORMAT_VERSION,
+            v,
             journal_id: self.header.journal_id.clone(),
             epoch: self.header.epoch.clone(),
             applied_pos: self.next_pos - 1,

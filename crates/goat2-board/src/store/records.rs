@@ -16,6 +16,10 @@ use crate::wake::BoardEffectiveWakePolicy;
 
 /// Current record and snapshot format.
 pub const FORMAT_VERSION: u64 = 1;
+/// The snapshot version once a board holds a person resolution ([RecordBody::PersonResolved]). A store
+/// that predates it refuses the snapshot (a future format: read-only) instead of skipping the record
+/// during recovery and then stopping its journal scans there, which would hide every later event.
+pub const SNAPSHOT_PERSON_RESOLVED_VERSION: u64 = 2;
 /// A snapshot is written after this many committed records.
 pub const SNAPSHOT_EVERY: u64 = 256;
 /// One sparse seq -> byte offset entry every this many events.

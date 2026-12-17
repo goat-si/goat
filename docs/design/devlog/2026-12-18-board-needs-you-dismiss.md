@@ -146,6 +146,20 @@ Round 1 answered `PLAN: CHANGES` with four P1s. Each was checked against the cod
 - P2s kept open (fix forward, Open Gaps): mobile outcome and channel rows from the projector still count stale
   items, and a rejoin replaces the former membership row by thread key on mobile.
 
+## Code review round 2 (gpt-6.3-astra): 0 P0 / 1 P1, fixed
+
+- Round 2 confirmed that the receipt ordering, bounded retries, batched reconnect re-check and Hub capability
+  gate are correct.
+- **P1, downgrade through a snapshot.** An older build that opens a snapshot covering a `person_resolved` record
+  skips the record during recovery. Its journal scan then stops at that line, so later events vanish from its reads
+  and a compaction could drop them. **Fixed:** a board that holds a person resolution writes snapshot `v: 2`
+  (`SNAPSHOT_PERSON_RESOLVED_VERSION` in `crates/goat2-board/src/store/records.rs`), and this build reads versions
+  1 and 2. Older stores treat any snapshot above 1 as a future format and open the board read-only. Boards without
+  a person resolution keep writing `v: 1`. The two existing tests that fake a future snapshot now use `v: 3`. The
+  regression `a_board_with_a_person_resolution_writes_a_snapshot_older_stores_refuse` checks `v` stays 1 before
+  the resolve and becomes 2 after a resolve and a later post, and that this build reopens writable with the later
+  event readable.
+
 ## Surfaces touched
 | Layer | Files |
 |---|---|

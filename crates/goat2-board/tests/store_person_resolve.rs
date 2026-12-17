@@ -265,3 +265,39 @@ fn only_person_reads_carry_resolved_receipts_and_agent_acks_count() {
         .unwrap();
     assert!(compact.resolved_receipts.is_empty());
 }
+
+#[test]
+fn a_board_with_a_person_resolution_writes_a_snapshot_older_stores_refuse() {
+    let mut f = fixture();
+    let (worker, _) = f.child("thr_worker");
+    let state = f.dir.path().join("thr_owner/board/state.json");
+    let version = |f: &Fixture| {
+        f.store.flush().unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        raw["v"].as_u64().unwrap()
+    };
+    let blocked = f
+        .post_input(
+            &worker,
+            f.input(BoardEventKind::Blocked, "need a key", "b1"),
+        )
+        .unwrap()
+        .result
+        .event;
+    assert_eq!(version(&f), 1, "no resolution yet: older stores read it");
+    resolve(&f, &blocked.event_id).unwrap();
+    let later = f
+        .post(&worker, "after the resolve", "p1")
+        .unwrap()
+        .result
+        .event;
+    // A store before this change reads only v1 snapshots (anything newer is a future format:
+    // read-only), so it cannot skip the person record during recovery and lose `later` from its reads.
+    assert_eq!(version(&f), 2);
+    f.reopen();
+    let read = f.read_all(&Caller::Person);
+    assert!(read.events.iter().any(|e| e.event_id == later.event_id));
+    assert_eq!(resolved_ids(&read), std::slice::from_ref(&blocked.event_id));
+    assert!(!f.store.summary(&f.board).unwrap().unwrap().read_only);
+}
