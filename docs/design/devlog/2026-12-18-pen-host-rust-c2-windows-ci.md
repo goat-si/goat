@@ -56,7 +56,7 @@ Baseline `271fa28560` (origin/goat2, Phase 1 P1-0 to P1-E merged).
   `Windows cross-lint` and `Windows unit tests` success.
 
 NOT RUN: a `lane=full` run (the `Cross-platform` aggregate itself runs only on `lane=full`/`lane=rust`); the ignored live
-tests (multicast discovery, `pen_dial` e2e nodes); a run on DESKTOP-class lane machines (CI's windows-2025 is the proof).
+tests (multicast discovery, `pen_dial` e2e nodes); a run on a Windows lane machine (the windows-2025 runs above are the proof).
 
 ## Open Gaps
 
