@@ -5,22 +5,9 @@ import { nodeItems, type SecureItems } from "./penSecureItems";
 import { activeRustPenAdapter } from "./penTransportBridge";
 import { forgetPenSocketNodeState } from "./penSocket";
 import { armPenHintInit, penTransportLaunch } from "./penTransportSwitch";
+import { penDirectHintSlot as slot, rustPenDirectHints, type PenDirectHintNative } from "./penDirectHintOwner";
 
-export interface PenDirectHintNative {
-  claimDirectHints(): boolean;
-  directHintsReady(timeoutMs: number): Promise<boolean>;
-  directHintsForget(nodeIds: readonly string[]): Promise<void>;
-  directHintsForgetStoredBefore(nodeIds: readonly string[], atMs: number): Promise<void>;
-  directHintsClear(): Promise<void>;
-  directHintsNetworkChanged(): Promise<void>;
-}
-
-// undefined until App evaluates, null for Go. Keep the claimed module through JS re-evaluation.
-const slot = globalThis as typeof globalThis & { __GOAT_PEN_DIRECT_HINT_OWNER__?: PenDirectHintNative | null };
-
-export function rustPenDirectHints(): PenDirectHintNative | null {
-  return slot.__GOAT_PEN_DIRECT_HINT_OWNER__ ?? null;
-}
+export { rustPenDirectHints, type PenDirectHintNative };
 
 async function waitForLoad(native: PenDirectHintNative, loaded: () => void): Promise<void> {
   // Yield the serial queue to pending forgets between short waits, even during a slow file load.

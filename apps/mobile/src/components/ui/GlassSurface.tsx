@@ -2,6 +2,7 @@ import { GlassView, isGlassEffectAPIAvailable } from "expo-glass-effect";
 import type { ReactNode, Ref } from "react";
 import {
   Platform,
+  StyleSheet,
   View,
   type BoxShadowValue,
   type ColorValue,
@@ -44,6 +45,11 @@ interface GlassSurfaceProps extends ViewProps {
   readonly ref?: Ref<ViewInstance>;
   readonly children: ReactNode;
   readonly glassEffectStyle?: "clear" | "regular" | "none";
+  /**
+   * Recessed Precision (INV-06): surfaces are 100% opaque by default with zero iOS blur.
+   * Set `liquidGlass` explicitly to opt into native iOS Liquid Glass / blur translucency.
+   */
+  readonly liquidGlass?: boolean;
   // null leaves UIKit's material untinted instead of applying the theme tint.
   readonly tintColor?: ColorValue | null;
   readonly tintColorClassName?: string;
@@ -56,6 +62,7 @@ export function GlassSurface({
   ref,
   children,
   glassEffectStyle = "regular",
+  liquidGlass = false,
   chrome = "default",
   tintColor,
   tintColorClassName,
@@ -68,25 +75,32 @@ export function GlassSurface({
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
   const isAndroid = Platform.OS === "android";
-  const supportsGlass = supportsNativeLiquidGlass(Platform.OS, isGlassEffectAPIAvailable());
+  const useLiquidGlass = liquidGlass === true && glassEffectStyle !== "none";
+  const supportsGlass =
+    useLiquidGlass && supportsNativeLiquidGlass(Platform.OS, isGlassEffectAPIAvailable());
   const hasIosFallbackShadow = chrome !== "none" && !isAndroid;
   const hasAndroidBoxShadow =
     chrome !== "none" && androidSupportsBoxShadow(Platform.OS, Platform.Version);
   const hasAndroidLegacyElevation = chrome !== "none" && isAndroid && !hasAndroidBoxShadow;
+  const flatStyle = style ? StyleSheet.flatten(style) : undefined;
+  const resolvedRadius = flatStyle?.borderRadius ?? MOBILE_SHAPE.glass;
   const baseSurfaceStyle: ViewStyle = {
     borderRadius: MOBILE_SHAPE.glass,
     overflow: "hidden",
   };
   // Native Liquid Glass (`ExpoGlassEffect.GlassView`) renders its own material shadow and cannot
-  // calculate a CALayer shadow without an opaque background; keep RN shadow styles on fallback only.
+  // calculate a CALayer shadow without an opaque background; keep RN shadow styles on opaque/fallback only.
+  // On iOS opaque surfaces, avoid setting `overflow: "hidden"` on the shadow host view so UIKit does not
+  // clip the CALayer shadow; the opaque backdrop rounds itself to `resolvedRadius`.
   // On Android API 28+, use crisp CSS boxShadow with elevation 0 to avoid harsh Material 2 ambient
   // shadows; on API 24-27 where OutsetBoxShadowDrawable is unavailable, fall back to gentle elevation 2.
   const fallbackSurfaceStyle: ViewStyle = {
-    ...baseSurfaceStyle,
+    borderRadius: MOBILE_SHAPE.glass,
+    ...(hasIosFallbackShadow ? undefined : { overflow: "hidden" }),
     shadowColor: hasIosFallbackShadow ? "#000000" : "transparent",
-    shadowOpacity: hasIosFallbackShadow ? (isDarkMode ? 0.22 : 0.08) : 0,
-    shadowRadius: hasIosFallbackShadow ? 28 : 0,
-    shadowOffset: { width: 0, height: hasIosFallbackShadow ? 14 : 0 },
+    shadowOpacity: hasIosFallbackShadow ? (isDarkMode ? 0.36 : 0.08) : 0,
+    shadowRadius: hasIosFallbackShadow ? 16 : 0,
+    shadowOffset: { width: 0, height: hasIosFallbackShadow ? 8 : 0 },
     elevation: hasAndroidLegacyElevation ? 2 : 0,
     ...(hasAndroidBoxShadow ? { boxShadow: androidFloatingSurfaceShadow(isDarkMode) } : undefined),
   };
@@ -133,7 +147,13 @@ export function GlassSurface({
       )}
       style={[fallbackSurfaceStyle, style]}
     >
-      {skipAndroidBackdrop ? null : <GlassBackdrop fallbackColor={fallbackColor} />}
+      {skipAndroidBackdrop ? null : (
+        <GlassBackdrop
+          fallbackColor={fallbackColor}
+          liquidGlass={useLiquidGlass}
+          borderRadius={hasIosFallbackShadow ? resolvedRadius : undefined}
+        />
+      )}
       {children}
     </View>
   );

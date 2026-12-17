@@ -6,7 +6,6 @@ import * as Crypto from "expo-crypto";
 import * as Device from "expo-device";
 import * as Application from "expo-application";
 import { Platform } from "react-native";
-import { loadPenNative } from "../native/lazyNativeModules";
 import { nativeSecretStore, secureStore } from "../persistence/namespaced-secure-store";
 import { appAtomRegistry } from "../state/atom-registry";
 import { connectionAtomRuntime } from "./runtime";
@@ -15,6 +14,7 @@ import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import { penPairingServices } from "./penPairingServices";
 import { PenSocket } from "./penSocket";
+import { loadPenShell } from "./penShell";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
@@ -90,10 +90,10 @@ export function subscribePenNetworkPath(
 ): () => void {
   let disposed = false;
   let subscription: { remove: () => void } | null = null;
-  void loadPenNative()
-    .then((native) => {
-      if (disposed || typeof native.addNetworkPathListener !== "function") return;
-      subscription = native.addNetworkPathListener(listener);
+  void loadPenShell()
+    .then((shell) => {
+      if (disposed) return;
+      subscription = shell.addNetworkPathListener(listener);
     })
     .catch(() => undefined);
   return () => {

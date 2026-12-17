@@ -54,9 +54,9 @@ describe("RailThreadsButton", () => {
     expect(btn?.getAttribute("aria-label")).toBe("Threads");
     expect(btn?.getAttribute("aria-current")).toBe("page");
     expect(btn?.getAttribute("data-active")).toBe("true");
-    expect(btn?.style.backgroundColor).toBe("var(--goat2-row-selected, var(--goat2-surface-muted, #F3F3F3))");
+    expect(btn?.style.backgroundColor).toBe("var(--surface-row-selected)");
     expect(btn?.querySelector("svg")?.getAttribute("data-icon")).toBe("threads-align-left");
-    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--goat2-ink, #0D0D0D)");
+    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--fg-primary)");
 
     act(() => {
       btn?.click();
@@ -91,7 +91,7 @@ describe("RailThreadsButton", () => {
     expect(btn?.getAttribute("aria-current")).toBeNull();
     expect(btn?.getAttribute("data-active")).toBe("false");
     expect(btn?.style.backgroundColor).toBe("");
-    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--goat2-muted, #5D5D5D)");
+    expect(btn?.querySelector("path")?.getAttribute("stroke")).toBe("var(--fg-muted)");
 
     // Focusable native button activates cleanly on click.
     btn?.focus();

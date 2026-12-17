@@ -187,16 +187,16 @@ function AccountCard({
                 )}
               </h3>
               {account.planLabel ? (
-                <Badge variant="outline" size="sm">
+                <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                   {account.planLabel}
                 </Badge>
               ) : null}
               {account.status === "exhausted" ? (
-                <Badge variant="error" size="sm">
+                <Badge variant="error" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                   {t("usage.remaining.limitReached")}
                 </Badge>
               ) : account.status === "stale" ? (
-                <Badge variant="warning" size="sm" data-usage-stale-reading="">
+                <Badge variant="warning" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]" data-usage-stale-reading="">
                   {staleAge !== null
                     ? t("usage.remaining.noCurrentReadingAge", { age: staleAge })
                     : t("usage.remaining.noCurrentReading")}
@@ -272,7 +272,7 @@ function AccountCard({
             data-usage-machine-pill={member.nodeId}
             onClick={() => onSelectMachine(member.nodeId)}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background px-2 py-0.5 text-[length:max(12px,0.75rem)] text-foreground/90 transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               !member.online && "text-muted-foreground",
             )}
           >
@@ -280,8 +280,9 @@ function AccountCard({
               aria-hidden="true"
               className={cn(
                 "size-1.5 shrink-0 rounded-full",
-                member.online ? "bg-emerald-500" : "bg-muted-foreground/50",
+                !member.online && "bg-muted-foreground/50",
               )}
+              style={member.online ? { backgroundColor: "var(--signal-success)" } : undefined}
             />
             <span className="max-w-[11rem] truncate">{member.name}</span>
           </button>
@@ -355,7 +356,7 @@ function ProviderFleetSection({
           </span>
         </div>
         {group.exhaustedCount > 0 ? (
-          <Badge variant="error" size="sm">
+          <Badge variant="error" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
             {t("usage.fleet.exhaustedCount", { count: formatCount(group.exhaustedCount) })}
           </Badge>
         ) : null}
@@ -517,7 +518,7 @@ export function AccountQuotaDistribution({
 
           {unavailable.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <Badge variant="outline" size="sm">
+              <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                 {t("providers.state.unavailable")}
               </Badge>
               {unavailable.map((item, index) => (

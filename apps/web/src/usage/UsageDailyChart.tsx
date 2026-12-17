@@ -283,7 +283,7 @@ export function UsageDailyChart({
     return (
       <div
         data-usage-chart-empty="unpriced"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-xs text-muted-foreground"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-[length:max(12px,0.75rem)] text-muted-foreground"
       >
         <span>{t("usage.tokens.noPrices")}</span>
         {onOpenModelPrices ? (
@@ -311,7 +311,7 @@ export function UsageDailyChart({
   return (
     <div
       data-usage-chart-kind={kind}
-      className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3"
+      className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 pt-3.5 pb-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -493,11 +493,11 @@ export function UsageDailyChart({
               role="tooltip"
               data-usage-chart-tooltip=""
               className={cn(
-                "pointer-events-none absolute top-2 z-20 min-w-40 rounded-lg border border-border/80 bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-xs",
+                "pointer-events-none absolute top-2 z-20 min-w-40 rounded-xl border border-border bg-popover px-3 py-2 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md",
                 tooltipAlignClass,
               )}
             >
-              <div className="mb-1.5 font-medium text-foreground">
+              <div className="mb-1.5 font-semibold text-foreground">
                 {formatColumn(activeColumn.day)}
               </div>
               <div className="flex flex-col gap-1">

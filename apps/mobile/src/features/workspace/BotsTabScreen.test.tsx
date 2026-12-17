@@ -135,6 +135,12 @@ vi.mock("react-native-svg", () => ({
       {props.children}
     </svg>
   ),
+  Defs: ({ children }: { children?: ReactNode }) => <defs>{children}</defs>,
+  RadialGradient: ({ children, id }: { children?: ReactNode; id?: string }) => (
+    <radialGradient id={id}>{children}</radialGradient>
+  ),
+  Stop: () => <stop />,
+  Ellipse: () => <ellipse />,
   Path: (props: { d?: string }) => <path d={props.d} />,
 }));
 vi.mock("uniwind", () => ({

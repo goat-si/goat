@@ -229,7 +229,7 @@ export function ProactiveBriefingCard({ onOpenThread }: ProactiveBriefingCardPro
         style={{
           backgroundColor: "var(--surface-code-well)",
           border: "1px solid var(--border-subtle)",
-          borderRadius: 12,
+          borderRadius: 16,
           boxSizing: "border-box",
           color: "var(--fg-primary)",
           display: "flex",

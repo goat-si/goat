@@ -1,4 +1,9 @@
-import { workRowSymbolName } from "./thread-work-log-icons";
+import {
+  isWorkLogMicroGlyph,
+  workRowSymbolName,
+  type WorkLogMicroGlyphKind,
+} from "./thread-work-log-icons";
+import { WorkLogMicroGlyph } from "./WorkLogMicroGlyph";
 import { isSessionClearedEntryId, SessionClearedDividerRow } from "../../components/SessionClearedDividerRow";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -85,7 +90,6 @@ import { threadComputerUseEntry } from "./threadComputerUseEntry";
 import type { ScreenCellLiveViewAction } from "./ThreadScreenCellCard";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { GoatWordmark } from "../../components/GoatWordmark";
 import { BrowserAppIcon } from "./BrowserAppIcon";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
@@ -155,6 +159,7 @@ const WORK_LOG_DETAIL_EXIT_TRANSITION = FadeOut.duration(
 const WORK_LOG_FRESH_ROW_ENTER_TRANSITION = FadeIn.duration(200).reduceMotion(ReduceMotion.System);
 type WorkContentIcon =
   | AppSymbolName
+  | WorkLogMicroGlyphKind
   | "browser"
   | "computer"
   | "device"
@@ -170,12 +175,16 @@ function WorkLogIcon(props: {
   readonly surfaceIconHash?: string | null;
 }) {
   const colorClassName = props.highlighted ? "accent-foreground" : props.colorClassName;
+  const microGlyphOpacity =
+    props.colorClassName?.includes("/40") ? 0.4 : undefined;
   if (props.icon === "t3-code") {
     return (
-      <GoatWordmark
-        height={10}
-        {...(colorClassName ? { colorClassName } : { color: props.color })}
-      />
+      <WorkLogMicroGlyph kind="fanout" color={props.color} opacity={microGlyphOpacity} />
+    );
+  }
+  if (isWorkLogMicroGlyph(props.icon)) {
+    return (
+      <WorkLogMicroGlyph kind={props.icon} color={props.color} opacity={microGlyphOpacity} />
     );
   }
   if (props.icon === "computer" || props.icon === "browser" || props.icon === "device") {
@@ -1249,7 +1258,7 @@ const ThreadWorkLogRow = memo(function ThreadWorkLogRow(
         row.workEntry.toolSource?.icon ??
         (computerUse ? computerUseAppToolIcon(computerUse.app, observedApp) : undefined));
   const icon: WorkContentIcon = reasoning
-    ? "brain"
+    ? "thought"
     : screenCellSurface !== null
       ? screenCellSurface === "browser"
         ? "browser"
@@ -1568,7 +1577,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly iconSubtleColor: import("react-native").ColorValue;
   readonly summary: string;
   readonly summaryKind: ToolGroupSummaryKind;
-  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain";
+  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain" | "thought";
   readonly themeAppearance: "light" | "dark";
   readonly toolSurface?: import("@goat2/contracts").ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;
@@ -1595,11 +1604,13 @@ export function ThreadWorkGroupToggle(props: {
     : props.summary;
   const statusLabel = props.hasFailure ? `${summaryLabel}, tool call failed` : summaryLabel;
   const accessibilityLabel = thought ? `${thought} ${statusLabel}` : statusLabel;
-  const icon =
-    props.summaryToolIcon ??
-    (props.toolSurface
-      ? workRowSymbolName(props.toolSurface)
-      : toolGroupSummarySymbolName(props.summaryKind));
+  const icon: WorkContentIcon =
+    props.summaryToolIcon === "brain"
+      ? "thought"
+      : (props.summaryToolIcon ??
+        (props.toolSurface
+          ? workRowSymbolName(props.toolSurface)
+          : toolGroupSummarySymbolName(props.summaryKind)));
 
   return (
     <WorkLogBlock layout="group-header">
@@ -1610,7 +1621,7 @@ export function ThreadWorkGroupToggle(props: {
           className="flex-row items-start gap-1.5 rounded-md px-0.5 active:bg-subtle"
         >
           <WorkLogIconSlot>
-            <WorkLogIcon icon="brain" color={props.iconSubtleColor} />
+            <WorkLogIcon icon="thought" color={props.iconSubtleColor} />
           </WorkLogIconSlot>
           <Text
             key={props.rowSizing.textSizeKey}
@@ -1702,7 +1713,7 @@ export function ThreadThinkingRow(props: {
     >
       <ShimmeringWorkContent
         key={props.rowSizing.textSizeKey}
-        icon="brain"
+        icon="thought"
         iconSubtleColor={props.iconSubtleColor}
         label={label}
         showIcon
@@ -1820,7 +1831,7 @@ function ToolActivityImage(props: {
   );
 }
 
-function toolGroupSummarySymbolName(kind: ToolGroupSummaryKind): AppSymbolName {
+function toolGroupSummarySymbolName(kind: ToolGroupSummaryKind): WorkContentIcon {
   switch (kind) {
     case "pull-request":
     case "link-pr":
@@ -1830,33 +1841,28 @@ function toolGroupSummarySymbolName(kind: ToolGroupSummaryKind): AppSymbolName {
     case "unwatch-pr":
       return PullRequestGlyph.pullRequest;
     case "read":
-      return { ios: "eye", android: "visibility" };
     case "list":
-      return { ios: "folder", android: "folder" };
+      return "file";
     case "edit":
-      return { ios: "square.and.pencil", android: "edit" };
+      return "diff";
     case "thread-create":
       return { ios: "bubble.left", android: "chat" };
     case "command":
-      return { ios: "terminal", android: "terminal" };
+      return "command";
     case "device":
       return { ios: "iphone", android: "smartphone" };
     case "browser":
     case "search":
-      return { ios: "globe", android: "public" };
     case "code-search":
-      return "magnifyingglass";
-    case "other":
-      return { ios: "wrench", android: "build" };
+      return "search";
     case "reasoning":
-      return { ios: "brain", android: "psychology" };
+      return "thought";
+    case "other":
     case "agent-tool":
-      return { ios: "sparkles", android: "auto_awesome" };
     case "tone-tool":
-      return { ios: "bolt", android: "bolt" };
     case "dynamic-tool":
     case "update":
     case "mixed":
-      return { ios: "hammer", android: "construction" };
+      return "fanout";
   }
 }

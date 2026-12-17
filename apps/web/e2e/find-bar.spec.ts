@@ -17,6 +17,7 @@ test("finds and navigates matches from shortcut and thread menu", async ({ page 
   await page.keyboard.press("Escape");
   await expect(input).toHaveCount(0);
   await page.locator('[data-sidebar-row="goat2-local:t-billing"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "More" }).hover();
   await page.getByRole("menuitem", { name: "Find in thread" }).click();
   await expect(input).toBeFocused();
   await input.fill("sidebar");
@@ -30,6 +31,7 @@ test("the menu opens find on another thread", async ({ page }) => {
   await expect(page.locator('[data-timeline="t-billing"]')).toBeVisible();
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
   await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "More" }).hover();
   await page.getByRole("menuitem", { name: "Find in thread" }).click();
   await expect(page.locator('[data-timeline="t-copy"]')).toBeVisible();
   await expect(page.getByRole("searchbox", { name: "Find in thread" })).toBeFocused();

@@ -420,7 +420,7 @@ export function V1PullRequestDetailSurface({
                   />
                 }
               >
-                <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+                <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "motion-safe:animate-spin")} />
               </TooltipTrigger>
               <TooltipPopup side="bottom">{webT("pullRequest.refresh")}</TooltipPopup>
             </Tooltip>
@@ -442,8 +442,8 @@ export function V1PullRequestDetailSurface({
             </div>
 
             <V1PullRequestDetailMeta summary={summary} status={
-              <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                <Badge variant="secondary" size="sm">
+              <div className="flex flex-wrap items-center gap-2 text-[length:max(12px,0.75rem)] text-muted-foreground">
+                <Badge variant="secondary" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                   {statePresentation.label}
                 </Badge>
                 {summary.reviewDecision ? (
@@ -520,24 +520,24 @@ export function V1PullRequestDetailSurface({
               role="status"
               aria-label={webT("pullRequest.loading")}
               data-pr-detail-skeleton=""
-              className="space-y-4 py-1"
+              className="motion-safe:animate-skeleton space-y-4 py-1"
             >
               <span className="sr-only">{webT("pullRequest.loadingProgress")}</span>
-              <div className="space-y-2 rounded-lg border border-border/60 p-3">
+              <div className="space-y-2 rounded-xl border border-border bg-background p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span aria-hidden="true" className="h-3.5 w-20 animate-pulse rounded bg-muted" />
-                  <span aria-hidden="true" className="h-3 w-24 animate-pulse rounded bg-muted" />
+                  <span aria-hidden="true" className="h-3.5 w-20 rounded bg-muted" />
+                  <span aria-hidden="true" className="h-3 w-24 rounded bg-muted" />
                 </div>
                 <div className="space-y-1.5 pt-1">
-                  <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
-                  <span aria-hidden="true" className="block h-3 w-4/5 animate-pulse rounded bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
+                  <span aria-hidden="true" className="block h-3 w-4/5 rounded bg-muted" />
                 </div>
               </div>
               <div className="space-y-2">
-                <span aria-hidden="true" className="block h-3 w-24 animate-pulse rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-full animate-pulse rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-5/6 animate-pulse rounded bg-muted" />
-                <span aria-hidden="true" className="block h-3 w-2/3 animate-pulse rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-24 rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-full rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-5/6 rounded bg-muted" />
+                <span aria-hidden="true" className="block h-3 w-2/3 rounded bg-muted" />
               </div>
             </div>
           ) : !activeDetail ? (
@@ -635,15 +635,15 @@ export function V1PullRequestDetailSurface({
                 ) : null}
               </div>
 
-              <section data-pr-detail-checks-section="" className="space-y-2 rounded-lg border border-border/60 p-3">
+              <section data-pr-detail-checks-section="" className="space-y-2 rounded-xl border border-border bg-card p-3">
                 <PullRequestMergeState detail={activeDetail} />
                 {requiredChecksUnknown ? <p className="text-xs text-muted-foreground">{webT("pullRequest.requiredChecksUnknown")}</p> : null}
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="font-medium text-xs">
+                  <h4 className="font-semibold text-[length:max(12px,0.75rem)]">
                     {requiredChecksUnknown ? webT("pullRequest.checksUnknown") : checksPresentation?.label ?? webT("threadPr.checks.heading")}
                   </h4>
                   {activeDetail.checks || activeDetail.requiredContexts?.length ? (
-                    <span className="text-2xs text-muted-foreground">
+                    <span className="text-[length:max(12px,0.75rem)] text-muted-foreground">
                       {summarizePullRequestChecks(effectiveChecks)}
                     </span>
                   ) : null}
@@ -664,8 +664,8 @@ export function V1PullRequestDetailSurface({
             <V1PullRequestTimeline key={actionScopeKey} port={port} cwd={cwd} threadId={threadId} reference={reference} detail={activeDetail} refreshTick={refreshTick} version={version} onOpenCommit={supportsDiff ? (oid) => { setSelectedCommit(oid); onChangeDetailTab("code"); } : undefined} />
           ) : effectiveTab === "timeline" ? (
             <div className="space-y-2 text-xs">
-              <div className="rounded-lg border border-border/60 p-2.5">
-                <p className="font-medium text-foreground">
+              <div className="rounded-xl border border-border bg-card p-2.5">
+                <p className="font-semibold text-foreground">
                   {webT("pullRequest.openedBy", { author: activeDetail.summary.author ? `@${activeDetail.summary.author.login}` : webT("pulls.filter.author"), number: activeDetail.summary.number })}
                 </p>
                 <p className="text-muted-foreground">
@@ -674,21 +674,21 @@ export function V1PullRequestDetailSurface({
                 </p>
               </div>
               {activeDetail.summary.updatedAt ? (
-                <div className="rounded-lg border border-border/60 p-2.5 text-muted-foreground">
+                <div className="rounded-xl border border-border bg-card p-2.5 text-muted-foreground">
                   {webT("pullRequest.lastUpdated", { time: formatShortRelativeTime(activeDetail.summary.updatedAt) })}
                 </div>
               ) : null}
             </div>
           ) : (
             <div className="space-y-3">
-              <div className="flex items-center justify-between rounded-lg border border-border/60 p-3">
+              <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
                 <div className="space-y-0.5">
-                  <p className="font-medium text-xs">
+                  <p className="font-semibold text-[length:max(12px,0.75rem)]">
                     {activeDetail.summary.changedFiles !== undefined
                       ? webT(activeDetail.summary.changedFiles === 1 ? "pullRequest.changedFileOne" : "pullRequest.changedFileOther", { count: activeDetail.summary.changedFiles })
                       : webT("pullRequest.changedFiles")}
                   </p>
-                  <p className="font-mono text-2xs text-muted-foreground">
+                  <p className="font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
                     {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
                   </p>
                 </div>

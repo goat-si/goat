@@ -65,6 +65,7 @@ export function roamingRustNative(
     penForgetNodeRelayWinner: vi.fn(),
     penForgetDirectAddrs: vi.fn(),
     penClearDirectAddrs: vi.fn(),
+    penCompiledRelays: vi.fn(() => ["wss://relay.example"]),
   };
   return { native, listeners, revoke: () => { unlisted = true; } };
 }

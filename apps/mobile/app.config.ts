@@ -39,6 +39,11 @@ const repoEnv = loadRepoEnv();
 Object.assign(process.env, repoEnv);
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
+// The Go-blocked diagnostic (apps/mobile/src/native/penGoGuard.ts) breaks every service still on Go: never a production
+// build.
+if (process.env.EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED === "1" && APP_VARIANT === "production") {
+  throw new Error("EXPO_PUBLIC_GOAT_PEN_GO_BLOCKED=1 is a diagnostic build: use APP_VARIANT=development or preview.");
+}
 const isIosPersonalTeamBuild = repoEnv.GOAT_IOS_PERSONAL_TEAM === "1";
 const isIosWatchCompanionEnabled =
   repoEnv.GOAT_IOS_WATCH_COMPANION === "1" && !isIosPersonalTeamBuild;

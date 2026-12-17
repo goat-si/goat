@@ -27,7 +27,7 @@ const DIALOG_BACKGROUND_DRAWABLE = `<?xml version="1.0" encoding="utf-8"?>
 const colorsFor = (appearance) => {
   const variables = themeVariables[appearance];
   return {
-    background: variables["--color-card"],
+    background: variables["--color-popover"],
     border: variables["--color-border"],
     text: variables["--color-foreground"],
     secondaryText: variables["--color-foreground-secondary"],

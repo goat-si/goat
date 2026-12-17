@@ -159,7 +159,15 @@ vi.mock("@legendapp/list/react-native", () => ({
     );
   },
 }));
-vi.mock("react-native-svg", () => ({ default: () => null, Circle: () => null, Path: () => null }));
+vi.mock("react-native-svg", () => ({
+  default: ({ children }: Props) => <svg>{children}</svg>,
+  Circle: () => null,
+  Defs: ({ children }: Props) => <defs>{children}</defs>,
+  LinearGradient: ({ children }: Props) => <linearGradient>{children}</linearGradient>,
+  RadialGradient: ({ children }: Props) => <radialGradient>{children}</radialGradient>,
+  Stop: () => null,
+  Path: () => null,
+}));
 vi.mock("react-native-gesture-handler", () => {
   const Pan = () => {
     let drag = false;
@@ -199,9 +207,10 @@ vi.mock("react-native-reanimated", () => ({
         n = value;
       },
     }))[0],
-  useAnimatedStyle: (fn: () => { transform: object[] }) => {
+  useAnimatedStyle: (fn: () => { transform?: object[] }) => {
     const style = fn();
-    if (style.transform.some((t) => "translateY" in t)) state.position = () => fn().transform;
+    if (Array.isArray(style.transform) && style.transform.some((t) => "translateY" in t))
+      state.position = () => fn().transform ?? [];
     return style;
   },
   withTiming: (value: number) => value,

@@ -111,6 +111,11 @@
   }
 }
 
+html[data-reduced-motion="true"] .goat2-setup-spinner,
+html[data-motion-rest="true"] .goat2-setup-spinner {
+  animation-play-state: paused;
+}
+
 .goat2-setup-recovery > summary {
   cursor: pointer;
   list-style: none;

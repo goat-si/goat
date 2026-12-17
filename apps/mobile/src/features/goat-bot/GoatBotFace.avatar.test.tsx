@@ -4,8 +4,10 @@ import { expect, it, vi } from "vite-plus/test";
 
 // The avatar circle as the native header chip draws it (28 px) and as Home draws it (48/64 px).
 vi.mock("react-native", () => ({
-  View: ({ children, style }: { children?: ReactNode; style?: unknown }) => (
-    <div data-style={JSON.stringify(style ?? null)}>{children}</div>
+  View: ({ children, style, className }: { children?: ReactNode; style?: unknown; className?: string }) => (
+    <div data-style={JSON.stringify(style ?? null)} data-classname={className ?? ""}>
+      {children}
+    </div>
   ),
   Text: ({
     children,
@@ -34,7 +36,11 @@ vi.mock("react-native", () => ({
   StyleSheet: { absoluteFill: {} },
   Easing: { linear: (value: number) => value },
   useAnimatedValue: () => ({ setValue: () => {}, interpolate: () => 0 }),
-  Animated: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+  Animated: {
+    View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
+      <div data-testid={testID}>{children}</div>
+    ),
+  },
 }));
 vi.mock("react-native-reanimated", () => {
   const chain = { duration: () => chain, reduceMotion: () => chain };
@@ -46,7 +52,13 @@ vi.mock("react-native-reanimated", () => {
 });
 vi.mock("react-native-svg", () => ({
   default: ({ children }: { children?: ReactNode }) => <svg data-face>{children}</svg>,
-  Path: ({ d }: { d?: string }) => <path d={d} />,
+  Defs: ({ children }: { children?: ReactNode }) => <defs>{children}</defs>,
+  RadialGradient: ({ children, id }: { children?: ReactNode; id?: string }) => (
+    <radialGradient id={id}>{children}</radialGradient>
+  ),
+  Stop: () => <stop />,
+  Ellipse: () => <ellipse data-ground-ellipse />,
+  Path: ({ d, fill }: { d?: string; fill?: string }) => <path d={d} fill={fill} />,
   Rect: () => null,
 }));
 vi.mock("uniwind", () => ({
@@ -60,8 +72,10 @@ vi.mock("./useMobileGoatBotFace", () => ({
   useMobileGoatBotFaceMotion: () => null,
 }));
 
-import { GoatBotFaceAvatar } from "./GoatBotFace";
+import { GoatBotFace, GoatBotFaceAvatar } from "./GoatBotFace";
+import { GOAT_BOT_HEAD_PATH } from "@goat2/client-runtime/goatBot";
 import { SHAPES } from "@goat2/bot-face/shapes";
+import { GOAT_BOT_UNIFIED_CONTOUR, projectSphericalEyeFrame } from "./goatBotFace3d";
 import { mobileGoatBotMemberPicture } from "./mobileGoatBotMembers";
 
 it("draws the bean preset as its own SVG shape", async () => {
@@ -146,5 +160,41 @@ it("draws the new cat preset and renders custom avatar images with crop framing"
   const img = container.querySelector<HTMLImageElement>("[data-avatar-img]");
   expect(img?.getAttribute("src")).toBe("file:///cache/av_test.png");
   expect(img?.dataset.style).toContain('"borderRadius":11');
+  await act(async () => root.unmount());
+});
+
+it("renders Unified Seamless 3D GOAT Bot (> 20px) without medallion backing, keeps GOAT_BOT_HEAD_PATH for <= 20px, and projects spherical eyes", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  await act(async () => root.render(<GoatBotFaceAvatar state="working" size={64} emoji="goat" />));
+  const rootWrapper = container.firstElementChild as HTMLElement | null;
+  expect(rootWrapper?.getAttribute("data-classname")).toContain("bg-transparent");
+  expect(rootWrapper?.getAttribute("data-classname")).not.toContain("bg-grouped-card");
+  expect(
+    [...container.querySelectorAll("path")].some(
+      (path) => path.getAttribute("d") === GOAT_BOT_UNIFIED_CONTOUR,
+    ),
+  ).toBe(true);
+  expect(container.querySelector("[data-ground-ellipse]")).not.toBeNull();
+  expect(container.querySelector('[data-testid="goat-bot-eye-l"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="goat-bot-eye-r"]')).not.toBeNull();
+
+  await act(async () => root.render(<GoatBotFace state="idle" size={20} motion={null} />));
+  expect(
+    [...container.querySelectorAll("path")].some(
+      (path) => path.getAttribute("d") === GOAT_BOT_HEAD_PATH,
+    ),
+  ).toBe(true);
+  expect(container.querySelector("[data-ground-ellipse]")).toBeNull();
+
+  // Verify docs/MOTION.md §2.1 locked unit-sphere eye projection (λ₀=26°, R≈7.07, ±24° peak).
+  const nearEye = projectSphericalEyeFrame(0.85, -1, 40);
+  const farEye = projectSphericalEyeFrame(0.85, 1, 40);
+  expect(nearEye.scaleX).toBeCloseTo(1.112, 2);
+  expect(farEye.scaleX).toBeCloseTo(0.715, 2);
+  expect(nearEye.translateX).toBeGreaterThan(farEye.translateX);
+
   await act(async () => root.unmount());
 });

@@ -31,6 +31,8 @@ export interface GoatBotFaceInput {
   readonly shell: GoatBotFaceShell | null;
   /** goatBotFaceTasks() over the conversation when the client holds it; null otherwise. */
   readonly tasks: GoatBotFaceTasks | null;
+  /** True while waiting on a host or provider handshake (renders half-lidded still face). */
+  readonly connecting?: boolean | undefined;
 }
 
 /** The wanted face and when it can change with no new data. */
@@ -142,6 +144,9 @@ export function goatBotFace(input: GoatBotFaceInput, now: number): GoatBotFace {
   ) {
     return { state: "working", changesAt: null };
   }
+  if (input.connecting === true) {
+    return { state: "connecting", changesAt: null };
+  }
   const finishedAt = newest([
     shell?.status === "completed" ? completedAt : null,
     ended?.status === "completed" ? ended.at : null,
@@ -192,6 +197,7 @@ export function goatBotFaceKey(input: GoatBotFaceInput): string {
   return JSON.stringify([
     input.activity?.state ?? null,
     input.waitingCount > 0,
+    input.connecting === true,
     tasks === null
       ? null
       : [tasks.waiting > 0, tasks.active > 0, tasks.ended?.status ?? null, tasks.ended?.at ?? null],
@@ -199,6 +205,7 @@ export function goatBotFaceKey(input: GoatBotFaceInput): string {
       ? null
       : [
           shell.activityRunStatus ?? null,
+          shell.latestRunStartHeld === true,
           requestWaits(shell.pendingRuntimeRequest),
           shell.status,
           epochMs(shell.latestRunCompletedAt),

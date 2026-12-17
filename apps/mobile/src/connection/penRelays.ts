@@ -6,6 +6,8 @@ import {
   PAIR_LINK_SCHEMES,
 } from "../../../../packages/pen-protocol/src/client/pairing";
 import { loadPenNative } from "../native/lazyNativeModules";
+import { rustPenDirectHints } from "./penDirectHintOwner";
+import { resolveRustPenAdapter, type RustPenSocketAdapter } from "./penTransportBridge";
 
 export const PEN_PAIRING_QR_SCHEMES: ReadonlySet<string> = new Set<string>([
   ...PAIR_LINK_SCHEMES,
@@ -22,8 +24,31 @@ export function isPenPairingQrPayload(input: string): boolean {
 // A caller that has not loaded the native channel list trusts no relays.
 export const COMPILED_PEN_RELAYS: readonly string[] = Object.freeze([]);
 let compiledPromise: Promise<readonly string[]> | undefined;
+
+/**
+ * This build's compiled relay list, read once per JS runtime from the launch's provider (#6227 N2): Rust when this
+ * launch claimed the Rust direct-hint store (goat-pen-rs linked, no machine socket rollback), otherwise Go as before.
+ * Both read the same checked-in files (pen/internal/relays). Only a GoatPenRs that predates the export reads Go; a
+ * present export that fails rejects (a broken Rust build never falls back to Go for its list).
+ */
 export function loadPenRelays(): Promise<readonly string[]> {
-  return compiledPromise ??= loadPenNative().then((native) => native.allowedRelays());
+  return compiledPromise ??= (async () => {
+    const rust = rustPenDirectHints() !== null ? await resolveRustPenAdapter() : null;
+    const list = rust?.compiledRelays() ?? null;
+    return list ?? (await loadPenNative()).allowedRelays();
+  })();
+}
+
+/**
+ * The list a Rust machine dial uses: from the module it dials with (a failing export fails the dial before Rust
+ * activates), or the launch's list when that GoatPenRs predates the export.
+ */
+export async function rustDialRelays(adapter: Pick<RustPenSocketAdapter, "compiledRelays">): Promise<readonly string[]> {
+  return adapter.compiledRelays() ?? loadPenRelays();
+}
+
+export function resetPenRelaysForTests(): void {
+  compiledPromise = undefined;
 }
 
 /**

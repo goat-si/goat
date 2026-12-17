@@ -403,7 +403,7 @@ export function ProviderEnvironmentSection(props: {
                 spellCheck={false}
                 aria-label={`Environment variable name ${index + 1}`}
               />
-              <span className="hidden text-xs text-muted-foreground sm:inline" aria-hidden>
+              <span className="hidden text-[max(12px,0.75rem)] text-muted-foreground sm:inline" aria-hidden>
                 =
               </span>
               {variable.secret ? null : variable.sensitive ? (
@@ -481,7 +481,7 @@ export function ProviderEnvironmentSection(props: {
               </Button>
             </div>
           ))}
-          <p className="text-xs text-muted-foreground">
+          <p className="text-[max(12px,0.75rem)] text-muted-foreground">
             {gt("Sensitive values are stored separately and never returned to the app.")}
             {rows.some((row) => row.valueRedacted === true)
               ? gt(" Enter a new value to rename a saved one or make it plain text.")
@@ -526,7 +526,7 @@ function ProjectOverrideInheritance({
         <TooltipPopup side="top">{gt("Overridden for this project")}</TooltipPopup>
       </Tooltip>
       <PopoverPopup align="end" width="md" padding="none">
-        <ol role="list" className="px-3 py-2.5 text-sm">
+        <ol role="list" className="px-3 py-2.5 text-[max(12px,0.875rem)]">
           {layers.map((layer) => (
             <li
               key={layer.key}
@@ -886,7 +886,7 @@ export function ProviderInstanceCard({
   ) : null;
 
   const versionCodeNode = versionLabel ? (
-    <code className="text-xs text-muted-foreground">{versionLabel}</code>
+    <code className="text-[max(12px,0.75rem)] text-muted-foreground">{versionLabel}</code>
   ) : null;
 
   const statusDotNode =
@@ -964,12 +964,12 @@ export function ProviderInstanceCard({
       <PopoverPopup side="bottom" align="end" width="md" aria-label={versionAdvisory.title}>
         <div className="grid min-w-0 gap-3">
           <div className="grid gap-0.5">
-            <p className="text-sm font-semibold leading-tight text-foreground">
+            <p className="text-[max(12px,0.875rem)] font-semibold leading-tight text-foreground">
               {versionAdvisory.title}
             </p>
             <p
               className={cn(
-                "text-xs leading-snug [overflow-wrap:anywhere]",
+                "text-[max(12px,0.75rem)] leading-snug [overflow-wrap:anywhere]",
                 versionAdvisory.emphasis === "strong" ? "text-warning" : "text-muted-foreground",
               )}
             >
@@ -999,7 +999,7 @@ export function ProviderInstanceCard({
             <p
               aria-live="polite"
               className={cn(
-                "text-xs leading-snug [overflow-wrap:anywhere]",
+                "text-[max(12px,0.75rem)] leading-snug [overflow-wrap:anywhere]",
                 updateProblem ? "text-warning" : "text-muted-foreground",
               )}
             >
@@ -1007,7 +1007,7 @@ export function ProviderInstanceCard({
             </p>
           ) : null}
           {onRunVersionAction && updateCommand ? (
-            <div className="flex items-center gap-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
+            <div className="flex items-center gap-2 text-[max(12px,0.75rem)] font-medium uppercase tracking-wider text-muted-foreground">
               <span aria-hidden className="h-px flex-1 bg-border" />
               or, update manually using
               <span aria-hidden className="h-px flex-1 bg-border" />
@@ -1015,7 +1015,7 @@ export function ProviderInstanceCard({
           ) : null}
           {updateCommand ? (
             <div className="flex min-w-0 items-center gap-1 rounded-md border border-border/70 bg-muted/40 py-0.5 pr-0.5 pl-2">
-              <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">
+              <code className="min-w-0 flex-1 truncate font-mono text-[max(12px,0.75rem)] text-foreground">
                 {updateCommand}
               </code>
               <Tooltip>
@@ -1067,15 +1067,15 @@ export function ProviderInstanceCard({
           {titleIconNode}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
+              <span className="truncate text-[max(12px,0.875rem)] font-medium text-foreground">{displayName}</span>
               {versionLabel ? (
-                <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
+                <code className="max-w-24 shrink-0 truncate text-[max(12px,0.75rem)] text-muted-foreground">
                   {versionLabel}
                 </code>
               ) : null}
               {versionAdvisoryNode}
             </span>
-            <span className="mt-0.5 flex items-start gap-1.5 text-xs leading-normal text-muted-foreground/80">
+            <span className="mt-0.5 flex items-start gap-1.5 text-[max(12px,0.75rem)] leading-normal text-muted-foreground/80">
               {statusDotNode && !updateProgress ? (
                 <span className="flex h-[1.45em] shrink-0 items-center">{statusDotNode}</span>
               ) : null}
@@ -1167,14 +1167,14 @@ export function ProviderInstanceCard({
         </div>
       </ProviderStatusDiagnostic>
       {restartNotice ? (
-        <p aria-live="polite" className="text-xs leading-snug [overflow-wrap:anywhere]">
+        <p aria-live="polite" className="text-[max(12px,0.75rem)] leading-snug [overflow-wrap:anywhere]">
           {restartNotice}
         </p>
       ) : null}
       {urlAuthAction && onAcceptUrlAuth && safeHttpUrl(urlAuthAction.url) ? (
-        <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
+        <div className="grid max-w-xl gap-1.5 pt-1 text-[max(12px,0.75rem)]">
           <p>{urlAuthAction.message}</p>
-          <code className="break-all text-2xs">{safeHttpUrl(urlAuthAction.url)}</code>
+          <code className="break-all text-[max(12px,0.75rem)]">{safeHttpUrl(urlAuthAction.url)}</code>
           <Button
             render={
               <a
@@ -1357,7 +1357,7 @@ export function ProviderInstanceCard({
       {driverOption !== undefined ? (
         <SettingsSection title={gt("Models")}>
           <div className="px-3 py-3 sm:px-4">
-            <p className="mb-3 text-xs text-muted-foreground">
+            <p className="mb-3 text-[max(12px,0.75rem)] text-muted-foreground">
               {gt(
                 "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
               )}

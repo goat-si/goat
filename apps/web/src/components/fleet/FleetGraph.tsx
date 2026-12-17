@@ -13,6 +13,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -259,22 +260,63 @@ function useElementSize(trackHeight: boolean) {
   return [ref, size] as const;
 }
 
-/** Pauses SMIL and CSS animation while the tab is hidden, without re-rendering. */
-function usePauseWhileHidden(svg: React.RefObject<SVGSVGElement | null>) {
+function subscribeDocumentReducedMotion(callback: () => void): () => void {
+  if (typeof document === "undefined" || !document.documentElement || typeof MutationObserver === "undefined") {
+    return () => {};
+  }
+  const observer = new MutationObserver(callback);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-reduced-motion"],
+  });
+  return () => observer.disconnect();
+}
+
+function getDocumentReducedMotion(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement?.getAttribute("data-reduced-motion") === "true";
+}
+
+/** Pauses SMIL and CSS animations while offscreen, hidden, reduced-motion, or idle-rest (INV-10). */
+function usePauseWhileHiddenOrOffscreen(svgEl: SVGSVGElement | null, reduced: boolean) {
   useEffect(() => {
+    if (svgEl === null) return;
+    let intersecting = true;
+    const isMotionRest = () => document.documentElement?.getAttribute("data-motion-rest") === "true";
     const sync = () => {
-      const element = svg.current;
-      if (element === null) return;
-      if (document.hidden) element.pauseAnimations();
-      else element.unpauseAnimations();
-      element.toggleAttribute("data-paused", document.hidden);
+      const paused = reduced || document.hidden || !intersecting || isMotionRest();
+      if (paused) svgEl.pauseAnimations?.();
+      else svgEl.unpauseAnimations?.();
+      svgEl.toggleAttribute("data-paused", paused);
       // The heat layer is HTML beside the SVG, so it pauses from the wrapper.
-      element.parentElement?.toggleAttribute("data-paused", document.hidden);
+      svgEl.parentElement?.toggleAttribute("data-paused", paused);
     };
+    const intersectionObserver =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            const entry = entries.at(-1);
+            if (!entry) return;
+            intersecting = entry.isIntersecting;
+            sync();
+          });
+    intersectionObserver?.observe(svgEl);
+    const attrObserver =
+      typeof MutationObserver === "undefined" || !document.documentElement
+        ? null
+        : new MutationObserver(sync);
+    attrObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-reduced-motion", "data-motion-rest"],
+    });
     sync();
     document.addEventListener("visibilitychange", sync);
-    return () => document.removeEventListener("visibilitychange", sync);
-  }, [svg]);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      intersectionObserver?.disconnect();
+      attrObserver?.disconnect();
+    };
+  }, [svgEl, reduced]);
 }
 
 type Offsets = ReadonlyMap<string, FleetVector>;
@@ -285,7 +327,7 @@ type Offsets = ReadonlyMap<string, FleetVector>;
  * only while something is held or settling.
  */
 function usePullableNodes(
-  svg: React.RefObject<SVGSVGElement | null>,
+  svgEl: SVGSVGElement | null,
   width: number,
   reduced: boolean,
 ) {
@@ -350,7 +392,7 @@ function usePullableNodes(
   const move = (event: PointerEvent<SVGGElement>) => {
     const current = held.current;
     if (current === null || current.pointerId !== event.pointerId) return;
-    const rect = svg.current?.getBoundingClientRect();
+    const rect = svgEl?.getBoundingClientRect();
     const scale = rect && rect.width > 0 ? width / rect.width : 1;
     const dx = (event.clientX - current.startX) * scale;
     const dy = (event.clientY - current.startY) * scale;
@@ -457,17 +499,23 @@ export const FleetGraph = memo(function FleetGraph(props: {
     snapshot.machines,
     fillHeight,
   );
-  const svgRef = useRef<SVGSVGElement>(null);
+  const [svgEl, setSvgEl] = useState<SVGSVGElement | null>(null);
   const [hovered, setHovered] = useState<
     { readonly kind: "machine"; readonly id: string } | { readonly kind: "hub" } | null
   >(null);
-  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const mediaReduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const docReduced = useSyncExternalStore(
+    subscribeDocumentReducedMotion,
+    getDocumentReducedMotion,
+    () => false,
+  );
+  const reduced = mediaReduced || docReduced;
   const paint = useHeatPaint();
   const haloBase = "fleet-halo-" + useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const infoHalo = haloBase + "-info";
   const primaryHalo = haloBase + "-primary";
-  usePauseWhileHidden(svgRef);
-  const { offsets, press, move, release } = usePullableNodes(svgRef, width, reduced);
+  usePauseWhileHiddenOrOffscreen(svgEl, reduced);
+  const { offsets, press, move, release } = usePullableNodes(svgEl, width, reduced);
   // A graph larger than its card/viewport scrolls, and opens with Main in view.
   // oxlint-disable-next-line goat/react-effect-budget -- the scroll position is DOM state React does not own
   useLayoutEffect(() => {
@@ -631,7 +679,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
         <>
           {heatSpots.length > 0 ? <HeatLayer spots={heatSpots} paint={paint} /> : null}
           <svg
-            ref={svgRef}
+            ref={setSvgEl}
             viewBox={"0 0 " + width + " " + height}
             onClick={handleSvgClick}
             onPointerLeave={() => setHovered(null)}
@@ -658,7 +706,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
               rx={layout.inner.rx}
               ry={layout.inner.ry}
               fill="none"
-              className={cn("pointer-events-none stroke-foreground/15", !reduced && "fleet-orbit")}
+              className={cn("pointer-events-none stroke-foreground/15", live > 0 && !reduced && "fleet-orbit")}
               strokeDasharray="6 8"
               strokeLinecap="round"
             />
@@ -747,7 +795,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                 const label = data
                   ? data.label
                   : gt("{count} more", { count: agent.layout.aggregate!.count });
-                const labelY = agent.layout.labelBelow ? AGENT_RADIUS + 13 : -(AGENT_RADIUS + 7);
+                const labelY = agent.layout.labelBelow ? AGENT_RADIUS + 18 : -(AGENT_RADIUS + 10);
                 return (
                   <g
                     key={agent.key}
@@ -762,7 +810,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                       <circle
                         r={AGENT_RADIUS + 6}
                         fill="none"
-                        className={cn("stroke-[#0169CC]", !reduced && "fleet-ring")}
+                        className={cn("stroke-[var(--signal-needs)]", !reduced && "fleet-ring")}
                         strokeWidth={1.5}
                       />
                     ) : null}
@@ -771,7 +819,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                       className={cn(
                         "fill-background",
                         work.attention > 0
-                          ? "stroke-[#0169CC]"
+                          ? "stroke-[var(--signal-needs)]"
                           : work.running > 0
                             ? "stroke-info"
                             : "stroke-muted-foreground",
@@ -790,9 +838,9 @@ export const FleetGraph = memo(function FleetGraph(props: {
                       })
                     ) : (
                       <text
-                        y={3.5}
+                        y={4}
                         textAnchor="middle"
-                        className="fill-foreground text-4xs font-semibold"
+                        className="fill-foreground text-[12px] font-semibold"
                       >
                         {"+" + agent.layout.aggregate!.count}
                       </text>
@@ -800,7 +848,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
                     <text
                       y={labelY}
                       textAnchor="middle"
-                      className={cn("fill-muted-foreground text-4xs", LABEL_HALO)}
+                      className={cn("fill-muted-foreground text-[12px]", LABEL_HALO)}
                     >
                       {truncate(label, layout.labelChars.agent)}
                     </text>
@@ -889,7 +937,7 @@ export const FleetGraph = memo(function FleetGraph(props: {
               <circle
                 r={29}
                 fill="none"
-                className={cn("stroke-primary/50", !reduced && "fleet-spin")}
+                className={cn("stroke-primary/50", live > 0 && !reduced && "fleet-spin")}
                 strokeDasharray="3 7"
               />
               {selectedMachineId !== null && hovered?.kind === "hub" ? (
@@ -1068,7 +1116,7 @@ function MachineNode(props: {
           selected
             ? "stroke-primary"
             : machine.attention > 0
-              ? "stroke-[#0169CC]"
+              ? "stroke-[var(--signal-needs)]"
               : heated !== null
                 ? HEAT_STROKE[heated]
                 : busy > 0
@@ -1105,25 +1153,52 @@ function MachineNode(props: {
         <FleetConnectionGlyph state={connection.state} halo />
       </g>
       {busy > 0 ? (
-        <g transform="translate(13 -13)">
-          <circle r={7} className={machine.attention > 0 ? "fill-[#0169CC]" : "fill-info"} />
-          <text y={3} textAnchor="middle" className="fill-background text-4xs font-bold">
-            {busy > 99 ? "99+" : busy}
-          </text>
-        </g>
+        (() => {
+          const badgeText = busy > 99 ? "99+" : String(busy);
+          const pillW = badgeText.length === 1 ? 18 : badgeText.length === 2 ? 24 : 30;
+          return (
+            <g transform="translate(14 -14)">
+              <rect
+                x={-pillW / 2}
+                y={-9}
+                width={pillW}
+                height={18}
+                rx={9}
+                className={machine.attention > 0 ? "fill-[var(--signal-needs)]" : "fill-info"}
+              />
+              <text y={4} textAnchor="middle" className="fill-background text-[12px] font-semibold tabular-nums">
+                {badgeText}
+              </text>
+            </g>
+          );
+        })()
       ) : machine.reported > 0 ? (
-        <g transform="translate(13 -13)">
-          <circle r={7} className="fill-background stroke-muted-foreground" strokeDasharray="2 2" />
-          <text y={3} textAnchor="middle" className="fill-muted-foreground text-4xs font-bold">
-            {machine.reported > 99 ? "99+" : machine.reported}
-          </text>
-        </g>
+        (() => {
+          const badgeText = machine.reported > 99 ? "99+" : String(machine.reported);
+          const pillW = badgeText.length === 1 ? 18 : badgeText.length === 2 ? 24 : 30;
+          return (
+            <g transform="translate(14 -14)">
+              <rect
+                x={-pillW / 2}
+                y={-9}
+                width={pillW}
+                height={18}
+                rx={9}
+                className="fill-background stroke-muted-foreground"
+                strokeDasharray="2 2"
+              />
+              <text y={4} textAnchor="middle" className="fill-muted-foreground text-[12px] font-semibold tabular-nums">
+                {badgeText}
+              </text>
+            </g>
+          );
+        })()
       ) : null}
       <text
-        y={MACHINE_RADIUS + 13}
+        y={MACHINE_RADIUS + 16}
         textAnchor="middle"
         className={cn(
-          "text-3xs font-medium",
+          "text-[12px] font-medium",
           LABEL_HALO,
           quiet ? "fill-muted-foreground" : "fill-foreground",
         )}
@@ -1135,9 +1210,9 @@ function MachineNode(props: {
       </text>
       {sub === null ? null : (
         <text
-          y={MACHINE_RADIUS + 24}
+          y={MACHINE_RADIUS + 30}
           textAnchor="middle"
-          className={cn("fill-muted-foreground text-4xs", LABEL_HALO)}
+          className={cn("fill-muted-foreground text-[12px]", LABEL_HALO)}
         >
           {truncate(sub, props.labelChars.subtitle)}
         </text>
@@ -1174,10 +1249,10 @@ function AggregateNode(props: {
         strokeWidth={1.6}
         strokeDasharray="3 3"
       />
-      <text y={3.5} textAnchor="middle" className="fill-foreground text-3xs font-semibold">
+      <text y={4} textAnchor="middle" className="fill-foreground text-[12px] font-semibold">
         {"+" + work.count}
       </text>
-      <text y={MACHINE_RADIUS + 13} textAnchor="middle" className="fill-muted-foreground text-4xs">
+      <text y={MACHINE_RADIUS + 16} textAnchor="middle" className={cn("fill-muted-foreground text-[12px]", LABEL_HALO)}>
         {fleetMachineWork(work, gt, ", ")}
       </text>
     </g>

@@ -178,7 +178,7 @@
       "description": "<form onSubmit> elements in DOM code without the IME form props (useImeSafeFormProps / createImeSafeFormProps from ui-state/imeForm, not overridden by a later key, composition, blur or pointer handler): a form submits on Enter by itself, also on the Enter that ends an IME composition (#5660)"
     },
     "mobile-unsafe-dynamic-imports": {
-      "max": 1,
+      "max": 0,
       "description": "import() of react-native, expo, @expo, @react-native, react-native-* or @goat/mobile modules in mobile and package code beyond scripts/mobile-lazy-import-allowlist.json; any import, re-export or require of apps/mobile/src/native/lazy/ outside lazyNativeModules.ts, and bridges other than one export * from an expo or @goat/mobile package"
     },
     "frontend-layer-violations": {

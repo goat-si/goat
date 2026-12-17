@@ -18,15 +18,15 @@
   position: absolute;
   top: 0;
   right: 0;
-  min-width: 14px;
-  height: 14px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 3px;
   box-sizing: border-box;
   border: 1px solid var(--border-subtle);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--surface-well);
-  font-size: 10px;
-  line-height: 12px;
+  font-size: 12px;
+  line-height: 14px;
   pointer-events: none;
 }
 .board-count__label {
@@ -126,13 +126,13 @@
 .board-section__pill {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: 999px;
   background: var(--surface-code-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -204,7 +204,7 @@
 }
 .board-goal-card__eyebrow {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -316,10 +316,10 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 20px;
+  height: 21px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
   background: var(--surface-code-well);
@@ -335,7 +335,7 @@
 }
 .board-attention__reason,
 .board-event__kind {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--fg-secondary);
 }
@@ -355,7 +355,7 @@
 }
 .board-attention__author--id {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--fg-muted);
 }
@@ -363,12 +363,12 @@
 .board-attention__extra {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 5px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--surface-code-well);
   color: var(--fg-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .board-attention__text {
@@ -467,15 +467,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 20px;
+  min-width: 22px;
+  height: 22px;
   padding: 0 5px;
   box-sizing: border-box;
   border-radius: 6px;
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
@@ -492,13 +492,13 @@
 .board-outcome__tag {
   display: inline-flex;
   align-items: center;
-  height: 19px;
+  height: 21px;
   padding: 0 7px;
   border-radius: 6px;
   background: var(--surface-well);
   border: 1px solid var(--border-subtle);
   color: var(--fg-secondary);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1;
 }
@@ -570,10 +570,10 @@
 .board-member__role {
   display: inline-flex;
   align-items: center;
-  height: 19px;
+  height: 21px;
   padding: 0 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   flex-shrink: 0;
 }
@@ -832,7 +832,7 @@
 }
 .board-group__time {
   color: var(--fg-faint);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .board-group__events {
@@ -854,13 +854,13 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   margin-bottom: 2px;
 }
 .board-event__seq {
   color: var(--fg-faint);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .board-event__delivery {
@@ -879,12 +879,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 18px;
+  height: 20px;
   padding: 0 6px;
   border: 1px solid var(--border-bevel-inner);
   border-radius: 6px;
   color: var(--fg-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .board-badge__source {
   color: var(--fg-faint);
@@ -896,7 +896,7 @@
   gap: 8px;
   margin: 4px 0;
   color: var(--goat2-accent-blue);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 .board-new-divider::after {
@@ -918,7 +918,7 @@
   background: var(--surface-code-well);
   color: var(--fg-secondary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 18px;
   text-decoration: none;
@@ -1000,7 +1000,7 @@
   flex-wrap: wrap;
   gap: 5px;
   color: var(--fg-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .board-chip {
@@ -1017,7 +1017,7 @@
   border: 1px solid var(--border-subtle);
   color: var(--fg-secondary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 .board-member__details {
   flex: 1;

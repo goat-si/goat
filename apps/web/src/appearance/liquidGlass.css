@@ -1,8 +1,12 @@
 /* One tint per structural pane; only marked full-size fills become transparent. */
 @media not ((prefers-reduced-transparency: reduce) or (prefers-contrast: more) or (forced-colors: active)) {
-  html[data-appearance-preset="liquid-glass"]:not(
+  html:is(
+    [data-appearance-preset="liquid-glass"],
+    [data-liquid-glass]:not([data-liquid-glass="false"])
+  ):not(
       [data-glass-solid],
       [data-desktop-glass-opaque],
+      [data-high-contrast="true"],
       [data-platform="win32"],
       [data-platform="linux"]
     ) {
@@ -86,9 +90,13 @@
     }
   }
 
-  html[data-appearance-preset="liquid-glass"]:not(
+  html:is(
+    [data-appearance-preset="liquid-glass"],
+    [data-liquid-glass]:not([data-liquid-glass="false"])
+  ):not(
       [data-glass-solid],
       [data-desktop-glass-opaque],
+      [data-high-contrast="true"],
       [data-platform="win32"],
       [data-platform="linux"]
     )[data-desktop-window-material="macos-glass"] {
@@ -133,9 +141,13 @@
     }
   }
 
-  html[data-desktop-client][data-appearance-preset="liquid-glass"]:not(
+  html[data-desktop-client]:is(
+    [data-appearance-preset="liquid-glass"],
+    [data-liquid-glass]:not([data-liquid-glass="false"])
+  ):not(
       [data-glass-solid],
       [data-desktop-glass-opaque],
+      [data-high-contrast="true"],
       [data-platform="win32"],
       [data-platform="linux"]
     )[data-desktop-window-material="macos-glass"] {

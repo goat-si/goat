@@ -103,7 +103,7 @@ export function GitActionProgressButtonContent({
       {!isPanel ? (
         <GitActionElapsedTime
           startedAtMs={progress.startedAtMs}
-          className="row-start-1 text-2xs font-normal tabular-nums text-muted-foreground"
+          className="row-start-1 text-[length:max(12px,0.75rem)] font-normal tabular-nums text-muted-foreground"
         />
       ) : null}
       <div
@@ -117,7 +117,7 @@ export function GitActionProgressButtonContent({
           <Tooltip>
             <TooltipTrigger
               render={
-                <p className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground" />
+                <p className="truncate pt-0.5 text-left text-[length:max(12px,0.75rem)] font-normal text-muted-foreground" />
               }
             >
               {progress.output}
@@ -155,7 +155,7 @@ export function GitActionSuccessButtonContent({ success }: { success: InlineGitA
           <Tooltip>
             <TooltipTrigger
               render={
-                <p className="truncate pt-0.5 text-left text-2xs font-normal text-muted-foreground" />
+                <p className="truncate pt-0.5 text-left text-[length:max(12px,0.75rem)] font-normal text-muted-foreground" />
               }
             >
               {success.description}

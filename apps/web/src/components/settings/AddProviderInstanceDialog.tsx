@@ -495,7 +495,7 @@ export function AddProviderInstanceDialog({
               className={cn(isAcpRegistry && wizardStep === identityStep && "min-h-72")}
             >
               <div className={cn("grid gap-2", wizardStep !== 0 && "hidden")}>
-                <div id="add-instance-driver-label" className="text-sm font-medium text-foreground">
+                <div id="add-instance-driver-label" className="text-[max(12px,0.875rem)] font-medium text-foreground">
                   {gt("Provider")}
                 </div>
                 <RadioGroup
@@ -524,7 +524,7 @@ export function AddProviderInstanceDialog({
                             displayName={option.label}
                             iconClassName="size-4"
                           />
-                          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                          <span className="min-w-0 flex-1 truncate text-[max(12px,0.875rem)] font-medium text-foreground">
                             {option.label}
                           </span>
                           {setupBadge ? (
@@ -552,7 +552,7 @@ export function AddProviderInstanceDialog({
 
               {wizardStep === 0 ? (
                 <div className="space-y-4 pt-4">
-                  <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-3 text-[max(12px,0.75rem)] text-muted-foreground">
                     <div aria-hidden className="flex-1 border-t border-border/70" />
                     <span>{gt("Or choose from ACP Registry")}</span>
                     <div aria-hidden className="flex-1 border-t border-border/70" />
@@ -561,10 +561,10 @@ export function AddProviderInstanceDialog({
                     <div className="grid gap-4">
                       <div className="flex items-start justify-between gap-3">
                         <div>
-                          <h3 className="text-sm font-medium text-foreground">
+                          <h3 className="text-[max(12px,0.875rem)] font-medium text-foreground">
                             {isLocalAcp ? gt("Local ACP command") : gt("Enter manually")}
                           </h3>
-                          <p className="mt-0.5 text-xs text-muted-foreground">
+                          <p className="mt-0.5 text-[max(12px,0.75rem)] text-muted-foreground">
                             {isLocalAcp
                               ? `Run an installed ACP executable on ${environmentLabel}.`
                               : gt(
@@ -599,7 +599,7 @@ export function AddProviderInstanceDialog({
                         ) : null}
                       </SettingsGroup>
                       {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                        <p className="text-2xs text-destructive">{acpSelectionError}</p>
+                        <p className="text-[max(12px,0.75rem)] text-destructive">{acpSelectionError}</p>
                       ) : null}
                     </div>
                   ) : (
@@ -609,8 +609,8 @@ export function AddProviderInstanceDialog({
                           <div className="flex items-center gap-3">
                             <img src={preset.iconUrl} alt="" className="size-8 rounded" />
                             <div>
-                              <p className="text-sm font-medium">{preset.label}</p>
-                              <p className="text-xs text-muted-foreground">
+                              <p className="text-[max(12px,0.875rem)] font-medium">{preset.label}</p>
+                              <p className="text-[max(12px,0.75rem)] text-muted-foreground">
                                 Install on {environmentLabel}: {preset.installHint}
                               </p>
                               {safeHttpUrl(preset.docsUrl) ? (
@@ -618,7 +618,7 @@ export function AddProviderInstanceDialog({
                                   href={safeHttpUrl(preset.docsUrl) ?? undefined}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="text-xs underline"
+                                  className="text-[max(12px,0.75rem)] underline"
                                 >
                                   {gt("Documentation")}
                                 </a>
@@ -643,7 +643,7 @@ export function AddProviderInstanceDialog({
                         onPreparingChange={setIsPreparingRegistryAgent}
                       />
                       {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                        <p className="mt-2 text-2xs text-destructive">{acpSelectionError}</p>
+                        <p className="mt-2 text-[max(12px,0.75rem)] text-destructive">{acpSelectionError}</p>
                       ) : null}
                     </>
                   )}
@@ -653,14 +653,14 @@ export function AddProviderInstanceDialog({
               {isAcpRegistry && wizardStep === 1 && selectedAcp ? (
                 <div className="mb-4 flex items-start justify-between gap-3 border-b border-border/70 pb-3">
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">
+                    <p className="truncate text-[max(12px,0.875rem)] font-medium text-foreground">
                       {selectedAcp.name}
                     </p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
+                    <p className="mt-0.5 text-[max(12px,0.75rem)] text-muted-foreground">
                       v{selectedAcp.version} · {selectedAcp.distribution}
                     </p>
                   </div>
-                  <div className="flex shrink-0 gap-2 text-2xs">
+                  <div className="flex shrink-0 gap-2 text-[max(12px,0.75rem)]">
                     {safeHttpUrl(selectedAcp.website) ? (
                       <a
                         aria-label={`Open documentation for ${selectedAcp.name} (${selectedAcp.id})`}
@@ -773,7 +773,7 @@ export function AddProviderInstanceDialog({
                 </SettingsGroup>
               ) : !isAcpRegistry && wizardStep === 2 ? (
                 <div className="grid gap-2">
-                  <p className="text-sm text-muted-foreground">
+                  <p className="text-[max(12px,0.875rem)] text-muted-foreground">
                     {gt("This driver has no required configuration. You can add the instance now.")}
                   </p>
                 </div>

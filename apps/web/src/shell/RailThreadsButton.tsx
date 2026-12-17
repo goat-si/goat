@@ -15,7 +15,7 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
     onKeyDown,
     ...rest
   } = button as ButtonHTMLAttributes<HTMLButtonElement>;
-  const stroke = active ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-muted, #5D5D5D)";
+  const stroke = active ? "var(--fg-primary)" : "var(--fg-muted)";
   return (
     <button
       {...rest}
@@ -27,7 +27,7 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
       style={{
         alignItems: "center",
         ...(active
-          ? { backgroundColor: "var(--goat2-row-selected, var(--goat2-surface-muted, #F3F3F3))" }
+          ? { backgroundColor: "var(--surface-row-selected)" }
           : {}),
         border: "none",
         borderRadius: "8px",

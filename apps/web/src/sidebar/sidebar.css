@@ -26,12 +26,12 @@
   background-color: var(--goat2-status-live, #00bc7d);
 }
 
-/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
-   writes for its unread threads (ThreadSidebarList.tsx), or data-goat2-unread in virtualized mode, whatever the status slot shows. */
-:where([data-goat2-thread-list]) :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span.size-2.rounded-full.bg-info {
+/* Unread: weight 600 only, never a blue bg-info dot (INV-08). TopSectionRowStatus keeps its hidden dot suppressed too. */
+:where([data-goat2-thread-list]) [data-top-status="done"] span.size-2.rounded-full.bg-info {
   display: none;
 }
-:where([data-goat2-thread-list]) [data-goat2-unread] > li > [data-sidebar-row] span[dir] {
+:where([data-goat2-thread-list]) [data-goat2-unread] > li > [data-sidebar-row] span[dir],
+:where([data-goat2-thread-list]) [data-sidebar-row][data-row-status="unread"] span[dir] {
   font-weight: 600;
 }
 
@@ -45,16 +45,18 @@
   z-index: 20 !important;
 }
 
-/* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own
-   request or the one a folded child lifted, v1 withSidebarChildRequest), so a collapsed group is never silent. */
-:where([data-goat2-thread-list]) :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
+/* INV-08 needs-you accent dot on top section rows that do not mount SidebarThreadRow's explicit dot. */
+:where([data-goat2-thread-list]) [data-top-status="approval"]::before,
+:where([data-goat2-thread-list]) [data-top-status="input"]::before,
+:where([data-goat2-thread-list]) [data-top-status="request"]::before {
   content: "";
   display: inline-block;
   flex-shrink: 0;
   width: 6px;
   height: 6px;
+  margin-right: 4px;
   border-radius: 9999px;
-  background-color: var(--goat2-accent-blue, #0169cc);
+  background-color: var(--signal-needs);
 }
 
 /* Constrain both launch groups and their indented children to the sidebar (strict 2-line truncation down to 168px). */
@@ -70,17 +72,42 @@
   font-size: 13px;
   line-height: 18px;
 }
-:where([data-goat2-thread-list]) [data-sidebar-row] {
+
+/* Single-rim 8px tactile keycap (KEYCAP-DEPTH-01) and zero-lag asymmetric hover (MOTION-HOVER-01). */
+:where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member]) {
   border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background-color 90ms ease-out;
 }
-:where([data-goat2-thread-list]) [data-sidebar-row][aria-current="page"] {
+:where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member]):hover {
+  transition-duration: 0ms;
+}
+:where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member])[aria-current="page"] {
+  background-color: var(--surface-row-active);
   border-color: var(--border-bevel-inner);
   box-shadow: inset 0 1px 0 var(--bevel-highlight), 0 1px 2px var(--bevel-contact-shadow);
 }
-/* Keep clickable bottom Threads N ^ shelf crisp above the 96px bottom merge fade (SCROLL-FADE-01). */
+/* Selected-Row Promotion Rule (DESIGN.md §2.2): promote secondary metadata from --fg-faint to --fg-muted inside --surface-row-selected. */
+:where([data-goat2-thread-list]) [data-sidebar-row][data-row-selected="true"]:not([aria-current="page"]) {
+  border-color: var(--border-subtle);
+}
+:where([data-goat2-thread-list]) [data-sidebar-row][data-row-selected="true"] :is(.text-secondary-label, .text-muted-foreground) {
+  color: var(--fg-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :where([data-goat2-thread-list]) :is([data-sidebar-row], [data-top-member]) {
+    transition: none;
+  }
+}
+
+/* Keep clickable bottom Threads N ^ shelf crisp above scrolling rows and drop the unnecessary horizontal hairline. */
 :where([data-goat2-thread-list]) [data-testid="sidebar-settled-header"] {
   position: relative;
   z-index: 30;
+}
+:where([data-goat2-thread-list]) [data-testid="sidebar-settled-header"] button > span[aria-hidden].h-px {
+  visibility: hidden;
 }
 
 /* The dock overlays header controls during a drag. Neither it nor a target ring changes list geometry. */

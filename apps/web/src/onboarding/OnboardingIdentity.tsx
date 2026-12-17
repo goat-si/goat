@@ -54,7 +54,7 @@ function initialMachineName(identity: MachineIdentity): string {
   return identity.machineName ?? "";
 }
 
-const labelStyle = { fontSize: 13, fontWeight: 550, color: "var(--goat2-ink)" } as const;
+const labelStyle = { fontSize: 13, fontWeight: 600, color: "var(--goat2-ink)" } as const;
 const hintStyle = { margin: 0, fontSize: 12, lineHeight: "17px", color: "var(--goat2-muted)" } as const;
 const fieldStyle = { display: "flex", flexDirection: "column", gap: 6 } as const;
 const warnStyle = {
@@ -215,7 +215,7 @@ export function OnboardingIdentity({ identity, mode, onSave, onCancel, embedded 
         </div>
 
         {!embedded ? <div data-identity-account={identity.account} style={insetPanelStyle}>
-          <p style={{ margin: 0, fontSize: 13, fontWeight: 550, color: "var(--goat2-ink)" }}>
+          <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: "var(--goat2-ink)" }}>
             {identity.account === "anonymous" ? webT("onboarding.j0.accountTitle") : webT("onboarding.j0.accountBound")}
           </p>
           {identity.account === "anonymous" ? <p style={hintStyle}>{webT("onboarding.j0.accountBody")}</p> : null}

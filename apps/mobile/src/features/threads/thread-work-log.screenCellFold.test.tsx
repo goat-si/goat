@@ -94,8 +94,10 @@ vi.mock("@expo/ui/community/masked-view", () => ({
 vi.mock("@legendapp/list/reanimated", () => ({ AnimatedLegendList: () => null }));
 vi.mock("react-native-svg", () => ({
   default: () => null,
+  Circle: () => null,
   Defs: () => null,
   LinearGradient: () => null,
+  Path: () => null,
   Rect: () => null,
   Stop: () => null,
 }));

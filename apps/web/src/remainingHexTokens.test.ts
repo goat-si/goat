@@ -27,14 +27,14 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
     const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? "";
     const darkBlock = appCss.match(/html\.dark\s*\{([\s\S]*?)\}/)?.[1] ?? "";
 
-    expect(rootBlock).toContain("--goat2-accent-blue: #0169CC;");
-    expect(darkBlock).toContain("--goat2-accent-blue: #339CFF;");
+    expect(rootBlock).toContain("--goat2-accent-blue: #115EA6;");
+    expect(darkBlock).toContain("--goat2-accent-blue: #83C1FF;");
 
-    expect(rootBlock).toContain("--goat2-surface: #FFFFFF;");
-    expect(darkBlock).toContain("--goat2-surface: #171B22;");
+    expect(rootBlock).toContain("--goat2-surface: #FBFCFD;");
+    expect(darkBlock).toContain("--goat2-surface: #16171A;");
 
-    expect(rootBlock).toContain("--goat2-sidebar-muted: #F4F4F5;");
-    expect(darkBlock).toContain("--goat2-sidebar-muted: #1F252F;");
+    expect(rootBlock).toContain("--goat2-sidebar-muted: #EFF1F5;");
+    expect(darkBlock).toContain("--goat2-sidebar-muted: #24262C;");
 
     // Member bot eyes stay white against colored faces in both light and dark themes.
     expect(rootBlock).toContain("--goat2-bot-face-eyes: #FFFFFF;");
@@ -52,8 +52,8 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
         path: "face/BotFaceV1.tsx",
         tokens: [
           "var(--goat2-bot-face-eyes, #FFFFFF)",
-          "var(--goat2-accent-blue, #0169CC)",
-          "var(--goat2-surface, #FFFFFF)",
+          "var(--signal-needs, var(--goat2-accent-blue, #115EA6))",
+          "var(--face-surface, var(--goat2-surface, #FFFFFF))",
         ],
       },
       { path: "lift-entry.css", tokens: ["var(--goat2-sidebar-muted, #1C1C1C)"] },

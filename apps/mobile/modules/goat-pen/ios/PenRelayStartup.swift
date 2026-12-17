@@ -2,6 +2,12 @@ import Foundation
 
 /// Only the channel list compiled into this binary. Never a node's advertised relays or a network decision.
 final class PenRelayStartup: @unchecked Sendable {
+  /// Whether launch preloads Go's list: only a build without goat-pen-rs, whose Rust library answers the compiled list
+  /// itself (mobile Pen L1-E). The key is the prebuild's link decision (plugins/withGoatPenRs.cjs, GoatPenRsLinked).
+  static func shouldPreloadGoRelays(_ info: [String: Any]?) -> Bool {
+    (info?["GoatPenRsLinked"] as? Bool) != true
+  }
+
   private let load: () -> String
   private let scheduleLock = NSLock()
   private var scheduled = false
