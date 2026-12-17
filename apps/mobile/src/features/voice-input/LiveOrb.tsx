@@ -66,7 +66,8 @@ function EndedLiveCallSheet({ ended }: { readonly ended: EndedLiveCall }) {
   };
   const noop = () => {};
   return (
-    <GestureHandlerRootView style={{ position: "absolute", inset: 0 }}>
+    // box-none: on a tablet the ended transcript is a panel, and the rest of the window stays touchable.
+    <GestureHandlerRootView pointerEvents="box-none" style={{ position: "absolute", inset: 0 }}>
       <LiveCallSheet
         mode="ended"
         target={ended.target}

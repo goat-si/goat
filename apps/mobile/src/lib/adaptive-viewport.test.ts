@@ -8,6 +8,7 @@ import {
   deriveHingeSafeContentPlacement,
   deriveLivePillFrame,
   deriveLiveSheetPresentation,
+  deriveSheetColumnFrame,
   deriveSheetContentWidth,
   foldPosture,
   legacyBookFold,
@@ -334,5 +335,42 @@ describe("Android rail width", () => {
     const { ANDROID_WORKSPACE_RAIL_WIDTH } = await import("../features/workspace/AndroidWorkspaceNavigation");
     const { ANDROID_EXPANDED_WORKSPACE_RAIL_WIDTH } = await import("./adaptive-viewport");
     expect(ANDROID_WORKSPACE_RAIL_WIDTH).toBe(ANDROID_EXPANDED_WORKSPACE_RAIL_WIDTH);
+  });
+});
+
+describe("review round 1: folds always win over the tablet gate", () => {
+  it("keeps Live on one side of a UIKit dual-screen gap on a phone-class device", () => {
+    const metrics: NativeLayoutMetrics = {
+      ...iosMetrics(1114, 720, "regular"),
+      hasHinge: true,
+      reservedRegions: [{ kind: "division", x: 540, y: 0, width: 34, height: 720 }],
+    };
+    const viewport = deriveAdaptiveViewport({ width: 1114, height: 720, platform: "ios", isPad: false, nativeMetrics: metrics, nativeWorkspace: true });
+    const live = deriveLiveSheetPresentation({ viewport, detail: deriveDetailFrame({ viewport, sidebarVisible: true }) });
+    expect(live.kind).toBe("panel");
+    if (live.kind === "panel") {
+      expect(live.x).toBeGreaterThanOrEqual(574 + FOLD_TOUCH_CLEARANCE);
+      expect(live.x + live.width).toBeLessThanOrEqual(1114);
+    }
+  });
+
+  it("keeps Live above a tabletop fold even when the upper half is too short for a trailing panel", () => {
+    const tabletop = android(841, 717, fold({ x: 0, y: 358, width: 841, height: 0 }, "horizontal", { state: "half-opened" }), {
+      top: 24,
+      bottom: 0,
+      left: 0,
+      right: 0,
+    });
+    const live = deriveLiveSheetPresentation({ viewport: tabletop, detail: deriveDetailFrame({ viewport: tabletop, sidebarVisible: true }) });
+    expect(live).toEqual({ kind: "panel", x: 358, y: 24, width: 483, height: 358 - FOLD_TOUCH_CLEARANCE - 24 });
+  });
+
+  it("places a window-wide sheet column inside one side of a spanned gap", () => {
+    const hinge = { x: 540, y: 0, width: 34, height: 720 };
+    expect(deriveSheetColumnFrame({ paneWidth: 1114, hinge })).toEqual({ left: 574, width: 540 });
+    expect(deriveSheetColumnFrame({ paneWidth: 1366, hinge: null })).toEqual({ left: 403, width: 560 });
+    expect(deriveSheetColumnFrame({ paneWidth: 390, hinge: null })).toBeNull();
+    // A wide flat window with a zero-width book crease keeps the column on the trailing half.
+    expect(deriveSheetColumnFrame({ paneWidth: 1400, hinge: { x: 700, y: 0, width: 0, height: 900 } })).toEqual({ left: 770, width: 560 });
   });
 });

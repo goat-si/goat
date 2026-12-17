@@ -243,7 +243,8 @@ class GoatFoldPostureTest {
     assertTrue(getBooleanField(view, "bent"))
     assertTrue(emittedEvents.last().isNotEmpty())
 
-    // Rotated into tabletop / Flex Mode the crease runs across the screen: no vertical split.
+    // Rotated into tabletop / Flex Mode the crease runs across the screen: no vertical split. The
+    // horizontal fold is reported only as a feature, so layouts can keep content off it.
     view.applyDisplayFeatures(
       listOf(
         FakeFoldingFeature(
@@ -253,8 +254,11 @@ class GoatFoldPostureTest {
         ),
       ),
     )
-    assertTrue("Expected no hinge in a horizontal posture", emittedEvents.last().isEmpty())
-    assertEquals(null, getField(view, "fold"))
+    val tabletop = emittedEvents.last()
+    assertFalse("Expected no vertical hinge in a horizontal posture", tabletop.containsKey("windowX"))
+    assertFalse(tabletop.containsKey("x"))
+    assertEquals("horizontal", (tabletop["feature"] as Map<*, *>)["axis"])
+    assertEquals(FoldingFeature.Orientation.HORIZONTAL, (getField(view, "fold") as FoldingFeature).orientation)
     assertFalse(getBooleanField(view, "bent"))
     assertFalse(getBooleanField(view, "hasSensorReading"))
     assertFalse(shadowOf(sensorManager).hasListener(view))
@@ -312,6 +316,17 @@ class GoatFoldPostureTest {
       feature["bounds"],
     )
     // A dual-screen gap hides content at any angle, so the angle sensor is not consulted.
+    assertFalse(shadowOf(sensorManager).hasListener(view))
+    // The window size travels with the fold as observed, so a late event stays recognisably stale.
+    val observedWidth = feature["windowWidth"]
+    assertTrue("Expected the observed window width", observedWidth is Float && observedWidth > 0f)
+    setField(view, "reported", null)
+    view.layout(0, 0, 200, 200)
+    callMethod(view, "report")
+    assertEquals(observedWidth, (emitted.last()["feature"] as Map<*, *>)["windowWidth"])
+    // Returning to the foreground must not start the angle sensor for a FULL gap.
+    controller.pause().stop()
+    controller.start().resume()
     assertFalse(shadowOf(sensorManager).hasListener(view))
 
     // An identical update is not reported again.

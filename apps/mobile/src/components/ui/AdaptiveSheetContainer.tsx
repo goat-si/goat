@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Modal, useWindowDimensions, View, type ModalProps, type StyleProp, type ViewStyle } from "react-native";
 
-import { deriveSheetContentWidth } from "../../lib/adaptive-viewport";
+import { deriveSheetColumnFrame } from "../../lib/adaptive-viewport";
+import { useAdaptiveViewport } from "../../native/adaptive-layout-context";
 
 /**
  * Every orientation the app declares. React Native's Modal allows only portrait on iOS unless told
@@ -18,8 +19,8 @@ export const MODAL_SUPPORTED_ORIENTATIONS: NonNullable<ModalProps["supportedOrie
 /**
  * A modal sheet that follows the window: it rotates with the app and, on a window at least 600 wide,
  * keeps its content in a centered column (560 for forms, 720 for documents) instead of stretching
- * across a tablet or an unfolded foldable. The background still fills the sheet; on a phone the
- * content uses the full width as before.
+ * across a tablet or an unfolded foldable, and on one side of a separating fold when the sheet spans
+ * it. The background still fills the sheet; on a phone the content uses the full width as before.
  */
 export function AdaptiveSheetContainer(
   props: Omit<ModalProps, "supportedOrientations" | "children"> & {
@@ -47,9 +48,14 @@ export function AdaptiveSheetColumn(props: {
   readonly children: ReactNode;
 }) {
   const window = useWindowDimensions();
+  const viewport = useAdaptiveViewport();
   // The window is the first guess; the sheet's own width (an iPad form sheet is narrower) replaces it.
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
-  const contentWidth = deriveSheetContentWidth({ paneWidth: measuredWidth ?? window.width, kind: props.kind });
+  const paneWidth = measuredWidth ?? window.width;
+  // Only a sheet as wide as the window crosses its fold (Android's full-screen modal when spanned).
+  const spansWindow = viewport !== null && Math.abs(paneWidth - viewport.width) < 1;
+  const hinge = spansWindow && viewport.axis === "vertical" && viewport.separating ? viewport.hingeBounds : null;
+  const column = deriveSheetColumnFrame({ paneWidth, kind: props.kind, hinge });
   return (
     <View
       className={props.className ?? "flex-1"}
@@ -58,7 +64,7 @@ export function AdaptiveSheetColumn(props: {
     >
       <View
         testID="adaptive-sheet-column"
-        style={contentWidth === null ? { flex: 1 } : { flex: 1, width: contentWidth, alignSelf: "center" }}
+        style={column === null ? { flex: 1 } : { flex: 1, width: column.width, marginLeft: column.left, alignSelf: "flex-start" }}
       >
         {props.children}
       </View>

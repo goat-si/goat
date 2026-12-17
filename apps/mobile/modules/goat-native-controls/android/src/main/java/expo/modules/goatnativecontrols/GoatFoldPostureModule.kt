@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import androidx.window.layout.WindowMetricsCalculator
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -60,6 +61,9 @@ class GoatFoldPostureView(
   private var observedActivity: Activity? = null
   private var lifecycleOwner: LifecycleOwner? = null
   private var fold: FoldingFeature? = null
+  // The window size (px) when the fold was observed. Sent with the fold so JavaScript can drop a
+  // fold measured for a window that has since rotated or resized; never re-read at report time.
+  private var foldWindowSize: Pair<Int, Int>? = null
   private var listening = false
   private var stopped = false
   private var bent = false
@@ -70,7 +74,7 @@ class GoatFoldPostureView(
   private val lifecycleObserver = object : DefaultLifecycleObserver {
     override fun onStart(owner: LifecycleOwner) {
       stopped = false
-      listen(fold != null)
+      listen(fold?.let { usesHingeSensor(it) } == true)
     }
 
     override fun onStop(owner: LifecycleOwner) {
@@ -126,6 +130,7 @@ class GoatFoldPostureView(
 
   internal fun applyDisplayFeatures(features: List<DisplayFeature>) {
     fold = selectFold(features.filterIsInstance<FoldingFeature>())
+    foldWindowSize = if (fold != null) currentWindowSize() else null
     listen(fold?.let { usesHingeSensor(it) } == true)
     report()
   }
@@ -203,7 +208,6 @@ class GoatFoldPostureView(
     // One px to dp conversion, with the density of the window this view is attached to.
     val density = resources.displayMetrics.density
     val bounds = feature.bounds
-    val decor = (appContext.currentActivity ?: context as? Activity)?.window?.decorView
     val described = mutableMapOf<String, Any>(
       "bounds" to mapOf(
         "x" to bounds.left / density,
@@ -217,9 +221,9 @@ class GoatFoldPostureView(
       "occlusionType" to if (feature.occlusionType == FoldingFeature.OcclusionType.FULL) "full" else "none"
     )
     // The window size lets JavaScript drop a late event measured for the previous window (rotation).
-    if (decor != null && decor.width > 0 && decor.height > 0) {
-      described["windowWidth"] = decor.width / density
-      described["windowHeight"] = decor.height / density
+    foldWindowSize?.let { (width, height) ->
+      described["windowWidth"] = width / density
+      described["windowHeight"] = height / density
     }
     val result = mutableMapOf<String, Any>("feature" to described)
     if (feature.orientation == FoldingFeature.Orientation.VERTICAL) {
@@ -229,6 +233,15 @@ class GoatFoldPostureView(
       result["width"] = bounds.width() / density
     }
     return result
+  }
+
+  private fun currentWindowSize(): Pair<Int, Int>? {
+    val activity = observedActivity ?: appContext.currentActivity ?: context as? Activity ?: return null
+    val bounds = runCatching { WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(activity).bounds }
+      .getOrNull()
+    if (bounds != null && bounds.width() > 0 && bounds.height() > 0) return bounds.width() to bounds.height()
+    val decor = activity.window?.decorView ?: return null
+    return if (decor.width > 0 && decor.height > 0) decor.width to decor.height else null
   }
 
   internal companion object {

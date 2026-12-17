@@ -134,7 +134,7 @@ export function normalizeFoldFeature(
     ["windowHeight", window.height],
   ] as const) {
     const reported = value[key];
-    if (typeof reported === "number" && Number.isFinite(reported) && Math.abs(reported - size) > 1) {
+    if (typeof reported === "number" && Number.isFinite(reported) && Math.abs(reported - size) > 2) {
       return null;
     }
   }
@@ -363,6 +363,24 @@ export function deriveSheetContentWidth(input: {
   return Math.max(0, Math.min(cap, pane - 2 * SHEET_SIDE_MARGIN));
 }
 
+/**
+ * Where a window-wide sheet column goes: centered in the pane, or inside one side of a separating
+ * vertical fold when the sheet spans it (a full-screen modal on a spanned dual-screen window).
+ * Null keeps the full width (a compact pane without a fold).
+ */
+export function deriveSheetColumnFrame(input: {
+  readonly paneWidth: number;
+  readonly kind?: "form" | "document";
+  readonly hinge: Rect | null;
+}): { readonly left: number; readonly width: number } | null {
+  const pane = finiteNonNegative(input.paneWidth);
+  const span = avoidVerticalFold({ start: 0, end: pane }, input.hinge, SPLIT_DETAIL_MIN_WIDTH);
+  const spanWidth = span.end - span.start;
+  const width = deriveSheetContentWidth({ paneWidth: spanWidth, kind: input.kind });
+  if (width === null) return span.start === 0 && span.end === pane ? null : { left: span.start, width: spanWidth };
+  return { left: span.start + (spanWidth - width) / 2, width };
+}
+
 /** The part of the detail the overlay may use: inside the safe frame and on one side of any fold. */
 export function overlayRegion(viewport: AdaptiveViewport, detail: Rect | null, minWidth: number): Rect {
   const base = detail ?? { x: 0, y: 0, width: viewport.width, height: viewport.height };
@@ -381,7 +399,10 @@ export function overlayRegion(viewport: AdaptiveViewport, detail: Rect | null, m
   const bottom = Math.max(top, Math.min(base.y + base.height, safe.y + safe.height));
   const horizontal = viewport.axis === "horizontal" ? viewport.hingeBounds : null;
   const band = avoidHorizontalFold({ top, bottom }, horizontal);
-  return { x: left, y: band.top, width: Math.max(0, right - left), height: Math.max(0, band.bottom - band.top) };
+  const near = (edge: number, line: number) => horizontal !== null && Math.abs(edge - line) < 0.5;
+  const bandTop = band.top + (horizontal && near(band.top, horizontal.y + horizontal.height) ? FOLD_TOUCH_CLEARANCE : 0);
+  const bandBottom = band.bottom - (horizontal && near(band.bottom, horizontal.y) ? FOLD_TOUCH_CLEARANCE : 0);
+  return { x: left, y: bandTop, width: Math.max(0, right - left), height: Math.max(0, bandBottom - bandTop) };
 }
 
 export const LIVE_PILL_MAX_WIDTH = 340;
@@ -413,25 +434,30 @@ export type LiveSheetPresentation =
 /**
  * The expanded call. Phones keep the full-screen sheet. A tablet, unfolded foldable or spanned
  * dual-screen window gets a non-modal panel at the trailing edge of the detail, on one side of any
- * fold, so the list and the thread stay usable during the call.
+ * fold, so the list and the thread stay usable during the call. Whenever a fold separates the window
+ * the call never crosses it: when no trailing panel fits, it fills the detail's side of the fold.
  */
 export function deriveLiveSheetPresentation(input: {
   readonly viewport: AdaptiveViewport;
   readonly detail: Rect | null;
 }): LiveSheetPresentation {
   const { viewport } = input;
-  if (!viewport.isTablet || viewport.sizeClass === "compact") return { kind: "fullscreen" };
+  const folded = viewport.separating && viewport.hingeBounds !== null;
+  if (!folded && (!viewport.isTablet || viewport.sizeClass === "compact")) return { kind: "fullscreen" };
   const region = overlayRegion(viewport, input.detail, LIVE_PANEL_MIN_WIDTH + 2 * LIVE_PANEL_MARGIN);
   const width = Math.min(LIVE_PANEL_MAX_WIDTH, region.width - 2 * LIVE_PANEL_MARGIN);
   const height = region.height - 2 * LIVE_PANEL_MARGIN;
-  if (width < LIVE_PANEL_MIN_WIDTH || height < LIVE_PANEL_MIN_WIDTH) return { kind: "fullscreen" };
-  return {
-    kind: "panel",
-    x: region.x + region.width - LIVE_PANEL_MARGIN - width,
-    y: region.y + LIVE_PANEL_MARGIN,
-    width,
-    height,
-  };
+  if (viewport.isTablet && viewport.sizeClass !== "compact" && width >= LIVE_PANEL_MIN_WIDTH && height >= LIVE_PANEL_MIN_WIDTH) {
+    return {
+      kind: "panel",
+      x: region.x + region.width - LIVE_PANEL_MARGIN - width,
+      y: region.y + LIVE_PANEL_MARGIN,
+      width,
+      height,
+    };
+  }
+  if (!folded) return { kind: "fullscreen" };
+  return { kind: "panel", x: region.x, y: region.y, width: region.width, height: region.height };
 }
 
 /**
