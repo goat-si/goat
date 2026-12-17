@@ -312,8 +312,7 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
     }
 }
 
-/// [map_uds_error] for read-only `observe` RPCs: transient Android observe refusals
-/// (`window_offscreen_transition`, `uiautomation_connect_failed`) are preserved as
+/// [map_uds_error] for read-only `observe` RPCs. Known observation refusals are preserved as
 /// `PhoneError::PolicyDenied` (`NotSent`), while mutating RPCs remain on [map_uds_error] so
 /// unverified errors fail closed as `PhoneError::Transport` (`Effect::Unknown`, tainted).
 pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError {
@@ -321,7 +320,16 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         return map_uds_error(None);
     };
     match err.code.as_str() {
-        "window_offscreen_transition" | "uiautomation_connect_failed" => PhoneError::PolicyDenied {
+        "dex_not_bundled"
+        | "screenshot_consent"
+        | "window_not_ready"
+        | "foreground_app_unknown"
+        | "foreground_changed"
+        | "secure_screen_detected"
+        | "secure_element_blocked"
+        | "coord_space_uncalibrated"
+        | "window_offscreen_transition"
+        | "uiautomation_connect_failed" => PhoneError::PolicyDenied {
             code: err.code,
             reason: err.message,
         },
@@ -490,6 +498,14 @@ mod tests {
     #[test]
     fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         for (code, message) in [
+            ("dex_not_bundled", "missing helper"),
+            ("screenshot_consent", "consent needed"),
+            ("window_not_ready", "waiting for window"),
+            ("foreground_app_unknown", "unknown app"),
+            ("foreground_changed", "new app"),
+            ("secure_screen_detected", "secure screen"),
+            ("secure_element_blocked", "secure field"),
+            ("coord_space_uncalibrated", "missing screenshot"),
             ("window_offscreen_transition", "window animating offscreen"),
             (
                 "uiautomation_connect_failed",
@@ -511,6 +527,9 @@ mod tests {
                 "expected observe PolicyDenied for {code}, got {observe_err:?}"
             );
 
+            assert_eq!(crate::refusal::policy_denied_code(code), code);
+            assert!(crate::recovery_next_step(code).is_some(), "{code}");
+
             // Mutating RPCs use map_uds_error and MUST fail closed as Transport (tainted/Unknown).
             let mutating_err = map_uds_error(Some(UdsError {
                 code: code.to_owned(),
@@ -521,6 +540,13 @@ mod tests {
                 "mutating map_uds_error must keep {code} fail-closed as Transport, got {mutating_err:?}"
             );
         }
+
+        let busy = map_observe_uds_error(Some(UdsError {
+            code: "accessibility_busy".into(),
+            message: "occupied".into(),
+        }));
+        assert!(matches!(busy, PhoneError::Busy {code, ..} if code == "accessibility_busy"));
+        assert!(crate::recovery_next_step("accessibility_busy").is_some());
 
         let unknown_observe = map_observe_uds_error(Some(UdsError {
             code: "unexpected_driver_fault".to_owned(),

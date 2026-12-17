@@ -899,6 +899,68 @@ class BridgeScriptStreamHardeningTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await shutdown_server_bounded(srv)
 
+    async def test_lockdown_probes_never_request_trust(self):
+        calls = []
+
+        def factory(serial, autopair=True):
+            calls.append((serial, autopair))
+            return types.SimpleNamespace(paired=True)
+
+        await self.mod._create_usbmux_lockdown(factory, UDID)
+        self.assertEqual(calls, [(UDID, False)])
+
+        def unsupported(serial):
+            calls.append(serial)
+
+        def opaque(serial, **kwargs):
+            calls.append(serial)
+
+        for unsafe in (unsupported, opaque):
+            with self.assertRaises(self.mod.BridgeError) as failed:
+                await self.mod._create_usbmux_lockdown(unsafe, UDID, autopair=False)
+            self.assertEqual(failed.exception.code, "sidecar_unavailable")
+        self.assertEqual(len(calls), 1)
+
+    async def test_lockdown_untrusted_session_is_closed(self):
+        closed = []
+
+        def factory(serial, autopair=True):
+            return types.SimpleNamespace(paired=False, close=lambda: closed.append(True))
+
+        with self.assertRaises(self.mod.BridgeError) as failed:
+            await self.mod._create_usbmux_lockdown(factory, UDID)
+        self.assertEqual(failed.exception.code, "pairing_required")
+        self.assertEqual(closed, [True])
+
+    async def test_lockdown_pair_requires_usb_and_bounds_consent(self):
+        calls = []
+
+        def factory(serial, autopair=False, connection_type=None, pair_timeout=None):
+            calls.append((serial, autopair, connection_type, pair_timeout))
+            return types.SimpleNamespace(paired=True, udid=serial)
+
+        await self.mod._create_usbmux_lockdown(factory, UDID, autopair=True)
+        self.assertEqual(calls, [(UDID, True, "USB", 20)])
+
+    async def test_lockdown_rejects_wrong_device_before_enabling_wifi(self):
+        closed = []
+
+        def factory(serial, autopair=False, connection_type=None, pair_timeout=None):
+            return types.SimpleNamespace(paired=True, udid="ABCD", close=lambda: closed.append(True))
+
+        with self.assertRaises(self.mod.BridgeError) as failed:
+            await self.mod._create_usbmux_lockdown(factory, UDID, autopair=True)
+        self.assertEqual(failed.exception.code, "pairing_required")
+        self.assertEqual(closed, [True])
+
+    async def test_lockdown_rejects_nonlocal_pair_before_connect(self):
+        adapter = self._make_adapter()
+        for host in ("100.64.0.1", "127.0.0.1", "::1", "fe80::1%en0", "example.invalid"):
+            with self.assertRaises(self.mod.BridgeError) as failed:
+                await adapter.pair_wifi(UDID, host)
+            self.assertEqual(failed.exception.code, "remote_vpn_blocked")
+            self.assertIsNone(adapter.wifi_host_for(UDID))
+
     async def test_list_devices_reports_lock_only_from_authoritative_lockstate(self):
         adapter = self._make_adapter()
 

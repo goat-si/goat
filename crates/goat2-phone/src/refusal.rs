@@ -56,6 +56,10 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "operation_id_conflict" => "operation_id_conflict",
         "ambiguous_selector" => "ambiguous_selector",
         "no_focused_field" => "no_focused_field",
+        "dex_not_bundled" => "dex_not_bundled",
+        "screenshot_consent" => "screenshot_consent",
+        "window_not_ready" => "window_not_ready",
+        "coord_space_uncalibrated" => "coord_space_uncalibrated",
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
         other => secure_fill_refusal_code(other)
@@ -100,6 +104,18 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "scroll_not_found" => Some(
             "The target did not appear within the scroll limit. Call phone.observe() to verify screen state or reverse scroll direction.",
+        ),
+        "dex_not_bundled" => Some(
+            "Repair the phone sidecar installation to restore the missing observation helper, then retry phone.observe().",
+        ),
+        "screenshot_consent" => Some(
+            "Ask the person to approve screen capture on the device before retrying phone.observe().",
+        ),
+        "window_not_ready" | "foreground_app_unknown" | "foreground_changed" => {
+            Some("Wait for the intended app window to become active, then retry phone.observe().")
+        }
+        "secure_screen_detected" | "secure_element_blocked" => Some(
+            "Ask the person to finish the secure step on the device before calling phone.observe().",
         ),
         "window_offscreen_transition" => Some(
             "The foreground window was mid-transition or offscreen; nothing was sent. Wait briefly and retry phone.observe().",

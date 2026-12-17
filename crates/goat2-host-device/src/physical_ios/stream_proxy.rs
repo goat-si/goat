@@ -793,6 +793,10 @@ async fn dispatch(State(state): State<PhysicalIosProxyState>, req: Request<Body>
                 } else {
                     Ok(json!({"udid": id, "paired": false, "address": null, "enabled": false}))
                 }
+            } else if source != super::InputSource::Operator
+                && service.backend.pair_wifi_requests_usb_trust()
+            {
+                Err(PhysicalIosError::OperatorOnly)
             } else {
                 service
                     .pair_wifi_with_host(&id, input.wifi_host.as_deref())

@@ -213,8 +213,8 @@ pub const LAN_WIFI_HOST_DIAGNOSTIC: &str = "iOS kernel requires same-LAN/router 
 
 /// Validate an explicit LAN IP (`wifi_host`) for CoreDevice RemotePairing.
 ///
-/// A LAN host does not need a local Wi-Fi NIC (Ethernet on the same router reaches the iPhone/iPad
-/// Wi-Fi IP cleanly), whereas iOS kernel blocks remote/VPN/Tailscale (`100.64.0.0/10`) tunnels.
+/// A private address is eligible for a connection attempt. It cannot establish
+/// device trust or prove that a VPN permits access to the local network.
 pub fn validate_lan_wifi_host(host: &str) -> Result<String, PhysicalIosError> {
     if host.is_empty() || host.contains('%') {
         return Err(PhysicalIosError::RemoteVpnBlocked);
@@ -223,11 +223,8 @@ pub fn validate_lan_wifi_host(host: &str) -> Result<String, PhysicalIosError> {
         .parse()
         .map_err(|_| PhysicalIosError::RemoteVpnBlocked)?;
     let is_lan = match ip {
-        std::net::IpAddr::V4(v4) => {
-            let [a, b, _, _] = v4.octets();
-            let is_cgnat_vpn = a == 100 && (64..=127).contains(&b);
-            !is_cgnat_vpn && (v4.is_private() || v4.is_link_local())
-        }
+        // Shared address space (100.64.0.0/10) is outside both ranges.
+        std::net::IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
         std::net::IpAddr::V6(v6) => {
             let seg0 = v6.segments()[0];
             // fe80::/10 link-local or fc00::/7 unique-local (ULA)
@@ -266,6 +263,27 @@ pub fn transform_hid_point(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_and_route_failures_have_distinct_recovery_steps() {
+        for (failure, code, hint) in [
+            (
+                PhysicalIosError::PairingRequired,
+                "pairing_required",
+                "trust",
+            ),
+            (PhysicalIosError::WifiUnavailable, "wifi_unavailable", "VPN"),
+            (
+                PhysicalIosError::RemoteVpnBlocked,
+                "remote_vpn_blocked",
+                "LAN",
+            ),
+        ] {
+            assert_eq!(failure.code(), code);
+            assert!(failure.public_message().contains(hint));
+            assert!(!failure.retryable());
+        }
+    }
 
     #[test]
     fn validates_identifiers_and_blocks_only_at_bundle_boundaries() {

@@ -141,6 +141,8 @@ pub enum PhysicalIosError {
     UnsupportedIosVersion,
     SensorConflict9022,
     RemoteVpnBlocked,
+    PairingRequired,
+    WifiUnavailable,
     SidecarUnavailable(String),
     /// Discovery cannot run until a person fixes this machine (`sidecar_unavailable`, 503).
     NeedsSetup(PhysicalIosRecovery),
@@ -203,6 +205,8 @@ impl PhysicalIosError {
             Self::UnsupportedIosVersion => "unsupported_ios_version",
             Self::SensorConflict9022 => "sensor_conflict_9022",
             Self::RemoteVpnBlocked => "remote_vpn_blocked",
+            Self::PairingRequired => "pairing_required",
+            Self::WifiUnavailable => "wifi_unavailable",
             Self::SidecarUnavailable(_) | Self::NeedsSetup(_) => "sidecar_unavailable",
             Self::Timeout => "timeout",
             Self::DeviceBusy => "device_busy",
@@ -225,7 +229,7 @@ impl PhysicalIosError {
             | Self::NeedsSetup(_)
             | Self::DeviceBusy
             | Self::LockStateUnknown => StatusCode::SERVICE_UNAVAILABLE,
-            Self::UpstreamError(_) => StatusCode::BAD_GATEWAY,
+            Self::UpstreamError(_) | Self::WifiUnavailable => StatusCode::BAD_GATEWAY,
             Self::SettingsFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::LaunchRejected => StatusCode::CONFLICT,
             _ => StatusCode::CONFLICT,
@@ -254,6 +258,12 @@ impl PhysicalIosError {
                 "Device media sensor is busy (error 9022); call stop-all-streams"
             }
             Self::RemoteVpnBlocked => LAN_WIFI_HOST_DIAGNOSTIC,
+            Self::PairingRequired => {
+                "Connect by USB, unlock the device and approve trust during explicit pairing."
+            }
+            Self::WifiUnavailable => {
+                "Check the device address, local network access and VPN routing. Reconnect by USB to verify pairing."
+            }
             Self::SidecarUnavailable(_) | Self::NeedsSetup(_) => "Device service unavailable",
             Self::Timeout => "Device operation timed out",
             Self::DeviceBusy => "Device is busy; retry shortly",
@@ -340,6 +350,11 @@ pub trait PhysicalIosBackend: Send + Sync {
         udid: &str,
         options: WaitAuthOptions,
     ) -> Result<WaitAuthResult, PhysicalIosError>;
+    /// Address verification alone needs no prompt. Backends that can establish
+    /// new USB trust must declare it so the route requires an operator.
+    fn pair_wifi_requests_usb_trust(&self) -> bool {
+        false
+    }
     async fn pair_wifi(
         &self,
         udid: &str,

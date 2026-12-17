@@ -130,15 +130,50 @@ def _use_service(svc):
     return _ServiceSession(svc)
 
 
-async def _create_usbmux_lockdown(factory, serial, autopair=None):
-    kwargs = {"serial": serial}
-    if autopair is not None:
-        try:
-            if "autopair" in inspect.signature(factory).parameters:
-                kwargs["autopair"] = autopair
-        except (TypeError, ValueError):
-            pass
-    return await _maybe_await(factory(**kwargs))
+def _pairing_required():
+    return BridgeError(409, "pairing_required",
+                       "Connect by USB, unlock the device and approve trust during explicit pairing.")
+
+
+def _raise_if_trust_error(exc):
+    # Do not classify an unrelated transport failure by matching free-form error text.
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if any(cls.__name__ in {"NotTrustedError", "NotPairedError", "PairingError",
+                                "FatalPairingError", "InvalidHostIDError", "UserDeniedPairingError",
+                                "PairingDialogResponsePendingError", "PasswordRequiredError"}
+               for cls in type(exc).__mro__):
+            raise _pairing_required() from exc
+        exc = exc.__cause__ or exc.__context__
+
+
+async def _create_usbmux_lockdown(factory, serial, *, autopair=False):
+    kwargs = {"serial": serial, "autopair": autopair}
+    if autopair:
+        # Only the owner pairing action may request trust. Stay within the host request timeout.
+        kwargs.update(connection_type="USB", pair_timeout=20)
+    try:
+        signature = inspect.signature(factory)
+        # A catch-all keyword parameter alone gives no assurance the flag is honored.
+        if not kwargs.keys() <= signature.parameters.keys():
+            raise TypeError("Missing explicit lockdown controls")
+        signature.bind(**kwargs)
+    except (TypeError, ValueError) as exc:
+        raise BridgeError(503, "sidecar_unavailable", "Explicit pairing controls unavailable") from exc
+    try:
+        client = await _maybe_await(factory(**kwargs))
+    except Exception as exc:
+        _raise_if_trust_error(exc)
+        raise
+    paired = getattr(client, "paired", None)
+    actual = getattr(client, "udid", None)
+    if paired is False or (autopair and (
+        paired is not True or not isinstance(actual, str) or actual.upper() != serial.upper()
+    )):
+        await _close_if_present(client)
+        raise _pairing_required()
+    return client
 
 
 async def capture_ax_with_visuals(service, capture, ax_include_frames=False, toggle_timeout=2.0):
@@ -819,13 +854,13 @@ _LAN_DIAGNOSTIC = ('iOS kernel requires same-LAN/router or USB for CoreDevice Re
 
 def validate_lan_wifi_host(host):
     if not isinstance(host, str) or '%' in host:
-        raise ValueError(_LAN_DIAGNOSTIC)
+        raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC)
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
-        raise ValueError(_LAN_DIAGNOSTIC) from None
+        raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC) from None
     if not any(address.version == network.version and address in network for network in _LAN_NETWORKS):
-        raise ValueError(_LAN_DIAGNOSTIC)
+        raise BridgeError(400, "remote_vpn_blocked", _LAN_DIAGNOSTIC)
     return host
 
 
@@ -1707,6 +1742,8 @@ class CoreDeviceTransportAdapter:
         async def _resolve_remotepairing_service():
             params = inspect.signature(create_core_device_tunnel_service_using_remotepairing).parameters
             if "port" in params:
+                # Discovery verifies existing pair records for this device. Never
+                # fall back to creating a record if no paired address matches.
                 getter = getattr(ts_mod, "get_remote_pairing_tunnel_services", None)
                 if getter is None:
                     raise RuntimeError("get_remote_pairing_tunnel_services unavailable")
@@ -1718,19 +1755,20 @@ class CoreDeviceTransportAdapter:
                     else:
                         await _close_if_present(cand)
                 if matched is None:
-                    raise RuntimeError(f"No RemotePairing tunnel service matched {effective_host}")
+                    raise BridgeError(502, "wifi_unavailable", _LAN_DIAGNOSTIC)
                 return matched
             return await _maybe_await(
-                create_core_device_tunnel_service_using_remotepairing(effective_host, udid=udid)
+                create_core_device_tunnel_service_using_remotepairing(effective_host, udid=udid, autopair=False)
             )
 
         # Prefer rootless userspace RSD tunnels (pmd-pytcp) over kernel utun on both USB and Wi-Fi.
         if effective_host is None and PreferredRsdTunnel is not None:
-            handle = PreferredRsdTunnel(serial=udid, autopair=True)
+            handle = PreferredRsdTunnel(serial=udid, autopair=False)
             try:
                 rsd = await _maybe_await(handle.aopen())
-            except Exception:
+            except Exception as exc:
                 await _close_if_present(handle)
+                _raise_if_trust_error(exc)
                 raise
             self._tunnels[udid] = ("preferred", handle, None)
             self._rsds[udid] = rsd
@@ -1745,14 +1783,15 @@ class CoreDeviceTransportAdapter:
 
             handle = UserspaceRsdTunnel(
                 serial=udid,
-                autopair=True,
+                autopair=False,
                 provider_factory=_wifi_provider_factory,
             )
             try:
                 rsd = await _maybe_await(handle.aopen())
             except Exception as exc:
                 await _close_if_present(handle)
-                raise BridgeError(502, "upstream_error", f"{_LAN_DIAGNOSTIC}") from exc
+                _raise_if_trust_error(exc)
+                raise BridgeError(502, "wifi_unavailable", _LAN_DIAGNOSTIC) from exc
             self._tunnels[udid] = ("preferred", handle, None)
             self._rsds[udid] = rsd
             self._rsd_hosts[udid] = effective_host
@@ -1764,26 +1803,17 @@ class CoreDeviceTransportAdapter:
         owner = None
         try:
             if effective_host is not None:
-                try:
-                    ts_mod.USE_USERSPACE_TUNNEL = True
-                    tunnel_svc = await _resolve_remotepairing_service()
-                    owner = tunnel_svc
-                    if hasattr(tunnel_svc, "start_tcp_tunnel"):
-                        tunnel_ctx = tunnel_svc.start_tcp_tunnel()
-                    elif hasattr(tunnel_svc, "start_quic_tunnel"):
-                        tunnel_ctx = tunnel_svc.start_quic_tunnel()
-                    elif hasattr(tunnel_svc, "start_tunnel"):
-                        tunnel_ctx = tunnel_svc.start_tunnel()
-                    else:
-                        tunnel_ctx = ts_mod.start_tunnel(tunnel_svc)
-                except Exception as exc:
-                    await _close_if_present(owner)
-                    owner = None
-                    raise BridgeError(
-                        502,
-                        "upstream_error",
-                        f"{_LAN_DIAGNOSTIC}",
-                    ) from exc
+                ts_mod.USE_USERSPACE_TUNNEL = True
+                tunnel_svc = await _resolve_remotepairing_service()
+                owner = tunnel_svc
+                if hasattr(tunnel_svc, "start_tcp_tunnel"):
+                    tunnel_ctx = tunnel_svc.start_tcp_tunnel()
+                elif hasattr(tunnel_svc, "start_quic_tunnel"):
+                    tunnel_ctx = tunnel_svc.start_quic_tunnel()
+                elif hasattr(tunnel_svc, "start_tunnel"):
+                    tunnel_ctx = tunnel_svc.start_tunnel()
+                else:
+                    tunnel_ctx = ts_mod.start_tunnel(tunnel_svc)
             else:
                 lockdown = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
                 owner = lockdown
@@ -1800,13 +1830,18 @@ class CoreDeviceTransportAdapter:
             tunnel = await tunnel_ctx.__aenter__()
             rsd = RemoteServiceDiscoveryService((tunnel.address, tunnel.port))
             await _maybe_await(rsd.connect())
-        except Exception:
+        except Exception as exc:
             if tunnel is not None and tunnel_ctx is not None:
                 try:
                     await tunnel_ctx.__aexit__(None, None, None)
                 except Exception:
                     pass
             await _close_if_present(owner)
+            if isinstance(exc, BridgeError):
+                raise
+            _raise_if_trust_error(exc)
+            if effective_host is not None:
+                raise BridgeError(502, "wifi_unavailable", _LAN_DIAGNOSTIC) from exc
             raise
         self._tunnels[udid] = (tunnel_ctx, tunnel, owner)
         self._rsds[udid] = rsd
@@ -2131,6 +2166,7 @@ class CoreDeviceTransportAdapter:
                             if _is_lockdown_value_missing_error(key_exc):
                                 missing_keys += 1
                                 continue
+                            _raise_if_trust_error(key_exc)
                             break
                         if val is None:
                             missing_keys += 1
@@ -2141,6 +2177,8 @@ class CoreDeviceTransportAdapter:
                             break
                     if lock_state is None and missing_keys == 2:
                         lockdown_lockstate_missing = True
+                except BridgeError:
+                    raise
                 except Exception:
                     # On Wi-Fi-only sessions usbmux may be absent; allow AX fallback only if
                     # CoreDevice explicitly reported get_lockstate() unimplemented.
@@ -2170,6 +2208,8 @@ class CoreDeviceTransportAdapter:
                 lock_state_unavailable=lock_state_unavailable,
                 lock_state_source=lock_state_source,
             )
+        except BridgeError:
+            raise
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to query foreground state") from exc
 
@@ -2458,42 +2498,45 @@ class CoreDeviceTransportAdapter:
             dock = state[0] if isinstance(state, list) and state else []
             pages = state[1:] if isinstance(state, list) and len(state) > 1 else []
             return {"pages": pages, "dock": dock}
+        except BridgeError:
+            raise
         except Exception as exc:
             raise BridgeError(502, "upstream_error", "Failed to read SpringBoard icons") from exc
         finally:
             await _close_if_present(ld)
 
     async def pair_wifi(self, udid, wifi_host=None):
-        validated_host = None
-        if wifi_host is not None:
-            validated_host = self.set_wifi_host(udid, wifi_host)
+        udid = validate_udid(udid)
+        validated_host = validate_lan_wifi_host(wifi_host) if wifi_host is not None else None
         self._require_pmd3()
         ld = None
         try:
             from pymobiledevice3.lockdown import create_using_usbmux
-            ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid)
+            from pymobiledevice3.remote import tunnel_service as ts_mod
+            rp_cls = getattr(ts_mod, "RemotePairingLockdownService", None)
+            if rp_cls is None:
+                raise BridgeError(503, "sidecar_unavailable", "USB pairing service unavailable")
+            completed_err = getattr(ts_mod, "RemotePairingCompletedError", None)
+            ld = await _create_usbmux_lockdown(create_using_usbmux, serial=udid, autopair=True)
             if hasattr(ld, "set_enable_wifi_connections"):
                 await _maybe_await(ld.set_enable_wifi_connections(True))
             else:
                 ld.enable_wifi_connections = True
+            rp = await _maybe_await(rp_cls.create(ld))
             try:
-                from pymobiledevice3.remote import tunnel_service as ts_mod
-                rp_cls = getattr(ts_mod, "RemotePairingLockdownService", None)
-                completed_err = getattr(ts_mod, "RemotePairingCompletedError", None)
-            except ImportError:
-                rp_cls = None
-                completed_err = None
-            if rp_cls is not None:
-                rp = await _maybe_await(rp_cls.create(ld))
-                try:
-                    await _maybe_await(rp.connect(autopair=True))
-                except Exception as rp_exc:
-                    if completed_err is None or not isinstance(rp_exc, completed_err):
-                        raise
-                finally:
-                    await _close_if_present(rp)
+                await _maybe_await(rp.connect(autopair=True))
+            except Exception as rp_exc:
+                if completed_err is None or not isinstance(rp_exc, completed_err):
+                    raise
+            finally:
+                await _close_if_present(rp)
+            if validated_host is not None:
+                self.set_wifi_host(udid, validated_host)
             return {"udid": udid, "paired": True, "address": validated_host}
+        except BridgeError:
+            raise
         except Exception as exc:
+            _raise_if_trust_error(exc)
             raise BridgeError(502, "upstream_error", "Failed to pair Wi-Fi over USB") from exc
         finally:
             await _close_if_present(ld)
@@ -3970,9 +4013,9 @@ class BridgeServer:
                     return
                 udid = validate_udid(unquote(match.group(1)))
                 device_udid = udid
-                if "x-goat-wifi-host" in headers:
-                    self.manager.set_wifi_host(udid, headers["x-goat-wifi-host"])
                 action = match.group(2)
+                if action != "pair-wifi" and "x-goat-wifi-host" in headers:
+                    self.manager.set_wifi_host(udid, headers["x-goat-wifi-host"])
                 payload = json.loads(body or b"{}") if method == "POST" else {}
                 if not isinstance(payload, dict):
                     raise ValueError("invalid request body")

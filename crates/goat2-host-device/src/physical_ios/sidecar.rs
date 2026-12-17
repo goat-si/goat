@@ -986,6 +986,8 @@ impl SidecarBackend {
             "unsupported_ios_version" => E::UnsupportedIosVersion,
             "sensor_conflict_9022" => E::SensorConflict9022,
             "remote_vpn_blocked" => E::RemoteVpnBlocked,
+            "pairing_required" => E::PairingRequired,
+            "wifi_unavailable" => E::WifiUnavailable,
             "sidecar_unavailable" => unavailable("Sidecar unavailable"),
             "timeout" => E::Timeout,
             "device_busy" => E::DeviceBusy,
@@ -1125,6 +1127,9 @@ impl PhysicalIosBackend for SidecarBackend {
         options: WaitAuthOptions,
     ) -> SidecarResult<WaitAuthResult> {
         self.post_options(udid, "wait-auth", options).await
+    }
+    fn pair_wifi_requests_usb_trust(&self) -> bool {
+        true
     }
     async fn pair_wifi(
         &self,

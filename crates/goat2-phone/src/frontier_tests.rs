@@ -49,6 +49,53 @@ fn idempotency_keys_prevent_delimiter_collision_and_fingerprint_detects_payload_
 }
 
 #[test]
+fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+    let icon = json!({
+        "bundleId": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role": "status_bar_icon",
+        "bounds":{"x": 80, "y": 0, "width": 48, "height": 48}
+    });
+    for key in [
+        "visibleWindows",
+        "overlayBundles",
+        "notifications",
+        "elements",
+    ] {
+        let inspect = |entry| {
+            detect_sensitive_surface_leak(
+                &guard,
+                &json!({"notificationShadeOpen":true, (key):[entry]}),
+            )
+        };
+        assert_eq!(inspect(icon.clone()), None, "{key}");
+        for (field, value) in [
+            ("isSecure", json!(true)),
+            ("flagSecure", json!(true)),
+            ("isPrivate", json!(true)),
+            ("isSensitive", json!(true)),
+            ("role", json!("window")),
+            ("label", json!("verification code")),
+            ("body", json!("private message")),
+            ("value", json!("123456")),
+            ("bounds", json!({"width": 20, "height": 20})),
+            ("bounds", json!({"x": 0, "y": 1, "width": 48, "height": 48})),
+            ("bounds", json!({"x": 0, "y": 0, "width": 49, "height": 20})),
+        ] {
+            let mut entry = icon.clone();
+            entry[field] = value;
+            assert!(inspect(entry).is_some(), "{key} {field}");
+        }
+    }
+    for detail in [
+        json!({"recentApps":[icon]}),
+        json!({"inRecents":true, "windows":[icon]}),
+        json!({"secureOverlay":true, "windows":[icon]}),
+    ] {
+        assert!(detect_sensitive_surface_leak(&guard, &detail).is_some());
+    }
+}
+
+#[test]
 fn sensitive_surface_leak_guards_catch_split_screen_recents_and_notification_shade() {
     let guard = DenylistPolicyGuard::default_sensitive();
 

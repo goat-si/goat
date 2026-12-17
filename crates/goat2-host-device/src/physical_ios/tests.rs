@@ -607,7 +607,7 @@ const OP_TOKEN: &str = "operator-ui-bearer-token-32bytes";
 const AGENT_TOKEN: &str = "agent-mcp-bearer-token-distinct0";
 
 async fn spawn_test_app(
-    backend: Arc<FakePhysicalIosBackend>,
+    backend: Arc<dyn PhysicalIosBackend>,
 ) -> (
     String,
     u16,
@@ -1156,6 +1156,36 @@ async fn c4_security_negatives_control_foreground_blocked_bundles_and_phone_use_
 }
 
 #[tokio::test]
+async fn only_operator_may_start_usb_trust_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = SidecarBackend::new(SidecarConfig {
+        data_dir: dir.path().to_path_buf(),
+        install_mjpeg_fallback: false,
+        python_override: None,
+        script_override: None,
+        extra_env: vec![],
+    })
+    .unwrap();
+    let (base, _, _, _, server) = spawn_test_app(Arc::new(backend)).await;
+    // A disallowed address proves only the operator reaches validation without starting a device.
+    for (token, expected) in [
+        (AGENT_TOKEN, "operator_only"),
+        (OP_TOKEN, "remote_vpn_blocked"),
+    ] {
+        let response = test_http()
+            .post(format!("{base}/api/device/physical-ios/{UDID}/pair-wifi"))
+            .header("Origin", "goat2://app")
+            .bearer_auth(token)
+            .json(&json!({"wifiHost": "100.64.1.2"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn axum_router_enforces_principal_matrix_http_guard_and_opaque_errors() {
     let backend = FakePhysicalIosBackend::new();
     let (base, port, service, tickets, server_task) = spawn_test_app(backend.clone()).await;
@@ -1691,6 +1721,7 @@ def install_fake_pmd3(async_mode: bool):
         def __init__(self, serial):
             self.serial = serial
             self.udid = serial
+            self.paired = True
             self.all_values = {
                 "DeviceName": "Owner iPhone 15 Pro Max",
                 "ProductType": "iPhone16,2",
@@ -1788,6 +1819,7 @@ def install_fake_pmd3(async_mode: bool):
             self.provider_factory = provider_factory
 
         async def aopen(self):
+            assert self.autopair is False
             provider = await self.provider_factory()
             events.append(("userspace_wifi_open", self.serial, getattr(provider.service, "hostname", None)))
             return FakeRsd(("fd00::10", 54322))
@@ -1809,6 +1841,10 @@ def install_fake_pmd3(async_mode: bool):
 
         async def connect(self, autopair=True):
             events.append(("rp_lockdown_connect", autopair))
+            if state.get("deny_pairing"):
+                class UserDeniedPairingError(Exception):
+                    pass
+                raise UserDeniedPairingError()
             raise FakeRemotePairingCompletedError("already paired")
 
         async def close(self):
@@ -2105,12 +2141,14 @@ def install_fake_pmd3(async_mode: bool):
 
     lockdown_mod = mk_mod("pymobiledevice3.lockdown")
     if async_mode:
-        async def create_using_usbmux(serial=None, autopair=True):
+        async def create_using_usbmux(serial=None, autopair=True, connection_type=None, pair_timeout=None):
+            assert not autopair or (connection_type == "USB" and pair_timeout == 20)
             events.append(("create_using_usbmux", serial, autopair))
             return FakeLockdown(serial)
     else:
-        def create_using_usbmux(serial=None):
-            events.append(("create_using_usbmux", serial, None))
+        def create_using_usbmux(serial=None, autopair=True, connection_type=None, pair_timeout=None):
+            assert not autopair or (connection_type == "USB" and pair_timeout == 20)
+            events.append(("create_using_usbmux", serial, autopair))
             return FakeLockdown(serial)
     lockdown_mod.create_using_usbmux = create_using_usbmux
 
@@ -2126,9 +2164,9 @@ def install_fake_pmd3(async_mode: bool):
         return [FakeRemotePairingTunnelSvc("192.168.1.42")]
     tunnel_mod.create_core_device_tunnel_service_using_remotepairing = create_rp
     tunnel_mod.get_remote_pairing_tunnel_services = get_rp_services
+    tunnel_mod.RemotePairingLockdownService = FakeRemotePairingLockdownService
+    tunnel_mod.RemotePairingCompletedError = FakeRemotePairingCompletedError
     if async_mode:
-        tunnel_mod.RemotePairingLockdownService = FakeRemotePairingLockdownService
-        tunnel_mod.RemotePairingCompletedError = FakeRemotePairingCompletedError
         rsd_tunnel_mod = mk_mod("pymobiledevice3.remote.rsd_tunnel")
         rsd_tunnel_mod.PreferredRsdTunnel = FakePreferredRsdTunnel
         userspace_mod = mk_mod("pymobiledevice3.remote.userspace_tunnel")
@@ -2206,8 +2244,7 @@ async def exercise(async_mode: bool):
 
     devices = await adapter.list_devices()
     assert len(devices) == 1 and devices[0]["udid"] == udid, devices
-    if async_mode:
-        assert ("create_using_usbmux", udid, False) in events, events
+    assert ("create_using_usbmux", udid, False) in events, events
 
     fg = await adapter.foreground_state(udid)
     assert fg["locked"] is False, fg
@@ -2246,13 +2283,30 @@ async def exercise(async_mode: bool):
     icons = await adapter.springboard_icons(udid)
     assert icons["dock"] == ["com.apple.mobilephone"], icons
 
+    assert all(not e[2] for e in events if e[0] == "create_using_usbmux")
     paired = await adapter.pair_wifi(udid, wifi_host="192.168.1.42")
     assert paired["paired"] is True, paired
+    assert ("create_using_usbmux", udid, True) in events
+    state["deny_pairing"] = True
+    try:
+        await adapter.pair_wifi(udid, wifi_host="192.168.1.43")
+        raise AssertionError("denied pairing succeeded")
+    except mod.BridgeError as exc:
+        assert exc.code == "pairing_required"
+        assert adapter.wifi_host_for(udid) == "192.168.1.42"
+        assert events[-2:] == [("rp_lockdown_close", udid), ("lockdown_close", udid)]
+    state["deny_pairing"] = False
     if async_mode:
         assert ("set_enable_wifi", True) in events, events
         assert ("rp_lockdown_create", udid) in events, events
         assert ("rp_lockdown_connect", True) in events, events
         assert ("rp_lockdown_close", udid) in events, events
+        try:
+            await adapter._ensure_rsd(udid, wifi_host="192.168.1.43")
+            raise AssertionError("unexpected connection to a different address")
+        except mod.BridgeError as exc:
+            assert exc.code == "wifi_unavailable"
+            assert udid not in adapter._rsds
         # Exercise Wi-Fi UserspaceRsdTunnel path with USE_USERSPACE_TUNNEL = True!
         wifi_fg = await adapter.foreground_state(udid)
         assert wifi_fg["locked"] is False, wifi_fg
@@ -2328,7 +2382,7 @@ async def exercise(async_mode: bool):
 
     if async_mode:
         assert ("launch_app", "com.apple.mobilesafari", False) in events, events
-        assert ("preferred_tunnel_open", udid, True) in events
+        assert ("preferred_tunnel_open", udid, False) in events
         assert ("preferred_tunnel_close", udid) in events
         assert ("userspace_wifi_close", udid) in events
         assert ("capture_screenshot", "png") in events
