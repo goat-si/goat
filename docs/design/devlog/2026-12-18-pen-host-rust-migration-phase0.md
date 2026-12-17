@@ -717,4 +717,5 @@ NOT RUN: any build or test (this entry changes no code); Windows and macOS check
 4. ACME dependency choice and review: P3-D.
 5. The Settings surface for the Labs choice (4a) needs a design pass against `DESIGN.md`.
 6. Coordinator item C-1 (Phase 2b): a Rust mode for `scripts/mobile-paired-e2e.ts`, outside the parallel lanes.
-7. Coordinator item C-2 (Phase 1): a native Windows CI job for the `goat2-pen-*` crates and the host-switch tests.
+7. Coordinator item C-2 (Phase 1): a native Windows CI job for the `goat2-pen-*` crates and the host-switch tests. Done
+   by the `Windows Pen tests` job ([C-2 entry](./2026-12-18-pen-host-rust-c2-windows-ci.md)).
