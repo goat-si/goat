@@ -140,6 +140,16 @@ export function rememberKeptAnswer(
   writes.get(registry)?.remember(id, kind, answer);
 }
 
+type PurgeListener = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId | null) => void;
+const purgeListeners = new Set<PurgeListener>();
+/** Follow summary purges (null: every computer), for projections kept under another computer. */
+export function onKeptSummaryPurge(listener: PurgeListener): () => void {
+  purgeListeners.add(listener);
+  return () => {
+    purgeListeners.delete(listener);
+  };
+}
+
 export function purgeKeptSummary(
   registry: AtomRegistry.AtomRegistry,
   environmentId: EnvironmentId,
@@ -148,6 +158,7 @@ export function purgeKeptSummary(
   if (persistence === undefined) return;
   for (const kind of KEPT_KINDS) writes.get(registry)?.cancel(environmentId, kind);
   void persistence.store.purge(environmentId).catch(reportStorageFailure);
+  for (const listener of purgeListeners) listener(registry, environmentId);
   noteSummaryChange(registry);
 }
 
@@ -156,6 +167,7 @@ export function purgeKeptSummaries(registry: AtomRegistry.AtomRegistry): void {
   if (persistence === undefined) return;
   writes.get(registry)?.stop();
   void persistence.store.purgeAll().catch(reportStorageFailure);
+  for (const listener of purgeListeners) listener(registry, null);
   // Direct pairings remain signed in. Refresh their queries to fence earlier answers while
   // retaining their in-memory profiles for the screens that can still read those computers.
   const refresh = refreshers.get(registry);

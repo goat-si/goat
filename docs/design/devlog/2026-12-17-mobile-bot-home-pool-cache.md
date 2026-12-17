@@ -40,6 +40,17 @@ reproduced by tests):
 - Quiet window: `QUIET_RESUME_MS` (5 s) from client-runtime. While a dropped Home is retried it reads
   as reconnecting; after the window a cached Home says "Could not reach the computer.", and a
   standalone Home's `connecting` stays true for the window so the offline strip waits.
+- Review round 1 (Astra 6.3 high, head 0b96735d05: 0 P0 / 3 P1) tightened the fences. A Home's rows now
+  hold both computers' purge leases and pairing fingerprints, captured before any wait and checked on
+  every render (a different prepared route hides them; no preparation during a drop keeps them). Any
+  purge of the Hub (refusal, read refusal, removal) retires every Home naming it, in memory and on disk.
+  Read restarts of either computer hide them. The last fleet each computer confirmed in this process
+  (or an applied standalone status) retires another fleet's rows, so a later drop cannot bring them
+  back. Also: an asks-only standalone summary no longer blocks the restore, a failed disk replacement
+  removes the older record, the quiet window also watches a directly paired Hub, and display
+  generations of both computers are subscribed.
+- Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
+  content); moving it into the sealed native roster store is a follow-up.
 
 ## Active Branches/SHAs
 
@@ -51,8 +62,10 @@ reproduced by tests):
 
 - `pnpm exec vp test run src/features/goat-bot/useMobileBotRoster.poolHome.test.tsx` (apps/mobile):
   5 failed / 1 passed with the implementation stashed, 6 passed with it.
+- `useMobileBotRoster.poolHomeFences.test.tsx` (secondary Home with a directly paired Hub): 5 failed on
+  the round-1 head 0b96735d05, 5 passed after the fixes.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3348 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3353 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,

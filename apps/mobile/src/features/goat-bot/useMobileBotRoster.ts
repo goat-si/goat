@@ -226,6 +226,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     environmentId,
     homeSourceId,
     homeSource,
+    homeEnvironments: home.environments,
     capabilities,
     connected,
     supportsMembers,
@@ -264,6 +265,7 @@ export function useMobileBotRoster(options?: {
     environmentId,
     homeSourceId,
     homeSource,
+    homeEnvironments,
     capabilities,
     connected,
     supportsMembers,
@@ -325,7 +327,7 @@ export function useMobileBotRoster(options?: {
   // goes first.
   const homeRows = usePoolHomeRows(
     options?.retainForDisplay === true && !denied && supportsProfilesFlag && bots === undefined &&
-      (poolRoute !== undefined || summary === null) ? homeSourceId : null,
+      (poolRoute !== undefined || (summary !== undefined && !summary?.bots)) ? homeSourceId : null,
   );
   const cachedHome: OfflineBotSummary | null = useMemo(
     () => homeRows !== null && homeSourceId !== null && !retained && !summary?.bots
@@ -338,8 +340,12 @@ export function useMobileBotRoster(options?: {
     [homeRows, homeSourceId, retained, summary],
   );
   const displayOnlyRefresh = cachedHome !== null || (displayBots !== undefined && displayBots !== bots);
-  // A drop the supervisor keeps retrying stays quiet; one it does not retry says so after the window.
-  const homeDown = homeSource !== undefined && !homeSource.connected && homeSource.connecting !== true;
+  // A drop the supervisor keeps retrying stays quiet; one it does not retry says so after the
+  // window. A Hub reached through its own pairing has to be reachable too.
+  const homeTarget = homeRows !== null && homeRows.destination !== homeSourceId
+    ? homeEnvironments.find((entry) => entry.environmentId === homeRows.destination) : undefined;
+  const homeDown = [homeSource, homeTarget].some((entry) =>
+    entry !== undefined && !entry.connected && entry.connecting !== true);
   const homeQuiet = useReconnectGrace(cachedHome !== null && homeDown);
   const selectedQuiet = useReconnectGrace(
     selected != null && !selected.connected && selected.connecting !== true,

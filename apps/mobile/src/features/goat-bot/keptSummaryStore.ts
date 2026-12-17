@@ -376,6 +376,9 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await reconcile(now);
         await recoverInvalidation(null);
       }),
+    /** Remove one kept record, after any write already queued. */
+    forget: (id: EnvironmentId, kind: StoredKind, scope: string) =>
+      serialized(() => storage.remove(id, kind, scope)),
     pruneRosters: () => serialized(async () => { await storage.pruneRosters?.(); }),
     purge,
     purgeAll: () => purge(null),
