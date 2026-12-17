@@ -2,7 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import type { ConnectionCatalogEntry } from "@goat2/client-runtime/connection";
 import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { useContext, useSyncExternalStore } from "react";
+import { useContext, useEffect, useSyncExternalStore } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { useDeadlinePassed } from "../../lib/clock";
@@ -48,10 +48,47 @@ const held = new WeakMap<Registry, Map<EnvironmentId, Held>>();
 interface Settlement {
   readonly readAt: number;
   readonly routes: string;
+  /** The rows the answer showed, so an answer at the same instant with other rows still counts. */
   readonly bots: string;
   readonly ended: boolean;
 }
 const accepted = new WeakMap<Registry, Map<EnvironmentId, Settlement>>();
+// When each computer's identity last changed: a purge (null: every computer, as on sign-out or an
+// account switch) or a prepared pairing replaced by another. An answer settled at or before that
+// moment proves nothing for the new identity, in either in-memory cache.
+const changed = new WeakMap<Registry, { all: number; ids: Map<EnvironmentId, number> }>();
+function identityChanged(registry: Registry, id: EnvironmentId | null) {
+  let marks = changed.get(registry);
+  if (!marks) changed.set(registry, (marks = { all: -1, ids: new Map() }));
+  if (id === null) marks.all = Date.now();
+  else marks.ids.set(id, Date.now());
+}
+/** Whether an answer settled at `readAt` predates the current identity of any of these computers. */
+export function settledBeforeIdentity(registry: Registry, ids: readonly EnvironmentId[], readAt: number) {
+  const marks = changed.get(registry);
+  return readAt <= Math.max(marks?.all ?? -1, ...ids.map((id) => marks?.ids.get(id) ?? -1));
+}
+// Mounted owner-qualified roster reads. An identity change refreshes them, so a reply still in
+// flight for the earlier identity never lands and only a fresh read can answer.
+const ownerReads = new WeakMap<Registry, Set<Atom.Atom<unknown>>>();
+function refreshOwnerReads(registry: Registry) {
+  for (const read of ownerReads.get(registry) ?? []) registry.refresh(read);
+}
+/** Register the mounted owner-qualified roster read so an identity change can restart it. */
+export function useOwnerQualifiedRead(read: Atom.Atom<unknown> | null) {
+  const registry = useContext(RegistryContext);
+  // oxlint-disable-next-line goat/react-effect-budget -- Track the mounted owner-qualified read for identity changes; removed on unmount.
+  useEffect(() => {
+    if (!read) return;
+    let reads = ownerReads.get(registry);
+    if (!reads) ownerReads.set(registry, (reads = new Set()));
+    reads.add(read);
+    return () => {
+      reads.delete(read);
+    };
+  }, [registry, read]);
+}
+
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -105,9 +142,18 @@ const mismatched = (expected: string | null, prepared: string | null) =>
 onKeptSummaryInstall((registry, persistence) => {
   const retireIf = (rule: (home: EnvironmentId, entry: Held) => boolean) =>
     retireHeld(registry, [...(held.get(registry) ?? [])].filter(([home, entry]) => rule(home, entry)).map(([home]) => home));
-  const replaced = (id: EnvironmentId, prepared: string | null) =>
+  const lastPrepared = new Map<EnvironmentId, string>();
+  const replaced = (id: EnvironmentId, prepared: string | null) => {
+    if (prepared === null) return;
+    const last = lastPrepared.get(id);
+    lastPrepared.set(id, prepared);
+    if (last !== undefined && last !== prepared) {
+      identityChanged(registry, id);
+      refreshOwnerReads(registry);
+    }
     retireIf((home, entry) => (home === id && mismatched(entry.sourceRoute, prepared)) ||
       (entry.destination === id && entry.destination !== home && mismatched(entry.targetRoute, prepared)));
+  };
   const stopReadings = subscribePoolOwners(() => retireIf((home, entry) => incompatible(confirmed, home, entry)));
   let stopPairings: Array<() => void> = [];
   const stopCatalog = registry.subscribe(
@@ -132,6 +178,8 @@ onKeptSummaryInstall((registry, persistence) => {
 
 // A purge of either computer drops every Home naming it and ends its settlement.
 onKeptSummaryPurge((registry, purged) => {
+  identityChanged(registry, purged);
+  refreshOwnerReads(registry);
   retireHeld(registry, [...(held.get(registry) ?? [])]
     .filter(([id, entry]) => purged === null || id === purged || entry.destination === purged)
     .map(([id]) => id));
@@ -187,10 +235,12 @@ export function rememberPoolHome(
   const sourceRoute = sourcePairing ? registry.get(sourcePairing) : null;
   const targetRoute = targetPairing ? registry.get(targetPairing) : sourceRoute;
   if ((sourcePairing && !sourceRoute) || (targetPairing && !targetRoute)) return;
+  if (settledBeforeIdentity(registry, direct ? [sourceId] : [sourceId, destination], readAt)) return;
   let settlements = accepted.get(registry);
   if (!settlements) accepted.set(registry, (settlements = new Map()));
   const routes = JSON.stringify([sourceRoute, targetRoute, destination]);
-  const bots = JSON.stringify(profiles.map((bot) => bot.botId));
+  const rows = summarize.bots({ bots: profiles });
+  const bots = JSON.stringify(rows);
   const first = settlements.get(sourceId);
   if (first && (first.readAt > readAt || (first.readAt === readAt && (first.ended || first.routes !== routes)))) return;
   if (first && first.readAt === readAt && first.bots === bots && held.get(registry)?.has(sourceId)) return;
@@ -200,7 +250,7 @@ export function rememberPoolHome(
   let map = held.get(registry);
   if (!map) held.set(registry, (map = new Map()));
   map.set(sourceId, {
-    rows: summarize.bots({ bots: profiles }), readAt, destination, clusterId: route.owner.clusterId,
+    rows, readAt, destination, clusterId: route.owner.clusterId,
     account: registry.get(persistence.accountAtom), source, target, sourceRoute, targetRoute,
     current: () => persistence.store.isCurrent(sourceLease) && persistence.store.isCurrent(targetLease),
   });

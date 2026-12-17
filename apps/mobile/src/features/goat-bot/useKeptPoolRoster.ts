@@ -12,7 +12,7 @@ import {
 import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { isComputerReadable, useComputerReadable, useComputerRefused } from "./useKeptPerComputer";
 import type { MobilePoolRoute } from "./mobilePoolOwner";
-import { rememberPoolHome } from "./poolHomeSummary";
+import { rememberPoolHome, settledBeforeIdentity } from "./poolHomeSummary";
 
 const none = Atom.make<string | null>(null);
 const zero = Atom.make(0);
@@ -24,21 +24,9 @@ type Entry = {
   homeCurrent: () => boolean;
 };
 const rosters = new WeakMap<AtomRegistry.AtomRegistry, Map<EnvironmentId, Entry>>();
-// A purge of either computer forgets the rows it proved. An answer settled before a purge, or
-// before its pairing was replaced, is never kept again; only a later answer is.
-const retired = new WeakMap<AtomRegistry.AtomRegistry, { all: number; ids: Map<EnvironmentId, number> }>();
-function retire(registry: AtomRegistry.AtomRegistry, id: EnvironmentId | null) {
-  let marks = retired.get(registry);
-  if (!marks) retired.set(registry, (marks = { all: -1, ids: new Map() }));
-  if (id === null) marks.all = Date.now();
-  else marks.ids.set(id, Date.now());
-}
-const retiredAt = (registry: AtomRegistry.AtomRegistry, ids: readonly EnvironmentId[]) => {
-  const marks = retired.get(registry);
-  return Math.max(marks?.all ?? -1, ...ids.map((id) => marks?.ids.get(id) ?? -1));
-};
+// A purge of either computer forgets the rows it proved. An answer settled before a purge or a
+// replaced pairing is never kept again (settledBeforeIdentity); only a later answer is.
 onKeptSummaryPurge((registry, purged) => {
-  retire(registry, purged);
   const map = rosters.get(registry);
   for (const [id, entry] of map ?? []) {
     if (purged === null || id === purged || entry.sourceId === purged) map!.delete(id);
@@ -75,7 +63,7 @@ export function useKeptPoolRoster(
   // oxlint-disable-next-line goat/react-effect-budget -- Retain a verified owner-qualified display across tab unmounts.
   useEffect(() => {
     if (!allowed || !route || id === null || sourceId === null || !rows || readAt === undefined ||
-      readAt <= retiredAt(registry, [id, sourceId]) || !homeCurrent() ||
+      settledBeforeIdentity(registry, [id, sourceId], readAt) || !homeCurrent() ||
       !isComputerReadable(registry, id, false, route?.owner) || registry.get(connectionRefusedAtom(sourceId)) ||
       registry.get(keptReadEpochAtom(id)) !== epoch || registry.get(keptReadEpochAtom(sourceId)) !== sourceEpoch ||
       (pairingAtom && registry.get(pairingAtom) !== pairing) ||
@@ -88,7 +76,6 @@ export function useKeptPoolRoster(
     // The same answer offered again under another pairing is not proof for it, now or later.
     const prior = map.get(id);
     if (prior?.expires === readAt + KEPT_SUMMARY_TTL && (prior.pairing !== pairing || prior.sourcePairing !== sourcePairing)) {
-      retire(registry, id);
       map.delete(id);
       return;
     }

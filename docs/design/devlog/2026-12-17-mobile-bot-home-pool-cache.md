@@ -88,6 +88,12 @@ reproduced by tests):
   purge or a replaced pairing retires the settled answer for both in-memory caches by time, so the
   same answer cannot repaint. Disk persistence of the Pool Home (one time-ordered state per computer
   with tombstones, from commit 92c1e7d2e0) moves to a follow-up PR with the open findings above.
+- Option B review (head ed3fc4b9a1: 0 P0 / 2 P1): an answer settled before a replaced pairing, or a
+  reply in flight across an account switch, could enter the in-memory caches. Fix: identity changes
+  (purges, account switches, replaced prepared pairings) are timestamped per computer independent of
+  held rows; both in-memory caches refuse answers settled at or before them; and mounted
+  owner-qualified roster reads are registered so an identity change refreshes them and an earlier
+  reply never lands. Same-instant answers are compared by their displayed rows.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -108,9 +114,10 @@ reproduced by tests):
   4e5268ee31 and pass on the next head (18 Pool Home tests in total). Option A moved both suites to
   the single-state format and added regressions for the round-4 findings (21 tests); 12 fail with the
   188bba9729 implementation, including the purge re-offer. Option B (memory only): 13 Pool Home tests;
-  11 fail with the a0d476596e implementation, 13 pass.
+  11 fail with the a0d476596e implementation, 13 pass. Two in-flight identity regressions added (15);
+  both fail on ed3fc4b9a1 and pass on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3355 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3357 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
@@ -119,6 +126,9 @@ reproduced by tests):
   simulator; marked READY_FOR_SIM_QA on the PR).
 
 ## Open Gaps
+
+0. During a drop with a null Pool route, Bot Home's custom pins fall back to the defaults because the
+   pin key reads the live destination (`BotsTabScreen.tsx`, outside this track's files).
 
 0. Pool Home cold start before the socket connects: disk persistence follow-up (design and open race
    findings recorded above, branch history 0b96735d05..92c1e7d2e0). Standalone Homes already restore

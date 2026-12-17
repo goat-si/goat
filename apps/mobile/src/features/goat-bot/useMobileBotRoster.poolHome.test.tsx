@@ -257,7 +257,7 @@ async function phone(disk: Map<string, string>) {
     uninstall();
     registry.dispose();
   };
-  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link });
+  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link, ownerQuery });
 }
 
 const homeRecords = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.startsWith("home"));
@@ -437,6 +437,26 @@ it("drops the roster when the Home leaves the Pool while Bot Home is not on scre
     await app.drop();
     await app.mount();
     expect(names(app.grid)).not.toContain("Echo");
+  } finally {
+    await app.close();
+  }
+});
+it.each([
+  ["the prepared pairing is replaced", (app: Awaited<ReturnType<typeof phone>>) => app.registry.set(app.pairing, "z")],
+  ["the account switches", (app: Awaited<ReturnType<typeof phone>>) => app.registry.set(app.accountAtom, "other")],
+])("restarts the Pool read and keeps no earlier reply when %s while it is in flight", async (_name, change) => {
+  const app = await phone(new Map());
+  try {
+    await app.connect();
+    const refresh = vi.spyOn(app.registry, "refresh");
+    const query = app.ownerQuery();
+    await act(async () => change(app));
+    await flush();
+    expect(refresh.mock.calls.some(([atom]) => atom === query)).toBe(true);
+    // A reply for the earlier identity cannot become the Home's kept rows.
+    await app.answer(full);
+    await app.drop();
+    expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();
   }

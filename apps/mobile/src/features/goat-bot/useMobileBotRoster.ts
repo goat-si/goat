@@ -20,7 +20,7 @@ import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
 import { isComputerReadable, useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 import { useKeptPoolRoster } from "./useKeptPoolRoster";
-import { usePoolHomeRows } from "./poolHomeSummary";
+import { useOwnerQualifiedRead, usePoolHomeRows } from "./poolHomeSummary";
 import { useReconnectGrace } from "../../state/reconnect-grace";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -84,6 +84,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     [environmentId, enabled, supportsMembers, owner],
   );
   const profiles = useEnvironmentQuery(list);
+  useOwnerQualifiedRead(owner ? list : null);
   // A secondary forwards cards, but the Hub roster comes from a one-shot list_bots read.
   // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
   const active = useAppActive();
