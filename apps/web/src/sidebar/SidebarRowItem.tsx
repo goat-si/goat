@@ -36,6 +36,7 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
       isActive={row.isActive} dragging={hoverDragging} onPrewarm={client ? () => prewarmRowThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
       <SortableThreadRow {...row} wokeAt={wokeAt}
+        latestRunOutcome={hoverCard.latestRunOutcome ?? null}
         persistence={hoverCard.kind !== "bot" && !hoverCard.fenced && persistenceEnabled(hoverCard.engine.modelSelection)
           ? hoverCard.persistencePausedRunId ? "paused" : "on" : null} />
     </SidebarThreadHoverPreview>

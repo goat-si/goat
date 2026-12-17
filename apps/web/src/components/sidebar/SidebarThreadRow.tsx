@@ -420,6 +420,8 @@ type SidebarThreadRowProps = {
   sweepAction: SidebarSweepAction | null;
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
+  /** Explicit host run outcome when available (cardShell folds non-empty excerpts on idle rows to "completed"). */
+  latestRunOutcome?: string | null | undefined;
   persistence?: "on" | "paused" | null;
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
@@ -605,6 +607,31 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
     isSelected,
   });
+  const isNeedsYou = status === "approval" || status === "input" || status === "request";
+  const isRunning = status === "working" || status === "waiting";
+  const isFailed = status === "failed" || status === "limited";
+  const hasCompletedOutcome =
+    props.latestRunOutcome != null
+      ? props.latestRunOutcome === "completed"
+      : thread.latestRun?.status === "completed";
+  const isCompletedDone =
+    status === "ready" &&
+    !isUnread &&
+    !isWoke &&
+    hasCompletedOutcome;
+  const rowStatus = isNeedsYou
+    ? "needs-you"
+    : isRunning
+      ? "running"
+      : isFailed
+        ? "failed"
+        : isWoke
+          ? "woke"
+          : isUnread
+            ? "unread"
+            : isCompletedDone
+              ? "done"
+              : undefined;
   const topStatus =
     status === "working"
       ? {
@@ -628,25 +655,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ? {
                 label: "Input",
                 icon: "input" as const,
-                className: "text-info-foreground",
+                className: "text-(--fg-primary)",
               }
             : status === "request"
               ? {
                   label: "Request",
                   icon: "request" as const,
-                  className: "text-guest-foreground",
+                  className: "text-(--fg-primary)",
                 }
               : status === "limited"
                 ? {
                     label: "Limited",
                     icon: "failed" as const,
-                    className: "text-warning-foreground",
+                    className: "text-muted-foreground",
                   }
                 : status === "failed"
                   ? {
                       label: "Failed",
                       icon: "failed" as const,
-                      className: "text-error-foreground",
+                      className: "text-muted-foreground",
                     }
                   : isWoke
                     ? {
@@ -654,14 +681,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         icon: "woke" as const,
                         className: "text-warning-foreground",
                       }
-                    : isUnread
-                      ? {
-                          label: "Done",
-                          icon: "done" as const,
-                          className: "text-success-foreground",
-                        }
-                      : null;
+                    : null;
   const isWokeStatus = topStatus?.icon === "woke";
+  const needsYouDot = isNeedsYou ? (
+    <span
+      aria-hidden
+      data-row-status-dot="needs-you"
+      className="size-1.5 shrink-0 rounded-full bg-(--signal-needs)"
+    />
+  ) : null;
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -846,15 +874,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const recedePartClassName = recedeByParts
     ? "opacity-(--sidebar-row-recede) transition-opacity motion-reduce:transition-none"
     : undefined;
+  const isRowSelected = isSelected || props.sweepAction !== null;
   const rowSurfaceClassName = cn(
-    "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+    "group/sidebar-row @container/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-lg text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     variantAction === "unsettle" &&
       !props.isActive &&
       "[&:not(:hover):not(:focus-within)_*]:text-secondary-label/70 redesign:[&:not(:hover):not(:focus-within)_*]:text-secondary-label",
     props.isActive
-      ? "bg-sidebar-row-active text-sidebar-foreground light:shadow-xs light:ring-1 light:ring-inset light:ring-sidebar-border/70 redesign:light:shadow-none"
-      : isSelected || props.sweepAction !== null
-        ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+      ? "bg-sidebar-row-active text-sidebar-foreground"
+      : isRowSelected
+        ? "bg-sidebar-row-selected text-sidebar-foreground"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
           : shouldRecede
@@ -869,7 +898,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isFileDragOver && "ring-1 ring-inset ring-primary/70",
     isFileDragOver && !props.isActive && !isSelected && "bg-sidebar-row-hover",
     props.sortable?.isDragging &&
-      "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
+      "bg-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
   const sortable = props.sortable;
   const sortableRootProps = sortable
@@ -907,7 +936,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: topStatus?.label ?? null,
+    statusLabel: topStatus?.label ?? (isUnread ? "Unread" : isCompletedDone ? "Done" : null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
   });
@@ -923,7 +952,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <span
       className={cn(
         "min-w-0 flex-1 text-start text-sm transition-opacity motion-reduce:transition-none",
-        shouldRecede ? "font-normal" : "font-medium",
+        isUnread ? "font-semibold" : shouldRecede ? "font-normal" : "font-medium",
         variant === "card"
           ? cn(
               "truncate",
@@ -1068,6 +1097,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 tabIndex={0}
                 data-sidebar-row={threadKey}
                 data-sidebar-parent={props.navigationParent}
+                data-row-status={rowStatus}
+                data-row-selected={isRowSelected ? "true" : undefined}
                 aria-label={accessibility.label}
                 aria-description={persistenceLabel}
                 aria-current={accessibility.current}
@@ -1107,6 +1138,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ) : null}
             {/* Shelf rows are one line; the New design gives the title the room a PR number takes. */}
             {prBadge ? <span className="contents redesign:hidden">{prBadge}</span> : null}
+            {needsYouDot}
             {sortable?.isDragging ? (
               dragDestination
             ) : (
@@ -1144,7 +1176,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         }
                       />
                     </RowTooltip>
-                  ) : topStatus && topStatus.icon !== "done" && topStatus.icon !== "woke" ? (
+                  ) : topStatus && topStatus.icon !== "woke" ? (
                     // GOAT 2 (owner 2026-12-04): an icon-only status names itself on hover (v1 ThreadStatusLabel tooltip).
                     <RowTooltip popup={<TooltipPopup side="top">{topStatus.label}</TooltipPopup>}>
                     <TooltipTrigger
@@ -1211,7 +1243,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </TooltipTrigger>
                     </RowTooltip>
                   ) : (
-                    <span className="text-xs">
+                    <span className="inline-flex items-center gap-1 text-xs">
+                      {isCompletedDone ? (
+                        <CheckIcon
+                          aria-hidden
+                          data-row-status-icon="done"
+                          className="size-3 shrink-0 text-muted-foreground opacity-70"
+                        />
+                      ) : null}
                       <RelativeTimeLabel
                         timestamp={
                           variantAction === "unsettle"
@@ -1304,6 +1343,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               tabIndex={0}
               data-sidebar-row={threadKey}
               data-sidebar-parent={props.navigationParent}
+              data-row-status={rowStatus}
+              data-row-selected={isRowSelected ? "true" : undefined}
               aria-label={accessibility.label}
               aria-description={persistenceLabel}
               aria-current={accessibility.current}
@@ -1374,6 +1415,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   {checkoutThread.worktreePath ? (
                     <ThreadWorktreeIndicator thread={checkoutThread} projectName={props.projectDisplayName} />
                   ) : null}
+                  {needsYouDot}
                   <span
                     className={cn(
                       isWokeStatus
@@ -1465,8 +1507,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                             <ShieldQuestionIcon aria-hidden className="size-3.5 shrink-0" />
                           ) : topStatus.icon === "failed" ? (
                             <CircleAlertIcon aria-hidden className="size-3.5 shrink-0" />
-                          ) : topStatus.icon === "done" ? (
-                            <span aria-hidden className="size-2 shrink-0 rounded-full bg-info" />
                           ) : (
                             <CircleDashedIcon aria-hidden className="size-3.5 shrink-0" />
                           )}
@@ -1485,6 +1525,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         </TooltipTrigger>
                         </RowTooltip>
                       )
+                    ) : isCompletedDone ? (
+                      <CheckIcon
+                        aria-hidden
+                        data-row-status-icon="done"
+                        className="size-3 shrink-0 text-muted-foreground opacity-70"
+                      />
                     ) : null}
                   </span>
                   {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
@@ -1753,7 +1799,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                 props.onContextMenu(threadRef, { x: event.clientX, y: event.clientY });
               }}
               className={cn(
-                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-1 text-left text-sm outline-none",
+                "group/sidebar-row group/v2-row @container/sidebar-row flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1 text-left text-sm outline-none",
                 props.isHighlighted || props.isRouteActive
                   ? "bg-sidebar-row-active text-sidebar-foreground"
                   : "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",

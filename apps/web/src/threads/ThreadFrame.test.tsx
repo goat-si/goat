@@ -53,4 +53,56 @@ describe("ThreadFrame window controls", () => {
     expect(toggleTerminal).toHaveBeenCalledTimes(2);
     expect(togglePanel).toHaveBeenCalledTimes(1);
   });
+
+  it("matches the bottom-left 14px wedge to --surface-sidebar only while the inline sidebar is open", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    unmount = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const renderWith = (sidebarWidth: number, sidebarOverlay = false) => {
+      act(() => {
+        root.render(
+          <ThreadFrame
+            rail={null}
+            main={null}
+            header={null}
+            lights={null}
+            sidebar={null}
+            toggle={null}
+            stamp={null}
+            bottom={{}}
+            panel={{}}
+            sidebarWidth={sidebarWidth}
+            sidebarOverlay={sidebarOverlay}
+          />,
+        );
+      });
+    };
+
+    // Inline sidebar open: paints bottom-left wedge with --surface-sidebar and uses --well-radius / --well-rim-top.
+    renderWith(236, false);
+    const chatCol = container.querySelector<HTMLDivElement>("[data-chat-column]")!;
+    const well = container.querySelector<HTMLDivElement>("[data-main-well]")!;
+    expect(chatCol.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(chatCol.style.backgroundImage).toBe("linear-gradient(var(--surface-sidebar), var(--surface-sidebar))");
+    expect(chatCol.style.backgroundPosition).toBe("left bottom");
+    expect(well.style.borderTopLeftRadius).toBe("var(--well-radius)");
+    expect(well.style.borderBottomLeftRadius).toBe("var(--well-radius)");
+    expect(well.style.borderTopColor).toBe("var(--well-rim-top)");
+    expect(well.style.borderLeftColor).toBe("var(--well-rim)");
+
+    // Collapsed sidebar: wedge returns to --surface-shell (no sidebar gradient patch).
+    renderWith(0, false);
+    expect(chatCol.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(chatCol.style.backgroundImage).toBe("");
+
+    // Overlay sidebar (< 768px): main well sits beside the rail, so wedge stays --surface-shell.
+    renderWith(236, true);
+    expect(chatCol.style.backgroundColor).toBe("var(--surface-shell)");
+    expect(chatCol.style.backgroundImage).toBe("");
+  });
 });
