@@ -94,10 +94,7 @@ export interface MobileAccountRoomBridge {
   ): { remove(): void };
   onAccountRoomState(roomId: string, cb: (ev: { roomId: string; state: string }) => void): { remove(): void };
   onAccountRoomError(roomId: string, cb: (ev: { roomId: string; message: string }) => void): { remove(): void };
-  /**
-   * The room's backend room was released (its Rust activation retired) and the session should start it again; sent once
-   * per release, only while the app is active. Absent on a bridge whose rooms never end on their own.
-   */
+  /** The routed bridge released the room's backend (L2-A-wire): start it again. Sent once, while the app is active. */
   onAccountRoomEnded?(roomId: string, cb: (ev: { roomId: string }) => void): { remove(): void };
   requestAccountPhoneAdmit?(options: {
     noiseKey: string;
@@ -610,16 +607,11 @@ export function createMobileCloudSessionController(deps?: {
         });
       }),
     );
-    if (bridge.onAccountRoomEnded) {
-      roomSubs.push(
-        bridge.onAccountRoomEnded(roomId, (ev) => {
-          if (myGen !== sessionGen || ev.roomId !== activeRoomId) return;
-          // The routed bridge released this room's backend (pairing group, L2-A-wire): start again on the fenced path,
-          // which rereads the keychain, stops this handle and subscribes under a fresh ticket.
-          void startAccountRoomIfProvisioned().catch(() => undefined);
-        }),
-      );
-    }
+    // The fenced start rereads the keychain, stops this handle and subscribes under a fresh pairing ticket.
+    const ended = bridge.onAccountRoomEnded?.(roomId, (ev) => {
+      if (myGen === sessionGen && ev.roomId === activeRoomId) void startAccountRoomIfProvisioned().catch(() => undefined);
+    });
+    if (ended) roomSubs.push(ended);
 
     if (typeof AppState?.addEventListener === "function") {
       appStateSub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
