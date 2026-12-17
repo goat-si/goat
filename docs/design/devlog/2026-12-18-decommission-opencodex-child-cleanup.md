@@ -135,3 +135,49 @@ reason token reduction.
 `-p goat2-host --test pen_links_two_hosts fleet_decommission`; clippy `-D warnings` on those crates and
 goat2-host-control-runtime; `cargo fmt --all --check`; `node scripts/check-ratchets.ts`;
 `node scripts/check-discipline.ts origin/goat2 HEAD`; `git diff --check`.
+
+## Plan review r1 (Astra 6.3 high, REVISE: 4 P1, 2 P2) and dispositions
+
+These replace the matching parts of the design above.
+
+1. P1 revoke proof. A device id alias or a link id the machine reports proves nothing about which Home link is GOAT's
+   (OpenCodex allows any instance id and replaces generations). As GOAT 1 did for its cloud machines
+   (`apps/server/src/hub/HubProvisionedLinks.ts`: "Only a link recorded here is ever revoked"), the Home keeps a ledger
+   of the ephemeral links GOAT itself issued: `<dataDir>/opencodex-home-links.json`
+   (`goat2-host-service::service::opencodex_home_links`), one entry per issued link `{deviceId, penNodeId, linkId,
+   instanceId, generation, issuedAtMs}`, written by the Home-side attach right after `ocx link issue --ephemeral`
+   answered (the sender, next PR; an issue whose answer was lost records nothing and is never revoked by GOAT; its lease
+   expires). The decommission revokes only ledger entries of the pinned machine (the record's device id, and its Pen node
+   when both are known): the Home's current row with that link id must still be a lease with the same instance id and
+   generation; then plain `ocx link revoke`, and the entry is dropped once revoked. A row that is gone drops the entry
+   (`gone`); a row that changed is left in place (`conflict`, entry kept); an unreadable Home, no OpenCodex or a failed
+   revoke keeps the entry for a retry. The link id the machine reports is used only to detach that same machine. Until
+   the sender lands nothing is recorded, so the Home step reports `none`.
+2. P1 reason tokens. A peer refusal reason is kept only when it is one of the known `opencodex_child_link` refusals
+   (`Refusal::reason` values, `not_allowed`, `not_pen_member`) mapped to a static string; anything else is `other`.
+3. P1 how `ocx` runs. The Home's `ocx` is found by the fleet runtime probe (its local `sh` command now scrubs the host
+   runtime environment, `scrub_host_runtime_env`) and then run directly with an argv (`ocx link status --json`,
+   `ocx link revoke --link-id <id> --json`) through `runtime_install_windows::native_command` (null stdin, no console
+   window), PATH from the probe, the host runtime environment scrubbed, kill on drop, bounded. This also works on Windows.
+   Budgets are separate so a slow Child never eats the Home's time: Child 90 s (status and detach together), Home 60 s
+   (probe, status and every revoke), each step bounded by what is left of its budget.
+4. P1 scope and disclosure. The cleanup runs only when the plan retires the machine: `uninstall || leaveMesh ||
+   forgetAcrossFleet`, at the first enabled stage of `uninstall_wipe`, `pen_leave`, `fleet_forget` (a caches-only or
+   power-off-only plan keeps the link). `MachineDecommissionRecord` gets `opencodexCleanup` (optional bool, default
+   false, set by `new_record` when the plan retires the machine): a record written before this change loads without it
+   and never runs the cleanup. The dry run shows it, and the preview of that stage carries
+   `data.opencodex = {"detachChildLink": true, "recordedHomeLinks": <n>}`. The person's approval text for
+   `machine.decommission` says that a retiring plan detaches the machine's OpenCodex Child link and revokes this hub's
+   recorded Home links to it (the approval scope string is unchanged).
+5. P2 status before restore. The Child serves `status` only after its one-time restore (`restore_once`, as attach and
+   detach already do; bounded by `ocx-child connect status`), so a restarted Child reports its recorded link instead of
+   `detached`. Owned `failed`/`uncertain` links are detached too, and a detach counts only when it answers `detached`.
+6. P2 tests. The cleanup orchestration is a function over an effects trait (`goat2-host-ports`), unit tested with paused
+   time and pending effects (Child hangs, Home hangs, both). Two-host tests add: leave-only plan where the machine vanishes
+   when the cleanup starts (real Pen path, `remote_online = false`) and the decommission still completes (the hub revokes
+   it from Pen), drain of an offline machine still failing as before, retry after a failed stage (revoked entry not
+   revoked twice), abort before the stage (no cleanup), a pre-change record (no cleanup), caches-only plan (no cleanup),
+   forget-only plan (cleanup at `fleet_forget`), hostile reasons (`ocx_data_` + 40 `a`) kept out of answers, records
+   and traces. host-service: ledger unit tests and the live `ocx` calls against a fake `ocx` (argv, null stdin, scrubbed
+   environment, scratch home). Also run `fleet_forget_6212_removes_learner_and_keeps_voter` (control-runtime).
+
