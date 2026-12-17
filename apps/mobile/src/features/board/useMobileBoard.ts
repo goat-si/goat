@@ -22,7 +22,7 @@ export interface MobileBoardController {
   readonly state: MobileBoardState;
   readonly retry: () => void;
   readonly markRead: (seq: number) => void;
-  /** A retry of the same payload passes its first clientRequestId, so the host answers it with the first post. */
+  /** Explicit ids belong to the caller. Otherwise the board retains an id per recipient list until success or edit. */
   readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean; readonly clientRequestId?: string }) => Promise<MobileBoardWriteResult>;
   readonly updatePlan: (input: { readonly expectedRevision: number; readonly goal?: { readonly title: string; readonly line: string }; readonly outcomes: ReadonlyArray<{ readonly id: string; readonly text: string }> }) => Promise<MobileBoardWriteResult>;
 }
@@ -118,7 +118,16 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
   let cleanup: (() => void) | undefined;
   let refs = 0;
   const listeners = new Set<() => void>();
-  const setState = (next: MobileBoardState) => { state = next; for (const listener of listeners) listener(); };
+  const attemptsByRecipient = new Map<string, { payload: string; id: string }>();
+  let postEpoch: string | undefined;
+  const setState = (next: MobileBoardState) => {
+    if (next.status === "ready" && postEpoch !== next.patch.summary.epoch) {
+      if (postEpoch !== undefined) attemptsByRecipient.clear();
+      postEpoch = next.patch.summary.epoch;
+    }
+    state = next;
+    for (const listener of listeners) listener();
+  };
   const start = () => {
     cleanup?.(); cleanup = undefined;
     if (!supported || !core) { setState({ status: "off" }); return; }
@@ -184,6 +193,20 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
   const write = (value: BoardWsAction): Promise<MobileBoardWriteResult> => supported
     ? runBoardWrite(client, value)
     : Promise.resolve({ ok: false, code: "unavailable", message: "Board is unavailable." });
+  const post: MobileBoardController["post"] = async ({ to, clientRequestId, ...value }) => {
+    const input = { ...value, ...(to ? { to: [...to] } : {}), boardId };
+    if (clientRequestId !== undefined) return write({ action: "post", input: { ...input, clientRequestId } });
+
+    const recipient = JSON.stringify(to ?? []);
+    const payload = JSON.stringify([value.kind, value.text, value.replyTo, value.urgent]);
+    const previous = attemptsByRecipient.get(recipient);
+    const attempt = previous?.payload === payload ? previous : { payload, id: Crypto.randomUUID() };
+    attemptsByRecipient.set(recipient, attempt);
+    const result = await write({ action: "post", input: { ...input, clientRequestId: attempt.id } });
+    // A delayed acknowledgement must not retire a newer message to the same recipient.
+    if (result.ok && attemptsByRecipient.get(recipient) === attempt) attemptsByRecipient.delete(recipient);
+    return result;
+  };
   const board = {
     getState: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -203,7 +226,7 @@ function createSharedBoard(environmentId: EnvironmentId, boardId: string) {
     },
     retry,
     markRead: (seq: number) => { const current = attached; if (!current) return; const result = current.core.markRead(current.scope, seq); if (!result.ok) { retry(); return; } if (result.value) { const patch = current.core.drain(current.scope, 0); if (patch.ok && patch.value?.full) setState({ status: "ready", patch: patch.value }); else retry(); } },
-    post: ({ to, clientRequestId, ...value }: Parameters<MobileBoardController["post"]>[0]) => write({ action: "post", input: { ...value, ...(to ? { to: [...to] } : {}), boardId, clientRequestId: clientRequestId ?? Crypto.randomUUID() } }),
+    post,
     updatePlan: (value: Parameters<MobileBoardController["updatePlan"]>[0]) => write({ action: "plan_update", input: { ...value, outcomes: [...value.outcomes], boardId } }),
   };
   return board;

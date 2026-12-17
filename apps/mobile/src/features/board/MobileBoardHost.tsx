@@ -49,6 +49,8 @@ export function MobileBoardHost({
   const active = patch?.summary.activeCount ?? 0;
   const key = scopedThreadKey(environmentId, threadId);
   const boardId = controller.boardId;
+  // Recreating a board can reuse both its thread id and member ids.
+  const steerKey = JSON.stringify([environmentId, boardId, patch?.summary.epoch]);
   // oxlint-disable-next-line goat/react-effect-budget -- The header menu, the composer and the feed read this entry outside the board subtree.
   useEffect(
     () => (available ? publishBoardEntry(key, { boardId, needsYou, active, open: openSheet }) : undefined),
@@ -103,6 +105,7 @@ export function MobileBoardHost({
             footer={
               <>
                 <MobileBoardSteer
+                  key={steerKey}
                   titles={Object.fromEntries(
                     shells
                       .filter((shell) => shell.environmentId === environmentId)
@@ -111,11 +114,11 @@ export function MobileBoardHost({
                   members={patch.members}
                   controller={controller}
                   disabled={boardReadOnly(patch.summary) || !canOperateThread}
-                  state={steer[key] ?? EMPTY_BOARD_STEER}
+                  state={steer[steerKey] ?? EMPTY_BOARD_STEER}
                   update={(change) =>
                     setSteer((current) => ({
                       ...current,
-                      [key]: change(current[key] ?? EMPTY_BOARD_STEER),
+                      [steerKey]: change(current[steerKey] ?? EMPTY_BOARD_STEER),
                     }))
                   }
                 />

@@ -20,7 +20,7 @@ import { useMobileBoard, useMobileBoardPeek, type MobileBoardController } from "
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const environmentId = EnvironmentId.make("env");
 const threadId = ThreadId.make("owner");
-const patch = { full: true, summary: { highWaterSeq: 1 }, events: [{ eventId: "native" }] };
+const patch = { full: true, summary: { highWaterSeq: 1, epoch: "e" }, events: [{ eventId: "native" }] };
 const summary = { boardId: "brd_owner" };
 
 beforeEach(() => {
@@ -195,6 +195,23 @@ describe("useMobileBoard", () => {
     await post({ kind: "answer", text: "second" });
     result.unmount();
     expect(ids).toEqual(["id-1", "id-2", "id-2"]);
+  });
+
+  it("retains implicit ids across a resubscribe but not a replacement board", async () => {
+    let serial = 0;
+    randomUUID.mockImplementation(() => `id-${++serial}`);
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }];
+    const result = await mount();
+    const message = { kind: "answer", text: "go" } as const;
+    await result.board().post(message);
+    await act(async () => result.board().retry());
+    await result.board().post(message);
+    f.drain.mockReturnValue({ ok: true, value: { ...patch, summary: { ...patch.summary, epoch: "replacement" } } });
+    await act(async () => result.board().retry());
+    await result.board().post(message);
+    result.unmount();
+    const posts = f.actions.filter((item) => (item as { action: string }).action === "post") as Array<{ input: { clientRequestId: string } }>;
+    expect(posts.map(item => item.input.clientRequestId)).toEqual(["id-1", "id-1", "id-2"]);
   });
 
   it("posts with the caller's clientRequestId so a retry repeats the same post", async () => {

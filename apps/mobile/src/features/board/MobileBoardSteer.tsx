@@ -18,6 +18,20 @@ import {
   type BoardSteerState,
 } from "./boardSteerDraft";
 
+// A clear and retype is a new draft even if its text matches the in-flight message.
+type SteerState = BoardSteerState & { readonly editedWhileSending?: boolean };
+
+function editDraft(state: SteerState, memberId: string, value: string): SteerState {
+  if (state.drafts[memberId] === value) return state;
+  const failed = { ...state.failed };
+  delete failed[memberId];
+  return {
+    ...editSteerDraft(state, memberId, value),
+    failed,
+    editedWhileSending: state.editedWhileSending || state.pending?.memberId === memberId,
+  };
+}
+
 export function MobileBoardSteer({
   members,
   controller,
@@ -30,8 +44,8 @@ export function MobileBoardSteer({
   readonly controller: MobileBoardController;
   readonly disabled: boolean;
   /** Kept by the host per board, so it outlives the sheet and late answers still reach it. */
-  readonly state: BoardSteerState;
-  readonly update: (change: (state: BoardSteerState) => BoardSteerState) => void;
+  readonly state: SteerState;
+  readonly update: (change: (state: SteerState) => SteerState) => void;
   readonly titles?: Readonly<Record<string, string>>;
 }) {
   const gt = useSafeGT();
@@ -69,7 +83,11 @@ export function MobileBoardSteer({
       )
       .then((ok) => {
         sendingRef.current = false;
-        update((current) => finishSteerSend(current, attempt, ok));
+        update((current) =>
+          current.editedWhileSending
+            ? { ...current, pending: null, editedWhileSending: false }
+            : finishSteerSend(current, attempt, ok),
+        );
       });
   };
   return (
@@ -86,7 +104,15 @@ export function MobileBoardSteer({
             }
             accessibilityRole="button"
             accessibilityState={{ selected: selectedId === member.memberId }}
-            onPress={() => update((current) => pickSteerTarget(current, member.memberId, activeIds))}
+            onPress={() => update((current) => {
+              // The explicit replacement choice only applies to unsent drafts. An attempted
+              // post may already have reached its original recipient.
+              const from = current.target;
+              if (from !== null && (current.pending?.memberId === from || current.failed[from])) {
+                return { ...current, target: member.memberId };
+              }
+              return pickSteerTarget(current, member.memberId, activeIds);
+            })}
           >
             <Text className="text-foreground">
               {memberDisplay(member.memberId, titles?.[member.threadKey])}
@@ -103,10 +129,11 @@ export function MobileBoardSteer({
       ) : null}
       <View className="flex-row items-center gap-2">
         <TextInput
+          key={recipient.kind === "none" ? null : recipient.memberId}
           editable={!disabled && recipient.kind !== "none"}
           value={draft}
           onChangeText={(value) => {
-            if (recipient.kind !== "none") update((current) => editSteerDraft(current, recipient.memberId, value));
+            if (recipient.kind !== "none") update((current) => editDraft(current, recipient.memberId, value));
           }}
           placeholder={gt("What should change?")}
           placeholderTextColor={placeholderStyle.color}
