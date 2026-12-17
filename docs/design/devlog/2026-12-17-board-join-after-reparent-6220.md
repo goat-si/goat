@@ -30,13 +30,14 @@ the `board.post` guide says what wakes a `board_only` owner.
 - `not_found` from MCP `board.*` says how a board comes to exist (`errors::explain_not_found`).
 - Messaging rule with board tools: "`thread.send` for a busy child or off-board threads." The
   orchestration section had 18 B left under its 2,000 B ceiling (`instructions_tests.rs` tier1 test), so
-  the mode scope stays with `thread.send` itself; `prompt_budget.json` refreshed (+36 B per profile).
+  the mode scope stays with `thread.send` itself; `prompt_budget.json` refreshed (+13 B on the four
+  profiles that list the board tools; `minimal` unchanged).
 - Invite without a sidebar move (issue request 2) is out of scope: it needs a new public MCP
   primitive; left as a follow-up in the PR.
 - Review round 1 (Astra 6.3, P1): `board.join` now takes the same Hub write admission
   (`begin_board_write`) as `board.post`, because a join can create a bot's board and writes a
   membership; a frozen Hub answers `board_frozen` (retryable) and creates nothing. The P2s made the
-  `board.post` guide exact (the `escalation_only` creator exception; only the owner broadcasts) and
+  `board.post` guide exact (the `escalation_only` creator exception; members cannot broadcast) and
   scoped the join creation promise to the owner's host (a join forwarded from another machine does not
   create the board).
 
@@ -46,13 +47,15 @@ the `board.post` guide says what wakes a `board_only` owner.
 | lane branch | Board lane 8 | #6220 | `3f8ee3596e` red tests, `c46bdd47d2` fix (2026-12-17) |
 
 ## Verification Proofs
-- Red on the base code (tests at `3f8ee3596e`): `cargo test -p goat2-host --test board_mcp` ->
-  join answered `not_found` "no such board"; `cargo test -p goat2-host-core --lib messaging_rule_keeps` ->
-  failed on "only steers a busy child".
+- Red on the base code (tests at `3f8ee3596e`, fix not applied):
+  `cargo test -p goat2-host --test board_mcp -- a_thread_moved_under` failed first on the pre-join
+  `board.read` hint (message was only "no such board"). A scratch copy of that test without the hint
+  assertion (never committed) then failed at the join itself: `board.join` answered `not_found`
+  "no such board". `cargo test -p goat2-host-core --lib messaging_rule_keeps` failed on "only steers a
+  busy child".
 - Red before the round 1 guard: `hub_freeze_refuses_a_join_that_would_create_a_bot_board` -> the join
   succeeded on a frozen Hub (membership in the main bot's new board); green after the guard.
 - Green and gate results: see the PR description for the exact head.
 
 ## Open Gaps
 - Invite or approval flow for an independent thread without a sidebar move (issue request 2).
-
