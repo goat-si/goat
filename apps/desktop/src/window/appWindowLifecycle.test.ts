@@ -212,4 +212,24 @@ describe("app window lifecycle (#5630)", () => {
       { color: "#01000000", height: 40, symbolColor: "#1f2937" },
     ]);
   });
+
+  it("skips repainting solid backgroundColor when shouldSyncBackgroundColor returns false (active macOS vibrancy)", () => {
+    const bg: string[] = [];
+    const win = Object.assign(new FakeWindow(), {
+      setBackgroundColor: (color: string) => bg.push(color),
+    });
+    let translucent = true;
+    attach(win, {
+      platform: "darwin",
+      syncButtonsOnLoad: false,
+      shouldSyncBackgroundColor: () => !translucent,
+    });
+
+    win.emit("did-change-theme-color", {}, "#0b0b0d");
+    assert.deepEqual(bg, []);
+
+    translucent = false;
+    win.emit("did-change-theme-color", {}, "#0b0b0d");
+    assert.deepEqual(bg, ["#0b0b0d"]);
+  });
 });

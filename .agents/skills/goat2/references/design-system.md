@@ -1,71 +1,83 @@
 # Design system and UI invariants
 
-Canonical specification: root [DESIGN.md](../../../../DESIGN.md), plus [MOTION.md](../../../../docs/MOTION.md) and
-[DECISIONS.md](../../../../docs/DECISIONS.md). This module is the operational checklist; where it and `DESIGN.md`
-differ, `DESIGN.md` wins.
+Canonical specification: root [DESIGN.md](../../../../DESIGN.md), [MOTION.md](../../../../docs/MOTION.md), and
+[DECISIONS.md](../../../../docs/DECISIONS.md). This module is the operational checklist for **GOAT 2 Recessed Precision**;
+where it differs from `DESIGN.md` or `docs/MOTION.md`, those canonical documents win.
 
-Read `DESIGN.md` before creating, changing or reviewing anything under `apps/web/`, `apps/desktop/`, `apps/mobile/`,
-`packages/provider-icons/`, `packages/bot-face/` or `crates/goat2-host-assets/` (Inline Visualize). New surfaces
-derive from the specification; never invent local colors, radii, layouts or interaction patterns.
+Read `DESIGN.md` and `docs/MOTION.md` before creating, changing, or reviewing anything under `apps/web/`,
+`apps/desktop/`, `apps/mobile/`, `packages/provider-icons/`, `packages/bot-face/`, `packages/goat2-client/`,
+`packages/shared/`, or `crates/goat2-host-assets/` (Inline Visualize). New surfaces derive deterministically from the
+specification; never invent local colors, radii, layouts, or interaction patterns.
+
+## Ten Design Invariants (`INV-01..INV-10`)
+
+| ID | Invariant | Binding Rule |
+|---|---|---|
+| **INV-01** | Neutral Chrome (`FE-COLOR-RESTRAINT-01`) | Clickable controls stay achromatic (`--fg-primary` / `--fg-on-primary`); color only in data, focus, links, bot/provider marks, and live signals (`--signal-needs`, `--signal-danger`, telemetry `--signal-success`/`--signal-warning`). |
+| **INV-02** | Zero Side Accent Stripes (`FE-SIDE-ACCENT-01`) | Forbid `border-s-2` / `border-l-2` single-side colored bars everywhere (selected rows, callouts, diff comments, blockquotes, Inline Visualize). |
+| **INV-03** | Zero Nested Pill Borders (`FE-PILL-NEST-01`) | Chips inside rounded containers (composer, cards, rows) use flat borderless rest state and tonal `:hover` fill only. |
+| **INV-04** | Flush-Dock Shell & Double `14px` BL Curve | `0px` outer margin, 3-step Rail -> Sidebar -> Canvas tonal stepping, left-only `14px` arcs with matched bottom-left wedge fill (`[data-chat-column]`), zero bottom merge-fade overlay. |
+| **INV-05** | Concentric Radii (`inner = outer - padding`) | Menus `12/8px` (`6px` compact), `⌘K` `16/10px`, composer `14/10px`, `Terminals` recessed tray `14 - 6 = 8px` (zero horizontal `border-top` cut line), mobile `24pt` (iOS) / `28dp` (Android). |
+| **INV-06** | 100% Opaque Default Overlays | Menus, popovers, dialogs, toasts, and desktop windows stay 100% opaque by default (`--surface-popover`: `#FFFFFF` / `#363940`, `backdrop-filter: none`). Liquid Glass and Electron native macOS vibrancy / Windows Mica are strictly opt-in with zero stacked blur and `#0B0B0D`/`#F1F2F4` solid fallback. |
+| **INV-07** | Bilingual Typography & `12px` Hard Floor | Korean sans stack (`"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic"`), Korean emphasis `>= 600`, weights `400/500/600` only, zero text below `12px` anywhere on desktop, mobile, or Inline Visualize. |
+| **INV-08** | Clean 4-State Separation | `Needs you` (filled dot/accent) != `Running` (neutral 1Hz ring) != `Unread` (weight `600`) != `Done` (calm neutral check); failed/done threads never use red/green status dots. |
+| **INV-09** | Work-Log 6-Kind Micro-Glyphs | Dedicated `14px` / `1.5px` stroke 6-kind set (zero `⌘`, zero `11.5px` horned mark, zero anatomical brain), with `3px` mid-dot deduplication on consecutive same-kind rows. |
+| **INV-10** | Zero-Regression Performance Gate | Default blur `0`, `box-shadow` transitions `0`, global `will-change` `0`, `<= 1` moving bot face per runtime screen, mobile bot faces use Native `Animated` (`0` Reanimated infinite loops), full `prefers-reduced-motion` + `html[data-reduced-motion="true"]` stillness. |
+
+## Verified Six Palettes & Token Discipline (`DESIGN.md` §2.1–§2.2)
+
+Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`, `--composer-float`, `--well-radius`,
+`--well-rim-top`, `--hairline-width`). Zero raw hex, rgb, or arbitrary pixel literals in view code.
+
+- **Shared Neutral Chrome & Surfaces (`FE-COLOR-RESTRAINT-01`):**
+  - **Light:** Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Main Well `#FBFCFD`, Code Well `#F5F6F8`, Row Hover `#EAECF0`, Row Active `#FFFFFF`, Row Selected `#E0E4EB`, Opaque Overlay `#FFFFFF`; Ink Primary `#15171B`, Muted `#363E49`, Faint `#555E6B`; Danger `#B51D2B`, Success `#0F6D43`, Warning `#9A4708`.
+  - **Dark:** Shell `#0B0B0D` -> Sidebar `#101013` -> Main Well `#16171A`, Code Well `#101114`, Row Hover `#1C1E23`, Row Active `#2C3038`, Row Selected `#23262D`, Opaque Overlay `#363940`; Ink Primary `#F1F2F5`, Muted `#BCC2CF`, Faint `#9BA3B3` (`4.56:1` on `#363940` — zero extra opacity); Danger `#FF7B86`, Success `#6EE7B7`, Warning `#FCD34D`.
+- **Optical `0.5px` Retina Hairlines:** Declare `--hairline-width: 1px` default and `@media (resolution >= 1.5x) { --hairline-width: 0.5px; }` (`--border-subtle` `rgb(21 23 27 / 0.11)` Light / `rgb(255 255 255 / 0.11)` Dark).
+
+| Palette | Light `canvas` | Light `surface` | Light `surfaceRaised` | Light `accent` | Dark `canvas` | Dark `surface` | Dark `surfaceRaised` | Dark `accent` |
+|---|---|---|---|---|---|---|---|---|
+| **Stock (Default)** | `#FBFCFD` | `#EFF1F5` | `#FDFDFE` | `#115EA6` | `#16171A` | `#24262C` | `#2B2E35` | `#83C1FF` |
+| **GOAT Chat** | `#FDFBFC` | `#F3EEF2` | `#FEFCFD` | `#9E315C` | `#19161A` | `#28242C` | `#302B34` | `#F3A1C5` |
+| **Grove** | `#F9FCFA` | `#ECF2EE` | `#FCFEFD` | `#126847` | `#141916` | `#222924` | `#29322C` | `#80D6A1` |
+| **Ocean** | `#F9FBFE` | `#ECF1F6` | `#FCFDFD` | `#105E9C` | `#14181D` | `#222831` | `#29303B` | `#84C5FF` |
+| **Ember** | `#FDFBF9` | `#F4EFEB` | `#FEFDFC` | `#99421C` | `#1B1614` | `#2B2521` | `#342D28` | `#F8B08A` |
+| **Iris** | `#FBFAFE` | `#F0EEF7` | `#FDFCFF` | `#6242A6` | `#18161E` | `#272431` | `#302C3A` | `#C1AFFF` |
 
 ## Pre-edit checklist
 
 1. **Preserve existing UX and control order.** Never reorder topbar chips (right 4-chip cluster), the `44px` rail,
-   sidebar controls, composer footer controls or keyboard shortcuts unless explicitly asked. Keep `origin/goat2`
+   sidebar controls, composer footer controls, or keyboard shortcuts unless explicitly asked. Keep `origin/goat2`
    behavior and host calls intact.
-2. **Tokens, not literals.** Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`,
-   `--composer-float`, `--well-radius`, `--well-rim-top`, `--hairline-width`). Zero raw hex, rgb or arbitrary pixel literals in view code.
-3. **Recessed Precision Light and Dark (`DESIGN.md` §2.1–§2.2).**
-   - Light: Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Main Well `#FBFCFD`, Code Well `#F5F6F8`, Surface `#EFF1F5`, Composer `#FDFDFE`, 100% Opaque Overlay `#FFFFFF`.
-   - Dark: Shell `#0B0B0D` -> Sidebar `#101013` -> Main Well `#16171A`, Recessed Code Well `#101114`, Surface `#24262C`, Composer `#2B2E35` + `--composer-float`, 100% Opaque Overlay `#363940` (Liquid Glass opt-in only).
-4. **Pane geometry and depth budget.**
-   - Sidebar and Main Well both dock flush (`0px` outer margin) with left-only `14px` arcs (`border-top-left-radius: var(--well-radius, 14px);
-     border-bottom-left-radius: var(--well-radius, 14px); border-top: 1px solid var(--well-rim-top); border-left: 1px solid var(--well-rim);`),
-     never `border-bottom` or `border-right`, zero bottom merge-fade overlay, and a concentric `14 - 6 = 8px` `Terminals` tray.
-   - Active keycaps and the single-layer `14px` composer use a uniform 4-side `1px` border plus one interior
-     `inset 0 1px 0 var(--bevel-highlight)` (`KEYCAP-DEPTH-01`); never stack two inset shadows. Agent prose, tool
-     logs, resting rows, inner composer chips and topbar icons stay flat and borderless.
-5. **Monochrome ink primaries (`FE-COLOR-RESTRAINT-01`).** Primary CTAs, send buttons, active tabs/rows and Inline
-   Visualize controls are monochrome ink. Color only for Needs-you/Unread (`--signal-needs`: `#115EA6` / `#83C1FF`), Needs
-   sign-in/repair/destructive (`--signal-danger`: `#B51D2B` / `#FF7B86`), focus rings and links, `@goat2/bot-face`,
-   `@goat2/provider-icons`, syntax/diff/chart series, and Fleet machine health (`--signal-success` / `--signal-warning`). Failed and done states stay neutral.
-   No side-accent bars (`border-s-2`) or panel gradient washes.
-6. **SVG discipline.** Unified `1.75px` stroke `currentColor` monochrome UI SVGs, `@goat2/provider-icons` on every
-   model/agent surface, `@goat2/bot-face` on every bot. Never 2-letter uppercase monograms or emoji/ASCII icons.
-7. **Chrome, sidebar and composer.**
-   - `40px` Topbar: `[● ● ●][◧][<][>]` beside the traffic lights, `[GOAT logo SVG]` flush to the sidebar edge, no
-     `GOAT` text, no topbar bell, lineless separation from the `13px` breadcrumb, right 4-chip order frozen.
-   - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap +
-     Activity View; `Pinned` before `Priority`; `12px` pinned 1-line truncated launch fold; clickable bottom
-     `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`).
-   - Composer and New Chat: single-layer `14px` composer for Threads and Bots, compact `NewThreadToolbar` (GOAT logo
-     above `What should we build in [project v] ?`), `NEW-CHAT-MODEL-01` last-used model pre-selection.
-8. **Settings and Memory IA.**
-   - 4 groups · 13 pages, with `Fleet`, `Machines` and `Devices` as separate first-class pages under `System` (zero
-     setting loss, permanent redirects for legacy routes).
-   - Strict `max-width: 720px` single-column stack inside `<SettingsPageShell>` with `>` inner drill-down, never
-     horizontal 2-column splits; the workspace pages `Providers`, `Memory & Storage`, `Fleet` and `Machines` keep
-     their responsive layouts.
-   - Universal `<- Back to [prev] (Esc)` and `?scopeMachine=` preserved across links.
-   - Memory: folder-accordion file tree + open TipTap 3 Live WYSIWYG canvas (no `B/I/H2` developer toolbar, no
-     `WYSIWYG | Markdown` toggle).
-9. **Snappy motion and zero-flicker streaming.**
-   - Pure CSS `:hover` (`0ms` enter / `90ms` leave), no `onMouseMove` React hover state; `55ms` intent-delay resize
-     handles.
-   - `RENDER-STABILITY-01/02`: stable markdown block keys across stream end, no `opacity: 0` replay on code or
-     finished blocks, `min-h-[28px]` Thinking slot, 2-frame pin-to-end with a `300ms` load-older guard on bot send.
-10. **Content and zero-stub hygiene.**
-    - Unified `--surface-code-well`, WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes,
-      synced Web/Rust Inline Visualize bootstrap.
-    - Zero unwired `Planned` stubs on shipped surfaces; keep `pnpm check:ratchets` and `pnpm check:i18n` green.
+2. **Flush-dock pane geometry and depth budget (`INV-04`, `INV-05`, `KEYCAP-DEPTH-01`).**
+   - Sidebar and Main Well dock flush (`0px` outer margin) with left-only `14px` arcs (`border-top-left-radius: var(--well-radius, 14px); border-bottom-left-radius: var(--well-radius, 14px); border-top: 1px solid var(--well-rim-top); border-left: 1px solid var(--well-rim);`), never `border-bottom` or `border-right`, matched bottom-left wedge fill, zero bottom merge-fade overlay, and a concentric `14 - 6 = 8px` `Terminals` tray (`margin: 0 6px 6px`, zero horizontal cut line).
+   - Active keycaps (`8px`) and the single-layer `14px` composer use a uniform 4-side `1px` border plus one interior `inset 0 1px 0 var(--bevel-highlight)` (`KEYCAP-DEPTH-01`); never stack two inset shadows. Agent prose, tool logs, resting rows, inner composer chips, and topbar icons stay flat and borderless.
+3. **SVG, provider marks, and work-log iconography (`ICON-SYSTEM-01`, `ICON-PROVIDER-01`, `INV-09`).**
+   - Unified `1.75px` stroke `currentColor` monochrome UI SVGs; `@goat2/provider-icons` on every model/agent surface; `@goat2/bot-face` on every bot. Never 2-letter uppercase monograms or emoji/ASCII icons.
+   - Work-log timeline rows use the dedicated `14px` / `1.5px` stroke 6-kind micro-glyph set with `3px` mid-dot deduplication on consecutive same-kind rows (zero `⌘`, zero `11.5px` horned mark, zero brain).
+4. **Unified Seamless 3D GOAT Bot & Grok Spherical Eye Math (`docs/MOTION.md` §1–§2, `INV-10`).**
+   - Single union contour (`GOAT_BOT_UNIFIED_CONTOUR`, `0px` outer stroke, zero medallion circle backing, zero CSS `filter`): matte obsidian velvet in Light (`#0B0C0E` solid `<= 20px`; `#2B2D32 -> #121316 -> #08090B` radial + `6%` sheen `>= 28px`, `#FFFFFF` eyes) and clean porcelain in Dark (`#F2F3F6` solid; `#FFFFFF -> #F1F2F5 -> #D3D7E0` radial + `45%` sheen, `#0E1014` eyes).
+   - **2D Brand Boundary:** App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`apps/mobile/assets/widget/GoatMark.svg`, `packages/shared/src/goatMark.ts`) stay strictly **2D** — never 3D-fy them.
+   - **Spherical Eye Projection (`viewBox="2 2 20 20"`):** resting eyes `LEFT=(8.9, 12.4)`, `RIGHT=(15.1, 12.4)`, locked base longitude **`λ₀ = 26°`**, sphere radius **`R = 3.1 / sin(26°) ≈ 7.07`**. Under gaze turn `Δψ`: `Δx_i = R · (sin(λ_i0 + Δψ) - sin(λ_i0))` and `scaleX_i = cos(λ_i0 + Δψ) / cos(λ₀)` (`~1.11×` near / `~0.69–0.72×` far at `±24°–26°`) on independent compositor layers (`eye-l`, `eye-r`). Single-owner WAAPI arbiter enforces `<= 1` moving face per runtime screen (state priority before placement rank; picker/creation previews are the sole `alwaysAnimate` exception).
+5. **Sculpted Velvet Acoustic Live Orbs (`docs/MOTION.md` §3).**
+   - Replaces legacy 3-circle bullseye (`◎`) and dashed spinning rings across all **13 Web** and **11 Mobile** states (including `consent`) using GOAT Bot's obsidian/porcelain velvet sphere, soft concentric outward ripple (`user_speaking`), harmonic inner acoustic bars/lobe modulation (`assistant_speaking`), single clean `2px` inner-rim orbital sweep (`connecting`/`thinking`/`working`/`reconnecting`/`switching`), and crisp glyphs (`muted`/`error`/`setup_needed`).
+   - Preserves Web's `450ms` silence-stop loop (`SILENCE_LEVEL = 0.02`, `SILENCE_STOP_MS = 450` + `springSettled`) and full stillness under OS `prefers-reduced-motion: reduce`, `html[data-reduced-motion="true"]`, and mobile `animate === false`.
+6. **Chrome, sidebar, composer, Settings, and Memory IA.**
+   - `40px` Topbar: `[● ● ●][◧][<][>]` beside traffic lights, `[GOAT logo SVG]` flush to the sidebar edge (no `GOAT` text, no topbar bell), lineless separation from `13px` breadcrumb, right 4-chip order frozen.
+   - Threads Sidebar: `236px` default / `168px` min; Row 1 Search + Folder View; Row 2 `+ New chat` keycap + Activity View; `Pinned` before `Priority`; `12px` pinned 1-line truncated launch fold; bottom `Threads N ^` shelf; no fake `Recent`; strict 2-line row truncation (`ROW-TRUNCATE-01`).
+   - Unified single-layer `14px` composer (`NEW-CHAT-MODEL-01` last-used model pre-selection).
+   - Settings: 4 groups · 13 pages (including first-class `Fleet`, `Machines`, `Devices` under `System`), strict `max-width: 720px` single-column stack inside `<SettingsPageShell>` with `>` drill-down (`Providers`, `Memory & Storage`, `Fleet`, `Machines` keep their responsive layouts), universal `<- Back to [prev] (Esc)`, `?scopeMachine=` preserved, open TipTap 3 Live WYSIWYG Memory (no `B/I/H2` toolbar, no mode toggle).
+7. **Snappy motion, streaming stability, and content rendering.**
+   - Pure CSS `:hover` (`0ms` enter / `90ms` leave), no `onMouseMove` React hover state; `55ms` intent-delay resize handles (`top: 54px; bottom: 14px` in Threads, `top: 14px; bottom: 14px` in frame sidebars).
+   - `RENDER-STABILITY-01/02`: stable markdown block keys across stream end, no `opacity: 0` replay on code or finished blocks, `min-h-[28px]` Thinking slot, 2-frame pin-to-end with `300ms` load-older guard on bot send.
+   - Unified `--surface-code-well` (`#F5F6F8` / `#101114`), WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes, synced Web/Rust Inline Visualize bootstrap (`packages/shared/src/htmlRender.ts` <-> `crates/goat2-host-assets/src/assets/html_bootstrap.html`, `12px` floor, Korean sans stack, zero side-accent stripes).
+   - Zero unwired `Planned` stubs on shipped surfaces; keep `pnpm check:ratchets` and `pnpm check:i18n` green.
 
-## Mobile
+## Mobile (`DESIGN.md` §10.2, Phase 15 Parity)
 
-`apps/mobile/` follows the Phase 2 parity baseline in `DESIGN.md` §10.2 and needs `GOAT Dev iPhone` before/after
-simulator verification; a production mobile change also needs the simulator screenshot described in
-[pull requests](pull-requests.md).
+- Shares all 6 Recessed Precision Light/Dark palettes, `INV-01..INV-10`, `12px` hard floor (`max(16px, 1em)` on composer input to prevent iOS auto-zoom), `#F1F2F4` / `#0B0B0D` floor with concentric **`24pt` (iOS) / `28dp` (Android)** cards (100% opaque default overlays, zero default blur), Unified 3D GOAT Bot on **Native `Animated`** (`useAppActive + focus + visible + !reducedMotion`, **0 Reanimated infinite loops on bot faces**), and Sculpted Velvet `LivePresenceOrb.tsx`.
+- Every production `apps/mobile/` change requires Release Hermes verification on `GOAT Dev iPhone` with screenshot proof (see [pull requests](pull-requests.md) and [test-goat-mobile](../../test-goat-mobile/SKILL.md)).
 
 ## Done means
 
-Rendered in light and dark and looked at against this checklist; `pnpm -r typecheck`, `pnpm check:ratchets` and
+Rendered in Light and Dark and checked against `INV-01..INV-10`; `pnpm -r typecheck`, `pnpm check:ratchets`, and
 `pnpm check:i18n` green; before/after screenshots on the PR.

@@ -12,4 +12,8 @@ GOAT 2 ports GOAT 1's behaviour; new code only where GOAT 1 has nothing usable o
   manifest) and remove an entry with its file; `node apps/web/scripts/check-web-flat.mjs` (CI Repo Hygiene) and
   `node --test apps/web/scripts/check-web-flat.test.mjs` check it.
 - Deliberate differences from GOAT 1 are written down in `docs/parity/`.
+- **Design canon wins over GOAT 1 styling:** when lifting a UI surface from GOAT 1, adapt its visuals to GOAT 2's
+  Recessed Precision canon ([DESIGN.md](../../../../DESIGN.md), [MOTION.md](../../../../docs/MOTION.md),
+  [design-system.md](design-system.md)) — never re-introduce legacy `#ffffff`/`#181818` literals, `border-s-2` side
+  stripes, default `backdrop-filter` glass, sub-`12px` typography, or Reanimated infinite loops on mobile bot faces.
 - Every review asks what GOAT 1 does here that the change does not.

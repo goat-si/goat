@@ -459,3 +459,106 @@ fn non_canonical_document_with_leading_script_gets_egress_lockdown_first() {
         "egress lockdown ({lockdown_pos}) must precede author script ({author_pos})"
     );
 }
+
+#[test]
+fn bootstrap_matches_recessed_precision_live_html_kit_and_enforces_12px_floor() {
+    // 1. Recessed Precision Light & Dark canvas, code/card wells, inks, signals, hairline, and Korean font stack.
+    for required in [
+        "--background:#fbfcfd",
+        "--foreground:#15171b",
+        "--surface-canvas:#fbfcfd",
+        "--surface-code-well:#f5f6f8",
+        "--surface-card:#eff1f5",
+        "--surface-card-raised:#fdfdfe",
+        "--surface-overlay:#ffffff",
+        "--code-background:#f5f6f8",
+        "--background:#16171a",
+        "--foreground:#f1f2f5",
+        "--surface-canvas:#16171a",
+        "--surface-code-well:#101114",
+        "--surface-card:#24262c",
+        "--surface-card-raised:#2b2e35",
+        "--surface-overlay:#363940",
+        "--code-background:#101114",
+        "--hairline-width:1px",
+        "@media (resolution >= 1.5x){:root{--hairline-width:0.5px}}",
+        "\"Pretendard Variable\",\"Pretendard\",\"Apple SD Gothic Neo\",\"Malgun Gothic\"",
+        "strong,b{font-weight:600}",
+        "goat-viz-theme-overrides",
+        "pendingFullscreen",
+        "html.dark:root,html.light:root{color-scheme:",
+        "vars[\"--surface-card\"] = vars[\"--card\"]",
+        "vars[\"--surface-canvas\"] = vars[\"--background\"]",
+        "vars[\"--surface-code-well\"] = vars[\"--code-background\"]",
+        "vars[\"--surface-overlay\"] = vars[\"--popover\"]",
+    ] {
+        assert!(
+            BOOTSTRAP.contains(required),
+            "html_bootstrap.html missing Recessed Precision token/rule `{required}`"
+        );
+    }
+
+    // Legacy pre-Phase-02 stock tokens must not remain in static theme defaults.
+    let theme_end = BOOTSTRAP
+        .find("</style>")
+        .expect("goat-viz-theme style block must terminate");
+    let theme_block = &BOOTSTRAP[..theme_end];
+    for legacy in [
+        "--background:#ffffff",
+        "--background:#181818",
+        "--foreground:#0d0d0d",
+        "--foreground:#ececec",
+        "--code-background:#f9f9f9",
+        "--code-background:#101010",
+    ] {
+        assert!(
+            !theme_block.contains(legacy),
+            "goat-viz-theme still contains legacy token `{legacy}`"
+        );
+    }
+
+    // 2. Zero one-sided accent stripes (FE-SIDE-ACCENT-01) in bootstrap CSS.
+    let script_start = BOOTSTRAP
+        .find("<script>")
+        .expect("bootstrap must include script section");
+    let css_section = &BOOTSTRAP[..script_start];
+    for forbidden in ["border-left:", "border-inline-start:"] {
+        assert!(
+            !css_section.contains(forbidden),
+            "bootstrap CSS must not use one-sided accent stripe `{forbidden}`"
+        );
+    }
+
+    // 3. Programmatic 12px hard-floor check across every `font-size:` declaration in bootstrap CSS.
+    // At min fontScale = 0.85, root 14px * 0.85 = 11.9px unless clamped with max(12px, ...).
+    let mut cursor = 0;
+    let mut checked = 0usize;
+    while let Some(offset) = css_section[cursor..].find("font-size:") {
+        let start = cursor + offset + "font-size:".len();
+        let rest = &css_section[start..];
+        let end = rest.find([';', '}']).unwrap_or(rest.len());
+        let value = rest[..end].trim();
+        cursor = start + end;
+        checked += 1;
+
+        let safe = value.starts_with("max(12px,")
+            || value.starts_with("max(16px,")
+            || value.starts_with("clamp(1.2rem,")
+            || value
+                .strip_suffix("rem")
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(|rem| rem >= 1.0)
+            || value
+                .strip_suffix("px")
+                .and_then(|n| n.parse::<f64>().ok())
+                .is_some_and(|px| px >= 12.0);
+        assert!(
+            safe,
+            "bootstrap CSS font-size `{value}` can compute below the 12px hard floor (INV-07)"
+        );
+    }
+    assert!(
+        checked >= 18,
+        "expected >= 18 font-size declarations in bootstrap CSS, checked {checked}"
+    );
+}
