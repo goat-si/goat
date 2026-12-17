@@ -638,3 +638,68 @@ describe("a Finder launch gets the login shell's credentials and proxies (#5591,
     }
   });
 });
+
+describe("host CA discovery with the node options fuse disabled", () => {
+  const inherited = { PATH: "/usr/bin", SHELL: "/bin/zsh" };
+  const ca = "/Library/Certificates/Company Roots.pem";
+
+  it("recovers only the launch session CA for the host even when the shell supplies PATH", async () => {
+    const target: NodeJS.ProcessEnv = {};
+    const run: CommandRunner = async (command, args, opts) => {
+      if (command !== "/bin/launchctl") return answering({ PATH: "/shell/bin", NODE_OPTIONS: "--inspect" })(command, args, opts);
+      assert.deepEqual(args, ["getenv", "NODE_EXTRA_CA_CERTS"]);
+      assert.deepEqual(opts.env, {});
+      return ca + "\n";
+    };
+    const opts = options(run);
+    const environment = new DesktopShellEnvironment(inherited, opts);
+    assert.equal(environment.installCached(target), false);
+    assert.equal(await environment.refresh(target), true);
+    assert.equal(target.NODE_EXTRA_CA_CERTS, ca);
+    assert.equal(target.NODE_OPTIONS, undefined);
+    assert.equal("NODE_EXTRA_CA_CERTS" in inherited, false);
+    const next: NodeJS.ProcessEnv = {};
+    assert.equal(new DesktopShellEnvironment(inherited, opts).installCached(next), true);
+    assert.equal(next.NODE_EXTRA_CA_CERTS, undefined, "a session-specific trust setting survived into another launch");
+  });
+
+  it("restores the current launch session CA before a slow login shell can miss the cached start", async () => {
+    const opts = options(answering({ PATH: "/shell/bin", NODE_EXTRA_CA_CERTS: "/old.pem" }));
+    await new DesktopShellEnvironment(inherited, opts).refresh({});
+    const target: NodeJS.ProcessEnv = {};
+    const run: CommandRunner = async (command, args) => {
+      if (command === "/bin/launchctl") return args[1] === "NODE_EXTRA_CA_CERTS" ? ca : "";
+      assert.equal(target.NODE_EXTRA_CA_CERTS, ca);
+      return "";
+    };
+    const environment = new DesktopShellEnvironment(inherited, { ...opts, run });
+    assert.equal(environment.installCached(target), true);
+    assert.equal(target.NODE_EXTRA_CA_CERTS, "/old.pem");
+    assert.equal(await environment.refresh(target), false);
+    assert.equal(target.NODE_EXTRA_CA_CERTS, ca);
+    assert.ok(target.PATH?.startsWith("/shell/bin:"));
+  });
+
+  it("preserves an inherited CA and never probes launchd on other platforms", async () => {
+    for (const platform of ["darwin", "linux"] as const) {
+      const calls: string[] = [];
+      const launch = platform === "darwin" ? { ...inherited, NODE_EXTRA_CA_CERTS: ca } : inherited;
+      const opts = options(answering({ PATH: "/shell/bin", NODE_EXTRA_CA_CERTS: "/shell.pem" }, calls));
+      const target: NodeJS.ProcessEnv = {};
+      await new DesktopShellEnvironment(launch, { ...opts, platform }).refresh(target);
+      assert.equal(target.NODE_EXTRA_CA_CERTS, platform === "darwin" ? ca : "/shell.pem");
+      assert.deepEqual(calls, ["/bin/zsh"]);
+    }
+  });
+
+  it("leaves shell discovery intact for absent or malformed launch session paths", async () => {
+    for (const value of ["", "\n", "relative.pem", "/one\n/two\n", "/bad\0path"]) {
+      const run: CommandRunner = async (command, args, opts) => command === "/bin/launchctl"
+        ? value
+        : answering({ PATH: "/shell/bin", NODE_EXTRA_CA_CERTS: "/shell.pem" })(command, args, opts);
+      const target: NodeJS.ProcessEnv = {};
+      await new DesktopShellEnvironment(inherited, options(run)).refresh(target);
+      assert.equal(target.NODE_EXTRA_CA_CERTS, "/shell.pem");
+    }
+  });
+});

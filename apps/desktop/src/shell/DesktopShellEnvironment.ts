@@ -105,6 +105,21 @@ const ANDROID_SDK_ENV_NAMES = ["ANDROID_HOME", "ANDROID_SDK_ROOT"] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
 const FALLBACK_LC_CTYPE = "en_US.UTF-8";
 const LAUNCHCTL_TIMEOUT_MS = 2_000;
+
+// The packaged node-options fuse unsets NODE_EXTRA_CA_CERTS before startup. Recover
+// just this launchd setting for child processes, without restoring NODE_OPTIONS.
+async function launchSessionCA(options: ShellEnvironmentOptions): Promise<string | undefined> {
+  if (options.platform !== "darwin" || options.probes?.stopped) return undefined;
+  const run = options.run ?? runCommandOutput;
+  const output = await run("/bin/launchctl", ["getenv", "NODE_EXTRA_CA_CERTS"], {
+    env: {},
+    timeoutMs: LAUNCHCTL_TIMEOUT_MS,
+    ...(options.probes ? { probes: options.probes } : {}),
+  });
+  const path = output.replace(/\r?\n$/, "");
+  return path.startsWith("/") && !/[\0\r\n]/.test(path) ? path : undefined;
+}
+
 /** Every name the shell may set, cleared and re-applied on each refresh (v1 ShellEnvironmentPatch fields). */
 const PATCH_ENV_NAMES: ReadonlyArray<string> = Array.from(new Set<string>([...LOGIN_SHELL_ENV_NAMES]));
 
@@ -577,6 +592,12 @@ export class DesktopShellEnvironment {
   async refresh(target: Env): Promise<boolean> {
     // From the inherited baseline, so values the shell no longer sets do not survive.
     const fresh: Env = { ...this.#inherited };
+    const sessionCA = fresh.NODE_EXTRA_CA_CERTS === undefined ? await launchSessionCA(this.#options) : undefined;
+    if (sessionCA !== undefined) {
+      // A cached host start can proceed while the login shell is still running.
+      target.NODE_EXTRA_CA_CERTS = sessionCA;
+      fresh.NODE_EXTRA_CA_CERTS = sessionCA;
+    }
     const prepared = await installPosixEnvironment(fresh, this.#options);
     // v1: publish when the shell answered, or when nothing better is there yet; a failed probe never
     // replaces a cached answer (a later host restart would lose the person's CLI folders).
@@ -590,6 +611,8 @@ export class DesktopShellEnvironment {
       const { platform } = this.#options;
       const environment: Record<string, string> = {};
       for (const name of CACHED_ENV_NAMES) {
+        // Re-read session trust on each launch, even when the shell cache is warm.
+        if (name === "NODE_EXTRA_CA_CERTS" && sessionCA !== undefined) continue;
         const value = getEnv(fresh, name, platform);
         if (value !== undefined) {
           environment[name] = name === "PATH" ? stripEphemeralCachedPathEntries(value, platform) : value;
