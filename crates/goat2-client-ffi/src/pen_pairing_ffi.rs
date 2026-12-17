@@ -123,9 +123,19 @@ pub fn pen_pairing_new_identity() -> Result<PenPhoneIdentity, PenServiceError> {
 pub fn pen_pairing_identity_from_noise_key(
     noise_key_b64: String,
 ) -> Result<PenPhoneIdentity, PenServiceError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
     guard(None, || {
         Ok(phone_identity(&identity_from_key(&noise_key_b64)?, false))
     })
+}
+
+/// An admission request whose assertion is zeroized when it drops, a panic's unwinding included.
+struct AdmitRequestGuard(AccountAdmitRequest);
+
+impl Drop for AdmitRequestGuard {
+    fn drop(&mut self) {
+        self.0.assertion_json.zeroize();
+    }
 }
 
 fn guard<T>(
@@ -738,11 +748,11 @@ impl PenPairingService {
                 return Err(invalid("assertion"));
             }
             let (opts, identity) = self.dial_options(&dial, &dial_key)?;
-            let mut request = AccountAdmitRequest {
+            let request = AdmitRequestGuard(AccountAdmitRequest {
                 assertion_json: std::mem::take(&mut *assertion_json),
                 device_name,
                 platform,
-            };
+            });
             let inner = &self.inner;
             let admitted = self.block(async {
                 admit_account_phone(
@@ -752,13 +762,11 @@ impl PenPairingService {
                     &CachedHints::default(),
                     &inner.cancel,
                     &inner.canceled,
-                    &request,
+                    &request.0,
                 )
                 .await
                 .map_err(admit_failure)
-            });
-            request.assertion_json.zeroize();
-            let admitted = admitted?;
+            })?;
             Ok(admission_json(&admitted))
         })
     }
