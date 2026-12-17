@@ -74,8 +74,9 @@ pub struct NodeStatus {
 /// The implementation check, on the connection that will carry the real request: writes
 /// [IMPL_CHECK_LINE](super::IMPL_CHECK_LINE), reads one line within `deadline` and passes only a JSON object with
 /// `"impl":"rust"`. A Go daemon (no `impl`, or any other value), a line over 64 KiB and bytes after the line's LF are
-/// [ControlError::ImplMismatch]; no answer in time is [ControlError::ImplUnverified]. Reads never go past the line, so
-/// the connection is ready for the request the Rust daemon waits for.
+/// [ControlError::ImplMismatch]; no answer in time is [ControlError::ImplUnverified]. The cap counts the LF and is
+/// checked before anything is parsed; bytes already queued behind the line (read with it, or waiting on the socket the
+/// moment it ends) are a mismatch, so the connection carries nothing but the request the Rust daemon waits for.
 pub async fn check_impl<S>(stream: &mut S, deadline: Duration) -> Result<NodeStatus, ControlError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -86,7 +87,9 @@ where
         let mut line = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
-            let n = stream.read(&mut buf).await?;
+            // never read past the cap: at most one byte more than a whole line may hold
+            let room = (IMPL_CHECK_CAP + 1 - line.len()).min(buf.len());
+            let n = stream.read(&mut buf[..room]).await?;
             if n == 0 {
                 return Err(if line.is_empty() {
                     ControlError::Unexpected("closed before answering the implementation check")
@@ -97,7 +100,7 @@ where
             line.extend_from_slice(&buf[..n]);
             if let Some(lf) = line.iter().position(|&c| c == b'\n') {
                 // a Rust daemon answers the check and then waits for the request: anything more is not one
-                if lf + 1 != line.len() {
+                if lf + 1 != line.len() || bytes_waiting(stream).await? {
                     return Err(ControlError::ImplMismatch);
                 }
                 line.truncate(lf);
@@ -111,6 +114,20 @@ where
     tokio::time::timeout(deadline, check)
         .await
         .map_err(|_| ControlError::ImplUnverified)?
+}
+
+/// True when the stream has bytes (or its end) ready right now; polls once and never waits.
+async fn bytes_waiting<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<bool> {
+    let mut one = [0u8; 1];
+    std::future::poll_fn(|cx| {
+        let mut buf = tokio::io::ReadBuf::new(&mut one);
+        match std::pin::Pin::new(&mut *stream).poll_read(cx, &mut buf) {
+            std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(true)),
+            std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
+            std::task::Poll::Pending => std::task::Poll::Ready(Ok(false)),
+        }
+    })
+    .await
 }
 
 fn parse_rust_status(line: &[u8]) -> Result<NodeStatus, ControlError> {

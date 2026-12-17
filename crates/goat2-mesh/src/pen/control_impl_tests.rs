@@ -189,6 +189,39 @@ async fn a_marked_registration_is_refused_by_default_and_taken_on_the_rust_path(
     assert_eq!(reg.id, "g1");
 }
 
+/// Review r1 finding 4: a status whose LF lands past the cap in the last chunk, and bytes queued right after a line
+/// that ends on a 4 KiB read boundary, are both refused.
+#[tokio::test]
+async fn the_cap_counts_the_lf_and_queued_bytes_after_a_chunk_boundary_are_a_mismatch() {
+    // 65,559 bytes with the LF in the last chunk read
+    let pad = 65_559 - r#"{"impl":"rust","x":""}"#.len() - 1;
+    let long = format!("{{\"impl\":\"rust\",\"x\":\"{}\"}}\n", "a".repeat(pad));
+    assert_eq!(long.len(), 65_559);
+    let (mut s, _h) = fake(vec![long]);
+    assert!(matches!(
+        check_impl(&mut s, IMPL_CHECK_DEADLINE).await,
+        Err(ControlError::ImplMismatch)
+    ));
+    // a line of exactly 64 KiB including its LF still passes
+    let pad = 65_536 - r#"{"impl":"rust","x":""}"#.len() - 1;
+    let max = format!("{{\"impl\":\"rust\",\"x\":\"{}\"}}\n", "a".repeat(pad));
+    assert_eq!(max.len(), 65_536);
+    // (the fake keeps the connection open for the request, as a Rust daemon does)
+    let (mut s, _h) = fake(vec![max, "{}\n".into()]);
+    assert!(check_impl(&mut s, IMPL_CHECK_DEADLINE).await.is_ok());
+    // a status of exactly 4096 bytes, then more bytes queued before any request
+    let pad = 4096 - r#"{"impl":"rust","x":""}"#.len() - 1;
+    let edge = format!(
+        "{{\"impl\":\"rust\",\"x\":\"{}\"}}\n{{\"t\":\"extra\"}}\n",
+        "a".repeat(pad)
+    );
+    let (mut s, _h) = fake(vec![edge]);
+    assert!(matches!(
+        check_impl(&mut s, IMPL_CHECK_DEADLINE).await,
+        Err(ControlError::ImplMismatch)
+    ));
+}
+
 #[cfg(unix)]
 mod socket {
     use super::super::super::home::PenChannel;

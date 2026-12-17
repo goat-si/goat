@@ -21,10 +21,17 @@ fn oracles() -> &'static Oracles {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pen-oracle");
         std::fs::create_dir_all(&scratch).unwrap();
-        let release = scratch.join("release");
-        let dev = scratch.join("dev");
+        let exe = std::env::consts::EXE_SUFFIX;
+        let release = scratch.join(format!("release{exe}"));
+        let dev = scratch.join(format!("dev{exe}"));
+        // the build children never see this host's runtime variables
+        let scrubbed = |program: &str| {
+            let mut cmd = Command::new(program);
+            goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
+            cmd
+        };
         let src = scratch.join("devsrc");
-        let status = Command::new("go")
+        let status = scrubbed("go")
             .current_dir(root.join("pen"))
             .args(["build", "-o"])
             .arg(&release)
@@ -32,12 +39,14 @@ fn oracles() -> &'static Oracles {
             .status()
             .expect("go is required");
         assert!(status.success(), "Go release build failed");
-        let status = Command::new(root.join("pen/scripts/devsrc.sh"))
+        // through sh, so the script also runs where a .sh file is not executable by itself (Windows with Git sh)
+        let status = scrubbed("sh")
+            .arg(root.join("pen/scripts/devsrc.sh"))
             .arg(&src)
             .status()
             .unwrap();
         assert!(status.success(), "devsrc failed");
-        let status = Command::new("go")
+        let status = scrubbed("go")
             .current_dir(&src)
             .args([
                 "build",

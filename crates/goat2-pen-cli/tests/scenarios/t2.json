@@ -156,5 +156,16 @@
       "dev"
     ],
     "comparison": "exact"
+  },
+  {
+    "argv": [
+      "a\u200bb\u00a0c"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
   }
 ]

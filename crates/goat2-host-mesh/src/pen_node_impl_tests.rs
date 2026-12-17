@@ -180,7 +180,7 @@ mod socket {
             format!("{{\"nodeId\":\"n\",\"sessions\":\"{filler}\"}}\n").into_bytes(),
         );
         match probe_node(&node, PenImpl::Go, T).await {
-            NodeAnswer::Absent(e) => assert!(
+            NodeAnswer::Unverified(e) => assert!(
                 e.starts_with("control socket status reply invalid JSON"),
                 "{e}"
             ),

@@ -70,6 +70,48 @@ Baseline: `goat2` at `62b313f8f6` (P1-0 scaffold, #6279). Observed by reading co
     check in `up`; every other Go verb answers "not supported by goat2-pen-rust yet", exit 2. `up` without
     `--foreground` exits 2 (D6). `yield` is Rust-only and absent from the usage text.
 
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), read-only on `33b02c18a1`: CHANGES REQUESTED with 5 P1. The
+reviewer reproduced findings 1 to 4 against that head. All five P1s are accepted and fixed, each with a regression
+test:
+
+1. P1: on the Rust path, an adopted daemon whose probes failed twice fell through to the spawn path, skipping rows 5
+   and 6. It now goes back to the switch step (`continue 'run` in the attached loop). Test
+   `rust_an_attached_daemon_that_turns_unverified_goes_back_to_the_rules`.
+2. P1: after `impl.yield`, a probe timeout, or a Go daemon already answering, led to a competing Go spawn, and a refused
+   yield followed by a timeout cleared the pipe pause. Now the default probe tells `Absent` (connect failed: no socket,
+   nothing accepts, no channel folder) apart from `Unverified` (no usable answer). Only `Absent` ends the post-yield
+   wait as a spawn; a Go answer is attached; the yield and the wait share one grace period. An `Unverified` socket
+   where a Rust daemon was seen keeps standby, its pause and its diagnostic. Tests
+   `default_an_acknowledged_yield_without_a_gone_socket_stays_in_standby` and
+   `default_a_go_daemon_that_answers_after_the_yield_is_attached`.
+3. P1: the CLI `yield` drove a daemon in a folder of the other channel. It now runs Go's `state.OpenDir` channel
+   rules first, writing nothing: the other channel's default folder, a record naming the other node, and a node
+   folder without a record are all refused. Test `yield_refuses_the_other_channels_folders_before_any_socket`.
+4. P1: `check_impl` accepted a 65,559-byte status whose LF arrived in the last chunk, and missed bytes queued after a
+   line ending on a 4 KiB read. Reads now stop at the cap, and after the LF one non-waiting poll finds any queued
+   byte or EOF (a mismatch). Test `the_cap_counts_the_lf_and_queued_bytes_after_a_chunk_boundary_are_a_mismatch`.
+5. P1: the standalone `supervisor_config` / `spawn_supervisor` resolved the Rust executable but probed as Go.
+   `SupervisorConfig::new` and `ControlSocketProbe::new` now take the process selection. Test
+   `the_process_selection_reaches_standalone_configs_and_probes` runs a child test process with `GOAT_PEN_IMPL=rust`.
+
+P2 and P3 were fixed forward:
+
+- The Windows account now comes from the process token through `whoami`, which prints the same `domain\name` that
+  `user.Current` gives, lowercased; the task name lowercases it anyway.
+- The yield diagnostic is cleared once Go answers or the socket is gone.
+- An adopted Rust daemon always reports both versions.
+- The oracle builds run `devsrc.sh` through `sh`, use `EXE_SUFFIX` and scrub the host runtime variables.
+- `%q` now follows Go's IsPrint. A T2 scenario with U+200B and U+00A0 matches Go on both channels.
+- Not fixed: the socket tests stay Unix-only. Native Windows tests wait for C-2 (Open Gaps).
+
+The reviewer also asked for a coordinator decision on scope. The blueprint's P1-C row (`:483`) includes "the Rust-only
+`continue`, `impl.yield` and `yield` on the Rust side". This lane ships the client side: the check in every host
+path and in the CLI, the `yield` verb, and the wire constants. The daemon side (serving `continue`, the markers, the
+`impl_unverified` gate, `impl.yield`) needs a daemon, which first exists in P2-A. It is recorded under Open Gaps for
+the coordinator to confirm.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -112,7 +154,8 @@ native Windows machine in this lane; a cross-check of `goat2-pen-cli` for `x86_6
 
 ## Open Gaps
 
-1. Daemon half of the switch (the `continue` reply, markers, `impl_unverified` gate, `impl.yield`): P2-A.
+1. Daemon half of the switch (the `continue` reply, markers, `impl_unverified` gate, `impl.yield`): P2-A, pending the
+   coordinator's confirmation of the P1-C row's scope (see Review).
 2. `identity [--json]` and its T2 scenario, and the D7a refusal in `up`: after P1-B lands.
 3. Native Windows run of the `connect` check, the CLI socket client and the task lookup: coordinator item C-2, or a
    native Windows lane machine.

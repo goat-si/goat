@@ -13,7 +13,7 @@ pub struct ControlSocketProbe {
 
 impl ControlSocketProbe {
     pub fn new(node: PenNode, timeout: Duration) -> Self {
-        let implementation = PenImpl::Go;
+        let implementation = goat2_mesh::pen::impl_selection().requested;
         Self {
             node,
             timeout,

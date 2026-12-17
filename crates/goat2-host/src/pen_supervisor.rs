@@ -143,7 +143,7 @@ pub struct SupervisorConfig {
     pub bundled_version: Option<String>,
     /// Receives the external node's state against the bundled goat2-pen at every attach.
     pub node_report: Option<NodeReport>,
-    /// GOAT_PEN_IMPL (Go by default): with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
+    /// This process's GOAT_PEN_IMPL by default: with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
     pub pen_impl: goat2_mesh::pen::PenImpl,
     pub impl_report: Option<ImplReport>,
 }
@@ -169,7 +169,7 @@ impl SupervisorConfig {
             external_service_managed: false,
             bundled_version: None,
             node_report: None,
-            pen_impl: goat2_mesh::pen::PenImpl::Go,
+            pen_impl: goat2_mesh::pen::impl_selection().requested,
             impl_report: None,
         }
     }
@@ -489,7 +489,9 @@ async fn run_supervisor_loop(
                             } else {
                                 ext_probe_failures = ext_probe_failures.saturating_add(1);
                                 if ext_probe_failures >= unhealthy_threshold {
-                                    // External daemon disappeared; fall through to spawn managed child.
+                                    // External daemon disappeared: by default fall through to spawn managed child; with
+                                    // Rust, the switch's rules decide again (rows 5 and 6 come before a spawn).
+                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust { continue 'run; }
                                     break;
                                 }
                             }

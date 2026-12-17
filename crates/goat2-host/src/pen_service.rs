@@ -208,10 +208,7 @@ fn spawn_managed_until(
                 config.node_report = diagnostics.clone().map(|d| {
                     crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
                 });
-                (config.pen_impl, config.impl_report) = (
-                    goat2_mesh::pen::impl_selection().requested,
-                    pen_impl.report.clone(),
-                );
+                config.impl_report = pen_impl.report.clone();
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,

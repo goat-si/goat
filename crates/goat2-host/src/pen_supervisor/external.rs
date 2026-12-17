@@ -171,7 +171,10 @@ pub(super) async fn switch_step(
 async fn windows_task(c: &SupervisorConfig) -> bool {
     use goat2_host_mesh::pen_node as pn;
     let home = default_home(c, goat2_engine_api::home::host_home());
-    let (true, Some(_), Some(account)) = (cfg!(windows), home, pn::windows_account()) else {
+    let (true, Some(_)) = (cfg!(windows), home) else {
+        return false;
+    };
+    let Some(account) = pn::windows_account(&pn::SystemCommands).await else {
         return false;
     };
     pn::windows_task_installed(c.channel, &account, &pn::SystemCommands).await

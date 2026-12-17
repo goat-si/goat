@@ -87,10 +87,10 @@ fn object(bytes: &[u8]) -> io::Result<serde_json::Map<String, serde_json::Value>
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid response"))
 }
 pub fn yield_daemon(channel: Channel) -> Result<(), String> {
-    let path = channel
-        .home()
-        .map_err(|e| e.to_string())?
-        .join("control.sock");
+    let home = channel.home().map_err(|e| e.to_string())?;
+    // the folder's channel first, before any socket (Go checks it before control.sock)
+    channel.check_home(&home)?;
+    let path = home.join("control.sock");
     let mut stream =
         connect(&path).map_err(|_| format!("no daemon answers at {}", path.display()))?;
     stream

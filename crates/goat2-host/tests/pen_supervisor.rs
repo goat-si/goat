@@ -391,6 +391,11 @@ async fn default_a_rust_daemon_that_refuses_to_yield_stays_in_standby_unadopted(
     })
     .await;
     assert!(!rust_daemon_reported(&run.home));
+    assert_eq!(
+        last(&run.reports),
+        None,
+        "the yield diagnostic is cleared once Go answers"
+    );
     run.sup.stop().await;
 }
 
@@ -410,4 +415,149 @@ async fn default_a_go_daemon_replaced_by_rust_while_attached_is_yielded() {
     assert_eq!(node.yields.load(Ordering::SeqCst), 1);
     assert_eq!(run.spawner.0.load(Ordering::SeqCst), 1);
     run.sup.stop().await;
+}
+
+/// Review r1 finding 1: an adopted Rust daemon whose probes turn unverified is not a spawn; the switch's rules run
+/// again (row 5: standby).
+#[tokio::test]
+async fn rust_an_attached_daemon_that_turns_unverified_goes_back_to_the_rules() {
+    let node = FakeNode::new(NodeAnswer::Rust(status(Some("1.2.0"))), None);
+    let mut run = start(&node, PenImpl::Rust, |_| {});
+    wait_for(&mut run.rx, |s| {
+        s.state == PenHealthState::Healthy && s.external
+    })
+    .await;
+    node.set(NodeAnswer::Unverified("no answer in time".into()));
+    node.probed(6).await;
+    wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
+    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
+    assert!(
+        last(&run.reports)
+            .unwrap()
+            .contains("did not pass the implementation check")
+    );
+    run.sup.stop().await;
+}
+
+/// Review r1 finding 2: an acknowledged yield whose socket then answers nothing usable is not proof the daemon went:
+/// standby, the pipe stays paused, and no Go child competes with it.
+#[tokio::test]
+async fn default_an_acknowledged_yield_without_a_gone_socket_stays_in_standby() {
+    let node = FakeNode::new(
+        NodeAnswer::Rust(status(Some("1.2.0"))),
+        Some(NodeAnswer::Unverified("no answer in time".into())),
+    );
+    let mut run = start(&node, PenImpl::Go, |_| {});
+    wait_for(&mut run.rx, |s| s.state == PenHealthState::Stopped).await;
+    node.probed(12).await;
+    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        node.yields.load(Ordering::SeqCst),
+        1,
+        "no second yield to a socket that does not answer"
+    );
+    assert!(rust_daemon_reported(&run.home));
+    assert!(last(&run.reports).unwrap().contains("did not go away"));
+    // the socket is gone for certain: the pause and the report end, and Go runs
+    node.set(NodeAnswer::Absent("no socket".into()));
+    wait_for(&mut run.rx, |s| s.pid == Some(4242)).await;
+    assert!(!rust_daemon_reported(&run.home));
+    assert_eq!(last(&run.reports), None);
+    run.sup.stop().await;
+}
+
+/// Review r1 finding 2: a Go daemon that answers once the Rust one yielded (an installed service started it) is
+/// attached, never raced by a Go child of the host.
+#[tokio::test]
+async fn default_a_go_daemon_that_answers_after_the_yield_is_attached() {
+    let node = FakeNode::new(
+        NodeAnswer::Rust(status(Some("1.2.0"))),
+        Some(NodeAnswer::Go(status(Some("1.2.0")))),
+    );
+    let mut run = start(&node, PenImpl::Go, |_| {});
+    wait_for(&mut run.rx, |s| {
+        s.state == PenHealthState::Healthy && s.external
+    })
+    .await;
+    node.probed(3).await;
+    assert_eq!(run.spawner.0.load(Ordering::SeqCst), 0);
+    assert_eq!(node.yields.load(Ordering::SeqCst), 1);
+    assert!(!rust_daemon_reported(&run.home));
+    run.sup.stop().await;
+}
+
+/// Review r1 finding 5: a standalone config or probe made in a process with GOAT_PEN_IMPL=rust follows it. The
+/// selection is read once per process, so the check runs in a child test process with the variable set.
+#[cfg(unix)]
+#[test]
+fn the_process_selection_reaches_standalone_configs_and_probes() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "standalone_selection_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("GOAT_PEN_IMPL", "rust")
+        .env("P1C_SELECTION_CHILD", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by the_process_selection_reaches_standalone_configs_and_probes with GOAT_PEN_IMPL=rust"]
+async fn standalone_selection_child() {
+    use goat2_host::pen_supervisor::ControlSocketProbe;
+    use goat2_mesh::pen::{IMPL_CHECK_LINE, PenNode};
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+    assert_eq!(
+        std::env::var_os("P1C_SELECTION_CHILD").as_deref(),
+        Some("1".as_ref())
+    );
+    let dir = tempfile::Builder::new()
+        .prefix("p1cs")
+        .tempdir_in("/tmp")
+        .unwrap();
+    std::fs::write(dir.path().join("channel"), "release\n").unwrap();
+    let config = SupervisorConfig::new(
+        "/x/goat2-pen-rust".into(),
+        dir.path().into(),
+        PenChannel::Release,
+    );
+    assert_eq!(config.pen_impl, PenImpl::Rust);
+    let node = PenNode {
+        dir: dir.path().into(),
+        channel: PenChannel::Release,
+    };
+    let listener = tokio::net::UnixListener::bind(node.socket_path()).unwrap();
+    let go = tokio::spawn(async move {
+        let (s, _) = listener.accept().await.unwrap();
+        let mut r = BufReader::new(s);
+        let mut seen = Vec::new();
+        r.read_until(b'\n', &mut seen).await.unwrap();
+        r.get_mut()
+            .write_all(b"{\"nodeId\":\"n\",\"version\":\"1.2.0\"}\n")
+            .await
+            .unwrap();
+        r.get_mut().shutdown().await.unwrap();
+        let _ = r.read_to_end(&mut seen).await;
+        seen
+    });
+    let probe = ControlSocketProbe::new(node, Duration::from_secs(2));
+    assert!(matches!(probe.identify().await, NodeAnswer::Go(_)));
+    assert!(
+        probe.check().await.is_err(),
+        "a Go daemon is never healthy under rust"
+    );
+    assert_eq!(go.await.unwrap(), IMPL_CHECK_LINE);
 }
