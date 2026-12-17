@@ -327,6 +327,26 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
   reproduced the late Go dial at 5121c00521 in all four pair/resume x held close/held load cases, none at d38e0ba2f6).
   d4dce3740e after it is test-only: the cancel tests await the ended bridge call instead of a zero timer
   (check-discipline `test-fixed-sleep`).
+- 2026-12-18 lead: merged `origin/goat2` 74bac6ae2b (L2-A-wire #6273, which routes pairing through
+  `penPairingServices.ts` on Go or GoatPenRs.Pairing) at 47cc67f7b3. `penPairingPlatform.ts` takes #6273's version; the
+  L2-E pairing guard moves into the router: `pairingNative.pair`/`openSocket` take the attempt's guard, `routed` checks
+  it after the module resolution, the Go branch runs `dialGoAfterFreeingSlots` (Rust HTTP slots first, guard right
+  before GoatPen), and the Rust pair, probe and identity read free the key's idle Go HTTP sessions first where this
+  process made Go dials (`freeGoHttpSlots`, the same shell check as the Rust socket), then check the guard and the
+  activation before the Rust dispatch. A cancel or a stale activation there settles "ok" (no latch). Tests:
+  `penPairingServices phone slots and cancellation (mobile Pen L2-E)`, 3 cases; two mutations (the Rust branch without
+  the Go slot wait, the Go branch dialing GoatPen directly) turn them red. No protected file is in the branch diff.
+  Base failure seen after the merge: `roaming.integration.test.ts` "keeps background idle work bounded during repeated
+  path notifications" fails the same way with every modified mobile source reset to `origin/goat2` 74bac6ae2b.
+- 2026-12-18 Astra 6.3 code review round 4 at 47cc67f7b3: FAIL, 2 P1, fixed:
+  - P1 the final check ran inside an async helper its caller awaited, so a cancel or retirement could fall between the
+    check and the Rust dial. `dialRustAfterSlots` now takes the dispatch and calls it in the same synchronous step as the
+    guard and activation checks. Test: a cancel and a retirement queued by the final guard read land after the dial
+    (`seen == [false]`); an extra `await` before the dispatch turns it red.
+  - P1 the Rust probe and identity read are listed sessions (`pen_pairing_ffi.rs` `PenSession::Listed`), and only the
+    service pairing frees Rust HTTP slots natively. Both now wait for `freeRustHttpSlotsBeforeGoDial` (this key and node
+    only) together with the Go cleanup. Test: probe and identity read ask the running Rust HTTP service before they dial,
+    the pair does not; dropping the wait turns it red.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |

@@ -584,6 +584,44 @@ describe("penPairingServices phone slots and cancellation (mobile Pen L2-E)", ()
     expect(r.pairProbe).not.toHaveBeenCalled();
     expect(storedPairing(w.kv)).toMatchObject({ configured: "rust", latchedAtMs: null });
   });
+
+  it("a cancel or retirement queued right after the final check never comes before the Rust dial", async () => {
+    // Once the slot wait has settled, every guard read queues a cancel and a retirement for the next microtask: a dial
+    // that awaited between its last check and the native call would see them.
+    let settled = false;
+    const w = world({ goForbidden: true, freeGoHttpSlots: async () => { settled = true; } });
+    const r = w.rust.native;
+    const base = createGoDialGuard();
+    let retirement: ReturnType<typeof retirePenServicesForReload> | null = null;
+    const racing = {
+      cancelled: () => {
+        if (settled) queueMicrotask(() => { base.cancel(); retirement ??= retirePenServicesForReload(); });
+        return base.cancelled();
+      },
+      onCancel: base.onCancel,
+    };
+    const seen: boolean[] = [];
+    const record = () => { seen.push(base.cancelled() || retirement !== null); };
+    r.pairOpen.mockImplementationOnce(async () => { record(); return { pairingId: "pp-9", code: "1", sas: "s", handshakeHash: "h" }; });
+    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, racing).catch(() => undefined);
+    expect(seen).toEqual([false]);
+    (retirement as ReturnType<typeof retirePenServicesForReload> | null)?.restore();
+  });
+
+  it("a Rust probe and identity read free the key's idle Rust HTTP sessions too; the Rust service pairing frees its own", async () => {
+    const closeIdleForNode = vi.fn(async (_json: string) => '{"closed":true}');
+    setRunningRustHttpForTests({ started: () => true, closeIdleForNode });
+    const w = world({ goForbidden: true });
+    const r = w.rust.native;
+    await w.services.pairingNative.pair({ ...NODE, inviteSecret: KEY }, createGoDialGuard());
+    expect(closeIdleForNode).not.toHaveBeenCalled();
+    await w.services.pairingNative.openSocket({ ...NODE, path: "/ws", purpose: "pairing" }, createGoDialGuard());
+    await w.services.readFirstFrame(NODE, async () => "read", async () => "go");
+    const only = JSON.stringify({ noiseKey: KEY, nodeId: NODE.nodeId });
+    expect(closeIdleForNode.mock.calls).toEqual([[only], [only]]);
+    expect(closeIdleForNode.mock.invocationCallOrder[0]).toBeLessThan(r.pairProbe.mock.invocationCallOrder[0]!);
+    expect(closeIdleForNode.mock.invocationCallOrder[1]).toBeLessThan(r.readFirstFrame.mock.invocationCallOrder[0]!);
+  });
 });
 
 describe("mobileCloudSession over the routed bridge", () => {

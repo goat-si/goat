@@ -32,6 +32,7 @@ import { loadPenShell } from "./penShell";
 import {
   dialGoAfterFreeingSlots,
   freeGoHttpSlotsBeforeRustDial,
+  freeRustHttpSlotsBeforeGoDial,
   GoDialCancelledError,
   untilCancelled,
   type GoDialGuard,
@@ -293,15 +294,25 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
   }
 
   /**
-   * A Rust dial with a phone key takes a phone slot: the key's idle Go HTTP sessions at the node give theirs back first
-   * (Rust frees its own natively; Go `socket.go:293`, `pairing.go:43`). The attempt and the activation are checked again
-   * after the wait, right before the Rust dispatch.
+   * A Rust dial with a phone key takes a phone slot: the key's idle HTTP sessions at the node give theirs back first (Go
+   * `socket.go:293`, `pairing.go:43`): Go's where this process made Go dials, and Rust's for a listed session (the probe,
+   * the identity read; the Rust service pairing frees Rust's natively). The attempt and the activation are checked after
+   * the wait and `dispatch` runs in the same synchronous step, so no cancel or retirement falls between check and dial.
    */
-  async function freeGoSlotsBeforeRust(target: { readonly noiseKey: string; readonly nodeId: string }, ticket: PenServiceTicket, guard: GoDialGuard | undefined): Promise<void> {
-    if (deps.freeGoHttpSlots === undefined) return;
-    await untilCancelled(deps.freeGoHttpSlots(target.noiseKey, target.nodeId), guard);
+  async function dialRustAfterSlots<T>(
+    target: { readonly noiseKey: string; readonly nodeId: string },
+    ticket: PenServiceTicket,
+    guard: GoDialGuard | undefined,
+    session: "listed" | "service-pair",
+    dispatch: () => Promise<T>,
+  ): Promise<T> {
+    const waits: Promise<void>[] = [];
+    if (deps.freeGoHttpSlots !== undefined) waits.push(deps.freeGoHttpSlots(target.noiseKey, target.nodeId));
+    if (session === "listed") waits.push(freeRustHttpSlotsBeforeGoDial(target.noiseKey, target.nodeId));
+    if (waits.length > 0) await untilCancelled(Promise.all(waits), guard);
     if (guard?.cancelled()) throw new GoDialCancelledError();
     if (!isPenServiceActivationCurrent("pairing", ticket.activationId)) throw staleError();
+    return dispatch();
   }
 
   /** The calls createPenPairing makes (penPairing.ts PenPairingNative), routed. */
@@ -311,8 +322,8 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       return routed(
         () => dialGoAfterFreeingSlots(options, guard, deps.go, (go) => go.pair(options)),
         async (native, ticket) => {
-          await freeGoSlotsBeforeRust(options, ticket, guard);
-          const opened = await native.pairOpen({ ...dialOptions(options), inviteSecret: options.inviteSecret });
+          const opened = await dialRustAfterSlots(options, ticket, guard, "service-pair",
+            () => native.pairOpen({ ...dialOptions(options), inviteSecret: options.inviteSecret }));
           const id = "rs-pair-" + String(++nextId);
           streams.set(id, { nativeId: opened.pairingId, activation: ticket.activationId });
           return { ...opened, pairingId: id };
@@ -343,8 +354,8 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
       return routed(
         viaGo,
         async (native, ticket) => {
-          await freeGoSlotsBeforeRust(options, ticket, guard);
-          if (!(await native.pairProbe({ ...dialOptions(options), path: options.path }))) {
+          if (!(await dialRustAfterSlots(options, ticket, guard, "listed",
+            () => native.pairProbe({ ...dialOptions(options), path: options.path })))) {
             throw new Error("Pen probe: the key was not issued a session");
           }
           // Rust already closed the probe socket with 1000.
@@ -370,8 +381,8 @@ export function createPenPairingServices(deps: PenPairingServicesDependencies) {
     viaGo: () => Promise<T>,
   ): Promise<T> {
     return routed(viaGo, async (native, ticket) => {
-      await freeGoSlotsBeforeRust(target, ticket, undefined);
-      const text = await native.readFirstFrame({ ...dialOptions(target), path: "/ws" });
+      const text = await dialRustAfterSlots(target, ticket, undefined, "listed",
+        () => native.readFirstFrame({ ...dialOptions(target), path: "/ws" }));
       const listeners = new Set<(event: { data?: unknown }) => void>();
       const socket = {
         readyState: 1,
