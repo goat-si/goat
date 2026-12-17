@@ -172,6 +172,12 @@ On code head `a7899be82f` (macOS arm64, Go 1.26.4 for the oracle):
   heads (`33b02c18a1`, `2d2fdf82dc`) and reran the repros closed on `d11faf9a78`. The tests named under Review pin
   each one.
 
+- CI on `51ea642572` (run 50172967370, `PR Rust tests (opt-in) (core)` on a self-hosted runner) failed in
+  `t2_go_oracle`. The cached `target/tmp/pen-oracle/devsrc` was not empty, and `devsrc.sh` refuses a folder it did
+  not make. The oracle now copies `pen/` into a fresh `tempfile` folder under `CARGO_TARGET_TMPDIR` for each run and
+  removes it after the Dev build. Proof: with that fixed folder pre-filled, the previous `oracle.rs` failed with the
+  same `devsrc.sh` message, and the fix passed `cargo test --locked -p goat2-pen-cli --test oracle` twice in a row.
+
 NOT RUN: a native Windows build and run of the `connect` check, the CLI socket client and the `schtasks` lookup. No
 native Windows machine is in this lane, and a cross-check of `goat2-pen-cli` for `x86_64-pc-windows-msvc` stopped in
 the `ring` and `zstd-sys` C headers before reaching lane code. NOT RUN: the `identity --json` T2 scenario (P1-B).

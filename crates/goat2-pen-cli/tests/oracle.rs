@@ -30,7 +30,13 @@ fn oracles() -> &'static Oracles {
             goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
             cmd
         };
-        let src = scratch.join("devsrc");
+        // A copy of pen/ for this run alone: devsrc.sh refuses a folder it did not make, so a fixed path left by an
+        // earlier run or a cached target/ (self-hosted runners keep it) would fail the build. Removed after the build.
+        let src_dir = tempfile::Builder::new()
+            .prefix("devsrc-")
+            .tempdir_in(&scratch)
+            .unwrap();
+        let src = src_dir.path().join("devsrc");
         let status = scrubbed("go")
             .current_dir(root.join("pen"))
             .args(["build", "-o"])
@@ -59,6 +65,7 @@ fn oracles() -> &'static Oracles {
             .status()
             .expect("go is required");
         assert!(status.success(), "Go Dev build failed");
+        drop(src_dir);
         Oracles { release, dev }
     })
 }
