@@ -179,13 +179,39 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
   after verify and before confirm makes zero confirmation writes, and the pool hands nothing over and keeps nothing idle.
   The production dialer over `pen/client.rs` is wired in the FFI slice and must honour the same contract.
 
+- 2026-12-17 Astra 6.3 plan review round 3: APPROVE, 0 P0 / 0 P1.
+- 2026-12-18 lead: `PoolIo` carries no `idle_ok`: hyper's HTTP/1.1 client already ends an idle connection that receives a
+  stray byte or EOF, and the pool's counting wrapper records the stream's end; health = connection open, not finished,
+  stream not ended.
+- 2026-12-18 lead: `pool.rs`/`tunnel_v2.rs` split into `http_pool/{conn,http_tunnel}.rs` and `tunnel_v2/{link,conn}.rs`
+  (ratchet: no new production Rust file over 1000 lines, no new production `expect`).
+- 2026-12-18 test worker (Astra 6.3) found 3 bugs, fixed by the lead with its tests kept as regressions: a session handed
+  to a request cancelled at that moment was closed instead of kept (`canceled_at_handover_preserves_the_unused_session`);
+  a Range without a dash was forwarded (`malformed_byte_range_without_a_dash_never_reaches_upstream`); a Content-Range
+  with a multibyte character panicked on a byte slice (`malformed_content_range_unit_is_a_resume_error`).
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
 | (this lane's branch) | L2-B-core lead | svc core | see PR |
 
 ## Verification Proofs
-NOT RUN yet: everything (plan stage).
+Observed on this lane machine (Linux), base 9c6d9c4d62 plus the lane commits:
+- `cargo test --locked -p goat2-mobile-transport`: all suites ok (lib 60 incl. 6 svc, `svc_l2b_relay_interop` 7,
+  `svc_l2b_pool` 18, `svc_l2b_media_proxy` 6, existing suites unchanged).
+- `svc_l2b_relay_interop` runs a real `goat2-pen relay serve --plain` built from this checkout, with and without
+  `--enable-v2-tunnel`, and a Rust node on a real uplink. 20 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops
+  (one per core): 20 pass, 0 fail, 23 s; no relay process left.
+- Mutation checks (each reverted, each turned its relay test red): no 404 fallback; `POOL_MAX_LIVE` 3; no sleep-gap
+  check; no token check; no response header allowlist; sweep keeping idle sessions.
+- `svc_l2b_pool` and `svc_l2b_media_proxy`: 5 runs in a row, all pass.
+- `cargo clippy -p goat2-mobile-transport --all-targets -- -D warnings`, `cargo fmt --check` (svc files and tests): ok.
+- `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin.
+- `python3 scripts/check-layers.py --manifests`: ok, 0 violations. `node scripts/check-ratchets.ts`: pass
+  (rust-file-lines-over-1000 134/134, rust-production-unwrap-expect 1943/1943). `node scripts/check-discipline.ts
+  9c6d9c4d62 HEAD`: 0 findings.
+- NOT RUN: Apple and Android builds of the library (no FFI change; dependency graph checked); iOS/Android device or
+  simulator (no app change); Windows; CI (no labels added, per the lane brief).
 
 ## Open Gaps
 - FFI wiring and app switch (later L2-B slice).
