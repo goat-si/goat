@@ -132,6 +132,7 @@
   "files.readError.restricted": "Der Zugriff auf diesen Pfad ist eingeschränkt.",
   "files.readError.sensitive": "Der Zugriff auf Anmeldedaten- und Geheimnisdateien ist eingeschränkt.",
   "files.readError.tooLarge": "Diese Datei ist zu groß, um hier angezeigt zu werden.",
+  "files.readError.unsupportedMedia": "Diese Datei ist leer, hat ein Format, das GOAT nicht anzeigen kann, oder ihr Inhalt passt nicht zu ihrer Dateiendung.",
   "files.readError.workspaceAccess": "Auf den Arbeitsbereichsordner konnte nicht zugegriffen werden.",
   "files.rootSwitcher.chooseFolder": "Ordner wählen…",
   "files.rootSwitcher.currentCustom": "Benutzerdefinierter Ordner aktiv",

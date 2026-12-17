@@ -1,11 +1,27 @@
 //! Phone-side service cores ported from the Go mobile library (`pen/mobile/`): sleep ingress v2
 //! ([sleep]) and the offline trust outbox v3 ([outbox]).
 //!
-//! Pure logic: no I/O and no wall clock. Callers pass the time (`now_ms`, Unix milliseconds) and,
+//! [sleep] and [outbox] are pure logic: no I/O and no wall clock. Callers pass the time (`now_ms`, Unix milliseconds) and,
 //! for vectors and tests only, an [Entropy] source; the plain functions use the OS CSPRNG. Every
 //! byte layout and exported JSON state is byte-compatible with the Go implementation.
+//!
+//! The L2-A services (pairing, account sign-in and admission, the account room, push) do network I/O:
+//!
+//! - [pairing]: the service invite pairing handle (`ServicePair`: ordered HTTP/1.1 over the framed pairing stream,
+//!   8 MiB answers, 202 then a long poll), the pairing exchange and the probe that recovers a lost 200.
+//! - [login]: device login start, poll and slow down, the Apple exchange, and the account phone admission entry point.
+//! - [room]: the room key fetched over a framed listed stream (memory only) and the account room's encrypted presence.
+//! - [push]: push device registration and the silent badge sync payload.
+//!
+//! No secret (room key, entitlement, push token, assertion, device code) is ever written to a log, an error text or a
+//! `Debug` output. The buffers this crate owns that hold one (request bodies, bridge JSON, parsed wire strings, the
+//! room's keys) are zeroized when dropped; transient copies inside serde_json, hyper and the TLS stack are not.
 
+pub mod login;
 pub mod outbox;
+pub mod pairing;
+pub mod push;
+pub mod room;
 pub mod sleep;
 
 use std::io;

@@ -32,7 +32,7 @@ pub fn sdk_factories_checked(
             super::codex::attachment_path(&threads, thread, attachment)
         });
     let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
-    for driver in [EngineDriver::Pi, EngineDriver::Omo] {
+    for driver in [EngineDriver::Pi, EngineDriver::Omo, EngineDriver::Mhc] {
         let kind = driver.driver_kind().to_owned();
         if let Some(factory) = PiFactory::for_driver(driver) {
             let factory = factory
@@ -92,7 +92,7 @@ mod tests {
         let factories = host_sdk_factories(dir.path());
         assert_eq!(
             factories.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["cursor", "muse", "omo", "opencode", "pi"]
+            ["cursor", "mhc", "muse", "omo", "opencode", "pi"]
         );
         for kind in ["cursor", "muse", "opencode"] {
             assert!(factories[kind].screen_approval_identity(), "{kind}");

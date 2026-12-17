@@ -26,7 +26,7 @@ pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
         EngineDriver::Cursor => CURSOR,
         EngineDriver::Opencode => OPENCODE,
         EngineDriver::Muse => MUSE,
-        EngineDriver::Pi | EngineDriver::Omo => PI,
+        EngineDriver::Pi | EngineDriver::Omo | EngineDriver::Mhc => PI,
         _ => return None,
     };
     Some(parse(json))

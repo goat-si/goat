@@ -26,6 +26,8 @@ name = "quic_loopback"
 required-features = ["quic"]
 
 [dependencies]
+# AES-256-GCM (src/svc: the account room envelopes, sleep ingress and the outbox), on the same aead/cipher line as
+# chacha20poly1305.
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
 blake2 = { version = "0.10.6", default-features = false }
@@ -35,6 +37,11 @@ ed25519-dalek = { version = "2.2", default-features = false, features = ["fast",
 futures-util.workspace = true
 getrandom = "0.4"
 hmac.workspace = true
+# The L2-A services (src/svc): one bounded HTTP/1.1 client for the pairing stream, the room key GET, the login service,
+# push and the account room's credential-safe WebSocket upgrade. Client and http1 only; no tracing feature.
+http-body-util = "0.1.5"
+hyper = { version = "1.13", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh"] }
 quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -52,15 +59,20 @@ zstd = "0.13"
 # dead stripping there. Only the independent QUIC feature needs it on Apple.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 native-tls = "0.2.18"
+tokio-native-tls = "0.3.1"
 tokio-tungstenite = { workspace = true, features = ["native-tls"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "logging"] }
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 webpki-roots = "0.26"
 
 [dev-dependencies]
+# tests/svc_l2a_interop.rs: the TRACE log capture that proves no credential is logged, and the shared harness's temp roots.
+log = "0.4"
+tempfile.workspace = true
 # Local WSS test server only. These features are never enabled by the FFI build.
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

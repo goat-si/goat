@@ -131,7 +131,7 @@ export function isAdded(e: ServerProviderEntry, keptOff: ReadonlyArray<string>, 
 }
 
 /** Sidebar order of board 1PBB-2. */
-const KIND_ORDER = ["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "muse", "grok", "fx", "acpRegistry"];
+const KIND_ORDER = ["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "mhc", "muse", "grok", "fx", "acpRegistry"];
 
 /** The mark of an entry: the driver's, or a registry agent's icon from the registry CDN (v1 acpRegistry.ts icon URL). */
 export const iconOf = (e: ServerProviderEntry): { driver: string } | { url: string } =>

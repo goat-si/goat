@@ -75,6 +75,10 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     return webT("files.readError.tooLarge");
   }
 
+  if (tag === "unsupported_media") {
+    return webT("files.readError.unsupportedMedia");
+  }
+
   if (tag === "sensitive_path_blocked") {
     return webT("files.readError.sensitive");
   }

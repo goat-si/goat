@@ -30,11 +30,11 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/pathrace"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
-	"github.com/goat-si/goat/apps/pen/mobile"
 )
 
 var updateConformance = flag.Bool("update-conformance", false, "rewrite pen/conformance-vectors/02..05 JSON files")
@@ -809,19 +809,16 @@ func buildIdentityLoginFile(t *testing.T) identityLoginFile {
 
 	// Phone identity derived from raw unclamped X25519 private key alone
 	phoneNoisePriv := bytes.Repeat([]byte{0x7a}, 32)
-	phoneID, err := mobile.IdentityFromNoiseKey(phoneNoisePriv)
+	phoneID, err := phoneoracle.IdentityFromNoiseKey(phoneNoisePriv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	phoneSecret := phoneID.Secret()
-	phoneSignPub, _ := ident.DecodeKey(phoneID.SignPub())
-	phoneNoisePub, _ := ident.DecodeKey(phoneID.NoisePub())
 	f.PhoneFromNoiseKey.NoisePrivHex = h(phoneNoisePriv)
-	f.PhoneFromNoiseKey.SignSeedHex = h(phoneSecret[:32])
-	f.PhoneFromNoiseKey.SignPubB64 = phoneID.SignPub()
-	f.PhoneFromNoiseKey.NoisePubB64 = phoneID.NoisePub()
-	f.PhoneFromNoiseKey.NodeID = ident.NodeID(phoneSignPub)
-	f.PhoneFromNoiseKey.Fingerprint = ident.Fingerprint(phoneNoisePub)
+	f.PhoneFromNoiseKey.SignSeedHex = h(phoneID.SignPriv.Seed())
+	f.PhoneFromNoiseKey.SignPubB64 = ident.B64.EncodeToString(phoneID.SignPub)
+	f.PhoneFromNoiseKey.NoisePubB64 = ident.B64.EncodeToString(phoneID.NoisePub)
+	f.PhoneFromNoiseKey.NodeID = ident.NodeID(phoneID.SignPub)
+	f.PhoneFromNoiseKey.Fingerprint = ident.Fingerprint(phoneID.NoisePub)
 
 	// Login key
 	loginSeed := bytes.Repeat([]byte{0x4c}, 32)

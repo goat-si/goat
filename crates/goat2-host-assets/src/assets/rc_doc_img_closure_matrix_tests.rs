@@ -632,13 +632,19 @@ fn rc_img_7(f: &Fixture) -> Vec<String> {
             Err(e) => c.0.push(format!("{name}: {e:?}")),
         }
     }
-    for name in ["html.png", "page.html", "empty.png"] {
+    for name in ["html.png", "empty.png"] {
         c.refused(
             f.media(s(&f.outside.join(name))),
-            FileFailure::WorkspacePathOutsideRoot,
+            // Refused and never served; the reason says the bytes are not the media (#6025).
+            FileFailure::UnsupportedMedia,
             name,
         );
     }
+    c.refused(
+        f.media(s(&f.outside.join("page.html"))),
+        FileFailure::WorkspacePathOutsideRoot,
+        "page.html",
+    );
     c.0
 }
 
@@ -797,7 +803,7 @@ async fn http_cases(f: &Fixture) -> (Vec<String>, Vec<String>) {
     put(&f.outside.join("pixel.png"), PNG);
     svg.refused(
         f.media(s(&f.outside.join("fake.svg"))),
-        FileFailure::WorkspacePathOutsideRoot,
+        FileFailure::UnsupportedMedia,
         "fake.svg",
     );
 

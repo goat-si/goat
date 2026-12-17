@@ -18,6 +18,7 @@ export const DRIVERS: Readonly<Record<string, DriverMeta>> = {
   muse: { label: "Muse Code", get blurb() { return webT("providers.driver.muse.blurb"); } },
   pi: { label: "Pi", get blurb() { return webT("providers.driver.pi.blurb"); } },
   omo: { label: "OmO", get blurb() { return webT("providers.driver.omo.blurb"); } },
+  mhc: { label: "mhc", get blurb() { return webT("providers.driver.mhc.blurb"); } },
   acpRegistry: { get label() { return webT("providers.driver.acpRegistry.label"); }, get blurb() { return webT("providers.driver.acpRegistry.blurb"); } },
 };
 
