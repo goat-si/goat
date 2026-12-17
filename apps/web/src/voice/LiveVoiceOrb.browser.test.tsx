@@ -196,13 +196,16 @@ for (const theme of ["light", "dark"] as const) {
         createElement(LiveUtteranceBlock, { item: phantom, assistantName: "GOAT" }),
         createElement(LiveUtteranceBlock, { item: looped, assistantName: "GOAT" }),
         createElement(LiveUtteranceBlock, { item: typed, assistantName: "GOAT" }),
+        createElement("div", { "data-echo": "" }, createElement(LiveUtteranceBlock, { item: { ...phantom, id: "u6" }, assistantName: "GOAT", cleanSpeech: false })),
       ),
     );
     // A settled heard line that is only a silence phantom is not shown; a speech model's loop is shown once; a line the
     // person typed is never filtered.
-    expect(view.textContent).not.toContain("시청해");
+    expect(view.textContent?.match(/시청해/gu)).toHaveLength(1);
     expect(view.textContent?.match(/다음 단계로 가자/gu)).toHaveLength(1);
     expect(view.textContent).toContain("Thanks for watching");
+    // On a v2 call that takes typed input the host's echo of typed text is not marked, so nothing is cleaned up there.
+    expect(view.querySelector("[data-echo]")?.textContent).toContain("시청해 주셔서 감사합니다.");
     const tail = view.querySelector<HTMLElement>("[data-live-tentative]")!;
     expect(tail.textContent).toBe(" PR 리뷰 먼저");
     const row = tail.closest<HTMLElement>("[data-live-utterance]")!;

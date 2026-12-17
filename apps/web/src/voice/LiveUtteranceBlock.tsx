@@ -92,11 +92,15 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
   item,
   assistantName,
   canCorrect = false,
+  cleanSpeech = true,
 }: {
   readonly item: LiveUtterance;
   readonly assistantName: string | null;
   /** The call takes typed input, so a settled line of the person's can be fixed in place. */
   readonly canCorrect?: boolean;
+  /** Every user line here is recognized speech or marked typed, so speech clean-up may apply (false on a v2 call that
+   * takes typed input: the host's echo of typed text is not marked). */
+  readonly cleanSpeech?: boolean;
 }) {
   const t = useWebT();
   const [showAll, setShowAll] = useState(false);
@@ -105,7 +109,7 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
   const full = showAll && item.folded;
   const spoken = full ? normalizeDisplay(item.source) : item.text;
   // Recognized speech only: typed lines and GOAT's words are shown as they are.
-  const heard = item.role === "user" && item.typed !== true;
+  const heard = cleanSpeech && item.role === "user" && item.typed !== true;
   const text = heard ? collapseRepeats(spoken) : spoken;
   const paragraphs = paragraphsOf(text, full ? [] : item.paragraphBreaks);
   const streaming = item.state === "streaming";

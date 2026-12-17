@@ -384,3 +384,13 @@ it("applies aligned heardChars on a snapshot final only when its generation was 
     });
   }
 });
+
+it("withdraws a rejected on-device line even after the timeout settled its preview", () => {
+  const preview = (text: string, atMs: number, turnId = "7"): LiveTimelineEvent => ({ kind: "transcript", role: "user", turnId, text, mode: "replace", sourceKind: "audio", atMs });
+  const settled = reduceLiveTimeline(play([preview("시청해 주셔서", 0)]), tick(9_000));
+  expect(rows(settled).map((r) => r.text)).toEqual(["시청해 주셔서"]);
+  // The host clears a preview whose final it rejected with an empty preview of the same turn.
+  expect(rows(reduceLiveTimeline(settled, preview("", 9_500)))).toEqual([]);
+  // Another turn's empty preview leaves the line alone.
+  expect(rows(reduceLiveTimeline(settled, preview("", 9_500, "8"))).map((r) => r.text)).toEqual(["시청해 주셔서"]);
+});

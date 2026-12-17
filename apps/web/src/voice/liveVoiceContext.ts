@@ -3,6 +3,7 @@
 // and mandatory user confirmation before any `send_input` mutation.
 import { isKnownTurnItem, type LiveVoiceInitialItem, type LiveVoiceMode } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
+import { threadKey } from "../host/threadIdentity.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { readLiveVoiceShellContext } from "./liveVoiceStore.ts";
 
@@ -452,11 +453,14 @@ export function readLiveVoiceThreadPreview(client: HostClient, threadId: string)
   };
 }
 
-/** The five most recent threads for the target menu. */
+/**
+ * The five most recent threads for the target menu, each under the key this page stores it by: a thread another
+ * machine holds keeps its machine (threadKey), so picking it never lands on a same-id thread of this host.
+ */
 export function recentLiveVoiceTargets(client: HostClient, limit = 5): readonly { readonly threadId: string; readonly title: string }[] {
   return sortedWorkspaceCards(client)
     .slice(0, limit)
-    .map((card) => ({ threadId: card.id, title: truncateText(card.title || card.id, 64) }));
+    .map((card) => ({ threadId: threadKey(card.id, card.machine), title: truncateText(card.title || card.id, 64) }));
 }
 
 // ---------------------------------------------------------------------------

@@ -260,6 +260,10 @@ function transcript(state: LiveTimeline, event: Update): LiveTimeline {
     if (prior.owner && event.sourceKind && prior.owner !== event.sourceKind && mode !== "final")
       return state;
   }
+  // An empty preview from the on-device route withdraws a line its recognizer rejected, also one the 8 s timeout
+  // already settled (realtime/ws.rs commit_composable_turn).
+  if (!prior && role === "user" && mode === "replace" && !event.text && turnId !== undefined)
+    return change(state, (s) => (s.role === "user" && s.turn === turnId && s.status === "timeout" ? { ...s, status: "discarded" } : s));
   const previous = state.items.at(-1);
   const tail =
     previous?.kind === "utterance"

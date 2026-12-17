@@ -13,8 +13,14 @@ fn collapse_runs(words: &[&str]) -> String {
     let mut rest = words;
     let mut out = String::new();
     while !rest.is_empty() {
-        let width = (1..=6.min(rest.len() / 3))
-            .find(|&n| rest[..n] == rest[n..2 * n] && rest[..n] == rest[2 * n..3 * n]);
+        // A phrase with a digit repeats on purpose ("7 7 7", "100 100 100"): only a loop of words collapses.
+        let width = (1..=6.min(rest.len() / 3)).find(|&n| {
+            rest[..n] == rest[n..2 * n]
+                && rest[..n] == rest[2 * n..3 * n]
+                && !rest[..n]
+                    .iter()
+                    .any(|word| word.chars().any(|c| c.is_ascii_digit()))
+        });
         let (phrase, tail) = rest.split_at(width.unwrap_or(1));
         for word in phrase {
             if !out.is_empty() {

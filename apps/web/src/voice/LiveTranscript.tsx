@@ -35,17 +35,19 @@ function ItemRow({
   assistantName,
   spin,
   canCorrect,
+  cleanSpeech,
   onPreviewThread,
 }: {
   readonly id: string;
   readonly assistantName: string | null;
   readonly spin: boolean;
   readonly canCorrect: boolean;
+  readonly cleanSpeech: boolean;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
 }) {
   const item = useLiveTimelineItem(id);
   if (!item) return null;
-  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect} />;
+  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect} cleanSpeech={cleanSpeech} />;
   if (item.kind === "marker") return <MarkerRow marker={item} />;
   return <LiveActivityCard id={id} spin={spin} onPreviewThread={onPreviewThread} />;
 }
@@ -55,16 +57,22 @@ export interface LiveTranscriptProps {
   readonly muted: boolean;
   readonly assistantName: string | null;
   readonly canType: boolean;
+  /** The call's wire. On v2 the host owns the transcript and replays it on a scope change, so this page cannot tell
+   * which lines belong to the current target (no inline correction there) or which were typed (no speech clean-up when
+   * the call takes typed input). */
+  readonly protocol?: 1 | 2 | undefined;
   /** Whether the call still runs (the empty state invites speech only then). */
   readonly active: boolean;
   readonly summary: LiveTimelineSummary;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
 }
 
-export function LiveTranscript({ visualState, muted, assistantName, canType, active, summary, onPreviewThread }: LiveTranscriptProps) {
+export function LiveTranscript({ visualState, muted, assistantName, canType, protocol, active, summary, onPreviewThread }: LiveTranscriptProps) {
   const t = useWebT();
   const rows = useLiveTimelineRows();
   const correctFrom = correctableFrom(rows);
+  const canCorrect = canType && active && protocol !== 2;
+  const cleanSpeech = protocol !== 2 || !canType;
   const stickRef = useRef<StickToBottom | null>(null);
   const [scroll, setScroll] = useState({ following: true, missed: false });
   // Mount-once ref callback: one ResizeObserver, one passive scroll listener, no effect.
@@ -126,7 +134,7 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, act
             row.kind === "group" ? (
               <LiveActivityGroup key={row.id} memberIds={row.memberIds} onPreviewThread={onPreviewThread} />
             ) : (
-              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canType && active && index >= correctFrom} onPreviewThread={onPreviewThread} />
+              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canCorrect && index >= correctFrom} cleanSpeech={cleanSpeech} onPreviewThread={onPreviewThread} />
             ),
           )}
         </div>

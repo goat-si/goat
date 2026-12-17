@@ -68,3 +68,16 @@ fn rejects_implausible_length_only_below_a_quarter_second() {
     assert_eq!(guard(text, 250).as_deref(), Some(text));
     assert!(guard("one two three four five six", 240).is_some());
 }
+
+#[test]
+fn keeps_repeated_numbers_that_are_said_on_purpose() {
+    for spoken in [
+        "7 7 7",
+        "100 100 100 원",
+        "비밀번호는 1 2 1 2 1 2",
+        "3층 3층 3층",
+    ] {
+        assert_eq!(guard(spoken, 3000), Some(spoken.to_owned()));
+    }
+    assert_eq!(guard("가자 가자 가자 7", 3000), Some("가자 7".into()));
+}

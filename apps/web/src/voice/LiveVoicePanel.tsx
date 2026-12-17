@@ -94,6 +94,7 @@ export function LiveVoicePanel({ snap, visualState, summary, onOpenVoiceSettings
         muted={snap.muted}
         assistantName={snap.botName}
         canType={snap.canType}
+        protocol={snap.protocol}
         active={active}
         summary={summary}
         onPreviewThread={(threadId, anchor) => setPreview({ threadId, top: anchor.getBoundingClientRect().top })}

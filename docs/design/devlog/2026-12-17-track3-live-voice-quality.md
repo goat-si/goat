@@ -78,18 +78,38 @@ Astra: 2 P0 / 6 P1; Neon: 0 P0 / 3 P1 (overlapping). All fixed, each with a test
   pose and loop as they were; this was already so on the base. A key on the sync marker now remounts it on every
   visual change (browser test fails on the earlier canvas), and a render that changes nothing draws no frames.
 
+## Review round 2 (final; Astra 6.3 and Neon on 71c23759a0b)
+
+Neon: 0 P0 / 0 P1 (round 1 P1s verified fixed; three P3 notes). Astra: 2 P0 / 3 P1. Round 2 is the last review round
+the owner rules allow, so these were fixed after it with a test each (red on 71c23759a0b, green after) and checked by
+the lead; no third review ran.
+
+- P0 v2 correction across a scope change: the host's scope-change snapshot replays the previous target's finals and
+  drops the marker, so `correctableFrom` cannot tell old lines from new ones on v2. Inline correction is now v1 only
+  (`sendLiveVoiceCorrection` refuses protocol 2; the pencil is not offered there); on v1 the page owns the timeline,
+  a session change archives rows and a follow writes a marker.
+- P0 recent threads menu: `recentLiveVoiceTargets` returned a peer card's raw id (already so on the base), so picking a
+  peer's thread named a same-id local thread. It now returns the store key (`threadKey`), which the remote gate sees.
+- P1 typed echoes on v2: the host's caption of typed text is not marked, so speech clean-up (phantoms, loops) applies only
+  where every user line is heard or marked typed (v1, or a call without typed input).
+- P1 late withdrawal: an empty on-device preview now also withdraws the same turn's line after the 8 s timeout settled it
+  (`reduce.ts`).
+- P1 host loops of numbers: `transcript_guard.rs` no longer collapses a repeated phrase that holds a digit ("7 7 7").
+
+NOT RUN: a third independent review of these five fixes (owner rule: at most two rounds).
+
 ## Verification (lead)
 
-- `@goat2/client` vitest `src/liveTranscript`: 46 passed, including the phantom, repetition and digit cases.
-- `apps/web` vitest unit + unit-compiled `src/voice`: 160 passed after round 1; `orbMotion.test.ts` 13, meter timing 4 new.
+- `@goat2/client` vitest `src/liveTranscript`: 47 passed, including the phantom, repetition, digit and late withdrawal cases.
+- `apps/web` vitest unit + unit-compiled `src/voice`: 161 passed after round 2; `orbMotion.test.ts` 13, meter timing 4 new.
   `liveVoiceV2Scope.test.ts` 3 new tests failed on the base binding and session (v1 start posted for a remote thread and
   the Hub bot) and pass now; round 1 replaced the v2 peer naming tests with ones that expect `remote_machine`, and added
   the v2 correction text test (red on the earlier session) and `correctableFrom`.
-- Chromium (`--project browser src/voice`): 16 passed after round 1, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
+- Chromium (`--project browser src/voice`): 16 passed after round 2, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
   only for the person's voice, barge-in contraction, ring per state; motion: no frame carries more than a third of a
   level step; reduced motion ring; tentative tail, a hidden phantom line, a loop shown once and the correction form in light and dark).
 - `pnpm typecheck` in `apps/web`, `pnpm check:ratchets`, `pnpm lint:oxlint` on the touched folders, `check:entry-bundle`
-  (session 20,897 / 21,000 B, panel 21,359 / 24,000 B gzip): pass.
+  (session 20,945 / 21,000 B, panel 21,473 / 24,000 B gzip): pass.
 
 NOT RUN: a real microphone in a real room and a listening test with the trained on-device model; motion was checked with
 synthetic levels in Chromium. NOT RUN: mobile UI (no mobile file changed; the shared transcript change reaches mobile

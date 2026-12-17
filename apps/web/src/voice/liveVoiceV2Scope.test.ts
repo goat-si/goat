@@ -15,6 +15,7 @@ import {
 } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
 import { correctableFrom, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
+import { recentLiveVoiceTargets } from "./liveVoiceContext.ts";
 import { LiveV2Channel, liveV2TargetRef, parseLiveV2Capabilities, pickLiveV2Transport, type LiveV2Effect } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 
@@ -401,11 +402,10 @@ describe("a running v2 call on a moving target (v2 host)", () => {
   });
 
 
-  it("sends a correction on v2 as the corrected words alone, because the host captions what it receives", async () => {
+  it("offers no inline correction on v2, where the host replays the transcript on a scope change", async () => {
     const { socket } = await startMovableCall("composable_pipeline", "local_stt", true);
-    expect(sendLiveVoiceCorrection("  PR 4532 머지해줘  ")).toBe(true);
-    const typed = socket.controls().map((control) => control as unknown as { kind: string; args: { text?: string } }).filter((control) => control.kind === "typed_input").at(-1);
-    expect(typed?.args.text).toBe("PR 4532 머지해줘");
+    expect(sendLiveVoiceCorrection("PR 4532 머지해줘")).toBe(false);
+    expect(socket.controls().map((control) => (control as unknown as { kind: string }).kind)).not.toContain("typed_input");
   });
 
   it("activates nothing once the opt-in is withdrawn while the start answer is read", async () => {
@@ -555,5 +555,19 @@ describe("which transcript rows a correction may come from", () => {
     expect(correctableFrom([{ id: "a" }, { id: "marker-3" }, { id: "b" }])).toBe(2);
     expect(correctableFrom([{ id: "a" }, { id: "scope-2" }, { id: "b" }, { id: "c" }])).toBe(2);
     expect(correctableFrom([{ id: "a" }, { id: "marker-1" }])).toBe(2);
+  });
+});
+
+describe("the recent threads in the target menu", () => {
+  it("keep a peer machine's thread under its machine key, never as a same-id thread of this host", () => {
+    const cards = {
+      x: { id: "x", kind: "user", title: "Local x", lastActivityAt: "2026-12-17T01:00:00Z" },
+      ':remote:["node-a","x"]': { id: "x", kind: "user", title: "Studio x", machine: { nodeId: "node-a", name: "studio" }, lastActivityAt: "2026-12-17T02:00:00Z" },
+    };
+    const client = { getSnapshot: () => ({ state: { cards } }) } as never;
+    expect(recentLiveVoiceTargets(client)).toEqual([
+      { threadId: ':remote:["node-a","x"]', title: "Studio x" },
+      { threadId: "x", title: "Local x" },
+    ]);
   });
 });
