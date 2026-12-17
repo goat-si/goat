@@ -73,12 +73,6 @@ export function useKeptPoolRoster(
       !samePairings(destination, registry.get(environmentCatalog.catalogValueAtom).entries.get(id))) return;
     let map = rosters.get(registry);
     if (!map) rosters.set(registry, (map = new Map()));
-    // The same answer offered again under another pairing is not proof for it, now or later.
-    const prior = map.get(id);
-    if (prior?.expires === readAt + KEPT_SUMMARY_TTL && (prior.pairing !== pairing || prior.sourcePairing !== sourcePairing)) {
-      map.delete(id);
-      return;
-    }
     map.set(id, { key, sourceId, rows, expires: readAt + KEPT_SUMMARY_TTL, epoch, sourceEpoch, account,
       pairing, sourcePairing, source, destination, homeCurrent });
     rememberPoolHome(registry, route, rows, readAt, read);

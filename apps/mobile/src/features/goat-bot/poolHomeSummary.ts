@@ -70,13 +70,21 @@ function identityChanged(registry: Registry, id: EnvironmentId | null) {
   if (!marks) generations.set(registry, (marks = { all: 0, ids: new Map() }));
   if (id === null) marks.all += 1;
   else marks.ids.set(id, (marks.ids.get(id) ?? 0) + 1);
-  // Restart the affected reads so a reply still in flight is cancelled; a settled refusal keeps its failure.
+  // Restart the affected mounted reads so a reply still in flight is cancelled; a settled refusal
+  // keeps its failure. Either way their next request runs under the new identity. A read with no
+  // reader keeps its earlier identity and is restarted when a reader returns.
   for (const [read, { ids }] of ownerReads.get(registry) ?? []) {
     if (id !== null && !ids.includes(id)) continue;
     const value = registry.get(read) as { readonly _tag: string; readonly waiting: boolean };
     if (value._tag !== "Failure" || value.waiting) registry.refresh(read);
+    noteStart(registry, read, identityOf(registry, ids));
   }
   notify();
+}
+function noteStart(registry: Registry, read: Atom.Atom<unknown>, identity: string) {
+  let map = started.get(registry);
+  if (!map) started.set(registry, (map = new WeakMap()));
+  map.set(read, identity);
 }
 /**
  * Whether this read's answer belongs to the current identity: a mounted reader saw its request start
@@ -106,12 +114,15 @@ export function useOwnerQualifiedRead(read: Atom.Atom<unknown> | null, ids: read
       else reads.set(read, { ...current, count: current.count - 1 });
     };
   }, [registry, read, key]);
-  // oxlint-disable-next-line goat/react-effect-budget -- Note the identity a pending request runs under; identity changes restart it first.
+  // A pending request already noted under an earlier identity is that earlier request (a reader can
+  // return before it answers): restart it, so only a request under the current identity can answer.
+  // oxlint-disable-next-line goat/react-effect-budget -- Note the identity a new pending request runs under; restart one noted under an earlier identity.
   useEffect(() => {
     if (!read || !pending) return;
-    let map = started.get(registry);
-    if (!map) started.set(registry, (map = new WeakMap()));
-    map.set(read, identity);
+    const noted = started.get(registry)?.get(read);
+    if (noted === identity) return;
+    if (noted !== undefined) registry.refresh(read);
+    noteStart(registry, read, identity);
   }, [registry, read, pending, identity]);
 }
 

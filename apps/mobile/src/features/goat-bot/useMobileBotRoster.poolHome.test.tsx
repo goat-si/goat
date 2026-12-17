@@ -159,7 +159,7 @@ type Roster = ReturnType<typeof useMobileBotRoster>;
 const names = (roster: Roster) => roster.bots.map((row) => row.profile?.name);
 
 /** One app process. Disk outlives it; the registry, pool readings and React tree do not. */
-async function phone(disk: Map<string, string>) {
+async function phone(disk: Map<string, string>, options: { readonly management?: boolean } = {}) {
   const registry = AtomRegistry.make();
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
@@ -196,7 +196,7 @@ async function phone(disk: Map<string, string>) {
   const seen = { grid: null as unknown as Roster, management: null as unknown as Roster };
   function Home() {
     seen.grid = useMobileBotRoster({ includeSlack: false, retainForDisplay: true });
-    seen.management = useMobileBotRoster({ includeSlack: false });
+    seen.management = options.management === false ? seen.management : useMobileBotRoster({ includeSlack: false });
     return null;
   }
   let root = createRoot(document.createElement("div"));
@@ -467,18 +467,34 @@ it("restarts the shared Pool read on an identity change after another reader of 
   }
 });
 
-it("keeps no reply requested before an account switch while Bot Home was closed", async () => {
+type Change = (app: Awaited<ReturnType<typeof phone>>) => void;
+const switchAccount: Change = (app) => app.registry.set(app.accountAtom, "other");
+const replacePairing: Change = (app) => app.registry.set(app.pairing, "z");
+it.each([
+  ["an account switch", "after", switchAccount],
+  ["an account switch", "before", switchAccount],
+  ["a replaced pairing", "after", replacePairing],
+  ["a replaced pairing", "before", replacePairing],
+] as const)("keeps no reply requested before %s while Bot Home was closed, answered %s it returns", async (_name, when, change) => {
+  const before = when === "before";
   const app = await phone(new Map());
   try {
     await app.connect();
+    const query = app.ownerQuery();
+    const first = app.registry.get(query);
     await app.unmount();
-    // The read is idle with no reader: the switch cannot restart it, and its reply lands later.
-    await act(async () => app.registry.set(app.accountAtom, "other"));
+    // The read is idle with no reader: the change cannot restart it, and its reply lands later.
+    await act(async () => change(app));
     await flush();
     await act(async () => { vi.advanceTimersByTime(1_000); });
-    await act(async () => app.registry.set(app.ownerQuery(), AsyncResult.success(full)));
-    await flush();
+    const reply = () => act(async () => {
+      // Only the original request can answer: a restarted read has replaced it.
+      if (app.registry.get(query) === first) app.registry.set(query, AsyncResult.success(full));
+    });
+    if (before) await reply();
     await app.mount();
+    if (!before) await reply();
+    await flush();
     await app.drop();
     expect(app.grid.bots).toEqual([]);
   } finally {
@@ -486,8 +502,8 @@ it("keeps no reply requested before an account switch while Bot Home was closed"
   }
 });
 
-it("keeps a fresh answer requested right after a pairing change, in the same millisecond", async () => {
-  const app = await phone(new Map());
+it.each([true, false])("keeps a fresh answer requested right after a pairing change, in the same millisecond (second reader: %s)", async (management) => {
+  const app = await phone(new Map(), { management });
   try {
     await app.connect();
     await app.answer(full);

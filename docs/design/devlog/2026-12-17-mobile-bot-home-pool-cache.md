@@ -102,6 +102,11 @@ reproduced by tests):
   answer only when that matches the current generation (or, with no request ever noted, when neither
   computer's identity has changed). Identity changes restart only the affected reads and leave a
   settled refusal alone; retired settlements keep no display data.
+- Option B round 3 (head 3dbb46e0f1: 0 P0 / 1 P1): a reader returning before an idle request answered
+  stamped that earlier request with the new identity. Fix: a pending request noted under an earlier
+  identity is restarted before it is noted again, and identity changes stamp the reads they restart, so
+  mounted readers do not restart twice. The warm roster's last timestamp guard is removed (the
+  identity gate covers replaced pairings).
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -125,9 +130,11 @@ reproduced by tests):
   11 fail with the a0d476596e implementation, 13 pass. Two in-flight identity regressions added (15);
   both fail on ed3fc4b9a1 and pass on the next head. Round 2 replaced them with three tests (shared read
   after a reader closes, an idle reply across an account switch, a same-millisecond fresh answer), all
-  failing on 129498069d and passing on the next head (16 Pool Home tests).
+  failing on 129498069d and passing on the next head (16 Pool Home tests). Round 3 added the remount
+  orderings for both identity changes and a single-reader same-millisecond case (20 tests); the new
+  failing cases fail on 3dbb46e0f1 and pass on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3358 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3362 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
