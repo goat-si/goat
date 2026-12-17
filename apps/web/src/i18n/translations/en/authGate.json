@@ -27,6 +27,7 @@
   "authGate.meshJoinBlockerActiveJoin": "A machine invite or six-digit code join is currently active on this machine. Finish or cancel it first.",
   "authGate.meshJoinBlockerGeneric": "This machine is not an unbound solo machine, so GOAT kept your current mesh untouched.",
   "authGate.meshJoinBlockerMultiMember": "This machine is in a fleet of several machines, and your account holds a different fleet. Nothing was changed. To join the account's fleet, leave this fleet first.",
+  "authGate.meshJoinBlockerMultiMemberBound": "This machine's fleet has several machines and is bound to an account. Nothing was changed. To join another account's fleet, leave this fleet first.",
   "authGate.meshJoinBlockerPairedDevices": "This machine already has paired devices or an active pairing session. Remove paired devices before joining another fleet.",
   "authGate.meshJoinCheckNow": "Check now",
   "authGate.meshJoinConflictTitle": "Existing fleet kept intact",

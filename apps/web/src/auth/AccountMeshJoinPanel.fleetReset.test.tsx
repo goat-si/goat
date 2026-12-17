@@ -104,4 +104,12 @@ describe("AccountMeshJoinPanel multi-machine fleet conflict (#6233)", () => {
     const { container } = mount({ ...conflict("multi_member_mesh"), targetMeshId: null });
     expect(container.querySelector("[data-mesh-join-keep-fleet]")).toBeNull();
   });
+
+  it("tells a bound multi-machine fleet to leave, without reset or unbind advice", () => {
+    const { container } = mount(conflict("multi_member_mesh_bound"));
+    expect(container.querySelector("[data-mesh-join-keep-fleet]")).toBeNull();
+    expect(container.querySelector("[data-mesh-join-retry-signin]")).toBeNull();
+    expect(container.textContent).toMatch(/leave this fleet first/i);
+    expect(container.textContent).not.toMatch(/unbind/i);
+  });
 });

@@ -27,6 +27,7 @@
   "authGate.meshJoinBlockerActiveJoin": "此设备当前有进行中的邀请或 6 位验证码连接，请先完成或取消。",
   "authGate.meshJoinBlockerGeneric": "此设备并非未绑定的独立设备，GOAT 已保留当前网格不变。",
   "authGate.meshJoinBlockerMultiMember": "此设备属于一个多机集群，而账号登记的是另一个集群。未做任何更改。若要加入账号的集群，请先退出当前集群。",
+  "authGate.meshJoinBlockerMultiMemberBound": "此设备所在的集群包含多台设备，且已绑定到某个账号。未做任何更改。若要加入其他账号的集群，请先退出当前集群。",
   "authGate.meshJoinBlockerPairedDevices": "此设备已有已配对设备或正在配对中。加入其他集群前请先移除配对设备。",
   "authGate.meshJoinCheckNow": "立即检查",
   "authGate.meshJoinConflictTitle": "已保留现有集群",

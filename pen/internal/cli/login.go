@@ -201,7 +201,7 @@ func multiMemberRefusal(meshID string, v *mesh.View, tok *login.Token) error {
 	head := fmt.Sprintf("this machine is in mesh %s with %d members, and %s is registered with mesh %s (an account holds one mesh); "+
 		"to join that mesh, goat2-pen leave first", meshID, len(v.Members), safe(tok.Account.Email), tok.Mesh.MeshID)
 	if v.Account != nil && v.Account.Sub != tok.Account.Sub {
-		return fmt.Errorf("%s. Mesh %s is bound to another Google account (sub %s)", head, meshID, safe(v.Account.Sub))
+		return fmt.Errorf("%s. Mesh %s is bound to another account", head, meshID)
 	}
 	return fmt.Errorf("%s. To keep this mesh instead, %s; after the reset, run goat2-pen login again here to bind this mesh",
 		head, login.FleetResetHelp(tok.Mesh.MeshID))

@@ -112,8 +112,9 @@ func TestDaemonSignInKeepsAMultiMachineMeshAndBindsItOnceTheAccountsFleetIsReset
 	})
 }
 
-// A mesh of several machines that is already bound to an account is reported as bound: the reset advice would lead
-// to replacing that binding.
+// A mesh of several machines that is already bound to an account gets its own blocker, whose reason says to leave it:
+// the reset advice would lead to replacing that binding, and unbinding changes the whole fleet without ending the
+// conflict.
 func TestDaemonSignInReportsABoundMultiMachineMeshAsBound(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -128,11 +129,11 @@ func TestDaemonSignInReportsABoundMultiMachineMeshAsBound(t *testing.T) {
 		t.Fatalf("sign-in on the bound multi-machine mesh: %v", err)
 	}
 	mj := res.MeshJoin
-	if mj == nil || mj.State != "conflict_non_solo" || mj.Blocker != "already_account_bound" || mj.TargetMeshID != oldMesh {
-		t.Fatalf("meshJoin = %+v, want conflict_non_solo/already_account_bound", mj)
+	if mj == nil || mj.State != "conflict_non_solo" || mj.Blocker != "multi_member_mesh_bound" || mj.TargetMeshID != oldMesh {
+		t.Fatalf("meshJoin = %+v, want conflict_non_solo/multi_member_mesh_bound", mj)
 	}
-	if strings.Contains(mj.Reason, login.FleetResetHelpURL) {
-		t.Fatalf("a bound mesh got the reset advice: %s", mj.Reason)
+	if strings.Contains(mj.Reason, login.FleetResetHelpURL) || strings.Contains(strings.ToLower(mj.Reason), "unbind") || !strings.Contains(mj.Reason, "leave this fleet") {
+		t.Fatalf("a bound multi-machine mesh got reset or unbind advice, or no leave advice: %s", mj.Reason)
 	}
 	ls := b.ls(t)
 	if ls.MeshID != cur || !slices.Equal(sortedMemberIDs(ls), members) || ls.Account == nil || ls.Account.Sub != testSub {

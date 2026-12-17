@@ -88,6 +88,8 @@ function blockerCopyKey(blocker: string | null): WebTranslationKey {
   switch (blocker) {
     case "multi_member_mesh":
       return "authGate.meshJoinBlockerMultiMember";
+    case "multi_member_mesh_bound":
+      return "authGate.meshJoinBlockerMultiMemberBound";
     case "paired_devices":
     case "paired_devices_or_active_pairing":
       return "authGate.meshJoinBlockerPairedDevices";

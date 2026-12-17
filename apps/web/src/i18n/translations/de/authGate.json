@@ -27,6 +27,7 @@
   "authGate.meshJoinBlockerActiveJoin": "Auf diesem Gerät läuft bereits eine Einladung oder ein 6-stelliger Code-Beitritt. Schließen Sie ihn zuerst ab oder brechen Sie ab.",
   "authGate.meshJoinBlockerGeneric": "Dieses Gerät ist kein ungebundenes Einzelgerät; Ihr bestehendes Mesh blieb unverändert.",
   "authGate.meshJoinBlockerMultiMember": "Dieses Gerät gehört zu einer Flotte mit mehreren Geräten, und Ihr Konto hat eine andere Flotte. Es wurde nichts geändert. Um der Flotte des Kontos beizutreten, verlassen Sie zuerst diese Flotte.",
+  "authGate.meshJoinBlockerMultiMemberBound": "Die Flotte dieses Geräts umfasst mehrere Geräte und ist bereits an ein Konto gebunden. Es wurde nichts geändert. Um der Flotte eines anderen Kontos beizutreten, verlassen Sie zuerst diese Flotte.",
   "authGate.meshJoinBlockerPairedDevices": "Dieses Gerät hat bereits gekoppelte Geräte oder eine aktive Kopplung. Entfernen Sie diese zuerst.",
   "authGate.meshJoinCheckNow": "Jetzt prüfen",
   "authGate.meshJoinConflictTitle": "Bestehende Flotte behalten",

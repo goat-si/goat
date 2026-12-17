@@ -103,7 +103,7 @@ func TestMultiMemberRefusalOfferingNoResetForAMeshBoundToAnotherAccount(t *testi
 	tok := &login.Token{Account: login.Account{Sub: "1001", Email: "me@example.com"}, Mesh: &login.OfferedMesh{MeshID: "oldmesh"}}
 	other := twoMemberView(t, &mesh.Account{Sub: "2002"})
 	err := multiMemberRefusal("curmesh", other, tok)
-	if err == nil || !strings.Contains(err.Error(), "goat2-pen leave") || !strings.Contains(err.Error(), "bound to another Google account (sub 2002)") ||
+	if err == nil || !strings.Contains(err.Error(), "goat2-pen leave") || !strings.Contains(err.Error(), "bound to another account") || strings.Contains(err.Error(), "2002") ||
 		strings.Contains(err.Error(), login.FleetResetHelpURL) {
 		t.Fatalf("refusal for a mesh bound to another account: %v", err)
 	}

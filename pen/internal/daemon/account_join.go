@@ -222,11 +222,12 @@ func (d *Daemon) soloMeshBlocker(startMesh string, hasHostPhones bool) string {
 		return "mesh_changed"
 	}
 	if len(v.Members) > 1 {
-		// A fleet of several machines that is bound to an account already is reported as bound: the way on for an
+		// A fleet of several machines that is bound to an account already gets its own blocker: the way on for an
 		// unbound one (have the account's fleet registration reset, then sign in again to bind it, issue #6233) would
-		// replace this binding.
+		// replace this binding, and unbinding (already_account_bound's advice) would change the whole fleet without
+		// ending the conflict. Leaving it is the way on.
 		if v.Account != nil {
-			return "already_account_bound"
+			return "multi_member_mesh_bound"
 		}
 		return "multi_member_mesh"
 	}
@@ -287,6 +288,8 @@ func soloMeshBlockerMessage(blocker, targetMesh string) string {
 	case "multi_member_mesh":
 		return fmt.Sprintf("Your account holds another fleet (%s). Leave this fleet to join it, "+
 			"or keep it: email GOAT support (%s) to reset the account's fleet, then sign in again.", targetMesh, login.FleetResetHelpURL)
+	case "multi_member_mesh_bound":
+		return "This machine's fleet has several machines and is bound to an account. Nothing was changed. To join another account's fleet, leave this fleet first."
 	case "prior_mesh_history":
 		return "This machine's mesh has prior membership history and was preserved rather than overwritten."
 	case "already_account_bound":

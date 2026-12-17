@@ -40,7 +40,9 @@ existing sign-in paths bind the current multi-machine fleet without touching it.
 
 1. Keep the fail-closed rule: `soloMeshBlocker`, the CLI `len(cur.View().Members) > 1` refusal and every other T2
    check stay; nothing new can replace or merge a fleet. One order change after the audit: a multi-machine fleet that
-   is already bound to an account reports `already_account_bound` (still a blocker), so it never gets the reset advice.
+   is already bound to an account reports the new blocker `multi_member_mesh_bound` (still a blocker), whose advice is only to
+   leave it: no reset advice (it would lead to replacing the binding) and no unbind advice (it changes the whole fleet
+   without ending the conflict). Older clients show their generic conflict copy for the unknown value.
 2. One wording for the way out, defined once per language. It points at private support, the "Operator and contact"
    section of the privacy policy, which takes support and account requests, and asks the person to write from the
    account's own address and to ask for the fleet registration to be reset instead of the account deleted. It promises
@@ -78,7 +80,7 @@ existing sign-in paths bind the current multi-machine fleet without touching it.
 |---|---|
 | CLI: a 2-member mesh signing in to an account registered with another mesh fails with the same member set, registry and no binding; the error names the registered mesh, `goat2-pen leave`, `FleetResetHelpURL`; after the reset the same login binds the 2-member mesh, the registry lists it and both members keep the same set. A mesh bound to another account gets no reset advice | `pen/internal/cli/login_fleet_reset_test.go` |
 | CLI `noMembers` names `FleetResetHelpURL` and no `/device` | `TestLoginWhenEveryMachineOfTheAccountLoggedOutSaysHowToGoOn` (tightened) |
-| Daemon: `multi_member_mesh` conflict reason names the fleet and the reset in at most 240 characters, nothing changes; after the reset `AccountLoginComplete` binds the same members (`bound`) and the other member converges. A bound multi-machine fleet reports `already_account_bound` without reset advice. An empty registered fleet's waiting reason names the fleet and the reset | `pen/internal/daemon/account_fleet_reset_test.go` |
+| Daemon: `multi_member_mesh` conflict reason names the fleet and the reset in at most 240 characters, nothing changes; after the reset `AccountLoginComplete` binds the same members (`bound`) and the other member converges. A bound multi-machine fleet reports `multi_member_mesh_bound` with leave advice only (no reset, no unbind). An empty registered fleet's waiting reason names the fleet and the reset | `pen/internal/daemon/account_fleet_reset_test.go` |
 | No pen source or dashboard asset says `/reset`, "machine list at", "machine list on the sign-in page" or "/device (after" | `pen/internal/login/deadreset_test.go` |
 | Web: the keep-fleet well, fleet ID, support link (desktop bridge too) and "Sign in again"; none of it for `paired_devices` or without `targetMeshId` | `apps/web/src/auth/AccountMeshJoinPanel.fleetReset.test.tsx` |
 
@@ -107,8 +109,8 @@ Plan review, Astra 6.3 (high, default tier), round 1: FAIL, 1 P1, 4 P2, 1 P3.
   and the goat-cloud reset are still to come.
 - P2, bound fleets: `multi_member_mesh` came before `already_account_bound`, so a fleet bound to another account
   would get the reset advice and a later sign-in could replace that binding. Fixed: `soloMeshBlocker` reports a bound
-  multi-machine fleet as `already_account_bound` (still a blocker; every T2 check stays), the CLI refusal gives no
-  reset advice for a mesh bound to another Google account; tests for both.
+  multi-machine fleet with its own blocker (round 1 code review below), the CLI refusal gives no reset advice for a
+  mesh bound to another account; tests for both.
 - P2, host: `goat2-host-ws` `sanitize_pen_error` keeps 240 characters of `reason` and does not pass `bound`.
   Fixed: the daemon tests assert every new reason fits in 240 characters (the first draft was 262); the web retry
   path needs no `bound` state (it follows account status).
@@ -119,6 +121,19 @@ Plan review, Astra 6.3 (high, default tier), round 1: FAIL, 1 P1, 4 P2, 1 P3.
 - P3: the empty registered fleet's waiting reason now names the fleet and the reset; the stale
   `stuckforget_test.go` comment is fixed. The web waiting card still shows its generic copy for that case (fix
   forward).
+
+Code review, same reviewer, round 1 on `2170d3a2db`: FAIL, 1 P1, 3 P2, 2 P3; no T2 bypass found.
+
+- P1: reporting a bound multi-machine fleet as `already_account_bound` showed "Unbind or leave", and unbinding changes
+  the whole fleet without ending the conflict. Fixed: blocker `multi_member_mesh_bound` with leave-only copy in Go and
+  9 locales; daemon and web tests assert no unbind and no reset advice.
+- P2: the CLI refusal printed the other account's provider sub. Fixed: "bound to another account", test asserts the sub
+  is absent.
+- P2: `CompromisedNextSteps` implied `goat2-pen ls` confirms removal. Fixed: "warns when <service> refused to forget it".
+- P2 (fix forward): the `FinishJoin` refusal is longer than the 240 characters the host keeps, so its new tail (like
+  its old one) only reaches the CLI; reordering that pre-existing message is left for a follow-up.
+- P3 (fix forward): a refused desktop opener gives no feedback on the support link; the new well reuses the literal
+  paddings of the pending code plate in the same file instead of shared style constants.
 
 ## Server-side follow-up (goat-cloud, not this PR)
 

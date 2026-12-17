@@ -27,6 +27,7 @@
   "authGate.meshJoinBlockerActiveJoin": "Hay una invitación o conexión por código de 6 dígitos activa en este equipo. Finalízala o cancélala primero.",
   "authGate.meshJoinBlockerGeneric": "Este equipo no está aislado sin vincular, por lo que GOAT mantuvo intacta tu malla actual.",
   "authGate.meshJoinBlockerMultiMember": "Este equipo forma parte de una flota con varios equipos y tu cuenta tiene otra flota. No se cambió nada. Para unirte a la flota de la cuenta, sal primero de esta flota.",
+  "authGate.meshJoinBlockerMultiMemberBound": "La flota de este equipo tiene varios equipos y ya está vinculada a una cuenta. No se cambió nada. Para unirte a la flota de otra cuenta, sal primero de esta flota.",
   "authGate.meshJoinBlockerPairedDevices": "Este equipo ya tiene dispositivos emparejados o un emparejamiento activo. Quítalos antes de unirte a otra flota.",
   "authGate.meshJoinCheckNow": "Comprobar ahora",
   "authGate.meshJoinConflictTitle": "Flota existente conservada",
