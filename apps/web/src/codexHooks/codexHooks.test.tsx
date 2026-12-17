@@ -348,6 +348,19 @@ describe("Codex hooks approval flow (Web UI)", () => {
     expect(reviewRows[1]?.textContent).toContain("scripts/notify-turn-complete.sh");
     expect(reviewRows[2]?.textContent).toContain("python3 ~/.codex/hooks/check_ticket_ref.py");
 
+    // Accessibility regression: toggling a hook checkbox must preserve focus on that checkbox (never jump to Close).
+    const firstRowCheckbox = reviewRows[0]?.querySelector<HTMLInputElement>("input[type='checkbox']");
+    expect(firstRowCheckbox).not.toBeNull();
+    act(() => {
+      firstRowCheckbox!.focus();
+      firstRowCheckbox!.click();
+    });
+    expect(document.activeElement).toBe(firstRowCheckbox);
+    act(() => {
+      firstRowCheckbox!.click();
+    });
+    expect(document.activeElement).toBe(firstRowCheckbox);
+
     // Force a TOCTOU conflict on the first attempt, verify alert appears and modal stays open.
     fake.setNextCodexHooksUpdateStatus("conflict");
     const allowAllBtn = await waitForSelector<HTMLButtonElement>(

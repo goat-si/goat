@@ -223,4 +223,27 @@ describe("MemoryEffectivePromptDrawer", () => {
     });
     expect(opened.onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("never renders a previous bot's preview while loading or failing for another selected bot", () => {
+    // Delayed response: preview still belongs to ops-bot while selectedBotId switched to helper-bot.
+    const loadingView = mountDrawer({
+      selectedBotId: "helper-bot",
+      loading: true,
+      preview: SAMPLE_PREVIEW,
+    });
+    expect(loadingView.container.querySelector("[data-memory-prompt-loading]")).not.toBeNull();
+    expect(loadingView.container.querySelector("[data-memory-prompt-slots]")).toBeNull();
+    expect(loadingView.container.querySelector("[data-memory-prompt-isolated-badge]")).toBeNull();
+
+    // Failed fetch: preview still belongs to ops-bot while helper-bot failed to load.
+    const errorView = mountDrawer({
+      selectedBotId: "helper-bot",
+      loading: false,
+      error: "Could not load helper-bot memory",
+      preview: SAMPLE_PREVIEW,
+    });
+    expect(errorView.container.querySelector('[role="alert"]')?.textContent).toContain("Could not load helper-bot memory");
+    expect(errorView.container.querySelector("[data-memory-prompt-slots]")).toBeNull();
+    expect(errorView.container.querySelector("[data-memory-prompt-isolated-badge]")).toBeNull();
+  });
 });

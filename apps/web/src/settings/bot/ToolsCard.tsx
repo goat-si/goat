@@ -372,11 +372,14 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                           borderRadius: 999,
                           fontSize: 12,
                           fontWeight: grant?.allowedAccounts === undefined ? 600 : 500,
-                          border: "none",
+                          border:
+                            grant?.allowedAccounts === undefined
+                              ? "1px solid transparent"
+                              : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                           backgroundColor:
                             grant?.allowedAccounts === undefined
                               ? "var(--fg-primary, var(--goat2-ink, #15171B))"
-                              : "var(--surface-bevel-outer, var(--goat2-surface-muted, #EFF1F5))",
+                              : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                           color:
                             grant?.allowedAccounts === undefined
                               ? "var(--fg-on-primary, var(--goat2-primary-ink, #FFFFFF))"
@@ -418,10 +421,12 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
                               borderRadius: 999,
                               fontSize: 12,
                               fontWeight: selected ? 600 : 500,
-                              border: "none",
+                              border: selected
+                                ? "1px solid transparent"
+                                : "1px solid var(--border-subtle, var(--goat2-border, #DADADA))",
                               backgroundColor: selected
                                 ? "var(--surface-row-selected, var(--goat2-surface-muted, #E0E4EB))"
-                                : "var(--surface-bevel-outer, var(--goat2-surface-subtle, #EFF1F5))",
+                                : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
                               color: selected
                                 ? "var(--fg-primary, var(--goat2-ink, #15171B))"
                                 : "var(--fg-muted, var(--goat2-muted, #363E49))",

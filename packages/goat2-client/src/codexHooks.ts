@@ -222,18 +222,6 @@ const SCRIPT_RUNNERS = new Set([
   "powershell",
 ]);
 
-const INLINE_EVAL_FLAGS = new Set([
-  "-e",
-  "--eval",
-  "-p",
-  "--print",
-  "-c",
-  "-m",
-  "-command",
-  "-encodedcommand",
-  "-enc",
-]);
-
 const SCRIPT_EXTENSION_RE = /\.(?:mjs|cjs|js|ts|mts|cts|py|sh|bash|zsh|rb|pl|ps1)$/i;
 
 const GENERIC_SCRIPT_STEMS = new Set([
@@ -269,6 +257,44 @@ function normalizeIdent(value: string): string {
 
 function normalizePathKey(path: string): string {
   return path.trim().replace(/\\/g, "/");
+}
+
+const SAFE_NO_ARG_RUNNER_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  node: new Set([
+    "--no-warnings",
+    "--no-deprecation",
+    "--trace-warnings",
+    "--enable-source-maps",
+    "--experimental-strip-types",
+    "--experimental-transform-types",
+    "--experimental-vm-modules",
+    "--experimental-modules",
+    "--no-experimental-strip-types",
+    "--preserve-symlinks",
+    "--preserve-symlinks-main",
+    "--unhandled-rejections=strict",
+    "--unhandled-rejections=warn",
+  ]),
+  bun: new Set(["--hot", "--watch", "--smol", "--no-install", "--bun"]),
+  deno: new Set(["--allow-all", "--allow-read", "--allow-write", "--allow-env", "--allow-run", "--no-check", "--quiet", "-A", "-q"]),
+  tsx: new Set(["--no-cache"]),
+  "ts-node": new Set(["--transpile-only", "-T", "--esm"]),
+  python: new Set(["-u", "-B", "-s", "-S", "-E", "-I", "-O", "-OO", "-q", "-v"]),
+  python3: new Set(["-u", "-B", "-s", "-S", "-E", "-I", "-O", "-OO", "-q", "-v"]),
+  bash: new Set(["-e", "-u", "-x", "-o", "--noprofile", "--norc", "--posix"]),
+  sh: new Set(["-e", "-u", "-x"]),
+  zsh: new Set(["-e", "-u", "-x", "-f", "--no-rcs"]),
+  ruby: new Set(["-w", "-W0", "-W1", "-W2", "--disable-gems"]),
+  perl: new Set(["-w", "-W", "-T", "-t"]),
+  pwsh: new Set(["-NoProfile", "-NonInteractive", "-NoLogo", "-noprofile", "-noninteractive", "-nologo"]),
+  powershell: new Set(["-NoProfile", "-NonInteractive", "-NoLogo", "-noprofile", "-noninteractive", "-nologo"]),
+};
+
+function isSafeNoArgRunnerFlag(flag: string, runnerBase: string): boolean {
+  const allowed = SAFE_NO_ARG_RUNNER_FLAGS[runnerBase];
+  if (!allowed) return false;
+  if (runnerBase === "bash" && flag === "-o") return false;
+  return allowed.has(flag) || allowed.has(flag.toLowerCase());
 }
 
 function tokenizeSimpleShellCommand(command: string): string[] | null {
@@ -314,10 +340,16 @@ function tokenizeSimpleShellCommand(command: string): string[] | null {
       hasToken = true;
       continue;
     }
+    // Preserve unquoted Windows path separators (`C:\Hooks\demo.mjs`), only treating `\` as escape before whitespace/quotes/shell chars.
     if (ch === "\\" && next !== "") {
-      chars.push(next);
+      if (/[\s"'\\|;&><`$#]/.test(next)) {
+        chars.push(next);
+        hasToken = true;
+        i += 1;
+        continue;
+      }
+      chars.push(ch);
       hasToken = true;
-      i += 1;
       continue;
     }
     // Reject shell comments, pipes, chains, redirections, and command substitutions.
@@ -391,16 +423,6 @@ function extractScriptCompactLabel(
   return stem;
 }
 
-function isInlineEvalFlag(flag: string, runnerBase: string): boolean {
-  const lower = flag.toLowerCase();
-  if (INLINE_EVAL_FLAGS.has(lower)) return true;
-  if (lower.startsWith("--eval=") || lower.startsWith("--print=")) return true;
-  if ((runnerBase === "bash" || runnerBase === "sh" || runnerBase === "zsh") && /^-[a-z]*c[a-z]*$/.test(lower)) {
-    return true;
-  }
-  return false;
-}
-
 /**
  * Short, human-readable summary label for compact trusted/managed hook rows so UI never dumps
  * 140-char raw node CLI paths into summary rows. Security approval surfaces must ALWAYS render
@@ -413,7 +435,7 @@ export function codexHookCompactSummary(hook: CodexHookMetadata): string {
   const raw = hook.command;
   const trimmed = raw.trim();
   if (!trimmed) {
-    return raw.length > 0 ? raw : "command";
+    return "command";
   }
   if (trimmed.startsWith("#")) return trimmed;
 
@@ -431,8 +453,15 @@ export function codexHookCompactSummary(hook: CodexHookMetadata): string {
       while (idx < tokens.length) {
         const flag = tokens[idx];
         if (!flag || !flag.startsWith("-")) break;
-        idx += 1;
-        if (flag === "-u" && idx < tokens.length) idx += 1;
+        if (flag === "-i" || flag === "-0" || flag === "--ignore-environment") {
+          idx += 1;
+          continue;
+        }
+        if (flag === "-u" && idx + 1 < tokens.length) {
+          idx += 2;
+          continue;
+        }
+        return trimmed;
       }
       continue;
     }
@@ -453,18 +482,12 @@ export function codexHookCompactSummary(hook: CodexHookMetadata): string {
     while (scan < tokens.length) {
       const flag = tokens[scan];
       if (!flag || !flag.startsWith("-")) break;
-      if (isInlineEvalFlag(flag, firstBase)) return trimmed;
       if (flag === "--") {
         scan += 1;
         break;
       }
-      // Flags that take a separate argument value (e.g. `--loader foo`, `-r preload`) are ambiguous: bail out.
-      if (
-        (flag === "-r" || flag === "--require" || flag === "--import" || flag === "--loader" || flag === "--env-file") &&
-        !flag.includes("=")
-      ) {
-        return trimmed;
-      }
+      // Strictly skip only known no-argument flags for this runner; any eval/option-taking/unknown flag falls back verbatim.
+      if (!isSafeNoArgRunnerFlag(flag, firstBase)) return trimmed;
       scan += 1;
     }
     const scriptToken = tokens[scan];

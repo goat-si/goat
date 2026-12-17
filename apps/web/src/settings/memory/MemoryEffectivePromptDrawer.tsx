@@ -77,6 +77,16 @@ export function MemoryEffectivePromptDrawer({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [showMeta, setShowMeta] = useState(false);
+  const [disclosureScope, setDisclosureScope] = useState<{ readonly open: boolean; readonly botId: string | null }>(() => ({
+    open,
+    botId: selectedBotId,
+  }));
+  if (disclosureScope.open !== open || disclosureScope.botId !== selectedBotId) {
+    setDisclosureScope({ open, botId: selectedBotId });
+    setShowMeta(false);
+    setShowRaw(false);
+  }
+  const matchingPreview = preview && (preview.botId ?? null) === (selectedBotId ?? null) ? preview : null;
 
   // oxlint-disable-next-line goat/react-effect-budget -- Manage keyboard focus entry, Tab trap, Escape dismissal, and focus restore while the effective prompt preview drawer is open.
   useEffect(() => {
@@ -237,7 +247,7 @@ export function MemoryEffectivePromptDrawer({
             </div>
           ) : null}
 
-          {loading && !preview ? (
+          {loading && !matchingPreview ? (
             <div
               data-memory-prompt-loading=""
               style={{ display: "flex", flexDirection: "column", gap: 10 }}
@@ -249,9 +259,9 @@ export function MemoryEffectivePromptDrawer({
             </div>
           ) : null}
 
-          {preview ? (
+          {matchingPreview ? (
             <>
-              {(preview.excludeSharedMemory || preview.l1Hash.length === 0) ? (
+              {(matchingPreview.excludeSharedMemory || matchingPreview.l1Hash.length === 0) ? (
                 <div
                   style={{
                     display: "flex",
@@ -261,7 +271,7 @@ export function MemoryEffectivePromptDrawer({
                     flexWrap: "wrap",
                   }}
                 >
-                  {preview.l1Hash.length === 0 ? (
+                  {matchingPreview.l1Hash.length === 0 ? (
                     <span
                       data-memory-prompt-estimate=""
                       style={text(12, MUTED, 600)}
@@ -269,7 +279,7 @@ export function MemoryEffectivePromptDrawer({
                       {webT("settings.memory.prompt.localEstimate")}
                     </span>
                   ) : <span />}
-                  {preview.excludeSharedMemory ? (
+                  {matchingPreview.excludeSharedMemory ? (
                     <span
                       data-memory-prompt-isolated-badge=""
                       style={{
@@ -294,18 +304,16 @@ export function MemoryEffectivePromptDrawer({
                   overflow: "hidden",
                 }}
               >
-                {preview.slots.map((slot, index) => {
+                {matchingPreview.slots.map((slot, index) => {
                   const pct = slotPercent(slot);
                   const isTaxonomy = slot.slot === "taxonomy" || slot.path === "TAXONOMY.md";
                   const exclusionReason = isTaxonomy
                     ? webT("settings.memory.prompt.taxonomyReason")
                     : promptReason(slot.reason);
-                  const activeBot = selectedBotId
-                    ? bots.find((b) => b.botId === selectedBotId)
-                    : preview.botId
-                      ? bots.find((b) => b.botId === preview.botId)
-                      : undefined;
-                  const botLabel = slot.slot === "bot" ? (activeBot?.name ?? preview.botId ?? null) : null;
+                  const activeBot = matchingPreview.botId
+                    ? bots.find((b) => b.botId === matchingPreview.botId)
+                    : undefined;
+                  const botLabel = slot.slot === "bot" ? (activeBot?.name ?? matchingPreview.botId ?? null) : null;
                   return (
                     <div
                       key={`${slot.slot}:${slot.path ?? ""}`}
@@ -415,7 +423,7 @@ export function MemoryEffectivePromptDrawer({
                 })}
               </div>
 
-              {(preview.l1Hash.length > 0 || preview.slots.some((slot) => Boolean(slot.path))) ? (
+              {(matchingPreview.l1Hash.length > 0 || matchingPreview.slots.some((slot) => Boolean(slot.path))) ? (
                 <div
                   style={{
                     display: "flex",
@@ -464,7 +472,7 @@ export function MemoryEffectivePromptDrawer({
                         ...text(12, MUTED),
                       }}
                     >
-                      {preview.l1Hash.length > 0 ? (
+                      {matchingPreview.l1Hash.length > 0 ? (
                         <>
                           <dt style={text(12, FAINT, 600)}>
                             {webT("settings.memory.prompt.hashLabel")}
@@ -479,12 +487,12 @@ export function MemoryEffectivePromptDrawer({
                                 overflowWrap: "anywhere",
                               }}
                             >
-                              {preview.l1Hash}
+                              {matchingPreview.l1Hash}
                             </code>
                           </dd>
                         </>
                       ) : null}
-                      {preview.slots
+                      {matchingPreview.slots
                         .filter((slot) => Boolean(slot.path))
                         .map((slot) => (
                           <div
@@ -561,7 +569,7 @@ export function MemoryEffectivePromptDrawer({
                       overflowWrap: "anywhere",
                     }}
                   >
-                    {preview.rendered}
+                    {matchingPreview.rendered}
                   </pre>
                 ) : null}
               </div>

@@ -107,6 +107,7 @@ export function ComputerUseSettingsMain({
   const [busyPane, setBusyPane] = useState<PermissionPane | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [helperDetailsOverride, setHelperDetailsOverride] = useState<boolean | null>(null);
+  const [prevAutoOpen, setPrevAutoOpen] = useState(false);
 
   const mountedClientRef = useLatestRef(client);
   const saveSeqRef = useRef(0);
@@ -795,25 +796,29 @@ export function ComputerUseSettingsMain({
             </div>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
-                <span style={text(12, FAINT)}>{t("settings.computerUse.helper.status")}</span>
-                <span style={text(12, MUTED)}>
-                  {checkedAtLabel
-                    ? t("settings.computerUse.helper.statusLastChecked", { status: helper.statusSummary, time: checkedAtLabel })
-                    : helper.statusSummary}
-                </span>
-              </div>
-              {(() => {
-                const autoOpen = Boolean(
-                  helper.diagnosticReason ||
-                    permissions?.state === "permission_missing" ||
-                    permissions?.state === "driver_unavailable" ||
-                    permissions?.state === "helper_unreachable",
-                );
-                const detailsOpen = helperDetailsOverride ?? autoOpen;
-                return (
+          {(() => {
+            const autoOpen = Boolean(
+              helper.diagnosticReason ||
+                permissions?.state === "permission_missing" ||
+                permissions?.state === "driver_unavailable" ||
+                permissions?.state === "helper_unreachable",
+            );
+            if (autoOpen !== prevAutoOpen) {
+              setPrevAutoOpen(autoOpen);
+              if (autoOpen && helperDetailsOverride === false) setHelperDetailsOverride(null);
+            }
+            const detailsOpen = helperDetailsOverride ?? autoOpen;
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flexWrap: "wrap" }}>
+                    <span style={text(12, FAINT)}>{t("settings.computerUse.helper.status")}</span>
+                    <span style={text(12, MUTED)}>
+                      {checkedAtLabel
+                        ? t("settings.computerUse.helper.statusLastChecked", { status: helper.statusSummary, time: checkedAtLabel })
+                        : helper.statusSummary}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     data-cua-helper-details-toggle=""
@@ -824,48 +829,48 @@ export function ComputerUseSettingsMain({
                     <Chevron open={detailsOpen} />
                     <span>{detailsOpen ? t("codexHooks.modal.hideDetails") : t("settings.machines.details")}</span>
                   </button>
-                );
-              })()}
-            </div>
-            {(helperDetailsOverride ?? Boolean(helper.diagnosticReason || permissions?.state === "permission_missing" || permissions?.state === "driver_unavailable" || permissions?.state === "helper_unreachable")) ? (
-              <div
-                data-cua-helper-details=""
-                style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: 8, backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
-              >
-                {isMac ? (
-                  <>
-                    <span style={text(12, FAINT)}>{t("settings.computerUse.helper.bundleId")}</span>
-                    <span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
-                      {helper.bundleId ?? t("settings.computerUse.helper.notReported")}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span style={text(12, FAINT)}>{t("settings.computerUse.helper.installMode")}</span>
-                    <span style={text(12, INK)}>{helper.sourceBadge}</span>
-                    {helper.driverVersion ? (<><span style={text(12, FAINT)}>{t("settings.computerUse.helper.driverVersion")}</span><span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{helper.driverVersion}</span></>) : null}
-                    {helper.displayServer ? (<><span style={text(12, FAINT)}>{t("settings.computerUse.helper.displayServer")}</span><span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{helper.displayServer}</span></>) : null}
-                  </>
-                )}
-                {helper.helperPath ? (
-                  <>
-                    <span style={text(12, FAINT)}>{t("settings.computerUse.helper.helperPath")}</span>
-                    <span data-cua-helper-path="" style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
-                      {helper.helperPath}
-                    </span>
-                  </>
-                ) : null}
-                {revealPathDiffersFromHelper ? (
-                  <>
-                    <span style={text(12, FAINT)}>{helper.helperPath ? t("settings.computerUse.helper.finderPath") : t("settings.computerUse.helper.appPath")}</span>
-                    <span data-cua-finder-path="" style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
-                      {helper.showInFinderPath}
-                    </span>
-                  </>
+                </div>
+                {detailsOpen ? (
+                  <div
+                    data-cua-helper-details=""
+                    style={{ display: "grid", gridTemplateColumns: "minmax(115px, auto) 1fr", rowGap: 6, columnGap: 14, padding: "10px 12px", borderRadius: 8, backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F5F6F8))", border: `1px solid ${LINE}` }}
+                  >
+                    {isMac ? (
+                      <>
+                        <span style={text(12, FAINT)}>{t("settings.computerUse.helper.bundleId")}</span>
+                        <span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
+                          {helper.bundleId ?? t("settings.computerUse.helper.notReported")}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span style={text(12, FAINT)}>{t("settings.computerUse.helper.installMode")}</span>
+                        <span style={text(12, INK)}>{helper.sourceBadge}</span>
+                        {helper.driverVersion ? (<><span style={text(12, FAINT)}>{t("settings.computerUse.helper.driverVersion")}</span><span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{helper.driverVersion}</span></>) : null}
+                        {helper.displayServer ? (<><span style={text(12, FAINT)}>{t("settings.computerUse.helper.displayServer")}</span><span style={{ ...text(12, INK), fontFamily: "var(--font-mono, ui-monospace, monospace)" }}>{helper.displayServer}</span></>) : null}
+                      </>
+                    )}
+                    {helper.helperPath ? (
+                      <>
+                        <span style={text(12, FAINT)}>{t("settings.computerUse.helper.helperPath")}</span>
+                        <span data-cua-helper-path="" style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
+                          {helper.helperPath}
+                        </span>
+                      </>
+                    ) : null}
+                    {revealPathDiffersFromHelper ? (
+                      <>
+                        <span style={text(12, FAINT)}>{helper.helperPath ? t("settings.computerUse.helper.finderPath") : t("settings.computerUse.helper.appPath")}</span>
+                        <span data-cua-finder-path="" style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere", wordBreak: "normal" }}>
+                          {helper.showInFinderPath}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
                 ) : null}
               </div>
-            ) : null}
-          </div>
+            );
+          })()}
 
           {helper.diagnosticReason ? (
             <div

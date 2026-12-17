@@ -108,16 +108,36 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   const [notices, setNotices] = useState<Record<string, string>>({});
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sectionCleanupRef] = useState(
+    () => (node: HTMLElement | null) => {
+      if (!node) return;
+      return () => {
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
+      };
+    },
+  );
   const copyRowPath = (path: string) => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(path).then(() => {
-      setCopiedPath(path);
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null;
-        setCopiedPath((curr) => (curr === path ? null : curr));
-      }, 1500);
-    });
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setErrors((previous) => ({ ...previous, [path]: t("settings.computerUse.copyFailed") }));
+      return;
+    }
+    void navigator.clipboard
+      .writeText(path)
+      .then(() => {
+        setCopiedPath(path);
+        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedPath((curr) => (curr === path ? null : curr));
+        }, 1500);
+      })
+      .catch(() => {
+        setCopiedPath(null);
+        setErrors((previous) => ({ ...previous, [path]: t("settings.computerUse.copyFailed") }));
+      });
   };
   const fail = (path: string, error: unknown) => setErrors(previous => ({ ...previous, [path]: error instanceof Error ? error.message : String(error) }));
   const actions: InventoryActions = { remove, cleanBuild, refresh, client, t, setPending, setConfirmation, setCleanConfirmation, setErrors, setNotices, setRemovalUnavailable, fail };
@@ -130,6 +150,7 @@ function Inventory({ client, removalUnavailable, setRemovalUnavailable }: { clie
   if (state.status === "unavailable" || state.status === "loading") return null;
   const inventory = state.status === "ready" ? state.inventory : null;
   return <SettingsSection title={t("settings.storage.worktrees.title")} headerAction={<Button size="xs" variant="outline" onClick={() => void refresh()}>{gt("Refresh")}</Button>}>
+    <span ref={sectionCleanupRef} hidden />
     {state.status === "error" && <SettingsRow title={t("settings.storage.worktrees.loadError")} status={<span role="alert">{state.message}</span>} />}
     {inventory?.worktrees.length === 0 && <SettingsRow title={t("settings.storage.worktrees.empty")} />}
     {inventory?.worktrees.map(row => {

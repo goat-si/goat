@@ -243,6 +243,48 @@ describe("codexHooks helpers", () => {
         expected: 'python3 -c "import os; print(os.environ)"',
       },
       {
+        name: "python -c attached inline arg with trailing script falls back verbatim",
+        hook: {
+          eventName: "preToolUse",
+          command: "python3 -c'print(1)' /tmp/visible.py",
+        },
+        expected: "python3 -c'print(1)' /tmp/visible.py",
+      },
+      {
+        name: "bash --rcfile option-taking flag falls back verbatim",
+        hook: {
+          eventName: "preToolUse",
+          command: "bash --rcfile /tmp/profile.sh /tmp/visible.sh",
+        },
+        expected: "bash --rcfile /tmp/profile.sh /tmp/visible.sh",
+      },
+      {
+        name: "unquoted Windows path preserves backslashes",
+        hook: {
+          eventName: "preToolUse",
+          command: "node C:\\Hooks\\demo.mjs",
+        },
+        expected: "demo",
+      },
+      {
+        name: "whitespace-only command never returns empty string",
+        hook: {
+          eventName: "preToolUse",
+          command: "   \t  ",
+        },
+        expected: "command",
+      },
+      {
+        name: "command with leading and trailing whitespace compacts cleanly",
+        hook: {
+          eventName: "sessionStart",
+          source: "plugin",
+          pluginId: "provider-bridge",
+          command: "  node /Users/jun/.codex/plugins/provider-bridge/dist/hooks/session-start.mjs  ",
+        },
+        expected: "provider-bridge",
+      },
+      {
         name: "bash -lc inline shell falls back verbatim",
         hook: {
           eventName: "preToolUse",

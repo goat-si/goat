@@ -154,7 +154,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
-      <CodexHooksSection e={e} />
+      <CodexHooksSection key={`hooks:${e.instanceId}`} e={e} />
       <Section title={tr("providers.detail.runsOn")}>
         <Row label={runsOnLabel}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>

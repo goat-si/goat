@@ -60,6 +60,19 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [copiedHookId, setCopiedHookId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [trapRef] = useState(
+    () => (node: HTMLDivElement | null) => {
+      if (!node) return;
+      const detach = attachModalFocusTrap(node);
+      return () => {
+        if (copyTimerRef.current) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = undefined;
+        }
+        detach();
+      };
+    },
+  );
 
   if (!props.open) return null;
 
@@ -100,14 +113,19 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
 
   const copyCommand = (hookId: string, fullText: string) => {
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(fullText).then(() => {
-      setCopiedHookId(hookId);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = undefined;
-        setCopiedHookId((curr) => (curr === hookId ? null : curr));
-      }, 1500);
-    });
+    void navigator.clipboard
+      .writeText(fullText)
+      .then(() => {
+        setCopiedHookId(hookId);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = undefined;
+          setCopiedHookId((curr) => (curr === hookId ? null : curr));
+        }, 1500);
+      })
+      .catch(() => {
+        setCopiedHookId(null);
+      });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -147,10 +165,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
       }}
     >
       <div
-        ref={(node) => {
-          if (!node) return;
-          return attachModalFocusTrap(node);
-        }}
+        ref={trapRef}
         tabIndex={-1}
         style={{
           width: "100%",
@@ -321,8 +336,8 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                         onChange={() => toggleOne(hook.hookId)}
                         style={{ marginTop: 3, accentColor: "var(--goat2-ink, #15171B)" }}
                       />
-                      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                           <span style={{ fontSize: 13, fontWeight: 600 }}>{hook.eventName}</span>
                           {showDistinctCompact ? (
                             <span style={{ fontSize: 12, color: "var(--goat2-muted, #363E49)" }}>
@@ -349,12 +364,12 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                           >
                             {t(SOURCE_LABEL_KEYS[sourceGroup])}
                           </span>
-                        </div>
+                        </span>
                         {/* Approval surface always renders the exact verbatim command in full (zero truncation/clamp). */}
                         <code data-codex-hook-review-command="" style={MONO_FULL_COMMAND}>
                           {fullHandler}
                         </code>
-                      </div>
+                      </span>
                     </label>
                     <Button
                       size="xs"

@@ -78,7 +78,19 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [pluginsExpanded, setPluginsExpanded] = useState(false);
   const [copiedHookId, setCopiedHookId] = useState<string | null>(null);
+  const [copyErrorHookId, setCopyErrorHookId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [sectionCleanupRef] = useState(
+    () => (node: HTMLDivElement | null) => {
+      if (!node) return;
+      return () => {
+        if (copyTimerRef.current) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = undefined;
+        }
+      };
+    },
+  );
 
   const isCodex = e.driver === "codex";
   const enabled = isCodex && codexHooksSupported === true;
@@ -129,15 +141,25 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
   };
 
   const copyCommand = (hookId: string, fullText: string) => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(fullText).then(() => {
-      setCopiedHookId(hookId);
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = undefined;
-        setCopiedHookId((curr) => (curr === hookId ? null : curr));
-      }, 1500);
-    });
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setCopyErrorHookId(hookId);
+      return;
+    }
+    setCopyErrorHookId(null);
+    void navigator.clipboard
+      .writeText(fullText)
+      .then(() => {
+        setCopiedHookId(hookId);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = undefined;
+          setCopiedHookId((curr) => (curr === hookId ? null : curr));
+        }, 1500);
+      })
+      .catch(() => {
+        setCopiedHookId(null);
+        setCopyErrorHookId(hookId);
+      });
   };
 
   const noticeError =
@@ -330,6 +352,11 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                 {isCopied ? tr("settings.machines.detailsCopied") : tr("settings.machines.detailsCopy")}
               </button>
             </div>
+            {copyErrorHookId === hook.hookId ? (
+              <span role="alert" style={text(12, "var(--goat2-danger, #B51D2B)")}>
+                {tr("settings.computerUse.copyFailed")}
+              </span>
+            ) : null}
             <div>
               <span style={text(12, FAINT)}>{tr("codexHooks.detail.path")}: </span>
               <span
@@ -363,7 +390,7 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
 
   return (
     <Section title={tr("codexHooks.settings.sectionTitle")}>
-      <div data-codex-hooks-settings="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div ref={sectionCleanupRef} data-codex-hooks-settings="" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <Row
           label={tr("codexHooks.settings.sectionTitle")}
           actions={
@@ -428,7 +455,7 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
               (hook) => !codexHookNeedsReview(hook) && !codexHookHasSourceError(hook, entries),
             );
             const showCollapsible = pluginsExpanded || pluginGroupHasError;
-            const activeCount = collapsibleItems.filter((hook) => hook.enabled).length;
+            const disabledCount = collapsibleItems.filter((hook) => !hook.enabled).length;
             const allTrusted =
               collapsibleItems.length > 0 &&
               collapsibleItems.every((hook) => !hook.isManaged && hook.trustStatus === "trusted");
@@ -469,7 +496,10 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                         type="button"
                         data-codex-hooks-plugins-toggle=""
                         aria-expanded={showCollapsible}
-                        onClick={() => setPluginsExpanded((open) => !open)}
+                        disabled={pluginGroupHasError}
+                        onClick={() => {
+                          if (!pluginGroupHasError) setPluginsExpanded((open) => !open);
+                        }}
                         style={{
                           all: "unset",
                           boxSizing: "border-box",
@@ -478,18 +508,21 @@ export function CodexHooksSection({ e }: { readonly e: ServerProviderEntry }) {
                           gap: 8,
                           flex: 1,
                           minWidth: 0,
-                          cursor: "pointer",
+                          cursor: pluginGroupHasError ? "default" : "pointer",
                         }}
                       >
-                        <Chevron open={showCollapsible} />
-                        <span style={{ ...text(13, INK, 600), whiteSpace: "nowrap" }}>
-                          {tr("codexHooks.group.plugins")}
+                        {!pluginGroupHasError ? <Chevron open={showCollapsible} /> : null}
+                        <span style={{ ...text(13, INK, 600), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                          {tr("codexHooks.source.pluginsCount", { count: String(collapsibleItems.length) })}
                         </span>
-                        <span aria-hidden="true" style={text(12, FAINT)}>·</span>
-                        <span style={{ ...text(12, MUTED, 500), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                          {tr("sidebar.projects.activeCount", { count: String(activeCount) })}
-                          {activeCount < collapsibleItems.length ? ` / ${collapsibleItems.length}` : ""}
-                        </span>
+                        {disabledCount > 0 ? (
+                          <>
+                            <span aria-hidden="true" style={text(12, FAINT)}>·</span>
+                            <span style={{ ...text(12, MUTED, 500), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {disabledCount} {tr("providers.state.off")}
+                            </span>
+                          </>
+                        ) : null}
                         {allTrusted ? (
                           <>
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
