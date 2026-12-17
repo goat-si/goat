@@ -314,6 +314,9 @@ pub struct OuterLink {
     queued_bytes: Arc<AtomicUsize>,
     /// A relay session's own receive queue (tunnel_v2): its limit is the link's one budget.
     relay_limit: Option<RelayQueueLimit>,
+    /// While the dial that owns this link runs: whether it still wants its handshake records written (its cancel flag
+    /// and deadline, read by the socket writer right before a flushed write).
+    dial_gate: Option<WriteGate>,
     is_direct: bool,
 }
 
@@ -342,6 +345,8 @@ enum OuterWrite {
     Binary {
         data: Vec<u8>,
         ack: Option<oneshot::Sender<Result<(), PenClientError>>>,
+        /// For a flushed record: the dial's gate, asked right before the write (false drops the record).
+        gate: Option<WriteGate>,
     },
     Close(u16),
 }
@@ -372,8 +377,10 @@ impl OuterLink {
         workers.spawn(async move {
             while let Some(cmd) = out_rx.recv().await {
                 match cmd {
-                    OuterWrite::Binary { data, ack } => {
-                        if ack.as_ref().is_some_and(|a| a.is_closed()) {
+                    OuterWrite::Binary { data, ack, gate } => {
+                        if ack.as_ref().is_some_and(|a| a.is_closed())
+                            || gate.as_ref().is_some_and(|g| !g())
+                        {
                             continue;
                         }
                         let (sent, ack) = match ack {
@@ -382,7 +389,12 @@ impl OuterLink {
                                 // it: a dial dropped (cancelled, timed out, its owner retired) while this record
                                 // queued behind other sessions' writes sends nothing.
                                 let ack = Arc::new(std::sync::Mutex::new(Some(ack)));
-                                let sent = conn.send_flushed(data, Some(ack_gate(&ack))).await;
+                                let waiting = ack_gate(&ack);
+                                let both: WriteGate = match gate {
+                                    Some(dial) => Arc::new(move || waiting() && dial()),
+                                    None => waiting,
+                                };
+                                let sent = conn.send_flushed(data, Some(both)).await;
                                 let ack = ack.lock().unwrap_or_else(|e| e.into_inner()).take();
                                 (sent, ack)
                             }
@@ -413,13 +425,18 @@ impl OuterLink {
             queue_cap: Arc::new(AtomicUsize::new(PRE_CONFIRM_RECV_QUEUE_BYTES)),
             queued_bytes: Arc::new(AtomicUsize::new(0)),
             relay_limit: Some(relay_limit),
+            dial_gate: None,
             is_direct: false,
         }
     }
 
     async fn send_binary(&self, data: Vec<u8>) -> Result<(), PenClientError> {
         self.tx
-            .send(OuterWrite::Binary { data, ack: None })
+            .send(OuterWrite::Binary {
+                data,
+                ack: None,
+                gate: None,
+            })
             .await
             .map_err(|_| PenClientError::Closed {
                 code: close_code::ABNORMAL,
@@ -436,6 +453,7 @@ impl OuterLink {
             .send(OuterWrite::Binary {
                 data,
                 ack: Some(ack_tx),
+                gate: self.dial_gate.clone(),
             })
             .await
             .map_err(|_| PenClientError::Closed {
@@ -554,10 +572,12 @@ async fn dial_outer_ws(
                 }
                 cmd = out_rx.recv() => {
                     match cmd {
-                        Some(OuterWrite::Binary { data, ack }) => {
-                            // A flushed write whose waiter is gone (the dial was abandoned while this record waited
-                            // its turn) never leaves.
-                            if ack.as_ref().is_some_and(|a| a.is_closed()) {
+                        Some(OuterWrite::Binary { data, ack, gate }) => {
+                            // A flushed write whose dial stopped (cancelled, past its deadline, or abandoned while this
+                            // record waited its turn) never leaves.
+                            if ack.as_ref().is_some_and(|a| a.is_closed())
+                                || gate.as_ref().is_some_and(|g| !g())
+                            {
                                 continue;
                             }
                             let res = sink.send(WsMessage::Binary(data.into())).await;
@@ -694,6 +714,7 @@ async fn dial_outer_ws(
         queue_cap,
         queued_bytes,
         relay_limit: None,
+        dial_gate: None,
         is_direct,
     })
 }
@@ -938,9 +959,20 @@ pub async fn dial_session(
         cached,
         cancel,
         canceled_flag,
-        None,
+        DialLegs::default(),
     )
     .await
+}
+
+/// How a dial's relay legs run and what its socket writers check before a handshake record leaves.
+#[derive(Default, Clone)]
+pub struct DialLegs<'a> {
+    /// Relay legs ride these tunnels where a relay offers them (contract "Multiplexed tunnel (v2)").
+    pub tunnels: Option<&'a Tunnels>,
+    /// An owned reading of the dial's cancel flag (true while it runs), asked right before each handshake record is
+    /// written, on every leg's socket writer (Go `pathrace.go:480-501` checks the dial's context before it writes).
+    /// The dial's deadline is checked there too.
+    pub live: Option<WriteGate>,
 }
 
 /// [dial_session] whose relay legs ride `tunnels` when given (contract "Multiplexed tunnel (v2)", Go
@@ -960,7 +992,7 @@ pub async fn dial_session_over(
     cached: &CachedHints,
     cancel: &Notify,
     canceled_flag: &AtomicBool,
-    tunnels: Option<&Tunnels>,
+    legs: DialLegs<'_>,
 ) -> Result<PenDialed, PenClientError> {
     let spec = session
         .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
@@ -984,16 +1016,7 @@ pub async fn dial_session_over(
                 )
                 .await;
             }
-            dial_session_inner(
-                opts,
-                identity,
-                winners,
-                cached,
-                canceled_flag,
-                spec,
-                tunnels,
-            )
-            .await
+            dial_session_inner(opts, identity, winners, cached, canceled_flag, spec, legs).await
         },
     )
     .await
@@ -1030,7 +1053,7 @@ pub async fn dial_pen_session_cached(
         direct_cache,
         cancel,
         canceled_flag,
-        None,
+        DialLegs::default(),
     )
     .await
 }
@@ -1043,7 +1066,7 @@ pub async fn dial_pen_session_cached_over(
     direct_cache: Option<&DirectAddrCache>,
     cancel: &Notify,
     canceled_flag: &AtomicBool,
-    tunnels: Option<&Tunnels>,
+    legs: DialLegs<'_>,
 ) -> Result<PenDialed, PenClientError> {
     let started = Instant::now();
     let cached = direct_cache
@@ -1060,7 +1083,7 @@ pub async fn dial_pen_session_cached_over(
         &cached,
         cancel,
         canceled_flag,
-        tunnels,
+        legs,
     )
     .await?;
     // A race from before a path change says nothing about the direct paths of the new one (checked under the cache's
@@ -1149,7 +1172,7 @@ async fn dial_session_inner(
     cached: &CachedHints,
     canceled_flag: &AtomicBool,
     spec: SessionSpec,
-    tunnels: Option<&Tunnels>,
+    legs: DialLegs<'_>,
 ) -> Result<PenDialed, PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
     // Taken before the first await: a race that ends after a path change records nothing about it.
@@ -1239,8 +1262,14 @@ async fn dial_session_inner(
         return Err(PenClientError::Transport("relay: no relays".into()));
     }
 
+    // The dial's gate for its socket writers: its own cancel reading and its deadline (bounded_dial's).
+    let deadline = Instant::now() + opts.timeout.min(DIAL_RACE_TIMEOUT);
+    let live = legs.live.clone();
+    let dial_gate: WriteGate =
+        Arc::new(move || Instant::now() < deadline && live.as_ref().is_none_or(|g| g()));
     let legs = RelayLegs {
-        tunnels: tunnels.cloned(),
+        dial_gate,
+        tunnels: legs.tunnels.cloned(),
         base: Arc::new(relay_of.clone()),
         control: is_ctrl,
         generation,
@@ -1355,7 +1384,7 @@ pub async fn fetch_direct_answer(
             &AtomicBool::new(false),
             spec,
             // The direct-address refresh keeps v1 sockets (its own short control session).
-            None,
+            DialLegs::default(),
         )
         .await
         .ok()?;
@@ -1420,6 +1449,8 @@ enum RaceInternalError {
 
 /// How one race's relay legs dial: through `tunnels` (with the relay base of each leg's URL) or a socket each.
 struct RelayLegs {
+    /// Asked by every leg's socket writer right before a handshake record is written.
+    dial_gate: WriteGate,
     tunnels: Option<Tunnels>,
     /// Relay base URL of each relay leg's `/v1/client` URL.
     base: Arc<HashMap<String, String>>,
@@ -1528,6 +1559,7 @@ async fn run_race_once(
         let tunnels = legs.tunnels.clone();
         let base = legs.base.get(&cand.url).cloned();
         let control = legs.control;
+        let dial_gate = Arc::clone(&legs.dial_gate);
 
         candidates_in_flight.spawn(async move {
             let is_direct = cand.kind == CandidateKind::Direct;
@@ -1608,7 +1640,7 @@ async fn run_race_once(
                     _ => dial_outer_ws(&cand.url, is_direct, tls).await,
                 }
             };
-            let link = match tokio::time::timeout(DIAL_RACE_TIMEOUT, connect).await {
+            let mut link = match tokio::time::timeout(DIAL_RACE_TIMEOUT, connect).await {
                 Ok(Ok(l)) => l,
                 Ok(Err(e)) => {
                     mark_failed(cand.kind);
@@ -1634,6 +1666,7 @@ async fn run_race_once(
                 }
             };
 
+            link.dial_gate = Some(Arc::clone(&dial_gate));
             if decided_c.load(Ordering::Acquire) {
                 link.close(close_code::NORMAL).await;
                 let _ = tx
@@ -1886,6 +1919,7 @@ pub fn splice_pen_stream(
                     .send(OuterWrite::Binary {
                         data: ct,
                         ack: None,
+                        gate: None,
                     })
                     .await
                     .is_err()
@@ -3019,6 +3053,43 @@ mod recovery_tests {
         ));
     }
 
+    /// A dial cancelled while its confirmation is still awaited (its receiver alive): the socket writer reads the dial's
+    /// own gate and writes nothing (Go checks the dial's context right before the write).
+    #[tokio::test]
+    async fn a_relay_leg_writes_no_record_of_a_dial_whose_gate_closed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut seen) = mpsc::unbounded_channel::<Option<Vec<u8>>>();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            while let Some(Ok(m)) = ws.next().await {
+                if let WsMessage::Binary(b) = m {
+                    let _ = tx.send(Some(b.to_vec()));
+                }
+            }
+            let _ = tx.send(None);
+        });
+        let conn = Tunnels::default()
+            .socket(&format!("http://{addr}"), "n", false, &Cancel::new())
+            .await
+            .expect("socket");
+        let mut link = OuterLink::from_relay_conn(RelayConn::Socket(conn));
+        let canceled = Arc::new(AtomicBool::new(true));
+        let flag = Arc::clone(&canceled);
+        link.dial_gate = Some(Arc::new(move || !flag.load(Ordering::Acquire)));
+        assert!(
+            link.send_binary_flushed(vec![1]).await.is_err(),
+            "not written"
+        );
+        drop(link);
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            None,
+            "the relay saw no record before the close"
+        );
+    }
+
     #[test]
     fn a_relay_legs_write_gate_closes_when_its_dial_stops_waiting() {
         let (tx, rx) = oneshot::channel::<Result<(), PenClientError>>();
@@ -3065,6 +3136,7 @@ mod recovery_tests {
                 queue_cap: Arc::new(AtomicUsize::new(0)),
                 queued_bytes: Arc::new(AtomicUsize::new(0)),
                 relay_limit: None,
+                dial_gate: None,
                 is_direct: true,
             };
             let cancel = Notify::new();

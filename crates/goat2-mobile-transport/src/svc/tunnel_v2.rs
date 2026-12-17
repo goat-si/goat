@@ -581,18 +581,19 @@ impl TunnelSock {
     }
 
     fn fail(self: &Arc<Self>, code: u16) {
-        let streams = {
+        {
             let mut st = lock(&self.state);
             if !st.ended {
                 st.end_code = code;
             }
             st.ended = true;
             st.idle_gen += 1;
-            std::mem::take(&mut st.streams)
-        };
-        let end_code = lock(&self.state).end_code;
-        for (_, inbox) in streams {
-            inbox.end(TunnelError::Closed(end_code));
+            // Every session's end is published in the same step that marks the tunnel ended: a send that finds the
+            // tunnel ended reads its session's code, and a close by this side cannot overtake it.
+            let end_code = st.end_code;
+            for (_, inbox) in std::mem::take(&mut st.streams) {
+                inbox.end(TunnelError::Closed(end_code));
+            }
         }
         self.forget_in_map();
     }

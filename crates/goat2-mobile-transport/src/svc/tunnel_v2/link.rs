@@ -79,6 +79,8 @@ pub(crate) struct InboxRx(Arc<InboxShared>);
 struct InboxShared {
     state: Mutex<InboxState>,
     notify: Notify,
+    /// Woken (every waiter) when the queue ends: for a sender waiting for the session's code, apart from the reader.
+    ended: Notify,
 }
 
 struct InboxState {
@@ -97,6 +99,7 @@ pub(crate) fn inbox() -> (Inbox, InboxRx) {
             end: None,
         }),
         notify: Notify::new(),
+        ended: Notify::new(),
     });
     (Inbox(Arc::clone(&shared)), InboxRx(shared))
 }
@@ -115,6 +118,7 @@ impl Inbox {
             st.end = Some(TunnelError::Closed(close_code::TIMEOUT));
             drop(st);
             self.0.notify.notify_one();
+            self.0.ended.notify_waiters();
             return false;
         }
         st.bytes += cost;
@@ -132,6 +136,7 @@ impl Inbox {
         }
         drop(st);
         self.0.notify.notify_one();
+        self.0.ended.notify_waiters();
     }
 }
 
@@ -178,6 +183,23 @@ impl InboxRx {
         }
         drop(st);
         self.0.notify.notify_one();
+        self.0.ended.notify_waiters();
+    }
+
+    /// The queue's end once it has one, waiting for it at most `bound` (none: the session has not ended yet).
+    pub(crate) async fn wait_terminal(&self, bound: Duration) -> Option<TunnelError> {
+        let wait = async {
+            loop {
+                let ended = self.0.ended.notified();
+                tokio::pin!(ended);
+                ended.as_mut().enable();
+                if let Some(t) = self.terminal() {
+                    return t;
+                }
+                ended.await;
+            }
+        };
+        tokio::time::timeout(bound, wait).await.ok()
     }
 }
 

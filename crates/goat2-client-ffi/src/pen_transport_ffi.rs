@@ -20,7 +20,7 @@
 
 use futures_util::StreamExt;
 use goat2_mobile_transport::pen::client::{
-    BUSY_MESSAGE, BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome,
+    BUSY_MESSAGE, BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, DialLegs, InboundBinaryOutcome,
     InboundBinaryProcessor, MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor,
     PenClientError, PenDialOptions, PenDialed, SocketNegotiationState, WinningPathKind,
     ZstdGrantMode, dial_pen_session_cached_over, dial_session_over, listed_session,
@@ -1448,7 +1448,10 @@ async fn run_socket_lifecycle(
                 &dial.hints,
                 &slot.cancel,
                 &slot.canceled_flag,
-                Some(&inner.tunnels),
+                DialLegs {
+                    tunnels: Some(&inner.tunnels),
+                    live: Some(slot_live(&slot)),
+                },
             )
             .await
         }
@@ -1460,7 +1463,10 @@ async fn run_socket_lifecycle(
             Some(&inner.direct_cache),
             &slot.cancel,
             &slot.canceled_flag,
-            Some(&inner.tunnels),
+            DialLegs {
+                tunnels: Some(&inner.tunnels),
+                live: Some(slot_live(&slot)),
+            },
         )
         .await
         .map(|dialed| PenDialed {
@@ -1990,6 +1996,12 @@ fn relay_answer_error(code: u16) -> PenClientError {
             reason: format!("closed {other}"),
         },
     }
+}
+
+/// The open's cancel flag as an owned reading for the dial's socket writers (true while the open runs).
+fn slot_live(slot: &Arc<SocketSlot>) -> goat2_mobile_transport::svc::tunnel_v2::WriteGate {
+    let canceled = Arc::clone(&slot.canceled_flag);
+    Arc::new(move || !canceled.load(Ordering::Acquire))
 }
 
 fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {

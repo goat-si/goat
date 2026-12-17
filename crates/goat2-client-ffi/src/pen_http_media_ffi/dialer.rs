@@ -16,8 +16,8 @@
 
 use crate::PenDirectHintCache;
 use goat2_mobile_transport::pen::client::{
-    CachedHints, PenClientError, PenDialOptions, PenIo, dial_session_over, listed_session,
-    splice_pen_stream,
+    CachedHints, DialLegs, PenClientError, PenDialOptions, PenIo, dial_session_over,
+    listed_session, splice_pen_stream,
 };
 use goat2_mobile_transport::pen::identity::PenIdentity;
 use goat2_mobile_transport::pen::noise::PqMode;
@@ -295,7 +295,14 @@ impl PoolDialer for PenPoolDialer {
                 &cached,
                 cancel.notifier(),
                 cancel.flag(),
-                Some(&shared.tunnels),
+                DialLegs {
+                    tunnels: Some(&shared.tunnels),
+                    // The pool's cancel and the owner's retirement set this flag synchronously.
+                    live: Some({
+                        let cancel = cancel.clone();
+                        Arc::new(move || !cancel.is_canceled())
+                    }),
+                },
             )
             .await;
             match dialed {

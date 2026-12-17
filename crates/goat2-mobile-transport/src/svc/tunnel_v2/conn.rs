@@ -87,12 +87,11 @@ impl ClientSocket {
     /// How the socket ended, for a send that failed: the relay's close code once the reader saw it (the socket's end is
     /// bounded by the link), else 1006 (Go `socket.go:589-599` reports the peer's close the same way).
     async fn ended_with(&self) -> TunnelError {
-        if let Some(t) = self.rx.terminal() {
-            return t;
-        }
-        let _ = tokio::time::timeout(Duration::from_secs(1), self.link.stop.canceled()).await;
+        // The reader publishes the socket's end (the relay's code, or the writer's failure) on the queue; the writer may
+        // stop the link first, so wait for the queue, not for the stop.
         self.rx
-            .terminal()
+            .wait_terminal(Duration::from_secs(1))
+            .await
             .unwrap_or(TunnelError::Closed(close_code::ABNORMAL))
     }
 
@@ -331,6 +330,15 @@ mod tests {
         reason = "tungstenite's header callback type returns its own error response"
     )]
     async fn relay(code: u16) -> String {
+        relay_with(code, false).await
+    }
+
+    /// [relay]; with `whole` a tunnel answers an OPEN by closing the whole tunnel socket with `code`.
+    #[allow(
+        clippy::result_large_err,
+        reason = "tungstenite's header callback type returns its own error response"
+    )]
+    async fn relay_with(code: u16, whole: bool) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -352,6 +360,12 @@ mod tests {
                         let reply = match m {
                             Message::Text(t) if &*t == "ping" => Message::Text("pong".into()),
                             Message::Binary(b) if tunnel => match MuxFrame::decode(&b) {
+                                Ok(f) if f.frame_type == crate::pen::wire::FRAME_OPEN && whole => {
+                                    Message::Close(Some(CloseFrame {
+                                        code: CloseCode::from(code),
+                                        reason: "".into(),
+                                    }))
+                                }
                                 Ok(f) if f.frame_type == crate::pen::wire::FRAME_OPEN => {
                                     Message::Binary(MuxFrame::close(f.sid, code).encode().into())
                                 }
@@ -407,6 +421,31 @@ mod tests {
             s.send(vec![1]).await,
             Err(TunnelError::Closed(close_code::CAPS)),
             "the session's code, not the tunnel's"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_of_a_tunnel_the_relay_closed_report_its_code() {
+        let url = relay_with(close_code::CAPS, true).await;
+        let tunnels = Tunnels::default();
+        assert_eq!(
+            tunnels.probe(&url, "n", false).await,
+            ProbeOutcome::Supported
+        );
+        let mut s = tunnels
+            .open(&url, "n", false, &Cancel::new())
+            .await
+            .expect("session");
+        // A send racing the tunnel's end, then the read: both see the relay's code, never 1006 or this side's 1000.
+        let sent = s.send(vec![1]).await;
+        assert!(
+            sent.is_ok() || sent == Err(TunnelError::Closed(close_code::CAPS)),
+            "{sent:?}"
+        );
+        assert_eq!(s.recv().await, Err(TunnelError::Closed(close_code::CAPS)));
+        assert_eq!(
+            s.send(vec![2]).await,
+            Err(TunnelError::Closed(close_code::CAPS))
         );
     }
 }
