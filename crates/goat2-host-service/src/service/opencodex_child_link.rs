@@ -411,6 +411,12 @@ impl ChildLinkSupervisor {
         self.data_dir.get().map(PathBuf::as_path)
     }
 
+    /// Resolves once the host stops ([Self::shutdown]), at once when it already has.
+    pub async fn closed(&self) {
+        // The sender lives in `self`, so the wait ends only by the value.
+        let _ = self.closing.subscribe().wait_for(|closed| *closed).await;
+    }
+
     fn record_path(&self) -> Option<PathBuf> {
         self.data_dir().map(|dir| dir.join(RECORD_FILE))
     }

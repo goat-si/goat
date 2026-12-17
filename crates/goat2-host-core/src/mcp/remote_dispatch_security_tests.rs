@@ -1535,3 +1535,34 @@ async fn opencodex_child_link_needs_a_bound_pen_member_on_its_own_session() {
     );
     host.shutdown().await;
 }
+
+/// The peer router's wait for Pen to know its members, before the OpenCodex Child link is restored, holds the host
+/// and so its store lock. The host's shutdown must end that wait at once: a restarted peer reopens the data folder
+/// right after, and a two-minute wait left it `Locked` (remote_dispatch_pen2 restart tests).
+#[tokio::test]
+async fn opencodex_child_link_restore_wait_lets_go_of_the_host_at_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let served: Arc<dyn WsHost> = Arc::new(host.clone());
+    let held = Arc::downgrade(&served);
+    goat2_host_ports::opencodex_child_link::restore_when_ready(served);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        held.strong_count(),
+        1,
+        "the wait holds the host while Pen knows no member"
+    );
+    host.shutdown().await;
+    // The shutdown woke the wait; give it its turns on this runtime (no clock involved).
+    for _ in 0..64 {
+        if held.strong_count() == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        held.strong_count(),
+        0,
+        "the wait still holds the host after shutdown"
+    );
+}
