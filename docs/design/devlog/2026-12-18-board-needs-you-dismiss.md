@@ -199,6 +199,14 @@ All proofs are on branch `goat/d8f31245`. Each check names the commit it ran on.
   origin/goat2 HEAD` (0 findings) and `git diff --check`.
 - NOT RUN: iOS Simulator Release Hermes QA (the coordinator runs it after the PR opens), Kotlin compile of the native
   bridge (unchanged), full `lane=full` CI.
+- After the code review fixes: `cargo test -p goat2-board -p goat2-host-peer -p goat2-host-ws` passed 17/17
+  binaries. `cargo test -p goat2-host` passed for `board_ws` 9/9 (with the event-before-receipt ordering test),
+  `remote_board` 11/11, `board_mcp`, `board_actor_wake`, `board_bot_collab` and `admission`. Web board,
+  fake-host and c52c suites passed 86/86.
+- Pre-existing, not from this branch: `board_mesh_hub::lost_answers_and_restarts_wake_each_waiter_exactly_once`
+  fails on this Mac with `Locked` at `crates/goat2-host/tests/board_mesh_hub.rs:83` (the restarted host cannot
+  reopen its store within 10 s). It fails the same way with `crates/` checked out at base `e7fea6aa2c8` (3 of 3
+  runs). The other 11 `board_mesh_hub` tests pass, Hub moves included.
 
 ## Open Gaps
 1. Independent code review (gpt-6.3-astra, high).
