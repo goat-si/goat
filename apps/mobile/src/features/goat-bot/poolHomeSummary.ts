@@ -114,16 +114,15 @@ export function useOwnerQualifiedRead(read: Atom.Atom<unknown> | null, ids: read
       else reads.set(read, { ...current, count: current.count - 1 });
     };
   }, [registry, read, key]);
-  // A pending request already noted under an earlier identity is that earlier request (a reader can
-  // return before it answers): restart it, so only a request under the current identity can answer.
-  // oxlint-disable-next-line goat/react-effect-budget -- Note the identity a new pending request runs under; restart one noted under an earlier identity.
+  // A pending request not proven to belong to the current identity is an earlier one: noted under an
+  // earlier identity (a reader returned before it answered), or started before any reader noted it
+  // while an identity changed. Restart it, so only a request under the current identity can answer.
+  // oxlint-disable-next-line goat/react-effect-budget -- Note the identity a new pending request runs under; restart one from an earlier identity.
   useEffect(() => {
-    if (!read || !pending) return;
-    const noted = started.get(registry)?.get(read);
-    if (noted === identity) return;
-    if (noted !== undefined) registry.refresh(read);
+    if (!read || !pending || started.get(registry)?.get(read) === identity) return;
+    if (!requestedUnderCurrentIdentity(registry, read, JSON.parse(key) as EnvironmentId[])) registry.refresh(read);
     noteStart(registry, read, identity);
-  }, [registry, read, pending, identity]);
+  }, [registry, read, pending, identity, key]);
 }
 
 const listeners = new Set<() => void>();

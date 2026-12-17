@@ -10,6 +10,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { channelEnvironment } from "../../state/channels";
 import { environmentPresentations } from "../../state/presentation";
 import { installKeptSummaryPersistence, purgeKeptSummaries } from "./keptPerComputerStore";
 import { createKeptSummaryStore } from "./keptSummaryStore";
@@ -512,6 +513,42 @@ it.each([true, false])("keeps a fresh answer requested right after a pairing cha
     await app.answer(full);
     await app.drop();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+  } finally {
+    await app.close();
+  }
+});
+
+it.each([
+  ["an account switch", switchAccount],
+  ["a replaced pairing", replacePairing],
+] as const)("restarts a read that started unnoted before %s when Bot Home returns", async (_name, change) => {
+  const app = await phone(new Map());
+  try {
+    await app.connect();
+    await app.unmount();
+    // Readability can start the roster's read without members before any Bot Home reader notes it.
+    const read = channelEnvironment.listBots({
+      environmentId: hub,
+      input: { expectedPoolOwner: { clusterId: "fleet", generation: "1", rosterRevision: "1", nodeId: hub } },
+    }) as unknown as Atom.Writable<AsyncResult.AsyncResult<ChannelListBotsResult, unknown>>;
+    const first = app.registry.get(read);
+    await act(async () => change(app));
+    await flush();
+    await act(async () => {
+      app.registry.set(presentationsAtom, new Map([[hub, {
+        connection: { phase: "connected" },
+        serverConfig: { environment: { capabilities: { channelLedger: true, goatBotProfiles: true, goatBotMembers: false } } },
+      }]]));
+    });
+    await app.mount();
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    // Only the original request can answer: a restarted read has replaced it.
+    await act(async () => {
+      if (app.registry.get(read) === first) app.registry.set(read, AsyncResult.success(full));
+    });
+    await flush();
+    await app.drop();
+    expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();
   }

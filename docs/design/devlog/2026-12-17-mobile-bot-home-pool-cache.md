@@ -107,6 +107,11 @@ reproduced by tests):
   identity is restarted before it is noted again, and identity changes stamp the reads they restart, so
   mounted readers do not restart twice. The warm roster's last timestamp guard is removed (the
   identity gate covers replaced pairings).
+- Option B round 4 (head 92aafd3d12: 0 P0 / 1 P1): a read started before any reader noted it (the
+  readability check can start the members-less roster read) crossed an identity change unrestarted.
+  Fix (the reviewer's suggested line): a pending read not proven to belong to the current identity is
+  restarted before it is noted. A redundant second refresh after a stale remount (automatic
+  revalidation plus this restart) is a P2 follow-up.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -132,9 +137,10 @@ reproduced by tests):
   after a reader closes, an idle reply across an account switch, a same-millisecond fresh answer), all
   failing on 129498069d and passing on the next head (16 Pool Home tests). Round 3 added the remount
   orderings for both identity changes and a single-reader same-millisecond case (20 tests); the new
-  failing cases fail on 3dbb46e0f1 and pass on the next head.
+  failing cases fail on 3dbb46e0f1 and pass on the next head. Round 4 added the unnoted-read case for
+  both identity changes (22 tests); both fail on 92aafd3d12 and pass on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3362 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3364 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
@@ -143,6 +149,9 @@ reproduced by tests):
   simulator; marked READY_FOR_SIM_QA on the PR).
 
 ## Open Gaps
+
+0. After a stale remount, automatic revalidation and the identity restart can issue two replacement
+   reads (no loop observed).
 
 0. During a drop with a null Pool route, Bot Home's custom pins fall back to the defaults because the
    pin key reads the live destination (`BotsTabScreen.tsx`, outside this track's files).
