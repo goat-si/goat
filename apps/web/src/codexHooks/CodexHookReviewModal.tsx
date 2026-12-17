@@ -1,6 +1,7 @@
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
+  codexHookCompactSummary,
   codexHookHandlerSummary,
   codexHookSourceGroup,
   type CodexHookSourceGroupKey,
@@ -9,6 +10,7 @@ import type { CodexHookMetadata, CodexHooksStatus } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
+import { attachModalFocusTrap } from "../settings/memory/memoryPageHelpers.ts";
 
 export interface CodexHookReviewModalProps {
   readonly open: boolean;
@@ -29,6 +31,16 @@ const SOURCE_LABEL_KEYS: Readonly<Record<CodexHookSourceGroupKey, WebTranslation
   other: "codexHooks.source.other",
 };
 
+const MONO_FULL_COMMAND: CSSProperties = {
+  fontFamily: "var(--font-mono, ui-monospace, Menlo, monospace)",
+  fontSize: 12,
+  lineHeight: "17px",
+  color: "var(--goat2-muted, #363E49)",
+  whiteSpace: "pre-wrap",
+  overflowWrap: "anywhere",
+  wordBreak: "normal",
+};
+
 function handlerTypeLabelKey(handlerType: CodexHookMetadata["handlerType"]): WebTranslationKey {
   switch (handlerType) {
     case "command":
@@ -46,6 +58,21 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
   const t = useWebT();
   const [deselected, setDeselected] = useState<ReadonlySet<string>>(() => new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [copiedHookId, setCopiedHookId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [trapRef] = useState(
+    () => (node: HTMLDivElement | null) => {
+      if (!node) return;
+      const detach = attachModalFocusTrap(node);
+      return () => {
+        if (copyTimerRef.current) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = undefined;
+        }
+        detach();
+      };
+    },
+  );
 
   if (!props.open) return null;
 
@@ -84,6 +111,23 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
     });
   };
 
+  const copyCommand = (hookId: string, fullText: string) => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(fullText)
+      .then(() => {
+        setCopiedHookId(hookId);
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => {
+          copyTimerRef.current = undefined;
+          setCopiedHookId((curr) => (curr === hookId ? null : curr));
+        }, 1500);
+      })
+      .catch(() => {
+        setCopiedHookId(null);
+      });
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" && !busy) {
       event.stopPropagation();
@@ -115,31 +159,32 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
         justifyContent: "center",
         padding: 16,
         backgroundColor: "rgba(0, 0, 0, 0.52)",
-        backdropFilter: "blur(2px)",
       }}
       onClick={(ev) => {
         if (ev.target === ev.currentTarget && !busy) props.onClose();
       }}
     >
       <div
+        ref={trapRef}
+        tabIndex={-1}
         style={{
           width: "100%",
-          maxWidth: 620,
+          maxWidth: 640,
           maxHeight: "82vh",
           display: "flex",
           flexDirection: "column",
           borderRadius: 14,
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          color: "var(--goat2-ink, #0D0D0D)",
-          border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-          boxShadow: "0 20px 56px rgba(0, 0, 0, 0.36)",
+          backgroundColor: "var(--surface-popover, var(--goat2-surface, #FFFFFF))",
+          color: "var(--goat2-ink, #15171B)",
+          border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DFDFDF))",
+          boxShadow: "0 20px 56px rgba(0, 0, 0, 0.32)",
           overflow: "hidden",
         }}
       >
         <div
           style={{
             padding: "18px 20px 14px",
-            borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
+            borderBottom: "1px solid var(--border-subtle, var(--goat2-line, #ECECEC))",
             display: "flex",
             alignItems: "flex-start",
             justifyContent: "space-between",
@@ -158,7 +203,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                 margin: 0,
                 fontSize: 13,
                 lineHeight: "18px",
-                color: "var(--goat2-muted, #5D5D5D)",
+                color: "var(--goat2-muted, #363E49)",
               }}
             >
               {t("codexHooks.modal.subtitle")}
@@ -185,9 +230,9 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
               borderRadius: 8,
               fontSize: 12,
               lineHeight: "17px",
-              backgroundColor: "var(--goat2-surface-muted, #F5F5F5)",
-              border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-              color: "var(--goat2-danger, #D83A3A)",
+              backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
+              border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DFDFDF))",
+              color: "var(--goat2-danger, #B51D2B)",
             }}
           >
             {noticeText}
@@ -198,7 +243,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
           <div
             style={{
               padding: "10px 20px",
-              borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
+              borderBottom: "1px solid var(--border-subtle, var(--goat2-line, #ECECEC))",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
@@ -211,7 +256,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                 gap: 8,
                 fontSize: 12,
                 fontWeight: 500,
-                color: "var(--goat2-muted, #5D5D5D)",
+                color: "var(--goat2-muted, #363E49)",
                 cursor: busy ? "default" : "pointer",
               }}
             >
@@ -220,7 +265,7 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
                 checked={allSelected}
                 disabled={busy}
                 onChange={toggleAll}
-                style={{ accentColor: "var(--goat2-ink, #0D0D0D)" }}
+                style={{ accentColor: "var(--goat2-ink, #15171B)" }}
               />
               {t("codexHooks.modal.selectAll", { count: String(hooks.length) })}
             </label>
@@ -231,170 +276,203 @@ export function CodexHookReviewModal(props: CodexHookReviewModalProps) {
           style={{
             flex: 1,
             overflowY: "auto",
-            padding: "12px 20px",
-            display: "flex",
-            flexDirection: "column",
-            gap: 10,
+            padding: "14px 20px",
           }}
         >
-          {hooks.map((hook) => {
-            const isSelected = selectedIds.has(hook.hookId);
-            const isExpanded = expanded.has(hook.hookId);
-            const sourceGroup = codexHookSourceGroup(hook.source);
-            const badgeKey: WebTranslationKey =
-              hook.trustStatus === "modified"
-                ? "codexHooks.status.modified"
-                : "codexHooks.status.untrusted";
-            return (
-              <div
-                key={hook.hookId}
-                data-codex-hook-review-row={hook.hookId}
-                style={{
-                  borderRadius: 10,
-                  border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-                  backgroundColor: "var(--goat2-surface-muted, #F7F7F7)",
-                  padding: "12px 14px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 8,
-                }}
-              >
+          <div
+            style={{
+              borderRadius: 10,
+              border: "1px solid var(--border-subtle, var(--goat2-border-strong, #DFDFDF))",
+              backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted, #F5F6F8))",
+              overflow: "hidden",
+            }}
+          >
+            {hooks.map((hook, index) => {
+              const isSelected = selectedIds.has(hook.hookId);
+              const isExpanded = expanded.has(hook.hookId);
+              const sourceGroup = codexHookSourceGroup(hook.source);
+              const fullHandler = codexHookHandlerSummary(hook);
+              const compactSummary = codexHookCompactSummary(hook);
+              const showDistinctCompact = compactSummary !== fullHandler;
+              const isCopied = copiedHookId === hook.hookId;
+              const badgeKey: WebTranslationKey =
+                hook.trustStatus === "modified"
+                  ? "codexHooks.status.modified"
+                  : "codexHooks.status.untrusted";
+              return (
                 <div
+                  key={hook.hookId}
+                  data-codex-hook-review-row={hook.hookId}
                   style={{
+                    borderTop: index === 0 ? undefined : "1px solid var(--border-subtle, var(--goat2-line, #E6E6E6))",
+                    padding: "11px 14px",
                     display: "flex",
-                    alignItems: "flex-start",
-                    justifyContent: "space-between",
-                    gap: 10,
+                    flexDirection: "column",
+                    gap: 8,
                   }}
                 >
-                  <label
+                  <div
                     style={{
                       display: "flex",
                       alignItems: "flex-start",
+                      justifyContent: "space-between",
                       gap: 10,
-                      flex: 1,
-                      minWidth: 0,
-                      cursor: busy ? "default" : "pointer",
                     }}
                   >
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: 10,
+                        flex: 1,
+                        minWidth: 0,
+                        cursor: busy ? "default" : "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled={busy}
+                        onChange={() => toggleOne(hook.hookId)}
+                        style={{ marginTop: 3, accentColor: "var(--goat2-ink, #15171B)" }}
+                      />
+                      <span style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0, flex: 1 }}>
+                        <span style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 13, fontWeight: 600 }}>{hook.eventName}</span>
+                          {showDistinctCompact ? (
+                            <span style={{ fontSize: 12, color: "var(--goat2-muted, #363E49)" }}>
+                              · {compactSummary}
+                            </span>
+                          ) : null}
+                          <span
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 600,
+                              padding: "1px 6px",
+                              borderRadius: 6,
+                              backgroundColor: "var(--surface-row-selected, #E0E4EB)",
+                              color: "var(--goat2-ink, #15171B)",
+                            }}
+                          >
+                            {t(badgeKey)}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 12,
+                              color: "var(--goat2-faint, #555E6B)",
+                            }}
+                          >
+                            {t(SOURCE_LABEL_KEYS[sourceGroup])}
+                          </span>
+                        </span>
+                        {/* Approval surface always renders the exact verbatim command in full (zero truncation/clamp). */}
+                        <code data-codex-hook-review-command="" style={MONO_FULL_COMMAND}>
+                          {fullHandler}
+                        </code>
+                      </span>
+                    </label>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-expanded={isExpanded}
                       disabled={busy}
-                      onChange={() => toggleOne(hook.hookId)}
-                      style={{ marginTop: 3, accentColor: "var(--goat2-ink, #0D0D0D)" }}
-                    />
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <span style={{ fontSize: 13, fontWeight: 600 }}>{hook.eventName}</span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 500,
-                            padding: "1px 6px",
-                            borderRadius: 99,
-                            border: "1px solid var(--goat2-border-strong, #DFDFDF)",
-                            color: "var(--goat2-ink, #0D0D0D)",
-                          }}
-                        >
-                          {t(badgeKey)}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 11,
-                            color: "var(--goat2-faint, #8F8F8F)",
-                          }}
-                        >
-                          {t(SOURCE_LABEL_KEYS[sourceGroup])}
-                        </span>
-                      </div>
-                      <code
+                      onClick={() => toggleDetails(hook.hookId)}
+                    >
+                      {isExpanded ? t("codexHooks.modal.hideDetails") : t("codexHooks.modal.details")}
+                    </Button>
+                  </div>
+
+                  {isExpanded ? (
+                    <div
+                      style={{
+                        margin: "2px 0 0 24px",
+                        paddingTop: 8,
+                        borderTop: "1px solid var(--border-subtle, var(--goat2-line, #E6E6E6))",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                      }}
+                    >
+                      <dl
                         style={{
-                          fontFamily: "ui-monospace, Menlo, monospace",
+                          margin: 0,
+                          display: "grid",
+                          gridTemplateColumns: "110px 1fr",
+                          gap: "4px 10px",
                           fontSize: 12,
                           lineHeight: "17px",
-                          color: "var(--goat2-muted, #5D5D5D)",
-                          wordBreak: "break-all",
                         }}
                       >
-                        {codexHookHandlerSummary(hook)}
-                      </code>
+                        <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.event")}</dt>
+                        <dd style={{ margin: 0 }}>{hook.eventName}</dd>
+                        <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.handlerType")}</dt>
+                        <dd style={{ margin: 0 }}>{t(handlerTypeLabelKey(hook.handlerType))}</dd>
+                        {hook.handlerType === "command" ? (
+                          <>
+                            <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.command")}</dt>
+                            <dd style={{ margin: 0, ...MONO_FULL_COMMAND, color: "var(--goat2-ink, #15171B)" }}>
+                              {hook.command}
+                            </dd>
+                          </>
+                        ) : hook.handlerType === "mcpTool" ? (
+                          <>
+                            <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.mcpTool")}</dt>
+                            <dd style={{ margin: 0, fontFamily: "var(--font-mono, ui-monospace, Menlo, monospace)" }}>
+                              {hook.server}.{hook.tool}
+                            </dd>
+                          </>
+                        ) : null}
+                        {hook.matcher ? (
+                          <>
+                            <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.matcher")}</dt>
+                            <dd style={{ margin: 0, fontFamily: "var(--font-mono, ui-monospace, Menlo, monospace)" }}>{hook.matcher}</dd>
+                          </>
+                        ) : null}
+                        <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.timeout")}</dt>
+                        <dd style={{ margin: 0, fontVariantNumeric: "tabular-nums" }}>
+                          {t("codexHooks.detail.timeoutValue", { seconds: String(hook.timeoutSec) })}
+                          {hook.handlerType === "command" && hook.async ? ` · ${t("codexHooks.detail.async")}` : ""}
+                        </dd>
+                        <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.path")}</dt>
+                        <dd
+                          style={{
+                            margin: 0,
+                            fontFamily: "var(--font-mono, ui-monospace, Menlo, monospace)",
+                            overflowWrap: "anywhere",
+                            wordBreak: "normal",
+                          }}
+                        >
+                          {hook.sourcePath}
+                        </dd>
+                        {hook.statusMessage ? (
+                          <>
+                            <dt style={{ color: "var(--goat2-faint, #555E6B)" }}>{t("codexHooks.detail.statusMessage")}</dt>
+                            <dd style={{ margin: 0 }}>{hook.statusMessage}</dd>
+                          </>
+                        ) : null}
+                      </dl>
+                      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => copyCommand(hook.hookId, fullHandler)}
+                        >
+                          {isCopied ? t("settings.machines.detailsCopied") : t("settings.machines.detailsCopy")}
+                        </Button>
+                      </div>
                     </div>
-                  </label>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={busy}
-                    onClick={() => toggleDetails(hook.hookId)}
-                  >
-                    {isExpanded ? t("codexHooks.modal.hideDetails") : t("codexHooks.modal.details")}
-                  </Button>
+                  ) : null}
                 </div>
-
-                {isExpanded ? (
-                  <dl
-                    style={{
-                      margin: "2px 0 0 24px",
-                      paddingTop: 8,
-                      borderTop: "1px solid var(--goat2-line, #E6E6E6)",
-                      display: "grid",
-                      gridTemplateColumns: "110px 1fr",
-                      gap: "4px 10px",
-                      fontSize: 12,
-                      lineHeight: "17px",
-                    }}
-                  >
-                    <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.event")}</dt>
-                    <dd style={{ margin: 0 }}>{hook.eventName}</dd>
-                    <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.handlerType")}</dt>
-                    <dd style={{ margin: 0 }}>{t(handlerTypeLabelKey(hook.handlerType))}</dd>
-                    {hook.handlerType === "command" ? (
-                      <>
-                        <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.command")}</dt>
-                        <dd style={{ margin: 0, fontFamily: "ui-monospace, Menlo, monospace", wordBreak: "break-all" }}>
-                          {hook.command}
-                        </dd>
-                      </>
-                    ) : hook.handlerType === "mcpTool" ? (
-                      <>
-                        <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.mcpTool")}</dt>
-                        <dd style={{ margin: 0, fontFamily: "ui-monospace, Menlo, monospace" }}>
-                          {hook.server}.{hook.tool}
-                        </dd>
-                      </>
-                    ) : null}
-                    {hook.matcher ? (
-                      <>
-                        <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.matcher")}</dt>
-                        <dd style={{ margin: 0, fontFamily: "ui-monospace, Menlo, monospace" }}>{hook.matcher}</dd>
-                      </>
-                    ) : null}
-                    <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.timeout")}</dt>
-                    <dd style={{ margin: 0 }}>
-                      {t("codexHooks.detail.timeoutValue", { seconds: String(hook.timeoutSec) })}
-                      {hook.handlerType === "command" && hook.async ? ` · ${t("codexHooks.detail.async")}` : ""}
-                    </dd>
-                    <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.path")}</dt>
-                    <dd style={{ margin: 0, fontFamily: "ui-monospace, Menlo, monospace", wordBreak: "break-all" }}>
-                      {hook.sourcePath}
-                    </dd>
-                    {hook.statusMessage ? (
-                      <>
-                        <dt style={{ color: "var(--goat2-faint, #8F8F8F)" }}>{t("codexHooks.detail.statusMessage")}</dt>
-                        <dd style={{ margin: 0 }}>{hook.statusMessage}</dd>
-                      </>
-                    ) : null}
-                  </dl>
-                ) : null}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
 
         <div
           style={{
             padding: "12px 20px",
-            borderTop: "1px solid var(--goat2-line, #F0F0F0)",
+            borderTop: "1px solid var(--border-subtle, var(--goat2-line, #ECECEC))",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",

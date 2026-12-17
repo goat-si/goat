@@ -6,7 +6,7 @@ import { ProjectId } from "@goat2/contracts";
 import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { Project, ThreadCard } from "@goat2/contracts-rs";
 import { threadKey } from "../host/threadIdentity.ts";
-import { __resetNewThreadDraftForTests, readNewThreadDraft, targetNewThreadMachine } from "../newThreadDraft";
+import { applyNewThreadDefault, __resetNewThreadDraftForTests, readNewThreadDraft, targetNewThreadMachine } from "../newThreadDraft";
 import { clearPalettePortStateForTests, installPalettePort, recordCreatedProjectAlias, type PaletteHostPort } from "../palette/palettePort";
 import { useNewThreadHandler } from "./useHandleNewThread";
 
@@ -46,4 +46,14 @@ it("a project new on the other machine opens New chat there, in that project", a
   expect(openNewThread).toHaveBeenCalledTimes(1);
   expect(readNewThreadDraft().machine?.nodeId).toBe("cc-07");
   expect(readNewThreadDraft().projectId).toBe("api");
+});
+
+it("retains a remote project alias against a conflicting default", async () => {
+  const machine = { nodeId: "cc-07", name: "Seven" };
+  const { openNewThread } = port({});
+  recordCreatedProjectAlias("client-id", { project, created: true, machine });
+  await useNewThreadHandler()(scopeProjectRef("cc-07" as never, ProjectId.make("client-id")));
+  expect(openNewThread).toHaveBeenCalledWith({ intent: "explicit", machine });
+  applyNewThreadDefault(readNewThreadDraft().generation, { kind: "local", source: "hub" });
+  expect(readNewThreadDraft()).toMatchObject({ machine, projectId: "api" });
 });

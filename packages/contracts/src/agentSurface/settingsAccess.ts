@@ -98,6 +98,7 @@ export const SETTINGS_ACCESS = {
     "A person chooses whether agents pause for final confirmation before external actions.",
   ),
   promptSuggestions: agent,
+  defaultExecutionMachine: person("It decides where the person's new work runs; a person chooses it."),
   projectSettingsOverrides: person(
     "Each entry replaces a project's whole override set, including runtime mode, agent access and provider overrides. Project defaults go through project.update and project standing instructions through environment.preferences_update.",
   ),

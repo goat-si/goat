@@ -42,6 +42,7 @@ pub(super) fn model_writer(trust: PhoneTrustLevel, scopes: &[String]) -> bool {
 fn model_change(frame: &ClientFrame) -> Option<(&BotId, &ModelSelection)> {
     match frame {
         ClientFrame::UpdateBot {
+            default_work_machine_id: None,
             req_id: _,
             client_request_id: _,
             bot_id,
@@ -192,6 +193,7 @@ fn trimmed_profile(row: &mut Value) -> Option<BotProfile> {
                 | "face"
                 | "sessionThreadId"
                 | "defaultModelSelection"
+                | "defaultWorkMachineId"
                 | "chatTabs"
         )
     });
@@ -538,6 +540,7 @@ pub async fn relay_hub_bot_model(
     let receipt =
         model_proof(grant.scope_digest(), &view.0, &bot_id, &model, "reply").ok_or_else(denied)?;
     let frame = ClientFrame::UpdateBot {
+        default_work_machine_id: None,
         req_id: format!("{PHONE_BOT_MODEL_REQUEST_PREFIX}{request}"),
         client_request_id: key,
         bot_id: bot_id.clone(),

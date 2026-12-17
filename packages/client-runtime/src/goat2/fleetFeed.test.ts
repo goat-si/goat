@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { FleetMachine } from "@goat2/contracts-rs";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Queue } from "effect";
 import { followGoat2Fleet } from "./fleetFeed.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
@@ -33,6 +33,53 @@ const follow = (host: ReturnType<typeof makeHostDouble>, firstFrameMs?: number, 
   );
 
 describe("followGoat2Fleet", () => {
+  const followHomes = (host: ReturnType<typeof makeHostDouble>, count: number) =>
+    Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const homes = yield* Queue.unbounded<string | null | undefined>();
+      yield* followGoat2Fleet(wire, (_, home) => void Queue.offerUnsafe(homes, home)).pipe(Effect.forkScoped);
+      return yield* Effect.all(Array.from({ length: count }, () => Queue.take(homes)));
+    })));
+
+  it("keeps Home unknown through a provisional delta until the current summary arrives", async () => {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_fleet_summary: [
+        { type: "fleet_delta", seq: 1, homeNodeId: "early" },
+        { type: "fleet_summary", seq: 2, machines: [], alertCount: 0, homeNodeId: "current" },
+      ] },
+    });
+    expect(await followHomes(host, 2)).toEqual([undefined, "current"]);
+  });
+
+  it("keeps Home through unrelated deltas, replaces it on summaries and clears it on null", async () => {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_fleet_summary: [
+        { type: "fleet_summary", seq: 1, machines: [], alertCount: 0, homeNodeId: "a" },
+        { type: "fleet_delta", seq: 2, alertCount: 2 },
+        { type: "fleet_delta", seq: 3, homeNodeId: "b" },
+        { type: "fleet_delta", seq: 4, homeNodeId: null },
+        { type: "fleet_delta", seq: 5, homeNodeId: "c" },
+        { type: "fleet_summary", seq: 6, machines: [], alertCount: 0 },
+      ] },
+    });
+    expect(await followHomes(host, 6)).toEqual(["a", "a", "b", null, "c", null]);
+  });
+
+  it("prefers full snapshot Home and falls back to control-plane Home", async () => {
+    const controlPlane = { state: "healthy", voterNodeIds: [], homeNodeId: "b" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_fleet_summary: [{ type: "error", code: "unknown_frame", message: "no" }],
+        subscribe_fleet: [
+          { type: "fleet", snapshot: { machines: [], home: { nodeId: "a", voterCount: 1 }, controlPlane } },
+          { type: "fleet", snapshot: { machines: [], controlPlane } },
+          { type: "fleet", snapshot: { machines: [] } },
+        ],
+      },
+    });
+    expect(await followHomes(host, 3)).toEqual(["a", "b", null]);
+  });
+
   it("reads the compact summary and its deltas, sorted by node id, and never opens the whole-fleet feed", async () => {
     const host = makeHostDouble({
       subscriptions: { subscribe_fleet_summary: [{ type: "fleet_summary", seq: 1, machines: [summary("b"), summary("a")], alertCount: 0 }] as never },

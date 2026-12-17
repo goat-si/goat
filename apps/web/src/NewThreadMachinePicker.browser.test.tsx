@@ -48,7 +48,7 @@ it("cycles available machines with a user-assigned shortcut and wraps", async ()
   }
 });
 
-async function mount() {
+async function mount(toolbar = false) {
   const host = new FakeHost(demoWorld(), { now: () => "2026-12-05T00:00:00.000Z" });
   host.world.machineOptions = demoMachineOptions([]);
   host.showFleetSnapshot(demoFleetSnapshot());
@@ -56,9 +56,9 @@ async function mount() {
   const div = document.createElement("div");
   document.body.append(div);
   const root = createRoot(div);
-  await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><NewThreadMachinePicker /></HostProvider>));
+  await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{toolbar ? <NewThreadToolbar /> : <NewThreadMachinePicker />}</HostProvider>));
   cleanup.push(() => { root.unmount(); div.remove(); client.close(); });
-  return { host, div };
+  return { host, div, client };
 }
 
 const trigger = () => document.querySelector<HTMLButtonElement>('button[data-composer-shortcut="composer.host"]');
@@ -294,4 +294,28 @@ it("selects an online peer with cached counters and requests its new-thread opti
   await expect.poll(() => host.received).toContainEqual(
     expect.objectContaining({ type: "get_machine_new_thread_options", machine: expect.objectContaining({ nodeId: "studio-node" }) }),
   );
+});
+
+it("blocks new work for an offline default until a person picks here or opens Run on", async () => {
+  const { client, div } = await mount(true);
+  await client.command({ type: "update_settings", defaultExecutionMachine: "lidge" });
+  await expect.poll(() => div.textContent).toContain("lidge is offline.");
+  expect(readNewThreadDraft().blocked?.kind).toBe("unavailable");
+  const action = (label: string) => Array.from(div.querySelectorAll("button")).find(b => b.textContent === label)!;
+  await userEvent.click(action("Choose machine"));
+  await expect.poll(() => rows().length).toBe(7);
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(action("Use this machine"));
+  await client.command({ type: "update_settings", defaultExecutionMachine: "studio-node" });
+  expect(readNewThreadDraft()).toMatchObject({ machine: null, intent: "explicit", blocked: null });
+});
+
+it("keeps a deliberate re-selection of this machine when the host default changes", async () => {
+  const { client } = await mount(true);
+  await expect.poll(() => readNewThreadDraft().blocked).toBeNull();
+  await openList();
+  await userEvent.click(document.querySelector<HTMLElement>('[data-machine-row="this-machine"]')!);
+  await expect.poll(() => readNewThreadDraft().intent).toBe("explicit");
+  await client.command({ type: "update_settings", defaultExecutionMachine: "studio-node" });
+  expect(readNewThreadDraft().machine).toBeNull();
 });

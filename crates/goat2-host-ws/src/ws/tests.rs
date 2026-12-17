@@ -463,6 +463,7 @@ async fn host_status_forwards_auto_hub_roster_only_changes() {
     )
     .await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["poolMain"]["botId"], "mapped");
     assert_eq!(first["poolOwner"]["generation"], u64::MAX.to_string());
     assert_eq!(first["poolOwner"]["rosterRevision"], "1");
@@ -507,6 +508,7 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     )
     .await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
     // P15-10: every status names the frame contract level the web's feature slots gate on.
     assert_eq!(
@@ -1041,6 +1043,7 @@ async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
 async fn a_cards_answer_carries_the_bots_work_rows() {
     let (_dir, host, url) = setup().await;
     let bot = BotProfile {
+        default_work_machine_id: None,
         runtime_mode: None,
         connectors: None,
         bot_id: "b".into(),
@@ -1133,6 +1136,7 @@ async fn cards_initial_live_and_epoch_reset() {
         .unwrap();
     assert_eq!(read(&mut ws).await["card"]["title"], "next");
     let bot = BotProfile {
+        default_work_machine_id: None,
         runtime_mode: None,
         tools: None,
         connectors: None,
@@ -5220,6 +5224,7 @@ async fn a_client_that_stops_reading_large_deltas_resumes_too() {
 
 fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
     BotProfile {
+        default_work_machine_id: None,
         runtime_mode: None,
         tools: None,
         connectors: None,
@@ -10797,4 +10802,41 @@ async fn live_branch_switch_after_600_lines_resets_trimmed_compact_subscriber() 
         desktop_in_a && desktop_reply_a && desktop_lines <= 1_200,
         "desktop branched replay must stay <= 1200 lines (below web MAX_LIVE_THREAD_LINES=1500) and keep Branch A: inA={desktop_in_a} replyA={desktop_reply_a} lines={desktop_lines}"
     );
+}
+
+#[tokio::test]
+async fn compact_fleet_tracks_home_without_membership_changes() {
+    let (_dir, host, url) = setup().await;
+    let publish = |home: Option<&str>, fallback: Option<&str>| {
+        let mut snapshot = json!({"machines":[]});
+        if let Some(node) = home {
+            snapshot["home"] = json!({"nodeId":node,"voterCount":1});
+        }
+        if let Some(node) = fallback {
+            snapshot["controlPlane"] =
+                json!({"state":"healthy","homeNodeId":node,"voterNodeIds":[node]});
+        }
+        *host.fleet_snapshot.lock().unwrap() = Some(Ok(serde_json::from_value(snapshot).unwrap()));
+        host.host_status_tick.send_modify(|n| *n += 1);
+    };
+    publish(Some("desk-a"), Some("desk-b"));
+    let mut ws = connect(&url).await;
+    write(
+        &mut ws,
+        json!({"type":"subscribe_fleet_summary","subId":"home"}),
+    )
+    .await;
+    let summary = read_until(&mut ws, |f| f["type"] == "fleet_summary").await;
+    assert_eq!(summary["homeNodeId"], "desk-a");
+    for (seq, home, fallback, expected) in [
+        (2, None, Some("desk-b"), json!("desk-b")),
+        (3, None, None, json!(null)),
+        (4, Some("desk-a"), None, json!("desk-a")),
+    ] {
+        publish(home, fallback);
+        let delta = read_until(&mut ws, |f| f["type"] == "fleet_delta").await;
+        assert_eq!(delta["seq"], seq);
+        assert_eq!(delta.get("homeNodeId"), Some(&expected));
+        assert!(delta.get("updated").is_none() && delta.get("removed").is_none());
+    }
 }

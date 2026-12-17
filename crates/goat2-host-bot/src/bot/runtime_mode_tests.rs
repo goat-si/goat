@@ -34,6 +34,7 @@ async fn run(host: &Host, frame: ClientFrame) -> crate::api::CommandReply {
 
 fn update(bot: &BotProfile, key: &str, mode: Option<RuntimeMode>) -> ClientFrame {
     ClientFrame::UpdateBot {
+        default_work_machine_id: None,
         runtime_mode: mode,
         final_confirm: None,
         machine: None,

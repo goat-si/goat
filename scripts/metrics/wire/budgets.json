@@ -11,7 +11,7 @@
       "bucket": "B1",
       "ring": "B",
       "ceilingWire": 1504,
-      "ceilingDecoded": 3200,
+      "ceilingDecoded": 3296,
       "floorRatio": 0.233,
       "targetWire": 1504
     },
@@ -21,7 +21,7 @@
       "bucket": "B1",
       "ring": "B",
       "ceilingWire": 1504,
-      "ceilingDecoded": 3200,
+      "ceilingDecoded": 3296,
       "floorRatio": 0.233,
       "targetWire": 1504
     },

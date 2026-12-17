@@ -7,11 +7,189 @@ import {
   summarizeModelCapabilities,
 } from "@goat2/client";
 import type { ProviderLoginState } from "@goat2/contracts-rs";
-import { useWebT } from "../i18n/index.ts";
+import { useRef, type KeyboardEvent } from "react";
+import { useWebT, type webT } from "../i18n/index.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { HintTooltip } from "../HintTooltip.tsx";
 import { isReasoningSelect, selectableProviderOptionChoices } from "./modelTraits.ts";
-import { FAINT, INK, LINE, MUTED, text } from "./ui.tsx";
+import { FAINT, INK, MUTED, text } from "./ui.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import type { Selection } from "./defaultSelection.ts";
+
+// Adapted from GOAT 1 TraitsPicker.tsx:834-877 and parity commit 03da6becb52.
+export function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
+  const keys: Record<string, Parameters<typeof webT>[0]> = {
+    minimal: "modelChip.effort.minimal",
+    low: "modelChip.effort.low",
+    medium: "modelChip.effort.medium",
+    normal: "modelChip.effort.normal",
+    high: "modelChip.effort.high",
+    xhigh: "modelChip.effort.xhigh",
+    "x-high": "modelChip.effort.xhigh",
+    "extra high": "modelChip.effort.xhigh",
+    standard: "modelChip.effort.standard",
+    fast: "modelChip.effort.fast",
+    ultrafast: "modelChip.effort.ultrafast",
+  };
+  const key = keys[label.toLowerCase()];
+  return key ? t(key) : label;
+}
+
+export interface EffortSegmentStep {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string | undefined;
+}
+
+/**
+ * Recessed Precision segmented control for reasoning effort (shared by ModelPicker footer and
+ * standalone ComposerEffortLayer). Uses role="radiogroup" + role="radio" with roving tabindex and
+ * aria-disabled so keyboard focus stays anchored across pending model changes.
+ */
+export function EffortSegmentedControl({
+  steps,
+  selectedIndex,
+  ariaLabel,
+  disabled = false,
+  compact = false,
+  activeButtonRef,
+  onSelect,
+}: {
+  readonly steps: ReadonlyArray<EffortSegmentStep>;
+  readonly selectedIndex: number;
+  readonly ariaLabel: string;
+  readonly disabled?: boolean;
+  readonly compact?: boolean;
+  readonly activeButtonRef?: ((el: HTMLButtonElement | null) => void) | undefined;
+  readonly onSelect: (id: string) => void;
+}) {
+  const t = useWebT();
+  const groupRef = useRef<HTMLDivElement>(null);
+  const safeIndex = Math.max(0, Math.min(steps.length - 1, selectedIndex));
+
+  const moveFocusAndSelect = (nextIndex: number) => {
+    if (disabled) return;
+    const clamped = Math.max(0, Math.min(steps.length - 1, nextIndex));
+    const step = steps[clamped];
+    if (!step) return;
+    const radios = groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    radios?.[clamped]?.focus();
+    if (clamped !== safeIndex) {
+      onSelect(step.id);
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event) || disabled || steps.length === 0) return;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveFocusAndSelect(safeIndex + 1);
+      return;
+    }
+    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveFocusAndSelect(safeIndex - 1);
+      return;
+    }
+    if (event.key === "Home") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveFocusAndSelect(0);
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      event.stopPropagation();
+      moveFocusAndSelect(steps.length - 1);
+    }
+  };
+
+  return (
+    <div
+      ref={groupRef}
+      role="radiogroup"
+      aria-label={ariaLabel}
+      aria-disabled={disabled || undefined}
+      data-effort-segmented=""
+      onKeyDown={handleKeyDown}
+      style={{
+        alignItems: "center",
+        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))",
+        borderRadius: 8,
+        boxSizing: "border-box",
+        display: "flex",
+        gap: 2,
+        minWidth: 0,
+        opacity: disabled ? 0.64 : 1,
+        padding: 3,
+        width: compact ? undefined : "100%",
+      }}
+    >
+      {steps.map((step, index) => {
+        const active = index === safeIndex;
+        const label = translateTrait(step.label, t);
+        const { color: _inactiveColor, ...inactiveTextStyle } = text(12, MUTED, 500);
+        const btn = (
+          <button
+            key={step.id}
+            ref={active ? activeButtonRef : undefined}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            aria-disabled={disabled || undefined}
+            aria-label={label}
+            tabIndex={active ? 0 : -1}
+            data-effort-segment={step.id}
+            onClick={() => {
+              if (!disabled && !active) onSelect(step.id);
+            }}
+            style={{
+              ...(active ? text(12, INK, 600) : inactiveTextStyle),
+              alignItems: "center",
+              appearance: "none",
+              border: 0,
+              borderRadius: 6,
+              boxSizing: "border-box",
+              cursor: disabled ? "default" : "pointer",
+              display: "inline-flex",
+              flex: compact ? "0 1 auto" : "1 1 0%",
+              height: compact ? 22 : 26,
+              justifyContent: "center",
+              margin: 0,
+              minWidth: 0,
+              overflow: "hidden",
+              paddingBlock: 0,
+              paddingInline: compact ? 7 : 8,
+              textAlign: "center",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              ...(active
+                ? {
+                    backgroundColor: "var(--surface-row-active, var(--goat2-seg-active))",
+                    boxShadow:
+                      "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)",
+                  }
+                : {}),
+            }}
+          >
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {label}
+            </span>
+          </button>
+        );
+        return step.description ? (
+          <HintTooltip key={step.id} label={step.description} describe>
+            {btn}
+          </HintTooltip>
+        ) : (
+          btn
+        );
+      })}
+    </div>
+  );
+}
 
 type Descriptor = NonNullable<NonNullable<ServerProviderModel["capabilities"]>["optionDescriptors"]>[number];
 
@@ -57,15 +235,10 @@ export function ProviderLoginBadge({ entry }: { entry: ServerProviderEntry }) {
       <span
         style={{
           alignItems: "center",
-          backgroundColor: "var(--goat2-surface-muted)",
-          borderRadius: 99,
-          boxShadow: `0 0 0 1px ${LINE} inset`,
           display: "inline-flex",
-          gap: 4,
-          height: 18,
-          paddingInline: 6,
-          ...text(11, MUTED, 500),
-          lineHeight: "14px",
+          gap: 5,
+          ...text(12, MUTED, 500),
+          lineHeight: "16px",
           whiteSpace: "nowrap",
         }}
       >
@@ -75,8 +248,8 @@ export function ProviderLoginBadge({ entry }: { entry: ServerProviderEntry }) {
             backgroundColor: LOGIN_DOT_COLOR[loginState],
             borderRadius: 99,
             flexShrink: 0,
-            height: 5,
-            width: 5,
+            height: 6,
+            width: 6,
           }}
         />
         {label}
@@ -85,8 +258,8 @@ export function ProviderLoginBadge({ entry }: { entry: ServerProviderEntry }) {
         <span
           data-catalog-freshness="cached"
           style={{
-            ...text(11, FAINT, 500),
-            lineHeight: "14px",
+            ...text(12, FAINT, 500),
+            lineHeight: "16px",
             whiteSpace: "nowrap",
           }}
         >
@@ -98,25 +271,24 @@ export function ProviderLoginBadge({ entry }: { entry: ServerProviderEntry }) {
 }
 
 /**
- * Monochrome typographic capability tags on a model row (context window + multimodal inputs).
- * Shows at most context window + compact modality cues so row scannability stays calm.
+ * Calm borderless capability cues on a model row: uniform 12px tabular-nums context window
+ * always visible as plain muted text (zero boxes), plus quiet hover-revealed modality text.
  */
 export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) {
   const t = useWebT();
   const caps = summarizeModelCapabilities(model);
-  const pills: Array<{ key: string; label: string }> = [];
-  if (caps.contextLabel) {
-    pills.push({ key: "ctx", label: caps.contextLabel });
-  }
+  const modalities: Array<{ key: string; label: string }> = [];
   if (caps.hasVideo) {
-    pills.push({ key: "vid", label: t("providers.modelCap.video") });
+    modalities.push({ key: "vid", label: t("providers.modelCap.video") });
   } else if (caps.hasImage) {
-    pills.push({ key: "img", label: t("providers.modelCap.image") });
+    modalities.push({ key: "img", label: t("providers.modelCap.image") });
   }
   if (caps.hasPdf) {
-    pills.push({ key: "pdf", label: t("providers.modelCap.pdf") });
+    modalities.push({ key: "pdf", label: t("providers.modelCap.pdf") });
   }
-  if (pills.length === 0) return null;
+  if (!caps.contextLabel && modalities.length === 0) return null;
+  const { color: _capColor, ...capTextStyle } = text(12, FAINT);
+  const { color: _ctxColor, ...ctxTextStyle } = text(12, FAINT, 500);
   return (
     <span
       data-model-capabilities=""
@@ -124,26 +296,47 @@ export function ModelCapabilityPills({ model }: { model: ServerProviderModel }) 
         alignItems: "center",
         display: "inline-flex",
         flexShrink: 0,
-        gap: 3,
+        gap: 6,
       }}
     >
-      {pills.map((pill) => (
+      {modalities.length > 0 ? (
         <span
-          key={pill.key}
-          data-model-cap={pill.key}
+          data-model-cap-modalities=""
           style={{
-            ...text(11, FAINT, 500),
-            backgroundColor: "var(--goat2-surface-muted)",
-            borderRadius: 4,
+            alignItems: "center",
+            display: "inline-flex",
+            gap: 4,
+          }}
+        >
+          {modalities.map((mod) => (
+            <span
+              key={mod.key}
+              data-model-cap={mod.key}
+              style={{
+                ...capTextStyle,
+                fontVariantNumeric: "tabular-nums",
+                lineHeight: "16px",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {mod.label}
+            </span>
+          ))}
+        </span>
+      ) : null}
+      {caps.contextLabel ? (
+        <span
+          data-model-cap="ctx"
+          style={{
+            ...ctxTextStyle,
             fontVariantNumeric: "tabular-nums",
-            lineHeight: "14px",
-            padding: "1px 4px",
+            lineHeight: "16px",
             whiteSpace: "nowrap",
           }}
         >
-          {pill.label}
+          {caps.contextLabel}
         </span>
-      ))}
+      ) : null}
     </span>
   );
 }
@@ -237,13 +430,13 @@ export function ComposerExtraOptions({
               role="group"
               aria-label={d.label}
               style={{
-                backgroundColor: "var(--goat2-surface-muted)",
+                backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))",
                 borderRadius: 8,
                 display: "flex",
                 flexWrap: "wrap",
                 gap: 2,
                 marginTop: 4,
-                padding: 2,
+                padding: 3,
               }}
             >
               {choices.map((choice) => {
@@ -257,17 +450,18 @@ export function ComposerExtraOptions({
                     onClick={() => onPick(updateOption(selection, d.id, choice.id))}
                     style={{
                       all: "unset",
-                      ...text(12, active ? INK : MUTED, active ? 500 : undefined),
+                      ...text(12, active ? INK : MUTED, active ? 600 : 500),
                       cursor: disabled ? "default" : "pointer",
                       flex: "1 1 auto",
-                      padding: "4px 6px",
+                      padding: "4px 8px",
                       borderRadius: 6,
                       textAlign: "center",
                       whiteSpace: "nowrap",
                       ...(active
                         ? {
-                            backgroundColor: "var(--goat2-popover)",
-                            boxShadow: "var(--goat2-shadow-effort-thumb)",
+                            backgroundColor: "var(--surface-row-active, var(--goat2-seg-active))",
+                            boxShadow:
+                              "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)",
                           }
                         : {}),
                     }}

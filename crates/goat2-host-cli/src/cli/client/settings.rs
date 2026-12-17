@@ -227,6 +227,7 @@ pub(super) fn update_settings_frame(
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,

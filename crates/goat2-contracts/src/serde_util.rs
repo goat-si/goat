@@ -412,6 +412,7 @@ mod part2_tests {
 
     fn bot(instructions: Option<String>) -> BotProfile {
         BotProfile {
+            default_work_machine_id: None,
             runtime_mode: None,
             tools: None,
             connectors: None,

@@ -341,7 +341,25 @@ describe("Codex hooks approval flow (Web UI)", () => {
 
     const modal = await waitForSelector(document.body, "[data-codex-hook-review-modal]");
     expect(modal).not.toBeNull();
-    expect(document.body.querySelectorAll("[data-codex-hook-review-row]").length).toBe(3);
+    const reviewRows = document.body.querySelectorAll("[data-codex-hook-review-row]");
+    expect(reviewRows.length).toBe(3);
+    // Security invariant: review rows show the full verbatim command even while Details is collapsed.
+    expect(reviewRows[0]?.textContent).toContain("pnpm --filter @goat2/web lint:changed --staged");
+    expect(reviewRows[1]?.textContent).toContain("scripts/notify-turn-complete.sh");
+    expect(reviewRows[2]?.textContent).toContain("python3 ~/.codex/hooks/check_ticket_ref.py");
+
+    // Accessibility regression: toggling a hook checkbox must preserve focus on that checkbox (never jump to Close).
+    const firstRowCheckbox = reviewRows[0]?.querySelector<HTMLInputElement>("input[type='checkbox']");
+    expect(firstRowCheckbox).not.toBeNull();
+    act(() => {
+      firstRowCheckbox!.focus();
+      firstRowCheckbox!.click();
+    });
+    expect(document.activeElement).toBe(firstRowCheckbox);
+    act(() => {
+      firstRowCheckbox!.click();
+    });
+    expect(document.activeElement).toBe(firstRowCheckbox);
 
     // Force a TOCTOU conflict on the first attempt, verify alert appears and modal stays open.
     fake.setNextCodexHooksUpdateStatus("conflict");
@@ -402,13 +420,25 @@ describe("Codex hooks approval flow (Web UI)", () => {
     const managedSwitch = managedRow?.querySelector<HTMLButtonElement>("button[role='switch']");
     expect(managedSwitch?.disabled).toBe(true);
 
-    // Untrusted hook toggle must stay disabled until approved.
+    // Untrusted hook toggle must stay disabled until approved, and its full command stays visible without expanding Details.
     const untrustedRow = hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_project_pre_tool_use_01']");
     const untrustedSwitch = untrustedRow?.querySelector<HTMLButtonElement>("button[role='switch']");
     expect(untrustedSwitch?.disabled).toBe(true);
+    expect(untrustedRow?.textContent).toContain("pnpm --filter @goat2/web lint:changed --staged");
 
-    // Trusted plugin hook toggle works and shows "Applies from next turn" when turned off.
+    // All-trusted plugin hooks start collapsed behind the From Plugins summary disclosure.
+    const pluginsToggle = hostEl.querySelector<HTMLButtonElement>("[data-codex-hooks-plugins-toggle]");
+    expect(pluginsToggle).not.toBeNull();
+    expect(pluginsToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']")).toBeNull();
+
+    // Expanding reveals the unified compact list; toggling a hook keeps the list open and shows "applies from the next turn".
+    await act(async () => {
+      pluginsToggle?.click();
+    });
+    expect(pluginsToggle?.getAttribute("aria-expanded")).toBe("true");
     const pluginRow = hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']");
+    expect(pluginRow).not.toBeNull();
     const pluginSwitch = pluginRow?.querySelector<HTMLButtonElement>("button[role='switch']");
     expect(pluginSwitch?.disabled).toBe(false);
     await act(async () => {
@@ -418,6 +448,13 @@ describe("Codex hooks approval flow (Web UI)", () => {
       await flushMicrotasks(4);
       expect(pluginRow?.textContent).toContain("applies from the next turn");
     });
+
+    // Collapsing again hides the plugin hook rows cleanly.
+    await act(async () => {
+      pluginsToggle?.click();
+    });
+    expect(pluginsToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(hostEl.querySelector("[data-codex-hook-item='codex_hook_demo_plugin_trusted_04']")).toBeNull();
 
     // Click Trust all in Settings -> approves all 3 pending hooks in one batch.
     const settingsTrustAll = await waitForSelector<HTMLButtonElement>(
@@ -432,5 +469,75 @@ describe("Codex hooks approval flow (Web UI)", () => {
       await flushMicrotasks(4);
       expect(hostEl.querySelector("button[data-provider-action='codex-hooks-trust-all']")).toBeNull();
     });
+  });
+
+  it("never collapses untrusted plugin hooks or errored hook entries behind From Plugins summary", async () => {
+    const { fake, client } = makeFakeClient();
+    const hooksState = fakeHooksState(fake);
+    hooksState.entries = [
+      {
+        cwd: "/repo",
+        hooks: [
+          {
+            hookId: "plugin_untrusted_01",
+            eventName: "sessionStart",
+            handlerType: "command",
+            command: "node /Users/demo/.codex/plugins/bridge/dist/hooks/session-start.mjs --strict",
+            async: false,
+            timeoutSec: 30,
+            sourcePath: "/Users/demo/.codex/plugins/bridge/hooks.json",
+            source: "plugin",
+            pluginId: "bridge",
+            displayOrder: 0,
+            enabled: false,
+            isManaged: false,
+            currentHash: "u1/c1",
+            trustStatus: "untrusted",
+          },
+          {
+            hookId: "plugin_trusted_02",
+            eventName: "stop",
+            handlerType: "command",
+            command: "node /Users/demo/.codex/plugins/handoff/dist/hooks/stop.mjs",
+            async: false,
+            timeoutSec: 15,
+            sourcePath: "/Users/demo/.codex/plugins/handoff/hooks.json",
+            source: "plugin",
+            pluginId: "handoff",
+            displayOrder: 1,
+            enabled: true,
+            isManaged: false,
+            currentHash: "t2/c2",
+            trustStatus: "trusted",
+          },
+        ],
+        warnings: [],
+        errors: [{ path: "/Users/demo/.codex/plugins/handoff/hooks.json", message: "script missing" }],
+      },
+    ];
+    const codexEntry: ServerProviderEntry = {
+      instanceId: "codex",
+      driver: "codex",
+      enabled: true,
+      probe: { installed: true, status: "ready", models: [], checkedAt: AT },
+      auth: { status: "authenticated" },
+    } as unknown as ServerProviderEntry;
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, rawTransport: fake, now: () => new Date(AT), desktop: false, build: null },
+          children: createElement(CodexHooksSection, { e: codexEntry }),
+        }),
+      );
+    });
+    const untrustedPlugin = await waitForSelector(hostEl, "[data-codex-hook-item='plugin_untrusted_01']");
+    // Even though disabled and from a plugin, untrusted hook stays surfaced with verbatim command.
+    expect(untrustedPlugin.textContent).toContain(
+      "node /Users/demo/.codex/plugins/bridge/dist/hooks/session-start.mjs --strict",
+    );
+    // Errored plugin hook also stays surfaced instead of collapsing.
+    expect(hostEl.querySelector("[data-codex-hook-item='plugin_trusted_02']")).not.toBeNull();
+    expect(hostEl.textContent).toContain("script missing");
   });
 });

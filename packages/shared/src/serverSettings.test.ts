@@ -44,6 +44,14 @@ describe("fallbackTextGenerationModelSelection", () => {
 });
 
 describe("serverSettings helpers", () => {
+  it("keeps the execution machine across unrelated edits and resets it to last", () => {
+    const pinned = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { defaultExecutionMachine: "desk" });
+    const changed = applyServerSettingsPatch(pinned, { promptSuggestions: false });
+    expect(changed.defaultExecutionMachine).toBe("desk");
+    expect(applyServerSettingsPatch(changed, { defaultExecutionMachine: "last" }).defaultExecutionMachine)
+      .toBe(DEFAULT_SERVER_SETTINGS.defaultExecutionMachine);
+  });
+
   it("keeps the cloud auto-join switch off when another hub setting changes", () => {
     const off = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       hub: { autoJoinCloudMachines: false },

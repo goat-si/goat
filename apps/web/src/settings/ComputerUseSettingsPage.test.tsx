@@ -178,8 +178,22 @@ describe("Settings > Computer use", () => {
     );
     expect(container.querySelector('[data-cua-zero-regrant=""]')?.textContent).toBe("Zero re-grant");
     expect(container.textContent).toContain("GOAT Computer Use");
+    // Healthy helper collapses raw bundle ID and binary path behind Details by default.
+    const detailsToggle = container.querySelector<HTMLButtonElement>('button[data-cua-helper-details-toggle=""]');
+    expect(detailsToggle).not.toBeNull();
+    expect(detailsToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-cua-helper-path=""]')).toBeNull();
+    act(() => {
+      detailsToggle!.click();
+    });
+    expect(detailsToggle?.getAttribute("aria-expanded")).toBe("true");
     expect(container.textContent).toContain("si.goat.desktop.nightly.computer-use");
     expect(container.querySelector('[data-cua-helper-path=""]')?.textContent).toBe(helperPath);
+    act(() => {
+      detailsToggle!.click();
+    });
+    expect(detailsToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector('[data-cua-helper-path=""]')).toBeNull();
     expect(container.querySelector('[data-cua-restart-banner=""]')).toBeNull();
     expect(container.querySelector('[data-cua-diagnostic-banner=""]')).toBeNull();
 

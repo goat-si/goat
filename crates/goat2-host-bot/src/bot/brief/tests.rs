@@ -58,6 +58,10 @@ fn freeze_now(host: &Host, bot: &BotProfile, engine_ref: &EngineRef) {
 }
 
 async fn test_host(dir: &std::path::Path) -> Host {
+    test_host_with_machine(dir, None).await
+}
+
+async fn test_host_with_machine(dir: &std::path::Path, name: Option<&str>) -> Host {
     use crate::core::HostOptions;
     use crate::stall::StallRecorder;
     use std::sync::Arc;
@@ -74,6 +78,12 @@ async fn test_host(dir: &std::path::Path) -> Host {
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
+    if let Some(name) = name {
+        host.set_machine(goat2_contracts::MachineRef {
+            node_id: "desk-a".into(),
+            name: name.into(),
+        });
+    }
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     host

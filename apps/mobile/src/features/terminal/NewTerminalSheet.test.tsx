@@ -10,11 +10,51 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 const mocks = vi.hoisted(() => ({
   openTerminalInThread: vi.fn(),
   create: vi.fn(),
+  setting: "last",
+  last: null as string | null,
+  known: true,
+  hub: null as string | null,
   fleet: [] as Array<{ environmentId: string; label: string; status: string }>,
   shells: [] as Array<Record<string, unknown>>,
   noTerminalScope: new Set<string>(),
 }));
 
+vi.mock("../../state/lastExecutionMachine", () => ({
+  rememberExecutionMachine: (_: string, id: string) => {
+    mocks.last = id;
+  },
+}));
+vi.mock("../../state/execution-machine/useExecutionMachine", async () => {
+  const { resolveMobileMachine } = await import("../../state/execution-machine/mobileExecutionMachine");
+  const { EnvironmentId } = await import("@goat2/contracts");
+  const { parseRemoteMachineKey } = await import("../../lib/fleetMachineKey");
+  return {
+    useExecutionMachine: () => {
+      const primary = EnvironmentId.make("env-1");
+      const machines = mocks.fleet.map((m) => {
+        const environmentId = EnvironmentId.make(m.environmentId);
+        return {
+          environmentId,
+          nodeId: parseRemoteMachineKey(environmentId)?.nodeId ?? environmentId,
+          name: m.label,
+          available: m.status === "online",
+        };
+      });
+      const catalog = {
+        primary,
+        localName: "Studio",
+        localNodeId: primary,
+        hubNodeId: mocks.hub,
+        fleetKnown: true,
+        machines,
+      };
+      return {
+        ...catalog,
+        ...resolveMobileMachine(catalog, mocks.setting, mocks.known, mocks.last),
+      };
+    },
+  };
+});
 vi.mock("react-native", async () => {
   const doubles = await import("./rnDomTestDoubles.test-support");
   return {
@@ -93,6 +133,10 @@ const studioChat = { environmentId: "env-1", id: "thread-1", projectId: "p1", wo
 
 beforeEach(async () => {
   resetTerminalLauncherMemoryForTests();
+  mocks.setting = "last";
+  mocks.last = null;
+  mocks.known = true;
+  mocks.hub = null;
   mocks.fleet = [studio];
   mocks.shells = [studioChat];
   mocks.noTerminalScope.clear();
@@ -139,6 +183,7 @@ it("starts on the only machine and its recent folder, so Open terminal is the on
 });
 
 it("lists a dozen machines with search, recent ones first and offline ones disabled", async () => {
+  mocks.last = "env-7";
   mocks.fleet = [
     studio,
     ...Array.from({ length: 11 }, (_, index) => ({
@@ -187,6 +232,7 @@ it("remembers the last machine and folder for the next launch", async () => {
   await render();
   await act(() => byTestId("terminal-launcher-machine-env-2")?.click());
   await act(() => openButton()?.click());
+  mocks.openTerminalInThread.mock.calls[0]?.[1].onOpened();
   await act(() => root.unmount());
   root = createRoot(container);
   await render();
@@ -266,7 +312,7 @@ it("closing the launcher while its chat is being created opens no terminal after
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it("when the picked machine goes offline, the default machine starts from its own folder", async () => {
+it.each(["offline", "removed", "denied"])("blocks Open when the explicit machine is %s until another pick", async (reason) => {
   const lab = { environmentId: "env-2", label: "Lab", status: "online" };
   mocks.fleet = [studio, lab];
   mocks.shells = [studioChat, { ...studioChat, id: "lab-chat", environmentId: "env-2", worktreePath: "/lab/repo", updatedAt: "2026-12-09T10:00:00Z" }];
@@ -274,8 +320,21 @@ it("when the picked machine goes offline, the default machine starts from its ow
   await act(() => byTestId("terminal-launcher-machine-env-2")?.click());
   await type("terminal-launcher-custom-folder", "/lab/other");
   expect(container.textContent).toContain("Lab · /lab/other");
-  mocks.fleet = [studio, { ...lab, status: "offline" }];
+  if (reason === "removed") mocks.fleet = [studio];
+  if (reason === "offline") mocks.fleet = [studio, { ...lab, status: "offline" }];
+  if (reason === "denied") mocks.noTerminalScope.add("env-2");
   await render();
+  expect(openButton()?.disabled).toBe(true);
+  expect(byTestId("terminal-launcher-machine-env-1")?.getAttribute("aria-selected")).toBe("false");
+  if (reason === "removed") {
+    expect(container.textContent).toContain("Lab is no longer in your fleet.");
+  } else {
+    expect(byTestId("terminal-launcher-machine-env-2")?.getAttribute("aria-selected")).toBe("true");
+  }
+  await act(() => openButton()?.click());
+  expect(mocks.openTerminalInThread).not.toHaveBeenCalled();
+  await act(() => byTestId("terminal-launcher-machine-env-1")?.click());
+  expect(openButton()?.disabled).toBe(false);
   expect(byTestId("terminal-launcher-machine-env-1")?.getAttribute("aria-selected")).toBe("true");
   expect(byTestId<HTMLInputElement>("terminal-launcher-custom-folder")?.value).toBe("");
   expect(container.textContent).toContain("Studio · /work/app");
@@ -296,7 +355,10 @@ it("a linked machine without a chat, or without terminal access, says why and ca
 });
 
 it("opens a linked machine's terminal through its existing chat", async () => {
-  mocks.fleet = [{ environmentId: "goat2-fleet-remote:env-1:node-a", label: "cc-05", status: "online" }];
+  mocks.setting = "node-a";
+  mocks.fleet = [
+    { environmentId: "goat2-fleet-remote:env-1:node-a", label: "cc-05", status: "online" },
+  ];
   mocks.shells = [
     { ...studioChat, id: "goat2-remote:node-a:t9", worktreePath: "/home/cc/repo", source: { remoteMachine: { nodeId: "node-a", name: "cc-05" } } },
   ];
@@ -316,3 +378,37 @@ it("with no machine paired, Open terminal is off and says to pair one", async ()
   expect(byTestId("terminal-launcher-message")?.textContent).toContain("Pair a machine");
 });
 
+it("waits for the terminal to become live before remembering the machine", async () => {
+  await act(() => openButton()?.click());
+  expect(mocks.openTerminalInThread.mock.calls[0]?.[1].onOpened).toBeTypeOf("function");
+});
+
+it("blocks an offline Hub or pending default even with an online chat, until an explicit pick", async () => {
+  mocks.fleet = [studio, { environmentId: "lab", label: "Lab", status: "offline" }];
+  mocks.setting = "hub";
+  mocks.hub = "lab";
+  mocks.known = false;
+  await render();
+  expect(openButton()?.disabled).toBe(true);
+  mocks.known = true;
+  await render();
+  expect(container.textContent).toContain("Lab is offline.");
+  expect(openButton()?.disabled).toBe(true);
+  await act(() => byTestId("terminal-launcher-machine-env-1")?.click());
+  expect(openButton()?.disabled).toBe(false);
+});
+
+it("never substitutes a different chat for a default without a folder or terminal access", async () => {
+  mocks.setting = "cloud";
+  mocks.fleet = [
+    studio,
+    { environmentId: "goat2-fleet-remote:env-1:cloud", label: "Cloud", status: "online" },
+  ];
+  await render();
+  expect(container.textContent).toContain("New thread on Cloud");
+  expect(openButton()?.disabled).toBe(true);
+  mocks.noTerminalScope.add("env-1");
+  await render();
+  expect(byTestId("terminal-launcher-message")?.textContent).toBe("No terminal access");
+  expect(openButton()?.disabled).toBe(true);
+});

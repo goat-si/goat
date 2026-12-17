@@ -54,31 +54,56 @@ RUST_DEPS_CHANGED_RE = re.compile(
 
 # Non-crate paths embedded or consumed by specific workspace crates (`include_str!`
 # or `CARGO_MANIFEST_DIR` contract checks). Order: specific prefixes/files first.
+# The host consumers of the Go Pen binary (goat2-pen).
+PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
+# The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
+# Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
+# and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
+# The transport also embeds pen/internal/relays/*.txt (src/pen/wire.rs include_str!).
+PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
+# The Rust Pen host port (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture"):
+# each Go package maps to the goat2-pen-* crate that ports it. goat2-pen-cli's differential harness (D8) runs the Go
+# goat2-pen built from this checkout, so every Go package compiled into it also selects goat2-pen-cli; goat2-pen-net's
+# tests also run a Go relay and daemon. pen/conformance-vectors/host is the test-only Go package that writes the port's
+# vectors; the phone and host crates read none of them.
+PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_CLI = (
+    "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-cli",
+)
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
-    # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
-    # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
-    # and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
-    *(
-        (prefix, ("goat2-host-mesh", "goat2-host", "goat2-mesh", "goat2-mobile-transport", "goat2-client-ffi"))
-        for prefix in (
-            "pen/internal/session/",
-            "pen/internal/relay/",
-            "pen/internal/relayserver/",
-            "pen/internal/wire/",
-            "pen/internal/stream/",
-            "pen/internal/daemon/",
-            "pen/internal/cli/",
-            "pen/internal/phoneoracle/",
-            "pen/internal/interoptest/",
-            "pen/mobile/",
-            "pen/conformance-vectors/",
-            "pen/protocol/",
-        )
-    ),
-    ("pen/", ("goat2-host-mesh", "goat2-host", "goat2-mesh")),
+    ("pen/conformance-vectors/host/", (PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY)),
+    # 01-03 and 05 pin the proto facade, 04 the race plan in goat2-pen-net.
+    ("pen/conformance-vectors/", (*PEN_PHONE, PEN_PROTO, PEN_NET)),
+    # mesh.json and owner.json pin the mesh store, stream.json the splice.
+    ("pen/protocol/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET)),
+    ("pen/internal/session/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/wire/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/relays/", (*PEN_PHONE, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/stream/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
+    # The uplink challenge answer (relay/uplink.go) is ported in goat2-pen-proto.
+    ("pen/internal/relay/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
+    ("pen/internal/relayserver/", (*PEN_PHONE, PEN_NET, PEN_CLI)),
+    # Control-op types and admission dispatch (proto); pending, forgets and versions files (store).
+    ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_CLI)),
+    # The PQ policy and its saved pq-require marker (cli/pqflag.go: proto and store).
+    ("pen/internal/cli/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_CLI)),
+    ("pen/internal/phoneoracle/", PEN_PHONE),
+    ("pen/internal/interoptest/", PEN_PHONE),
+    ("pen/mobile/", PEN_PHONE),
+    ("pen/internal/ident/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/login/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/strictjson/", (*PEN_HOST, PEN_PROTO, PEN_CLI)),
+    ("pen/internal/mesh/", (*PEN_HOST, PEN_PROTO, PEN_STORE, PEN_CLI)),
+    ("pen/internal/state/", (*PEN_HOST, PEN_STORE, PEN_CLI)),
+    ("pen/internal/traffic/", (*PEN_HOST, PEN_NET, PEN_CLI)),
+    ("pen/internal/pathrace/", (*PEN_HOST, PEN_NET, PEN_CLI)),
+    ("pen/internal/mdns/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
+    ("pen/internal/magicdns/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
+    ("pen/internal/directaddrs/", (*PEN_HOST, PEN_DISCOVERY, PEN_CLI)),
+    # main.go, go.mod and every other Go package are part of the oracle binary too.
+    ("pen/", (*PEN_HOST, PEN_CLI)),
     ("scripts/fetch-cua-driver.sh", ("goat2-host-cua",)),
     ("scripts/install-goat2-server.sh", ("goat2-host-service",)),
     ("scripts/install-goat2-server.ps1", ("goat2-host-service",)),

@@ -155,7 +155,8 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 34] = [
+pub const PERSON_ONLY_KEYS: [&str; 35] = [
+    "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -192,7 +193,8 @@ pub const PERSON_ONLY_KEYS: [&str; 34] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 55] = [
+pub const ALL_KNOWN_KEYS: [&str; 56] = [
+    "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -260,7 +262,13 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 55] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 56] = [
+    SettingDescriptor {
+        key: "defaultExecutionMachine",
+        value_type: "string",
+        agent_writable: false,
+        description: "Where new work starts (last, hub, or a machine node id).",
+    },
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -614,6 +622,9 @@ pub fn is_person_only(key: &str) -> bool {
 
 pub fn person_only_reason(key: &str) -> &'static str {
     match key {
+        "defaultExecutionMachine" => {
+            "It decides where the person's new work runs. A person chooses it."
+        }
         "mcpServers" => "External MCP server configuration is person-only.",
         "goatBotAlerts" => "Bot notification routing is person-only.",
         "notifications" => "Cross-surface notification policy is person-only.",
@@ -1268,6 +1279,7 @@ pub fn build_update_frame(
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        default_execution_machine: None,
         prompt_suggestions,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
@@ -1332,6 +1344,7 @@ pub fn text_generation_update_frame(
         cua_strict_input_guards: None,
         enable_computer_screen_capture: None,
         final_confirm: None,
+        default_execution_machine: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
         blocked_browser_hosts: None,
@@ -1439,6 +1452,11 @@ pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>>
 
 pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
+        "defaultExecutionMachine" => value
+            .as_str()
+            .filter(|id| goat2_contracts::execution_machine::is_default_execution_machine(id))
+            .map(|_| ())
+            .ok_or_else(|| invalid_value_error(key)),
         "pullRequestWatchPolicy" => {
             serde_json::from_value::<goat2_contracts::PullRequestWatchPolicy>(value.clone())
                 .map_err(|_| invalid_value_error(key))?;
@@ -1647,6 +1665,7 @@ pub fn build_human_update_frame(
     let mut cua_strict_input_guards = None;
     let mut enable_computer_screen_capture = None;
     let mut final_confirm = None;
+    let mut default_execution_machine = None;
     let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
     let mut show_agent_cursor = None;
@@ -1732,6 +1751,14 @@ pub fn build_human_update_frame(
             }
             "finalConfirm" => {
                 final_confirm = Some(parse_bool_value(key, value)?);
+            }
+            "defaultExecutionMachine" => {
+                default_execution_machine = Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| invalid_value_error(key))?
+                        .to_owned(),
+                );
             }
             "promptSuggestions" => {
                 prompt_suggestions = Some(parse_bool_value(key, value)?);
@@ -1896,6 +1923,7 @@ pub fn build_human_update_frame(
         cua_strict_input_guards,
         enable_computer_screen_capture,
         final_confirm,
+        default_execution_machine,
         prompt_suggestions,
         enable_agent_browser_access,
         blocked_browser_hosts,
@@ -2114,6 +2142,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "sourceControlWritingStyle"
             | "sourceControlCustomInstructions"
             | "agentToolListing"
+            | "defaultExecutionMachine"
             | "goatBotAlerts"
             | "cursorNameLabel"
             | "directMode"
@@ -2149,6 +2178,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
 pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> {
     match key {
         "computerUseEnabled" => Some(json!(settings.computer_use_enabled)),
+        "defaultExecutionMachine" => Some(json!(settings.default_execution_machine)),
         "promptSuggestions" => Some(json!(settings.prompt_suggestions)),
         "newWorktreesStartFromOrigin" => Some(json!(settings.new_worktrees_start_from_origin)),
         "textGenerationModelSelection" => Some(json!(settings.text_generation_model_selection)),
@@ -2296,4 +2326,27 @@ fn external_disabled_with_redacted_secret_slots_keeps_the_secret_and_opt_out() {
         matches!(input, McpServerInput::Stdio {enabled:false, env, ..}
         if env.get("KEY") == Some(&McpSecretInput::Keep))
     );
+}
+
+#[test]
+fn default_execution_machine_is_a_person_only_string() {
+    let key = "defaultExecutionMachine";
+    for raw in ["last", "hub", "desk.1"] {
+        let value = parse_human_cli_value(key, raw).unwrap();
+        assert_eq!(value, json!(raw));
+        let patch = Map::from_iter([(key.to_owned(), value)]);
+        let frame = build_human_update_frame("r".into(), "c".into(), &patch).unwrap();
+        assert_eq!(serde_json::to_value(frame).unwrap()[key], raw);
+        assert_eq!(
+            parse_cli_value(key, raw).unwrap_err().code,
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            validate_patch(&patch).unwrap_err().code,
+            ErrorCode::PermissionDenied
+        );
+    }
+    for bad in [json!(""), json!("not a machine"), Value::Null, json!(true)] {
+        assert!(validate_human_value_for_key(key, &bad).is_err());
+    }
 }

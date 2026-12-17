@@ -4,8 +4,26 @@ import type * as PenModule from "@goat/mobile-pen-native";
 import * as Option from "effect/Option";
 
 import { dialPenRelays, loadPenRelays } from "./penRelays";
+import {
+  goPenHttpBackend,
+  isRustPenHttpFault,
+  PenHttpRustUnavailableError,
+  resolvePenHttpMediaCleanup,
+  resolvePenHttpMediaNative,
+  rustPenHttpBackend,
+  type PenHttpBackend,
+  type PenHttpMediaNative,
+} from "./penHttpMediaBackend";
 import { loadPenShell } from "./penShell";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
+import {
+  beginPenServiceOperation,
+  penServiceActivation,
+  penServicesLaunch,
+  settlePenServiceOperation,
+  type PenServiceOutcome,
+  type PenServiceTicket,
+} from "../lib/penServicesSwitch";
 import type { SecretStore } from "../persistence/namespaced-secure-store";
 
 export const PEN_HTTP_HOST = "pen.invalid";
@@ -242,6 +260,26 @@ export class PenHttpStreamEvictedError extends Error {
   }
 }
 
+/**
+ * An upload, or a media route registered twice, whose Rust activation retired while it ran (the app left the foreground
+ * or reloaded): its result is dropped (penServicesSwitch N1). An upload is not sent again: resending a body is not
+ * known to be safe.
+ */
+export class PenServiceStaleError extends Error {
+  constructor() {
+    super("The transfer stopped when the app left the foreground.");
+    this.name = "PenServiceStaleError";
+  }
+}
+
+/** The ticket's Rust activation retired before anything was sent: the request starts again on a new ticket. */
+class PenServiceActivationMovedError extends Error {
+  constructor() {
+    super("The transfer's service activation changed before it was sent.");
+    this.name = "PenServiceActivationMovedError";
+  }
+}
+
 interface InFlightPenHttpFetch {
   readonly startedAtMs: number;
   evicted: boolean;
@@ -342,13 +380,31 @@ export async function retirePenOwnerMedia(phoneKeyRef: string): Promise<"committ
   for (const request of [...(ownerRequests.get(phoneKeyRef) ?? [])]) {
     if (request.epoch < epoch) request.cancel();
   }
+  // Each backend has its own owner registry and generation: both are attempted, each sweep uses its own generation.
+  const [go, rust] = await Promise.allSettled([retireGoPenOwner(phoneKeyRef), retireRustPenOwner(phoneKeyRef)]);
+  if (go.status === "rejected" || rust.status === "rejected") {
+    throw new Error("The signed-out account's media could not be stopped on this phone.");
+  }
+  return go.value === "committed" || rust.value === "committed" ? "committed" : "unsupported";
+}
+
+async function retireGoPenOwner(phoneKeyRef: string): Promise<"committed" | "unsupported"> {
   const { Pen } = await loadPenNativeModules();
   if (!penOwnerApis(Pen)) return "unsupported";
   const generation = await Pen.commitPenOwnerRetirement(phoneKeyRef);
-  if (!Number.isSafeInteger(generation) || generation < 1) {
-    throw new Error("The signed-out account's media could not be stopped on this phone.");
-  }
+  if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Go owner retirement not committed");
   void Pen.sweepPenOwner(phoneKeyRef, generation).catch(() => undefined);
+  return "committed";
+}
+
+/** Only a Rust service that already runs in this process (this launch or one before a JS reload) can hold work. */
+async function retireRustPenOwner(phoneKeyRef: string): Promise<"committed" | "absent"> {
+  const native = await resolvePenHttpMediaCleanup();
+  if (native === null || !native.started()) return "absent";
+  const generation = native.commitOwnerRetirement(phoneKeyRef);
+  if (generation === -1) return "absent";
+  if (!Number.isSafeInteger(generation) || generation < 1) throw new Error("Rust owner retirement not committed");
+  native.sweepOwner(phoneKeyRef, generation);
   return "committed";
 }
 
@@ -394,18 +450,17 @@ export function evictNativePenTunnelSessions(): Promise<void> {
   // Lazily loaded, like every other native call here; a binary without the pool resolves to 0. Go holds tunnel
   // sessions only after a Go dial in this process (the native shell records it, across JS reloads), so a launch whose
   // machine sockets run on Rust and that made no Go request evicts nothing and never loads the Go module.
-  const eviction = loadPenShell()
+  const go = loadPenShell()
     .then((shell) => shell.goTransportUsed(), () => true)
     .then((used) => (used ? loadPenNativeModules() : null))
     .then((modules) =>
       modules !== null && typeof modules.Pen.evictPenTunnelSessions === "function"
         ? modules.Pen.evictPenTunnelSessions()
         : 0,
-    )
-    .then(
-      () => undefined,
-      () => undefined,
     );
+  // Rust HTTP (the httpMedia group) only when its service already runs in this process.
+  const rust = resolvePenHttpMediaCleanup().then((native) => (native?.started() ? native.evict() : 0));
+  const eviction = Promise.allSettled([go, rust]).then(() => undefined);
   latestEviction = eviction;
   return eviction;
 }
@@ -562,6 +617,208 @@ function loadPenNativeModules() {
   return penNativeModulesPromise;
 }
 
+/** The phone key store without the Go module (a Rust request makes no Go call). */
+function loadSecretStore(): Promise<SecretStore> {
+  return import("../persistence/namespaced-secure-store").then(({ nativeSecretStore }) => nativeSecretStore);
+}
+
+function penNodeOptions(
+  target: Goat2PenConnectionTarget,
+  noiseKey: string,
+  allowed: readonly string[],
+  timeoutMs: number,
+): PenModule.NodeOptions {
+  const direct = [...(target.direct ?? [])];
+  const relays = dialPenRelays(allowed, target.relays, direct);
+  return {
+    noiseKey,
+    requestId: nextRequestId(),
+    nodeId: target.nodeId,
+    noisePub: target.noisePub,
+    relays,
+    ...(direct.length > 0 ? { direct } : {}),
+    service: PEN_HTTP_SERVICE,
+    timeoutMs: Math.min(120_000, Math.max(1, Math.trunc(timeoutMs))),
+  };
+}
+
+/** One HTTP request's backend, node, owner tag and `httpMedia` ticket (penServicesSwitch.ts). */
+interface PreparedPenHttp {
+  readonly backend: PenHttpBackend;
+  readonly node: PenModule.NodeOptions;
+  readonly owner: PenModule.PenOwnerTag;
+  /** False when this request's key is retirable but the Go build cannot retire a loopback route (an older build). */
+  readonly mayProxy: boolean;
+  readonly ticket: PenServiceTicket;
+  /** Called synchronously right before the native call: throws when the ticket's Rust activation retired meanwhile. */
+  readonly assertDispatchable: () => void;
+}
+
+function isCallerCancel(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    signal?.aborted === true ||
+    error instanceof PenOwnerRetiredError ||
+    (error instanceof Error && error.name === "AbortError")
+  );
+}
+
+/** A request that never reached its backend, or ended: ok for a backend result or a caller cancel. */
+function outcomeOf(error: unknown, backend: "go" | "rust" | null, canceled: boolean): PenServiceOutcome {
+  if (backend === "rust" && isRustPenHttpFault(error)) return "fatal";
+  return canceled ? "ok" : "error";
+}
+
+/**
+ * Takes the `httpMedia` ticket and readies the request on its backend. Relays and the key store load first. On Rust the
+ * owner generation is read synchronously right after the ticket and before the key (`svc/owner_gen.rs`), and nothing
+ * after the key read awaits before the dispatch, which checks the activation again (`assertDispatchable`). On Go the
+ * flow is the Go module's own (generation, then key, epoch checked after each await).
+ */
+async function preparePenHttpRequest(
+  target: Goat2PenConnectionTarget,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  fence: PenOwnerFence,
+): Promise<PreparedPenHttp> {
+  assertPenHttpTunnelEnabled();
+  throwIfAborted(signal);
+  const secretStore = await loadSecretStore();
+  throwIfAborted(signal);
+  assertOwnerCurrent(fence);
+  const ticket = beginPenServiceOperation("httpMedia");
+  try {
+    if (ticket.backend === "rust") {
+      // A launch on Rust passed the version() gate; a binary whose module then fails to load is a Rust fault.
+      let rustNative: PenHttpMediaNative | null;
+      try {
+        rustNative = await resolvePenHttpMediaNative();
+      } catch {
+        rustNative = null;
+      }
+      if (rustNative === null) throw new PenHttpRustUnavailableError();
+      // begin can hand out a ticket whose activation already retired: nothing reaches Rust for it.
+      if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
+      const allowed = rustNative.compiledRelays();
+      let owner: PenModule.PenOwnerTag = {};
+      if (fence.retirable) {
+        const ownerGen = rustNative.ownerGeneration(fence.ref);
+        if (!Number.isSafeInteger(ownerGen) || ownerGen < 1) throw new Error("This device's connection key is unavailable.");
+        owner = { owner: fence.ref, ownerGen };
+      }
+      const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
+      throwIfAborted(signal);
+      assertOwnerCurrent(fence);
+      if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
+      return {
+        backend: rustPenHttpBackend(rustNative),
+        node: penNodeOptions(target, noiseKey, allowed, timeoutMs),
+        owner,
+        mayProxy: true,
+        ticket,
+        assertDispatchable: () => {
+          if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
+        },
+      };
+    }
+    const [{ Pen }, allowed] = await Promise.all([loadPenNativeModules(), loadPenRelays()]);
+    throwIfAborted(signal);
+    let owner: PenModule.PenOwnerTag = {};
+    let mayProxy = true;
+    assertOwnerCurrent(fence);
+    if (fence.retirable) {
+      if (penOwnerApis(Pen)) {
+        // Read before the key: a retirement committed after this refuses the generation the key is used with.
+        const ownerGen = await Pen.penOwnerGeneration(fence.ref);
+        throwIfAborted(signal);
+        assertOwnerCurrent(fence);
+        if (!Number.isSafeInteger(ownerGen) || ownerGen < 1) {
+          throw new Error("This device's connection key is unavailable.");
+        }
+        owner = { owner: fence.ref, ownerGen };
+      } else {
+        mayProxy = false;
+      }
+    }
+    const noiseKey = await secretStore.getItemAsync(target.phoneKeyRef);
+    throwIfAborted(signal);
+    assertOwnerCurrent(fence);
+    if (noiseKey === null) throw new Error("This device's connection key is unavailable.");
+    return {
+      backend: goPenHttpBackend(Pen),
+      node: penNodeOptions(target, noiseKey, allowed, timeoutMs),
+      owner,
+      mayProxy,
+      ticket,
+      assertDispatchable: () => undefined,
+    };
+  } catch (error) {
+    settlePenServiceOperation(ticket, outcomeOf(error, ticket.backend === "rust" ? "rust" : null, isCallerCancel(error, signal)));
+    throw error;
+  }
+}
+
+type PenHttpKind = "fetch" | "upload" | "route";
+
+/**
+ * Runs one Pen HTTP request on the backend its ticket names and settles the ticket once (penServicesSwitch N1):
+ * - the activation moved before anything was sent: the request starts once more on a new ticket;
+ * - a result (or failure) of a retired activation is dropped: a fetch fails with {@link PenHttpStreamEvictedError} (its
+ *   callers retry once and resume from their staging file), a media route registers once more, an upload fails with
+ *   {@link PenServiceStaleError};
+ * - an owner retirement is never retried: {@link PenOwnerRetiredError}.
+ */
+async function runPenHttpRequest<T>(
+  input: {
+    readonly target: Goat2PenConnectionTarget;
+    readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
+    readonly fence: PenOwnerFence;
+    readonly kind: PenHttpKind;
+    /** The caller cancelled this request (the resume path's eviction). */
+    readonly canceled?: () => boolean;
+  },
+  call: (prepared: PreparedPenHttp) => Promise<T>,
+): Promise<{ readonly value: T; readonly prepared: PreparedPenHttp }> {
+  const stale = () => (input.kind === "fetch" ? new PenHttpStreamEvictedError() : new PenServiceStaleError());
+  for (let attempt = 0; ; attempt += 1) {
+    let prepared: PreparedPenHttp;
+    try {
+      prepared = await preparePenHttpRequest(input.target, input.timeoutMs, input.signal, input.fence);
+    } catch (error) {
+      // Already settled by preparePenHttpRequest; nothing reached Rust.
+      if (!(error instanceof PenServiceActivationMovedError)) throw error;
+      if (attempt === 0) continue;
+      throw stale();
+    }
+    let value: T | undefined;
+    let failure: unknown;
+    let failed = false;
+    try {
+      value = await runOwnedPenRequest(input.fence, prepared.backend, prepared.node.requestId, input.signal, () => {
+        prepared.assertDispatchable();
+        return call(prepared);
+      });
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+    if (failed && failure instanceof PenServiceActivationMovedError) {
+      settlePenServiceOperation(prepared.ticket, "error");
+      if (attempt === 0) continue;
+      throw stale();
+    }
+    const canceled = failed && (isCallerCancel(failure, input.signal) || input.canceled?.() === true);
+    const outcome: PenServiceOutcome = failed ? outcomeOf(failure, prepared.backend.kind, canceled) : "ok";
+    const settled = settlePenServiceOperation(prepared.ticket, outcome);
+    if (settled === "stale" && !(failure instanceof PenOwnerRetiredError) && input.signal?.aborted !== true) {
+      if (input.kind === "route" && attempt === 0) continue;
+      throw stale();
+    }
+    if (failed) throw failure;
+    return { value: value as T, prepared };
+  }
+}
+
 async function loadPenNodeOptions(
   target: Goat2PenConnectionTarget,
   timeoutMs: number,
@@ -627,7 +884,7 @@ async function loadPenNodeOptions(
 }
 
 async function runWithPenCancellation<T>(
-  Pen: typeof PenModule,
+  Pen: { cancelOpen(requestId: string): Promise<unknown> },
   requestId: string,
   signal: AbortSignal | undefined,
   run: () => Promise<T>,
@@ -652,7 +909,7 @@ async function runWithPenCancellation<T>(
  */
 async function runOwnedPenRequest<T>(
   fence: PenOwnerFence,
-  Pen: typeof PenModule,
+  Pen: { cancelOpen(requestId: string): Promise<unknown> },
   requestId: string,
   signal: AbortSignal | undefined,
   run: () => Promise<T>,
@@ -765,39 +1022,53 @@ async function fetchPenToSinkOnce(input: FetchPenToSinkInput): Promise<PenModule
     },
     async () => {
       assertOwnerCurrent(fence);
-      const { Pen, node, owner } = await loadPenNodeOptions(
-        input.target,
-        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-        input.signal,
-        fence,
-      );
-      const tracked: InFlightPenHttpFetch = {
-        startedAtMs: Date.now(),
-        evicted: false,
-        cancel: () => {
-          void Pen.cancelOpen(node.requestId).catch(() => undefined);
-        },
-      };
-      inFlightPenHttpFetches.add(tracked);
+      let tracked: InFlightPenHttpFetch | null = null;
       try {
-        return await runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
-          Pen.fetchToSink({
-            ...node,
-            ...owner,
-            method: input.method ?? "GET",
-            path,
-            sinkPath: input.sinkPath,
-            ...(headers !== undefined ? { headers } : {}),
-            ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-            ...(input.keepPartial !== undefined ? { keepPartial: input.keepPartial } : {}),
-            ...(input.appendOn206 !== undefined ? { appendOn206: input.appendOn206 } : {}),
-          }),
+        const { value } = await runPenHttpRequest(
+          {
+            target: input.target,
+            timeoutMs: input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+            signal: input.signal,
+            fence,
+            kind: "fetch",
+            canceled: () => tracked?.evicted === true,
+          },
+          ({ backend, node, owner }) => {
+            if (tracked !== null) inFlightPenHttpFetches.delete(tracked);
+            tracked = {
+              startedAtMs: Date.now(),
+              evicted: false,
+              cancel: () => {
+                void backend.cancelOpen(node.requestId).catch(() => undefined);
+              },
+            };
+            inFlightPenHttpFetches.add(tracked);
+            return backend.fetchToSink({
+              ...node,
+              ...owner,
+              method: input.method ?? "GET",
+              path,
+              sinkPath: input.sinkPath,
+              ...(headers !== undefined ? { headers } : {}),
+              ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+              ...(input.keepPartial !== undefined ? { keepPartial: input.keepPartial } : {}),
+              ...(input.appendOn206 !== undefined ? { appendOn206: input.appendOn206 } : {}),
+            });
+          },
         );
+        return value;
       } catch (error) {
-        if (tracked.evicted && input.signal?.aborted !== true) throw new PenHttpStreamEvictedError();
+        // A signed-out owner wins over the resume path's eviction: it is never retried.
+        if (
+          !(error instanceof PenOwnerRetiredError) &&
+          (tracked as InFlightPenHttpFetch | null)?.evicted === true &&
+          input.signal?.aborted !== true
+        ) {
+          throw new PenHttpStreamEvictedError();
+        }
         throw error;
       } finally {
-        inFlightPenHttpFetches.delete(tracked);
+        if (tracked !== null) inFlightPenHttpFetches.delete(tracked);
       }
     },
   );
@@ -822,22 +1093,25 @@ export async function uploadPenFile(input: {
     { signal: input.signal, priority: input.priority ?? "high", lane: input.lane ?? "default" },
     async () => {
       assertOwnerCurrent(fence);
-      const { Pen, node, owner } = await loadPenNodeOptions(
-        input.target,
-        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-        input.signal,
-        fence,
+      const { value } = await runPenHttpRequest(
+        {
+          target: input.target,
+          timeoutMs: input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+          signal: input.signal,
+          fence,
+          kind: "upload",
+        },
+        ({ backend, node, owner }) =>
+          backend.upload({
+            ...node,
+            ...owner,
+            method: input.method ?? "POST",
+            path,
+            sourcePath: input.sourcePath,
+            ...(headers !== undefined ? { headers } : {}),
+          }),
       );
-      return runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
-        Pen.upload({
-          ...node,
-          ...owner,
-          method: input.method ?? "POST",
-          path,
-          sourcePath: input.sourcePath,
-          ...(headers !== undefined ? { headers } : {}),
-        }),
-      );
+      return value;
     },
   );
 }
@@ -861,23 +1135,26 @@ export async function uploadPenBody(input: {
     { signal: input.signal, priority: input.priority ?? "high", lane: "default" },
     async () => {
       assertOwnerCurrent(fence);
-      const { Pen, node, owner } = await loadPenNodeOptions(
-        input.target,
-        input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
-        input.signal,
-        fence,
+      const { value } = await runPenHttpRequest(
+        {
+          target: input.target,
+          timeoutMs: input.timeoutMs ?? DEFAULT_PEN_HTTP_TIMEOUT_MS,
+          signal: input.signal,
+          fence,
+          kind: "upload",
+        },
+        ({ backend, node, owner }) =>
+          backend.upload({
+            ...node,
+            ...owner,
+            method: input.method ?? "POST",
+            path,
+            ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
+            ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
+            ...(headers !== undefined ? { headers } : {}),
+          }),
       );
-      return runOwnedPenRequest(fence, Pen, node.requestId, input.signal, () =>
-        Pen.upload({
-          ...node,
-          ...owner,
-          method: input.method ?? "POST",
-          path,
-          ...(input.bodyText !== undefined ? { bodyText: input.bodyText } : {}),
-          ...(input.bodyBase64 !== undefined ? { bodyBase64: input.bodyBase64 } : {}),
-          ...(headers !== undefined ? { headers } : {}),
-        }),
-      );
+      return value;
     },
   );
 }
@@ -999,8 +1276,25 @@ const videoMediaCachePool = createMediaCachePool(
 );
 const activeResumeFileNames = new Set<string>();
 const MAX_REGISTERED_MEDIA_PROXY_URLS = 64;
+interface RegisteredMediaProxyUrl {
+  readonly url: string;
+  readonly ref: string;
+  /** The backend that serves the URL, and the Rust activation it was registered under (null on Go). */
+  readonly backend: "go" | "rust";
+  readonly activationId: number | null;
+}
+
 /** Loopback media URLs by mediaRouteKey (phone key reference, its epoch, node and path), with their reference. */
-const registeredMediaProxyUrls = new Map<string, { readonly url: string; readonly ref: string }>();
+const registeredMediaProxyUrls = new Map<string, RegisteredMediaProxyUrl>();
+
+/**
+ * A cached URL is reused only on the backend and activation that would serve a new request now: a Rust URL while its
+ * activation runs, a Go URL only when this launch put the group on Go (never because Rust is idle).
+ */
+function usableMediaProxyUrl(entry: RegisteredMediaProxyUrl): boolean {
+  if (entry.backend === "rust") return entry.activationId !== null && penServiceActivation("httpMedia") === entry.activationId;
+  return penServicesLaunch().httpMedia.backend !== "rust";
+}
 
 function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): string {
   return `${fence.ref}\u0000${fence.epoch}\u0000${fence.machineKey}\u0000${nodeId}:${path}`;
@@ -1009,7 +1303,7 @@ function mediaRouteKey(fence: PenOwnerFence, nodeId: string, path: string): stri
 // Older builds shared filenames between accounts and self pairings. Neither can trust
 // those files after an upgrade. Bind both to their actual keys, even after a restart.
 async function assetDigest(fence: PenOwnerFence, nodeId: string, path: string): Promise<string> {
-  const [{ secretStore }, crypto] = await Promise.all([loadPenNativeModules(), loadCrypto()]);
+  const [secretStore, crypto] = await Promise.all([loadSecretStore(), loadCrypto()]);
   assertOwnerCurrent(fence);
   const key = await secretStore.getItemAsync(fence.ref);
   assertOwnerCurrent(fence);
@@ -1541,7 +1835,7 @@ export async function fetchPenAssetToCache(input: {
   return uri;
 }
 
-function trackRegisteredMediaProxyUrl(routeKey: string, entry: { readonly url: string; readonly ref: string }): void {
+function trackRegisteredMediaProxyUrl(routeKey: string, entry: RegisteredMediaProxyUrl): void {
   registeredMediaProxyUrls.delete(routeKey);
   registeredMediaProxyUrls.set(routeKey, entry);
   while (registeredMediaProxyUrls.size > MAX_REGISTERED_MEDIA_PROXY_URLS) {
@@ -1564,7 +1858,8 @@ export function peekPenMediaStreamUrl(
   if (cached !== null) return cached;
   try {
     const path = extractPenRequestPath(relativeUrl);
-    return registeredMediaProxyUrls.get(mediaRouteKey(ownerFence(target), target.nodeId, path))?.url ?? null;
+    const entry = registeredMediaProxyUrls.get(mediaRouteKey(ownerFence(target), target.nodeId, path));
+    return entry !== undefined && usableMediaProxyUrl(entry) ? entry.url : null;
   } catch {
     return null;
   }
@@ -1595,44 +1890,50 @@ export async function resolvePenMediaStreamUrl(input: {
 
   const routeKey = mediaRouteKey(fence, input.target.nodeId, path);
   const existingProxy = registeredMediaProxyUrls.get(routeKey);
-  if (existingProxy !== undefined) {
+  if (existingProxy !== undefined && usableMediaProxyUrl(existingProxy)) {
     trackRegisteredMediaProxyUrl(routeKey, existingProxy);
     return existingProxy.url;
   }
+  // A replaced entry is not unregistered: the proxy dedups routes, so a newer registration may share its URL.
+  if (existingProxy !== undefined) registeredMediaProxyUrls.delete(routeKey);
 
-  const { Pen, node, owner, mayProxy } = await loadPenNodeOptions(
-    input.target,
-    input.timeoutMs ?? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS,
-    input.signal,
-    fence,
-  );
-  // An older native build cannot retire a loopback route: a retirable key's videos take the download path there.
-  const hasNativeProxy =
-    mayProxy &&
-    typeof Pen.registerMediaProxyRoute === "function" &&
-    (typeof Pen.isMediaProxyAvailable !== "function" || Pen.isMediaProxyAvailable());
-
-  if (hasNativeProxy) {
-    try {
-      assertOwnerCurrent(fence);
-      const proxyUrl = await Pen.registerMediaProxyRoute({
-        ...node,
-        ...owner,
-        path,
+  try {
+    const { value: proxyUrl, prepared } = await runPenHttpRequest(
+      {
+        target: input.target,
+        timeoutMs: input.timeoutMs ?? DEFAULT_PEN_HTTP_IDLE_TIMEOUT_MS,
+        signal: input.signal,
+        fence,
+        kind: "route",
+      },
+      ({ backend, node, owner, mayProxy }) => {
+        // An older native build cannot retire a loopback route: a retirable key's videos take the download path there.
+        const hasNativeProxy =
+          mayProxy &&
+          typeof backend.registerMediaProxyRoute === "function" &&
+          (typeof backend.isMediaProxyAvailable !== "function" || backend.isMediaProxyAvailable());
+        return hasNativeProxy && backend.registerMediaProxyRoute !== undefined
+          ? backend.registerMediaProxyRoute({ ...node, ...owner, path })
+          : Promise.resolve(null);
+      },
+    );
+    assertOwnerCurrent(fence);
+    throwIfAborted(input.signal);
+    if (proxyUrl !== null && /^http:\/\/127\.0\.0\.1:\d+\/m\//.test(proxyUrl)) {
+      trackRegisteredMediaProxyUrl(routeKey, {
+        url: proxyUrl,
+        ref: fence.ref,
+        backend: prepared.backend.kind,
+        activationId: prepared.backend.kind === "rust" ? prepared.ticket.activationId : null,
       });
-      assertOwnerCurrent(fence);
-      throwIfAborted(input.signal);
-      if (/^http:\/\/127\.0\.0\.1:\d+\/m\//.test(proxyUrl)) {
-        trackRegisteredMediaProxyUrl(routeKey, { url: proxyUrl, ref: fence.ref });
-        return proxyUrl;
-      }
-    } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") throw error;
-      if (error instanceof PenOwnerRetiredError) throw error;
-      // A registration that failed because its owner was retired never falls back to a download.
-      assertOwnerCurrent(fence);
-      // Fall back to cached tunnel download if native proxy startup/registration fails.
+      return proxyUrl;
     }
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    if (error instanceof PenOwnerRetiredError) throw error;
+    // A registration that failed because its owner was retired never falls back to a download.
+    assertOwnerCurrent(fence);
+    // Fall back to cached tunnel download if native proxy startup/registration fails.
   }
 
   assertOwnerCurrent(fence);

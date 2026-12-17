@@ -72,7 +72,8 @@ const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 34] = [
+const PERSON_ONLY_SETTINGS: [&str; 35] = [
+    "defaultExecutionMachine",
     "enableComputerScreenCapture",
     "githubAccountChoices",
     "pullRequestWatchPolicy",
@@ -534,6 +535,17 @@ async fn goat_call_with_bot_write_approval(
             "bot.update approval prompt must name target botId '{bot_id}': {context}"
         );
     }
+    if let Some(machine) = args.get("defaultWorkMachineId") {
+        let context = opened.context.as_deref().unwrap_or("");
+        assert!(
+            context.contains(
+                machine
+                    .as_str()
+                    .unwrap_or("clears the bot's default work machine")
+            ),
+            "{context}"
+        );
+    }
     approve_handoff(&env.host, tid, &handoff_id, RequestOutcome::Accept).await;
     let second = goat_call(&env.mcp_url, token, path, args).await;
     (handoff_id, second)
@@ -650,10 +662,10 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // + promptSuggestions (agent writable) + memoryDreamAuthorizedProviders (#5494, person only)
     // + memoryDreamModel (#5506, person only) + allowedModelProviders (PRD Part 2, person only)
     // = 54 total (21 agent-writable, 33 person-only, including pullRequestWatchPolicy).
-    // + enableComputerScreenCapture (Part 90 G-01, person only) = 55 (34 person-only).
-    assert_eq!(all["value"]["total"], 55);
+    // + enableComputerScreenCapture (Part 90 G-01, person only) + defaultExecutionMachine (#6216) = 56 (35 person-only).
+    assert_eq!(all["value"]["total"], 56);
     assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 34);
+    assert_eq!(all["value"]["personOnlyCount"], 35);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -1299,6 +1311,44 @@ async fn bot_crud_and_main_bot_invariants() {
     let replayed_update = goat_call(&env.mcp_url, &token, "bot.update", update_payload).await;
     assert_eq!(replayed_update["status"], "ok", "{replayed_update}");
     assert_eq!(replayed_update["value"]["bot"]["name"], "Release Helper");
+
+    let machine_patch = |id: Value, key: &str| json!({"botId":member_id,"defaultWorkMachineId":id,"clientRequestId":key});
+    let (_, set) = goat_call_with_bot_write_approval(
+        &env,
+        &tid,
+        &token,
+        "bot.update",
+        machine_patch(json!("desk-a"), "machine-set"),
+    )
+    .await;
+    assert_eq!(
+        set["value"]["bot"]["defaultWorkMachineId"], "desk-a",
+        "{set}"
+    );
+    let read = goat_call(&env.mcp_url, &token, "bot.read", json!({"botId":member_id})).await;
+    assert_eq!(read["value"]["bot"]["defaultWorkMachineId"], "desk-a");
+    let list = goat_call(&env.mcp_url, &token, "bot.list", json!({})).await;
+    assert!(
+        list["value"]["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|bot| bot["botId"] == member_id && bot["defaultWorkMachineId"] == "desk-a")
+    );
+    let (_, cleared) = goat_call_with_bot_write_approval(
+        &env,
+        &tid,
+        &token,
+        "bot.update",
+        machine_patch(Value::Null, "machine-clear"),
+    )
+    .await;
+    assert_eq!(cleared["status"], "ok", "{cleared}");
+    assert!(
+        cleared["value"]["bot"]
+            .get("defaultWorkMachineId")
+            .is_none()
+    );
 
     // 5b. Even in FullAccess and immediately after approving a member bot update in the same run,
     //     attempting to overwrite Main Bot's instructions MUST return needs_human with

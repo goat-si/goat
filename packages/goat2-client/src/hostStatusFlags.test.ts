@@ -11,6 +11,7 @@ const TRI_NULL = [
   "remoteWorktreeScripts", "remotePreview",
 ] as const;
 const BOOL = [
+  "executionMachineDefaults",
   "remoteProviderSetup", "remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
   "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting",
 ] as const;
@@ -19,6 +20,7 @@ const supported = (flag: string) => `${flag}Supported` as keyof HostStatusFlags;
 /** Every flag a host_status can carry, set to one value. */
 const statusWith = (value: unknown): Record<string, unknown> => ({
   type: "host_status",
+  executionMachineDefaults: value,
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
   storageCleanupBackground: value, checkpointRevertMarkers: value, checkpointRestorePlan: value, decisionFreeText: value, threadPrTracking: value,
@@ -29,6 +31,7 @@ describe("readHostStatusFlags", () => {
   it("reads as the web client's former field defaults with no status", () => {
     expect(readHostStatusFlags(null, "reset")).toEqual(UNKNOWN_HOST_STATUS_FLAGS);
     expect(UNKNOWN_HOST_STATUS_FLAGS).toEqual({
+      executionMachineDefaults: false,
       workspaceFilesThreadScope: false, remoteCaps: null, remotePanels: false, remotePanelsSupported: null,
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
       remoteProviderFlowsSupported: null, remoteStorageSupported: null, remoteSkillsMcp: false, remoteMcpEdit: false,
@@ -94,6 +97,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.remoteCaps).toBeNull();
     expect(flags.remotePanelsSupported).toBeNull();
     expect(flags.botChatTabs).toBe(false);
+    expect(flags.executionMachineDefaults).toBe(false);
     expect(flags.storageCleanupBackgroundSupported).toBe(false);
     expect(flags.vcsLiveStatusSupported).toBeNull();
   });

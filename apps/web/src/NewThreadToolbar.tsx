@@ -5,7 +5,7 @@
 // start_thread's workspaceStrategy. GOAT 2 difference: v1 offers workspace modes only for a git project
 // (offersWorkspaceModes, BranchToolbar.logic.ts:77); GOAT 2 cannot tell a git folder until the host lists refs
 // (lane C list_refs), so every chosen project offers them and the host's answer says when it cannot.
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { BranchToolbar } from "./components/BranchToolbar";
 import { BranchToolbarBranchSelector } from "./components/BranchToolbarBranchSelector";
@@ -14,12 +14,10 @@ import { ComposerSurface } from "./components/chat/ComposerSurface";
 import type { EnvironmentOption } from "./components/BranchToolbar.logic";
 import type { DraftId } from "./composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "./environment";
-import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, GOAT2_SCRATCH_PROJECT_ID, applyNewThreadDefault, chooseNewThreadEnvMode, listedProjects, newThreadProject, setNewThreadWorkspace, useNewThreadDraft } from "./newThreadDraft";
 import type { ThreadId } from "@goat2/contracts";
 import { NewThreadMachinePicker } from "./NewThreadMachinePicker";
-import { newThreadMachineRows } from "./newThreadMachines";
-import { findLocalFleetMachine } from "./fleet/localMachine.ts";
-import { useFleetFeed } from "./fleet/useFleetFeed.ts";
+import { useExecutionMachine } from "./executionMachine.tsx";
 import { useOptionalHostClient } from "./host/HostProvider.tsx";
 import { setGoat2RefsClient } from "./state/vcs";
 import { useWebT } from "./i18n/index.ts";
@@ -93,15 +91,12 @@ function NewThreadToolbarContent({ hasHostClient, hasMachinePicker, trailing }: 
 
 function NewThreadToolbarWithHost({ trailing }: { readonly trailing?: ReactNode }) {
   const draft = useNewThreadDraft();
-  const t = useWebT();
-  const { snapshot, live } = useFleetFeed();
-  const rows = newThreadMachineRows(
-    snapshot,
-    live,
-    findLocalFleetMachine(snapshot)?.status.machine.nodeId ?? null,
-    t("newThread.thisMachine"),
-  );
-  const hasMachinePicker = draft.machine !== null || rows.length > 1;
+  const { rows, resolved } = useExecutionMachine();
+  // ratchet-allow react-effect-hooks -- synchronize the shared composer draft before paint, including Cmd+J.
+  useLayoutEffect(() => {
+    applyNewThreadDefault(draft.generation, resolved);
+  }, [draft.generation, resolved]);
+  const hasMachinePicker = draft.blocked !== null || draft.machine !== null || rows.length > 1;
   return <NewThreadToolbarContent hasHostClient hasMachinePicker={hasMachinePicker} trailing={trailing} />;
 }
 

@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { clearMachineDispatchHighlight, dispatchToMachine } from "./fleet/dispatchToMachine";
 import { ProjectId } from "@goat2/contracts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import {
-  __resetNewThreadDraftForTests,
+  __resetNewThreadDraftForTests, applyNewThreadDefault, beginNewThreadDraft, targetNewThreadMachine,
   chooseNewThreadEnvMode,
   firstHealthyProviderSelection,
   GOAT2_SCRATCH_PROJECT_ID,
@@ -176,5 +177,31 @@ describe("newThreadDraft defaults & last-used project persistence", () => {
       instanceId: "codex",
       model: "gpt-6.3-astra",
     });
+  });
+});
+
+describe("new thread machine intent", () => {
+  const remote = { nodeId: "studio", name: "Studio" };
+  const resolved = { kind: "remote", source: "hub", ...remote } as const;
+  it("blocks while pending, applies the default once known and rejects stale generations", () => {
+    beginNewThreadDraft({ intent: "default" });
+    const generation = readNewThreadDraft().generation;
+    expect(readNewThreadDraft().blocked?.kind).toBe("pending");
+    applyNewThreadDefault(generation, resolved);
+    expect(readNewThreadDraft()).toMatchObject({ machine: remote, blocked: null });
+    beginNewThreadDraft({ intent: "default" });
+    applyNewThreadDefault(generation, resolved);
+    expect(readNewThreadDraft().machine).toBeNull();
+    expect(localStorage.getItem("goat2:last-execution-machine:v1")).toBeNull();
+  });
+  it("keeps an explicit local choice even when already local, and Fleet dispatch against a conflicting default", () => {
+    beginNewThreadDraft({ intent: "default" });
+    targetNewThreadMachine(null);
+    applyNewThreadDefault(readNewThreadDraft().generation, resolved);
+    expect(readNewThreadDraft()).toMatchObject({ machine: null, blocked: null });
+    dispatchToMachine({ nodeId: "mini", name: "Mini" }, { focusComposer: false });
+    applyNewThreadDefault(readNewThreadDraft().generation, resolved);
+    expect(readNewThreadDraft().machine?.nodeId).toBe("mini");
+    clearMachineDispatchHighlight();
   });
 });

@@ -1323,6 +1323,7 @@ describe("GOAT 2 mobile RPC methods", () => {
               textGenerationModelSelection: { instanceId: "codex", model: "gpt-6-luna" },
               threadTitleInstructions: "",
               disabledGlobalSkills: ["goat:old"],
+              defaultExecutionMachine: "desk",
               agentToolListing: "core",
               enableAgentThemeWrites: false,
               disabledBuiltInSkills: ["goat-docs"],
@@ -1395,6 +1396,7 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.updatedConfig.settings.blockedBrowserHosts).toEqual(["example.com"]);
     expect(result.updatedConfig.settings.disabledBuiltInSkills).toEqual(["goat-docs"]);
     expect(result.updatedConfig.settings.disabledGlobalSkills).toEqual(["goat:old"]);
+    expect(result.updatedConfig.settings.defaultExecutionMachine).toBe("desk");
 
     expect(result.cuaStatus).toMatchObject({
       platform: "darwin",

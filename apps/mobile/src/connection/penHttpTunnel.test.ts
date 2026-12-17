@@ -157,6 +157,7 @@ vi.mock("./environment-owned-data-cleanup", () => ({ layerEnvironmentOwnedDataCl
 vi.mock("../lib/runtime", () => ({ runtime: {} }));
 
 import { fetchMobileAccountStatus } from "../features/settings/goat2AccountClient";
+import { setPenHttpMediaNativeForTests } from "./penHttpMediaBackend";
 import {
   openPenSpeech,
   extractPenRequestPath,
@@ -201,6 +202,8 @@ const penTarget = {
 
 beforeEach(() => {
   setPenHttpTunnelEnabled(null);
+  // These tests run Go: a binary without GoatPenRs.HttpMedia (penHttpTunnel.rustSwitch.test.ts covers Rust).
+  setPenHttpMediaNativeForTests(null);
   resetPenMediaCacheForTests();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);

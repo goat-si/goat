@@ -29,6 +29,7 @@ vi.mock("../../i18n/safeGT", () => ({
 }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  Pressable: (props: { children?: ReactNode }) => <button>{props.children}</button>,
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.fn() }) }));
@@ -112,6 +113,16 @@ vi.mock("../../state/server", () => ({ serverEnvironment: { decisionItems: () =>
 vi.mock("../agent-awareness/hostNotificationSettingsReader", () => ({
   callGoat2NotificationsCommand: Symbol("notifications"),
 }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({
+    primary: "studio",
+    localName: "스튜디오",
+    localNodeId: "studio",
+    hubNodeId: null,
+    machines: [],
+    settings: { defaultExecutionMachine: "last", canWrite: true },
+  }),
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ environments: [], presentationById: new Map() }),
 }));
@@ -123,6 +134,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
 }));
 
+import { HostExecutionMachineSetting } from "./HostExecutionMachineSetting";
 import { SettingsDecisionInboxRouteScreen } from "./SettingsDecisionInboxRouteScreen";
 import { SettingsFollowUpRouteScreen } from "./SettingsFollowUpRouteScreen";
 import { SettingsKeyboardRouteScreen } from "./SettingsKeyboardRouteScreen";
@@ -141,6 +153,12 @@ function korean(page: () => ReactNode) {
 }
 
 describe("Settings pages read in Korean", () => {
+  it("names the default machine and Last used on the host settings page", () => {
+    const screen = korean(() => <HostExecutionMachineSetting />);
+    expect(korean(() => <SettingsKeyboardRouteScreen />).text).not.toContain("기본 실행 기기");
+    expect(screen.text).toContain("기본 실행 기기");
+    expect(screen.text).toContain("마지막으로 쓴 기기");
+  });
   it.each([
     ["Thread behavior", () => <SettingsThreadsRouteScreen />, "스레드 동작", ["New threads", "Working section", "Tool calls"]],
     ["Follow-ups", () => <SettingsFollowUpRouteScreen />, "후속 메시지", ["Queue", "Steer", "Long-press"]],

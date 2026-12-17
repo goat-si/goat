@@ -34,7 +34,7 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     openProjectFolder: (...args) => latestRef.current.openProjectFolder(...args),
     cards: () => latestRef.current.cards(),
     openThread: (threadId) => latestRef.current.openThread(threadId),
-    openNewThread: () => latestRef.current.openNewThread(),
+    openNewThread: (intent) => latestRef.current.openNewThread(intent),
     openBot: (botId) => latestRef.current.openBot(botId),
     ...(props.stepBot ? { stepBot: (direction) => latestRef.current.stepBot?.(direction) } : {}),
     projectsUnavailable: () => latestRef.current.projectsUnavailable(),

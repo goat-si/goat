@@ -617,6 +617,7 @@ mod tests {
             .thread_id
             .unwrap();
         let record = crate::bot::brief::SessionRecord {
+            default_work_machine_id: None,
             engine_ref: None,
             identity: "tab".into(),
             rules: None,

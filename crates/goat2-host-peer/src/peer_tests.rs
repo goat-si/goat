@@ -72,3 +72,43 @@ fn peer_host_status_roundtrips_drain_state_and_relay_telemetry() {
     assert_eq!(read.live_heads, None);
     assert_eq!(read.drain_state, Some(DrainState::Draining));
 }
+
+#[test]
+fn legacy_pool_peer_gets_a_closed_profile_it_can_decode() {
+    use crate::peer::{MESH_CAP_POOL_REPLICA, MESH_CAP_POOL_REPLICA_WORK_MACHINE};
+    use crate::rpc::PeerRpcBody;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldProfile {
+        name: String,
+        purpose: String,
+        instructions: Option<String>,
+        face: Option<goat2_contracts::BotFace>,
+    }
+    let source =
+        serde_json::json!({"name":"Helper","purpose":"Build","defaultWorkMachineId":"desk-2"});
+    let replica = serde_json::from_value(
+        json!({"v":1,"botId":"goat","machine":"desk-1","fence":1,"seq":1,"profile":source}),
+    )
+    .unwrap();
+    assert!(PeerRpcBody::pool_replica_push(&replica, &[]).is_none());
+    let mut capabilities = vec![MESH_CAP_POOL_REPLICA.to_owned()];
+    for supported in [false, true] {
+        if supported {
+            capabilities.push(MESH_CAP_POOL_REPLICA_WORK_MACHINE.to_owned());
+        }
+        let body = PeerRpcBody::pool_replica_push(&replica, &capabilities).unwrap();
+        let wire = serde_json::to_value(body).unwrap()["replica"]["profile"].clone();
+        if supported {
+            assert_eq!(wire, source);
+            assert!(serde_json::from_value::<OldProfile>(wire).is_err());
+        } else {
+            let old: OldProfile = serde_json::from_value(wire).unwrap();
+            assert_eq!(
+                (old.name.as_str(), old.purpose.as_str()),
+                ("Helper", "Build")
+            );
+            assert!(old.instructions.is_none() && old.face.is_none());
+        }
+    }
+}

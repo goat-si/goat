@@ -92,6 +92,71 @@ pub(super) fn decode(scope: &Scope, value: Value) -> Outcome<Request> {
     Ok(message.request)
 }
 
+impl Scope {
+    /// True when this scope (a request's) names a later point of the same record, between the
+    /// same two machines, than `mine`: every counter moved forward or stayed, and one moved.
+    fn ahead_of(&self, mine: &Scope) -> bool {
+        self != mine
+            && self.v == mine.v
+            && self.cluster == mine.cluster
+            && self.from == mine.from
+            && self.to == mine.to
+            && self.term >= mine.term
+            && self.generation >= mine.generation
+            && self.roster_revision >= mine.roster_revision
+            && self.revision >= mine.revision
+    }
+}
+
+/// The sender can be ahead of this machine: the owner commits a Hub entry and asks a learner at
+/// once, and the learner applies the entry only when the commit reaches it, at the latest with the
+/// next heartbeat (#6215: a timer claim right after a bot write found its receiver one revision
+/// behind, left it out as unreachable and reserved an unprotected revision). Wait for this
+/// machine to apply that far, bounded well inside the sender's reply budget
+/// (`election_timeout_max`), then judge the request as before: its scope must still match
+/// exactly. A request that is not ahead is judged at once.
+async fn catch_up(host: &Host, mut v: View, peer: &str, request: &Value) -> Outcome<View> {
+    let Some(theirs) = request
+        .get("scope")
+        .and_then(|scope| Scope::deserialize(scope).ok())
+    else {
+        return Ok(v);
+    };
+    if !theirs.ahead_of(&v.scope(peer, &v.me)) {
+        return Ok(v);
+    }
+    let config = v.node.raft().config();
+    let bound = std::time::Duration::from_millis(
+        (2 * config.heartbeat_interval).min(config.election_timeout_max / 2),
+    );
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        // Note what is applied before reading, so an entry applied after the read still wakes us.
+        let seen = v
+            .node
+            .raft()
+            .wait(Some(std::time::Duration::ZERO))
+            .metrics(|_| true, "Hub applied entries")
+            .await
+            .map_err(|_| "Hub stopped")?
+            .last_applied;
+        v = View::read(host).await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if !theirs.ahead_of(&v.scope(peer, &v.me)) || remaining.is_zero() {
+            return Ok(v);
+        }
+        if v.node
+            .raft()
+            .wait(Some(remaining))
+            .metrics(|m| m.last_applied != seen, "Hub catch-up")
+            .await
+            .is_err()
+        {
+            return View::read(host).await;
+        }
+    }
+}
+
 pub(super) async fn call(host: &Host, v: &View, to: &str, request: Request) -> Outcome<Reply> {
     call_with_features(host, v, to, request)
         .await
@@ -132,6 +197,11 @@ pub(in crate::bot::auto_hub) async fn receive(
     request: Value,
 ) -> Outcome<Value> {
     let v = View::read(host).await?;
+    require(
+        peer != v.me && v.members.contains(peer),
+        "unbound Hub sender",
+    )?;
+    let v = catch_up(host, v, peer, &request).await?;
     require(
         peer != v.me && v.members.contains(peer),
         "unbound Hub sender",

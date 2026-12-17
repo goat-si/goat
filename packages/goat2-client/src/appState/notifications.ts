@@ -1,7 +1,7 @@
 // Host-owned cross-surface notification settings and mobile client presence over the GOAT 2 phone socket: the
 // method names, result shapes and presence frame the phone and the session share. Paired phones may read
-// `subscribe_settings` and write ONLY `{ notifications, goatBotAlerts }` via `update_settings` when holding
-// `settings:write` (crates/goat2-host-ws/src/ws/phone.rs). The session's methods are in @goat2/client-runtime
+// `subscribe_settings` and write the local fields below via `update_settings` when holding
+// `settings:write` (crates/goat2-host-ws/src/ws/phone_policy.rs). The session's methods are in @goat2/client-runtime
 // (goat2/notificationsMethods.ts).
 import type { ClientFrame, GoatBotAlerts, GoatBotAlertsKnown, HostNotificationSettings } from "@goat2/contracts-rs";
 
@@ -89,6 +89,10 @@ export type Goat2NotificationSettingsReadResult =
       readonly goatBotAlerts: GoatBotAlerts;
       /** The host's composer prompt suggestions switch (HostSettings.promptSuggestions, default true). */
       readonly promptSuggestions: boolean;
+      /** Defaults synthesized for a damaged or newer file must never route new work. */
+      readonly executionMachineReadFailed?: true;
+      /** Absent on an older host. Only a reported value confirms support. */
+      readonly defaultExecutionMachine?: string;
       readonly canWrite: boolean;
     }
   | {
@@ -101,6 +105,7 @@ export interface Goat2NotificationSettingsPatch {
   readonly goatBotAlerts?: GoatBotAlertsKnown;
   /** A phone may also switch this machine's composer prompt suggestions (phone policy: settings:write). */
   readonly promptSuggestions?: boolean;
+  readonly defaultExecutionMachine?: string;
 }
 
 export type Goat2NotificationSettingsUpdateResult =
@@ -109,6 +114,8 @@ export type Goat2NotificationSettingsUpdateResult =
       readonly notifications: HostNotificationSettings;
       readonly goatBotAlerts?: GoatBotAlerts;
       readonly promptSuggestions?: boolean;
+      /** Confirmed by the host's settings frame after the write. */
+      readonly defaultExecutionMachine?: string;
     }
   | {
       readonly ok: false;

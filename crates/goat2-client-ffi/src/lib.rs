@@ -27,6 +27,7 @@ mod error;
 mod fleet_ffi;
 mod indexes;
 mod listener;
+pub mod pen_http_media_ffi;
 pub mod pen_pairing_ffi;
 mod pen_transport_ffi;
 mod raw_ingress;

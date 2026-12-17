@@ -570,6 +570,17 @@ describe("SkillsMcpSettingsScreen", () => {
       expect(container.textContent).toContain("Agents see it as filesystem_goat");
       expect(container.textContent).toContain("1 env secret stored");
       expect(JSON.stringify(fake.received)).not.toContain("super-secret-ui-canary");
+      // SDK compatibility tags and raw command stay collapsed until Details is expanded.
+      expect(container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]')).toHaveLength(0);
+      const fsDetailsBtn = container.querySelector<HTMLButtonElement>(
+        '[data-mcp-server-details-toggle="filesystem"]',
+      );
+      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => {
+        fsDetailsBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("true");
       const stdioBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());
@@ -584,6 +595,12 @@ describe("SkillsMcpSettingsScreen", () => {
         "mhc",
         "ACP agents",
       ]);
+      await act(async () => {
+        fsDetailsBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(fsDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
+      expect(container.querySelectorAll('[data-mcp-sdk-badges="stdio"] [data-mcp-sdk-badge]')).toHaveLength(0);
 
       // Stdio servers start on demand by default (Perf-R5); turning it off lists the server as eager.
       const lazySwitch = container.querySelector<HTMLElement>('[aria-label="Start on demand — filesystem"]');
@@ -716,6 +733,16 @@ describe("SkillsMcpSettingsScreen", () => {
       });
 
       expect(container.querySelector('[aria-label="Start on demand — linear"]')).toBeNull();
+      expect(container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]')).toHaveLength(0);
+      const linearDetailsBtn = container.querySelector<HTMLButtonElement>(
+        '[data-mcp-server-details-toggle="linear"]',
+      );
+      expect(linearDetailsBtn?.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => {
+        linearDetailsBtn!.click();
+        await flushMicrotasks();
+      });
+      expect(linearDetailsBtn?.getAttribute("aria-expanded")).toBe("true");
       const httpBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());
