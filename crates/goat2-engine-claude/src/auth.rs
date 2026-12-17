@@ -891,6 +891,11 @@ impl AuthFlows {
         launch: &LaunchOptions,
         target: &ProviderTarget,
     ) -> Result<ProviderAuthState, EngineError> {
+        let _permit = crate::probe::before_logout(launch).await.ok_or_else(|| {
+            EngineError::Unavailable(
+                "Claude is still checking sign-in. Try signing out again.".into(),
+            )
+        })?;
         self.stop(target.instance_id.as_str());
         let forgotten = match self.env_store.get() {
             Some(store) => store

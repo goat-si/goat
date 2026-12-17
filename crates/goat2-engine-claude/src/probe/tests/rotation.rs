@@ -30,6 +30,9 @@ if sys.argv[1:] == ["--version"]:
     print("2.1.348 (Claude Code)")
     sys.exit()
 home = Path(os.environ["CLAUDE_CONFIG_DIR"])
+if sys.argv[1:] == ["auth", "logout"]:
+    (home / "logged-out").touch()
+    sys.exit()
 if (home / "started").exists():
     print('{"loggedIn":true}' if (home / "saved").exists() else '{"loggedIn":false}')
     sys.exit()
@@ -75,7 +78,23 @@ with socket.socket(socket.AF_UNIX) as s:
 
     // A second caller must exhaust its budget without running another status child.
     let blocked = run_output_with_timeout(&options, STATUS, Duration::from_millis(250)).await;
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: "claudeAgent".into(),
+        launch: None,
+        home: Some(home.path().to_owned()),
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let flows = crate::auth::AuthFlows::default();
+    let logout =
+        tokio::time::timeout(Duration::from_millis(250), flows.logout(&options, &target)).await;
     let release = signal.write_all(b"y").await;
+    assert!(
+        !matches!(logout, Ok(Ok(_))),
+        "logout succeeded before persistence"
+    );
+    assert!(!home.path().join("logged-out").exists());
     assert!(concurrent.unwrap_err().contains("timed out"));
     assert!(blocked.unwrap_err().contains("timed out"));
     release.unwrap();
@@ -85,6 +104,8 @@ with socket.socket(socket.AF_UNIX) as s:
         parse_auth_status(&stdout).status,
         ServerProviderAuthStatus::Authenticated
     );
+    flows.logout(&options, &target).await.unwrap();
+    assert!(home.path().join("logged-out").exists());
 }
 
 #[tokio::test]

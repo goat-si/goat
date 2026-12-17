@@ -13,6 +13,12 @@ use super::{LaunchOptions, select};
 
 type Gates = BTreeMap<PathBuf, Weak<AsyncMutex<()>>>;
 
+/// Sign-out must wait for any detached refresh before changing even the
+/// managed environment. Otherwise a late save can undo a successful logout.
+pub(crate) async fn before_logout(options: &LaunchOptions) -> Option<OwnedMutexGuard<()>> {
+    acquire(options, Instant::now() + super::PROBE_TIMEOUT).await
+}
+
 pub(super) async fn acquire(
     options: &LaunchOptions,
     deadline: Instant,

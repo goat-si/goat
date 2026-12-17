@@ -36,6 +36,7 @@ mod rotation;
 mod select;
 mod version;
 
+pub(crate) use rotation::before_logout;
 pub(crate) use select::{command_parts, preflight, terminal_program};
 
 pub(crate) use auth_status::has_env_api_key;
