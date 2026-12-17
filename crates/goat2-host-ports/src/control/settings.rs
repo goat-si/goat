@@ -906,6 +906,8 @@ pub enum StrictMcpServerEntry {
     Stdio {
         #[serde(default = "default_true")]
         enabled: bool,
+        #[serde(default)]
+        disabled: bool,
         command: String,
         #[serde(default)]
         args: Vec<String>,
@@ -915,6 +917,8 @@ pub enum StrictMcpServerEntry {
     Http {
         #[serde(default = "default_true")]
         enabled: bool,
+        #[serde(default)]
+        disabled: bool,
         url: String,
         #[serde(default)]
         headers: BTreeMap<String, Value>,
@@ -941,6 +945,7 @@ pub fn parse_mcp_server_entry(value: &Value) -> Result<McpServerInput, ()> {
     match entry {
         StrictMcpServerEntry::Stdio {
             enabled,
+            disabled,
             command,
             args,
             env,
@@ -950,7 +955,7 @@ pub fn parse_mcp_server_entry(value: &Value) -> Result<McpServerInput, ()> {
                 mapped_env.insert(k, parse_mcp_secret_entry(&v)?);
             }
             Ok(McpServerInput::Stdio {
-                enabled,
+                enabled: enabled && !disabled,
                 command,
                 args,
                 env: mapped_env,
@@ -958,6 +963,7 @@ pub fn parse_mcp_server_entry(value: &Value) -> Result<McpServerInput, ()> {
         }
         StrictMcpServerEntry::Http {
             enabled,
+            disabled,
             url,
             headers,
         } => {
@@ -966,7 +972,7 @@ pub fn parse_mcp_server_entry(value: &Value) -> Result<McpServerInput, ()> {
                 mapped_headers.insert(k, parse_mcp_secret_entry(&v)?);
             }
             Ok(McpServerInput::Http {
-                enabled,
+                enabled: enabled && !disabled,
                 url,
                 headers: mapped_headers,
             })
@@ -2277,4 +2283,17 @@ mod memory_v3_external_sources_tests {
             "invalid opt-out token must be rejected"
         );
     }
+}
+
+#[test]
+fn external_disabled_with_redacted_secret_slots_keeps_the_secret_and_opt_out() {
+    let entry = json!({
+        "transport":"stdio","command":"fixture","disabled":true,
+        "env":{"KEY":{"hasValue":true}}
+    });
+    let input = parse_mcp_server_entry(&entry).unwrap();
+    assert!(
+        matches!(input, McpServerInput::Stdio {enabled:false, env, ..}
+        if env.get("KEY") == Some(&McpSecretInput::Keep))
+    );
 }

@@ -119,7 +119,7 @@ impl Default for McpSecretSlot {
 /// Persisted and wire representation of one external MCP server (`HostSettings.mcp_servers`).
 ///
 /// Never carries raw `env` or `headers` secret values — only [McpSecretSlot] metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(tag = "transport", rename_all = "snake_case")]
 pub enum McpServerConfig {
     Stdio {
@@ -272,56 +272,96 @@ impl std::fmt::Debug for McpServerInput {
     }
 }
 
+// Accept the external inverse flag only on read. Either opt-out wins, and all
+// writers (including older clients) continue to see a single canonical enabled bit.
 #[derive(Deserialize)]
 #[serde(tag = "transport", rename_all = "snake_case", deny_unknown_fields)]
-enum RawMcpServerInput {
+#[serde(bound(deserialize = "Secret: Deserialize<'de>"))]
+enum RawMcpServer<Secret> {
     Stdio {
         #[serde(default = "default_true")]
         enabled: bool,
+        #[serde(default)]
+        disabled: bool,
         command: String,
         #[serde(default)]
         args: Vec<String>,
         #[serde(default)]
-        env: BTreeMap<String, McpSecretInput>,
+        env: BTreeMap<String, Secret>,
     },
     Http {
         #[serde(default = "default_true")]
         enabled: bool,
+        #[serde(default)]
+        disabled: bool,
         url: String,
         #[serde(default)]
-        headers: BTreeMap<String, McpSecretInput>,
+        headers: BTreeMap<String, Secret>,
     },
 }
 
 impl<'de> Deserialize<'de> for McpServerInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawMcpServerInput::deserialize(deserializer).map_err(|_| {
+        let raw = RawMcpServer::<McpSecretInput>::deserialize(deserializer).map_err(|_| {
             serde::de::Error::custom(
                 "invalid MCP server input: expected stdio or http transport with valid fields",
             )
         })?;
         Ok(match raw {
-            RawMcpServerInput::Stdio {
+            RawMcpServer::Stdio {
                 enabled,
+                disabled,
                 command,
                 args,
                 env,
             } => Self::Stdio {
-                enabled,
+                enabled: enabled && !disabled,
                 command,
                 args,
                 env,
             },
-            RawMcpServerInput::Http {
+            RawMcpServer::Http {
                 enabled,
+                disabled,
                 url,
                 headers,
             } => Self::Http {
-                enabled,
+                enabled: enabled && !disabled,
                 url,
                 headers,
             },
         })
+    }
+}
+
+impl<'de> Deserialize<'de> for McpServerConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(
+            match RawMcpServer::<McpSecretSlot>::deserialize(deserializer)? {
+                RawMcpServer::Stdio {
+                    enabled,
+                    disabled,
+                    command,
+                    args,
+                    env,
+                } => Self::Stdio {
+                    enabled: enabled && !disabled,
+                    command,
+                    args,
+                    env,
+                },
+                RawMcpServer::Http {
+                    enabled,
+                    disabled,
+                    url,
+                    headers,
+                } => Self::Http {
+                    enabled: enabled && !disabled,
+                    url,
+                    headers,
+                },
+            },
+        )
     }
 }
 

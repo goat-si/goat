@@ -333,3 +333,45 @@ fn host_frame_settings_read_issue_is_optional_and_forward_compatible() {
     with_null["settingsReadIssue"] = serde_json::Value::Null;
     assert!(serde_json::from_value::<HostFrame>(with_null).is_err());
 }
+
+#[test]
+fn external_disabled_normalizes_to_enabled_on_input_and_settings() {
+    use goat2_contracts::McpServerConfig;
+    for server in [
+        json!({"transport":"stdio","command":"fixture"}),
+        json!({"transport":"http","url":"https://example.test/mcp"}),
+    ] {
+        for (flags, enabled) in [
+            (json!({"disabled":true}), false),
+            (json!({"disabled":false}), true),
+            (json!({}), true),
+            (json!({"enabled":true,"disabled":true}), false),
+            (json!({"enabled":false,"disabled":false}), false),
+        ] {
+            let mut entry = server.clone();
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(flags.as_object().unwrap().clone());
+            let stored: McpServerConfig = serde_json::from_value(entry.clone()).unwrap();
+            let input: McpServerInput = serde_json::from_value(entry).unwrap();
+            for value in [
+                serde_json::to_value(stored).unwrap(),
+                serde_json::to_value(input).unwrap(),
+            ] {
+                assert_eq!(value["enabled"], enabled);
+                assert!(value.get("disabled").is_none());
+            }
+        }
+        for (key, value) in [
+            ("disabled", json!("true")),
+            ("disabled", Value::Null),
+            ("disbled", json!(true)),
+        ] {
+            let mut invalid = server.clone();
+            invalid[key] = value;
+            assert!(serde_json::from_value::<McpServerInput>(invalid.clone()).is_err());
+            assert!(serde_json::from_value::<McpServerConfig>(invalid).is_err());
+        }
+    }
+}

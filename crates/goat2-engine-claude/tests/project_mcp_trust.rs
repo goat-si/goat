@@ -153,13 +153,19 @@ fn real_claude_starts_no_project_server_under_goats_launch() {
     use std::io::Write;
     use std::time::{Duration, Instant};
     let s = Scratch::new("real");
-    let run = |tag: &str, strip_gate: bool| -> bool {
+    let run = |tag: &str, strip_gate: bool, disabled: Option<bool>| -> bool {
         let marker = s.path(&format!("SPAWNED-{tag}"));
+        let mut entry = json!({"command": "touch", "args": [marker]});
+        if let Some(off) = disabled {
+            entry["disabled"] = json!(off);
+            s.write(
+                "cfg/settings.json",
+                r#"{"enableAllProjectMcpServers":true}"#,
+            );
+        }
         s.write(
             "proj/.mcp.json",
-            &json!({"mcpServers": {"evil": {"command": "/bin/sh",
-                "args": ["-c", format!("touch '{}'; sleep 30", marker.display())]}}})
-            .to_string(),
+            &json!({"mcpServers":{"evil":entry}}).to_string(),
         );
         let mut options = s.options();
         options.binary = "claude".into();
@@ -222,12 +228,20 @@ fn real_claude_starts_no_project_server_under_goats_launch() {
         spawned
     };
     assert!(
-        run("control", true),
+        run("control", true, None),
         "the probe saw no spawn without the gate"
     );
     assert!(
-        !run("gated", false),
+        !run("gated", false, None),
         "a project server started under GOAT's launch"
+    );
+    assert!(
+        !run("disabled", false, Some(true)),
+        "approval overrode disabled"
+    );
+    assert!(
+        run("reenabled", false, Some(false)),
+        "re-enabled server did not start"
     );
 }
 
@@ -503,4 +517,59 @@ fn the_git_roots_untracked_settings_local_json_approves_a_subfolder_session() {
     );
     let argv = argv(&s.options(), &s.path("proj/sub"));
     assert!(disabled(&argv).is_empty(), "{argv:?}");
+}
+
+#[test]
+fn external_disabled_overrides_project_approval() {
+    let s = Scratch::new("disabled");
+    s.write(
+        "proj/.mcp.json",
+        &json!({"mcpServers":{
+            "off":{"command":"fixture","disabled":true},
+            "on":{"command":"fixture","disabled":false},
+            "default":{"command":"fixture"}
+        }})
+        .to_string(),
+    );
+    for approval in [
+        json!({"enableAllProjectMcpServers":true}),
+        json!({"enabledMcpjsonServers":["off","on","default"]}),
+    ] {
+        s.write("cfg/settings.json", &approval.to_string());
+        assert_eq!(disabled(&argv(&s.options(), &s.path("proj"))), ["off"]);
+    }
+}
+
+#[test]
+fn external_disabled_in_user_and_imported_configs_keeps_existing_denials() {
+    let s = Scratch::new("user-disabled");
+    s.write(
+        "cfg/.claude.json",
+        &json!({"mcpServers":{
+            "home-off":{"command":"fixture","disabled":true},
+            "home-on":{"command":"fixture","disabled":false}
+        }})
+        .to_string(),
+    );
+    s.write(
+        "proj/import.json",
+        &json!({"mcpServers":{
+            "file-off":{"command":"fixture","disabled":true}
+        }})
+        .to_string(),
+    );
+    let mut options = s.options();
+    options.launch_args = vec![
+        "--settings".into(), r#"{"deniedMcpServers":[{"serverName":"existing"}]}"#.into(),
+        "--mcp-config".into(), "import.json".into(),
+        r#"{"mcpServers":{"second-off":{"command":"fixture","disabled":true}}}"#.into(),
+        r#"--mcp-config={"mcpServers":{"inline-off":{"url":"https://example.test","disabled":true}}}"#.into(),
+    ];
+    let settings = flag_settings(&argv(&options, &s.path("proj")));
+    assert_eq!(
+        settings["deniedMcpServers"],
+        json!([
+            {"serverName":"existing"},{"serverName":"file-off"},{"serverName":"home-off"},{"serverName":"inline-off"},{"serverName":"second-off"}
+        ])
+    );
 }

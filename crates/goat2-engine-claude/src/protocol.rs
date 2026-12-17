@@ -85,6 +85,27 @@ pub fn control_error(request_id: &str, error: &str) -> Value {
 /// v1 `makeClaudeUserMessage` (`ClaudeUserMessage.ts:8-41`): a root user frame with optional
 /// `priority` and `uuid`.
 pub fn user_message(content: Value, uuid: Option<&str>, priority: Option<&str>) -> Value {
+    // Claude dispatches slash commands from the final text block. Keep a pasted path
+    // byte-for-byte in an earlier block. A single block alone is still command eligible.
+    // Native skill dispatch already constructs its own final command block.
+    let is_path = |text: &str| text.starts_with('/') && !crate::catalog::is_slash_command(text);
+    let content = match content {
+        Value::String(text) if is_path(&text) => json!([
+            {"type": "text", "text": text}, {"type": "text", "text": ""}
+        ]),
+        Value::Array(mut blocks)
+            if blocks
+                .iter()
+                .rev()
+                .find(|block| block["type"] == "text")
+                .and_then(|block| block["text"].as_str())
+                .is_some_and(is_path) =>
+        {
+            blocks.push(json!({"type": "text", "text": ""}));
+            Value::Array(blocks)
+        }
+        other => other,
+    };
     let mut frame = Map::new();
     frame.insert("type".into(), json!("user"));
     frame.insert(

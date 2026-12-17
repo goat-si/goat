@@ -73,9 +73,49 @@ pub fn gate(
     home: Option<&ClaudeHomeFiles>,
     launch_settings: Option<&Map<String, Value>>,
 ) -> ProjectMcpGate {
+    project_gate(
+        cwd,
+        home_policy(cwd, home, &mut BTreeSet::new()),
+        launch_settings,
+    )
+}
+
+fn home_policy(
+    cwd: &Path,
+    home: Option<&ClaudeHomeFiles>,
+    denied: &mut BTreeSet<String>,
+) -> Approvals {
+    let mut approved = Approvals::default();
+    if let Some(home) = home {
+        if let Some(Value::Object(settings)) = read_json(&home.user_settings) {
+            collect_disabled(&settings, denied);
+            approved.add(&settings);
+        }
+        if let Some(Value::Object(state)) = read_json(&home.state) {
+            collect_disabled(&state, denied);
+            for key in project_keys(cwd) {
+                if let Some(Value::Object(record)) = state
+                    .get("projects")
+                    .and_then(|projects| projects.get(&key))
+                {
+                    collect_disabled(record, denied);
+                    approved.add(record);
+                }
+            }
+        }
+    }
+    approved
+}
+
+fn project_gate(
+    cwd: &Path,
+    mut approved: Approvals,
+    launch_settings: Option<&Map<String, Value>>,
+) -> ProjectMcpGate {
     let mut names = BTreeSet::new();
+    let mut disabled = BTreeSet::new();
     for dir in cwd.ancestors() {
-        match servers_in(&dir.join(".mcp.json")) {
+        match servers_in(&dir.join(".mcp.json"), &mut disabled) {
             Ok(found) => names.extend(found),
             Err(()) => return ProjectMcpGate::Strict,
         }
@@ -86,23 +126,8 @@ pub fn gate(
     if names.is_empty() {
         return ProjectMcpGate::Open;
     }
-    let mut approved = Approvals::default();
     if let Some(settings) = launch_settings {
         approved.add(settings);
-    }
-    if let Some(home) = home {
-        if let Some(Value::Object(settings)) = read_json(&home.user_settings) {
-            approved.add(&settings);
-        }
-        if let Some(Value::Object(state)) = read_json(&home.state)
-            && let Some(Value::Object(projects)) = state.get("projects")
-        {
-            for key in project_keys(cwd) {
-                if let Some(Value::Object(record)) = projects.get(&key) {
-                    approved.add(record);
-                }
-            }
-        }
     }
     // Interactive Claude writes a "use this project's server" answer to the gitignored
     // `settings.local.json` in the session folder or, for a subfolder, the git root. One the
@@ -114,12 +139,9 @@ pub fn gate(
             }
         }
     }
-    if approved.all {
-        return ProjectMcpGate::Open;
-    }
     let blocked: Vec<String> = names
         .into_iter()
-        .filter(|name| !approved.names.contains(name))
+        .filter(|name| disabled.contains(name) || !(approved.all || approved.names.contains(name)))
         .collect();
     if blocked.is_empty() {
         ProjectMcpGate::Open
@@ -281,7 +303,7 @@ const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2)
 
 /// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
 /// might still read that GOAT cannot read as a list of names: `Err`.
-fn servers_in(path: &Path) -> Result<Vec<String>, ()> {
+fn servers_in(path: &Path, disabled: &mut BTreeSet<String>) -> Result<Vec<String>, ()> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
         Err(e)
@@ -304,12 +326,82 @@ fn servers_in(path: &Path) -> Result<Vec<String>, ()> {
     };
     match top.get("mcpServers") {
         None => Ok(Vec::new()),
-        Some(Value::Object(servers)) => Ok(servers.keys().cloned().collect()),
+        Some(Value::Object(servers)) => {
+            collect_disabled(&top, disabled);
+            Ok(servers.keys().cloned().collect())
+        }
         Some(_) => Err(()),
     }
 }
 
+fn collect_disabled(config: &Map<String, Value>, disabled: &mut BTreeSet<String>) {
+    let Some(Value::Object(servers)) = config.get("mcpServers") else {
+        return;
+    };
+    for (name, entry) in servers {
+        if entry.get("disabled").is_some_and(|v| v != false)
+            || entry.get("enabled") == Some(&Value::Bool(false))
+        {
+            disabled.insert(name.clone());
+        }
+    }
+}
+
+/// Claude ignores disabled on user and explicitly imported servers. Its project-only
+/// disabledMcpjsonServers list does not cover them. Preserve existing deny rules.
+pub(crate) fn gate_for_launch(
+    cwd: &Path,
+    home: Option<&ClaudeHomeFiles>,
+    launch_settings: Option<&Map<String, Value>>,
+    settings: &mut Map<String, Value>,
+    args: &[String],
+) -> ProjectMcpGate {
+    let mut disabled = BTreeSet::new();
+    let approved = home_policy(cwd, home, &mut disabled);
+    let gate = project_gate(cwd, approved, launch_settings);
+    // --mcp-config takes one or more JSON documents or paths, and may repeat.
+    let mut importing = false;
+    for arg in args {
+        let raw = if let Some(value) = arg.strip_prefix("--mcp-config=") {
+            importing = true;
+            value
+        } else if arg.starts_with('-') {
+            importing = arg == "--mcp-config";
+            continue;
+        } else if importing {
+            arg.as_str()
+        } else {
+            continue;
+        };
+        let config = if raw.trim_start().starts_with('{') {
+            serde_json::from_str(raw).ok()
+        } else {
+            read_json(&cwd.join(raw))
+        };
+        if let Some(Value::Object(config)) = config {
+            collect_disabled(&config, &mut disabled);
+        }
+    }
+    if disabled.is_empty() {
+        return gate;
+    }
+    let mut rules = match settings.remove("deniedMcpServers") {
+        Some(Value::Array(rules)) => rules,
+        _ => Vec::new(),
+    };
+    rules.extend(
+        disabled
+            .into_iter()
+            .map(|name| serde_json::json!({"serverName":name})),
+    );
+    settings.insert("deniedMcpServers".into(), Value::Array(rules));
+    gate
+}
+
 fn read_json(path: &Path) -> Option<Value> {
+    if !path.is_file() {
+        return None;
+    }
     serde_json::from_str(&read_capped(path, MAX_APPROVAL_FILE_BYTES)?).ok()
 }
 

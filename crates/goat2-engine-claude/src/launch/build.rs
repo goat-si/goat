@@ -207,7 +207,13 @@ pub fn build_launch(
     // PERF-P0-09: a session folder's `.mcp.json` servers start only when the person approved
     // them (crate::project_mcp). With `managed-mcp.json` Claude takes only the managed servers.
     if !crate::text_generation::has_managed_mcp_config() {
-        let gate = project_mcp_gate(options, request.cwd, &folds.settings, &settings_files);
+        let gate = project_mcp_gate(
+            options,
+            request.cwd,
+            &folds.settings,
+            &settings_files,
+            &mut settings,
+        );
         crate::project_mcp::apply(gate, &mut settings, &mut passthrough);
     }
 
@@ -481,6 +487,7 @@ pub(super) fn project_mcp_gate(
     cwd: &str,
     launch_settings: &Map<String, Value>,
     settings_files: &[PathBuf],
+    settings: &mut Map<String, Value>,
 ) -> crate::project_mcp::ProjectMcpGate {
     let current = std::env::current_dir().ok();
     let folder = match (cwd.is_empty(), current.as_deref()) {
@@ -505,10 +512,12 @@ pub(super) fn project_mcp_gate(
     let project_owned = settings_files
         .iter()
         .any(|file| crate::project_mcp::inside_project(&folder, file));
-    crate::project_mcp::gate(
+    crate::project_mcp::gate_for_launch(
         &folder,
         files.as_ref(),
         (!project_owned).then_some(launch_settings),
+        settings,
+        &options.launch_args,
     )
 }
 

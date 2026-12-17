@@ -2740,3 +2740,40 @@ async fn unchanged_wrapper_cannot_hide_a_downgrade_from_a_capped_session() {
             .any(|pair| pair[0] == "--disallowedTools" && pair[1] == "Agent,Task")
     );
 }
+
+#[test]
+fn path_steers_and_followups_keep_literal_text_out_of_the_command_block() {
+    use goat2_engine_claude::protocol::user_message;
+    let path = "/Users/example/My Folder/foo.ts\n/compact";
+    for priority in [Some("next"), None] {
+        let frame = user_message(json!(path), Some("prompt-id"), priority);
+        assert_eq!(frame["uuid"], "prompt-id");
+        assert_eq!(frame["priority"], json!(priority));
+        assert_eq!(
+            frame["message"]["content"],
+            json!([
+                {"type":"text","text":path}, {"type":"text","text":""}
+            ])
+        );
+        for command in [
+            "/compact focus on /src/main.rs",
+            "/goal fix /a/b",
+            "/plugin:review",
+        ] {
+            assert_eq!(
+                user_message(json!(command), None, priority)["message"]["content"],
+                command
+            );
+        }
+        let attached = json!([{"type":"text","text":path},{"type":"image","source":{}}]);
+        let frame = user_message(attached.clone(), None, priority);
+        let blocks = frame["message"]["content"].as_array().unwrap();
+        assert_eq!(&blocks[..2], attached.as_array().unwrap());
+        assert_eq!(blocks[2], json!({"type":"text","text":""}));
+        let skill = json!([{"type":"text","text":path},{"type":"text","text":"/review"}]);
+        assert_eq!(
+            user_message(skill.clone(), None, priority)["message"]["content"],
+            skill
+        );
+    }
+}

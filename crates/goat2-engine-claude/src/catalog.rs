@@ -395,7 +395,7 @@ pub fn apply_prompt_effort(text: &str, effort: Option<&str>) -> String {
 }
 
 /// v1 `/^\/[^\s/]+(?:\s|$)/u`.
-fn is_slash_command(text: &str) -> bool {
+pub(crate) fn is_slash_command(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('/') else {
         return false;
     };

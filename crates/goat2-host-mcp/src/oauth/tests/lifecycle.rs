@@ -69,3 +69,23 @@ async fn a_server_refusing_even_a_fresh_token_needs_sign_in() {
     let _ = call(&g, &g.token, &[]).await;
     assert_eq!(e.fake.refreshes.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn external_disabled_prevents_oauth_discovery_and_token_use_until_reenabled() {
+    let e = env().await;
+    signed_in(&e).await;
+    let login_started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let callback = browser(&login_started.authorization_url).await;
+    set_server(&e, false, None);
+    assert_eq!(
+        e.broker.complete_login(callback).await,
+        Err(McpOAuthErrorCode::InvalidState)
+    );
+    assert!(matches!(
+        e.broker.begin_login(login("fake"), REDIRECT).await,
+        Err(McpOAuthErrorCode::NotHttpServer)
+    ));
+    assert!(e.broker.access_token("fake").await.is_err());
+    set_server(&e, true, None);
+    assert!(e.broker.access_token("fake").await.is_ok());
+}

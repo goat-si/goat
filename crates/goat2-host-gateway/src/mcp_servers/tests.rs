@@ -1735,3 +1735,47 @@ async fn sdk_drivers_propagate_stdio_and_http_external_mcp_servers_with_secrets(
         assert_eq!(approval_values.redact(http_secret), http_secret);
     }
 }
+
+#[tokio::test]
+async fn external_disabled_survives_reload_and_blocks_session_delivery_until_reenabled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+    let approvals = Arc::new(ApprovalValues::default());
+    for flag in [Some(true), Some(false), None] {
+        for (name, mut entry) in [
+            (
+                "local",
+                serde_json::json!({"transport":"stdio","command":"fixture"}),
+            ),
+            (
+                "remote",
+                serde_json::json!({"transport":"http","url":"https://example.test/mcp"}),
+            ),
+        ] {
+            if let Some(disabled) = flag {
+                entry["disabled"] = disabled.into();
+            }
+            store
+                .upsert(&settings, name, serde_json::from_value(entry).unwrap())
+                .unwrap();
+        }
+        let reloaded = SettingsStore::open(tmp.path()).get();
+        let bundle = store
+            .resolve_for_session(&EngineDriver::ClaudeAgent, &reloaded, None, &approvals)
+            .await;
+        if flag == Some(true) {
+            assert!(bundle.servers.is_empty());
+            assert_eq!(bundle.skipped.len(), 2);
+            assert!(
+                bundle
+                    .skipped
+                    .iter()
+                    .all(|s| s.reason == SkipReason::Disabled)
+            );
+        } else {
+            assert!(bundle.skipped.is_empty());
+            assert_eq!(bundle.servers.len(), 2);
+        }
+    }
+}

@@ -275,6 +275,17 @@ impl McpOAuthBroker {
         Ok((client_id, secret, auth))
     }
 
+    // A disabled record must survive for re-enable and revocation, but cannot
+    // start discovery, exchange a code or refresh access.
+    fn enabled_http_url(&self, server: &str) -> Option<String> {
+        match self.settings.get().mcp_servers.get(server)? {
+            goat2_contracts::McpServerConfig::Http {
+                enabled: true, url, ..
+            } => Some(url.clone()),
+            _ => None,
+        }
+    }
+
     /// Starts a sign-in: discovery, client registration, PKCE, and the authorization URL the
     /// person opens. `redirect_uri` is this host's loopback callback.
     pub async fn begin_login(
@@ -283,9 +294,9 @@ impl McpOAuthBroker {
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
         req.validate()?;
-        let settings = self.settings.get();
-        let server_url =
-            Self::http_url(&settings, &req.server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        let server_url = self
+            .enabled_http_url(&req.server)
+            .ok_or(McpOAuthErrorCode::NotHttpServer)?;
         // A record for another URL is signed out before this sign-in asks for tokens (#5560): revoked while its tokens
         // are the only ones, and never replaced unrevoked.
         self.retire_if_stale(&req.server).await?;
@@ -473,6 +484,9 @@ impl McpOAuthBroker {
         // the record, on success, is stored by then). A callback with no pending login changes
         // nothing and says nothing.
         let _ended = NoteOnDrop(self);
+        if self.enabled_http_url(&p.server).is_none() {
+            return Err(McpOAuthErrorCode::InvalidState);
+        }
         if cb.error.is_some() {
             return Err(McpOAuthErrorCode::AccessDenied);
         }
@@ -560,9 +574,7 @@ impl McpOAuthBroker {
             }
             // The server was removed or its URL changed while the person signed in (#5560): these tokens are for a
             // resource no longer configured, so they are revoked instead of stored.
-            if Self::http_url(&self.settings.get(), &p.server).as_deref()
-                != Some(p.server_url.as_str())
-            {
+            if self.enabled_http_url(&p.server).as_deref() != Some(p.server_url.as_str()) {
                 tracing::info!(server = %p.server, "MCP OAuth sign-in for a removed or retargeted server dropped");
                 self.revoke_upstream(&record).await;
                 return Err(McpOAuthErrorCode::InvalidState);
@@ -632,8 +644,9 @@ impl McpOAuthBroker {
         account_id: Option<&str>,
         allow_legacy_fallback: bool,
     ) -> Result<McpOAuthRecord, McpOAuthErrorCode> {
-        let settings = self.settings.get();
-        let url = Self::http_url(&settings, server).ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        let url = self
+            .enabled_http_url(server)
+            .ok_or(McpOAuthErrorCode::NotHttpServer)?;
         let exact = self
             .store
             .load_account(server, account_id)
