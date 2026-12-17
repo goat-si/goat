@@ -13,10 +13,8 @@ import { seedServerPieces } from "./release-test-fixtures.ts";
 
 export const SERVER_ONLY_KEY_PEM = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
 
-export async function seedDesktopHelpers(resourcesDir: string, platform: CrossPlatform): Promise<void> {
-  const node = platform === "windows" ? join(resourcesDir, "node", "node.exe") : join(resourcesDir, "node", "bin", "node");
-  await mkdir(join(node, ".."), { recursive: true });
-  await writeFile(node, "node fixture");
+// The desktop app ships no Node runtime (no Node helper ships after forge Step 6B and Node Exit EH-2).
+export async function seedDesktopHelpers(resourcesDir: string): Promise<void> {
   for (const h of GOAT2_SERVER_HELPERS) {
     await mkdir(join(resourcesDir, h, "dist"), { recursive: true });
     await mkdir(join(resourcesDir, h, "node_modules"), { recursive: true });
@@ -105,7 +103,7 @@ export function createMockPlatformRunner(params: {
         await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
         await writeFile(join(appRoot, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
         await writeFile(join(appRoot, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), "notices\n");
-        await seedDesktopHelpers(join(appRoot, "resources"), "linux");
+        await seedDesktopHelpers(join(appRoot, "resources"));
         if (params.pubKeyPem !== undefined) {
           await writeFile(join(appRoot, "resources", "release-public-key.pem"), params.pubKeyPem, "utf8");
         }
@@ -177,7 +175,7 @@ export async function seedWindowsStagedApp(
   await writeFile(join(stagedDir, "resources", "bin", "conpty", "x64", "OpenConsole.exe"), buildMinimalPeBuffer("x64"));
   await mkdir(join(stagedDir, "resources", "herdr-core", "THIRD-PARTY-NOTICES"), { recursive: true });
   await writeFile(join(stagedDir, "resources", "herdr-core", "LICENSE"), "Apache-2.0\n");
-  await seedDesktopHelpers(join(stagedDir, "resources"), "windows");
+  await seedDesktopHelpers(join(stagedDir, "resources"));
   if (pubKeyPem !== undefined) {
     await writeFile(join(stagedDir, "resources", "release-public-key.pem"), pubKeyPem, "utf8");
   }
