@@ -67,7 +67,10 @@ internal fun GoatPenRsModule.httpMediaDefinition(builder: ModuleDefinitionBuilde
       GoatPenRsHttpMediaHost.existing()?.unregisterMediaProxyRoute(routeUrl)
       Unit
     }
-    StaticFunction("cancel") { requestId: String -> GoatPenRsHttpMediaHost.existing()?.cancel(requestId) ?: false }
+    // Creates the service: a cancel can overtake the queued start of a cold first request, and Rust then remembers it.
+    StaticFunction("cancel") { requestId: String ->
+      GoatPenRsHttpMediaHost.ensure(module.httpMediaChannel()).cancel(requestId)
+    }
     StaticFunction("evict") { GoatPenRsHttpMediaHost.existing()?.evict()?.toDouble() ?: 0.0 }
     // -1: no Rust service in this process, so nothing of the owner runs on Rust.
     StaticFunction("commitOwnerRetirement") { owner: String ->

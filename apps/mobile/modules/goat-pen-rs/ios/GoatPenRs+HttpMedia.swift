@@ -78,8 +78,9 @@ extension GoatPenRsModule {
           service.unregisterMediaProxyRoute(routeUrl: routeUrl)
         }
       }
+      // Creates the service: a cancel can overtake the queued start of a cold first request, and Rust then remembers it.
       StaticFunction("cancel") { (requestId: String) -> Bool in
-        host.existing()?.cancel(requestId: requestId) ?? false
+        host.ensure(channel: channel).cancel(requestId: requestId)
       }
       StaticFunction("evict") { () -> Double in
         Double(host.existing()?.evict() ?? 0)

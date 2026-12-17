@@ -239,6 +239,17 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   - P2 taken: pool `invalid` messages keep only their first clause (`header_refusals_never_echo_a_header_name_or_value`);
     an owner retirement wins over the resume eviction for a fetch both stopped; only `ERR_PEN_HTTP_INTERNAL` and a Rust
     module that did not load are fatal.
+- 2026-12-18 Astra 6.3 code review round 2 at a8e24423a4: FAIL, 2 P1 (ticket and dial owner fixes verified). Fixed:
+  - P1 a cold untagged first request has no Rust service yet when its cancel overtakes the queued start, and the native
+    `cancel` only looked at an existing service: `cancel` now creates the service (JS calls it only for Rust tickets), so
+    Rust's early-cancel memory sees it. The Rust side is proven by `a_cancel_that_overtakes_its_start_cancels_that_start_once`;
+    the native ordering itself needs a device (coordinator QA).
+  - P1 Expo's `requireOptionalNativeModule` returns null for a registry error too (`expo-modules-core/src/requireNativeModule.ts:35-48`):
+    cleanup uses `resolvePenHttpMediaCleanup`, which answers "absent" only when the Expo module table exists without
+    GoatPenRs or HttpMedia is older than version 1, and throws when the table is missing, disagrees with the lookup, or a
+    version 1 group lacks a cleanup call; retirement then fails closed (`treats Expo's null lookup as absent only when the
+    module table has no GoatPenRs`).
+  - Round 3 runs although the repository caps local review at two rounds: the lane brief requires 0 P0 / 0 P1.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |

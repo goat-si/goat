@@ -82,6 +82,46 @@ export function setPenHttpMediaNativeForTests(native: PenHttpMediaNative | null 
   resolved = undefined;
 }
 
+/** What sign-out cleanup and eviction call on Rust. */
+export type PenHttpMediaCleanupNative = Pick<
+  PenHttpMediaNative,
+  "started" | "evict" | "commitOwnerRetirement" | "sweepOwner"
+>;
+
+const CLEANUP_METHODS = ["started", "evict", "commitOwnerRetirement", "sweepOwner"] as const;
+
+/** This binary's Rust HTTP cleanup surface could not be determined: cleanup must not assume there is none. */
+export class PenHttpMediaPresenceUnknownError extends Error {
+  constructor() {
+    super("Whether this binary runs Rust HTTP could not be determined");
+    this.name = "PenHttpMediaPresenceUnknownError";
+  }
+}
+
+/**
+ * GoatPenRs.HttpMedia for cleanup, or null only when this binary certainly has no Rust HTTP service: the Expo module
+ * table exists and has no GoatPenRs, or HttpMedia is older than version 1. Expo's optional lookup returns null for a
+ * registry error too, so null from it is checked against the table; anything uncertain (no table, a version 1 group
+ * without the cleanup calls) throws, and a sign-out then fails instead of skipping a service a JS reload left running.
+ */
+export async function resolvePenHttpMediaCleanup(): Promise<PenHttpMediaCleanupNative | null> {
+  if (override) return override.native;
+  const { requireOptionalNativeModule } = await loadExpo();
+  const mod = requireOptionalNativeModule<Record<string, unknown>>("GoatPenRs");
+  if (mod === null || mod === undefined) {
+    const modules = (globalThis as { expo?: { modules?: Record<string, unknown> | null } }).expo?.modules;
+    if (modules === undefined || modules === null) throw new PenHttpMediaPresenceUnknownError();
+    if (modules.GoatPenRs === undefined || modules.GoatPenRs === null) return null;
+    throw new PenHttpMediaPresenceUnknownError();
+  }
+  const group = mod.HttpMedia as Record<string, unknown> | null | undefined;
+  if (group === null || group === undefined) return null;
+  const version = typeof group.version === "function" ? (group.version as () => unknown)() : 0;
+  if (typeof version !== "number" || version < 1) return null;
+  if (!CLEANUP_METHODS.every((name) => typeof group[name] === "function")) throw new PenHttpMediaPresenceUnknownError();
+  return group as unknown as PenHttpMediaCleanupNative;
+}
+
 function parseJson<T>(text: string): T {
   return JSON.parse(text) as T;
 }

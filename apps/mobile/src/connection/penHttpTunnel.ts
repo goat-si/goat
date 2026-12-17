@@ -8,6 +8,7 @@ import {
   goPenHttpBackend,
   isRustPenHttpFault,
   PenHttpRustUnavailableError,
+  resolvePenHttpMediaCleanup,
   resolvePenHttpMediaNative,
   rustPenHttpBackend,
   type PenHttpBackend,
@@ -397,7 +398,7 @@ async function retireGoPenOwner(phoneKeyRef: string): Promise<"committed" | "uns
 
 /** Only a Rust service that already runs in this process (this launch or one before a JS reload) can hold work. */
 async function retireRustPenOwner(phoneKeyRef: string): Promise<"committed" | "absent"> {
-  const native = await resolvePenHttpMediaNative();
+  const native = await resolvePenHttpMediaCleanup();
   if (native === null || !native.started()) return "absent";
   const generation = native.commitOwnerRetirement(phoneKeyRef);
   if (generation === -1) return "absent";
@@ -450,7 +451,7 @@ export function evictNativePenTunnelSessions(): Promise<void> {
   const go = loadPenNativeModules().then(({ Pen }) =>
     typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
   );
-  const rust = resolvePenHttpMediaNative().then((native) => (native?.started() ? native.evict() : 0));
+  const rust = resolvePenHttpMediaCleanup().then((native) => (native?.started() ? native.evict() : 0));
   const eviction = Promise.allSettled([go, rust]).then(() => undefined);
   latestEviction = eviction;
   return eviction;

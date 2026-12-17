@@ -539,4 +539,37 @@ describe("cleanup across both backends", () => {
     mocks.requireOptional.mockReturnValueOnce({});
     expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
   });
+
+  it("treats Expo's null lookup as absent only when the module table has no GoatPenRs", async () => {
+    const w = await launch({ configured: "fallback" });
+    const backend = await import("./penHttpMediaBackend");
+    backend.setPenHttpMediaNativeForTests(undefined);
+    const slot = globalThis as { expo?: { modules?: Record<string, unknown> | null } };
+    const saved = slot.expo;
+    try {
+      // Expo's optional lookup returns null on a registry error as well: no table to check means unknown.
+      mocks.requireOptional.mockReturnValue(null);
+      slot.expo = undefined;
+      await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+      // The table says GoatPenRs is there although the lookup gave null: still unknown.
+      slot.expo = { modules: { GoatPenRs: { HttpMedia: {} } } };
+      await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+      // The table has no GoatPenRs: this binary has no Rust HTTP, the retirement completes on Go.
+      slot.expo = { modules: {} };
+      expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
+      // A version 1 group that lacks the cleanup calls is unknown, an older group (version 0) is absent.
+      mocks.requireOptional.mockReturnValue({ HttpMedia: { version: () => 1, started: () => true } });
+      await expect(w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).rejects.toThrow("could not be stopped");
+      mocks.requireOptional.mockReturnValue({ HttpMedia: { version: () => 0 } });
+      expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
+      // A real module whose service runs is retired.
+      mocks.requireOptional.mockReturnValue({ HttpMedia: w.rust.native });
+      w.rust.markStarted();
+      expect(await w.tunnel.retirePenOwnerMedia(ACCOUNT_REF)).toBe("committed");
+      expect(w.rust.native.sweepOwner).toHaveBeenCalledWith(ACCOUNT_REF, 7);
+    } finally {
+      slot.expo = saved;
+      mocks.requireOptional.mockReset().mockReturnValue(null);
+    }
+  });
 });
