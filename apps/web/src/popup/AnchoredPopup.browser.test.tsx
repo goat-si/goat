@@ -46,17 +46,25 @@ for (const theme of ["light", "dark"]) {
       await act(async () => host.querySelector<HTMLButtonElement>("[data-new-bot-more]")!.click());
       const trigger = host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!;
       const dialog = host.querySelector<HTMLElement>("[data-new-bot] [role=dialog]")!;
+      const body = dialog.querySelector<HTMLElement>("[data-new-bot-body]")!;
       const footer = dialog.lastElementChild!;
       for (const height of [672, 720]) {
         await page.viewport(1024, height);
+        expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
         const rect = footer.getBoundingClientRect();
+        body.scrollTop = body.scrollHeight;
+        expect(footer.getBoundingClientRect().top).toBe(rect.top);
+        expect(trigger.getBoundingClientRect().bottom).toBeLessThanOrEqual(rect.top);
+        body.scrollTop = 0;
         expect(rect.bottom).toBeLessThanOrEqual(dialog.getBoundingClientRect().bottom);
+        expect(footer.querySelectorAll("[role=button]")).toHaveLength(2);
         for (const action of footer.querySelectorAll("[role=button]")) {
           const box = action.getBoundingClientRect();
           expect(action.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))).toBe(true);
         }
       }
-      dialog.scrollTop = dialog.scrollHeight;
+      await page.screenshot({ element: host.querySelector<HTMLElement>("[data-new-bot]")!, path: `../../../../.vitest/new-bot-actions-${theme}.png` });
+      body.scrollTop = body.scrollHeight;
       await act(async () => trigger.click());
       const popup = document.querySelector<HTMLElement>("[data-model-chip-popup]")!;
       const panel = popup.querySelector<HTMLElement>("[data-model-panel]")!;
@@ -65,7 +73,7 @@ for (const theme of ["light", "dark"]) {
       for (const [width, height] of [[1024, 720], [900, 700], [380, 320]] as const) {
         await page.viewport(width, height);
         await expect.poll(() => [window.innerWidth, window.innerHeight]).toEqual([width, height]);
-        dialog.scrollTop = dialog.scrollHeight;
+        body.scrollTop = body.scrollHeight;
         await expect.poll(() => panel.getBoundingClientRect().bottom - trigger.getBoundingClientRect().top).toBe(-6);
         await expect.poll(() => panel.getBoundingClientRect().right).toBeLessThanOrEqual(width - 8);
         const { top, bottom, left, right } = panel.getBoundingClientRect();

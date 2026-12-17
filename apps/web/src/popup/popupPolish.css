@@ -92,6 +92,17 @@ html.dark[data-high-contrast="true"] {
   }
 }
 
+/* Only visible surfaces exclude titlebar dragging. The shared portal spans the whole window. */
+[data-goat2-popup],
+[data-rail-more-popover],
+[data-v1] :is([data-slot$="-popup"], [data-slot="menu-sub-content"], [role="menu"]),
+.goat2-modal-dialog,
+[data-new-bot] [role="dialog"],
+[data-memory-forget-dialog] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 /* Harmonize AnchoredPopup-hosted GOAT 2 surfaces (ModelPicker, EffortLayer, ContextUsageRing) via scoped tokens
    so inline styles pick up the crisp elevated carbon surface and optical shadow without fighting specificity. */
 [data-goat2-popup] {

@@ -89,6 +89,8 @@ export function MemoryForgetDialog({
         style={{
           width: "100%",
           maxWidth: 460,
+          maxHeight: "100%",
+          boxSizing: "border-box",
           backgroundColor: "var(--goat2-surface, #FFFFFF)",
           border: "1px solid var(--goat2-border, #ECECEC)",
           borderRadius: 12,
@@ -108,109 +110,111 @@ export function MemoryForgetDialog({
           </h2>
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: 8,
-          }}
-        >
+        <div style={{ display: "grid", gap: 14, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
           <div
             style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 8,
-              padding: "8px 10px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
             }}
           >
-            <code
+            <div
               style={{
-                ...text(12, INK, 500),
-                fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                overflowWrap: "anywhere",
-              }}
-            >
-              {target.path}
-            </code>
-          </div>
-          {target.kind === "sentence" ? (
-            <blockquote
-              style={{
-                margin: 0,
-                padding: "10px 12px",
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
                 borderRadius: 8,
-                backgroundColor: "var(--goat2-surface-subtle)",
-                border: "1px solid var(--goat2-border)",
-                ...text(12, MUTED),
-                lineHeight: 1.55,
-                maxWidth: "65ch",
-                overflowWrap: "anywhere",
+                padding: "8px 10px",
               }}
             >
-              “{target.sentence}”
-            </blockquote>
+              <code
+                style={{
+                  ...text(12, INK, 500),
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {target.path}
+              </code>
+            </div>
+            {target.kind === "sentence" ? (
+              <blockquote
+                style={{
+                  margin: 0,
+                  padding: "10px 12px",
+                  borderRadius: 8,
+                  backgroundColor: "var(--goat2-surface-subtle)",
+                  border: "1px solid var(--goat2-border)",
+                  ...text(12, MUTED),
+                  lineHeight: 1.55,
+                  maxWidth: "65ch",
+                  overflowWrap: "anywhere",
+                }}
+              >
+                “{target.sentence}”
+              </blockquote>
+            ) : null}
+          </div>
+
+          <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
+            {isFile
+              ? webT("settings.memory.forget.fileBody")
+              : webT("settings.memory.forget.lineBody")}
+          </p>
+
+          {purgeScope ? (
+            <div
+              data-memory-forget-scope=""
+              style={{
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: 8,
+                padding: "8px 10px",
+                ...text(12, INK, 500),
+                lineHeight: 1.5,
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {webT("settings.memory.forget.scopeSummary", {
+                files: purgeScope.fileCount,
+                versions: purgeScope.historyVersionCount,
+                synced: purgeScope.syncedDeviceCount,
+                total: purgeScope.totalDeviceCount,
+              })}
+            </div>
+          ) : null}
+
+          {showGitWarning ? (
+            <div
+              role="status"
+              data-memory-forget-git-warning=""
+              style={{
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                border: "1px solid var(--goat2-status-warn, #C27A0E)",
+                borderRadius: 8,
+                padding: "9px 11px",
+                display: "flex",
+                alignItems: "flex-start",
+                gap: 8,
+                color: "var(--goat2-status-warn, #C27A0E)",
+              }}
+            >
+              <AlertTriangleIcon size={15} style={{ marginTop: 1 }} />
+              <span style={{ ...text(12, "var(--goat2-status-warn, #C27A0E)", 500), lineHeight: 1.5 }}>
+                {webT("settings.memory.forget.gitWarning")}
+              </span>
+            </div>
+          ) : null}
+
+          <p style={{ ...text(12, MUTED), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
+            {webT("settings.memory.forget.alwaysWorks")}
+          </p>
+
+          {error ? (
+            <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+              <HostErrorText message={error} />
+            </div>
           ) : null}
         </div>
-
-        <p style={{ ...text(13, INK), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
-          {isFile
-            ? webT("settings.memory.forget.fileBody")
-            : webT("settings.memory.forget.lineBody")}
-        </p>
-
-        {purgeScope ? (
-          <div
-            data-memory-forget-scope=""
-            style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 8,
-              padding: "8px 10px",
-              ...text(12, INK, 500),
-              lineHeight: 1.5,
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {webT("settings.memory.forget.scopeSummary", {
-              files: purgeScope.fileCount,
-              versions: purgeScope.historyVersionCount,
-              synced: purgeScope.syncedDeviceCount,
-              total: purgeScope.totalDeviceCount,
-            })}
-          </div>
-        ) : null}
-
-        {showGitWarning ? (
-          <div
-            role="status"
-            data-memory-forget-git-warning=""
-            style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              border: "1px solid var(--goat2-status-warn, #C27A0E)",
-              borderRadius: 8,
-              padding: "9px 11px",
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 8,
-              color: "var(--goat2-status-warn, #C27A0E)",
-            }}
-          >
-            <AlertTriangleIcon size={15} style={{ marginTop: 1 }} />
-            <span style={{ ...text(12, "var(--goat2-status-warn, #C27A0E)", 500), lineHeight: 1.5 }}>
-              {webT("settings.memory.forget.gitWarning")}
-            </span>
-          </div>
-        ) : null}
-
-        <p style={{ ...text(12, MUTED), lineHeight: 1.55, maxWidth: "65ch", margin: 0 }}>
-          {webT("settings.memory.forget.alwaysWorks")}
-        </p>
-
-        {error ? (
-          <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
-            <HostErrorText message={error} />
-          </div>
-        ) : null}
 
         <div
           style={{

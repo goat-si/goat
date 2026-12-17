@@ -98,69 +98,71 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
   return (
     <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") { if (document.querySelector("[data-model-chip-popup]")) return; dismissDialog(); } }}>
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) dismissDialog(); } }}>
-        <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "auto", width: 640 }}>
+        <div role="dialog" aria-modal="true" aria-label={t("nav.newBot")} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 16, boxShadow: "var(--goat2-shadow-dialog, #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px)", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, maxHeight: "calc(100vh - 32px)", maxWidth: "calc(100vw - 32px)", overflow: "hidden", width: 640 }}>
           <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", paddingBottom: 4, paddingInline: 24, paddingTop: 20 }}>
             <div style={{ color: INK, fontFamily: FONT, fontSize: 16, fontWeight: 600, lineHeight: "20px" }}>{t("nav.newBot")}</div>
             <div {...btn(t("settings.memory.prompt.close"), dismissDialog)} style={{ alignItems: "center", borderRadius: 8, cursor: "pointer", display: "flex", height: 28, justifyContent: "center", width: 28 }}>
               <span aria-hidden="true" style={{ color: "var(--goat2-faint, #8A8A90)", fontFamily: FONT, fontSize: 18, lineHeight: "22px" }}>×</span>
             </div>
           </div>
-          <div style={{ alignItems: "center", display: "flex", gap: 20, paddingBlock: 14, paddingInline: 24 }}>
-            <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
-              <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" alwaysAnimate />
-            </div>
-            <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
-              <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>
-              <div style={{ ...box, height: 40 }}>
-                <input id={ids + "name"} autoFocus aria-label={t("settings.skillsMcp.dialog.nameLabel")} value={name} placeholder={t("newBot.namePlaceholder")} onChange={(e) => { setName(e.target.value); setError(null); }} style={input} />
+          <div data-new-bot-body="" style={{ minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
+            <div style={{ alignItems: "center", display: "flex", gap: 20, paddingBlock: 14, paddingInline: 24 }}>
+              <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", borderRadius: 16, display: "flex", flexShrink: 0, height: 84, justifyContent: "center", width: 84 }}>
+                <V1BotFaceAt shape={face.shape} color={face.color} imageUrl={face.imageUrl} imageCrop={face.imageCrop} main={false} size={64} place="header" state="idle" alwaysAnimate />
+              </div>
+              <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6, minWidth: 0 }}>
+                <label htmlFor={ids + "name"} style={label}>{t("settings.skillsMcp.dialog.nameLabel")}</label>
+                <div style={{ ...box, height: 40 }}>
+                  <input id={ids + "name"} autoFocus aria-label={t("settings.skillsMcp.dialog.nameLabel")} value={name} placeholder={t("newBot.namePlaceholder")} onChange={(e) => { setName(e.target.value); setError(null); }} style={input} />
+                </div>
               </div>
             </div>
-          </div>
-          <div style={{ paddingBottom: 14, paddingInline: 24 }}>
-            <BotFacePicker
-              face={face}
-              isMain={false}
-              botName={name}
-              disabled={busy}
-              onChange={(next) => setFace({ ...next, goat: false })}
-              onOpenMediaSettings={() => {
-                savePreservedMediaSetupDraft({
-                  name,
-                  purpose,
-                  face,
-                  modelSelection: pickedSelection,
-                });
-                onClose();
-                openMediaStudio();
-              }}
-            />
-          </div>
-          <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12, paddingInline: 24 }}>
-            <button type="button" data-new-bot-more="" aria-expanded={moreOpen} aria-controls={ids + "more"} onClick={() => setMoreOpen((o) => !o)}
-              style={{ all: "unset", alignItems: "center", boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 8, minHeight: 28, width: "100%" }}>
-              <Chevron open={moreOpen} />
-              <span style={{ color: INK, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "16px" }}>{t("newBot.moreOptions")}</span>
-              <span style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", marginLeft: "auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {(purpose.trim() ? purpose.trim() + " · " : "") + modelName}
-              </span>
-            </button>
-            {moreOpen ? (
-              <div id={ids + "more"} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <label htmlFor={ids + "purpose"} style={label}>{t("newBot.purpose")}</label>
-                  <div style={{ ...box, height: 60 }}>
-                    <textarea id={ids + "purpose"} aria-label={t("newBot.purpose")} rows={2} value={purpose} placeholder={t("newBot.purposePlaceholder")} onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />
+            <div style={{ paddingBottom: 14, paddingInline: 24 }}>
+              <BotFacePicker
+                face={face}
+                isMain={false}
+                botName={name}
+                disabled={busy}
+                onChange={(next) => setFace({ ...next, goat: false })}
+                onOpenMediaSettings={() => {
+                  savePreservedMediaSetupDraft({
+                    name,
+                    purpose,
+                    face,
+                    modelSelection: pickedSelection,
+                  });
+                  onClose();
+                  openMediaStudio();
+                }}
+              />
+            </div>
+            <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12, paddingInline: 24 }}>
+              <button type="button" data-new-bot-more="" aria-expanded={moreOpen} aria-controls={ids + "more"} onClick={() => setMoreOpen((o) => !o)}
+                style={{ all: "unset", alignItems: "center", boxSizing: "border-box", cursor: "pointer", display: "flex", gap: 8, minHeight: 28, width: "100%" }}>
+                <Chevron open={moreOpen} />
+                <span style={{ color: INK, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "16px" }}>{t("newBot.moreOptions")}</span>
+                <span style={{ color: MUTED, fontFamily: FONT, fontSize: 12, lineHeight: "16px", marginLeft: "auto", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {(purpose.trim() ? purpose.trim() + " · " : "") + modelName}
+                </span>
+              </button>
+              {moreOpen ? (
+                <div id={ids + "more"} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <label htmlFor={ids + "purpose"} style={label}>{t("newBot.purpose")}</label>
+                    <div style={{ ...box, height: 60 }}>
+                      <textarea id={ids + "purpose"} aria-label={t("newBot.purpose")} rows={2} value={purpose} placeholder={t("newBot.purposePlaceholder")} onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
+                    <div style={label}>{t("welcome.providers.modelLabel")}</div>
+                    <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} />
                   </div>
                 </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, minWidth: 0 }}>
-                  <div style={label}>{t("welcome.providers.modelLabel")}</div>
-                  <ModelChip variant="field" selection={selection} onChange={(next) => { setPickedSelection(next); setError(null); }} label={name.trim() || t("nav.newBot")} locked={null} />
-                </div>
-              </div>
-            ) : null}
+              ) : null}
+            </div>
           </div>
-          <div style={{ borderTop: "1px solid " + BORDER, display: "flex", gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
-            {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto" }}>{error}</div> : null}
+          <div style={{ borderTop: "1px solid " + BORDER, display: "flex", flexShrink: 0, gap: 8, justifyContent: "end", paddingBlock: 16, paddingInline: 24 }}>
+            {error ? <div role="alert" style={{ alignSelf: "center", color: MUTED, fontFamily: FONT, fontSize: 13, marginRight: "auto", maxHeight: "20dvh", overflowY: "auto", overflowWrap: "anywhere" }}>{error}</div> : null}
             <TextButton el={btn(t("welcome.bot.cancel"), dismissDialog)}>{t("welcome.bot.cancel")}</TextButton>
             <TextButton primary el={{ ...btn(t("newBot.create"), () => void create()), "aria-busy": busy }}>{busy ? t("newBot.creating") : t("newBot.create")}</TextButton>
           </div>

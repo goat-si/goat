@@ -79,7 +79,7 @@ export function BoardHandoffDetail({ client, boardId, memberId, onClose }: { rea
           if (composing(event)) { if (event.key === "Escape") event.stopPropagation(); return; }
           if (event.key === "Escape") { event.stopPropagation(); onClose(); }
         }}
-        style={{ background: "var(--surface-popover)", border: "1px solid var(--border-subtle)", color: "var(--fg-primary)", display: "flex", flexDirection: "column", fontSize: 13, gap: 12, padding: 16 }}>
+        style={{ background: "var(--surface-popover)", border: "1px solid var(--border-subtle)", color: "var(--fg-primary)", display: "flex", flexDirection: "column", fontSize: 13, gap: 12, maxHeight: "calc(100dvh - 2rem)", padding: 16 }}>
         <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
           <DialogTitle style={{ flex: "1 1 0%", fontSize: 14, fontWeight: 600, margin: 0 }}>{t("board.handoff")}</DialogTitle>
           <button type="button" className="goat2-btn goat2-btn--icon" onClick={onClose} aria-label={t("board.close")}><XIcon size={16} aria-hidden="true" /></button>
@@ -92,12 +92,12 @@ export function BoardHandoffDetail({ client, boardId, memberId, onClose }: { rea
           </div>
         ) : null}
         {state.status === "ready" ? (
-          <>
+          <div style={{ display: "grid", gap: 12, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}>
             {state.member ? <p style={{ ...LABEL, fontVariantNumeric: "tabular-nums" }}>{t("board.handoffFrom", { seq: state.member.joinedAtSeq })}</p> : null}
             {instruction ? <section style={SECTION} data-board-handoff-instruction={instruction.seq}><h4 style={LABEL}>{t("board.kind.instruction")}</h4>{body(instruction)}</section> : null}
             {report ? <section style={SECTION} data-board-handoff-report={report.seq}><h4 style={LABEL}>{t("board.latestReport")}</h4>{body(report)}</section> : null}
             {!instruction && !report ? <p style={{ ...TEXT, color: "var(--fg-muted)" }}>{t("board.noHandoff")}</p> : null}
-          </>
+          </div>
         ) : null}
       </DialogPopup>
     </Dialog>
