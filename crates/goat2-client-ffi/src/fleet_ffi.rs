@@ -231,7 +231,10 @@ impl FleetProjectorHandle {
         };
         if frame.entries.len() > MAX_TRACKED_FLEET_MACHINES
             || (!frame.summary
-                && state.projector.machine_count().saturating_add(frame.entries.len())
+                && state
+                    .projector
+                    .machine_count()
+                    .saturating_add(frame.entries.len())
                     > MAX_TRACKED_FLEET_MACHINES)
         {
             *state = FleetState::default();
