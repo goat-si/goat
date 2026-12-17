@@ -369,10 +369,15 @@ async fn check_owner_privacy_refusal(code: &str) {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("driver.jsonl");
     let extra = r#"
-        if name == "type_text" and args.get("text") == "refuse":
-            send({"jsonrpc": "2.0", "id": req_id, "result": {
-                "isError": True, "structuredContent": {"code": "REFUSAL", "message": "raw detail"}
-            }})
+        if name == "type_text" and args.get("text") in ("refuse", "effect", "status", "confirmed", "lock"):
+            replies = {
+                "refuse": {"isError": True, "structuredContent": {"code": "REFUSAL", "message": "raw detail"}},
+                "effect": {"structuredContent": {"effect": "refused", "code": "REFUSAL"}},
+                "status": {"isError": False, "structuredContent": {"status": "refused", "refusal": {"code": "REFUSAL"}}},
+                "confirmed": {"structuredContent": {"effect": "confirmed", "status": "refused"}},
+                "lock": {"structuredContent": {"effect": "refused", "code": "screen_locked", "refusal": {"code": "REFUSAL"}}},
+            }
+            send({"jsonrpc": "2.0", "id": req_id, "result": replies[args["text"]]})
             handled = True
 "#.replace("REFUSAL", code);
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
@@ -415,17 +420,32 @@ async fn check_owner_privacy_refusal(code: &str) {
     let text = |value| LiveViewInputEvent::Text {
         text: LiveViewInputText::new(value).unwrap(),
     };
-    let err = hub.send_input(77, &tid, text("refuse")).await.unwrap_err();
-    assert_eq!(err.code, "private");
-    assert!(!err.message.contains("raw detail"));
-    assert!(engine.live_control_state.holds_lease(77, &tid, 42, 7), "{code}");
-    assert!(!revoked.load(Ordering::SeqCst));
-    let blocked = engine.call(bound_ctx(), AppMethod::TypeText, json!({"text": "agent"})).await.unwrap_err();
+    for shape in ["refuse", "effect", "status"] {
+        let err = hub
+            .send_input(77, &tid, text(shape))
+            .await
+            .expect_err(shape);
+        assert_eq!(err.code, "private", "{shape}");
+        assert!(!err.message.contains("raw detail"));
+        assert!(engine.live_control_state.holds_lease(77, &tid, 42, 7), "{code}");
+        assert!(!revoked.load(Ordering::SeqCst));
+    }
+    let blocked = engine
+        .call(bound_ctx(), AppMethod::TypeText, json!({"text": "agent"}))
+        .await
+        .unwrap_err();
     assert_eq!(blocked.code(), "user_in_control");
     assert!(blocked.nothing_sent());
     engine.set_helper_secure_input_active(false);
     engine.update_live_target_title(&tid, 42, 7, "Draft");
-    hub.send_input(77, &tid, text("resume")).await.expect("same lease");
+    hub.send_input(77, &tid, text("confirmed"))
+        .await
+        .expect("same lease, explicit effect wins over status");
+
+    let locked = hub.send_input(77, &tid, text("lock")).await.unwrap_err();
+    assert_eq!(locked.code, "paused");
+    assert!(revoked.load(Ordering::SeqCst));
+    assert!(!engine.live_control_state.has_thread_lease(&tid));
 }
 
 #[cfg(unix)]

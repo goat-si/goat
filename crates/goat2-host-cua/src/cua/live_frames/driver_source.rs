@@ -825,48 +825,6 @@ mod tests {
         .expect("capture backend should shut down once unwatched");
     }
 
-    #[test]
-    fn owner_privacy_frame_classifies_secure_input_as_private() {
-        for code in [
-            "secure_input_active",
-            "private_mode",
-            "password_field_protected",
-        ] {
-            let reply = EnvelopeReply {
-                envelope: json!({"result": {"structuredContent": {"code": code}}}),
-                images: vec![],
-            };
-            assert!(
-                matches!(
-                    classify_driver_reply(&reply),
-                    RawCaptureOutcome::Unavailable(PreviewFrameNoPicture::Private)
-                ),
-                "{code}"
-            );
-        }
-    }
-
-    #[test]
-    fn owner_privacy_diagnostics_do_not_hide_revocations() {
-        for code in [
-            "permission_denied",
-            "outside_manifest",
-            "screen_locked",
-            "unknown",
-        ] {
-            let reply = EnvelopeReply {
-                envelope: json!({"result": {"structuredContent": {
-                    "code": code, "message": "private window"
-                }}}),
-                images: vec![],
-            };
-            assert!(matches!(
-                classify_driver_reply(&reply),
-                RawCaptureOutcome::PrivateAndRevoke
-            ));
-        }
-    }
-
     #[tokio::test]
     async fn driver_frame_source_maps_refusals_and_transport_loss() {
         assert_eq!(

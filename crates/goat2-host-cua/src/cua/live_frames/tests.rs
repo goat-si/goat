@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use super::driver_source::{RawCaptureOutcome, classify_driver_reply};
 use super::fake_source::FAKE_JPEG_A;
+use crate::cua::driver::EnvelopeReply;
+use serde_json::json;
 use super::*;
 
 fn valid_jpeg_b64() -> String {
@@ -1537,6 +1540,72 @@ async fn emit_private(
     tokio::time::timeout(Duration::from_secs(2), changed)
         .await
         .expect("helper privacy fence");
+}
+
+#[test]
+fn owner_privacy_frame_classifies_secure_input_as_private() {
+    for code in [
+        "secure_input_active",
+        "private_mode",
+        "password_field_protected",
+    ] {
+        let reply = EnvelopeReply {
+            envelope: json!({"result": {"structuredContent": {"code": code}}}),
+            images: vec![],
+        };
+        assert!(
+            matches!(
+                classify_driver_reply(&reply),
+                RawCaptureOutcome::Unavailable(PreviewFrameNoPicture::Private)
+            ),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn owner_privacy_nested_frame_refusal_preserves_only_unambiguous_privacy() {
+    for code in ["secure_input_active", "private_mode"] {
+        let mut reply = EnvelopeReply {
+            envelope: json!({"result": {"structuredContent": {
+                "effect": "refused", "refusal": {"code": code}
+            }}}),
+            images: vec![],
+        };
+        assert!(
+            matches!(
+                classify_driver_reply(&reply),
+                RawCaptureOutcome::Unavailable(PreviewFrameNoPicture::Private)
+            ),
+            "{code}"
+        );
+        reply.envelope["result"]["structuredContent"]["code"] = json!("permission_denied");
+        assert!(matches!(
+            classify_driver_reply(&reply),
+            RawCaptureOutcome::PrivateAndRevoke
+        ));
+    }
+}
+
+#[test]
+fn owner_privacy_diagnostics_do_not_hide_revocations() {
+    for code in [
+        "permission_denied",
+        "outside_manifest",
+        "screen_locked",
+        "unknown",
+    ] {
+        let reply = EnvelopeReply {
+            envelope: json!({"result": {"structuredContent": {
+                "code": code, "message": "private window"
+            }}}),
+            images: vec![],
+        };
+        assert!(matches!(
+            classify_driver_reply(&reply),
+            RawCaptureOutcome::PrivateAndRevoke
+        ));
+    }
 }
 
 #[tokio::test]
