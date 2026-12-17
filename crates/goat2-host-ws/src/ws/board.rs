@@ -708,25 +708,27 @@ async fn watch_board(
     if !answered {
         return;
     }
+    // Receipts taken before a catch-up and sent only after it succeeds: each one's event was
+    // committed before the receipt, so the catch-up has sent it first. Receipts committed during the
+    // catch-up wait in the channel for the next round (their nudge starts it).
+    let mut held: Vec<BoardDeliveryReceipt> = Vec::new();
     loop {
         if retired(&tx) {
             return;
         }
+        if !take_receipts(&tx, &board_id, &mut receipts, &mut held) {
+            return;
+        }
         let changed = match catch_up(&service, &tx, &board_id, &mut cursor).await {
             Step::Ended => return,
-            step => {
-                // After the events: a receipt's event was committed before it, so it is sent first.
-                if !send_receipts(&tx, &board_id, &mut receipts) {
-                    return;
-                }
-                match step {
-                    Step::Retry => tokio::select! {
-                        changed = nudges.changed() => changed,
-                        () = tokio::time::sleep(BOARD_TICK) => Ok(()),
-                    },
-                    _ => nudges.changed().await,
-                }
+            Step::Idle => {
+                send_receipts(&tx, &board_id, held.drain(..));
+                nudges.changed().await
             }
+            Step::Retry => tokio::select! {
+                changed = nudges.changed() => changed,
+                () = tokio::time::sleep(BOARD_TICK) => Ok(()),
+            },
         };
         if changed.is_err() {
             return;
@@ -734,27 +736,22 @@ async fn watch_board(
     }
 }
 
-/// Sends the receipts committed since the last call; false when the subscription fell too far behind
-/// to know which (it then ends with a `resync`, and the client reads the board again).
-fn send_receipts(
+/// Moves the receipts committed so far into `held` (at most [RECEIPT_BACKLOG]); false when the
+/// subscription fell too far behind to know which (it then ends with a `resync`, and the client reads
+/// the board again).
+fn take_receipts(
     tx: &Tx,
     board_id: &BoardId,
     receipts: &mut broadcast::Receiver<BoardDeliveryReceipt>,
+    held: &mut Vec<BoardDeliveryReceipt>,
 ) -> bool {
     loop {
         match receipts.try_recv() {
-            Ok(receipt) => update(
-                tx,
-                board_id,
-                BoardUpdate::Receipt {
-                    board_id: board_id.clone(),
-                    receipt,
-                },
-            ),
+            Ok(receipt) if held.len() < RECEIPT_BACKLOG => held.push(receipt),
             Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed) => {
                 return true;
             }
-            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+            Ok(_) | Err(broadcast::error::TryRecvError::Lagged(_)) => {
                 resync(
                     tx,
                     board_id,
@@ -766,6 +763,23 @@ fn send_receipts(
                 return false;
             }
         }
+    }
+}
+
+fn send_receipts(
+    tx: &Tx,
+    board_id: &BoardId,
+    receipts: impl Iterator<Item = BoardDeliveryReceipt>,
+) {
+    for receipt in receipts {
+        update(
+            tx,
+            board_id,
+            BoardUpdate::Receipt {
+                board_id: board_id.clone(),
+                receipt,
+            },
+        );
     }
 }
 

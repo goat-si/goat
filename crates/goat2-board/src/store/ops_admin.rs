@@ -326,7 +326,6 @@ impl BoardHandle {
                 };
                 self.commit(RecordBody::Receipt {
                     receipt: receipt.clone(),
-                    person: false,
                 })?;
                 Ok(receipt)
             }
@@ -421,9 +420,8 @@ impl BoardHandle {
             state: goat2_contracts::BoardDeliveryState::Resolved,
             updated_at,
         };
-        self.commit(RecordBody::Receipt {
+        self.commit(RecordBody::PersonResolved {
             receipt: receipt.clone(),
-            person: true,
         })?;
         Ok(BoardAckResult { receipt })
     }

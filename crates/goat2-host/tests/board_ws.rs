@@ -872,3 +872,61 @@ async fn the_person_resolves_a_needs_you_item_and_watchers_and_reloads_see_it() 
     assert_eq!(receipts[0]["eventId"], blocked.event_id.as_str(), "{read}");
     assert_eq!(receipts[0]["state"], "resolved", "{read}");
 }
+
+#[tokio::test]
+async fn a_watcher_always_gets_the_event_before_its_receipt() {
+    let h = harness().await;
+    let owner = thread(&h, "owner").await;
+    let board = BoardId::for_owner(&owner);
+    create_board(&h, &owner).await;
+    let mut watcher = connect(&h).await;
+    let mut watched = Vec::new();
+    let sub = ask(
+        &mut watcher,
+        &mut watched,
+        json!({"type": "subscribe_board", "reqId": "sub", "boardId": board}),
+    )
+    .await;
+    assert_eq!(sub["ok"], true, "{sub}");
+    let service = h.host.board().service();
+    let mut last = String::new();
+    // Each post is resolved right away, so a receipt often lands while the watcher is mid catch-up.
+    for i in 0..20 {
+        let event = service
+            .post(
+                &BoardCaller::personal_thread(owner.clone()),
+                blocked_input(&board, "blocked", &format!("b{i}")),
+            )
+            .await
+            .unwrap()
+            .event;
+        let input = serde_json::from_value(json!({
+            "boardId": board, "eventId": event.event_id, "state": "resolved"
+        }))
+        .unwrap();
+        service.ack(&BoardCaller::Person, input).await.unwrap();
+        last = event.event_id.as_str().to_owned();
+    }
+    until(&mut watcher, &mut watched, "the last receipt", |f| {
+        is_update(f, "receipt") && f["update"]["receipt"]["eventId"] == last.as_str()
+    })
+    .await;
+    let mut sent = std::collections::HashSet::new();
+    for frame in &watched {
+        if is_update(frame, "event") {
+            sent.insert(
+                frame["update"]["event"]["eventId"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        if is_update(frame, "receipt") {
+            let id = frame["update"]["receipt"]["eventId"].as_str().unwrap();
+            assert!(
+                sent.contains(id),
+                "receipt for {id} came before its event: {watched:?}"
+            );
+        }
+    }
+}

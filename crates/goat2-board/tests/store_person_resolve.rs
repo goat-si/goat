@@ -4,7 +4,10 @@
 mod common;
 
 use common::*;
-use goat2_board::{AuthenticatedPrincipal as Caller, BoardError, store::BoardStore};
+use goat2_board::{
+    AuthenticatedPrincipal as Caller, BoardError,
+    store::{BoardStore, snapshot},
+};
 use goat2_contracts::*;
 
 fn owner_member(f: &Fixture) -> BoardMemberId {
@@ -49,6 +52,7 @@ fn resolved_ids(read: &BoardReadResult) -> Vec<BoardEventId> {
 fn person_resolves_a_departed_members_blocked_item_and_it_survives_restart_and_snapshot() {
     let mut f = fixture();
     let (worker, _) = f.child("thr_worker");
+    f.post(&worker, "warming up", "p0").unwrap();
     let blocked = f
         .post_input(
             &worker,
@@ -67,6 +71,9 @@ fn person_resolves_a_departed_members_blocked_item_and_it_survives_restart_and_s
             },
         )
         .unwrap();
+    f.store.flush().unwrap();
+    let board_dir = f.dir.path().join("thr_owner/board");
+    let before: serde_json::Value = snapshot::read(&board_dir.join("state.json")).unwrap();
 
     let receipt = resolve(&f, &blocked.event_id).unwrap().receipt;
     assert_eq!(receipt.member_id, owner_member(&f));
@@ -75,15 +82,34 @@ fn person_resolves_a_departed_members_blocked_item_and_it_survives_restart_and_s
         resolved_ids(&f.read_all(&Caller::Person)),
         std::slice::from_ref(&blocked.event_id)
     );
+    // Its own record kind: a store that predates it refuses the record instead of replaying it as a
+    // member's delivery receipt.
+    let journal = std::fs::read_to_string(board_dir.join("board.jsonl")).unwrap();
+    let last: serde_json::Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(last["kind"], "person_resolved", "{last}");
+    assert!(
+        !journal.contains("\"kind\":\"receipt\""),
+        "no delivery receipt was written"
+    );
 
-    // Journal tail replay.
+    // Journal tail replay: the snapshot from before the resolve, then the journal.
     f.reopen();
+    snapshot::write(&board_dir.join("state.json"), &before).unwrap();
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),
         std::slice::from_ref(&blocked.event_id)
     );
-    // Snapshot replay (compaction writes a snapshot; the event is kept).
-    f.store.compact(&f.board, 100).unwrap();
+    // Snapshot replay: compaction drops the oldest events and rewrites the journal with events only,
+    // so after a reopen the resolution comes from the snapshot.
+    f.store.compact(&f.board, 3).unwrap();
+    assert_eq!(
+        f.store
+            .summary(&f.board)
+            .unwrap()
+            .unwrap()
+            .retained_from_seq,
+        blocked.seq
+    );
     f.reopen();
     assert_eq!(
         resolved_ids(&f.read_all(&Caller::Person)),

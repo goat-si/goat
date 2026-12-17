@@ -82,3 +82,41 @@ describe("BoardStore resolve", () => {
     legacy.stop();
   });
 });
+
+describe("BoardStore reconnect", () => {
+  it("re-reads every unresolved item by seq after a reconnect and drops what was resolved meanwhile", async () => {
+    let connection = "open"; let connectionCb = () => {};
+    const many = Array.from({ length: 250 }, (_, i) => event(i + 1, "live", "ask"));
+    const reads: unknown[] = [];
+    const source = {
+      getSnapshot: () => ({ connection }),
+      subscribeConnection: (cb: () => void) => { connectionCb = cb; return () => {}; },
+      watchHostStatus: (cb: (status: { boardWsV2: boolean; boardResolve: boolean }) => void) => { cb({ boardWsV2: true, boardResolve: true }); return () => {}; },
+      subscribeBoard: () => ({ answer: Promise.resolve({ reqId: "r", ok: true, value: { boardSubscription: { boardId, afterSeq: 250, summary: { ...summary, highWater: 250 } } } }), close: () => {} }),
+      boardAction: async (a: BoardWsAction) => {
+        if (a.action === "read") {
+          reads.push(a.input);
+          if (a.input.seqs) {
+            const resolvedReceipts = a.input.seqs.filter(seq => seq === 1 || seq === 240).map(seq => ({ eventId: "e" + seq, memberId: "owner", state: "resolved", updatedAt: "2026-12-18T00:00:00Z" }));
+            return ok("read", { boardId, epoch, events: many.filter(e => a.input.seqs!.includes(e.seq)), highWater: 250, retainedFromSeq: 1, nextAfterSeq: 250, more: false, resolvedReceipts });
+          }
+          return ok("read", { boardId, epoch, events: a.input.afterSeq ? [] : many, highWater: 250, retainedFromSeq: 1, nextAfterSeq: 250, more: false });
+        }
+        if (a.action === "members") return ok("members", { boardId, members: [membership("live", true)] });
+        if (a.action === "plan_read") return ok("plan_read", { plan: { boardId, revision: 0, outcomes: [] } });
+        if (a.action === "channel") return ok("channel", { boardId, channelsRevision: 0, channels: [] });
+        return { reqId: "r", ok: false, error: { code: "unavailable", reason: "io", message: "", retryable: false } };
+      },
+    } as unknown as BoardSource;
+    const store = new BoardStore(source, boardId, { releaseGraceMs: 0 });
+    const stop = store.subscribe(() => {});
+    await flush();
+    expect(store.getSnapshot().attentionCount).toBe(250);
+    connection = "closed"; connectionCb(); connection = "open"; connectionCb();
+    await flush();
+    const batches = reads.filter((input): input is { seqs: number[] } => Array.isArray((input as { seqs?: unknown }).seqs));
+    expect(batches.map(input => input.seqs.length)).toEqual([200, 50]);
+    expect(store.getSnapshot().attentionCount).toBe(248);
+    stop();
+  });
+});

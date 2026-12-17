@@ -80,8 +80,13 @@ export interface BoardSnapshot {
 const EMPTY_DRAFT: SteerDraft = { text: "", clientRequestId: null, sending: false, error: null };
 const IDLE_PLAN: PlanEditState = { draft: null, saving: false, conflict: false, error: null };
 const IDLE_RESOLVE: ResolveState = { pending: new Set(), error: null };
-/** Most attention events re-read by seq after a reconnect (BOARD_READ_MAX_LIMIT). */
-const RESOLUTION_RECHECK_MAX = 200;
+/** Attention events re-read by seq per request after a reconnect (BOARD_READ_MAX_LIMIT). */
+const RESOLUTION_RECHECK_BATCH = 200;
+/** A passing failure of that re-read is tried again this many times, this far apart. */
+const RESOLUTION_RECHECK_RETRIES = 2;
+const RESOLUTION_RECHECK_RETRY_MS = 2000;
+/** Refusals that will not pass on a retry (an owning machine without seq reads, or no route to it). */
+const RESOLUTION_RECHECK_FINAL: ReadonlySet<string> = new Set(["remote_outdated", "not_available", "unsupported_peer", "invalid_input"]);
 /** Retained watches end this long after their last subscriber, so the entry and the overview can swap without a resubscribe. */
 export const BOARD_RELEASE_GRACE_MS = 1500;
 /** Consecutive resyncs before the view stops and reports an error instead of looping. */
@@ -359,17 +364,28 @@ export class BoardStore {
 
   /**
    * After a reconnect: an item resolved while this view was away is an older event, so the catch-up pages miss it.
-   * Reading the unresolved attention events again by seq brings their resolved receipts back.
+   * Reading every unresolved attention event again by seq, in batches, brings their resolved receipts back. A lost
+   * place starts over; a passing failure is tried again shortly.
    */
-  private async recheckResolutions(generation: number): Promise<void> {
+  private async recheckResolutions(generation: number, attempt = 0): Promise<void> {
     const view = this.snapshot.view;
     if (!this.v2 || !this.resolvable || view.epoch === null) return;
     const ids = new Set(this.snapshot.attention.flatMap((item) => item.eventIds));
-    const seqs = view.events.filter((event) => ids.has(event.eventId)).map((event) => event.seq).slice(-RESOLUTION_RECHECK_MAX);
-    if (seqs.length === 0) return;
-    const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, epoch: view.epoch, seqs } });
-    if (generation !== this.generation || !read.ok || read.value.result.epoch !== this.snapshot.view.epoch) return;
-    this.emit({ view: applyRead(this.snapshot.view, read.value.result) });
+    const seqs = view.events.filter((event) => ids.has(event.eventId)).map((event) => event.seq);
+    for (let at = 0; at < seqs.length; at += RESOLUTION_RECHECK_BATCH) {
+      const batch = seqs.slice(at, at + RESOLUTION_RECHECK_BATCH);
+      const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, epoch: view.epoch, seqs: batch } });
+      if (generation !== this.generation) return;
+      if (!read.ok) {
+        if (RESYNC_CODES.has(read.failure.code)) return this.resync();
+        if (attempt < RESOLUTION_RECHECK_RETRIES && !RESOLUTION_RECHECK_FINAL.has(read.failure.code)) {
+          setTimeout(() => { if (generation === this.generation) void this.recheckResolutions(generation, attempt + 1); }, RESOLUTION_RECHECK_RETRY_MS);
+        }
+        return;
+      }
+      if (read.value.result.epoch !== this.snapshot.view.epoch) return this.resync();
+      this.emit({ view: applyRead(this.snapshot.view, read.value.result) });
+    }
   }
 
   private failLoad(failure: BoardFailure): void {
@@ -462,6 +478,13 @@ export class BoardStore {
     if (generation !== this.generation || this.snapshot.view.epoch !== view.epoch) return { state: "unavailable" };
     // Only the exact seq counts: the next visible event (after a compacted or pre-join one) is not it.
     const event = read.ok ? read.value.result.events.find((candidate) => candidate.seq === seq && candidate.epoch === view.epoch && candidate.boardId === this.boardId) : undefined;
+    // Keep its resolution (receipts only; the timeline and the resume cursor stay as they are), so revealing an older
+    // resolved event never brings it back as needing the person.
+    if (read.ok) {
+      let receipts = this.snapshot.view.receipts;
+      for (const receipt of read.value.result.resolvedReceipts ?? []) receipts = withReceipt(receipts, receipt);
+      if (receipts !== this.snapshot.view.receipts) this.emit({ view: { ...this.snapshot.view, receipts } });
+    }
     return this.setLookup(seq, event ? { state: "found", event } : { state: "unavailable" });
   }
 

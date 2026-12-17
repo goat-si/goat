@@ -123,6 +123,29 @@ Round 1 answered `PLAN: CHANGES` with four P1s. Each was checked against the cod
   (member and person alike) survive a compaction only in the snapshot. This was already true for member receipts.
   See Open Gaps.
 
+## Code review round 1 (gpt-6.3-astra, high, default tier): 0 P0 / 3 P1, all fixed
+
+- **P1, older builds misread the person record.** A `person: true` flag on `RecordBody::Receipt` would be ignored by
+  an older decoder and replayed as the owner's delivery receipt. **Fixed:** a separate record kind,
+  `RecordBody::PersonResolved`. An older store fails to decode it and opens the board read-only (`CorruptJournal`,
+  no truncation, because the line is valid JSON). That is the same fail-closed path Board v2 channel records use.
+  Hub replication also requires a new mesh capability, `board/resolve`
+  (`crates/goat2-host-core/src/mcp/remote_dispatch/fleet_hub.rs`). Known limit: an older build that opens a
+  snapshot written after a compaction drops `personResolved`. The item asks again there and nothing is
+  misdelivered.
+- **P1, a receipt could overtake its event.** **Fixed:** `watch_board` takes the pending receipts before a
+  catch-up and sends them only after it succeeds. Receipts committed during the catch-up wait for the next round,
+  and a backlog over 256 ends the subscription with a `resync`. The new test
+  `a_watcher_always_gets_the_event_before_its_receipt` in `crates/goat2-host/tests/board_ws.rs` checks this.
+- **P1, reconnect re-check too narrow.** **Fixed:** every unresolved attention event is read again in batches of
+  200. A lost place resyncs, a passing failure retries twice at 2 s, and an owning machine without seq reads stops
+  quietly. Test: `boardState.resolve.test.ts` "re-reads every unresolved item…" (250 items, batches `[200, 50]`).
+- P2s fixed: `lookupSeq` keeps the `resolvedReceipts` it reads. The store test now forces real journal-tail replay
+  (it restores the snapshot from before the resolve) and a real compaction (the retention floor moves to the
+  blocked event's seq), and it checks that the record on disk has kind `person_resolved`.
+- P2s kept open (fix forward, Open Gaps): mobile outcome and channel rows from the projector still count stale
+  items, and a rejoin replaces the former membership row by thread key on mobile.
+
 ## Surfaces touched
 | Layer | Files |
 |---|---|
@@ -185,3 +208,5 @@ All proofs are on branch `goat/d8f31245`. Each check names the commit it ran on.
    `crates/goat2-host-bot` archive tests, and carrying receipts of retained events into the rewritten journal.
 4. P2, fix forward: mobile channel rows other than All and `#main` still take their attention count from the
    projector, which includes stale items.
+5. P2, fix forward: mobile outcome status (`needs_you`) from the projector also counts stale items, and a member
+   that rejoins replaces its former membership row by thread key, so the old member id loses its name on mobile.

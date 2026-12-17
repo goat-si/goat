@@ -62,11 +62,14 @@ pub enum RecordBody {
     /// A delivery moved forward.
     Receipt {
         receipt: BoardDeliveryReceipt,
-        /// The person resolved the event (`board.ack` from the person). Indexed apart from deliveries
-        /// ([crate::state::EventIndex::person_resolved]) so it never adds a recipient, a pending
-        /// delivery or an `untilAnswerTo` target. Absent on every delivery receipt.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        person: bool,
+    },
+    /// The person resolved an event (`board.ack` from the person), shown as the owner membership's
+    /// resolved receipt. Indexed apart from deliveries ([crate::state::EventIndex::person_resolved]) so
+    /// it never adds a recipient, a pending delivery or an `untilAnswerTo` target. Its own kind: a build
+    /// that predates it fails to decode the record and opens the board read-only, never replays it
+    /// as a member's delivery receipt.
+    PersonResolved {
+        receipt: BoardDeliveryReceipt,
     },
     /// A waiter parked.
     WaiterParked {
