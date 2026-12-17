@@ -44,7 +44,9 @@ Baseline `origin/goat2` c4cd423907 (2026-12-17).
 - `useGoat2LiveView.navigate` shares `takeControl`'s queue slot, stale-grant release and lease bookkeeping
   (`acquireControl`), because a navigate can grant the lease.
 - Hub model change: `update_bot` gains optional `expectedPoolOwner` (contract regenerated). Only the phone
-  path consumes it; the core refuses it anywhere else (`execute_6_7.rs`) so it is never accepted and ignored.
+  path consumes it; anywhere else it is refused (`phone_roster::stray_expected_owner`, on the UI socket in
+  `ws/connection.rs` and on the Hub's peer settings arm in `ws_remote/remote_settings.rs`), never accepted
+  and ignored.
 - Secondary (`phone_roster.rs`): `PhoneSession::frame_allowed` admits an `update_bot` naming a machine only
   for an owner phone with read, settings and operate scopes whose frame changes the model alone
   (`model_change` is an exhaustive match, so a new `update_bot` field must be decided there), with the
@@ -56,7 +58,8 @@ Baseline `origin/goat2` c4cd423907 (2026-12-17).
 - Hub (`serve_model`): checks the bound device, its own Ready owner, the roster mapping, the model-only
   shape and the digest before applying, re-checks grant and owner after, and answers with a trimmed profile
   and a receipt.
-- Older Hub: new mesh capability `ui_remote_settings.phone_bot_model/1` and surface `PhoneBotModel`, so the
+- Older Hub: new mesh capability `ui_remote_settings.phone_bot_model/1` and surface `PhoneBotModel`
+  (`goat2-host-peer` `is_phone_bot_model_frame`, gated with `PeerRpcClient::supports`), so the
   secondary answers `remote_outdated` before sending (an older Hub would apply the frame as a plain write
   and reply without a receipt). Phone hello advertises `hub_bot_model` so a client can tell an older secondary.
 - client-runtime `updateGoat2Bot`: with an `expectedPoolOwner` naming another machine it sends only the
