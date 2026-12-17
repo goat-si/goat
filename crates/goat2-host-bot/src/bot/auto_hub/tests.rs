@@ -804,9 +804,11 @@ async fn assert_solo_progress(owner: &Host) {
     let writer = transfer::begin(owner).await.unwrap();
     let mut claims = 0;
     for _ in 0..2 {
-        transfer::claim_timers(owner, &mut || claims += 1)
-            .await
-            .unwrap();
+        transfer::claim_timers(owner, &mut || claims += 1, &mut |reason| {
+            panic!("solo timer claim released: {reason}")
+        })
+        .await
+        .unwrap();
         transfer::tick(owner).await.unwrap();
     }
     drop(writer);
@@ -879,9 +881,11 @@ pub(crate) async fn offline_timers(hosts: &BTreeMap<String, Host>) {
     .unwrap();
     let writer = transfer::begin(owner).await.unwrap();
     let mut claims = 0;
-    transfer::claim_timers(owner, &mut || claims += 1)
-        .await
-        .unwrap();
+    transfer::claim_timers(owner, &mut || claims += 1, &mut |reason| {
+        panic!("unprotected timer claim released: {reason}")
+    })
+    .await
+    .unwrap();
     assert_eq!(claims, 1);
     assert!(
         state(owner)
