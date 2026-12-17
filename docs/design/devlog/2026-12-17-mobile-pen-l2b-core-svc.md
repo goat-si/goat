@@ -57,7 +57,7 @@ Baseline: origin/goat2 9c6d9c4d62 (2026-12-17). Inferred from reading code at th
     retry after 30 s.
   - Tunnel socket: one reader and one writer task; writer sends `ping` every 30 s and acks every 64 KiB received;
     each write bounded by 10 s, a stalled write fails every session with 4408; protocol violations (OPEN/reserved from
-    relay, malformed) end the tunnel 4402; per-session inbox bounded (16 MiB, overflow closes that session 4408).
+    relay, malformed) end the tunnel 4402; per-session inbox bounded (1 MiB until the caller raises it to 16 MiB after confirmation; overflow closes that session 4408).
   - Retire/stale/sleep: `retire()` (network change, resume) stops new sessions, the tunnel ends with its last session.
     `open` refuses a tunnel with no inbound for 45 s or whose wall-minus-monotonic gap since last inbound > 2 s (device
     slept): it retires it and opens a fresh one; existing sessions keep running until they end.
@@ -76,8 +76,8 @@ Baseline: origin/goat2 9c6d9c4d62 (2026-12-17). Inferred from reading code at th
     to 1 s) for dials that need a phone slot.
   - Exchange: `request(target, owner: Option<OwnerTag>, PoolRequest, CancelToken)` -> `PooledResponse` with a
     streaming body; the session returns to the pool when the body hits EOF, and is closed when the body is dropped early.
-    Retry once on a fresh dial: idempotent request on a reused session that failed before any response byte; any
-    request hyper reports as never sent.
+    Retry once on a fresh dial: GET or HEAD on a reused session that failed before any response byte; any
+    request hyper hands back unsent; never after a timeout or cancellation.
   - `fetch_to_sink` / `upload`: Go-equivalent validation (path, header names/values, forbidden headers, timeouts 1..120 s,
     idle-progress timeout, 30 min cap, maxBytes <= 256 MiB, upload <= 128 MiB, upload response <= 8 MiB), atomic temp
     `.pen-fetch-*` + rename, error bodies <= 64 KiB, keepPartial with strong ETag sidecar `<sink>.etag`, appendOn206
@@ -89,7 +89,7 @@ Baseline: origin/goat2 9c6d9c4d62 (2026-12-17). Inferred from reading code at th
 - `svc/media_proxy.rs`: `MediaProxy::start(upstream: Arc<dyn MediaUpstream>, owners, MediaProxyConfig)` on tokio
   `TcpListener 127.0.0.1:0` with hyper `server::conn::http1` (header read timeout 10 s, keep-alive).
   - URL `http://127.0.0.1:<port>/m/<token43>/<route22>/<file>`. Request checks, in order: method GET/HEAD (405 + Allow);
-    path shape (404); token `ct_eq` (403); `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (403, against DNS
+    path shape (404); token `ct_eq` (403); exactly one `Host` header equal to `127.0.0.1:<port>` (403, against DNS
     rebinding); unknown route (404); retired route (410). Range/If-Range forwarded only when <= 256 bytes and Range
     starts `bytes=`; nothing else forwarded.
   - 64 routes LRU with dedup key (owner, gen, phone key, node, node pub, service, path); 2 concurrent streams
@@ -169,6 +169,15 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
     route paths validated like requests; file names sanitized (Go `sanitizeProxyFileName`); `Host` must be exactly one
     header equal to `127.0.0.1:<port>`; tests prove rejected requests cause zero upstream dials, no error or `Debug`
     output contains the token or a route id, and the first body bytes reach the player before the upstream ends.
+
+- 2026-12-17 Astra 6.3 plan review round 2 (FAIL, 1 P1): an owner retired during the handshake could still send the
+  Noise confirmation, which opens the session at the node (CONTRACT.md "Sessions"), before the pool's hand-over check.
+  Amendment: the `PoolDialer` contract requires the dialer to call `DialFence::is_canceled()` synchronously right before
+  it sends the confirmation (and right before the network), as Go's `ownerDialFence` is a `mobile.DialCancellation`
+  checked at confirmation (`session_pool.go:925-933`, `pen/mobile/mobile.go:365-377`). The fence reads the owner's
+  atomic generation and needs no sweep. Test: a staged dialer (connect, verify, confirm) whose retirement is committed
+  after verify and before confirm makes zero confirmation writes, and the pool hands nothing over and keeps nothing idle.
+  The production dialer over `pen/client.rs` is wired in the FFI slice and must honour the same contract.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
