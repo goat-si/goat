@@ -579,11 +579,12 @@ export interface PenServicesReloadRetirement {
 export function retirePenServicesForReload(): PenServicesReloadRetirement {
   const rt = current();
   rt.reloading = true;
-  let durable = true;
   for (const group of PEN_SERVICE_GROUPS) {
     retire(rt, group);
-    if (!flushRetry(rt, group)) durable = false;
+    flushRetry(rt, group);
   }
+  // A later group's write carries an earlier group's failed one, so only what is still owed at the end counts.
+  const durable = PEN_SERVICE_GROUPS.every((group) => rt.groups[group].retry === null);
   emit(rt);
   return {
     durable,

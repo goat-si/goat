@@ -174,3 +174,6 @@ NOT RUN (planned): Swift compile and the iOS simulator (no Xcode on lidge; coord
   other group's successful write, left an owed fatal latch only in memory). Fixed centrally in `writeEntry`: each
   successful write carries and settles every other group's owed latch or clear. Regression tests (setter for another
   group, another group's activation) fail at `3a36f689ff` and pass after.
+- 2026-12-17 Astra 6.3 code review round 3 at `ba367af3ec`: PASS (0 P0 / 0 P1). P2 fixed forward: reload retirement now
+  derives `durable` from the writes still owed after every group retired, since a later group's write can carry an
+  earlier group's failed one (regression test fails at `ba367af3ec`).

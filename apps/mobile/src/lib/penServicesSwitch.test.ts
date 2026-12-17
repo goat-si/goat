@@ -524,6 +524,19 @@ describe("penServicesSwitch", () => {
     expect(retirePenServicesForReload().durable).toBe(true);
   });
 
+  it("reports a reload retirement as durable when a later group's write carried the earlier failures", () => {
+    const h = harness();
+    seed(h.kv, { pairing: RUST, httpMedia: RUST });
+    penServicesLaunch(h.deps);
+    beginPenServiceOperation("pairing");
+    beginPenServiceOperation("httpMedia");
+    // Pairing's clear and its retry fail; httpMedia's clear then lands and carries pairing's.
+    withWriteFailures(h, 2);
+    expect(retirePenServicesForReload().durable).toBe(true);
+    expect(stored(h.kv).groups.pairing).toMatchObject({ pending: false });
+    expect(stored(h.kv).groups.httpMedia).toMatchObject({ pending: false });
+  });
+
   it("applies a configuration change on the next launch only", () => {
     const h = harness();
     penServicesLaunch(h.deps);
