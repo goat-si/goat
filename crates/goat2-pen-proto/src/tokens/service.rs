@@ -1,0 +1,166 @@
+//! Service delivery (`pen/internal/daemon/services.go`) and the non-member identity lines
+//! (`pen/internal/daemon/identityline.go`).
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
+/// Decodes a canonical 32-byte service key, `pen/internal/daemon/services.go:77-86`.
+pub fn decode_key32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 43 {
+        return None;
+    }
+    URL_SAFE_NO_PAD.decode(s).ok()?.try_into().ok()
+}
+
+/// Checks a service invite ID, `pen/internal/daemon/identityline.go:136-142`.
+pub fn valid_invite_id(s: &str) -> bool {
+    s.len() == 16 && URL_SAFE_NO_PAD.decode(s).is_ok_and(|b| b.len() == 12)
+}
+
+/// Checks a lowercase base32 node or mesh ID, `pen/internal/daemon/services.go:482-492`.
+pub fn valid_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c))
+}
+
+/// Checks a service name, `pen/internal/daemon/services.go:59-74`.
+pub fn valid_service_name(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s != "pen"
+        && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// Encodes delivery line one, `pen/internal/daemon/services.go:366-367`.
+pub fn service_challenge_line(nonce: &[u8; 32]) -> String {
+    format!("PENSVC/1 {}\n", URL_SAFE_NO_PAD.encode(nonce))
+}
+
+/// Parses delivery line two, `pen/internal/daemon/services.go:427-437`.
+pub fn parse_answer(line: &[u8]) -> Option<([u8; 32], [u8; 32])> {
+    if line.len() != 88 || line[43] != b' ' || line[87] != b'\n' {
+        return None;
+    }
+    Some((
+        decode_key32(std::str::from_utf8(&line[..43]).ok()?)?,
+        decode_key32(std::str::from_utf8(&line[44..87]).ok()?)?,
+    ))
+}
+
+/// Computes the delivery proof, `pen/internal/daemon/services.go:440-448`.
+pub fn service_mac(key: &[u8], label: &str, parts: &[&[u8]]) -> [u8; 32] {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts keys of any length");
+    mac.update(label.as_bytes());
+    for part in parts {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+/// Encodes delivery line three, `pen/internal/daemon/services.go:396-397`.
+pub fn service_identity_line(identity: &[u8], mac: &[u8; 32]) -> Vec<u8> {
+    let mut line = identity.to_vec();
+    line.push(b' ');
+    line.extend_from_slice(URL_SAFE_NO_PAD.encode(mac).as_bytes());
+    line.push(b'\n');
+    line
+}
+
+/// Renders the pairing caller identity, `pen/internal/daemon/identityline.go:48-61`.
+pub fn pairing_identity_line(
+    mesh: &str,
+    node: &str,
+    invite: &str,
+    noise: &str,
+    sas: &str,
+    service: &str,
+) -> Option<String> {
+    if !valid_id(mesh)
+        || !valid_id(node)
+        || !valid_service_name(service)
+        || !valid_invite_id(invite)
+        || decode_key32(noise).is_none()
+        || decode_key32(sas).is_none()
+    {
+        return None;
+    }
+    Some(format!(
+        r#"{{"v":1,"mesh":"{mesh}","self":"{node}","pairing":{{"invite":"{invite}","noisePub":"{noise}","sas":"{sas}"}},"stream":"{service}"}}"#
+    ))
+}
+
+/// Renders the client caller identity, `pen/internal/daemon/identityline.go:31-45`.
+pub fn client_identity_line(
+    mesh: &str,
+    node: &str,
+    id: &str,
+    noise: &str,
+    service: &str,
+    account_verified: bool,
+) -> Option<String> {
+    let valid_client = if account_verified {
+        id.strip_prefix("web-acct:").is_some_and(|suffix| {
+            suffix.len() == 16
+                && suffix
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+    } else {
+        valid_id(id)
+    };
+    if !valid_id(mesh)
+        || !valid_id(node)
+        || !valid_service_name(service)
+        || !valid_client
+        || decode_key32(noise).is_none()
+    {
+        return None;
+    }
+    let verified = if account_verified {
+        ",\"accountVerified\":true"
+    } else {
+        ""
+    };
+    Some(format!(
+        r#"{{"v":1,"mesh":"{mesh}","self":"{node}","client":{{"id":"{id}","noisePub":"{noise}"{verified}}},"stream":"{service}"}}"#
+    ))
+}
+
+/// The caller fields in a member identity, `pen/internal/daemon/services.go:465-477`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MemberIdentity<'a> {
+    /// Caller's node ID, `pen/internal/daemon/services.go:466`.
+    pub node_id: &'a str,
+    /// Caller's signing key, `pen/internal/daemon/services.go:471`.
+    pub sign_pub: &'a str,
+    /// Caller's Noise key, `pen/internal/daemon/services.go:471`.
+    pub noise_pub: &'a str,
+    /// Caller's node name, `pen/internal/daemon/services.go:476`.
+    pub name: &'a str,
+}
+
+/// Renders the member identity, `pen/internal/daemon/services.go:464-479`.
+pub fn member_identity_line(
+    mesh: &str,
+    node: &str,
+    caller: &MemberIdentity<'_>,
+    service: &str,
+) -> Option<String> {
+    if !valid_id(mesh)
+        || !valid_id(node)
+        || !valid_id(caller.node_id)
+        || decode_key32(caller.sign_pub).is_none()
+        || decode_key32(caller.noise_pub).is_none()
+        || !crate::identity::valid_node_name(caller.name)
+        || !valid_service_name(service)
+    {
+        return None;
+    }
+    Some(format!(
+        r#"{{"v":1,"mesh":"{mesh}","self":"{node}","caller":{{"nodeId":"{}","signPub":"{}","noisePub":"{}","name":"{}"}},"stream":"{service}"}}"#,
+        caller.node_id, caller.sign_pub, caller.noise_pub, caller.name
+    ))
+}

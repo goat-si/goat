@@ -1,0 +1,193 @@
+{
+  "absentMarker": false,
+  "description": "Lane P1-A PQ policy vectors: session.ParsePQMode for GOAT2_PEN_PQ values, cli.SavedPQRequire for marker contents, and the marker cli.SavePQRequire writes.",
+  "env": "GOAT2_PEN_PQ",
+  "markers": [
+    {
+      "contentsHex": "726571756972650a",
+      "require": true
+    },
+    {
+      "contentsHex": "72657175697265",
+      "require": true
+    },
+    {
+      "contentsHex": "2072657175697265200d0a",
+      "require": true
+    },
+    {
+      "contentsHex": "524551554952450a",
+      "require": false
+    },
+    {
+      "contentsHex": "72657175697265730a",
+      "require": false
+    },
+    {
+      "contentsHex": "",
+      "require": false
+    },
+    {
+      "contentsHex": "0a",
+      "require": false
+    },
+    {
+      "contentsHex": "7072656665720a",
+      "require": false
+    },
+    {
+      "contentsHex": "c2a072657175697265e280a8",
+      "require": true
+    },
+    {
+      "contentsHex": "ff72657175697265",
+      "require": false
+    },
+    {
+      "contentsHex": "7265717569726500",
+      "require": false
+    }
+  ],
+  "requireNote": "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)",
+  "savedContents": "726571756972650a",
+  "values": [
+    {
+      "valueHex": "",
+      "mode": "prefer"
+    },
+    {
+      "valueHex": "707265666572",
+      "mode": "prefer"
+    },
+    {
+      "valueHex": "505245464552",
+      "mode": "prefer"
+    },
+    {
+      "valueHex": "6f6e",
+      "mode": "prefer"
+    },
+    {
+      "valueHex": "204f6e09",
+      "mode": "prefer"
+    },
+    {
+      "valueHex": "72657175697265",
+      "mode": "require"
+    },
+    {
+      "valueHex": "526571756972650a",
+      "mode": "require"
+    },
+    {
+      "valueHex": "6f6666",
+      "mode": "off"
+    },
+    {
+      "valueHex": "4f4646",
+      "mode": "off"
+    },
+    {
+      "valueHex": "c2a06f6666e38080",
+      "mode": "off"
+    },
+    {
+      "valueHex": "72657175c4b07265",
+      "mode": "require"
+    },
+    {
+      "valueHex": "e284aa6f6e",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"Kon\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "796573",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"yes\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "74727565",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"true\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "30",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"0\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "7071",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"pq\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "6f66662c",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"off,\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "6f206666",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"o ff\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "ff6f6666",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\xffoff\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "7265717569726500",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"require\\x00\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "e2808b72657175697265",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\u200brequire\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "7072c3a9666572",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"préfer\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "856f6666",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\x85off\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "c2856f6666",
+      "mode": "off"
+    },
+    {
+      "valueHex": "1b5b33316d",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\x1b[31m\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "2271756f74656422",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\\"quoted\\\"\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "6261636b5c736c617368",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"back\\\\slash\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "f09f9880",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"😀\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "efbbbf707265666572",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\ufeffprefer\" is not off, prefer or require; using require (classical sessions are refused)"
+    },
+    {
+      "valueHex": "07080c0b",
+      "mode": "require",
+      "error": "GOAT2_PEN_PQ=\"\\a\\b\\f\\v\" is not off, prefer or require; using require (classical sessions are refused)"
+    }
+  ]
+}

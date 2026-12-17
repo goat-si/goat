@@ -1,0 +1,141 @@
+# Pen host Rust migration, lane P1-A: protocol core and Go initiator to Rust responder
+
+## Goal
+
+Fill the host-only protocol modules of `goat2-pen-proto` that the Phase 0 blueprint
+(`docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`, row "P1-A proto") assigns to this lane, over the
+P1-0 facade (D3), so that later lanes (P1-C CLI, P2 node, P3 relay) build on pure, Go-pinned functions:
+
+- `responder`: a sans-IO responder over `noise::ResponderHandshake` that closes, refuses, explains and confirms exactly as
+  Go's `session.respond` (`pen/internal/session/session.go:449-579`), plus the kind and stream dispatch of
+  `pen/internal/daemon/accept.go:46-147` as a pure route function.
+- `pq`: policy values, `GOAT2_PEN_PQ` parsing, the `--require-pq` flag and the saved `pq-require` marker as one pure
+  function (`pen/main.go:65-70`, `pen/internal/session/pq.go:58-72`, `pen/internal/cli/pqflag.go:15-52`).
+- `challenge`: the uplink challenge answer (`pen/internal/relay/uplink.go:217-221`).
+- `renewal`: `auth:<seq>:<token>` and the relay's `auth-ok` / `auth-no` lines (`pen/internal/wire/authrefresh.go`,
+  `pen/internal/relay/uplink.go:560-617`, `pen/internal/relayserver/authrefresh.go:42-110`).
+- `node_identity`: `identity.json` `{signSeed, noisePriv}` decoded as Go does (`pen/internal/state/state.go:276-301`),
+  derived only through `identity::PenIdentity::from_seeds`.
+- `tokens`: invite tokens v1/v2 (`pen/internal/mesh/join.go:19-125`) with Go's `net/url` host rules, bound-invite
+  subjects and mint ids (`pen/internal/mesh/bound.go`), service-invite op fields and the PENSVC/1 delivery lines and
+  identity lines (`pen/internal/daemon/services.go:54-86,346-485`, `identityline.go`, `clientops.go:440-512`).
+- `control`: the control `Request` decoded with `encoding/json`'s rules, bound-invite op detection and validation
+  (`pen/internal/daemon/boundinvite.go`), the registration holder ops (`clientops.go`), Go's error shape written as
+  `json.Encoder` writes it, the op catalog, and the Rust-only additions of the switch contract.
+
+Class C4 (wire protocol, authentication). Done means the PR is open against `goat2` with the gate below green on its head.
+
+## Baseline & Audit Evidence
+
+Baseline `goat2` at `62b313f8f6` (P1-0 scaffold #6279 landed). Observed by reading the files named above on that commit.
+
+- The phone responder (`crates/goat2-mobile-transport/src/pen/noise.rs:988-1240`) holds the Noise state and the ML-KEM
+  answer; it takes the PSK and the responder ephemeral as arguments after message 1, so the PSK can come from a callback
+  after the payload is read (IKpsk2 mixes the PSK into message 2 only).
+- Go's responder order (`session.go:466-511`): size and kind (4400), low-order ephemeral (4400), Noise read (4400), one
+  JSON line with `v` 1 (4400), `rekey` absent or 65536 (4400), PQ require without an offer (4400, `PQ_REQUIRED`), then
+  admission. A refusal is explained in message 2 only for kind 0x01 with `refusal` 1 and a `*session.Refusal`; every
+  refusal then closes with its code (default 4401). The hybrid confirmation is classical record 0 of exactly 1088 bytes,
+  then an empty hybrid record 0.
+- The phone payload type drops `assertion` and `tempWebGrant` (blueprint, "What the phone's Rust transport already
+  covers"); this lane cannot add them (`goat2-mobile-transport` is off limits). The route function therefore admits no
+  account-assertion or temporary-web client; that work is the post-X-1 `SessionPayload` PR, then P2-H.
+- The phone's `wire::relay_origin` parses with the WHATWG `url` crate, Go's `RelayOrigin` and `relayScheme` with
+  `net/url` (`pen/internal/wire/wire.go:126-150`, `mesh/join.go:105-125`). They disagree on hosts such as
+  `0x7f.1`, percent-escapes and non-ASCII hosts, so token validation gets its own `net/url` port, pinned by a Go corpus.
+- `encoding/json` matches member names case-insensitively, keeps the last duplicate, ignores unknown members, decodes
+  `null` into a non-pointer as "unchanged" and replaces invalid UTF-8 in strings; `serde_json` does none of these. The
+  control `Request` and `identity.json` decoders therefore walk members in document order with Go's rules.
+
+## Plan
+
+Files (all owned by P1-A; `lib.rs`, `strictjson.rs`, `mesh/**` untouched):
+
+| File | Content |
+|---|---|
+| `crates/goat2-pen-proto/src/responder.rs` (+ `responder/route.rs`) | `Responder` state machine: `read_message1` -> `Admission` (kind, remote static, payload, raw line, PQ offer, rekey); `decide` with `Admit::{Accept, AcceptJoin(psk), Refuse(code), Explain(reason)}` -> `Outcome::{Send(msg2) + Confirming, Close(code), ExplainThenClose(msg2, 4401)}`; `on_record` for 1 or 2 confirmation records; `HANDSHAKE_TIMEOUT` and `deadline(start)` as values; `raise_queue` (not for kind 0x04). `route(kind, payload, facts)` mirrors `accept.go` |
+| `src/pq.rs` | `PqPolicy`, `parse_env`, `saved_marker_requires`, `effective(env, flag, marker)`, marker bytes, env name per channel |
+| `src/challenge.rs` | `answer(identity, origin, challenge)` and `verify` for the relay side |
+| `src/renewal.rs` | constants, `request`, `parse_request` (relay side), `parse_reply`, `ok_line`, `no_line`, `printable_reason` |
+| `src/node_identity.rs` | `IdentityFile` decode with Go's JSON and base64 rules, `to_identity`, Go-shaped encode |
+| `src/tokens.rs` (+ `tokens/gourl.rs`, `tokens/service.rs`) | `InviteToken` encode/parse per channel, `valid_relay_list`, `relay_scheme`, `relay_origin` on a `net/url` port; `Subject`, `valid_mint_id`; service invite op validation; PENSVC/1 line 1-3, MAC, identity lines |
+| `src/control.rs` (+ `control/gojson.rs`, `control/holder.rs`) | `Request` with Go decode, `is_bound_op`, bound request/ref validation and expiry, holder ops and refusal lines, `error_line`, `unknown_op`, op catalog, `impl`/`continue`/`impl.yield`/`impl_unverified` |
+| `crates/goat2-pen-proto/tests/proto_*.rs` | existing vectors 01/02/03/05 + identity/session/servicepair/service/stream/relay/token/login through the facade and the new modules; new `proto-*.json` corpora; live Go initiator to Rust responder |
+| `pen/conformance-vectors/host/proto_test.go`, `proto-*.json` | Go generators/checkers under `-update-host-vectors`: responder outcomes of Go-made message 1s, tokens and relay URLs, control request decodes and error lines, PQ parsing, identity files, challenge answers |
+| `pen/conformance-vectors/host/cmd/initiator` | Go fixture: `session.InitiateHandshake`/`Confirm` under a chosen policy over length-framed stdio, then records both ways, one JSON result line |
+
+Verification (gate of the brief, run on the PR head):
+
+- `cargo test --locked -p goat2-pen-proto`, `cargo clippy -p goat2-pen-proto --all-targets --locked -- -D warnings`,
+  `cargo fmt --all -- --check`.
+- `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...`.
+- `python3 scripts/check-layers.py --manifests`, `pnpm check:ratchets`, `check-discipline` on the diff, `git diff --check`.
+- T4: Go initiator to Rust responder for kinds 0x01/0x03/0x04, initiator and responder PQ prefer/require/off, rekey on/off,
+  refusals `unlisted`, `unregistered`, plain 4401, wrong PSK, PQ mismatch both ways.
+- Recorded mutation: one PSK byte flipped in the join transcript is caught by the vector test.
+- Independent review: Codex `gpt-6.3-astra` (high, default tier) on the plan and on the code, 0 P0 / 0 P1.
+
+## Decisions
+
+- P1-A-D1. Go is the oracle for every byte; where the phone facade's behaviour differs from Go (relay origin parsing,
+  JSON member matching), P1-A ports Go's rule locally rather than editing the phone crate.
+- P1-A-D2. Responder vectors compare decisions and close codes on Go-made message 1s, because Go's `session` package
+  takes its ephemeral and ML-KEM randomness from `crypto/rand`; byte-exact message 2 is pinned by the existing
+  deterministic transcripts (`01-noise-handshake.json`, `session.json`, `servicepair.json`), and the live T4 run proves
+  Go accepts every Rust message 2.
+
+### Plan audit round 1 (Codex `gpt-6.3-astra`, high, default tier, on `62b313f8f6`): 0 P0, 4 P1, all accepted
+
+- P1: the frozen `ResponderHandshake` decodes the payload with serde into `SessionPayload` and drops the line, so a
+  payload Go would take to admission (case-variant or duplicate members, `port` over 65535, `stream` null or missing)
+  closes 4400 in Rust instead of reaching admission (usually 4401 in Go), and `assertion` / `tempWebGrant` are
+  invisible. Fix: recorded as a known, fail-closed divergence (P1-A-D3 below) pinned by negative vectors that state both
+  outcomes; the route function returns `Route::Client` with a doc rule that client and browser admission (P2-H) must not
+  ship before the post-X-1 `SessionPayload` PR. No edit to `goat2-mobile-transport`.
+- P1: `PendingResponderSession::confirm` needs both hybrid records before it authenticates the first, while Go rejects a
+  bad classical record 0 at once (`session.go:567-579`). Fix: the Noise chaining key depends only on the DH outputs and
+  the PSK, all of which the responder holds (its static and ephemeral keys, the initiator's ephemeral from message 1 and
+  static from `remote_static`), so `responder` derives the classical receive key itself with HKDF-BLAKE2s, decrypts
+  record 0 with the facade's `CipherState` the moment it arrives (4400 on a bad tag or a length other than 1088), and
+  hands both records to `confirm` afterwards. The derivation is pinned by the `split*` keys of `01-noise-handshake.json`.
+- P1: control coverage. Added: `traffic.report` (strict, five members, none null, `traffic.go:61-98`), the `join.code`
+  follow-up lines (`codejoin.go:638-660`), and reply types for every op family, generic over the mesh payload types
+  P1-B owns, including `service.dial`'s `ready` / `failed` (+`code`) / `busy` / `refused` envelopes
+  (`servicedial.go:95-232`), all written with Go's encoder rules (HTML escaping, sorted map keys).
+- P1: pairing QR v1/v2 encoder added to `tokens` (contract "Pairing QR"), round-tripped with the facade decoder over
+  every valid payload of `03-relay-protocol.json`.
+- P2 fixed forward: `Admit::AcceptJoin` takes the PSK as bytes, and a PSK that is not 32 bytes closes 4401
+  (`session.go:535-538`); `Admit::Refuse(code)` carries 4429 and any other code; a receive deadline closes 4408 and a
+  crypto failure keeps 4400; T4 gets a rekey-off case at the payload-size boundary (`session.go:338-348`), bounded
+  readiness, a scrubbed child environment and no data home (the fixture needs none).
+- P1-A-D3. Until X-1 adds the raw line to the facade, the Rust responder refuses (4400) every message 1 whose payload the
+  phone's `SessionPayload` rejects; Go would decode it and refuse at admission (4401) or, for case-variant members,
+  admit it. Only a non-conforming initiator sends such payloads (Go, the phone and the web client marshal canonical
+  JSON). Pinned in `proto-responder.json` as `divergence` entries with both outcomes; removed at X-1.
+
+### Build notes (2026-12-18)
+
+- The responder reproduces every transcript of `01-noise-handshake.json`, `session.json` and `servicepair.json` byte for
+  byte through `responder::read_message1` / `Message1::answer_with` / `Confirming::on_record`, and
+  `responder_split_keys` (chaining key only) equals each transcript's `splitKey*` values, which is what lets a hybrid
+  record 0 be authenticated on arrival.
+- `proto-responder.json` (171 Go cases) matches Rust in close code, message 2 presence and message 2 length for every
+  case except the seven non-canonical payloads of P1-A-D3, which Rust refuses with 4400; the test fails if that list
+  grows or shrinks.
+- Work split: Codex `gpt-6.1-terra` (xhigh) took `tokens` and `control`. The `control` slice stopped twice with a
+  partial result (scanner, encoder, bound-op detection, iterative drop); the rest went to a native subagent of the lead's
+  own model, because Terra could not finish it in two attempts (AGENTS.md: say why when another model is used).
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/846c6f6a` | P1-A lane | this entry and the files above | base `62b313f8f6` (2026-12-18) |
+
+## Verification Proofs
+
+NOT RUN: everything (plan stage).
+
+## Open Gaps
+
+1. `assertion` / `tempWebGrant` admission waits for the post-X-1 `SessionPayload` PR (blueprint X-1).
