@@ -945,24 +945,10 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         self.handle_peer_rpc(peer, request).await
     }
-    /// `opencodex_child_link` from `/mesh/rpc`, with the Noise key the Pen session proved for its caller (None when
-    /// the stream has no member delivery). The host binds the forward to that identity.
-    async fn opencodex_child_link_rpc(
-        &self,
-        peer: &crate::ws::peer::Peer,
-        proven_noise: Option<&str>,
-        access: &Arc<crate::ws::peer::PeerAccess>,
-        req_id: String,
-        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
-    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
-        let _ = (peer, proven_noise, access, request);
-        crate::mcp::remote_dispatch::PeerRpcResponse::err(
-            req_id,
-            ErrorCode::Unavailable,
-            "not_supported",
-            "OpenCodex Child links are not served by this host",
-            false,
-        )
+    /// This machine's OpenCodex Child link supervisor (`opencodex_child_link`, [crate::opencodex_child_link]); None
+    /// when this host does not serve it.
+    fn opencodex_child_link(&self) -> Option<crate::opencodex_child_link::Handle> {
+        None
     }
     /// List Git refs on a remote peer machine (`list_refs` with `machine`).
     async fn remote_list_refs(

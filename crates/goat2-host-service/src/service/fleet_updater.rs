@@ -436,6 +436,7 @@ impl FleetUpdater {
 
     /// Lets the Update dialog's applies wait for idle machines (#4750). The first call wins.
     pub fn set_activity_reader(&self, reader: Arc<dyn ActivityReader>) {
+        self.child_link.set_activity(Arc::clone(&reader));
         let _ = self.activity.set(reader);
     }
 

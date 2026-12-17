@@ -145,10 +145,16 @@ esac
         std::fs::write(self.path(name), text).unwrap();
     }
 
-    fn supervisor(&self, record: &str) -> ChildLinkSupervisor {
+    /// A supervisor of one host whose data folder is `<dir>/<host>`.
+    fn supervisor(&self, host: &str) -> ChildLinkSupervisor {
         let s = ChildLinkSupervisor::new(config(), Arc::new(tokio::sync::Mutex::new(())));
-        s.set_record_path(self.path(record));
+        std::fs::create_dir_all(self.path(host)).unwrap();
+        s.set_data_dir(self.path(host));
         s
+    }
+
+    fn record(&self, host: &str) -> PathBuf {
+        self.path(host).join(RECORD_FILE)
     }
 
     fn pen_pid(&self) -> Option<i32> {
@@ -158,10 +164,15 @@ esac
     /// Every file a fake wrote, and the record, joined (the key's secret part must be in none but ocx.stdin).
     fn everything_but_stdin(&self) -> String {
         let mut all = String::new();
-        for entry in std::fs::read_dir(self.dir.path()).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_file() && path.file_name().is_some_and(|n| n != "ocx.stdin") {
-                all.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+        let mut dirs = vec![self.dir.path().to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.file_name().is_some_and(|n| n != "ocx.stdin") {
+                    all.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+                }
             }
         }
         all
@@ -200,9 +211,12 @@ fn accepts(port: u16) -> bool {
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    // discipline-allow: test-wall-clock bounded wait for real child processes (fake goat2-pen / ocx-child) to show a state
     let deadline = std::time::Instant::now() + WAIT;
     while !done() {
+        // discipline-allow: test-wall-clock same bounded wait; the assertion fires only past WAIT
         assert!(std::time::Instant::now() < deadline, "{what}");
+        // discipline-allow: test-fixed-sleep poll interval of the bounded wait, never a wait for a result
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
@@ -210,16 +224,10 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
 #[tokio::test]
 async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     let port = free_port();
     let status = sup
-        .attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(()),
-        )
+        .attach(owner(), attach_request(port), &fake.programs, allow())
         .await
         .unwrap();
     assert_eq!(status.state, OpenCodexChildLinkState::Attached);
@@ -278,7 +286,7 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     );
     assert!(!serde_json::to_string(&status).unwrap().contains(secret));
     assert!(!format!("{status:?}{:?}", attach_request(port)).contains(secret));
-    let record = fake.read("record.json");
+    let record = std::fs::read_to_string(fake.record("host")).unwrap_or_default();
     assert!(
         record.contains("\"phase\": \"attached\"") && !record.contains(secret),
         "{record}"
@@ -290,10 +298,7 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     assert!(!theirs.owned_by_caller && theirs.link_id.is_none() && theirs.forward_pid.is_none());
 
     // Detach: ocx-child detach --expect-link, then the forward ends and the record goes. Again: nothing runs.
-    let detached = sup
-        .detach(&owner(), LINK, &fake.programs, Box::new(()))
-        .await
-        .unwrap();
+    let detached = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
     assert_eq!(detached.state, OpenCodexChildLinkState::Detached);
     assert!(
         fake.read("ocx.argv")
@@ -301,11 +306,8 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     );
     assert!(!alive(pid), "the forward outlived the detach");
     assert!(!accepts(port));
-    assert!(!fake.path("record.json").exists());
-    let again = sup
-        .detach(&owner(), LINK, &fake.programs, Box::new(()))
-        .await
-        .unwrap();
+    assert!(!fake.record("host").exists());
+    let again = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
     assert_eq!(again.state, OpenCodexChildLinkState::Detached);
     assert_eq!(fake.ocx_calls("detach"), 1);
 }
@@ -313,17 +315,11 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
 #[tokio::test]
 async fn a_failed_attach_stops_its_forward_and_stays_uncertain_until_the_owner_detaches() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     let port = free_port();
     fake.set("ocx.attach.code", "1");
     let refused = sup
-        .attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(()),
-        )
+        .attach(owner(), attach_request(port), &fake.programs, allow())
         .await
         .unwrap_err();
     assert_eq!(refused, Refusal::AttachFailed(Some(1)));
@@ -332,54 +328,39 @@ async fn a_failed_attach_stops_its_forward_and_stays_uncertain_until_the_owner_d
     assert!(!accepts(port));
     assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Uncertain);
     assert!(
-        fake.read("record.json")
+        std::fs::read_to_string(fake.record("host"))
+            .unwrap_or_default()
             .contains("\"phase\": \"attaching\"")
     );
     assert_eq!(
-        sup.attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        sup.attach(owner(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::Uncertain)
     );
     assert_eq!(
-        sup.detach(&other(), LINK, &fake.programs, Box::new(()))
-            .await,
+        sup.detach(&other(), LINK, &fake.programs).await,
         Err(Refusal::NotOwner)
     );
-    let settled = sup
-        .detach(&owner(), LINK, &fake.programs, Box::new(()))
-        .await
-        .unwrap();
+    let settled = sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
     assert_eq!(settled.state, OpenCodexChildLinkState::Detached);
-    assert!(!fake.path("record.json").exists());
+    assert!(!fake.record("host").exists());
 
     // Exit 2 (refused before anything changed): nothing stays behind.
     fake.set("ocx.attach.code", "2");
     let refused = sup
-        .attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(()),
-        )
+        .attach(owner(), attach_request(port), &fake.programs, allow())
         .await
         .unwrap_err();
     assert_eq!(refused, Refusal::AttachFailed(Some(2)));
     assert!(!alive(fake.pen_pid().unwrap()));
     assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Detached);
-    assert!(!fake.path("record.json").exists());
+    assert!(!fake.record("host").exists());
 }
 
 #[tokio::test]
 async fn a_forward_that_never_listens_fails_before_ocx_child_sees_the_key() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     fake.set("pen.mode", "exit");
     let refused = sup
         .attach(
@@ -387,27 +368,25 @@ async fn a_forward_that_never_listens_fails_before_ocx_child_sees_the_key() {
             attach_request(free_port()),
             &fake.programs,
             allow(),
-            Box::new(()),
         )
         .await
         .unwrap_err();
     assert_eq!(refused, Refusal::ForwardFailed);
     assert_eq!(fake.ocx_calls("attach"), 0);
     assert!(!fake.path("ocx.stdin").exists());
-    assert!(!fake.path("record.json").exists());
+    assert!(!fake.record("host").exists());
     assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Detached);
 }
 
 #[tokio::test]
 async fn refusals_come_before_any_process_starts() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     let port = free_port();
     let mut low = attach_request(port);
     low.tunnel_port = 80;
     assert_eq!(
-        sup.attach(owner(), low, &fake.programs, allow(), Box::new(()))
-            .await,
+        sup.attach(owner(), low, &fake.programs, allow()).await,
         Err(Refusal::InvalidRequest)
     );
     fake.set(
@@ -415,39 +394,21 @@ async fn refusals_come_before_any_process_starts() {
         r#"{"state":"connected","link":{"linkId":"lnk_000000000000ffff","tunnelPort":1}}"#,
     );
     assert_eq!(
-        sup.attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        sup.attach(owner(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::UnmanagedAttachment)
     );
     fake.set("ocx.connect", r#"{"state":"invalid","reason":"x"}"#);
     assert_eq!(
-        sup.attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        sup.attach(owner(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::OcxChildStateUnknown)
     );
     let mut missing = fake.programs.clone();
     missing.ocx_child = None;
     assert_eq!(
-        sup.attach(
-            owner(),
-            attach_request(port),
-            &missing,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        sup.attach(owner(), attach_request(port), &missing, allow(),)
+            .await,
         Err(Refusal::OcxChildMissing)
     );
     assert!(
@@ -460,23 +421,17 @@ async fn refusals_come_before_any_process_starts() {
 #[tokio::test]
 async fn one_change_at_a_time_across_hosts_sharing_an_opencodex_home() {
     let fake = Fake::new();
-    let a = Arc::new(fake.supervisor("record-a.json"));
+    let a = Arc::new(fake.supervisor("host-a"));
     // Another GOAT host of this user (its own data folder and child_flight), same OpenCodex home lock.
-    let b = fake.supervisor("record-b.json");
+    let b = fake.supervisor("host-b");
     let port = free_port();
     fake.set("ocx.attach.block", "");
     let running = {
         let a = Arc::clone(&a);
         let programs = fake.programs.clone();
         tokio::spawn(async move {
-            a.attach(
-                owner(),
-                attach_request(port),
-                &programs,
-                allow(),
-                Box::new(()),
-            )
-            .await
+            a.attach(owner(), attach_request(port), &programs, allow())
+                .await
         })
     };
     until("the first attach never reached ocx-child", || {
@@ -490,20 +445,13 @@ async fn one_change_at_a_time_across_hosts_sharing_an_opencodex_home() {
             attach_request(free_port()),
             &fake.programs,
             allow(),
-            Box::new(())
         )
         .await,
         Err(Refusal::Busy)
     );
     assert_eq!(
-        a.attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        a.attach(owner(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::Busy)
     );
     assert_eq!(a.status(NODE).state, OpenCodexChildLinkState::Attaching);
@@ -515,52 +463,32 @@ async fn one_change_at_a_time_across_hosts_sharing_an_opencodex_home() {
 
     // The same request again answers the current status; anything else needs a detach first.
     let same = a
-        .attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(()),
-        )
+        .attach(owner(), attach_request(port), &fake.programs, allow())
         .await
         .unwrap();
     assert_eq!(same.state, OpenCodexChildLinkState::Attached);
     assert_eq!(fake.ocx_calls("attach"), 1);
     assert_eq!(
-        a.attach(
-            other(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        a.attach(other(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::AlreadyAttached)
     );
     assert_eq!(
-        a.detach(&other(), LINK, &fake.programs, Box::new(())).await,
+        a.detach(&other(), LINK, &fake.programs).await,
         Err(Refusal::NotOwner)
     );
-    a.detach(&owner(), LINK, &fake.programs, Box::new(()))
-        .await
-        .unwrap();
+    a.detach(&owner(), LINK, &fake.programs).await.unwrap();
 }
 
 #[tokio::test]
 async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owner() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     let port = free_port();
     let check = allow();
-    sup.attach(
-        owner(),
-        attach_request(port),
-        &fake.programs,
-        check.clone(),
-        Box::new(()),
-    )
-    .await
-    .unwrap();
+    sup.attach(owner(), attach_request(port), &fake.programs, check.clone())
+        .await
+        .unwrap();
     let first = fake.pen_pid().unwrap();
     // SAFETY: the fake forward this test started.
     unsafe { libc::kill(first, libc::SIGKILL) };
@@ -575,22 +503,20 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
     let second = fake.pen_pid().unwrap();
     sup.shutdown().await;
     assert!(!alive(second));
-    assert!(fake.read("record.json").contains("\"phase\": \"attached\""));
+    assert!(
+        std::fs::read_to_string(fake.record("host"))
+            .unwrap_or_default()
+            .contains("\"phase\": \"attached\"")
+    );
     assert_eq!(
-        sup.attach(
-            owner(),
-            attach_request(port),
-            &fake.programs,
-            allow(),
-            Box::new(())
-        )
-        .await,
+        sup.attach(owner(), attach_request(port), &fake.programs, allow(),)
+            .await,
         Err(Refusal::ShuttingDown)
     );
 
     // The next host start picks the link up again.
-    let next = fake.supervisor("record.json");
-    next.restore(&fake.programs, check.clone()).await;
+    let next = fake.supervisor("host");
+    next.restore_once(&fake.programs, check.clone()).await;
     until("restore did not restart the forward", || {
         next.status(NODE).forward_running
     })
@@ -616,39 +542,27 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
 #[tokio::test]
 async fn a_restart_forgets_a_link_ocx_child_no_longer_has_and_gives_up_on_a_failing_forward() {
     let fake = Fake::new();
-    let sup = fake.supervisor("record.json");
+    let sup = fake.supervisor("host");
     let port = free_port();
-    sup.attach(
-        owner(),
-        attach_request(port),
-        &fake.programs,
-        allow(),
-        Box::new(()),
-    )
-    .await
-    .unwrap();
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
     sup.shutdown().await;
 
     // ocx-child was detached meanwhile: the record goes and nothing starts.
     fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
     let pid_before = fake.pen_pid();
-    let next = fake.supervisor("record.json");
-    next.restore(&fake.programs, allow()).await;
+    let next = fake.supervisor("host");
+    next.restore_once(&fake.programs, allow()).await;
     assert_eq!(next.status(NODE).state, OpenCodexChildLinkState::Detached);
-    assert!(!fake.path("record.json").exists());
+    assert!(!fake.record("host").exists());
     assert_eq!(fake.pen_pid(), pid_before);
 
     // A forward that keeps failing is given up after the quick-failure ceiling.
-    let sup = fake.supervisor("record.json");
-    sup.attach(
-        owner(),
-        attach_request(port),
-        &fake.programs,
-        allow(),
-        Box::new(()),
-    )
-    .await
-    .unwrap();
+    let sup = fake.supervisor("host");
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
     fake.set("pen.mode", "exit");
     // SAFETY: the fake forward this test started.
     unsafe { libc::kill(fake.pen_pid().unwrap(), libc::SIGKILL) };

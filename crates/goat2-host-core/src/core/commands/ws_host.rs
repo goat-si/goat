@@ -762,24 +762,8 @@ impl WsHost for Host {
         crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
             .await
     }
-
-    async fn opencodex_child_link_rpc(
-        &self,
-        peer: &crate::ws::peer::Peer,
-        proven_noise: Option<&str>,
-        access: &Arc<crate::ws::peer::PeerAccess>,
-        req_id: String,
-        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
-    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
-        let result = crate::opencodex_child_link::surface(
-            self,
-            &peer.node_id,
-            proven_noise,
-            Some(access),
-            request,
-        )
-        .await;
-        crate::mcp::remote_dispatch::PeerRpcResponse::from_surface(req_id, result)
+    fn opencodex_child_link(&self) -> Option<goat2_host_ports::opencodex_child_link::Handle> {
+        Some(self.fleet_updater().child_link().clone())
     }
 
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {

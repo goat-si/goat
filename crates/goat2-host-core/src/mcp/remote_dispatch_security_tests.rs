@@ -196,29 +196,6 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
-            "opencodex_child_link",
-            PeerRpcRequest::new(
-                "req-child-link",
-                PeerRpcBody::OpencodexChildLink {
-                    request: serde_json::from_value(json!({
-                        "action": "attach", "linkId": "lnk_00000000000000ab", "apiKeyId": "key_1",
-                        "key": "ocx_data_0123456789abcdef0123456789abcdef01234567",
-                        "tunnelPort": 19200, "homeListenerPort": 4510
-                    }))
-                    .unwrap(),
-                },
-            ),
-        ),
-        (
-            "opencodex_child_link_status",
-            PeerRpcRequest::new(
-                "req-child-link-status",
-                PeerRpcBody::OpencodexChildLink {
-                    request: serde_json::from_value(json!({"action": "status"})).unwrap(),
-                },
-            ),
-        ),
-        (
             "fleet_update_report",
             PeerRpcRequest::new(
                 "req-fleet-report",
@@ -1511,8 +1488,8 @@ async fn fleet_proxy_requires_remote_update_and_a_local_hub() {
         }
     }
 }
-/// A full peer asking off a Pen session (no proven caller key) or without a Pen binding is refused before anything
-/// runs: no record, no process.
+/// Off /mesh/rpc (no Pen session proved the caller's key) the request is refused whoever asks, before anything runs:
+/// no record, no process. /mesh/rpc serves it through goat2_host_ports::opencodex_child_link.
 #[tokio::test]
 async fn opencodex_child_link_needs_a_bound_pen_member_on_its_own_session() {
     let dir = tempfile::tempdir().unwrap();
@@ -1546,16 +1523,10 @@ async fn opencodex_child_link_needs_a_bound_pen_member_on_its_own_session() {
         (ErrorCode::PermissionDenied, "not_pen_member")
     );
     assert!(!err.message.contains("0123456789abcdef"));
-    // Through the /mesh/rpc entry with a proven key but no Pen links on this host: refused the same way.
-    let resp = WsHost::opencodex_child_link_rpc(
-        &host,
-        &full_peer,
-        Some("key"),
-        &access,
-        "req-link".into(),
-        serde_json::from_value(json!({"action": "status"})).unwrap(),
-    )
-    .await;
+    // A worker or an asker without access gets the same answer: the in-process path never serves it.
+    let resp = handle_peer_rpc_with_access(&host, &worker, attach(), Some(&access)).await;
+    assert_eq!(resp.error.expect("refused").reason, "not_pen_member");
+    let resp = handle_peer_rpc(&host, &full_peer, attach()).await;
     assert_eq!(resp.error.expect("refused").reason, "not_pen_member");
     assert!(
         !dir.path()

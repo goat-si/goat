@@ -43,7 +43,6 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod mcp_servers;
 pub mod memory;
-pub mod opencodex_child_link;
 pub mod opencodex_child_sync;
 pub mod phones;
 pub mod pressure;

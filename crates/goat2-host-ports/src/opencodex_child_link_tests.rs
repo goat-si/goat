@@ -36,11 +36,11 @@ async fn only_a_bound_enabled_member_with_its_proven_key_owns_the_forward() {
     };
     links.sync(std::slice::from_ref(&member));
     // A member without a device binding is not enough.
-    assert!(verified_owner_in(&links, HOME, "key").is_none());
+    assert!(verified_owner(&links, HOME, "key").is_none());
     bindings
         .check_and_bind("device-home", HOME, "2026-12-17T00:00:00Z")
         .unwrap();
-    let owner = verified_owner_in(&links, HOME, "key").unwrap();
+    let owner = verified_owner(&links, HOME, "key").unwrap();
     assert_eq!(
         owner,
         LinkOwner {
@@ -50,12 +50,12 @@ async fn only_a_bound_enabled_member_with_its_proven_key_owns_the_forward() {
         }
     );
     // The session must have proven the key this machine's view holds, and nothing else.
-    assert!(verified_owner_in(&links, HOME, "other-key").is_none());
-    assert!(verified_owner_in(&links, HOME, "").is_none());
-    assert!(verified_owner_in(&links, "bbbbbbbbbbbbbbbbbbbbbbbbbb", "key").is_none());
+    assert!(verified_owner(&links, HOME, "other-key").is_none());
+    assert!(verified_owner(&links, HOME, "").is_none());
+    assert!(verified_owner(&links, "bbbbbbbbbbbbbbbbbbbbbbbbbb", "key").is_none());
     // Disabled, under an identity alert, after a key rotation or once forgotten: refused.
     links.set_machine_enabled("device-home", false).unwrap();
-    assert!(verified_owner_in(&links, HOME, "key").is_none());
+    assert!(verified_owner(&links, HOME, "key").is_none());
     links.set_machine_enabled("device-home", true).unwrap();
     alerts.raise(
         HOME,
@@ -65,15 +65,15 @@ async fn only_a_bound_enabled_member_with_its_proven_key_owns_the_forward() {
         },
         None,
     );
-    assert!(verified_owner_in(&links, HOME, "key").is_none());
+    assert!(verified_owner(&links, HOME, "key").is_none());
     alerts.clear(HOME);
-    assert!(verified_owner_in(&links, HOME, "key").is_some());
+    assert!(verified_owner(&links, HOME, "key").is_some());
     member.noise_pub = "new-key".into();
     links.sync(&[member]);
-    assert!(verified_owner_in(&links, HOME, "key").is_none());
-    assert!(verified_owner_in(&links, HOME, "new-key").is_some());
+    assert!(verified_owner(&links, HOME, "key").is_none());
+    assert!(verified_owner(&links, HOME, "new-key").is_some());
     bindings.forget_device("device-home");
-    assert!(verified_owner_in(&links, HOME, "new-key").is_none());
+    assert!(verified_owner(&links, HOME, "new-key").is_none());
     links.stop();
 }
 

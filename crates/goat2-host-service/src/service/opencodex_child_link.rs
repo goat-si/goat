@@ -338,7 +338,12 @@ pub struct ChildLinkSupervisor {
     ops: tokio::sync::Mutex<()>,
     /// Shared with the fenced Child sync: an attach or detach and a sync never overlap.
     child_flight: Arc<tokio::sync::Mutex<()>>,
-    record_path: std::sync::OnceLock<PathBuf>,
+    /// The host's data folder: the record and this channel's Pen node live there.
+    data_dir: std::sync::OnceLock<PathBuf>,
+    /// Closes this machine's admission of new work while an attach or detach runs (unset in tests: nothing is held).
+    activity: std::sync::OnceLock<Arc<dyn super::fleet_updater::ActivityReader>>,
+    /// The record was picked up once ([Self::restore_once]).
+    restored: tokio::sync::OnceCell<()>,
 }
 
 /// The cross-host lock of one OpenCodex home, held while it lives.
@@ -371,13 +376,38 @@ impl ChildLinkSupervisor {
             state: Arc::default(),
             ops: tokio::sync::Mutex::new(()),
             child_flight,
-            record_path: std::sync::OnceLock::new(),
+            data_dir: std::sync::OnceLock::new(),
+            activity: std::sync::OnceLock::new(),
+            restored: tokio::sync::OnceCell::new(),
         }
     }
 
-    /// Where the record lives (`<dataDir>/[RECORD_FILE]`). The first call wins; without it nothing is attached.
-    pub fn set_record_path(&self, path: PathBuf) {
-        let _ = self.record_path.set(path);
+    /// The host's data folder (the record is `<dataDir>/[RECORD_FILE]`). The first call wins; without it nothing is
+    /// attached.
+    pub fn set_data_dir(&self, dir: PathBuf) {
+        let _ = self.data_dir.set(dir);
+    }
+
+    #[must_use]
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.get().map(PathBuf::as_path)
+    }
+
+    fn record_path(&self) -> Option<PathBuf> {
+        self.data_dir().map(|dir| dir.join(RECORD_FILE))
+    }
+
+    /// How an attach or detach keeps new work out of this machine until it has settled. The first call wins.
+    pub fn set_activity(&self, activity: Arc<dyn super::fleet_updater::ActivityReader>) {
+        let _ = self.activity.set(activity);
+    }
+
+    /// This machine's new-work hold, or busy while anything works here.
+    fn hold(&self) -> Result<Option<Box<dyn Send + Sync>>, Refusal> {
+        match self.activity.get() {
+            Some(activity) => activity.hold_local().map(Some).ok_or(Refusal::Busy),
+            None => Ok(None),
+        }
     }
 
     /// What this machine supervises, as `caller_node_id` may see it.
@@ -414,29 +444,12 @@ impl ChildLinkSupervisor {
             return Err(Refusal::Uncertain);
         }
         drop(state);
-        let path = self
-            .record_path
-            .get()
-            .cloned()
-            .ok_or(Refusal::RecordUnwritable)?;
+        let path = self.record_path().ok_or(Refusal::RecordUnwritable)?;
         Ok((ops, flight, path))
     }
 
-    /// Attaches this machine for `owner`. `hold` keeps new work out until the attach has settled.
+    /// Attaches this machine for `owner`, keeping new work out until the attach has settled.
     pub async fn attach(
-        &self,
-        owner: LinkOwner,
-        request: AttachRequest,
-        programs: &ChildLinkPrograms,
-        check: Arc<dyn OwnerCheck>,
-        hold: Box<dyn Send + Sync>,
-    ) -> Result<OpenCodexChildLinkStatus, Refusal> {
-        let result = self.attach_held(owner, request, programs, check).await;
-        drop(hold);
-        result
-    }
-
-    async fn attach_held(
         &self,
         owner: LinkOwner,
         request: AttachRequest,
@@ -471,6 +484,7 @@ impl ChildLinkSupervisor {
         let pen = programs.pen.clone().ok_or(Refusal::PenMissing)?;
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
         let _home = home_lock(&programs.lock_file)?;
+        let _hold = self.hold()?;
         match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
             ocx::Connect::Disconnected => {}
             ocx::Connect::Connected { .. } => return Err(Refusal::UnmanagedAttachment),
@@ -580,20 +594,9 @@ impl ChildLinkSupervisor {
         Ok(status)
     }
 
-    /// Detaches the link `caller` attached. With nothing supervised it changes nothing and answers detached.
+    /// Detaches the link `caller` attached, keeping new work out meanwhile. With nothing supervised it changes nothing
+    /// and answers detached.
     pub async fn detach(
-        &self,
-        caller: &LinkOwner,
-        link_id: &str,
-        programs: &ChildLinkPrograms,
-        hold: Box<dyn Send + Sync>,
-    ) -> Result<OpenCodexChildLinkStatus, Refusal> {
-        let result = self.detach_held(caller, link_id, programs).await;
-        drop(hold);
-        result
-    }
-
-    async fn detach_held(
         &self,
         caller: &LinkOwner,
         link_id: &str,
@@ -618,6 +621,7 @@ impl ChildLinkSupervisor {
         };
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
         let _home = home_lock(&programs.lock_file)?;
+        let _hold = self.hold()?;
         record.phase = Phase::Detaching;
         record::save(&path, &record).map_err(|_| Refusal::RecordUnwritable)?;
         self.update(|s| {
@@ -644,11 +648,21 @@ impl ChildLinkSupervisor {
         Ok(OpenCodexChildLinkStatus::detached())
     }
 
-    /// At host start: picks up the record. An attached link whose owner still holds its place and that `ocx-child`
-    /// still reports gets its forward back; a link `ocx-child` no longer has is forgotten; anything else is uncertain.
-    pub async fn restore(&self, programs: &ChildLinkPrograms, check: Arc<dyn OwnerCheck>) {
+    /// Once per host, before anything else touches the link: picks up the record. An attached link whose owner still
+    /// holds its place and that `ocx-child` still reports gets its forward back; a link `ocx-child` no longer has is
+    /// forgotten; anything else is uncertain.
+    pub async fn restore_once(&self, programs: &ChildLinkPrograms, check: Arc<dyn OwnerCheck>) {
+        self.restored
+            .get_or_init(|| self.restore(programs, check))
+            .await;
+    }
+
+    async fn restore(&self, programs: &ChildLinkPrograms, check: Arc<dyn OwnerCheck>) {
         let _ops = self.ops.lock().await;
-        let Some(path) = self.record_path.get().cloned() else {
+        if lock(&self.state).closed {
+            return;
+        }
+        let Some(path) = self.record_path() else {
             return;
         };
         let record = match record::load(&path) {

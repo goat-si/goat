@@ -595,7 +595,7 @@ pub(super) async fn rpc_connection(
                                 }
                                 // Served with the caller key this Pen session proved (the forward is bound to it).
                                 crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { request } => {
-                                    Box::pin(host.opencodex_child_link_rpc(&peer, proven_noise.as_deref(), &access, req.req_id, request)).await
+                                    Box::pin(goat2_host_ports::opencodex_child_link::serve_rpc(host.clone(), &peer, proven_noise.as_deref(), &access, req.req_id, request)).await
                                 }
                                 crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
                                     let outcome = crate::ws::remote_app::serve(host.as_ref(), &peer, command).await;

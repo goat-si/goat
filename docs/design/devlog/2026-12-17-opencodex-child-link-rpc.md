@@ -204,3 +204,40 @@ These replace the matching parts of the design above.
    `File::try_lock` (flock / LockFileEx) and held from the `connect status` preflight through the attach or detach to
    the verification. A host that finds it held answers `busy`. Test: two supervisors with different record files and
    one scratch OpenCodex home; while the first attach runs, the second is `busy` and runs no process.
+## Implementation (as built)
+
+| Layer | Path | What |
+|---|---|---|
+| wire | `crates/goat2-contracts/src/opencodex_child_link.rs` | closed request (fixed decode error), `OpenCodexLinkKey` (redacted, zeroized), status |
+| peer | `crates/goat2-host-peer/src/{peer.rs,rpc/body.rs,access.rs,rpc.rs}` | `opencodex.child_link/1`, op, `RemoteUpdate`, off-socket refusal |
+| service | `crates/goat2-host-service/src/service/opencodex_child_link{.rs,/forward.rs,/ocx.rs,/record.rs}` | supervisor, owned by `FleetUpdater` (data folder from the rollout journal, hold from its `ActivityReader`, shared `child_flight`) |
+| gate | `crates/goat2-host-ports/src/opencodex_child_link.rs` | proven-key owner check against `PenLinks`, programs, `serve_rpc`, restore once Pen knows its members |
+| ws | `crates/goat2-host-ws/src/ws/peer/{rpc.rs,mod.rs}` | keeps the delivery's proven caller key; serves the op; restore hook in `peer_router` |
+| core | 5 lines | `WsHost::opencodex_child_link` accessor, off-socket arm, shutdown |
+| pen | `pen/internal/cli/forward.go`, `pen/protocol/CONTRACT.md`, `pen/main.go` | `--stop-on-stdin-eof`, the forwarding line in the contract |
+
+The gate lives in `goat2-host-ports` (it needs only `WsHost::pen_links`, the live `PeerAccess` and the supervisor),
+so host-core grows by the five glue lines its `host-core-src-lines` ratchet leaves room for.
+
+## Verification proofs (this lane, macOS arm64)
+
+- Failure first (behavioural): `go test ./internal/cli -run TestForwardStopsWhenItsParentsStdinEnds` on the plumbing
+  commit alone failed with `flag provided but not defined: -stop-on-stdin-eof`, then passed with the flag; `-race
+  -count=3` ok.
+- Mutation proofs (each reverted after): key also passed in argv -> `attach_supervises_the_exact_forward_...` FAILED;
+  failed attach without stopping the forward -> `a_failed_attach_stops_its_forward_...` FAILED (orphan pid alive);
+  no cross-host lock -> `one_change_at_a_time_across_hosts_...` FAILED.
+- Decode hardening found by a test: a key sent as `tunnelPort` was echoed by serde's `invalid type` message; the
+  request now decodes with one fixed error (`opencodex_child_link_is_closed_and_never_prints_its_key`).
+- NOT RUN: Windows (the forward's job object and `ocx-child`'s job breakaway), Linux, a live two-machine attach
+  against a real OpenCodex Home (the Home-side orchestration is a later PR).
+- Pre-existing, unrelated: `pen/internal/daemon` `TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure` fails on this
+  Mac (`the writer never got going`) also run alone; that package does not import `internal/cli`
+  (`go list -deps -test`), so its test binary is the same as on `origin/goat2`.
+
+## Open gaps
+
+- Home-side orchestration (`ocx link issue --ephemeral`, sending only to peers advertising
+  `opencodex.child_link/1`, `ocx link renew`) and any UI: next PR.
+- OpenCodex has no attach-if-absent mode; GOAT serializes its own changes and verifies after attach (r2 disposition 3).
+- An unreadable record keeps attach and detach refused until it is removed by hand.
