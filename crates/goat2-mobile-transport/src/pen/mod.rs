@@ -7,12 +7,18 @@
 //! - [stream]: Inner encrypted `DATA`/`FIN`/`CREDIT` byte-stream framing and 512 KiB flow control.
 //! - [pathrace]: Candidate deduplication, staggered head starts, `RelayWinnerCache`, MagicDNS Quad100 validation.
 //! - [login]: Ed25519 login proofs and strict-JSON assertion verification.
+//! - [session]: The closed set of phone sessions (`Listed`, `ServicePair`, `Account`, `Addrs`) and their handshakes.
+//! - [failback]: Live failback of a relay socket to the node's primary relay (injectable clock, coalesced).
+//! - [account]: The account phone admission (one raw `phone-admit` record each way, SAS check).
 //! - [client]: Async WebSocket-over-Pen client with platform-selected TLS and binary/Z1 hook.
 
+pub mod account;
 pub mod client;
+pub mod failback;
 pub mod identity;
 pub mod login;
 pub mod noise;
 pub mod pathrace;
+pub mod session;
 pub mod stream;
 pub mod wire;

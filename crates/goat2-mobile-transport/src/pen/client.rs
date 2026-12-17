@@ -28,8 +28,9 @@ use crate::frame::{
 };
 use crate::pen::identity::PenIdentity;
 use crate::pen::noise::{
-    InitiatorHandshake, KIND_SESSION, NoiseError, NoiseSession, PqMode, SessionPayload,
+    InitiatorHandshake, NoiseError, NoiseSession, PqMode, SessionPayload, pair_code, pair_sas,
 };
+use crate::pen::session::{PenSession, SessionSpec};
 use crate::pen::pathrace::{
     CandidateKind, DirectAddrCache, RaceCandidate, RelayWinnerCache, direct_head_start,
     direct_ws_url, fallback_head_start, is_node_refusal_code, plan_candidates, primary_head_start,
@@ -39,11 +40,10 @@ use crate::pen::stream::{MAX_STREAM_DATA, PenStreamState, StreamRecord};
 use crate::pen::wire::{
     ChannelTag, DIAL_RACE_TIMEOUT, HANDSHAKE_TIMEOUT, INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE,
     PING_INTERVAL, POST_CONFIRM_RECV_QUEUE_BYTES, PRE_CONFIRM_RECV_QUEUE_BYTES, RelayAckTracker,
-    allowed_relays, close_code, effective_relay_close_code, fallback_relays_for, is_control_stream,
-    websocket_url,
+    allowed_relays, close_code, effective_relay_close_code, fallback_relays_for, websocket_url,
 };
 use futures_util::{SinkExt, StreamExt};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -276,7 +276,7 @@ impl OuterLink {
     /// Sends one binary record and awaits the actual outer WebSocket write/flush completion
     /// (`pen/internal/relay/socket.go:576-586`), so PathRace confirmation only succeeds after the
     /// network write completes.
-    async fn send_binary_flushed(&self, data: Vec<u8>) -> Result<(), PenClientError> {
+    pub(crate) async fn send_binary_flushed(&self, data: Vec<u8>) -> Result<(), PenClientError> {
         let (ack_tx, ack_rx) = oneshot::channel();
         self.tx
             .send(OuterWrite::Binary {
@@ -294,7 +294,7 @@ impl OuterLink {
         })?
     }
 
-    async fn recv_binary(&mut self) -> Result<Vec<u8>, PenClientError> {
+    pub(crate) async fn recv_binary(&mut self) -> Result<Vec<u8>, PenClientError> {
         match self.rx.recv().await {
             Some(Ok(bytes)) => {
                 self.queued_bytes.fetch_sub(bytes.len(), Ordering::AcqRel);
@@ -308,7 +308,7 @@ impl OuterLink {
         }
     }
 
-    async fn close(&self, code: u16) {
+    pub(crate) async fn close(&self, code: u16) {
         let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
             let _ = self.tx.send(OuterWrite::Close(code)).await;
             self.tx.closed().await;
@@ -555,23 +555,126 @@ async fn dial_outer_ws(
     })
 }
 
+/// The URL a failback probe opens: the relay's client socket for `node_id` on the control channel
+/// (Go `relay.Racer.Dial` under `relay.WithControl`).
+pub fn failback_probe_url(relay: &str, node_id: &str) -> Result<String, PenClientError> {
+    let mut url = websocket_url(relay, &format!("/v1/client/{node_id}"))
+        .map_err(|e| PenClientError::Transport(e.to_string()))?;
+    url.push_str("?channel=control");
+    Ok(url)
+}
+
+/// Ask `relay` whether it carries `node_id` right now (Go `pen/mobile` `ProbeRelay`): one client socket, a text
+/// `ping`, and `Ok` once the relay answers `pong` (the node's uplink is up there). A relay where the node has no
+/// uplink closes 4404 before any `pong` ([`PenClientError::Offline`]). The socket is closed 1000 before any
+/// handshake message, so the node only sees a race loser's OPEN and CLOSE and no phone slot is taken. No relay
+/// entitlement is sent (as for every phone dial). The whole probe is bounded by `timeout`.
+pub async fn probe_relay(relay: &str, node_id: &str, timeout: Duration) -> Result<(), PenClientError> {
+    let url = failback_probe_url(relay, node_id)?;
+    let probe = async {
+        let req = url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| PenClientError::Transport(format!("invalid ws url: {e}")))?;
+        let mut ws_cfg = WebSocketConfig::default();
+        ws_cfg.max_message_size = Some(MAX_RELAY_MESSAGE);
+        ws_cfg.max_frame_size = Some(MAX_RELAY_MESSAGE);
+        let mut ws: WebSocketStream<MaybeTlsStream<TcpStream>> = if url.starts_with("wss://") {
+            tokio_tungstenite::connect_async_tls_with_config(
+                req,
+                Some(ws_cfg),
+                false,
+                Some(relay_connector()?),
+            )
+            .await
+            .map_err(|e| PenClientError::Transport(format!("wss connect failed: {e}")))?
+            .0
+        } else {
+            let parsed = url::Url::parse(&url)
+                .map_err(|e| PenClientError::Transport(format!("url parse: {e}")))?;
+            let port = parsed.port().unwrap_or(80);
+            let tcp = match parsed.host() {
+                Some(url::Host::Ipv4(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+                Some(url::Host::Ipv6(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+                Some(url::Host::Domain(host)) => TcpStream::connect((host, port)).await,
+                None => return Err(PenClientError::Transport("missing relay host".into())),
+            }
+            .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
+            let _ = tcp.set_nodelay(true);
+            client_async_with_config(req, MaybeTlsStream::Plain(tcp), Some(ws_cfg))
+                .await
+                .map_err(|e| PenClientError::Transport(format!("ws handshake failed: {e}")))?
+                .0
+        };
+        let answer = async {
+            ws.send(WsMessage::Text("ping".into()))
+                .await
+                .map_err(|e| PenClientError::Transport(format!("probe write failed: {e}")))?;
+            loop {
+                match ws.next().await {
+                    Some(Ok(WsMessage::Text(t))) if t.as_str() == "pong" => return Ok(()),
+                    Some(Ok(WsMessage::Close(frame))) => {
+                        let (raw, reason) = frame
+                            .map(|f| (u16::from(f.code), f.reason.to_string()))
+                            .unwrap_or((close_code::ABNORMAL, String::new()));
+                        // As for a dial, the relay's close reason text is never trusted.
+                        return Err(match effective_relay_close_code(raw, &reason) {
+                            close_code::OFFLINE => PenClientError::Offline,
+                            close_code::RELAY_AUTH => {
+                                PenClientError::RelayAuth("relay auth refused".into())
+                            }
+                            code => PenClientError::Closed {
+                                code,
+                                reason: format!("closed {code}"),
+                            },
+                        });
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(e)) => {
+                        return Err(PenClientError::Transport(format!("probe read failed: {e}")));
+                    }
+                    None => {
+                        return Err(PenClientError::Closed {
+                            code: close_code::ABNORMAL,
+                            reason: "socket EOF".into(),
+                        });
+                    }
+                }
+            }
+        }
+        .await;
+        let _ = tokio::time::timeout(
+            CLOSE_HANDSHAKE_TIMEOUT,
+            ws.close(Some(WsCloseFrame {
+                code: WsCloseCode::from(close_code::NORMAL),
+                reason: "".into(),
+            })),
+        )
+        .await;
+        answer
+    };
+    tokio::time::timeout(timeout, probe)
+        .await
+        .map_err(|_| PenClientError::Timeout)?
+}
+
 async fn run_initiator_handshake(
     mut link: OuterLink,
     opts: &PenDialOptions,
     identity: &PenIdentity,
-    payload: &SessionPayload,
+    hs: &HandshakeParams,
 ) -> Result<
     (OuterLink, crate::pen::noise::PendingInitiatorSession),
     (OuterLink, PenClientError, bool),
 > {
     let (hs, msg1) = match InitiatorHandshake::start(
         opts.channel,
-        KIND_SESSION,
+        hs.kind,
         &opts.node_id,
         opts.remote_noise_pub,
         identity,
-        None,
-        payload,
+        hs.psk.as_deref().copied(),
+        &hs.payload,
         opts.pq_mode,
         opts.offer_rekey,
     ) {
@@ -631,8 +734,66 @@ async fn run_initiator_handshake(
     }
 }
 
-/// Race direct candidates and relays (`PathRace`) and return the confirmed `NoiseSession`,
-/// `OuterLink`, and winning `WinningPathKind`.
+/// The handshake one race runs on every path (from a [`SessionSpec`]).
+#[derive(Clone)]
+struct HandshakeParams {
+    kind: u8,
+    psk: Option<zeroize::Zeroizing<[u8; 32]>>,
+    payload: SessionPayload,
+}
+
+/// A confirmed phone session: the outer link, the Noise session, the winning path, the relay that carried
+/// it (the relay base URL exactly as the dial was given it: from `opts.relays`, the cached relays or a
+/// fallback; `None` on a direct path) and the direct endpoints the race tried (bare `ip:port`).
+pub struct PenDialed {
+    pub link: OuterLink,
+    pub session: NoiseSession,
+    pub path: WinningPathKind,
+    pub relay: Option<String>,
+    /// The node's primary relay for this dial: the first relay of the list the race used (the relays the node
+    /// told the phone first, then the saved ones, allowlist-filtered when enforced). Failback probes it.
+    pub primary: Option<String>,
+    pub raced: Vec<String>,
+}
+
+impl PenDialed {
+    /// The six-digit code both ends show for this session (`pair_code(pair_sas(h))`): the pairing code of a
+    /// service pairing and the admission code of an account phone admission.
+    pub fn pair_code(&self) -> String {
+        pair_code(&pair_sas(&self.session.handshake_hash))
+    }
+}
+
+/// Dial one session of the closed set ([`PenSession`]) to `opts.node_id`: race the direct candidates and
+/// relays (`PathRace`) and return the confirmed session with its path and the relay that carried it.
+/// `opts.service` and `opts.ask_refusal` are not read: the session names what it calls.
+pub async fn dial_session(
+    opts: &PenDialOptions,
+    session: &PenSession,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    cached: &CachedHints,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<PenDialed, PenClientError> {
+    let spec = session
+        .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
+        .map_err(|e| PenClientError::Refused {
+            code: e.close_code(),
+            reason: e.to_string(),
+            authenticated_reason: None,
+        })?;
+    bounded_dial(
+        opts.timeout.min(DIAL_RACE_TIMEOUT),
+        cancel,
+        canceled_flag,
+        dial_session_inner(opts, identity, winners, cached, canceled_flag, spec),
+    )
+    .await
+}
+
+/// Race direct candidates and relays (`PathRace`) for the listed service `opts.service` and return the
+/// confirmed `NoiseSession`, `OuterLink`, and winning `WinningPathKind`.
 pub async fn dial_pen_session(
     opts: &PenDialOptions,
     identity: &PenIdentity,
@@ -641,6 +802,20 @@ pub async fn dial_pen_session(
     cancel: &Notify,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    dial_pen_session_cached(opts, identity, winners, direct_cache, cancel, canceled_flag)
+        .await
+        .map(|d| (d.link, d.session, d.path))
+}
+
+/// [`dial_pen_session`] that also returns the relay that carried the session ([`PenDialed`]).
+pub async fn dial_pen_session_cached(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    direct_cache: Option<&DirectAddrCache>,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<PenDialed, PenClientError> {
     let started = Instant::now();
     let cached = direct_cache
         .map(|c| {
@@ -648,18 +823,34 @@ pub async fn dial_pen_session(
             CachedHints { direct, relays }
         })
         .unwrap_or_default();
-    let (link, session, path, raced) =
-        dial_pen_session_with_hints(opts, identity, winners, &cached, cancel, canceled_flag)
-            .await?;
-    if let (WinningPathKind::Relay, Some(cache)) = (path, direct_cache) {
-        let urls: Vec<String> = raced
+    let dialed = dial_session(
+        opts,
+        &listed_session(opts),
+        identity,
+        winners,
+        &cached,
+        cancel,
+        canceled_flag,
+    )
+    .await?;
+    if let (WinningPathKind::Relay, Some(cache)) = (dialed.path, direct_cache) {
+        let urls: Vec<String> = dialed
+            .raced
             .iter()
             .filter_map(|a| a.parse::<SocketAddr>().ok())
             .map(|a| direct_ws_url(a, &opts.node_id))
             .collect();
         cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &urls);
     }
-    Ok((link, session, path))
+    Ok(dialed)
+}
+
+/// The listed session `opts` names (`opts.service`, `opts.ask_refusal`).
+pub fn listed_session(opts: &PenDialOptions) -> PenSession {
+    PenSession::Listed {
+        service: opts.service.clone(),
+        ask_refusal: opts.ask_refusal,
+    }
 }
 
 /// The hints a phone-side cache holds for one node (`pen/mobile` `DirectAddrCache`): direct
@@ -680,20 +871,17 @@ pub async fn dial_pen_session_with_hints(
     cancel: &Notify,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind, Vec<String>), PenClientError> {
-    bounded_dial(
-        opts.timeout.min(DIAL_RACE_TIMEOUT),
+    dial_session(
+        opts,
+        &listed_session(opts),
+        identity,
+        winners,
+        cached,
         cancel,
         canceled_flag,
-        dial_session_inner(
-            opts,
-            identity,
-            winners,
-            cached,
-            canceled_flag,
-            SessionPayload::service(&opts.service, opts.ask_refusal),
-        ),
     )
     .await
+    .map(|d| (d.link, d.session, d.path, d.raced))
 }
 
 // One deadline covers discovery, both races and the actual confirmation write.
@@ -722,8 +910,8 @@ async fn dial_session_inner(
     winners: &RelayWinnerCache,
     cached: &CachedHints,
     canceled_flag: &AtomicBool,
-    payload: SessionPayload,
-) -> Result<(OuterLink, NoiseSession, WinningPathKind, Vec<String>), PenClientError> {
+    spec: SessionSpec,
+) -> Result<PenDialed, PenClientError> {
     const MAX_DIRECT_CANDIDATES: usize = 16;
     let mut direct_urls = Vec::new();
     let mut raced: Vec<String> = Vec::new();
@@ -762,7 +950,12 @@ async fn dial_session_inner(
             }
         }
     }
-    let is_ctrl = is_control_stream(&payload.stream, &opts.service);
+    let is_ctrl = spec.control;
+    let hs = HandshakeParams {
+        kind: spec.kind,
+        psk: spec.psk,
+        payload: spec.payload,
+    };
     let build_relay_ws = |base: &str| -> Option<String> {
         let mut ws = websocket_url(base, &format!("/v1/client/{}", opts.node_id)).ok()?;
         if is_ctrl {
@@ -790,14 +983,22 @@ async fn dial_session_inner(
     } else {
         opts.fallback_relays.clone()
     };
-    let relay_urls: Vec<String> = effective_relays
-        .iter()
-        .filter_map(|r| build_relay_ws(r))
-        .collect();
-    let fallback_urls: Vec<String> = effective_fallbacks
-        .iter()
-        .filter_map(|r| build_relay_ws(r))
-        .collect();
+    // Each relay candidate's WebSocket URL maps back to the relay it came from, so the session keeps the
+    // real identity of the relay that carried it (failback compares it with the node's primary relay).
+    let mut relay_of: HashMap<String, String> = HashMap::new();
+    let mut ws_for = |bases: &[String]| -> Vec<String> {
+        bases
+            .iter()
+            .filter_map(|base| {
+                let ws = build_relay_ws(base)?;
+                relay_of.entry(ws.clone()).or_insert_with(|| base.clone());
+                Some(ws)
+            })
+            .collect()
+    };
+    let primary = effective_relays.first().cloned();
+    let relay_urls: Vec<String> = ws_for(&effective_relays);
+    let fallback_urls: Vec<String> = ws_for(&effective_fallbacks);
 
     let candidates = plan_candidates(&direct_urls, &relay_urls, &fallback_urls);
     if candidates.is_empty() {
@@ -805,20 +1006,30 @@ async fn dial_session_inner(
     }
 
     let first_attempt =
-        run_race_once(candidates, opts, identity, winners, &payload, canceled_flag).await;
+        run_race_once(candidates, opts, identity, winners, &hs, canceled_flag).await;
 
     let result = match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
             // Direct winner failed during Confirm(): retry relay-only.
             let relay_only = plan_candidates(&[], &relay_urls, &fallback_urls);
-            run_race_once(relay_only, opts, identity, winners, &payload, canceled_flag)
+            run_race_once(relay_only, opts, identity, winners, &hs, canceled_flag)
                 .await
                 .map_err(RaceInternalError::into_client_error)
         }
         Err(other) => Err(other.into_client_error()),
     };
-    result.map(|(link, session, path)| (link, session, path, raced))
+    result.map(|(link, session, path, url)| PenDialed {
+        link,
+        session,
+        path,
+        relay: match path {
+            WinningPathKind::Relay => relay_of.get(&url).cloned(),
+            WinningPathKind::Direct => None,
+        },
+        primary,
+        raced,
+    })
 }
 
 /// Ask the paired node over a separate authenticated kind-1 control session.
@@ -858,18 +1069,20 @@ pub async fn fetch_direct_answer(
     cached: &CachedHints,
 ) -> Option<(Vec<String>, Vec<String>)> {
     let fetch = async {
-        let payload = SessionPayload {
-            stream: "addrs".into(),
-            name: None,
-            ..SessionPayload::service("", false)
-        };
-        let (mut link, mut session, _, _) = dial_session_inner(
+        let spec = PenSession::Addrs
+            .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
+            .ok()?;
+        let PenDialed {
+            mut link,
+            mut session,
+            ..
+        } = dial_session_inner(
             opts,
             identity,
             &RelayWinnerCache::new(),
             cached,
             &AtomicBool::new(false),
-            payload,
+            spec,
         )
         .await
         .ok()?;
@@ -946,9 +1159,9 @@ async fn run_race_once(
     opts: &PenDialOptions,
     identity: &PenIdentity,
     winners: &RelayWinnerCache,
-    payload: &SessionPayload,
+    hs: &HandshakeParams,
     canceled_flag: &AtomicBool,
-) -> Result<(OuterLink, NoiseSession, WinningPathKind), RaceInternalError> {
+) -> Result<(OuterLink, NoiseSession, WinningPathKind, String), RaceInternalError> {
     let tls_config = relay_connector().map_err(RaceInternalError::Client)?;
     let has_direct = candidates.iter().any(|c| c.kind == CandidateKind::Direct);
     let direct_count = candidates
@@ -981,6 +1194,7 @@ async fn run_race_once(
     enum RaceMsg {
         Winner {
             is_direct: bool,
+            url: String,
             link: OuterLink,
             pending: Box<crate::pen::noise::PendingInitiatorSession>,
         },
@@ -1000,7 +1214,7 @@ async fn run_race_once(
         let tx = res_tx.clone();
         let tls = tls_config.clone();
         let opts_c = opts.clone();
-        let payload = payload.clone();
+        let hs = hs.clone();
         let id_bytes = (*identity.sign_seed(), *identity.noise_priv());
         let decided_c = Arc::clone(&decided);
         let decided_n = Arc::clone(&decided_notify);
@@ -1129,13 +1343,14 @@ async fn run_race_once(
                 }
             };
 
-            match run_initiator_handshake(link, &opts_c, &local_id, &payload).await {
+            match run_initiator_handshake(link, &opts_c, &local_id, &hs).await {
                 Ok((link, pending)) => {
                     if !decided_c.swap(true, Ordering::AcqRel) {
                         decided_n.notify_waiters();
                         let _ = tx
                             .send(RaceMsg::Winner {
                                 is_direct,
+                                url: cand.url.clone(),
                                 link,
                                 pending: Box::new(pending),
                             })
@@ -1203,6 +1418,7 @@ async fn run_race_once(
         match msg {
             RaceMsg::Winner {
                 is_direct,
+                url,
                 link,
                 pending,
             } => {
@@ -1241,7 +1457,7 @@ async fn run_race_once(
                 } else {
                     WinningPathKind::Relay
                 };
-                return Ok((link, session, path_kind));
+                return Ok((link, session, path_kind, url));
             }
             RaceMsg::Refusal(err) => {
                 return Err(RaceInternalError::Client(err));
@@ -2454,7 +2670,7 @@ mod recovery_tests {
             recv: CipherState::new([2; 32], 0, 65536),
             handshake_hash: [0; 32],
             remote_static: [0; 32],
-            kind: KIND_SESSION,
+            kind: crate::pen::noise::KIND_SESSION,
             hybrid: false,
             rekey_interval: 65536,
         };

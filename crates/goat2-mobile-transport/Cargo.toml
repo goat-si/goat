@@ -18,6 +18,8 @@ layer = 0
 [features]
 default = ["quic"]
 quic = ["dep:quinn", "dep:rustls"]
+# The manual failback clock (src/pen/failback.rs `manual`) for tests of crates above; never in the app library.
+manual-clock = []
 
 [[test]]
 name = "quic_loopback"
