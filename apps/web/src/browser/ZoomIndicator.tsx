@@ -40,7 +40,7 @@ export function ZoomIndicator({ zoomFactor }: ZoomIndicatorProps) {
       data-preview-zoom-indicator=""
       aria-hidden={!visible}
       className={cn(
-        "pointer-events-none absolute top-3 right-3 z-20 select-none rounded-full border border-border bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-md transition-[opacity,transform,visibility] duration-enter ease-out motion-reduce:transition-none",
+        "pointer-events-none absolute top-3 right-3 z-20 select-none rounded-full border border-border bg-popover px-2.5 py-1 text-[length:max(12px,0.75rem)] font-medium text-popover-foreground shadow-md transition-[opacity,translate,visibility] duration-enter ease-out motion-reduce:transition-none",
         // invisible once faded out (visibility flips at the end of the transition): a mounted opacity-0
         // pill otherwise stays a composited layer in every browser tab.
         visible ? "visible opacity-100 translate-y-0" : "invisible opacity-0 -translate-y-1",

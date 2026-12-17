@@ -283,7 +283,7 @@ export function UsageDailyChart({
     return (
       <div
         data-usage-chart-empty="unpriced"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-xs text-muted-foreground"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-5 text-[length:max(12px,0.75rem)] text-muted-foreground"
       >
         <span>{t("usage.tokens.noPrices")}</span>
         {onOpenModelPrices ? (
@@ -493,7 +493,7 @@ export function UsageDailyChart({
               role="tooltip"
               data-usage-chart-tooltip=""
               className={cn(
-                "pointer-events-none absolute top-2 z-20 min-w-40 rounded-xl border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md",
+                "pointer-events-none absolute top-2 z-20 min-w-40 rounded-xl border border-border bg-popover px-3 py-2 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md",
                 tooltipAlignClass,
               )}
             >

@@ -235,14 +235,14 @@ export function BrowserPermissionDock(props: {
         </div>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-xs font-semibold text-foreground">
+            <span className="truncate text-[length:max(12px,0.75rem)] font-semibold text-foreground">
               {t(permissionTitleKey(active))}
             </span>
             <div className="flex shrink-0 items-center gap-1">
               {pending.length > 1 ? (
                 <span
                   data-permission-queue-count=""
-                  className="text-xs tabular-nums text-muted-foreground"
+                  className="text-[length:max(12px,0.75rem)] tabular-nums text-muted-foreground"
                 >
                   {`1 / ${pending.length}`}
                 </span>
@@ -258,14 +258,14 @@ export function BrowserPermissionDock(props: {
               </button>
             </div>
           </div>
-          <p className="truncate text-xs text-muted-foreground">
+          <p className="truncate text-[length:max(12px,0.75rem)] text-muted-foreground">
             {active.origin}
           </p>
           {active.message ? (
-            <p className="text-xs leading-snug text-foreground/90">{active.message}</p>
+            <p className="text-[length:max(12px,0.75rem)] leading-snug text-foreground/90">{active.message}</p>
           ) : null}
           {secondaryDetail ? (
-            <p className="truncate font-mono text-xs text-muted-foreground">
+            <p className="truncate font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
               {secondaryDetail}
             </p>
           ) : null}

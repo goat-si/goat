@@ -116,7 +116,7 @@ function PullRequestRowLabels({
         <PullRequestLabelChip key={label.name} label={label} />
       ))}
       {overflow > 0 ? (
-        <span className="shrink-0 rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground tabular-nums">
+        <span className="shrink-0 rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-[length:max(12px,0.75rem)] leading-none text-muted-foreground tabular-nums">
           +{overflow}
         </span>
       ) : null}
@@ -236,7 +236,7 @@ export function V1PullRequestsRow({
               #{summary.number}
             </span>
             <span className="min-w-0 truncate text-sm font-semibold text-foreground">{summary.title}</span>
-            <span className="flex shrink-0 items-center gap-1 text-xs">
+            <span className="flex shrink-0 items-center gap-1 text-[length:max(12px,0.75rem)]">
               {summary.checksState ? (
                 <PullRequestRowChecks entry={entry} checksState={summary.checksState} loadChecks={loadChecks} />
               ) : null}
@@ -280,7 +280,7 @@ export function V1PullRequestsRow({
             <span className="shrink-0 truncate text-muted-foreground/80">{summary.repository}</span>
             <span
               className={cn(
-                "min-w-0 items-center gap-1 font-mono text-xs text-muted-foreground/80",
+                "min-w-0 items-center gap-1 font-mono text-[length:max(12px,0.75rem)] text-muted-foreground/80",
                 density === "detailed" ? "hidden sm:flex" : "hidden @[620px]/pr-list:flex",
               )}
             >
@@ -292,7 +292,7 @@ export function V1PullRequestsRow({
               <PullRequestRowLabels labels={labels} className="shrink-0 flex-nowrap" />
             ) : null}
             {updated ? (
-              <span className="ml-auto shrink-0 whitespace-nowrap text-xs tabular-nums">{updated}</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap text-[length:max(12px,0.75rem)] tabular-nums">{updated}</span>
             ) : null}
           </span>
 

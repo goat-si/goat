@@ -202,7 +202,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
           role="tooltip"
           data-usage-heatmap-tooltip={tipDay.date}
           className={cn(
-            "pointer-events-none absolute z-20 min-w-36 rounded-xl border border-border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md",
+            "pointer-events-none absolute z-20 min-w-36 rounded-xl border border-border bg-popover px-3 py-2 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md",
             tip.align === "center" ? "-translate-x-1/2" : tip.align === "end" ? "-translate-x-full" : "",
           )}
           style={{ left: tip.left, top: tip.top }}

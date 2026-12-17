@@ -138,8 +138,8 @@ export function BrowserEnginePill({
 
   const remoteDotClassName =
     variant === "card"
-      ? "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-1 ring-popover"
-      : "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-background";
+      ? "absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-1 ring-popover"
+      : "absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-2 ring-background";
 
   return (
     <Popover open={popoverOpen} onOpenChange={handleOpenChange}>
@@ -172,14 +172,7 @@ export function BrowserEnginePill({
           }
         >
           <BrowserEngineIcon engine={engine} className={variant === "card" ? "size-3.5" : "size-4"} />
-          {isRemote ? (
-            <span
-              aria-hidden="true"
-              data-browser-engine-remote-dot=""
-              className={remoteDotClassName}
-              style={{ backgroundColor: "var(--signal-needs)" }}
-            />
-          ) : null}
+          {isRemote ? <span aria-hidden="true" data-browser-engine-remote-dot="" className={remoteDotClassName} /> : null}
         </TooltipTrigger>
         <TooltipPopup side="top">{tooltipText}</TooltipPopup>
       </Tooltip>

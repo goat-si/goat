@@ -62,11 +62,11 @@ function QuotaProviderSection({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="truncate text-sm font-semibold text-foreground">{section.title}</h2>
               {section.status === "exhausted" ? (
-                <Badge variant="error">
+                <Badge variant="error" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                   {t("usage.remaining.limitReached")}
                 </Badge>
               ) : section.status === "stale" ? (
-                <Badge variant="warning" data-usage-stale-reading="">
+                <Badge variant="warning" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]" data-usage-stale-reading="">
                   {staleAge !== null
                     ? t("usage.remaining.noCurrentReadingAge", { age: staleAge })
                     : t("usage.remaining.noCurrentReading")}
@@ -328,7 +328,7 @@ export function RemainingView({
 
           {unavailable.length > 0 ? (
             <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-              <Badge variant="outline">
+              <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                 {t("providers.state.unavailable")}
               </Badge>
               {unavailable.map((item, index) => (

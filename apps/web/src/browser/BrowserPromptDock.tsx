@@ -195,14 +195,14 @@ function BrowserPromptCard(props: {
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-xs font-semibold text-foreground">
+              <span className="truncate text-[length:max(12px,0.75rem)] font-semibold text-foreground">
                 {t("browser.prompt.title")}
               </span>
               <div className="flex shrink-0 items-center gap-1">
                 {props.queueCount > 1 ? (
                   <span
                     data-prompt-queue-count=""
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-[length:max(12px,0.75rem)] tabular-nums text-muted-foreground"
                   >
                     {`1 / ${props.queueCount}`}
                   </span>
@@ -219,10 +219,10 @@ function BrowserPromptCard(props: {
               </div>
             </div>
             {props.request.origin ? (
-              <p className="truncate text-xs text-muted-foreground">{props.request.origin}</p>
+              <p className="truncate text-[length:max(12px,0.75rem)] text-muted-foreground">{props.request.origin}</p>
             ) : null}
             {props.request.message ? (
-              <p className="break-words text-xs leading-snug text-foreground/90">
+              <p className="break-words text-[length:max(12px,0.75rem)] leading-snug text-foreground/90">
                 {props.request.message}
               </p>
             ) : null}
@@ -237,7 +237,7 @@ function BrowserPromptCard(props: {
           aria-label={t("browser.prompt.inputLabel")}
           placeholder={t("browser.prompt.inputPlaceholder")}
           onChange={(event) => setValue(event.target.value)}
-          className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50"
+          className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-[length:max(12px,0.75rem)] text-foreground placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50"
         />
         <div className="flex items-center justify-end gap-1.5">
           <Button

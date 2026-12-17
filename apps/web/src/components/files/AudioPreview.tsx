@@ -168,7 +168,7 @@ function AudioChip(props: AudioPreviewProps) {
           middleTruncateAttachmentName(props.name)
         )}
       </ContextChipLabel>
-      <span dir="ltr" className="shrink-0 text-xs tabular-nums text-current">
+      <span dir="ltr" className="shrink-0 text-[length:max(12px,0.75rem)] tabular-nums text-current">
         {props.failed
           ? "Unavailable"
           : loading

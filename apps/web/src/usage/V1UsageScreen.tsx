@@ -468,7 +468,7 @@ export function V1UsageScreen({
           {refreshError ? (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-2.5 text-xs text-destructive-foreground"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-2.5 text-[length:max(12px,0.75rem)] text-destructive-foreground"
             >
               <span>{localizeHostError(refreshError)}</span>
               <Button size="xs" variant="outline" disabled={refreshing} onClick={() => void handleRefresh()}>

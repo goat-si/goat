@@ -211,8 +211,7 @@ function DesktopSessionInfoButton({
             <span
               aria-hidden="true"
               data-browser-engine-remote-dot=""
-              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-1 ring-popover"
-              style={{ backgroundColor: "var(--signal-needs)" }}
+              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-1 ring-popover"
             />
           ) : null}
         </TooltipTrigger>
@@ -301,9 +300,11 @@ function CardPicture({ card, stopped, hidden = false, large, controls, agentCurs
 }
 
 const FROSTED_BASE =
-  "pointer-events-auto absolute flex items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
-const FROSTED_CIRCLE = `${FROSTED_BASE} size-6`;
-const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
+  "pointer-events-auto absolute flex items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const FROSTED_HOVER = "hover:bg-accent hover:text-foreground";
+const FROSTED_CIRCLE = `${FROSTED_BASE} ${FROSTED_HOVER} size-6`;
+const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-destructive hover:text-primary-foreground`;
+const FROSTED_PILL = `${FROSTED_BASE} ${FROSTED_HOVER} h-6 gap-1 px-2 text-[length:max(12px,0.75rem)] leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const desktopHolds = useDesktopHolds((state) => state.held);
@@ -533,7 +534,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             {status !== "stopped" && status !== "paused" ? (
               <CardTooltip label={t("previewSessions.stopEsc")}>
                 <button
-                  className={`${FROSTED_CIRCLE} top-2 right-2 hover:border-destructive hover:bg-destructive hover:text-destructive-foreground`}
+                  className={`${FROSTED_STOP_CIRCLE} top-2 right-2`}
                   type="button"
                   aria-label={t("previewSessions.stop")}
                   onClick={() => onStop(card)}
@@ -664,7 +665,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             {card.handoffReason ? (
               <p
                 data-handoff-reason=""
-                className="truncate border-b border-warning/20 bg-warning-surface px-2.5 py-1 text-xs text-warning-foreground"
+                className="truncate border-b border-warning/20 bg-warning-surface px-2.5 py-1 text-[length:max(12px,0.75rem)] text-warning-foreground"
               >
                 {card.handoffReason}
               </p>

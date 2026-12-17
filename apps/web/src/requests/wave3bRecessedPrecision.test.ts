@@ -88,7 +88,14 @@ describe("Recessed Precision Wave 3B secondary surface invariants", () => {
 
     const zoom = readSrc("browser/ZoomIndicator.tsx");
     expect(zoom).not.toContain("transition-all");
-    expect(zoom).toContain("transition-[opacity,transform,visibility]");
+    expect(zoom).toContain("transition-[opacity,translate,visibility]");
+
+    const picture = readSrc("preview-sessions/PreviewSessionPicture.tsx");
+    expect(picture).not.toContain("bg-background/85");
+
+    const stack = readSrc("preview-sessions/PreviewSessionStack.tsx");
+    expect(stack).toContain("hover:bg-destructive hover:text-primary-foreground");
+    expect(stack).not.toContain("hover:text-destructive-foreground");
   });
 
   it("gates AudioPreview and PreviewSessionStack animations with observeVisibleAnimation", () => {

@@ -88,7 +88,7 @@ function PullRequestRow({
             #{pr.number}
           </span>
           <span className="min-w-0 truncate text-sm font-semibold text-foreground">{pr.title}</span>
-          <span className="flex shrink-0 items-center gap-1 text-xs">
+          <span className="flex shrink-0 items-center gap-1 text-[length:max(12px,0.75rem)]">
             {checksPresentation ? (
               <Tooltip>
                 <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
@@ -114,7 +114,7 @@ function PullRequestRow({
           ) : null}
         </span>
 
-        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-xs text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[length:max(12px,0.75rem)] text-muted-foreground">
           {pr.author ? <span className="shrink-0 truncate">@{pr.author.login}</span> : null}
           <span className="flex min-w-0 items-center gap-1 font-mono">
             <MiddleTruncate value={pr.headBranch} />
@@ -260,7 +260,7 @@ export function V1PullRequestsSurface({
                   aria-selected={active}
                   onClick={() => setStateFilter(filter.id)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors duration-[90ms] ease-out hover:duration-0",
+                    "cursor-pointer rounded-md px-2 py-1 text-[length:max(12px,0.75rem)] transition-colors duration-[90ms] ease-out hover:duration-0",
                     active
                       ? "bg-accent font-semibold text-foreground"
                       : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
@@ -335,7 +335,7 @@ export function V1PullRequestsSurface({
             </p>
           ) : (
             <section aria-label={webT("pullRequest.linkedToThread")} className="space-y-1">
-              <p className="px-2 font-semibold text-xs uppercase tracking-wide text-muted-foreground">
+              <p className="px-2 font-semibold text-[length:max(12px,0.75rem)] uppercase tracking-wide text-muted-foreground">
                 {webT("pullRequest.linkedToThread")}
               </p>
               {filteredThreadPrs.map((pr) => (
@@ -349,7 +349,7 @@ export function V1PullRequestsSurface({
           )}
           <p
             data-pr-list-scope-note=""
-            className="border-t border-border/50 px-2 pt-2 text-xs text-muted-foreground"
+            className="border-t border-border/50 px-2 pt-2 text-[length:max(12px,0.75rem)] text-muted-foreground"
           >
             {webT("pullRequest.showingLinked")}
           </p>

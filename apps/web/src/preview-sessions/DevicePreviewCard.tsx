@@ -133,8 +133,7 @@ export function DeviceSessionInfoButton({
             <span
               aria-hidden="true"
               data-browser-engine-remote-dot=""
-              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-1 ring-popover"
-              style={{ backgroundColor: "var(--signal-needs)" }}
+              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-1 ring-popover"
             />
           ) : null}
         </TooltipTrigger>

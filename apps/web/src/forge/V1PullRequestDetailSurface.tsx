@@ -442,8 +442,8 @@ export function V1PullRequestDetailSurface({
             </div>
 
             <V1PullRequestDetailMeta summary={summary} status={
-              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                <Badge variant="secondary">
+              <div className="flex flex-wrap items-center gap-2 text-[length:max(12px,0.75rem)] text-muted-foreground">
+                <Badge variant="secondary" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
                   {statePresentation.label}
                 </Badge>
                 {summary.reviewDecision ? (
@@ -523,7 +523,7 @@ export function V1PullRequestDetailSurface({
               className="motion-safe:animate-skeleton space-y-4 py-1"
             >
               <span className="sr-only">{webT("pullRequest.loadingProgress")}</span>
-              <div className="space-y-2 rounded-xl border border-border bg-card p-3">
+              <div className="space-y-2 rounded-xl border border-border bg-background p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span aria-hidden="true" className="h-3.5 w-20 rounded bg-muted" />
                   <span aria-hidden="true" className="h-3 w-24 rounded bg-muted" />
@@ -639,11 +639,11 @@ export function V1PullRequestDetailSurface({
                 <PullRequestMergeState detail={activeDetail} />
                 {requiredChecksUnknown ? <p className="text-xs text-muted-foreground">{webT("pullRequest.requiredChecksUnknown")}</p> : null}
                 <div className="flex items-center justify-between gap-2">
-                  <h4 className="font-semibold text-xs">
+                  <h4 className="font-semibold text-[length:max(12px,0.75rem)]">
                     {requiredChecksUnknown ? webT("pullRequest.checksUnknown") : checksPresentation?.label ?? webT("threadPr.checks.heading")}
                   </h4>
                   {activeDetail.checks || activeDetail.requiredContexts?.length ? (
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-[length:max(12px,0.75rem)] text-muted-foreground">
                       {summarizePullRequestChecks(effectiveChecks)}
                     </span>
                   ) : null}
@@ -683,12 +683,12 @@ export function V1PullRequestDetailSurface({
             <div className="space-y-3">
               <div className="flex items-center justify-between rounded-xl border border-border bg-card p-3">
                 <div className="space-y-0.5">
-                  <p className="font-semibold text-xs">
+                  <p className="font-semibold text-[length:max(12px,0.75rem)]">
                     {activeDetail.summary.changedFiles !== undefined
                       ? webT(activeDetail.summary.changedFiles === 1 ? "pullRequest.changedFileOne" : "pullRequest.changedFileOther", { count: activeDetail.summary.changedFiles })
                       : webT("pullRequest.changedFiles")}
                   </p>
-                  <p className="font-mono text-xs text-muted-foreground">
+                  <p className="font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
                     {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
                   </p>
                 </div>

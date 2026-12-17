@@ -380,6 +380,10 @@ it("isolates pinned cards per thread in previewSessionStackStore and restores pe
   expect(workingDot?.className).toContain("motion-safe:animate-status-pulse");
   expect(workingDot?.className).not.toContain("bg-emerald-500");
   expect(workingDot?.style.animationPlayState).toBe("var(--visible-animation-state, paused)");
+  const stopBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+  expect(stopBtn?.className).toContain("hover:bg-destructive");
+  expect(stopBtn?.className).toContain("hover:text-primary-foreground");
+  expect(stopBtn?.className).not.toContain("hover:text-foreground");
 
   // Returning to thread-a after turn ends preserves cardA in dimmed stopped state.
   await act(async () => root.render(<PreviewSessionCards {...props} threadId="thread-a" cards={[]} />));

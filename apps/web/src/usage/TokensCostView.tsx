@@ -183,11 +183,11 @@ function TopThreadRow({
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-semibold text-foreground">{row.title}</span>
           {externalCli ? (
-            <Badge variant="outline">
+            <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
               {t("usage.tokens.cliSession")}
             </Badge>
           ) : row.archived ? (
-            <Badge variant="outline">
+            <Badge variant="outline" className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">
               {t("settings.projects.archived")}
             </Badge>
           ) : null}

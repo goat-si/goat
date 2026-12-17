@@ -128,7 +128,7 @@ function StatusCell({ row, now }: { readonly row: LimitBoardRow; readonly now: n
   const badge = STATUS_BADGE[row.status];
   return (
     <div className="flex flex-col items-start gap-0.5">
-      <Badge variant={badge.variant}>{badge.label}</Badge>
+      <Badge variant={badge.variant} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{badge.label}</Badge>
       {row.status === "blocked" ? (
         <span className="text-muted-foreground tabular-nums">
           {row.releaseAt === null
@@ -252,7 +252,7 @@ function LimitGroup({
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3 pb-1">
-        <Badge variant={origin.variant}>{origin.label}</Badge>
+        <Badge variant={origin.variant} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{origin.label}</Badge>
         <h3 className="text-sm font-semibold text-foreground">{group.title}</h3>
         {group.detail ? (
           <span className="text-xs text-muted-foreground">{group.detail}</span>
@@ -306,7 +306,7 @@ function LimitSection({
           />
           {label}
         </h2>
-        <Badge variant={VERDICT_BADGE[section.verdict.tone]}>{section.verdict.text}</Badge>
+        <Badge variant={VERDICT_BADGE[section.verdict.tone]} className="text-[length:max(12px,0.75rem)] sm:text-[length:max(12px,0.75rem)]">{section.verdict.text}</Badge>
       </div>
       {section.groups.map((group) => (
         <LimitGroup key={group.key} group={group} color={barColor(section.driver)} now={now} />

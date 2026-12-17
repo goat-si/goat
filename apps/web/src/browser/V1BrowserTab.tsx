@@ -604,7 +604,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
       {runtimeTabId && explicitTakeovers[runtimeTabId] ? (
         <div
           data-browser-takeover-banner=""
-          className="flex items-center justify-between gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground"
+          className="flex items-center justify-between gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-[length:max(12px,0.75rem)] text-warning-foreground"
         >
           <span>{t("previewSessions.inControl")}</span>
           <Button

@@ -195,7 +195,7 @@ export function BrowserDeviceToolbar({
       }}
     >
       {width >= 560 ? (
-        <span className="mr-0.5 shrink-0 text-xs font-medium text-muted-foreground">
+        <span className="mr-0.5 shrink-0 text-[length:max(12px,0.75rem)] font-medium text-muted-foreground">
           Dimensions
         </span>
       ) : null}
