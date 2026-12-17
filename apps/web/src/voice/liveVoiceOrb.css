@@ -193,6 +193,12 @@
   }
 }
 
+/* Offscreen / hidden tab pause gate (INV-10): 0% GPU while offscreen without affecting hands-free calls. */
+.goat2-live-orb[data-orb-paused] .goat2-live-orb-core,
+.goat2-live-orb[data-orb-paused] .goat2-live-orb-ring {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .goat2-live-orb[data-orb-state="listening"] .goat2-live-orb-core {
     animation: none;

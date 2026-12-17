@@ -39,6 +39,8 @@ export interface BoardView {
   readonly channelsRevision: number;
   readonly roster: readonly BoardRosterEntry[];
   readonly members: readonly BoardMembership[];
+  /** Members that left (active: false), kept so their posts still show a name. */
+  readonly formerMembers: readonly BoardMembership[];
   /** Visible events, ascending by seq, one per seq. */
   readonly events: readonly BoardEvent[];
   /** eventId -> memberId -> furthest delivery state. */
@@ -51,7 +53,7 @@ export interface BoardView {
 }
 
 export const emptyBoardView = (boardId: string): BoardView => ({
-  boardId, status: "loading", summary: null, plan: null, members: [], channels: [], channelsRevision: 0, roster: [], events: [], receipts: new Map(), epoch: null, lastSeq: 0, error: null,
+  boardId, status: "loading", summary: null, plan: null, members: [], formerMembers: [], channels: [], channelsRevision: 0, roster: [], events: [], receipts: new Map(), epoch: null, lastSeq: 0, error: null,
 });
 
 /** Merge events into an ascending, seq-unique list; events of another epoch are ignored. */
@@ -72,12 +74,14 @@ export function mergeEvents(current: readonly BoardEvent[], incoming: readonly B
 
 const lastSeqOf = (events: readonly BoardEvent[], floor: number): number => Math.max(floor, events.at(-1)?.seq ?? 0);
 
-/** A read page applied to the view (first window or a catch-up page). */
+/** A read page applied to the view (first window or a catch-up page), with the resolutions it carries. */
 export function applyRead(view: BoardView, read: BoardReadResult): BoardView {
   const epoch = view.epoch ?? read.epoch;
   if (read.epoch !== epoch) return view;
   const events = mergeEvents(view.events, read.events, epoch);
-  return { ...view, epoch, events, lastSeq: lastSeqOf(events, view.lastSeq) };
+  let receipts = view.receipts;
+  for (const receipt of read.resolvedReceipts ?? []) receipts = withReceipt(receipts, receipt);
+  return { ...view, epoch, events, receipts, lastSeq: lastSeqOf(events, view.lastSeq) };
 }
 
 export function withReceipt(receipts: BoardView["receipts"], receipt: BoardDeliveryReceipt): BoardView["receipts"] {
@@ -99,6 +103,12 @@ function withMember(members: readonly BoardMembership[], membership: BoardMember
   return next;
 }
 
+/** A member that left moves to the former members (newest membership wins), so its posts keep a name. */
+function withFormer(former: readonly BoardMembership[], membership: BoardMembership | undefined): readonly BoardMembership[] {
+  if (!membership) return former;
+  return [...former.filter((member) => member.memberId !== membership.memberId), { ...membership, active: false }];
+}
+
 /** "resync" means the subscription ended: the caller reloads from scratch (boardState.ts). */
 export type UpdateOutcome = { readonly view: BoardView; readonly resync: boolean };
 
@@ -111,13 +121,27 @@ export function applyUpdate(view: BoardView, update: BoardUpdate): UpdateOutcome
       const members = system?.type === "member_joined" ? withMember(view.members, system.membership)
         : system?.type === "member_left" ? view.members.filter((member) => member.memberId !== system.memberId)
         : view.members;
-      return { view: { ...view, epoch: view.epoch ?? update.event.epoch, events, members, lastSeq: lastSeqOf(events, view.lastSeq), status: "ready" }, resync: false };
+      const formerMembers = system?.type === "member_left"
+        ? withFormer(view.formerMembers, view.members.find((member) => member.memberId === system.memberId))
+        : system?.type === "member_joined" ? view.formerMembers.filter((member) => member.memberId !== system.membership.memberId)
+        : view.formerMembers;
+      return { view: { ...view, epoch: view.epoch ?? update.event.epoch, events, members, formerMembers, lastSeq: lastSeqOf(events, view.lastSeq), status: "ready" }, resync: false };
     }
     case "channels":
       if (update.boardId !== view.boardId || update.revision <= view.channelsRevision) return { view, resync: false };
       return { view: { ...view, channels: update.channels, channelsRevision: update.revision }, resync: false };
     case "member":
-      return { view: { ...view, members: withMember(view.members, update.membership), roster: view.roster.filter(row => row.memberId !== update.membership.memberId) }, resync: false };
+      return {
+        view: {
+          ...view,
+          members: withMember(view.members, update.membership),
+          formerMembers: update.membership.active
+            ? view.formerMembers.filter((member) => member.memberId !== update.membership.memberId)
+            : withFormer(view.formerMembers, update.membership),
+          roster: view.roster.filter(row => row.memberId !== update.membership.memberId),
+        },
+        resync: false,
+      };
     case "receipt": {
       const receipts = withReceipt(view.receipts, update.receipt);
       return { view: receipts === view.receipts ? view : { ...view, receipts }, resync: false };
@@ -160,31 +184,66 @@ export interface AttentionItem {
   /** The newest unresolved event of the conversation: what the strip shows and links to. */
   readonly event: BoardEvent;
   readonly count: number;
+  /** Every unresolved event of the conversation: what Resolve settles. */
+  readonly eventIds: readonly string[];
+  /** The unresolved events whose author left the board or reported done after them (never an emergency). */
+  readonly staleEventIds: readonly string[];
+  /** Every unresolved event is stale: the item leaves the Needs-you count and Clear all may resolve it. */
+  readonly stale: boolean;
+}
+
+type AttentionView = Pick<BoardView, "events" | "receipts"> & Partial<Pick<BoardView, "members" | "formerMembers">>;
+
+/**
+ * Whether nobody can act on this event any more: its author is a member that left the board (and has no active
+ * membership), or that posted done after it. Emergencies never go stale; an author the view does not know stays
+ * actionable.
+ */
+function staleEvent(view: AttentionView, event: BoardEvent, reason: AttentionReason, lastDone: ReadonlyMap<string, number>): boolean {
+  if (reason === "emergency" || event.author.kind !== "member") return false;
+  const memberId = event.author.memberId;
+  if ((lastDone.get(memberId) ?? 0) > event.seq) return true;
+  if (view.members?.some((member) => member.memberId === memberId)) return false;
+  return view.formerMembers?.some((member) => member.memberId === memberId) ?? false;
 }
 
 /**
  * Unresolved emergency, blocked, urgent and unanswered ask events, one item per conversation (rootEventId), most pressing
  * first, then newest. An event is settled by a "resolved" receipt (a "read" receipt is not resolved) or by a reply
- * (replyTo) of a settling kind. The person's own posts never ask for the person.
+ * (replyTo) of a settling kind. The person's own posts never ask for the person. Each event is checked for staleness
+ * on its own, so one conversation can mix stale and live events.
  */
-export function attentionItems(view: Pick<BoardView, "events" | "receipts">): readonly AttentionItem[] {
+export function attentionItems(view: AttentionView): readonly AttentionItem[] {
   const settled = new Set<string>();
-  for (const event of view.events) if (event.replyTo && SETTLING_KINDS.has(event.kind)) settled.add(event.replyTo);
-  const groups = new Map<string, { reason: AttentionReason; event: BoardEvent; count: number }>();
+  const lastDone = new Map<string, number>();
+  for (const event of view.events) {
+    if (event.replyTo && SETTLING_KINDS.has(event.kind)) settled.add(event.replyTo);
+    if (event.kind === "done" && event.author.kind === "member") lastDone.set(event.author.memberId, event.seq);
+  }
+  const groups = new Map<string, { reason: AttentionReason; event: BoardEvent; count: number; eventIds: string[]; staleEventIds: string[] }>();
   for (const event of view.events) {
     const reason = attentionReason(event);
     if (reason === null || event.author.kind === "person" || settled.has(event.eventId)) continue;
     const states = view.receipts.get(event.eventId);
     if (states && [...states.values()].includes("resolved")) continue;
+    const stale = staleEvent(view, event, reason, lastDone);
     const group = groups.get(event.rootEventId);
-    if (!group) { groups.set(event.rootEventId, { reason, event, count: 1 }); continue; }
+    if (!group) {
+      groups.set(event.rootEventId, { reason, event, count: 1, eventIds: [event.eventId], staleEventIds: stale ? [event.eventId] : [] });
+      continue;
+    }
     group.count += 1;
+    group.eventIds.push(event.eventId);
+    if (stale) group.staleEventIds.push(event.eventId);
     if (REASON_ORDER.indexOf(reason) < REASON_ORDER.indexOf(group.reason)) group.reason = reason;
     if (event.seq > group.event.seq) group.event = event;
   }
-  return [...groups].map(([rootEventId, group]) => ({ rootEventId, ...group }))
+  return [...groups].map(([rootEventId, group]) => ({ rootEventId, ...group, stale: group.staleEventIds.length === group.eventIds.length }))
     .sort((a, b) => REASON_ORDER.indexOf(a.reason) - REASON_ORDER.indexOf(b.reason) || b.event.seq - a.event.seq);
 }
+
+/** The items the person can still act on: what the Needs-you count, badge, tabs and outcomes count. */
+export const actionableAttention = <T extends AttentionItem>(items: readonly T[]): readonly T[] => items.filter((item) => !item.stale);
 
 // ---- Timeline -----------------------------------------------------------------------------------------------------
 

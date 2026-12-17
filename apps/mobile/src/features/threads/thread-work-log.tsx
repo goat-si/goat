@@ -1577,7 +1577,7 @@ export function ThreadWorkGroupToggle(props: {
   readonly iconSubtleColor: import("react-native").ColorValue;
   readonly summary: string;
   readonly summaryKind: ToolGroupSummaryKind;
-  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain" | "thought";
+  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "thought";
   readonly themeAppearance: "light" | "dark";
   readonly toolSurface?: import("@goat2/contracts").ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;
@@ -1605,12 +1605,10 @@ export function ThreadWorkGroupToggle(props: {
   const statusLabel = props.hasFailure ? `${summaryLabel}, tool call failed` : summaryLabel;
   const accessibilityLabel = thought ? `${thought} ${statusLabel}` : statusLabel;
   const icon: WorkContentIcon =
-    props.summaryToolIcon === "brain"
-      ? "thought"
-      : (props.summaryToolIcon ??
-        (props.toolSurface
-          ? workRowSymbolName(props.toolSurface)
-          : toolGroupSummarySymbolName(props.summaryKind)));
+    props.summaryToolIcon ??
+    (props.toolSurface
+      ? workRowSymbolName(props.toolSurface)
+      : toolGroupSummarySymbolName(props.summaryKind));
 
   return (
     <WorkLogBlock layout="group-header">

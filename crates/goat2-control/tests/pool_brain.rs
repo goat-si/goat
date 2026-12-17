@@ -95,6 +95,15 @@ async fn start_node(mesh: &Arc<Mesh>, clock: &Clock, id: NodeId) -> Arc<ControlN
         election_min_ms: 250,
         election_max_ms: 450,
     };
+    start_node_with(mesh, clock, id, timings).await
+}
+
+async fn start_node_with(
+    mesh: &Arc<Mesh>,
+    clock: &Clock,
+    id: NodeId,
+    timings: ControlTimings,
+) -> Arc<ControlNode> {
     let node = Arc::new(
         ControlNode::start(
             NodeConfig::voter(id, LineageId::first(), timings),
@@ -509,4 +518,83 @@ async fn no_brain_entry_is_written_while_a_voter_reads_only_format_2() {
     for n in &nodes {
         n.shutdown().await;
     }
+}
+
+/// #6215: right after a leader's own write a healthy learner trails by that entry, so the record's
+/// status calls it not caught up (a Hub write or timer claim would count it offline).
+/// `settle_followers` waits until the learner has the entry, ignores members it is not asked
+/// about, and waits for nothing on a follower.
+#[tokio::test]
+async fn settle_followers_waits_for_a_learner_that_just_missed_the_leaders_newest_entry() {
+    let mesh = Arc::new(Mesh::default());
+    let clock = Clock::default();
+    clock.set(1_000);
+    // A wide answer window (election max 3 s) so a learner cut off a moment ago still counts as
+    // heard on a busy machine.
+    let timings = ControlTimings {
+        heartbeat_ms: 80,
+        election_min_ms: 2_000,
+        election_max_ms: 3_000,
+    };
+    let first = start_node_with(&mesh, &clock, 1, timings).await;
+    first
+        .initialize(BTreeMap::from([(1, BasicNode::new("m1"))]))
+        .await
+        .expect("initialize");
+    leader_among(&[&first]).await;
+    record_format(&first).await;
+    let second = start_node_with(&mesh, &clock, 2, timings).await;
+    first.add_learner(2, "m2").await.expect("add learner");
+    let learner_caught_up = async || {
+        let status = first.status().await.expect("status");
+        status
+            .members
+            .iter()
+            .find(|m| m.node_id == 2)
+            .and_then(|m| m.caught_up)
+    };
+    let learner = BTreeSet::from([2]);
+    assert!(
+        first
+            .settle_followers(&learner, Duration::from_secs(10))
+            .await
+    );
+    assert_eq!(learner_caught_up().await, Some(true));
+
+    // The learner stops hearing the leader just before its next write: it trails by that entry.
+    mesh.cut(2);
+    propose(
+        &first,
+        Command::DesiredSet {
+            key: "settle-probe".into(),
+            spec_json: "1".into(),
+            expected: None,
+        },
+    )
+    .await;
+    assert_eq!(learner_caught_up().await, Some(false));
+    // It is waited for, not skipped as offline: with no time left the settle reports it behind.
+    // A settle about other members does not look at it.
+    assert!(!first.settle_followers(&learner, Duration::ZERO).await);
+    assert!(
+        first
+            .settle_followers(&BTreeSet::from([3]), Duration::ZERO)
+            .await
+    );
+    // The wait starts while the learner is cut off (it cannot end then) and ends once it heals.
+    let settle = first.settle_followers(&learner, Duration::from_secs(30));
+    tokio::pin!(settle);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut settle)
+            .await
+            .is_err(),
+        "settled while the learner was cut off"
+    );
+    mesh.heal(2);
+    assert!(settle.await, "the learner never took the entry");
+    assert_eq!(learner_caught_up().await, Some(true));
+    // A follower waits for nobody.
+    assert!(second.settle_followers(&learner, Duration::ZERO).await);
+    second.shutdown().await;
+    first.shutdown().await;
 }

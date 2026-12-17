@@ -512,6 +512,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_MACHINE_FORGET,
     MESH_CAP_BOARD,
     MESH_CAP_BOARD_V2,
+    MESH_CAP_BOARD_RESOLVE,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -522,6 +523,9 @@ pub const MESH_CAPABILITIES: &[&str] = &[
 /// `unsupported_peer` instead.
 pub const MESH_CAP_BOARD: &str = "board/1";
 pub const MESH_CAP_BOARD_V2: &str = "board/2";
+/// Peer's board store reads the person's resolutions (`person_resolved` journal records). A board is
+/// replicated to a Hub only when it advertises this: an older store would open the copy read-only.
+pub const MESH_CAP_BOARD_RESOLVE: &str = "board/resolve";
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;

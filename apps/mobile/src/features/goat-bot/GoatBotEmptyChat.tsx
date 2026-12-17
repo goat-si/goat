@@ -37,7 +37,7 @@ export function GoatBotEmptyChat(props: {
 }) {
   const gt = useSafeGT();
   const mainStarters: ReadonlyArray<StarterPrompt> = [
-    { id: "research", icon: "sparkles", label: gt("Research & summarize", { $context: "botStarter.researchLabel" }), draft: gt("Research and summarize ", { $context: "botStarter.researchDraft" }) },
+    { id: "research", icon: "book", label: gt("Research & summarize", { $context: "botStarter.researchLabel" }), draft: gt("Research and summarize ", { $context: "botStarter.researchDraft" }) },
     { id: "plan", icon: "pencil", label: gt("Plan & draft", { $context: "botStarter.planLabel" }), draft: gt("Help me plan and draft ", { $context: "botStarter.planDraft" }) },
     { id: "routine", icon: "repeat", label: gt("Set up a routine", { $context: "botStarter.routineLabel" }), draft: gt("Set up a routine: ", { $context: "botStarter.routineDraft" }) },
     { id: "coding", icon: "code", label: gt("Start a coding task", { $context: "botStarter.codingLabel" }), draft: gt("Start a coding task: ", { $context: "botStarter.codingDraft" }) },

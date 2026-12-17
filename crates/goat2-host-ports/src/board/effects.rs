@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use goat2_board::store::{PostOutcome, TombstoneOutcome};
-use goat2_contracts::BoardId;
+use goat2_contracts::{BoardDeliveryReceipt, BoardId};
 
 use super::BoardEffects;
 
@@ -184,6 +184,12 @@ impl BoardEffectHub {
 impl BoardEffects for BoardEffectHub {
     fn channels_changed(&self, board_id: &BoardId) {
         self.each("channel", |listener| listener.channels_changed(board_id));
+    }
+
+    fn receipt_committed(&self, board_id: &BoardId, receipt: &BoardDeliveryReceipt) {
+        self.each("receipt", |listener| {
+            listener.receipt_committed(board_id, receipt)
+        });
     }
 
     fn waiter_parked(&self, board_id: &BoardId, expires_at_ms: u64) {

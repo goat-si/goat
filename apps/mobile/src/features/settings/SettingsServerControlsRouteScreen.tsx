@@ -16,7 +16,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import {
   DEFAULT_SERVER_SETTINGS,
   environmentDeliversBuiltInSkill,
-  resolveProjectBuiltInSkillEnabled,
   type BuiltInSkillName,
   type ResponseStreamingMode,
   type ServerSettings,
@@ -42,6 +41,7 @@ import { StandingInstructionsSettings } from "./components/StandingInstructionsS
 import { BlockedBrowserHostsSettings } from "./components/BlockedBrowserHostsSettings";
 import { FinalConfirmSettingsSection } from "./components/FinalConfirmSettingsSection";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
+import { BuiltInSkillsSettingsSection } from "./components/BuiltInSkillsSettingsSection";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -57,7 +57,6 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   planMobileBuiltInSkillToggle,
-  planMobileBuiltInSkillProjectPatch,
   planMobileScopedSettingsClear,
   planMobileScopedSettingsPatch,
   resolveMobileSettingsTargets,
@@ -82,27 +81,6 @@ function pageTitle(page: SettingsPage, gt: SafeGTFn): string {
     case "maintenance":
       return gt("Maintenance");
   }
-}
-
-function localizedSkill(name: BuiltInSkillName, gt: SafeGTFn) {
-  if (name === "goat-discipline") {
-    return {
-      name,
-      title: gt("Development discipline skill"),
-      subtitle: gt(
-        "Built in. On a turn whose message names $goat-discipline, agents get GOAT's longer guidance for code changes. Off keeps it out of the $ menu and out of turns.",
-      ),
-      projectDescription: gt("Load it in this project when a message names $goat-discipline."),
-    };
-  }
-  return {
-    name,
-    title: gt("GOAT Docs skill"),
-    subtitle: gt(
-      "Built in. On a turn whose message names $goat-docs, agents answer questions about GOAT from its user guides and cite them. Off keeps it out of the $ menu and out of turns.",
-    ),
-    projectDescription: gt("Load it in this project when a message names $goat-docs."),
-  };
 }
 
 const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettingKey[]> = {
@@ -214,31 +192,18 @@ function ServerSettingsDetail(props: {
   const skillOn = (entry: { settings: ServerSettings }, skill = "computer-use") =>
     !entry.settings.disabledBuiltInSkills.includes(skill);
   const computerUseAdvanced = useComputerUseAdvanced();
-  const supportedSkills = (["goat-discipline", "goat-docs"] as const)
-    .filter(
-      (name) =>
-        targets.length > 0 &&
-        targets.every((target) =>
-          environmentDeliversBuiltInSkill(
-            target.environment.serverConfig.environment.capabilities,
-            name,
-          ),
+  const supportedSkills: ReadonlyArray<BuiltInSkillName> = (
+    ["goat-discipline", "goat-docs"] as const
+  ).filter(
+    (name) =>
+      targets.length > 0 &&
+      targets.every((target) =>
+        environmentDeliversBuiltInSkill(
+          target.environment.serverConfig.environment.capabilities,
+          name,
         ),
-    )
-    .map((name) => localizedSkill(name, gt));
-  const skillValues = (name: BuiltInSkillName) =>
-    displayTargets.map((target) => ({
-      enabled: resolveProjectBuiltInSkillEnabled(
-        target.environment.serverConfig.settings,
-        target.projectId,
-        name,
       ),
-      override:
-        target.projectId === null
-          ? undefined
-          : target.environment.serverConfig.settings.projectSettingsOverrides[target.projectId]
-              ?.builtInSkills?.[name]?.enabled,
-    }));
+  );
   const computerUseSkillOn =
     reference !== null && displayTargets.every((entry) => skillOn(entry) === skillOn(reference))
       ? skillOn(reference)
@@ -312,7 +277,7 @@ function ServerSettingsDetail(props: {
       planMobileScopedSettingsClear(
         targets,
         PAGE_PROJECT_KEYS[props.page],
-        props.page === "agent-behavior" ? supportedSkills.map((skill) => skill.name) : [],
+        props.page === "agent-behavior" ? supportedSkills : [],
       ),
     );
   const supportsProjectOverrides = targets.every(
@@ -390,10 +355,10 @@ function ServerSettingsDetail(props: {
                       (props.page === "agent-behavior" &&
                         projectId !== null &&
                         supportedSkills.some(
-                          (skill) =>
+                          (skillName) =>
                             target.environment.serverConfig.settings.projectSettingsOverrides[
                               projectId
-                            ]?.builtInSkills?.[skill.name]?.enabled !== undefined,
+                            ]?.builtInSkills?.[skillName]?.enabled !== undefined,
                         ))
                     );
                   })}
@@ -634,59 +599,13 @@ function ServerSettingsDetail(props: {
                     write={write}
                     writeEach={writeEach}
                   />
-                  {supportedSkills.map((skill) => {
-                    const values = skillValues(skill.name);
-                    const skillReference = values[0];
-                    const skillMixed = values.some(
-                      (value) =>
-                        value.enabled !== skillReference?.enabled ||
-                        value.override !== skillReference?.override,
-                    );
-                    return (
-                      <SettingsSection
-                        key={skill.name}
-                        title={skill.title}
-                        trailing={
-                          skillMixed ? <MixedValuesLabel projectSelected={projectSelected} /> : null
-                        }
-                      >
-                        {projectSelected ? (
-                          ([undefined, true, false] as const).map((enabled, index) => (
-                            <SettingsChoiceRow
-                              key={String(enabled)}
-                              label={enabled === undefined ? gt("Inherit") : enabled ? gt("On") : gt("Off")}
-                              description={
-                                enabled === undefined
-                                  ? gt("Follow the environment.")
-                                  : enabled
-                                    ? skill.projectDescription
-                                    : gt("Keep it out of this project's $ menu and turns.")
-                              }
-                              selected={!skillMixed && skillReference?.override === enabled}
-                              separated={index > 0}
-                              disabled={!canWriteSettings || pendingWrites > 0}
-                              onPress={() =>
-                                writeEach(
-                                  planMobileBuiltInSkillProjectPatch(targets, skill.name, enabled),
-                                )
-                              }
-                            />
-                          ))
-                        ) : (
-                          <SettingsSwitchRow
-                            icon="hammer"
-                            label={skill.title}
-                            subtitle={skill.subtitle}
-                            value={skillMixed ? null : (skillReference?.enabled ?? null)}
-                            disabled={!canWriteSettings || pendingWrites > 0}
-                            onValueChange={(enabled) =>
-                              writeEach(planMobileBuiltInSkillToggle(targets, skill.name, enabled))
-                            }
-                          />
-                        )}
-                      </SettingsSection>
-                    );
-                  })}
+                  <BuiltInSkillsSettingsSection
+                    skillNames={supportedSkills}
+                    targets={displayTargets}
+                    projectSelected={projectSelected}
+                    disabled={!canWriteSettings || pendingWrites > 0}
+                    writeEach={writeEach}
+                  />
                   <FinalConfirmSettingsSection
                     value={uniform("finalConfirm")}
                     disabled={disabledFor("finalConfirm")}

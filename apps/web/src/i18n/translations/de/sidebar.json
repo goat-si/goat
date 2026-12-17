@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Sitzung leeren",
   "sidebar.menu.copyThreadLink": "Thread-Link",
   "sidebar.menu.more": "Mehr",
+  "sidebar.menu.move": "Verschieben",
   "sidebar.menu.newChatOnBranch": "Neuer Chat auf {branch}",
   "sidebar.move.dropTop": "Hier ablegen, um auf die oberste Ebene zu verschieben",
   "sidebar.move.failed": "Thread konnte nicht verschoben werden",

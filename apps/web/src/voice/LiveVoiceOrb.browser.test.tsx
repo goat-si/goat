@@ -203,6 +203,58 @@ it("stops rAF after 450ms of silence in an audible state and wakes again when sp
   }
 });
 
+it("pauses CSS sweep and stops rAF while scrolled offscreen, then resumes cleanly when visible again", async () => {
+  await page.viewport(480, 320);
+  updateLiveVoiceAudioLevels(0, 0.85);
+  const view = mount(
+    createElement(
+      "div",
+      { style: { position: "fixed", top: "2400px", left: "0px" } },
+      createElement(LiveVoiceOrbCanvas, { visualState: "working", muted: false, size: 72 }),
+      createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 72 }),
+    ),
+  );
+  const workingOrb = view.querySelector<HTMLElement>('[data-orb-state="working"]')!;
+  const speakingOrb = view.querySelector<HTMLElement>('[data-orb-state="assistant_speaking"]')!;
+  await expect.poll(() => workingOrb.hasAttribute("data-orb-paused")).toBe(true);
+  await expect.poll(() => speakingOrb.hasAttribute("data-orb-paused")).toBe(true);
+  const sweep = workingOrb.querySelector<HTMLElement>(".goat2-live-orb-ring")!;
+  expect(getComputedStyle(sweep).animationPlayState).toBe("paused");
+
+  let requestedOffscreen = 0;
+  let timersOffscreen = 0;
+  const originalRaf = window.requestAnimationFrame.bind(window);
+  const originalSetTimeout = window.setTimeout.bind(window);
+  window.requestAnimationFrame = (callback) => {
+    requestedOffscreen += 1;
+    return originalRaf(callback);
+  };
+  window.setTimeout = ((...args: Parameters<typeof window.setTimeout>) => {
+    timersOffscreen += 1;
+    return originalSetTimeout(...args);
+  }) as typeof window.setTimeout;
+  try {
+    // Wait past METER_FRESH_MS (200ms) using the unspied scheduler to prove zero timers & zero rAF re-arm offscreen.
+    await new Promise<void>((resolve) => {
+      originalSetTimeout(resolve, 260);
+    });
+    expect(requestedOffscreen).toBe(0);
+    expect(timersOffscreen).toBe(0);
+  } finally {
+    window.requestAnimationFrame = originalRaf;
+    window.setTimeout = originalSetTimeout;
+  }
+
+  // Bring back into the viewport: data-orb-paused clears, CSS sweep resumes, and active speech animates sphere scale.
+  const wrapper = view.firstElementChild as HTMLElement;
+  wrapper.style.top = "24px";
+  await expect.poll(() => workingOrb.hasAttribute("data-orb-paused")).toBe(false);
+  await expect.poll(() => speakingOrb.hasAttribute("data-orb-paused")).toBe(false);
+  expect(getComputedStyle(sweep).animationPlayState).toBe("running");
+  await frames(25);
+  expect(sphereScale("assistant_speaking")).toBeGreaterThan(1.04);
+});
+
 it("a re-render that changes nothing for a resting orb draws no frames", async () => {
   updateLiveVoiceAudioLevels(0, 0);
   const view = mount(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 72 }));

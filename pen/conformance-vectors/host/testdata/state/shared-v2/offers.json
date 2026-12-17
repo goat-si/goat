@@ -1,0 +1,35 @@
+[
+  {
+    "id": "live",
+    "secret": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=",
+    "expiresAt": 1900000000000
+  },
+  {
+    "id": "bnd",
+    "subject": {
+      "signPub": "VSb3QpQXEbO8UwukT_b22rDwq3Gvgy9Bp_47n9rtnGA",
+      "noisePub": "QdmASgLdCL9ee35jAkwykN7F-Pze8BvQLwFvsqetXgo",
+      "name": "bound"
+    },
+    "mintId": "mint-1",
+    "boundSecret": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+    "boundExpiresAt": 1900000000000
+  },
+  {
+    "id": "burned",
+    "subject": {
+      "signPub": "VSb3QpQXEbO8UwukT_b22rDwq3Gvgy9Bp_47n9rtnGA",
+      "noisePub": "QdmASgLdCL9ee35jAkwykN7F-Pze8BvQLwFvsqetXgo",
+      "name": "bound"
+    },
+    "mintId": "mint-2",
+    "state": "burned",
+    "nonce": "CQkJCQkJCQkJCQkJCQkJCQ",
+    "at": 1800000000000
+  },
+  {
+    "mintId": "fence",
+    "state": "cancelled",
+    "at": 1800000000001
+  }
+]

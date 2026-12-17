@@ -23,16 +23,34 @@ export function ComposerUsageLimits({
     <Pressable
       accessibilityLabel="Dismiss usage limits"
       accessibilityRole="button"
-      hitSlop={12}
+      hitSlop={8}
       onPress={onClose}
-      className="-me-1 p-1 active:opacity-60"
+      className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-60"
     >
       <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" type="monochrome" />
     </Pressable>
   );
   return (
-    <View className="overflow-hidden rounded-[20px] border-continuous bg-card">
-      <ScrollView bounces={false} showsVerticalScrollIndicator={false} style={{ maxHeight }}>
+    <View
+      testID="composer-usage-limits"
+      className="overflow-hidden rounded-[20px] border-continuous bg-card"
+      style={{ maxHeight }}
+    >
+      <View
+        testID="composer-usage-limits-header"
+        className="flex-row items-center justify-between gap-3 border-b border-border-subtle pl-4 pr-1"
+      >
+        <Text className="min-w-0 flex-1 font-goat-semibold text-sm text-foreground">
+          Usage limits
+        </Text>
+        {close}
+      </View>
+      <ScrollView
+        testID="composer-usage-limits-scroll"
+        className="shrink"
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+      >
         {report.accounts.map((account, index) => {
           const resetCreditInput =
             account.redeemable === false
@@ -60,7 +78,6 @@ export function ComposerUsageLimits({
               detail={account.plan}
               limits={account.limits}
               now={now}
-              trailing={index === 0 ? close : undefined}
               footer={
                 blocks.length === 0 && credits === undefined ? undefined : (
                   <>
@@ -90,12 +107,6 @@ export function ComposerUsageLimits({
             />
           );
         })}
-        {report.accounts.length === 0 ? (
-          <View className="flex-row items-center gap-3 px-4 pt-3">
-            <Text className="min-w-0 flex-1 text-base text-foreground">Usage limits</Text>
-            {close}
-          </View>
-        ) : null}
         {report.notices.map((notice) => (
           <Text
             key={notice}

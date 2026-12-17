@@ -231,7 +231,7 @@ function renderStatusField(
   return createElement(
     "div",
     { key: fieldKey, className: "min-w-0" },
-    createElement("dt", { className: "text-[11px] font-medium text-muted-foreground" }, label),
+    createElement("dt", { className: "text-xs font-medium text-muted-foreground" }, label),
     createElement(
       "dd",
       {

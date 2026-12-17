@@ -131,7 +131,7 @@ export function PoolPrimaryCard({ brain, machines, onSet }: PoolPrimaryCardProps
           <>
             <View accessible accessibilityLabel={answeringLabel}>
               <ListRowLayout
-                icon="brain"
+                icon="cpu"
                 label={availability.answering ? name(availability.answering) : gt("No computer is answering")}
                 description={
                   availability.answering

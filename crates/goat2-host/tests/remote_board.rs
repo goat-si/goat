@@ -598,3 +598,55 @@ async fn v1_only_remote_peer_translates_singleton_lookup_and_refuses_v2_without_
     assert_eq!(live["update"]["event"]["text"], "second v1 event");
     mesh.close().await;
 }
+
+#[tokio::test]
+async fn the_person_resolves_a_remote_boards_item_and_the_owner_records_it() {
+    let mesh = Mesh::new().await;
+    let (owner, board) = create(&mesh).await;
+    let runtime = mesh.b.host.board();
+    let mut ws = mesh.connect().await;
+    let answer = ask(&mut ws, subscribe(&board)).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let input = serde_json::from_value(json!({
+        "boardId": board, "kind":"blocked", "text":"need the staging key", "clientRequestId":"b1"
+    }))
+    .unwrap();
+    let blocked = runtime
+        .service()
+        .post(&BoardCaller::personal_thread(owner), input)
+        .await
+        .unwrap()
+        .event;
+    let request = action(
+        "resolve",
+        json!({"action":"ack","input":{"boardId":board,"eventId":blocked.event_id,"state":"resolved"}}),
+    );
+    // Another window resolves, so the watcher's receipt cannot be skipped while waiting for the answer.
+    let mut actor = mesh.connect().await;
+    let answer = ask(&mut actor, request).await;
+    assert_eq!(
+        answer["value"]["boardAction"]["result"]["receipt"]["state"], "resolved",
+        "{answer}"
+    );
+    let pushed = read_until(&mut ws, |v| {
+        v["type"] == "board_update" && v["update"]["type"] == "receipt"
+    })
+    .await;
+    assert_eq!(pushed["machine"], remote_machine());
+    assert_eq!(
+        pushed["update"]["receipt"]["eventId"],
+        blocked.event_id.as_str()
+    );
+    // Recorded on the owning machine: its own reads carry it after the fact.
+    let page = runtime
+        .service()
+        .read(
+            &BoardCaller::Person,
+            serde_json::from_value(json!({"boardId":board})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.resolved_receipts.len(), 1, "{page:?}");
+    assert_eq!(page.resolved_receipts[0].event_id, blocked.event_id);
+    mesh.close().await;
+}

@@ -89,7 +89,7 @@ function ArtifactTemplateCard(props: {
         />
         <View className="absolute -right-1 -bottom-1 h-4 w-4 items-center justify-center rounded-full bg-primary">
           <SymbolView
-            name={{ ios: "sparkles", android: "auto_awesome" }}
+            name="square.3.layers.3d"
             size={9}
             tintColorClassName="accent-primary-foreground"
             type="monochrome"

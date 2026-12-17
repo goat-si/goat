@@ -1,5 +1,5 @@
-// Recessed Precision (Phase 02, DESIGN.md §2.1-§2.2): verified Light & Dark HEX palettes for web/desktop.
-// Shared @goat2/client/theme-palettes stays untouched for apps/mobile until Phase 15 (DESIGN.md §10.2).
+// Recessed Precision (Phase 02 / Wave 3A, DESIGN.md §2.1-§2.2): verified Light & Dark HEX palettes for web/desktop,
+// kept 1:1 synced with shared @goat2/client/theme-palettes across all 6 built-in themes.
 // All 6 built-in palettes share the neutral chrome, sidebar, overlay, code-well, row, ink, and signal tokens
 // (FE-COLOR-RESTRAINT-01) and vary only canvas, surface, surfaceRaised, and accent.
 import type { ThemeAppearance, ThemeColors, ThemeDefinition } from "@goat2/client/theme-palettes";

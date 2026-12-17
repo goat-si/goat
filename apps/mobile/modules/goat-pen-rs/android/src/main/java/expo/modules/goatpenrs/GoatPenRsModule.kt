@@ -137,6 +137,7 @@ class GoatPenRsModule : Module() {
 
     OnDestroy {
       val (s, t) = takeForDestroy()
+      pairingTeardown()
       t?.destroy()
       s?.detachAll()
     }

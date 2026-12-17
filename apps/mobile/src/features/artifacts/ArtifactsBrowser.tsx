@@ -73,6 +73,10 @@ export interface ArtifactsBrowserProps {
   readonly initialActions?: boolean;
   readonly initialVersion?: number;
   readonly onBack?: () => void;
+  /** Invoked when a live refresh or rename updates the displayed artifact record. */
+  readonly onArtifactChange?: (record: ArtifactRecord) => void;
+  /** True when the hosting route owns a native pinned header (AppBar); suppresses inline back chrome. */
+  readonly useNativeHeader?: boolean;
   readonly refreshKey?: number;
 }
 
@@ -221,9 +225,9 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
   const setStarred = useAtomCommand(setArtifactStarredCommand, { reportFailure: false });
   const remove = useAtomCommand(deleteArtifactCommand, { reportFailure: false });
   const restore = useAtomCommand(restoreArtifactCommand, { reportFailure: false });
-  const commandsRef = useRef({ listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore });
+  const commandsRef = useRef({ listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore, onArtifactChange: props.onArtifactChange });
   useLayoutEffect(() => {
-    commandsRef.current = { listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore };
+    commandsRef.current = { listArtifacts, getArtifact, readText, setPinned, rename, setStarred, remove, restore, onArtifactChange: props.onArtifactChange };
   });
 
   const cache = props.cache;
@@ -407,6 +411,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
           detail = result.value;
           cache.writeDetail(result.value, Date.now());
           notePinned(result.value);
+          commandsRef.current.onArtifactChange?.(result.value.artifact);
           setViewer((prev) => (prev === null ? prev : { ...prev, artifact: result.value.artifact, detail: result.value, detailSource: { kind: "live" } }));
         }
       }
@@ -466,6 +471,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
     if (cached !== null) cache.writeList(cached.value.map((item) => item.artifactId === record.artifactId ? record : item), Date.now());
     setList((previous) => previous.phase === "ready" ? { ...previous, records: previous.records.map((item) => item.artifactId === record.artifactId ? record : item) } : previous);
     setViewer((previous) => previous?.artifact.artifactId === record.artifactId ? { ...previous, artifact: record } : previous);
+    commandsRef.current.onArtifactChange?.(record);
   }, [cache]);
 
   const performRename = async (state: ViewerState) => {
@@ -538,32 +544,44 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
     const writable = props.connected && viewer.detailSource.kind === "live";
     const toggle = current === null ? null : pinToggle(versions, current.version, writable);
     const mode = viewerFor(viewer.artifact.kind);
+    const handleViewerBack = () => {
+      openSeq.current++;
+      readSeq.current++;
+      selectedVersion.current = null;
+      setViewer(null);
+      props.onBack?.();
+    };
     return (
       <View testID="artifact-viewer" className="flex-1 bg-screen">
-        <ScrollView className="flex-1" contentContainerStyle={{ padding: 16, gap: 12 }}>
-        <View className="flex-row items-center justify-between gap-2 border-b border-border pb-2.5">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Back to artifacts")}
-            onPress={() => {
-              openSeq.current++;
-              readSeq.current++;
-              selectedVersion.current = null;
-              setViewer(null);
-              props.onBack?.();
-            }}
-            className="flex-row items-center gap-1.5 py-1 active:opacity-75"
+        {!props.useNativeHeader ? (
+          <View
+            testID="artifact-viewer-pinned-header"
+            className="flex-row items-center justify-between gap-2 border-b border-border bg-screen px-4 py-1.5"
           >
-            <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
-            <Text className="font-goat-medium text-sm text-foreground">{gt("Artifacts")}</Text>
-          </Pressable>
-          {viewer.text.phase === "ready" ? <SourceBadge source={viewer.text.source} gt={gt} /> : null}
-        </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Back to artifacts")}
+              hitSlop={8}
+              onPress={handleViewerBack}
+              className="min-h-[44px] min-w-[44px] flex-row items-center gap-1.5 pr-2 active:opacity-75"
+            >
+              <SymbolView name="chevron.left" size={16} tintColorClassName="accent-icon" />
+              <Text className="font-goat-medium text-sm text-foreground">{gt("Artifacts")}</Text>
+            </Pressable>
+            {viewer.text.phase === "ready" ? <SourceBadge source={viewer.text.source} gt={gt} /> : null}
+          </View>
+        ) : null}
+        <ScrollView testID="artifact-viewer-scroll" className="flex-1" contentContainerStyle={{ padding: 16, gap: 12 }}>
         <View className="gap-2">
-          <Text numberOfLines={1} className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
+          {!props.useNativeHeader ? (
+            <Text numberOfLines={1} className="font-goat-semibold text-[17px] leading-[22px] text-foreground">{viewer.artifact.title}</Text>
+          ) : null}
           <View className="flex-row flex-wrap items-center gap-2">
             <View className="rounded-full bg-grouped-card px-2 py-1"><Text className="text-xs text-foreground-muted">{kindLabel(viewer.artifact.kind, gt)}</Text></View>
             <Text className="text-xs text-foreground-muted">{gt("v{version} of {count}", { version: viewer.version ?? viewer.artifact.latestVersion, count: viewer.artifact.versionCount ?? versions.length })}{viewer.version === viewer.artifact.latestVersion ? " · " + gt("Latest") : ""} {" · " + props.machineLabel}</Text>
+            {props.useNativeHeader && viewer.text.phase === "ready" ? (
+              <SourceBadge source={viewer.text.source} gt={gt} />
+            ) : null}
           </View>
         </View>
 
@@ -707,10 +725,10 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
         </View>
         {sheet === "share" && viewer.text.phase === "ready" ? (
           <Sheet title={gt("Share")} onClose={() => setSheet(null)}>
-            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-4 p-4">
-              <Pressable testID="artifact-share-text" onPress={() => { if (viewer.text.phase === "ready") void Share.share({ message: viewer.text.text }).catch(() => setActionError(gt("Could not share artifact."))); }}><Text className="text-foreground">{gt("Share text")}</Text></Pressable>
-              <Pressable testID="artifact-copy" onPress={() => { if (viewer.text.phase === "ready") void Clipboard.setStringAsync(viewer.text.text).catch(() => setActionError(gt("Could not copy text."))); }}><Text className="text-foreground">{gt("Copy")}</Text></Pressable>
-              <Pressable testID="artifact-save-file" onPress={() => {
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-1 p-4">
+              <Pressable testID="artifact-share-text" accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => { if (viewer.text.phase === "ready") void Share.share({ message: viewer.text.text }).catch(() => setActionError(gt("Could not share artifact."))); }}><Text className="text-foreground">{gt("Share text")}</Text></Pressable>
+              <Pressable testID="artifact-copy" accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => { if (viewer.text.phase === "ready") void Clipboard.setStringAsync(viewer.text.text).catch(() => setActionError(gt("Could not copy text."))); }}><Text className="text-foreground">{gt("Copy")}</Text></Pressable>
+              <Pressable testID="artifact-save-file" accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => {
                 if (viewer.text.phase !== "ready") return;
                 void saveArtifactFile(viewer.artifact, viewer.text.text).catch(() => setActionError(gt("Could not save file.")));
               }}><Text className="text-foreground">{gt("Save file")}</Text></Pressable>
@@ -720,25 +738,25 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
         ) : null}
         {sheet === "more" ? (
           <Sheet title={gt("More")} onClose={() => { setSheet(null); setRenameOpen(false); setConfirmDelete(false); }}>
-            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-1 p-4">
               {renameOpen ? (
                 <View className="gap-2">
                   <TextInput testID="artifact-rename-input" value={renameValue} onChangeText={(value) => { setRenameValue(value); setRenameError(false); }} className="rounded-xl border border-border bg-card p-3 text-foreground" />
                   {renameError ? <Text testID="artifact-rename-error" className="text-sm text-foreground">{gt("Enter a title of 1 to 200 characters without control characters.")}</Text> : null}
-                  <Pressable testID="artifact-rename-save" disabled={!writable || actionBusy} onPress={() => void performRename(viewer)}><Text className="text-foreground">{gt("Save")}</Text></Pressable>
-                  <Pressable testID="artifact-rename-cancel" onPress={() => setRenameOpen(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
+                  <Pressable testID="artifact-rename-save" accessibilityRole="button" className="min-h-[44px] justify-center" disabled={!writable || actionBusy} onPress={() => void performRename(viewer)}><Text className="text-foreground">{gt("Save")}</Text></Pressable>
+                  <Pressable testID="artifact-rename-cancel" accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => setRenameOpen(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
                 </View>
               ) : confirmDelete ? (
-                <View testID="artifact-delete-confirm" className="gap-3">
+                <View testID="artifact-delete-confirm" className="gap-2">
                   <Text className="text-foreground">{gt("Delete {title} and its {count} versions?", { title: viewer.artifact.title, count: viewer.artifact.versionCount ?? versions.length })}</Text>
-                  <Pressable testID="artifact-delete-confirm-button" disabled={!writable || actionBusy} onPress={() => void performDelete(viewer)}><Text className="text-danger-foreground">{gt("Delete")}</Text></Pressable>
-                  <Pressable onPress={() => setConfirmDelete(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
+                  <Pressable testID="artifact-delete-confirm-button" accessibilityRole="button" className="min-h-[44px] justify-center" disabled={!writable || actionBusy} onPress={() => void performDelete(viewer)}><Text className="text-danger-foreground">{gt("Delete")}</Text></Pressable>
+                  <Pressable accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => setConfirmDelete(false)}><Text className="text-foreground">{gt("Cancel")}</Text></Pressable>
                 </View>
               ) : (
                 <>
-                  <Pressable testID="artifact-rename" disabled={!writable || actionBusy} onPress={() => { setRenameValue(viewer.artifact.title); setRenameError(false); setRenameOpen(true); }}><Text className="text-foreground">{gt("Rename")}</Text></Pressable>
-                  <Pressable testID="artifact-star" disabled={!writable || actionBusy} onPress={() => void performStar(viewer)}><Text className="text-foreground">{viewer.artifact.starred ? gt("Unstar") : gt("Star")}</Text></Pressable>
-                  <Pressable testID="artifact-delete" disabled={!writable || actionBusy || viewer.detailSource.kind !== "live"} onPress={() => setConfirmDelete(true)}><Text className="text-foreground">{gt("Delete")}</Text></Pressable>
+                  <Pressable testID="artifact-rename" accessibilityRole="button" className="min-h-[44px] justify-center" disabled={!writable || actionBusy} onPress={() => { setRenameValue(viewer.artifact.title); setRenameError(false); setRenameOpen(true); }}><Text className="text-foreground">{gt("Rename")}</Text></Pressable>
+                  <Pressable testID="artifact-star" accessibilityRole="button" className="min-h-[44px] justify-center" disabled={!writable || actionBusy} onPress={() => void performStar(viewer)}><Text className="text-foreground">{viewer.artifact.starred ? gt("Unstar") : gt("Star")}</Text></Pressable>
+                  <Pressable testID="artifact-delete" accessibilityRole="button" className="min-h-[44px] justify-center" disabled={!writable || actionBusy || viewer.detailSource.kind !== "live"} onPress={() => setConfirmDelete(true)}><Text className="text-foreground">{gt("Delete")}</Text></Pressable>
                 </>
               )}
               {actionError ? <Text className="text-foreground">{actionError}</Text> : null}
@@ -747,17 +765,17 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
         ) : null}
         {sheet === "versions" ? (
           <Sheet title={gt("Versions")} onClose={() => setSheet(null)}>
-            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
+            <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-2 p-4">
               {versions.map((version) => (
                 <View key={version.versionId} className="flex-row flex-wrap items-center gap-3">
-                  <Pressable onPress={() => void showVersion(viewer.artifact, viewer.detail, version.version)}><Text className="text-foreground">{"v" + version.version}</Text></Pressable>
-                  <Pressable disabled={pinToggle(versions, version.version, writable).disabled || actionBusy || viewer.pinBusy} onPress={() => void togglePin(viewer, version.version, !version.pinned)}><Text className="text-foreground">{version.pinned ? gt("Unpin") : gt("Pin")}</Text></Pressable>
-                  <Pressable testID={"artifact-restore-" + version.version} disabled={!writable || actionBusy} onPress={() => void performRestore(viewer, version.version)}><Text className="text-foreground">{gt("Restore")}</Text></Pressable>
+                  <Pressable accessibilityRole="button" className="min-h-[44px] min-w-[44px] justify-center" onPress={() => void showVersion(viewer.artifact, viewer.detail, version.version)}><Text className="text-foreground">{"v" + version.version}</Text></Pressable>
+                  <Pressable accessibilityRole="button" className="min-h-[44px] min-w-[44px] justify-center" disabled={pinToggle(versions, version.version, writable).disabled || actionBusy || viewer.pinBusy} onPress={() => void togglePin(viewer, version.version, !version.pinned)}><Text className="text-foreground">{version.pinned ? gt("Unpin") : gt("Pin")}</Text></Pressable>
+                  <Pressable testID={"artifact-restore-" + version.version} accessibilityRole="button" className="min-h-[44px] min-w-[44px] justify-center" disabled={!writable || actionBusy} onPress={() => void performRestore(viewer, version.version)}><Text className="text-foreground">{gt("Restore")}</Text></Pressable>
                 </View>
               ))}
               {viewer.pinMessage ? <Text className="text-foreground">{viewer.pinMessage}</Text> : null}
               {actionError ? <Text testID="artifact-restore-error" className="text-foreground">{actionError}</Text> : null}
-              {actionError && props.connected ? <Pressable onPress={() => { setActionError(null); void openArtifact(viewer.artifact); }}><Text className="text-foreground">{gt("Refresh")}</Text></Pressable> : null}
+              {actionError && props.connected ? <Pressable accessibilityRole="button" className="min-h-[44px] justify-center" onPress={() => { setActionError(null); void openArtifact(viewer.artifact); }}><Text className="text-foreground">{gt("Refresh")}</Text></Pressable> : null}
             </ScrollView>
           </Sheet>
         ) : null}

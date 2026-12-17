@@ -8,6 +8,7 @@ import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import { rustPenDirectHints } from "./penDirectAddrs";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
+import { penPairingServices } from "./penPairingServices";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -31,7 +32,7 @@ import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
 import { loadPenNative } from "../native/lazyNativeModules";
-import { isPenGoBlocked, penNativeRequested, reportPenGoBlocked } from "../native/penGoGuard";
+import { isPenGoBlocked, reportPenGoBlocked } from "../native/penGoGuard";
 import { loadPenShell, type PenShell } from "./penShell";
 import { appAtomRegistry } from "../state/atom-registry";
 import {
@@ -465,17 +466,11 @@ async function runAccountRoomSync(initialState: MobileAccountRoomNetworkState): 
     while (current !== null) {
       if (current !== lastDeliveredAccountRoomState) {
         lastDeliveredAccountRoomState = current;
-        // Account rooms live in the GoatPen module's JS (activeAccountRooms): none exists until something loaded it,
-        // so a launch that never asked for Go has no room to tell and loads nothing.
-        if (penNativeRequested()) {
-          try {
-            const Pen = await loadPenNative();
-            if (typeof Pen.updateActiveAccountRoomsNetworkState === "function") {
-              await Pen.updateActiveAccountRoomsNetworkState(current);
-            }
-          } catch {
-            // Best-effort native room sync.
-          }
+        try {
+          // Every account room goes through the pairing group's routing (L2-A-wire), which tells each one on its backend.
+          await penPairingServices().updateActiveAccountRoomsNetworkState(current);
+        } catch {
+          // Best-effort native room sync.
         }
       }
       if (pendingAccountRoomOffline) {

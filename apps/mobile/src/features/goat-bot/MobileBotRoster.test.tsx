@@ -65,10 +65,12 @@ const state = vi.hoisted(() => ({
   holdMenus: false,
   heldMenus: [] as Array<(measured: boolean) => void>,
 }));
+vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ getState: () => state.navState, getParent: () => undefined }),
 }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: ({
     children,
     accessibilityLabel,

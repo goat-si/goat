@@ -87,6 +87,14 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
   useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: ({ title, onBack }: { title: string; onBack?: () => void }) =>
+    createElement(
+      "header",
+      { "data-testid": "media-studio-app-bar", "data-title": title },
+      onBack ? createElement("button", { "aria-label": "Back", onClick: onBack }, "Back") : null,
+    ),
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children),
 }));

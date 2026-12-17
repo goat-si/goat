@@ -9,11 +9,13 @@ import {
   BOARD_CATCH_UP_PAGE,
   BOARD_FIRST_PAGE,
   RESYNC_CODES,
+  actionableAttention,
   applyRead,
   applyUpdate,
   attentionItems,
   emptyBoardView,
   mergeEvents,
+  withReceipt,
   type AttentionItem,
   type BoardView,
 } from "./boardModel.ts";
@@ -48,6 +50,14 @@ export interface ShownAttention extends AttentionItem {
   readonly held: boolean;
 }
 
+/** A Resolve the person started: which conversations it covers and how it ended. */
+export interface ResolveState {
+  /** Conversations (rootEventId) being resolved right now. */
+  readonly pending: ReadonlySet<string>;
+  /** The last Resolve that failed: its conversations and the board error code. */
+  readonly error: { readonly rootEventIds: readonly string[]; readonly code: string } | null;
+}
+
 export interface BoardSnapshot {
   readonly view: BoardView;
   readonly online: boolean;
@@ -56,14 +66,27 @@ export interface BoardSnapshot {
   readonly drafts: ReadonlyMap<string, SteerDraft>;
   readonly plan: PlanEditState;
   readonly lookups: ReadonlyMap<number, SeqLookup>;
-  /** Unresolved conversations that need the person (the badge counts these). */
+  /** Unresolved conversations that need the person, stale ones included (marked `stale`). */
   readonly attention: readonly AttentionItem[];
+  /** Unresolved conversations the person can still act on (the badge and the Needs-you count). */
+  readonly attentionCount: number;
   /** What the strip shows: attention plus resolved items held until the board closes. */
   readonly shownAttention: readonly ShownAttention[];
+  /** The host lets the person resolve items (host status boardResolve). */
+  readonly canResolve: boolean;
+  readonly resolve: ResolveState;
 }
 
 const EMPTY_DRAFT: SteerDraft = { text: "", clientRequestId: null, sending: false, error: null };
 const IDLE_PLAN: PlanEditState = { draft: null, saving: false, conflict: false, error: null };
+const IDLE_RESOLVE: ResolveState = { pending: new Set(), error: null };
+/** Attention events re-read by seq per request after a reconnect (BOARD_READ_MAX_LIMIT). */
+const RESOLUTION_RECHECK_BATCH = 200;
+/** A passing failure of that re-read is tried again this many times, this far apart. */
+const RESOLUTION_RECHECK_RETRIES = 2;
+const RESOLUTION_RECHECK_RETRY_MS = 2000;
+/** Refusals that will not pass on a retry (an owning machine without seq reads, or no route to it). */
+const RESOLUTION_RECHECK_FINAL: ReadonlySet<string> = new Set(["remote_outdated", "not_available", "unsupported_peer", "invalid_input"]);
 /** Retained watches end this long after their last subscriber, so the entry and the overview can swap without a resubscribe. */
 export const BOARD_RELEASE_GRACE_MS = 1500;
 /** Consecutive resyncs before the view stops and reports an error instead of looping. */
@@ -95,9 +118,12 @@ export interface BoardStoreOptions {
 }
 
 function withMembers(view: BoardView, result: BoardMembersResult): BoardView {
+  const members = result.members.filter(member => member.active);
+  const active = new Set(members.map(member => member.memberId));
   return {
     ...view,
-    members: result.members.filter(member => member.active),
+    members,
+    formerMembers: result.members.filter(member => !member.active && !active.has(member.memberId)),
     roster: result.roster?.filter(row => row.active) ?? [],
     channels: view.channelsRevision ? view.channels : result.channels ?? view.channels,
   };
@@ -120,6 +146,7 @@ export class BoardStore {
   private stopConnection: (() => void) | null = null;
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
   private v2 = false;
+  private resolvable = false;
   private stopStatus: (() => void) | undefined;
   private memberRequest = 0;
   private refreshing: number | null = null;
@@ -136,7 +163,7 @@ export class BoardStore {
     this.wasOnline = connectionOpen(source);
     this.snapshot = {
       view: emptyBoardView(boardId), online: this.wasOnline, held: false, drafts: new Map(), plan: IDLE_PLAN, lookups: new Map(),
-      attention: [], shownAttention: [],
+      attention: [], attentionCount: 0, shownAttention: [], canResolve: false, resolve: IDLE_RESOLVE,
     };
   }
 
@@ -160,7 +187,7 @@ export class BoardStore {
     for (const listener of [...this.listeners]) listener();
   }
 
-  private deriveAttention(view: BoardView): Pick<BoardSnapshot, "attention" | "shownAttention"> {
+  private deriveAttention(view: BoardView): Pick<BoardSnapshot, "attention" | "attentionCount" | "shownAttention"> {
     const attention = attentionItems(view);
     const live = new Map(attention.map((item) => [item.rootEventId, item]));
     const shown: ShownAttention[] = attention.map((item) => ({ ...item, held: false }));
@@ -172,7 +199,7 @@ export class BoardStore {
       if (rank !== null) shown.push({ ...previous, held: true });
     }
     for (const item of attention) this.attentionHolds.set(item.rootEventId, null);
-    return { attention, shownAttention: shown };
+    return { attention, attentionCount: actionableAttention(attention).length, shownAttention: shown };
   }
 
   /** The board closed: held items go, and what was shown counts as seen for the next "new" divider. */
@@ -196,6 +223,11 @@ export class BoardStore {
     this.wasOnline = connectionOpen(this.source);
     if (this.snapshot.online !== this.wasOnline) this.emit({ online: this.wasOnline });
     this.stopStatus = this.source.watchHostStatus?.((status) => {
+      const resolvable = status?.boardResolve === true;
+      if (resolvable !== this.resolvable) {
+        this.resolvable = resolvable;
+        this.emit({ canResolve: resolvable });
+      }
       const next = status?.boardWsV2 === true;
       if (next === this.v2) return;
       this.v2 = next;
@@ -268,7 +300,7 @@ export class BoardStore {
     const request = ++this.memberRequest;
     const [read, members, plan, channels] = await Promise.all([
       runBoardAction(this.source, { action: "read", input: { boardId, limit: BOARD_FIRST_PAGE } }),
-      runBoardAction(this.source, { action: "members", input: { boardId, includeInactive: false } }),
+      runBoardAction(this.source, { action: "members", input: { boardId, includeInactive: true } }),
       runBoardAction(this.source, { action: "plan_read", input: { boardId } }),
       this.listChannels(),
     ]);
@@ -310,9 +342,10 @@ export class BoardStore {
     }
     const request = ++this.memberRequest;
     const [members, plan, channels] = await Promise.all([
-      runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } }),
+      runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: true } }),
       runBoardAction(this.source, { action: "plan_read", input: { boardId: this.boardId } }),
       this.listChannels(),
+      this.recheckResolutions(generation),
     ]);
     if (generation !== this.generation) return;
     let view = this.snapshot.view;
@@ -327,6 +360,32 @@ export class BoardStore {
     if (plan.ok && (!view.plan || view.plan.revision <= plan.value.result.plan.revision)) view = { ...view, plan: plan.value.result.plan };
     this.resyncs = 0;
     this.emit({ view: { ...view, status: "ready", error: null } });
+  }
+
+  /**
+   * After a reconnect: an item resolved while this view was away is an older event, so the catch-up pages miss it.
+   * Reading every unresolved attention event again by seq, in batches, brings their resolved receipts back. A lost
+   * place starts over; a passing failure is tried again shortly.
+   */
+  private async recheckResolutions(generation: number, attempt = 0): Promise<void> {
+    const view = this.snapshot.view;
+    if (!this.v2 || !this.resolvable || view.epoch === null) return;
+    const ids = new Set(this.snapshot.attention.flatMap((item) => item.eventIds));
+    const seqs = view.events.filter((event) => ids.has(event.eventId)).map((event) => event.seq);
+    for (let at = 0; at < seqs.length; at += RESOLUTION_RECHECK_BATCH) {
+      const batch = seqs.slice(at, at + RESOLUTION_RECHECK_BATCH);
+      const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, epoch: view.epoch, seqs: batch } });
+      if (generation !== this.generation) return;
+      if (!read.ok) {
+        if (RESYNC_CODES.has(read.failure.code)) return this.resync();
+        if (attempt < RESOLUTION_RECHECK_RETRIES && !RESOLUTION_RECHECK_FINAL.has(read.failure.code)) {
+          setTimeout(() => { if (generation === this.generation) void this.recheckResolutions(generation, attempt + 1); }, RESOLUTION_RECHECK_RETRY_MS);
+        }
+        return;
+      }
+      if (read.value.result.epoch !== this.snapshot.view.epoch) return this.resync();
+      this.emit({ view: applyRead(this.snapshot.view, read.value.result) });
+    }
   }
 
   private failLoad(failure: BoardFailure): void {
@@ -360,7 +419,7 @@ export class BoardStore {
     // A burst of updates needs at most one in-flight read and one trailing refresh.
     if (this.refreshing === generation) return;
     this.refreshing = generation;
-    const answer = await runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } });
+    const answer = await runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: true } });
     if (generation !== this.generation) return;
     this.refreshing = null;
     if (request !== this.memberRequest) return this.refreshMembers(generation);
@@ -419,6 +478,13 @@ export class BoardStore {
     if (generation !== this.generation || this.snapshot.view.epoch !== view.epoch) return { state: "unavailable" };
     // Only the exact seq counts: the next visible event (after a compacted or pre-join one) is not it.
     const event = read.ok ? read.value.result.events.find((candidate) => candidate.seq === seq && candidate.epoch === view.epoch && candidate.boardId === this.boardId) : undefined;
+    // Keep its resolution (receipts only; the timeline and the resume cursor stay as they are), so revealing an older
+    // resolved event never brings it back as needing the person.
+    if (read.ok) {
+      let receipts = this.snapshot.view.receipts;
+      for (const receipt of read.value.result.resolvedReceipts ?? []) receipts = withReceipt(receipts, receipt);
+      if (receipts !== this.snapshot.view.receipts) this.emit({ view: { ...this.snapshot.view, receipts } });
+    }
     return this.setLookup(seq, event ? { state: "found", event } : { state: "unavailable" });
   }
 
@@ -499,6 +565,48 @@ export class BoardStore {
 
   private putDraft(memberId: string, draft: SteerDraft): void {
     this.emit({ drafts: new Map(this.snapshot.drafts).set(memberId, draft) });
+  }
+
+  // ---- Resolve ------------------------------------------------------------------------------------------------------
+
+  /** Why the person cannot resolve items right now, or null when they can. */
+  resolveLock(): "unsupported" | "offline" | "readOnly" | null {
+    const { online, view, canResolve } = this.snapshot;
+    if (!canResolve) return "unsupported";
+    if (!online) return "offline";
+    if (!view.summary || view.summary.readOnly || view.summary.tombstoned) return "readOnly";
+    return null;
+  }
+
+  /**
+   * Resolve conversations for the person: `ack` with `resolved` for each event, one at a time (a connection runs at
+   * most four board actions). "stale" settles only the stale events (Clear all), "all" every unresolved one. Each
+   * answered receipt applies at once; a failure stops there, keeps the rest and reports the board error code.
+   */
+  async resolveItems(items: readonly AttentionItem[], which: "all" | "stale"): Promise<boolean> {
+    const busy = this.snapshot.resolve.pending;
+    const targets = items.filter((item) => !busy.has(item.rootEventId));
+    if (targets.length === 0 || this.resolveLock() !== null) return false;
+    const roots = new Set(targets.map((item) => item.rootEventId));
+    this.emit({ resolve: { pending: new Set([...busy, ...roots]), error: null } });
+    let failure: string | null = null;
+    for (const eventId of targets.flatMap((item) => (which === "stale" ? item.staleEventIds : item.eventIds))) {
+      const answer = await runBoardAction(this.source, { action: "ack", input: { boardId: this.boardId, eventId, state: "resolved" } });
+      if (!answer.ok) {
+        failure = answer.failure.code;
+        break;
+      }
+      const receipts = withReceipt(this.snapshot.view.receipts, answer.value.result.receipt);
+      if (receipts !== this.snapshot.view.receipts) this.emit({ view: { ...this.snapshot.view, receipts } });
+    }
+    // What the person resolved leaves now; holds are for items that resolved on their own while watched.
+    for (const root of roots) this.attentionHolds.delete(root);
+    const pending = new Set([...this.snapshot.resolve.pending].filter((root) => !roots.has(root)));
+    this.emit({
+      shownAttention: this.snapshot.shownAttention.filter((item) => !(item.held && roots.has(item.rootEventId))),
+      resolve: { pending, error: failure === null ? null : { rootEventIds: [...roots], code: failure } },
+    });
+    return failure === null;
   }
 
   // ---- Plan ---------------------------------------------------------------------------------------------------------

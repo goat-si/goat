@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "Impossible d’exécuter la commande",
   "timeline.undecodableOne": "1 élément de ce fil n’a pas pu être affiché.",
   "timeline.undecodableOther": "{count} éléments de ce fil n’ont pas pu être affichés.",
+  "timeline.workCommandDirectory": "dans {directory}",
   "timeline.working": "En cours...",
   "timeline.workingFor": "En cours depuis {duration}"
 }

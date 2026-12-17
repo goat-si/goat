@@ -36,6 +36,15 @@ dispatching and settle it once with `settlePenServiceOperation`. Backgrounding a
 running activation, so a result that arrives later is `stale` and callers drop it. Per-group counters
 (`penServicesCounters`) feed the Phase 2 exit gate.
 
+`GoatPenRs.Pairing` (version 1, L2-A-wire) runs `PenPairingService` (`crates/goat2-client-ffi/src/pen_pairing_ffi.rs`): service invite
+pairing and its Checking probe, the machine's first frame (`phone_hello`), device and Apple login, account admission, the
+room key, account rooms and push. Each function takes one options object and rejects with the Go bridge's error codes
+(`ERR_PEN_REFUSED` with its `ERR_PEN_UNLISTED` / `ERR_PEN_UNREGISTERED` markers, `ERR_PEN_OPEN`, ...); `ERR_PEN_RS_FAULT` is a Rust fault
+that latches the group. The expo-free `ios/GoatPenPairingBridge.swift` (compiled by the Swift 6 smoke) holds the mapping;
+`GoatPenRsModule`'s OnDestroy calls `pairingTeardown()`, which shuts the service down. JS reaches it only through
+`apps/mobile/src/connection/penPairingServices.ts`, which takes the tickets and binds each pairing stream and account room
+to the activation it opened under.
+
 ## Direct hints
 
 At bundle evaluation, JS synchronously asks the linked module to claim the direct hint file unless recovery selected Go.

@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "Не удалось выполнить команду",
   "timeline.undecodableOne": "Не удалось показать 1 элемент этого треда.",
   "timeline.undecodableOther": "Не удалось показать элементов этого треда: {count}.",
+  "timeline.workCommandDirectory": "в {directory}",
   "timeline.working": "В работе...",
   "timeline.workingFor": "В работе {duration}"
 }

@@ -43,6 +43,7 @@
   "timeline.toast.runCommandFailed": "无法运行命令",
   "timeline.undecodableOne": "此线程中有 1 个项目无法显示。",
   "timeline.undecodableOther": "此线程中有 {count} 个项目无法显示。",
+  "timeline.workCommandDirectory": "在 {directory} 中",
   "timeline.working": "工作中...",
   "timeline.workingFor": "已工作 {duration}"
 }

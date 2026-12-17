@@ -310,7 +310,7 @@ function useSettingsIndexSections(
   // Each entry hides itself unless that host can open Memory.
   const memoryRow = (target: (typeof selectedTargets)[number]): SettingsListRow => ({
     id: `memory-${target.environmentId}`,
-    icon: "brain",
+    icon: "book",
     label: gt("Memory"),
     element: <MemoryEnvironmentEntry environmentId={target.environmentId} />,
   });

@@ -4,7 +4,8 @@ import { AsyncResult } from "effect/reactivity";
 import type { PenMachine } from "../../connection/penMachines";
 import { toPenPairingDecodeError } from "../../connection/penPairing";
 import { getMobilePenMachines } from "../../connection/penPairingPlatform";
-import { decodeMobilePenPairQr, loadPenRelays } from "../../connection/penRelays";
+import { decodeMobilePenPairQr } from "../../connection/penRelays";
+import { penPairingServices } from "../../connection/penPairingServices";
 import type { SafeGTFn } from "../../i18n/safeGT";
 import { type ConnectHubIntent, finishHubPairing } from "./connectHubIntent";
 
@@ -25,7 +26,7 @@ export async function verifyPenRoute(
   }
   let nodeId = resumeNodeId;
   if (!nodeId) {
-    const compiledRelays = await loadPenRelays();
+    const compiledRelays = await penPairingServices().loadPairingRelays();
     let qr: ReturnType<typeof decodeMobilePenPairQr>;
     try {
       qr = decodeMobilePenPairQr(payload, { compiledRelays, nowSeconds: Math.floor(Date.now() / 1000) });

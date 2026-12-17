@@ -242,9 +242,8 @@ it('draws a receding working row as v1 does and brings it to full ink on hover',
 
 const sidebarSpinners = () => [...document.querySelectorAll<SVGSVGElement>('[data-testid="sidebar-row-card"] svg[data-sidebar-spinner]')]
 
-// PERF-P0-04 (docs/parity/sidebar-spinner-steps.md): a working row's spinner turned as a stepped CSS animation, which
-// kept a compositing layer per visible spinner (16 of the screen's 23 layers went with them in this world). One timer now
-// turns every visible spinner through its inline rotate in v1's 16 steps of 100 ms, in one shared phase.
+// PERF-P0-04 + INV-08: one timer turns every visible spinner through its inline rotate in discrete 1 Hz steps
+// (1000 ms, 45 deg per step) in one shared phase, without a compositor animation.
 it('turns the working rows spinners in shared steps without a compositor animation', async () => {
   const spinners = sidebarSpinners()
   expect(spinners.length).toBeGreaterThan(1)
@@ -253,10 +252,10 @@ it('turns the working rows spinners in shared steps without a compositor animati
   await vi.waitFor(() => expect(angles()[0]).toMatch(/deg$/))
   const first = angles()
   expect(new Set(first).size).toBe(1)
-  await vi.waitFor(() => expect(angles()[0]).not.toBe(first[0]), { timeout: 1000, interval: 20 })
+  await vi.waitFor(() => expect(angles()[0]).not.toBe(first[0]), { timeout: 2500, interval: 25 })
   expect(new Set(angles()).size).toBe(1)
   const step = Number.parseFloat(angles()[0]!)
-  expect(step % 22.5).toBe(0)
+  expect(step % 45).toBe(0)
   // A spinner that leaves the screen stops turning: while the first spinner (kept on screen) steps on twice, the
   // others, hidden, keep the angle they had.
   const [control, ...rest] = spinners
@@ -267,10 +266,10 @@ it('turns the working rows spinners in shared steps without a compositor animati
     expect(hidden.length).toBeGreaterThan(0)
     await frames(3)
     const heldAt = control!.style.rotate
-    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(heldAt), { timeout: 1000, interval: 10 })
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(heldAt), { timeout: 2500, interval: 25 })
     const held = hidden.map((svg) => svg.style.rotate)
     const next = control!.style.rotate
-    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(next), { timeout: 1000, interval: 10 })
+    await vi.waitFor(() => expect(control!.style.rotate).not.toBe(next), { timeout: 2500, interval: 25 })
     expect(hidden.map((svg) => svg.style.rotate)).toEqual(held)
   } finally {
     for (const row of rows) row.style.removeProperty('display')

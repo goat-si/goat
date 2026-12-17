@@ -120,6 +120,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     let lastFrameMs: number | null = null;
     let quietSinceMs: number | null = null;
     let harmonicPhase = 0;
+    let intersecting = true;
 
     const first = orbPoseTarget(
       stateRef.current.visualState,
@@ -129,7 +130,9 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     let halo: SpringState = { value: first.halo, velocity: 0 };
     let innerForm: SpringState = { value: first.inner, velocity: 0 };
 
-    const still = () => document.visibilityState !== "visible" || isDocumentReducedMotion();
+    // Pauses while offscreen, tab hidden, or reduced-motion (never on 20s data-motion-rest: calls are hands-free).
+    const still = () =>
+      !intersecting || document.visibilityState !== "visible" || isDocumentReducedMotion();
     const audible = () => AUDIBLE.has(stateRef.current.visualState);
     const targetNow = (nowMs?: number) => {
       const cur = stateRef.current;
@@ -165,6 +168,11 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       if (wakeId !== null) clearTimeout(wakeId);
       wakeId = null;
     };
+    const stopMeterFresh = () => {
+      if (freshId !== null) clearTimeout(freshId);
+      freshId = null;
+    };
+    const isVisible = () => intersecting && document.visibilityState === "visible";
     const startLoop = () => {
       stopWake();
       if (rafId === null) rafId = requestAnimationFrame(frame);
@@ -182,10 +190,17 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
         else scheduleWake();
       }, WAKE_CHECK_MS);
     };
-    // Keeps the shared meter (and its "hearing you" latch) current while this orb runs no frames.
+    // Keeps the shared meter (and its "hearing you" latch) current ONLY while visible on screen and not running frames.
     const keepMeterFresh = () => {
+      if (!isVisible()) {
+        stopMeterFresh();
+        return;
+      }
+      if (freshId !== null) return;
       freshId = setTimeout(() => {
-        if (rafId === null && document.visibilityState === "visible") {
+        freshId = null;
+        if (!isVisible()) return;
+        if (rafId === null) {
           sampleLiveVoiceAudioLevels(stateRef.current.muted);
         }
         keepMeterFresh();
@@ -231,6 +246,10 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     }
 
     const sync = () => {
+      const visible = isVisible();
+      host.toggleAttribute("data-orb-paused", !visible);
+      if (visible) keepMeterFresh();
+      else stopMeterFresh();
       if (still()) {
         stopLoop();
         stopWake();
@@ -264,7 +283,21 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     controllerRef.current = { sync };
     paint();
     sync();
-    keepMeterFresh();
+    const intersectionObserver =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            const entry = entries.at(-1);
+            if (!entry) return;
+            const wasIntersecting = intersecting;
+            intersecting = entry.isIntersecting;
+            if (!wasIntersecting && intersecting) {
+              // Refresh meter latch immediately on re-entry (docs/MOTION.md §3.3).
+              sampleLiveVoiceAudioLevels(stateRef.current.muted);
+            }
+            sync();
+          });
+    intersectionObserver?.observe(host);
     const themeObserver =
       typeof MutationObserver === "undefined" ? null : new MutationObserver(onTheme);
     themeObserver?.observe(document.documentElement, {
@@ -277,7 +310,8 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       controllerRef.current = null;
       stopLoop();
       stopWake();
-      if (freshId !== null) clearTimeout(freshId);
+      stopMeterFresh();
+      intersectionObserver?.disconnect();
       themeObserver?.disconnect();
       document.removeEventListener("visibilitychange", sync);
       mediaQuery?.removeEventListener?.("change", sync);

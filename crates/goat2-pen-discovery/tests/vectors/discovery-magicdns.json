@@ -1,0 +1,1244 @@
+{
+  "dials": [
+    {
+      "name": "resolve checks again",
+      "mode": "resolve",
+      "network": "",
+      "address": "node.tailnet.ts.net",
+      "family": "any",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1",
+        "10.0.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "not_tailnet"
+    },
+    {
+      "name": "resolve family",
+      "mode": "resolve",
+      "network": "",
+      "address": "node.tailnet.ts.net",
+      "family": "v4",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "resolve empty",
+      "mode": "resolve",
+      "network": "",
+      "address": "node.tailnet.ts.net",
+      "family": "any",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "resolve lookup error",
+      "mode": "resolve",
+      "network": "",
+      "address": "node.tailnet.ts.net",
+      "family": "any",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [],
+      "lookup_err": "not_found",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "resolve bad name",
+      "mode": "resolve",
+      "network": "",
+      "address": "node.example",
+      "family": "any",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "invalid_name"
+    },
+    {
+      "name": "resolve ok",
+      "mode": "resolve",
+      "network": "",
+      "address": "NODE.tailnet.ts.net.",
+      "family": "v6",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [
+        "fd7a:115c:a1e0::1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "dial first answers",
+      "mode": "dial",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1",
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [
+        "tcp 100.64.0.1:443"
+      ],
+      "addrs": [],
+      "err": ""
+    },
+    {
+      "name": "dial falls through",
+      "mode": "dial",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1",
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 1,
+      "attempts": [
+        "tcp 100.64.0.1:443",
+        "tcp [fd7a:115c:a1e0::1]:443"
+      ],
+      "addrs": [],
+      "err": ""
+    },
+    {
+      "name": "dial all fail",
+      "mode": "dial",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1",
+        "::ffff:100.64.0.2"
+      ],
+      "lookup_err": "",
+      "succeed_at": -1,
+      "attempts": [
+        "tcp 100.64.0.1:443",
+        "tcp 100.64.0.2:443"
+      ],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "dial tcp6",
+      "mode": "dial",
+      "network": "tcp6",
+      "address": "[node.tailnet.ts.net]:8443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [
+        "tcp6 [fd7a:115c:a1e0::1]:8443"
+      ],
+      "addrs": [],
+      "err": ""
+    },
+    {
+      "name": "dial udp refused",
+      "mode": "dial",
+      "network": "udp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "dial bad port",
+      "mode": "dial",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:00443",
+      "family": "",
+      "pin_name": "",
+      "pin_port": 0,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "invalid_name"
+    },
+    {
+      "name": "pinned same address",
+      "mode": "pinned",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "Node.Tailnet.ts.net.",
+      "pin_port": 443,
+      "lookup": [
+        "100.64.0.1",
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 1,
+      "attempts": [
+        "tcp 100.64.0.1:443",
+        "tcp [fd7a:115c:a1e0::1]:443"
+      ],
+      "addrs": [],
+      "err": ""
+    },
+    {
+      "name": "pinned v6 filter",
+      "mode": "pinned",
+      "network": "tcp6",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "node.tailnet.ts.net",
+      "pin_port": 443,
+      "lookup": [
+        "100.64.0.1",
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [
+        "tcp6 [fd7a:115c:a1e0::1]:443"
+      ],
+      "addrs": [],
+      "err": ""
+    },
+    {
+      "name": "pinned nothing of the family",
+      "mode": "pinned",
+      "network": "tcp4",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "node.tailnet.ts.net",
+      "pin_port": 443,
+      "lookup": [
+        "fd7a:115c:a1e0::1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "pinned other port",
+      "mode": "pinned",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:80",
+      "family": "",
+      "pin_name": "node.tailnet.ts.net",
+      "pin_port": 443,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "pinned other name",
+      "mode": "pinned",
+      "network": "tcp",
+      "address": "evil.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "node.tailnet.ts.net",
+      "pin_port": 443,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "pinned invalid pin",
+      "mode": "pinned",
+      "network": "tcp",
+      "address": ":443",
+      "family": "",
+      "pin_name": "node.example",
+      "pin_port": 443,
+      "lookup": [
+        "100.64.0.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "pinned outside address",
+      "mode": "pinned",
+      "network": "tcp",
+      "address": "node.tailnet.ts.net:443",
+      "family": "",
+      "pin_name": "node.tailnet.ts.net",
+      "pin_port": 443,
+      "lookup": [
+        "192.168.1.1"
+      ],
+      "lookup_err": "",
+      "succeed_at": 0,
+      "attempts": [],
+      "addrs": [],
+      "err": "not_tailnet"
+    }
+  ],
+  "lookups": [
+    {
+      "name": "a and aaaa",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000200000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001c00c000100010000003c000464640102",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        },
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e657400001c0001c00c001c00010000003c0010fd7a115ca1e000000000000000000001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.1",
+        "100.100.1.2",
+        "fd7a:115c:a1e0::1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "v4 only",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "v6 only",
+      "query": "node.tailnet.ts.net",
+      "family": "v6",
+      "timeout_ms": 3000,
+      "plans": {
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e657400001c0001c00c001c00010000003c0010fd7a115ca1e000000000000000000002",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "fd7a:115c:a1e0::2"
+      ],
+      "err": ""
+    },
+    {
+      "name": "rebinding to loopback",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000200000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001c00c000100010000003c00047f000001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        },
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000000000000046e6f6465077461696c6e6574027473036e657400001c0001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_tailnet"
+    },
+    {
+      "name": "rebinding in aaaa",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        },
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e657400001c0001c00c001c00010000003c001020010db8000000000000000000000001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_tailnet"
+    },
+    {
+      "name": "rebinding wins over a timeout",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 400,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c00040a000001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_tailnet"
+    },
+    {
+      "name": "aaaa times out",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 400,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "timeout"
+    },
+    {
+      "name": "no address",
+      "query": "node.tailnet.ts.net",
+      "family": "any",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        },
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000000000000046e6f6465077461696c6e6574027473036e657400001c0001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "nxdomain",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080030001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "servfail",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080020001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "cname then a",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000200000000046e6f6465077461696c6e6574027473036e65740000010001c00c000500010000003c0008056f74686572c011c031000100010000003c000464400007",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_found"
+    },
+    {
+      "name": "outside address of another owner still refused",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001056f74686572c011000100010000003c000408080808",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "not_tailnet"
+    },
+    {
+      "name": "aaaa answer in an a query",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000200000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400001c00c001c00010000003c0010fd7a115ca1e000000000000000000003",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "mapped aaaa",
+      "query": "node.tailnet.ts.net",
+      "family": "v6",
+      "timeout_ms": 3000,
+      "plans": {
+        "AAAA": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e657400001c0001c00c001c00010000003c001000000000000000000000ffff64400008",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.8"
+      ],
+      "err": ""
+    },
+    {
+      "name": "upper case answer name",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000044e4f4445075441494c4e4554025453034e45540000010001044e4f4445075461696c4e6574027473036e657400000100010000003c000464400004",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.4"
+      ],
+      "err": ""
+    },
+    {
+      "name": "kelvin sign question",
+      "query": "kelvin.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "00008000000100010000000008e284aa656c76696e077461696c6e6574027473036e65740000010001c00c000100010000003c000464400005",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.5"
+      ],
+      "err": ""
+    },
+    {
+      "name": "stray then answer",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400009",
+              "wrong_id": true
+            },
+            {
+              "hex": "0000800000010000000000000178077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            },
+            {
+              "hex": "010203",
+              "wrong_id": false
+            },
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400002",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.2"
+      ],
+      "err": ""
+    },
+    {
+      "name": "truncated then tcp",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000082000001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": {
+            "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400003",
+            "wrong_id": false
+          }
+        }
+      },
+      "addrs": [
+        "100.64.0.3"
+      ],
+      "err": ""
+    },
+    {
+      "name": "truncated over tcp",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000082000001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": {
+            "hex": "000082000001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+            "wrong_id": false
+          }
+        }
+      },
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "tcp answer for another id",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000082000001000000000000046e6f6465077461696c6e6574027473036e65740000010001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": {
+            "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400003",
+            "wrong_id": true
+          }
+        }
+      },
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "a record longer than 4",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c0006644000010909",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "a record shorter than 4",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000264400001",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.1"
+      ],
+      "err": ""
+    },
+    {
+      "name": "a record past the end",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c00046440",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [],
+      "err": "error"
+    },
+    {
+      "name": "silent server",
+      "query": "node.tailnet.ts.net",
+      "family": "v4",
+      "timeout_ms": 400,
+      "plans": {},
+      "addrs": [],
+      "err": "timeout"
+    },
+    {
+      "name": "invalid name",
+      "query": "node.example.com",
+      "family": "any",
+      "timeout_ms": 3000,
+      "plans": {},
+      "addrs": [],
+      "err": "invalid_name"
+    },
+    {
+      "name": "trailing dot and case",
+      "query": "Node.Tailnet.TS.net.",
+      "family": "v4",
+      "timeout_ms": 3000,
+      "plans": {
+        "A": {
+          "udp": [
+            {
+              "hex": "000080000001000100000000046e6f6465077461696c6e6574027473036e65740000010001c00c000100010000003c000464400006",
+              "wrong_id": false
+            }
+          ],
+          "tcp": null
+        }
+      },
+      "addrs": [
+        "100.64.0.6"
+      ],
+      "err": ""
+    }
+  ],
+  "names": [
+    {
+      "in": "node.tailnet.ts.net",
+      "valid_name": "node.tailnet.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "Node.TailNet.TS.NET.",
+      "valid_name": "node.tailnet.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net..",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "tailnet.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a.b.c.ts.net",
+      "valid_name": "a.b.c.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "-a.t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a-.t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a_b.t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a..t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a.t.ts.net.x",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "Kelvin.t.ts.net",
+      "valid_name": "kelvin.t.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "İ.t.ts.net",
+      "valid_name": "i.t.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "é.t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.t.ts.net",
+      "valid_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.t.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.t.ts.net",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts.net",
+      "valid_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts.net",
+      "valid": true,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "node.tailnet.ts.net",
+      "split_port": 443,
+      "split_ok": true
+    },
+    {
+      "in": "[node.tailnet.ts.net]:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "node.tailnet.ts.net",
+      "split_port": 443,
+      "split_ok": true
+    },
+    {
+      "in": "node.tailnet.ts.net:0443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net:0",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net:65535",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "node.tailnet.ts.net",
+      "split_port": 65535,
+      "split_ok": true
+    },
+    {
+      "in": "node.tailnet.ts.net:65536",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net:+1",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net:",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": ":443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "[node.tailnet.ts.net:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "a:b:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "[node.tailnet.ts.net]x:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "node.tailnet.ts.net]:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "100.64.0.1:443",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    },
+    {
+      "in": "",
+      "valid_name": "",
+      "valid": false,
+      "split_name": "",
+      "split_port": 0,
+      "split_ok": false
+    }
+  ],
+  "note": "Go magicdns: name rules, buildQuery bytes, Resolver.Lookup against a scripted loopback server (ids set to the query's, or to its bitwise complement with wrong_id; retry 100 ms), and Dialer resolve/dial/pinned with scripted lookups and dials; written by discovery_test.go.",
+  "queries": [
+    {
+      "name": "node.tailnet.ts.net",
+      "type": 1,
+      "id": 0,
+      "hex": "000001000001000000000000046e6f6465077461696c6e6574027473036e65740000010001"
+    },
+    {
+      "name": "node.tailnet.ts.net",
+      "type": 28,
+      "id": 65535,
+      "hex": "ffff01000001000000000000046e6f6465077461696c6e6574027473036e657400001c0001"
+    },
+    {
+      "name": "a-b.c-d.ts.net",
+      "type": 1,
+      "id": 4660,
+      "hex": "12340100000100000000000003612d6203632d64027473036e65740000010001"
+    },
+    {
+      "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ts.net",
+      "type": 28,
+      "id": 7,
+      "hex": "0007010000010000000000003c6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161613c6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161613c6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161613c616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161027473036e657400001c0001"
+    }
+  ],
+  "tailnet": [
+    {
+      "in": "100.64.0.0",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "100.127.255.255",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "100.63.255.255",
+      "prefixes": [],
+      "out": false
+    },
+    {
+      "in": "100.128.0.0",
+      "prefixes": [],
+      "out": false
+    },
+    {
+      "in": "100.100.100.100",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "10.0.0.1",
+      "prefixes": [],
+      "out": false
+    },
+    {
+      "in": "127.0.0.1",
+      "prefixes": [],
+      "out": false
+    },
+    {
+      "in": "::ffff:100.64.1.1",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "fd7a:115c:a1e0::1",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "fd7a:115c:a1e0:ffff::1",
+      "prefixes": [],
+      "out": true
+    },
+    {
+      "in": "fd7a:115c:a1e1::1",
+      "prefixes": [],
+      "out": false
+    },
+    {
+      "in": "::1",
+      "prefixes": [],
+      "out": false
+    }
+  ]
+}

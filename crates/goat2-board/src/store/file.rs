@@ -635,7 +635,9 @@ impl BoardStore for FileBoardStore {
         input: &BoardAckInput,
     ) -> BoardResult<BoardAckResult> {
         let (_, at) = self.now();
-        self.with_board(&input.board_id, |board| board.ack(caller, input, at))
+        self.with_board(&input.board_id, |board| {
+            board.ack(caller, input, at, &self.stats)
+        })
     }
 
     fn plan_read(

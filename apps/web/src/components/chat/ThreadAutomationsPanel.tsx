@@ -515,7 +515,7 @@ export function ThreadAutomationsPanel(props: ThreadAutomationsPanelProps) {
                     </span>
                     <span
                       data-automation-status={status}
-                      className="shrink-0 rounded-md border border-border/70 px-1.5 py-px text-[10px] font-medium text-muted-foreground"
+                      className="shrink-0 rounded-md border border-border/70 px-1.5 py-px text-xs font-medium text-muted-foreground"
                     >
                       {t(STATUS_LABEL_KEY[status])}
                     </span>

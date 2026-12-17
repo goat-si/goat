@@ -1246,6 +1246,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,
+        board_resolve: false,
         remote_skills: false,
         remote_projects: false,
         checkpoint_revert_markers: false,

@@ -5,7 +5,8 @@ import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection"
 import { PEN_HTTP_HOST, penAwareFetch } from "../../connection/penHttpTunnel";
 import { mobileCloudSession } from "../cloud/mobileCloudSession";
 import { encodeBase64Url } from "./biometricGate";
-import { loadCrypto, loadPenNative } from "../../native/lazyNativeModules";
+import { loadCrypto } from "../../native/lazyNativeModules";
+import { penPairingServices } from "../../connection/penPairingServices";
 
 async function fetchAccountIdOverPen(target: Goat2PenConnectionTarget): Promise<string> {
   try {
@@ -76,12 +77,12 @@ export async function resolvePhoneApprovalContext(
     throw new Error("This phone's pairing key for the selected machine is missing.");
   }
 
-  const penNative = await loadPenNative();
-  const noisePub = await penNative.noisePubFromKey(noiseKey);
+  const services = penPairingServices();
+  const noisePub = await services.accountBridge.noisePubFromKey(noiseKey);
 
   if (!accountId || !meshId) {
-    const rk = await penNative
-      .fetchAccountRoomKeyNative({
+    const rk = await services
+      .fetchAccountRoomKey({
         noiseKey,
         requestId: `qr-ctx-${Date.now()}`,
         nodeId: target.nodeId,

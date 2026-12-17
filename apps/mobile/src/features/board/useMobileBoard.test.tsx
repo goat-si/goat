@@ -8,10 +8,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const f = vi.hoisted(() => ({ v2: false, supported: true, native: true, client: {} as Record<string, unknown>, attach: vi.fn(), apply: vi.fn(), drain: vi.fn(), detach: vi.fn(), markRead: vi.fn(), events: [] as unknown[], actions: [] as unknown[] }));
+const f = vi.hoisted(() => ({ v2: false, resolve: false, supported: true, native: true, client: {} as Record<string, unknown>, attach: vi.fn(), apply: vi.fn(), drain: vi.fn(), detach: vi.fn(), markRead: vi.fn(), events: [] as unknown[], actions: [] as unknown[] }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: { atom: () => ({}) } }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => AsyncResult.success(f.client), subscribe: () => () => {} } }));
-vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", GOAT2_PHONE_CAPABILITY_BOARD_WS_V2: "board_ws/2", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1", ...(f.v2 ? ["board_ws/2"] : [])] : [] }) }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", GOAT2_PHONE_CAPABILITY_BOARD_WS_V2: "board_ws/2", GOAT2_PHONE_CAPABILITY_BOARD_RESOLVE: "board_resolve/1", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1", ...(f.v2 ? ["board_ws/2"] : []), ...(f.resolve ? ["board_resolve/1"] : [])] : [] }) }));
 vi.mock("../../connection/board-core", () => ({ BOARD_LOCAL_MACHINE: "local", resolveBoardCoreNative: async () => f.native ? {} : null, createBoardCoreSession: () => ({ attach: f.attach, apply: f.apply, drain: f.drain, detach: f.detach, markRead: f.markRead }) }));
 const randomUUID = vi.hoisted(() => vi.fn(() => "uuid"));
 vi.mock("expo-crypto", () => ({ randomUUID }));
@@ -25,7 +25,7 @@ const summary = { boardId: "brd_owner" };
 
 beforeEach(() => {
   randomUUID.mockReset();
-  f.v2 = false; f.supported = true; f.native = true; f.events = []; f.actions = [];
+  f.v2 = false; f.resolve = false; f.supported = true; f.native = true; f.events = []; f.actions = [];
   f.attach.mockReset().mockReturnValue({ ok: true, value: patch });
   f.apply.mockReset().mockReturnValue({ ok: true, value: { applied: true } });
   f.drain.mockReset().mockReturnValue({ ok: true, value: patch });
@@ -285,4 +285,51 @@ it("targets remote peeks and joins with raw ids and refuses cross-machine joins"
     await act(async () => { await result.peek().joinThread(ThreadId.make("goat2-remote:my%3Apeer:worker")); });
     expect(call).toHaveBeenCalledWith({ machine, action: { action: "join_thread", boardId: "brd_owner", threadId: "worker" } });
   } finally { result.unmount(); }
+});
+
+describe("Needs-you resolve", () => {
+  it("reads departed members and feeds the pages' resolutions to the projector as receipts", async () => {
+    const receipt = { eventId: "e1", memberId: "bmb_owner", state: "resolved", updatedAt: "2026-12-18T00:00:00Z" };
+    const base = f.client["goat2.boardAction"] as (input: { action: string }) => unknown;
+    f.client["goat2.boardAction"] = (input: { action: string }) => input.action === "read"
+      ? (f.actions.push(input), Effect.succeed({ action: "read", result: { boardId: "brd_owner", epoch: "e", events: [], highWater: 1, retainedFromSeq: 0, nextAfterSeq: 1, more: false, resolvedReceipts: [receipt] } }))
+      : base(input);
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }];
+    const result = await mount();
+    expect(f.actions).toContainEqual({ action: "members", input: { boardId: "brd_owner", includeInactive: true } });
+    const snapshot = JSON.parse(f.attach.mock.calls[0]![1] as string);
+    expect(snapshot.receipts).toEqual([receipt]);
+    expect(snapshot.read.resolvedReceipts).toBeUndefined();
+    result.unmount();
+  });
+
+  it("resolves each event with ack, applies the answered receipt, and refuses without the capability", async () => {
+    const receipt = (eventId: string) => ({ eventId, memberId: "bmb_owner", state: "resolved", updatedAt: "2026-12-18T00:00:00Z" });
+    const base = f.client["goat2.boardAction"] as (input: { action: string; input?: { eventId: string } }) => unknown;
+    f.client["goat2.boardAction"] = (input: { action: string; input?: { eventId: string } }) => input.action === "ack"
+      ? (f.actions.push(input), Effect.succeed({ action: "ack", result: { receipt: receipt(input.input!.eventId) } }))
+      : base(input);
+    f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }];
+    f.resolve = false;
+    const legacy = await mount();
+    expect(legacy.board().canResolve).toBe(false);
+    await expect(legacy.board().resolve(["e1"])).resolves.toMatchObject({ ok: false, code: "unavailable" });
+    legacy.unmount();
+
+    f.resolve = true;
+    const result = await mount();
+    expect(result.board().canResolve).toBe(true);
+    let answer: unknown;
+    await act(async () => { answer = await result.board().resolve(["e1", "e2"]); });
+    expect(answer).toEqual({ ok: true });
+    expect(f.actions.filter(a => (a as { action: string }).action === "ack")).toEqual([
+      { action: "ack", input: { boardId: "brd_owner", eventId: "e1", state: "resolved" } },
+      { action: "ack", input: { boardId: "brd_owner", eventId: "e2", state: "resolved" } },
+    ]);
+    expect(f.apply.mock.calls.map(call => JSON.parse(call[1] as string))).toEqual([
+      { type: "receipt", boardId: "brd_owner", receipt: receipt("e1") },
+      { type: "receipt", boardId: "brd_owner", receipt: receipt("e2") },
+    ]);
+    result.unmount();
+  });
 });

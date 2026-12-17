@@ -1,0 +1,11 @@
+[
+  {
+    "nodeId": "n1",
+    "loginUrl": "https://l.example",
+    "refused": true
+  },
+  {
+    "nodeId": "n2",
+    "loginUrl": "https://l.example"
+  }
+]

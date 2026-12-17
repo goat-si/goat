@@ -492,6 +492,12 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_ws_v2: bool,
+                /// The person may resolve a board's Needs-you item with `board_action` `ack`
+                /// (capability [crate::BOARD_RESOLVE_CAPABILITY]); a board read by the person carries
+                /// `resolvedReceipts`. Omitted when false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                board_resolve: bool,
                 /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
                 /// `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
                 /// its board here, and relays that peer's `board_update` frames with the same `machine`.

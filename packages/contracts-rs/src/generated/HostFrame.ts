@@ -457,6 +457,12 @@ boardWs?: boolean,
  */
 boardWsV2?: boolean,
 /**
+ * The person may resolve a board's Needs-you item with `board_action` `ack`
+ * (capability [crate::BOARD_RESOLVE_CAPABILITY]); a board read by the person carries
+ * `resolvedReceipts`. Omitted when false, which is also what a host before this field sends.
+ */
+boardResolve?: boolean,
+/**
  * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
  * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
  * its board here, and relays that peer's `board_update` frames with the same `machine`.

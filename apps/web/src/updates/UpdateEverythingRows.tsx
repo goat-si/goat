@@ -217,7 +217,7 @@ export function AppServerRow({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
               {item.isHome ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeHome")}
                 </span>
               ) : null}
@@ -301,11 +301,11 @@ export function AppServerRow({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
               {item.kind === "app" ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeApp")}
                 </span>
               ) : item.isHome ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <span className="rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                   {t("fleetUpdates.dialog.badgeHome")}
                 </span>
               ) : null}
@@ -475,7 +475,7 @@ export function RuntimeMachineSection({
         <span className="shrink-0 text-xs text-muted-foreground">{t("fleetUpdates.dialog.thisMachine")}</span>
       ) : null}
       {group.openCodexRole ? (
-        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
           {group.openCodexRole === "home"
             ? t("fleetUpdates.dialog.badgeHome")
             : t("fleetUpdates.dialog.badgeChild")}

@@ -6,20 +6,20 @@ import { useBoardSelector } from "./useBoard.ts";
 
 export interface BoardAttention {
   readonly items: readonly ShownAttention[];
-  /** Unresolved conversations (the entry badge). */
+  /** Unresolved conversations the person can still act on (the entry badge); stale ones are not counted. */
   readonly count: number;
   readonly held: boolean;
 }
 
 export function useBoardAttention(store: BoardStore): BoardAttention {
   const items = useBoardSelector(store, (snapshot) => snapshot.shownAttention);
-  const count = useBoardSelector(store, (snapshot) => snapshot.attention.length);
+  const count = useBoardSelector(store, (snapshot) => snapshot.attentionCount);
   const held = useBoardSelector(store, (snapshot) => snapshot.held);
   return { items, count, held };
 }
 
 /** The entry badge alone: re-renders only when the count changes. */
 export function useBoardAttentionCount(store: BoardStore): number {
-  return useBoardSelector(store, (snapshot) => snapshot.attention.length);
+  return useBoardSelector(store, (snapshot) => snapshot.attentionCount);
 }
 

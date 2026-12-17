@@ -6,6 +6,7 @@ import { GOAT_BOT_TEMPLATES } from "@goat2/client/goat-bot-names";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { AdaptiveSheetContainer } from "../../components/ui/AdaptiveSheetContainer";
+import { SheetHeader } from "../../components/ui/SheetHeader";
 import { uuidv4 } from "../../lib/uuid";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
@@ -72,16 +73,29 @@ export function MobileBotTemplateSheet(props: {
       animationType="slide"
       presentationStyle="pageSheet"
       onRequestClose={() => {
-        if (!busy) props.close();
+        if (busy) return;
+        if (template !== undefined && request === undefined) select(undefined);
+        else props.close();
       }}
     >
       <MobileSheetSafeArea>
-        <ScrollView
-          className="flex-1 bg-screen"
-          keyboardShouldPersistTaps="handled"
-          contentContainerClassName="gap-4 p-5 pt-6"
-        >
-          <Text className="text-xl font-semibold text-foreground">{gt("From a template")}</Text>
+        <View className="flex-1 bg-screen">
+          <SheetHeader
+            presentation="inline"
+            title={template ? template.name : gt("From a template")}
+            onCancel={props.close}
+            accessibilityLabel={gt("Cancel")}
+            dismissDisabled={busy}
+            onBack={template !== undefined && request === undefined ? () => select(undefined) : undefined}
+            backAccessibilityLabel={gt("Choose another template")}
+            showBottomBorder
+          />
+          <ScrollView
+            testID="bot-template-sheet-scroll"
+            className="flex-1 bg-screen"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-4 p-5"
+          >
           {row}
           {template === undefined ? (
             GOAT_BOT_TEMPLATES.map((item) => (
@@ -147,26 +161,10 @@ export function MobileBotTemplateSheet(props: {
                   <Text className="font-goat-medium text-primary-text">{gt("Open bot")}</Text>
                 </Pressable>
               )}
-              {request === undefined && (
-                <Pressable
-                  accessibilityRole="button"
-                  className="min-h-[48px] justify-center"
-                  onPress={() => select(undefined)}
-                >
-                  <Text className="text-primary-text">{gt("Choose another template")}</Text>
-                </Pressable>
-              )}
             </View>
           )}
-          <Pressable
-            accessibilityRole="button"
-            className="min-h-[48px] justify-center"
-            disabled={busy}
-            onPress={props.close}
-          >
-            <Text className="text-primary-text">{gt("Cancel")}</Text>
-          </Pressable>
-        </ScrollView>
+          </ScrollView>
+        </View>
       </MobileSheetSafeArea>
     </AdaptiveSheetContainer>
   );

@@ -12,6 +12,7 @@ import { useWorkspaceState } from "../../state/workspace";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSafeGT } from "../../i18n/safeGT";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { submittedThreadParams } from "../threads/thread-route-state";
 import { ArtifactsBrowser } from "./ArtifactsBrowser";
@@ -30,10 +31,29 @@ type ViewerProps = StaticScreenProps<{
 
 export function ArtifactViewerScreen({ route }: ViewerProps) {
   const cache = useArtifactCache(route.params.environmentId);
+  const navigation = useNavigation();
   const gt = useSafeGT();
-  if (cache === "denied") return <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
+  if (cache === "denied") {
+    return (
+      <View className="flex-1 bg-screen">
+        <AppBar title={gt("Artifact")} sidebar={false} onBack={() => navigation.goBack()} />
+        <View className="p-4">
+          <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>
+        </View>
+      </View>
+    );
+  }
   const key = JSON.stringify([route.params.environmentId, route.params.artifactId ?? route.params.artifact?.artifactId]);
-  return cache ? <Viewer key={key} route={route} cache={cache} /> : <AppActivityIndicator />;
+  return cache ? (
+    <Viewer key={key} route={route} cache={cache} />
+  ) : (
+    <View className="flex-1 bg-screen">
+      <AppBar title={gt("Artifact")} sidebar={false} onBack={() => navigation.goBack()} />
+      <View className="flex-1 items-center justify-center">
+        <AppActivityIndicator />
+      </View>
+    </View>
+  );
 }
 
 function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
@@ -50,6 +70,7 @@ function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
   const getRef = useRef(get);
   useLayoutEffect(() => { getRef.current = get; });
   const [artifact, setArtifact] = useState<ArtifactRecord | null>(null);
+  const [liveTitle, setLiveTitle] = useState<string | null>(null);
   const [status, setStatus] = useState<"loading" | "waiting" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -72,10 +93,15 @@ function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
     return () => { active = false; };
   }, [route.params.artifact, route.params.artifactId, cache, connected, connecting, environmentId, attempt]);
   return (
-    <View className="flex-1 bg-screen" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
+    <View className="flex-1 bg-screen" style={{ paddingBottom: insets.bottom }}>
+      <AppBar
+        title={liveTitle ?? artifact?.title ?? gt("Artifact")}
+        subtitle={route.params.machineLabel}
+        sidebar={false}
+        onBack={() => navigation.goBack()}
+      />
       {artifact === null ? (
         <View className="gap-3 p-4">
-          <Pressable onPress={() => navigation.goBack()}><Text className="text-foreground">{gt("Back to artifacts")}</Text></Pressable>
           {status === "waiting" ? (
             <View testID="artifact-viewer-waiting" className="flex-row items-center gap-2">
               <AppActivityIndicator size="small" />
@@ -84,13 +110,32 @@ function Viewer({ route, cache }: ViewerProps & { cache: ArtifactCache }) {
           ) : (
             <Text className="text-foreground">{status === "failed" ? gt("Could not load artifacts") : gt("Opening artifact...")}</Text>
           )}
-          {status === "failed" && connected ? <Pressable onPress={() => setAttempt((value) => value + 1)}><Text className="text-foreground">{gt("Retry")}</Text></Pressable> : null}
+          {status === "failed" && connected ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Retry")}
+              onPress={() => setAttempt((value) => value + 1)}
+              className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-4 active:opacity-80"
+            >
+              <Text className="font-goat-medium text-sm text-foreground">{gt("Retry")}</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : (
-        <ArtifactsBrowser environmentId={environmentId} machineLabel={route.params.machineLabel}
-          connected={connected} connecting={connecting} searchQuery="" initialArtifact={artifact} initialActions={route.params.showActions} initialVersion={route.params.version}
+        <ArtifactsBrowser
+          environmentId={environmentId}
+          machineLabel={route.params.machineLabel}
+          connected={connected}
+          connecting={connecting}
+          searchQuery=""
+          initialArtifact={artifact}
+          initialActions={route.params.showActions}
+          initialVersion={route.params.version}
+          useNativeHeader
+          onArtifactChange={(record) => setLiveTitle(record.title)}
           onBack={() => navigation.goBack()}
-          onSelectThread={(thread) => navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))} />
+          onSelectThread={(thread) => navigation.navigate("Thread", submittedThreadParams(thread.environmentId, thread.id))}
+        />
       )}
     </View>
   );

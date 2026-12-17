@@ -85,7 +85,7 @@ export function SidebarThreadHeader({
       </div>
       {/* Row 1: Search input + Folder project scope toggle */}
       <div className="flex items-center gap-1">
-        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:focus-within:bg-sidebar-row-hover redesign:focus-within:text-sidebar-foreground redesign:focus-within:ring-1 redesign:focus-within:ring-inset redesign:focus-within:ring-ring/70">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-[13px] font-medium text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground">
           <SearchIcon className="size-3.5 shrink-0 text-(--sidebar-icon-color)" />
           <SidebarInput
             ref={searchInputRef}
@@ -153,7 +153,7 @@ export function SidebarThreadHeader({
             <PlusIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-foreground" />
             <span className="min-w-0 flex-1 truncate">{newChatLabel}</span>
             {newThreadShortcutLabel ? (
-              <kbd className="hidden shrink-0 font-sans text-[11px] font-normal text-sidebar-muted-foreground @[205px]/sidebar-header:inline">
+              <kbd className="hidden shrink-0 font-sans text-xs font-normal text-sidebar-muted-foreground @[205px]/sidebar-header:inline">
                 {newThreadShortcutLabel}
               </kbd>
             ) : null}
