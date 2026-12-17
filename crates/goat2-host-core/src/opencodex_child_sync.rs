@@ -95,17 +95,9 @@ impl PeerMemberReader {
         let links = host.inner.mesh.pen_links();
         // Membership: this host's Pen links, else (an in-process mesh without Pen) its dialer's bound peers.
         match links {
-            Some(links) => {
-                let node = links
-                    .bound_members()
-                    .into_iter()
-                    .find(|(_, device_id, _)| device_id == &target.id)
-                    .map(|(node, _, _)| node);
-                let relayed = node.as_deref().is_some_and(|node| {
-                    links.active_path_for_node(node) == Some(goat2_contracts::MachinePath::Relay)
-                });
-                (node.is_some(), relayed)
-            }
+            Some(links) => links
+                .bound_member_relayed(&target.id)
+                .map_or((false, false), |relayed| (true, relayed)),
             None => (
                 host.inner
                     .mesh

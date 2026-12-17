@@ -39,10 +39,12 @@ async fn only_a_bound_enabled_member_with_its_proven_key_owns_the_forward() {
     assert!(verified_owner(&links, HOME, "key").is_none());
     // The fenced Child sync asks the same view whether a device is a bound member.
     assert!(!links.has_bound_member("device-home"));
+    assert_eq!(links.bound_member_relayed("device-home"), None);
     bindings
         .check_and_bind("device-home", HOME, "2026-12-17T00:00:00Z")
         .unwrap();
     assert!(links.has_bound_member("device-home"));
+    assert_eq!(links.bound_member_relayed("device-home"), Some(false));
     let owner = verified_owner(&links, HOME, "key").unwrap();
     assert_eq!(
         owner,

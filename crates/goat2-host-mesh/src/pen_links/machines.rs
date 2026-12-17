@@ -722,6 +722,17 @@ impl PenLinks {
             .any(|(_, device, _)| device == device_id)
     }
 
+    /// For a device bound to a member of this machine's Pen view: whether its active link runs through a relay (None
+    /// when it is not a bound member).
+    pub fn bound_member_relayed(&self, device_id: &str) -> Option<bool> {
+        let node = self
+            .bound_members()
+            .into_iter()
+            .find(|(_, device, _)| device == device_id)
+            .map(|(node, _, _)| node)?;
+        Some(self.active_path_for_node(&node) == Some(goat2_contracts::MachinePath::Relay))
+    }
+
     /// Return the last cached [PeerHostStatus] for a bound device id, if any.
     pub fn cached_host_status(&self, device_id: &str) -> Option<PeerHostStatus> {
         let pen_node_id = self.bindings.node_of(device_id)?;
