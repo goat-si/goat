@@ -517,3 +517,64 @@ fn the_sealed_snapshot_needs_its_key_and_a_sane_state() {
         );
     }
 }
+
+#[test]
+fn hostile_times_and_an_empty_token_neither_panic_nor_remove_anything() {
+    let mut o = granted();
+    let a = o.enqueue_approval("a", b"1", HOUR, T0).expect("a");
+    assert!(
+        matches!(
+            o.enqueue_approval("b", b"2", HOUR, i64::MAX - 10),
+            Err(OutboxError::Invalid(_))
+        ),
+        "no overflow"
+    );
+    assert_eq!(
+        o.ack("", &a.to_string(), -5).expect_err("empty token"),
+        OutboxError::UnknownLease
+    );
+    assert_eq!(o.pending_count(), 1);
+    let lease = o.lease(1, HOUR, i64::MAX - 10).expect("lease saturates");
+    assert_eq!(lease.entries.len(), 0, "the approval expired long before");
+}
+
+#[test]
+fn revoke_drops_the_signing_identity_and_restore_wants_objects() {
+    let signer = identity(7);
+    let mut o = OfflineOutbox::new(
+        "phone-a",
+        "host-1",
+        &unhex(PHONE_SCALAR),
+        Arc::clone(&signer),
+        host().sign_pub(),
+        0,
+        0,
+    )
+    .expect("outbox");
+    assert_eq!(Arc::strong_count(&signer), 2);
+    o.revoke("gone", T0);
+    assert_eq!(
+        Arc::strong_count(&signer),
+        1,
+        "the outbox no longer holds the phone key"
+    );
+
+    let sealed = granted()
+        .export_sealed_state_with_entropy(&DEK, &mut SeededEntropy::new("y"))
+        .expect("export");
+    let plain = String::from_utf8(open_state(&sealed, &DEK)).expect("utf8");
+    let with_entries = plain.replacen(
+        r#""maxDepth""#,
+        r#""entries":[[1,1,"r","",5]],"maxDepth""#,
+        1,
+    );
+    for bad in ["[1]".to_owned(), with_entries] {
+        assert!(
+            matches!(
+                OfflineOutbox::restore(&seal_state(&bad), &DEK, identity(7)),
+                Err(OutboxError::Invalid(_))
+            ),
+            "{bad}"
+        );
+    }
+}

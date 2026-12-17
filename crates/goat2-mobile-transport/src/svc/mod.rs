@@ -9,6 +9,7 @@ pub mod outbox;
 pub mod sleep;
 
 use std::io;
+use std::marker::PhantomData;
 
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -17,6 +18,8 @@ use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
 use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -188,10 +191,60 @@ impl serde_json::ser::Formatter for GoJsonFormatter {
 /// Serializes `value` to the exact bytes Go's `json.Marshal` writes for the same struct (compact,
 /// struct field order, Go string escaping). The buffer is zeroized on drop: states hold keys.
 pub(crate) fn to_go_json<T: Serialize>(value: &T) -> Result<Zeroizing<Vec<u8>>, serde_json::Error> {
-    let mut out = Zeroizing::new(Vec::new());
-    let mut ser = serde_json::Serializer::with_formatter(&mut *out, GoJsonFormatter);
-    value.serialize(&mut ser)?;
+    // Size first, then write into an exact allocation: a growing Vec would leave unzeroized copies of
+    // the secret bytes behind in the buffers it reallocates away from.
+    let mut counter = ByteCounter(0);
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut counter,
+        GoJsonFormatter,
+    ))?;
+    let mut out = Zeroizing::new(Vec::with_capacity(counter.0));
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut *out,
+        GoJsonFormatter,
+    ))?;
     Ok(out)
+}
+
+struct ByteCounter(usize);
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Deserializes `T` only from a JSON object. Serde's derived structs also accept a positional
+/// array, which Go's decoder refuses.
+pub(crate) struct MapOnly<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = T;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_map(ObjectVisitor(PhantomData)).map(MapOnly)
+    }
+}
+
+/// A JSON array of objects (`null` or absent: empty), each decoded as `T`.
+pub(crate) fn object_list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    let items: Option<Vec<MapOnly<T>>> = Option::deserialize(d)?;
+    Ok(items.unwrap_or_default().into_iter().map(|m| m.0).collect())
 }
 
 /// Deserializes an optional string straight into a zeroizing buffer.

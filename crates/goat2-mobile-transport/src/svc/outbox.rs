@@ -28,8 +28,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
-    Entropy, GCM_NONCE_LEN, GCM_TAG_LEN, OsEntropy, P256_UNCOMPRESSED_LEN, gcm_open, gcm_seal,
-    go_bytes, hkdf_sha256_32, p256_ecdh, p256_public, p256_secret, p256_uncompressed, to_go_json,
+    Entropy, GCM_NONCE_LEN, GCM_TAG_LEN, MapOnly, OsEntropy, P256_UNCOMPRESSED_LEN, gcm_open,
+    gcm_seal, go_bytes, hkdf_sha256_32, object_list, p256_ecdh, p256_public, p256_secret,
+    p256_uncompressed, to_go_json,
 };
 use crate::pen::identity::{PenIdentity, verify_ed25519};
 
@@ -385,7 +386,7 @@ struct State {
     answered: BTreeMap<String, i64>,
     #[serde(
         default,
-        deserialize_with = "null_default",
+        deserialize_with = "object_list",
         skip_serializing_if = "Vec::is_empty"
     )]
     entries: Vec<Entry>,
@@ -437,7 +438,8 @@ pub struct OfflineOutbox {
     st: State,
     recipient: Option<SecretKey>,
     host_sign_pub: [u8; 32],
-    signer: Arc<PenIdentity>,
+    /// Dropped on revoke.
+    signer: Option<Arc<PenIdentity>>,
     tombstone: Option<String>,
 }
 
@@ -500,7 +502,7 @@ impl OfflineOutbox {
             },
             recipient: Some(recipient),
             host_sign_pub: host,
-            signer,
+            signer: Some(signer),
             tombstone: None,
         })
     }
@@ -630,6 +632,10 @@ impl OfflineOutbox {
         if !valid_id(request_id) || ttl_ms <= 0 || ttl_ms > MAX_TTL_MS || now_ms < 0 {
             return Err(OutboxError::Invalid("request id, ttl or time"));
         }
+        let expires_ms = now_ms
+            .checked_add(ttl_ms)
+            .ok_or(OutboxError::Invalid("request id, ttl or time"))?;
+        let signer = Arc::clone(self.signer.as_ref().ok_or(OutboxError::Revoked)?);
         if payload.len() as i64 > self.st.max_payload {
             return Err(OutboxError::PayloadTooLarge);
         }
@@ -652,13 +658,13 @@ impl OfflineOutbox {
             kind: KIND_APPROVAL,
             seq: seq as u64,
             issued_ms: now_ms as u64,
-            expires_ms: (now_ms + ttl_ms) as u64,
+            expires_ms: expires_ms as u64,
             epoch: self.st.uplink_epoch,
             device_id: self.st.device_id.clone(),
             host_id: self.st.host_node_id.clone(),
             request_id: request_id.to_owned(),
         };
-        let env = seal_uplink(&self.signer, &uplink_key, &header, payload, entropy)?;
+        let env = seal_uplink(&signer, &uplink_key, &header, payload, entropy)?;
         self.st.next_seq += 1;
         self.st.answered.insert(request_id.to_owned(), now_ms);
         self.st.entries.push(Entry {
@@ -666,7 +672,7 @@ impl OfflineOutbox {
             epoch: self.st.uplink_epoch,
             request_id: request_id.to_owned(),
             envelope: Zeroizing::new(env),
-            expires_ms: now_ms + ttl_ms,
+            expires_ms,
             ..Entry::default()
         });
         Ok(seq)
@@ -700,7 +706,7 @@ impl OfflineOutbox {
                 continue;
             }
             e.lease_token.clone_from(&token);
-            e.lease_until_ms = now_ms + lease_ms;
+            e.lease_until_ms = now_ms.saturating_add(lease_ms);
             entries.push(LeasedApproval {
                 seq: e.seq,
                 request_id: e.request_id.clone(),
@@ -727,7 +733,10 @@ impl OfflineOutbox {
         }
         let before = self.st.entries.len();
         self.st.entries.retain(|e| {
-            !(want.contains(&e.seq) && e.lease_token == token && e.lease_until_ms > now_ms)
+            !(!token.is_empty()
+                && want.contains(&e.seq)
+                && e.lease_token == token
+                && e.lease_until_ms > now_ms)
         });
         let n = before - self.st.entries.len();
         if n == 0 && !want.is_empty() {
@@ -779,6 +788,7 @@ impl OfflineOutbox {
             ..State::default()
         };
         self.recipient = None;
+        self.signer = None;
         let tomb = to_go_json(&Tombstone {
             reason,
             at_ms: now_ms,
@@ -832,8 +842,9 @@ impl OfflineOutbox {
         }
         let (nonce, ct) = sealed.split_at(GCM_NONCE_LEN);
         let plain = gcm_open(dek, nonce, STATE_AAD, ct).ok_or(OutboxError::SealedKeyLost)?;
-        let st: State =
-            serde_json::from_slice(&plain).map_err(|_| OutboxError::Invalid("sealed state"))?;
+        let st: State = serde_json::from_slice::<MapOnly<State>>(&plain)
+            .map_err(|_| OutboxError::Invalid("sealed state"))?
+            .0;
         Self::from_state(st, signer)
     }
 

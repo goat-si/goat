@@ -377,8 +377,8 @@ struct StateIn {
         deserialize_with = "super::secret_string"
     )]
     private_key: Option<Zeroizing<String>>,
-    #[serde(default)]
-    consumed: Option<Vec<ConsumedIn>>,
+    #[serde(default, deserialize_with = "super::object_list")]
+    consumed: Vec<ConsumedIn>,
 }
 
 #[derive(Deserialize)]
@@ -510,7 +510,8 @@ impl Inner {
         {
             self.consumed.remove(&oldest);
         }
-        self.consumed.insert(digest, at_ms);
+        // Go writes wall-clock times; a time at or before the epoch would make the state unrestorable
+        self.consumed.insert(digest, at_ms.max(1));
         self.consumed_order.push_back(digest);
     }
 }
@@ -592,9 +593,10 @@ impl SleepIngressQueue {
         if raw.len() > MAX_STATE_BYTES {
             return Err(SleepError::State("state exceeds its size bound"));
         }
-        let state: StateIn = serde_json::from_slice(raw)
+        let state: StateIn = serde_json::from_slice::<super::MapOnly<StateIn>>(raw)
+            .map(|m| m.0)
             .map_err(|_| SleepError::State("invalid sleep ingress state"))?;
-        let consumed = state.consumed.unwrap_or_default();
+        let consumed = state.consumed;
         if state.version != STATE_VERSION || consumed.len() > MAX_SEEN_DIGESTS {
             return Err(SleepError::State(
                 "unsupported or oversized sleep ingress state",

@@ -76,6 +76,8 @@ Each written against the API, shown red with the check removed (mutation, revert
 - 2026-12-17 Astra 6.3 plan review r2: PASS, 0 P0/P1. P2/P3 taken: the Go fixture test opens Rust v1 before pinning and refuses it after; revoke exceptions specified and tested; restore comparison corrected above.
 - 2026-12-17 lead: `pnpm check:ratchets` failed `rust-file-lines-over-1000` (135/134) on a 1277-line `sleep.rs`; the relay half moved to the child module `svc/sleep/relay.rs` (public paths unchanged, re-exported from `svc::sleep`).
 
+- 2026-12-17 Astra 6.3 code review r1 at f95ba6c5fe: PASS, 0 P0/P1 (103 Rust tests, Clippy, Go TestSvcL2CD rerun by the reviewer). P2s fixed before the push, each with a test shown red with the fix removed: unchecked `now + ttl` / `now + lease` (checked/saturating now); an empty lease token at a negative time acked unleased approvals (an empty token never matches); a digest consumed at a time <= 0 made the exported state unrestorable (recorded as at least 1); serde accepted positional JSON arrays for objects (objects only now, as Go) and a relay item missing `id`/`envelope` failed the whole batch (now only that item is rejected, as Go); the secret state JSON grew through reallocations (sized first, written into one exact buffer); revoke kept the phone's signing identity (dropped now). Fix forward (P3): the `*_with_entropy` variants stay public because the integration tests and vector writer need them (documented as tests/vectors only); the cross-language snapshots both have `downFloor = 0` (the floor is covered by the Rust restore test `evicting_the_oldest_applied_sequence_advances_the_floor`).
+
 ## Verification
 Fail-first evidence by mutation (each applied alone, the named test run red, then reverted; final tree green):
 
@@ -99,7 +101,7 @@ Cross-language (one side mutated, its vectors regenerated, the other side run):
 - A Rust outbox AAD/signature-prefix or snapshot-AAD mutation stops the Rust generator itself (it opens the host crate's grant / its own snapshot first), so those rows prove the Rust side refuses Go's and the host crate's bytes, not Go refusing Rust's.
 
 Gates on the final tree:
-- `cargo test --locked -p goat2-mobile-transport`: all suites ok (lib 58, pen_conformance_vectors 7, pen_rust_to_go_interop 7, quic_loopback 4, svc_l2cd_go_interop 7, svc_l2cd_outbox 8, svc_l2cd_sleep 12).
+- `cargo test --locked -p goat2-mobile-transport`: all suites ok (lib 58, pen_conformance_vectors 7, pen_rust_to_go_interop 7, quic_loopback 4, svc_l2cd_go_interop 7, svc_l2cd_outbox 10, svc_l2cd_sleep 14).
 - `cargo clippy --locked -p goat2-mobile-transport --all-targets -- -D warnings`: ok. `cargo fmt --check`: ok.
 - `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin (no ring/aws-lc/quinn).
 - `cd pen && go test -count=1 ./mobile/...`: ok (the Go writer test skips unless `GOAT_SVC_L2CD_WRITE=1`).

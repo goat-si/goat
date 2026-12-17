@@ -19,7 +19,9 @@ pub struct RelayBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayEnvelope {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub envelope: String,
     #[serde(rename = "receivedAtMs", default)]
     pub received_at_ms: i64,
@@ -29,8 +31,8 @@ pub struct RelayEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullResponse {
-    #[serde(default)]
-    pub envelopes: Option<Vec<RelayEnvelope>>,
+    #[serde(default, deserialize_with = "super::super::object_list")]
+    pub envelopes: Vec<RelayEnvelope>,
     #[serde(rename = "nextCursor", default)]
     pub next_cursor: String,
     #[serde(rename = "hasMore", default)]
@@ -167,9 +169,10 @@ pub fn parse_pull_response(body: &[u8], limit: usize) -> Result<PullResponse> {
     if body.len() > MAX_RELAY_RESPONSE_BYTES {
         return Err(SleepError::Invalid("relay response exceeds its size bound"));
     }
-    let parsed: PullResponse = serde_json::from_slice(body)
+    let parsed: PullResponse = serde_json::from_slice::<super::super::MapOnly<PullResponse>>(body)
+        .map(|m| m.0)
         .map_err(|_| SleepError::Invalid("malformed relay pull response"))?;
-    if parsed.envelopes.as_ref().is_some_and(|e| e.len() > limit) {
+    if parsed.envelopes.len() > limit {
         return Err(SleepError::Invalid(
             "relay returned more envelopes than requested",
         ));

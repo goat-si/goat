@@ -513,7 +513,7 @@ fn local_queue_bounds_and_drain_isolation() {
 fn pull_responses_are_parsed_strictly() {
     let ok = br#"{"envelopes":[{"id":"a","envelope":"AQ"}],"nextCursor":"c","hasMore":true}"#;
     let parsed = parse_pull_response(ok, 1).expect("parse");
-    assert_eq!(parsed.envelopes.expect("envelopes").len(), 1);
+    assert_eq!(parsed.envelopes.len(), 1);
     for bad in [
         &br#"{"envelopes":[{"id":"a","envelope":"AQ"},{"id":"b","envelope":"AQ"}]}"#[..],
         br#"{"envelopes":[],"other":1}"#,
@@ -527,4 +527,59 @@ fn pull_responses_are_parsed_strictly() {
             String::from_utf8_lossy(bad)
         );
     }
+}
+
+#[test]
+fn positional_arrays_are_refused_and_a_missing_item_field_rejects_only_that_item() {
+    for bad in [
+        &br#"[[{"id":"a","envelope":"AQ"}],"",false]"#[..],
+        br#"{"envelopes":[["a","AQ",0]]}"#,
+    ] {
+        assert!(
+            parse_pull_response(bad, 4).is_err(),
+            "{}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let b = binding("me");
+    let (q, sender, _wires, _digests) = delivered(0, 1000, &b, NOW);
+    let good = URL_SAFE_NO_PAD.encode(v2(&q, &sender, "good"));
+    let body =
+        format!(r#"{{"envelopes":[{{"envelope":"{good}"}},{{"id":"ok","envelope":"{good}"}}]}}"#);
+    let parsed =
+        parse_pull_response(body.as_bytes(), 4).expect("a missing id is the item's problem");
+    let batch = q
+        .accept_relay_batch(&b, &parsed.envelopes, NOW)
+        .expect("batch");
+    assert_eq!((batch.items.len(), batch.rejected), (1, 1));
+    assert_eq!(batch.items[0].id, "ok");
+
+    let key =
+        base64::engine::general_purpose::STANDARD.encode(q.private_key().expect("key").as_ref());
+    for bad in [
+        format!(r#"[2,"{key}",[]]"#),
+        format!(r#"{{"version":2,"privateKey":"{key}","consumed":[["AQ",5]]}}"#),
+    ] {
+        assert!(
+            SleepIngressQueue::from_state(bad.as_bytes(), 0, 0, NOW).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_digest_consumed_at_time_zero_stays_restorable() {
+    let b = binding("me");
+    let (q, _sender, _wires, digests) = delivered(1, 1000, &b, 0);
+    q.begin_ack(&b, &digests[0], 0)
+        .expect("ack")
+        .expect("ticket")
+        .finish(true, 0)
+        .expect("finish");
+    let state = q.export_state(1).expect("export");
+    let restored = SleepIngressQueue::from_state(&state, 0, 0, 1).expect("restorable");
+    assert_eq!(
+        restored.export_state(1).expect("export").as_slice(),
+        state.as_slice()
+    );
 }
