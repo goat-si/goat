@@ -25,8 +25,10 @@ import {
   useGoat2BrowserOwners,
   useGoat2PhoneCapabilities,
   useHostComputerUseState,
+  type HostComputerUseControlState,
 } from "../../state/goat2PhoneCapabilities";
 import { useThreadServerBrowserTabs } from "../../state/preview";
+import { useThreadShell } from "../../state/entities";
 import { liveAccessPreviewGate, liveAccessViewOnlyMessage } from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
 import { useRemoteLiveAccess } from "../settings/remoteLiveAccess/useRemoteLiveAccess";
 import {
@@ -184,11 +186,18 @@ function Goat2LiveViewScreen({
   const decodedRemote = decodeRemoteMachineThreadId(threadId);
   const isRemoteThread = decodedRemote !== null;
   const liveAccess = liveAccessPreviewGate(useRemoteLiveAccess(environmentId, live && !isRemoteThread), surface, isRemoteThread);
+  // The machine that owns a remote thread is named by its thread card; the browser owners stream
+  // names the paired machine that relays it, never the peer that Stop reaches.
+  const remoteThreadShell = useThreadShell(isRemoteThread ? { environmentId, threadId } : null);
+  const remoteShellMachine = remoteThreadShell?.source.remoteMachine;
   const remoteMachine =
     decodedRemote !== null
       ? {
           nodeId: decodedRemote.nodeId,
-          name: owners?.machine?.trim() ? owners.machine.trim() : decodedRemote.nodeId,
+          name:
+            remoteShellMachine?.nodeId === decodedRemote.nodeId && remoteShellMachine.name.trim()
+              ? remoteShellMachine.name.trim()
+              : decodedRemote.nodeId,
         }
       : undefined;
 
@@ -207,6 +216,8 @@ function Goat2LiveViewScreen({
     readonly scopeKey: string;
     readonly sawHostStopped: boolean;
     readonly ackedAtMs: number;
+    /** This host's state as last seen when the stop was acknowledged: any later state is newer. */
+    readonly hostStateAtAck: HostComputerUseControlState | null;
   } | null>(null);
   const [stopErrorState, setStopErrorState] = useState<{
     readonly scopeKey: string;
@@ -214,6 +225,8 @@ function Goat2LiveViewScreen({
   } | null>(null);
   const stopInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const hostComputerUseStateRef = useRef(hostComputerUseState);
+  hostComputerUseStateRef.current = hostComputerUseState;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -251,11 +264,12 @@ function Goat2LiveViewScreen({
     canControl: canTakeControl && !stopping && !effectiveDesktopStopped,
   });
 
-  // Track authoritative stop/resume broadcasts so a local thread recovers ONLY on authoritative
-  // host true -> false transitions (never on an in-flight pre-stop frame), and remote desktop
-  // recovers ONLY after observing host "stopped" or a frame captured strictly after stop
-  // acknowledgement. Browser frames keep flowing while stopped, so a remote browser stays stopped
-  // until the person takes control or leaves.
+  // Track authoritative stop/resume broadcasts. A local thread recovers ONLY on a host state newer
+  // than the one seen at stop acknowledgement that is no longer stopped (never on the pre-stop
+  // state still shown when Stop acks), so a resume missed before the ack or while backgrounded
+  // still clears it. Remote desktop recovers ONLY after observing host "stopped" or a frame
+  // captured strictly after stop acknowledgement. Browser frames keep flowing while stopped, so a
+  // remote browser stays stopped until the person takes control or leaves.
   useEffect(() => {
     if (activeStoppedState === null) return;
     if (!isRemoteThread) {
@@ -264,7 +278,11 @@ function Goat2LiveViewScreen({
         setStoppedState({ ...activeStoppedState, sawHostStopped: true });
         return;
       }
-      if (!hostComputerUseState.emergencyStopped && activeStoppedState.sawHostStopped) {
+      if (
+        !hostComputerUseState.emergencyStopped &&
+        (activeStoppedState.sawHostStopped ||
+          hostComputerUseState !== activeStoppedState.hostStateAtAck)
+      ) {
         setStoppedState(null);
       }
       return;
@@ -434,8 +452,9 @@ function Goat2LiveViewScreen({
         }
         setStoppedState({
           scopeKey: targetScopeKey,
-          sawHostStopped: hostStopped,
+          sawHostStopped: hostComputerUseStateRef.current?.emergencyStopped === true,
           ackedAtMs: Date.now(),
+          hostStateAtAck: hostComputerUseStateRef.current,
         });
         void releasePromise.then((releaseOutcome) => {
           if (!mountedRef.current || releaseOutcome.ok) return;
@@ -479,11 +498,11 @@ function Goat2LiveViewScreen({
   const stopDisclosure: string | null = showStop
     ? remoteMachine !== undefined
       ? gt(
-          "Stop pauses the agent's browser and screen control on {machine} right away. The conversation keeps going. Resume on desktop.",
+          "Stop pauses all agent control of browsers, screens and devices on {machine} right away. The conversation keeps going. Resume on desktop.",
           { machine: remoteMachine.name },
         )
       : gt(
-          "Stop pauses the agent's browser and screen control on this machine right away. The conversation keeps going. Resume on desktop.",
+          "Stop pauses all agent control of browsers, screens and devices on this machine right away. The conversation keeps going. Resume on desktop.",
         )
     : null;
 
@@ -698,7 +717,7 @@ function Goat2LiveViewScreen({
           ) : (
             <View className="min-w-0 flex-1" />
           )}
-          <View className="ml-auto flex-row items-center gap-2">
+          <View className="ml-auto max-w-full flex-row flex-wrap items-center justify-end gap-2">
             {showStop ? (
               <Pressable
                 testID="goat2-live-view-stop"
@@ -706,7 +725,7 @@ function Goat2LiveViewScreen({
                 accessibilityLabel={stopLabel}
                 disabled={stopping}
                 onPress={() => void handleStop()}
-                className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-4 py-2 active:opacity-80"
+                className="min-h-[44px] max-w-full shrink flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-4 py-2 active:opacity-80"
               >
                 {stopping ? (
                   <AppActivityIndicator size="small" />
@@ -717,7 +736,7 @@ function Goat2LiveViewScreen({
                     tintColorClassName="accent-composer-stop-foreground"
                   />
                 )}
-                <Text className="font-goat-semibold text-xs text-composer-stop-foreground">
+                <Text className="shrink font-goat-semibold text-xs text-composer-stop-foreground">
                   {stopping ? gt("Stopping...") : stopLabel}
                 </Text>
               </Pressable>
@@ -732,14 +751,18 @@ function Goat2LiveViewScreen({
                   if (inControl) {
                     void liveView.releaseControl();
                   } else {
-                    setStoppedState(null);
+                    const takeScopeKey = stopScopeKey;
                     setStopErrorState(null);
-                    void liveView.takeControl();
+                    // The stopped note goes only once the person really holds the page.
+                    void liveView.takeControl().then((result) => {
+                      if (!mountedRef.current || !result.ok) return;
+                      setStoppedState((current) => (current?.scopeKey === takeScopeKey ? null : current));
+                    });
                   }
                 }}
-                className="min-h-[44px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
+                className="min-h-[44px] max-w-full shrink flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
               >
-                <Text className="font-goat-semibold text-xs text-foreground">
+                <Text className="shrink font-goat-semibold text-xs text-foreground">
                   {inControl ? gt("Release control") : gt("Take control")}
                 </Text>
               </Pressable>
