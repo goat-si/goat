@@ -15,6 +15,7 @@ import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
 import type { PenPairingNative } from "./penPairing";
 import { PenSocket } from "./penSocket";
+import { freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
 import { loadPenShell } from "./penShell";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
@@ -52,10 +53,17 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
  * list the stored machines (getMobilePenMachines, the Direct connection section) never loads Go.
  */
 const lazyPairingNative: PenPairingNative = {
-  pair: async (options) => (await loadPenNative()).pair(options),
+  pair: async (options) => {
+    // A pairing holds a phone slot: the key's idle Rust HTTP sessions at the node give theirs back first (L2-E).
+    await freeRustHttpSlotsBeforeGoDial(options.noiseKey, options.nodeId);
+    return (await loadPenNative()).pair(options);
+  },
   pairRequest: async (id, method, path, body, timeoutMs) => (await loadPenNative()).pairRequest(id, method, path, body, timeoutMs),
   closePairing: async (id) => (await loadPenNative()).closePairing(id),
-  openSocket: async (options) => (await loadPenNative()).openSocket(options),
+  openSocket: async (options) => {
+    await freeRustHttpSlotsBeforeGoDial(options.noiseKey, options.nodeId);
+    return (await loadPenNative()).openSocket(options);
+  },
   closeSocket: async (id, code, reason) => (await loadPenNative()).closeSocket(id, code, reason),
 };
 

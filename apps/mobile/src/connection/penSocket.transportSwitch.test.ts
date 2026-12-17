@@ -29,11 +29,11 @@ const shell = vi.hoisted(() => ({
   lanCandidates: vi.fn((_node: string): string[] => []),
   goTransportUsed: vi.fn(() => false),
 }));
-// The Rust HTTP service (penHttpMediaBackend.ts): whether this runtime used it, and its cleanup of a key's idle sessions.
+// The process's Rust HTTP service as the Expo module table shows it (penPhoneSlots.ts).
 const rustHttp = vi.hoisted(() => ({
-  used: false,
+  started: false,
   native: {
-    started: vi.fn(() => true),
+    started: vi.fn((): boolean => false),
     closeIdleForNode: vi.fn(async (_json: string) => '{"closed":true}'),
   },
 }));
@@ -51,18 +51,17 @@ vi.mock("./penTransportBridge", () => ({
   resolveRustPenAdapter: vi.fn(async () => rustAdapterMock.current),
 }));
 vi.mock("./penShell", () => ({ loadPenShell: async () => shell }));
-vi.mock("./penHttpMediaBackend", () => ({
-  rustPenHttpUsed: () => rustHttp.used,
-  resolvePenHttpMediaNative: vi.fn(async () => rustHttp.native),
-}));
+
 
 import { PenSocket } from "./penSocket";
+import { setRunningRustHttpForTests } from "./penPhoneSlots";
 
 describe("PenSocket machine transport dispatch", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rustAdapterMock.current = null;
-    rustHttp.used = false;
+    rustHttp.native.started.mockReturnValue(false);
+    setRunningRustHttpForTests(rustHttp.native);
     shell.goTransportUsed.mockReturnValue(false);
     resetHotShellStoreForTests(createMemoryKvBackend(), { durable: true });
     resetPenTransportSwitchForTests();
@@ -220,7 +219,7 @@ describe("PenSocket machine transport dispatch", () => {
     afterGo.close();
   });
 
-  it("frees the key's idle Rust HTTP sessions before a Go socket only when this runtime used Rust HTTP", async () => {
+  it("frees the key's idle Rust HTTP sessions before a Go socket only while the process's Rust HTTP service runs", async () => {
     const options = {
       nodeId: "pair-slots", noisePub: "pub", relays: ["wss://relay.example"], loadNoiseKey: async () => "priv",
       purpose: "pairing" as const,
@@ -229,7 +228,8 @@ describe("PenSocket machine transport dispatch", () => {
     await vi.waitFor(() => expect(goNative.openSocket).toHaveBeenCalledTimes(1));
     expect(rustHttp.native.closeIdleForNode).not.toHaveBeenCalled();
     first.close();
-    rustHttp.used = true;
+    // A service that runs in this process (also one a JS reload left running).
+    rustHttp.native.started.mockReturnValue(true);
     const second = new PenSocket(options);
     await vi.waitFor(() => expect(goNative.openSocket).toHaveBeenCalledTimes(2));
     expect(rustHttp.native.closeIdleForNode).toHaveBeenCalledExactlyOnceWith(

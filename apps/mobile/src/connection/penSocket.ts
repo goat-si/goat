@@ -15,7 +15,7 @@ import { loadPenShell } from "./penShell";
 import { loadPenNative } from "../native/lazyNativeModules";
 import { penFailureOf, penPaths } from "./penPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
-import { resolvePenHttpMediaNative, rustPenHttpUsed } from "./penHttpMediaBackend";
+import { boundedSlotWait, freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
 import {
   freezePenTransportFallbackToGo,
   markPenTransportRustActivated,
@@ -166,40 +166,9 @@ export function getPenSocketReconnectDelayMs(
   return until !== null ? Math.max(jitterDelay, until - nowMs) : jitterDelay;
 }
 
-/** How long a dial waits for another backend's idle HTTP sessions to give their phone slots back (natively bounded too). */
-const FREE_HTTP_SLOTS_WAIT_MS = 1_500;
-
-function boundedNative(call: () => Promise<unknown>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const bound = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, FREE_HTTP_SLOTS_WAIT_MS);
-  });
-  let work: Promise<unknown>;
-  try {
-    work = call().catch(() => undefined);
-  } catch {
-    work = Promise.resolve();
-  }
-  return Promise.race([work.then(() => undefined), bound]).finally(() => clearTimeout(timer));
-}
-
-/**
- * A Go socket or pairing dial needs a phone slot of its own (contract "Phone slots", 4 per key): this key's idle
- * sessions at the node in a running Rust HTTP service give theirs back first (mobile Pen L2-E). No Rust service is
- * started for it.
- */
-async function freeRustHttpSlots(noiseKey: string, nodeId: string): Promise<void> {
-  if (!rustPenHttpUsed()) return;
-  await boundedNative(async () => {
-    const native = await resolvePenHttpMediaNative();
-    if (native === null || !native.started() || typeof native.closeIdleForNode !== "function") return;
-    await native.closeIdleForNode(JSON.stringify({ noiseKey, nodeId }));
-  });
-}
-
-/** The same for a Rust socket and the Go HTTP pool; the caller checked this process made Go dials. */
+/** A Rust socket and the Go HTTP pool: the caller checked this process made Go dials (mobile Pen L2-E). */
 function freeGoHttpSlots(noiseKey: string, nodeId: string): Promise<void> {
-  return boundedNative(async () => {
+  return boundedSlotWait(async () => {
     const Pen = await loadPenNative();
     await Pen.closeIdleTunnelSessionsForNode(noiseKey, nodeId);
   });
@@ -608,9 +577,6 @@ export class PenSocket implements Socket.WebSocketLike {
         compiled = await loadPenRelays();
         Pen = await loadPenNative();
         if (this.readyState !== 0) return;
-        // Go frees its own idle HTTP sessions before this dial; the Rust HTTP service's, when one runs, go here.
-        await freeRustHttpSlots(noiseKey, this.options.nodeId);
-        if (this.readyState !== 0) return;
       }
       if (Pen === undefined) throw new Error("no Pen transport for this dial");
       if (this.options.preferDirect === true) {
@@ -636,6 +602,12 @@ export class PenSocket implements Socket.WebSocketLike {
         !this.options.racing && !this.options.preferDirect && this.options.isForeground?.() === true
           ? this.options.resolveClientCore
           : undefined;
+      if (!useRust) {
+        // Go frees its own idle HTTP sessions before this dial; the running Rust HTTP service's go here (also after a
+        // fallback from Rust above).
+        await freeRustHttpSlotsBeforeGoDial(noiseKey, this.options.nodeId);
+        if (this.readyState !== 0) return;
+      }
       this.native = Pen;
       this.opening = true;
       const dial = Pen.openSocket({

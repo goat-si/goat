@@ -139,22 +139,7 @@ function parseJson<T>(text: string): T {
 }
 
 /** A Rust result in the shape of the Go module's, so callers need no second path. */
-let rustHttpUsed = false;
-
-/**
- * Whether this JS runtime sent a request to the Rust HTTP service: only then can its pool hold idle sessions a socket's
- * dial should free first (a Go-only launch makes no native lookup for it).
- */
-export function rustPenHttpUsed(): boolean {
-  return rustHttpUsed;
-}
-
-export function resetRustPenHttpUsedForTests(): void {
-  rustHttpUsed = false;
-}
-
 export function rustPenHttpBackend(native: PenHttpMediaNative): PenHttpBackend {
-  rustHttpUsed = true;
   return {
     kind: "rust",
     fetchToSink: async (options) => parseJson<PenModule.FetchToSinkResult>(await native.fetchToSink(JSON.stringify(options))),

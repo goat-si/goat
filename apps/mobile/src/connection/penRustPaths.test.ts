@@ -44,6 +44,15 @@ describe("forgetPenPathsEverywhere", () => {
     expect(w.calls).toEqual(["paths"]);
   });
 
+  it("starts the Rust forget without waiting for Go's", async () => {
+    const w = world({ goUsed: true, hints: false, adapter: false });
+    const goPending = Promise.withResolvers<void>();
+    const all = forgetPenPathsEverywhere({ ...w.forgetters, forgetGo: () => goPending.promise });
+    await vi.waitFor(() => expect(w.calls).toEqual(["paths"]));
+    goPending.resolve();
+    await all;
+  });
+
   it("skips a binary without the process-wide functions", async () => {
     setRustPenPathsNativeForTests({});
     const w = { goTransportUsed: async () => false, forgetGo: vi.fn(), rustHints: null, rustSocketAdapter: async () => null };

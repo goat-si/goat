@@ -178,7 +178,7 @@ public final class GoatPenRsModule: Module {
 
     AsyncFunction("directHintsNetworkChanged") { () throws in
       self.existingTransport()?.forgetRelayWinners()
-      // Every Rust dialer and the MagicDNS names, with or without a transport this launch.
+      // Every Rust dialer and the MagicDNS names (process-wide), with or without a transport this launch.
       penForgetPaths()
       try GoatPenRustHintProvider.claimed().noteNetworkChanged()
     }.runOnQueue(GoatPenRustHintProvider.queue)

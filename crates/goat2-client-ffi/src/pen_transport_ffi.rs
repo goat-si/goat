@@ -1073,9 +1073,9 @@ impl PenTransportManager {
 
     pub fn forget_relay_winners(&self) {
         let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            // This manager's winners only; a network path change also calls `pen_forget_paths` (every Rust dialer and
+            // the MagicDNS names), once, from the native module.
             self.inner.winners.forget_all();
-            // A path change: every Rust dialer forgets its winners and the resolved MagicDNS names go too.
-            forget_paths();
             Ok(())
         });
     }

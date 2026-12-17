@@ -16,6 +16,7 @@ import {
 } from "./penHttpMediaBackend";
 import { goFreeLanCandidates, loadPenShell } from "./penShell";
 import { retireRustPenTunnels } from "./penRustPaths";
+import { freeRustHttpSlotsBeforeGoDial } from "./penPhoneSlots";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import {
   beginPenServiceOperation,
@@ -720,6 +721,8 @@ async function preparePenHttpRequest(
       const lan = await goFreeLanCandidates(target.nodeId);
       throwIfAborted(signal);
       assertOwnerCurrent(fence);
+      // Checked again before the owner generation read, which starts the native service.
+      if (penServiceActivation("httpMedia") !== ticket.activationId) throw new PenServiceActivationMovedError();
       let owner: PenModule.PenOwnerTag = {};
       if (fence.retirable) {
         const ownerGen = rustNative.ownerGeneration(fence.ref);
@@ -978,6 +981,9 @@ export async function openPenSpeech(
   const cancel = () => { void Pen.cancelOpen(node.requestId).catch(() => undefined); };
   signal.addEventListener("abort", cancel, { once: true });
   try {
+    // A speech socket holds a phone slot: the key's idle Rust HTTP sessions at the node give theirs back first (L2-E).
+    await freeRustHttpSlotsBeforeGoDial(node.noiseKey, node.nodeId);
+    if (signal.aborted) throw new Error("Voice ended");
     const id = await Pen.openSocket({ ...node, path });
     const close = () => Pen.closeSocket(id, 1000, "");
     if (signal.aborted) {

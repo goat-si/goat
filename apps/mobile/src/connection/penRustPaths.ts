@@ -62,24 +62,17 @@ export async function forgetPenPathsEverywhere(f: PenPathForgetters): Promise<vo
         () => undefined,
         () => undefined,
       );
-  await Promise.all([
-    quiet(async () => {
-      if (await f.goTransportUsed()) await f.forgetGo();
-    }),
-    f.rustHints && quiet(() => f.rustHints!.directHintsNetworkChanged()),
-  ]);
-  if (f.rustHints) return;
-  let adapter: { forgetRelayWinners(): Promise<void> } | null = null;
-  try {
-    adapter = await f.rustSocketAdapter();
-  } catch {
-    adapter = null;
-  }
-  if (adapter !== null) {
-    await quiet(() => adapter.forgetRelayWinners());
-  } else {
-    await forgetRustPenPaths();
-  }
+  // Go and Rust at once: neither transport's forget waits for the other's.
+  const go = quiet(async () => {
+    if (await f.goTransportUsed()) await f.forgetGo();
+  });
+  const rust = quiet(async () => {
+    if (f.rustHints) return f.rustHints.directHintsNetworkChanged();
+    const adapter = await f.rustSocketAdapter().catch(() => null);
+    if (adapter !== null) return adapter.forgetRelayWinners();
+    return forgetRustPenPaths();
+  });
+  await Promise.all([go, rust]);
 }
 
 export function setRustPenPathsNativeForTests(native: RustPenPathsNative | null | undefined): void {

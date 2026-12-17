@@ -558,7 +558,9 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
       let active = true;
       const tracker = createNetworkPathChangeTracker<Network.NetworkStateType>();
       let reRace: MobileDirectReRace | null = null;
-      const networkChanged = (info: { readonly transportChanged: boolean } = { transportChanged: true }) => {
+      const networkChanged = (
+        info: { readonly transportChanged: boolean; readonly forgotten?: Promise<void> } = { transportChanged: true },
+      ) => {
         reportGoBlocked();
         resetPenSocketBackoffOnNetworkChange();
         if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
@@ -567,8 +569,10 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         if (info.transportChanged) {
           // Tunnel streams opened on the old path are dead on the new one.
           resetPenHttpAfterResume({ startedBeforeMs: Date.now() });
-          // After the eviction above: a redial started first could open its stream over a relay tunnel of the old path.
-          void penTunnelEvictionSettled().then(() => {
+          // After the eviction above (and the forget of the old path's winners, when this change started one): a redial
+          // started first could open its stream over a relay tunnel of the old path, or give the old winner's relay
+          // its head start.
+          void Promise.all([info.forgotten, penTunnelEvictionSettled()]).then(() => {
             if (active) Queue.offerUnsafe(queue, "network-changed");
           });
         } else if (active) {
@@ -599,8 +603,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           if (reRace === null) {
             // The re-race is still loading: every transport forgets its relay winners and MagicDNS names here (bounded),
             // the same forget the re-race runs once it exists.
-            void forgetAllRelayWinnersBounded();
-            networkChanged({ transportChanged: true });
+            networkChanged({ transportChanged: true, forgotten: forgetAllRelayWinnersBounded() });
           } else reRace.urgent(normalized);
           return;
         }
