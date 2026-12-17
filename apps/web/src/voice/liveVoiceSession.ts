@@ -734,9 +734,8 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     locale: voiceLocale(readVoicePreferences()),
     openWebRtc: () => openWebRtc(gen),
     wireProviderChannel: () => {
-      // The host seeds the thread's history itself (v2/startup.rs, byok.rs sideband): only the workspace header goes here.
-      const source = resolveLiveVoiceContextSource({ mode: input.mode, threadId: input.threadId ?? null, botId: input.botId ?? null, botName: input.botName ?? null });
-      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, source ? buildLiveVoiceInitialItems(source).slice(0, 1) : [], true);
+      // The host seeds the history and sets the instructions on v2 (v2/startup.rs, byok.rs, #6170): no items from here.
+      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, [], true);
     },
     applyAnswer: async (sdp) => {
       await activePeer?.setRemoteDescription({ type: "answer", sdp });

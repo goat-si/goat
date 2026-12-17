@@ -172,7 +172,11 @@ export interface LiveVoiceByokToolDefinition {
   readonly parameters: Readonly<Record<string, unknown>>;
 }
 
-export function liveVoiceByokTools(mode: LiveVoiceMode): readonly LiveVoiceByokToolDefinition[] {
+/**
+ * The tools of the OpenAI route. hostBound: a v2 session, where the host takes a proposal only for the bound target
+ * (in Bot Live the bot's own chat) and the instructions are the host's, so the tool carries that rule itself.
+ */
+export function liveVoiceByokTools(mode: LiveVoiceMode, hostBound = false): readonly LiveVoiceByokToolDefinition[] {
   const commonRead: LiveVoiceByokToolDefinition = {
     type: "function",
     name: "list_active_threads",
@@ -214,7 +218,9 @@ export function liveVoiceByokTools(mode: LiveVoiceMode): readonly LiveVoiceByokT
       {
         type: "function",
         name: "delegate_to_thread",
-        description: "Propose sending a message or directive to a thread (requires explicit user confirmation card before dispatch).",
+        description: hostBound
+          ? "Propose sending a message only to this bot's own chat; the bot delegates other work from there (requires explicit user confirmation)."
+          : "Propose sending a message or directive to a thread (requires explicit user confirmation card before dispatch).",
         parameters: {
           type: "object",
           properties: {

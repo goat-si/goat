@@ -9,7 +9,7 @@ import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import { getLiveVoiceSnapshot, registerLiveVoiceWorkspaceBridge, sendLiveVoiceTypedInput, startLiveVoiceSession, stopLiveVoiceSession, triggerLiveVoiceBargeIn } from "./liveVoiceSession.ts";
 
-function harness(options: { readonly forward?: boolean | "held" | "unbound" } = {}) {
+function harness(options: { readonly forward?: boolean | "held" | "unbound"; readonly items?: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }> } = {}) {
   const sent: Array<Record<string, unknown>> = [];
   let onMessage: ((ev: MessageEvent) => void) | null = null;
   const channel = {
@@ -65,7 +65,7 @@ function harness(options: { readonly forward?: boolean | "held" | "unbound" } = 
         }
       : {}),
   };
-  const handle = wireByokDataChannel(channel, "thread_live", [], callbacks);
+  const handle = wireByokDataChannel(channel, "thread_live", options.items ?? [], callbacks);
   const fire = (payload: unknown) => onMessage?.({ data: typeof payload === "string" ? payload : JSON.stringify(payload) } as MessageEvent);
   const rows = () => timeline.items.filter((item) => item.kind === "utterance").map((item) => [item.role, item.text, item.state]);
   return { handle, fire, rows, sent, cancelled, started, cards, forwarded, held };
@@ -75,6 +75,23 @@ const delta = (responseId: string, text: string, itemId = "item-" + responseId) 
 const done = (responseId: string, text: string, itemId = "item-" + responseId) => ({ type: "response.output_audio_transcript.done", response_id: responseId, item_id: itemId, content_index: 0, transcript: text });
 
 describe("OpenAI Realtime events channel", () => {
+  it("on v2 leaves the instructions and the history to the host, and keeps sending both on v1", () => {
+    // On v2 the host sets COORDINATOR_CONTEXT_PROMPT on the call and seeds the thread's authorized history
+    // (byok.rs, byok/sideband.rs, #6170): a session.update with instructions would replace that prompt, and items from
+    // this page would repeat the turns. The tools are this page's own and still go out.
+    const items = [{ role: "user" as const, text: "Earlier turn about the release" }];
+    const session = (sent: Array<Record<string, unknown>>) => sent.find((ev) => ev["type"] === "session.update")?.["session"] as Record<string, unknown> | undefined;
+    const messages = (sent: Array<Record<string, unknown>>) => sent.filter((ev) => ev["type"] === "conversation.item.create");
+    const v1 = harness({ items });
+    expect(session(v1.sent)).toMatchObject({ instructions: expect.stringContaining("Thread Live"), tool_choice: "auto" });
+    expect(messages(v1.sent)).toHaveLength(1);
+    const v2 = harness({ forward: true, items });
+    expect(session(v2.sent)).toBeDefined();
+    expect(session(v2.sent)).not.toHaveProperty("instructions");
+    expect((session(v2.sent)?.["tools"] as unknown[]).length).toBeGreaterThan(0);
+    expect(messages(v2.sent)).toEqual([]);
+  });
+
   it("keeps each speaker in one block when the person's late transcription arrives inside the reply", () => {
     const h = harness();
     h.fire({ type: "input_audio_buffer.speech_started", item_id: "u1" });
@@ -530,13 +547,11 @@ describe("a v2 OpenAI call before the host's event socket is open (a browser tha
 
       socket.open();
       await starting;
-      // The host seeds the thread's history into the provider session (byok.rs sideband); this page adds only its
-      // workspace header, so the model hears each earlier turn once.
-      const messages = sentDc.filter((raw) => raw.includes('"type":"message"'));
-      // (This fake channel opens twice: it calls onopen on assignment while already open.)
-      expect(messages.length).toBeGreaterThan(0);
-      expect(messages.every((message) => message.includes("Active Thread: id=thr-1"))).toBe(true);
+      // The host seeds the thread's history and sets the instructions (byok.rs sideband, #6170): this page sends
+      // neither, so the model hears each earlier turn once and keeps the host's prompt.
+      expect(sentDc.filter((raw) => raw.includes('"type":"message"'))).toEqual([]);
       expect(sentDc.some((raw) => raw.includes("Earlier turn about the release"))).toBe(false);
+      expect(sentDc.some((raw) => raw.includes('"instructions"'))).toBe(false);
       // The host offers typing only on the Codex and Gemini routes (v2.rs resolve).
       expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", canType: false });
       expect(socket.controls()).toContainEqual(
@@ -569,8 +584,10 @@ describe("a v2 OpenAI call before the host's event socket is open (a browser tha
       expect(targets).toEqual(["bot:main"]);
       socket.open();
       await starting;
-      const session = sentDc.map((raw) => JSON.parse(raw) as { type: string; session?: { instructions?: string } }).find((event) => event.type === "session.update");
-      expect(session?.session?.instructions).toContain("only send to this bot's own chat");
+      // The rule rides on the tool itself: the instructions are the host's on v2.
+      const session = sentDc.map((raw) => JSON.parse(raw) as { type: string; session?: { instructions?: string; tools?: Array<{ name: string; description: string }> } }).find((event) => event.type === "session.update");
+      expect(session?.session?.instructions).toBeUndefined();
+      expect(session?.session?.tools?.find((tool) => tool.name === "delegate_to_thread")?.description).toContain("only to this bot's own chat");
       const delegate = (callId: string, threadId: string) =>
         fireDc({ type: "response.function_call_arguments.done", call_id: callId, name: "delegate_to_thread", arguments: JSON.stringify({ threadId, text: "Check the release notes" }) });
       delegate("call-bot", "bot-session");

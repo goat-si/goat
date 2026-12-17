@@ -159,12 +159,7 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/**
- * On the v2 wire the host takes a proposal only for the target the call is bound to (v2.rs Request::check): in
- * Bot Live that is the bot's own chat. The model is told so, and why a refused proposal was refused.
- */
-const V2_BOT_LIVE_NOTE =
-  " In this call delegate_to_thread can only send to this bot's own chat; to get another thread worked on, ask the bot there and it will delegate.";
+/** On the v2 wire the host takes a proposal only for the bound target (v2.rs Request::check); a refusal says why. */
 const V2_UNBOUND_DETAIL = "This call can send only to the thread it is bound to, and only when it is allowed to send there.";
 const V2_PROPOSAL_DETAIL = "Keep the request to at most 240 characters and five lines.";
 /** The host refuses a longer request (dispatch.rs prepare: 240 characters, five lines, no carriage return). */
@@ -196,17 +191,21 @@ export function wireByokDataChannel(
       botName: snap.botName,
     });
     if (source) {
+      // v2: the host set the instructions on the call (COORDINATOR_CONTEXT_PROMPT) and seeded the thread's authorized
+      // history (byok.rs, sideband.rs). Instructions sent here would replace that prompt; only the tools are this page's.
+      const v2 = callbacks.forward !== undefined;
       sendByokDataChannelJson(dataChannel, {
         type: "session.update",
         session: {
           type: "realtime",
-          instructions: buildByokSessionInstructions(source) + (callbacks.forward && mode === "bot_live" ? V2_BOT_LIVE_NOTE : ""),
-          tools: liveVoiceByokTools(mode),
+          ...(v2 ? {} : { instructions: buildByokSessionInstructions(source) }),
+          tools: liveVoiceByokTools(mode, v2),
           tool_choice: "auto",
         },
       });
     }
-    for (const item of initialItems) {
+    // v2: the history is the host's; the page's own items would repeat it.
+    for (const item of callbacks.forward ? [] : initialItems) {
       sendByokDataChannelJson(dataChannel, {
         type: "conversation.item.create",
         item: {

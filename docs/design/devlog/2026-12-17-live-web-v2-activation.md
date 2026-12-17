@@ -39,8 +39,11 @@ on for web. Every change is in `apps/web/src/voice/`; no crate, mobile or shared
   (phones, peers), as `not_available_in_this_call` with a reason. The channel checks it again when a proposal that
   waited for the socket goes out (`"refused"`). A request over the host's limits (240 characters, five lines, no
   carriage return, `dispatch.rs` `prepare`) is answered `request_too_long`. The Bot Live instructions on v2 say so.
-- History once. On the v2 OpenAI route the host seeds the thread's sanitized history itself (`byok.rs` sideband,
-  `v2/startup.rs`); the page sent its own turns again over the data channel. It now sends only its workspace header.
+- History and instructions are the host's. On the v2 OpenAI route the host sets `COORDINATOR_CONTEXT_PROMPT` on the
+  call and seeds the thread's authorized history (`byok.rs`, `byok/sideband.rs`, #6170). The page sent its own
+  `session.update` instructions, which replaced that prompt, and its own history items, which repeated the turns. On
+  v2 it now sends only its tools (`liveVoiceByokChannel.ts`); the Bot Live rule (proposals only to the bot's own chat)
+  rides on the `delegate_to_thread` description. v1 is unchanged.
 - Fixtures follow the host: discovery carries no features, a start answers at scope revision 1, typing only on Codex
   and Gemini, owner scopes with `observations: ["thread"]`.
 - `LiveHeader.tsx` used `min-w-[240px] max-w-[320px]`, classes Tailwind never generates for the Live files
@@ -110,12 +113,13 @@ History (#6170) on the same host: a v2 start for the thread seeded three items, 
 
 Red first: with the four production files of the base and this head's tests, 23 tests fail, among them the
 select_scope hold, the canonical bot targets, Bot Live and read-only proposals, and the duplicated-history test
-(`Earlier turn about the release` sent over the data channel). Some failures there come from v2 being off by
+(`Earlier turn about the release` sent over the data channel). The instructions test (coordinator finding after
+the PR opened) fails on bed780d26c: the v2 `session.update` carried `instructions`. Some failures there come from v2 being off by
 default on the base.
 
 The entry's gzip size moves by a few bytes between builds because it names the hashed lazy chunks; its raw
 bytes are identical to the base. Gates on this head: `vitest --project unit` on `src/voice`, `catalogGroups`, `entryIsolation` and
-`VoiceSettingsPage` (155 passed), `LiveVoice.browser.test.tsx` (8 passed), web typecheck, oxlint on
+`VoiceSettingsPage` (156 passed), `LiveVoice.browser.test.tsx` (8 passed), web typecheck, oxlint on
 `apps/web/src/voice`, `pnpm check:ratchets`, `check-discipline`, `check-web-flat` and its test, `git diff --check`.
 
 Bundle, `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs`, no ceiling changed:
@@ -123,10 +127,11 @@ Bundle, `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bun
 | | base c4cd423907 | this head | ceiling |
 |---|---|---|---|
 | entry raw | 4,827,837 B | 4,827,837 B | 4,877,000 B |
-| entry gzip | 1,426,967 B | 1,426,942 B | 1,428,000 B |
-| first frame, threads with a terminal drawer, gzip | 2,955,386 B | 2,955,348 B | 2,960,000 B |
-| lazy Live session chunk gzip | 19,827 B | 20,688 B | 21,000 B |
-| lazy Live panel chunk gzip | 18,009 B | 17,989 B | 24,000 B |
+| entry gzip | 1,426,967 B | 1,426,929 B | 1,428,000 B |
+| first frame, threads with a terminal drawer, raw | 9,455,491 B | 9,455,570 B | |
+| first frame, threads with a terminal drawer, gzip | 2,955,386 B | 2,955,395 B | 2,960,000 B |
+| lazy Live session chunk gzip | 19,827 B | 20,669 B | 21,000 B |
+| lazy Live panel chunk gzip | 18,009 B | 17,991 B | 24,000 B |
 
 - NOT RUN: real calls on the OpenAI, Gemini and on-device v2 routes. The scratch host had no OpenAI or Gemini key and
   no speech engine in its debug build; those routes are covered by unit tests against the host's frame shapes only.
