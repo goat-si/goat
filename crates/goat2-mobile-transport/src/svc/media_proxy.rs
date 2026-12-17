@@ -33,7 +33,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -583,15 +583,59 @@ fn valid_if_range(v: &HeaderValue) -> bool {
     !b.is_empty() && b.len() <= MAX_RANGE_HEADER && b.iter().all(|c| (0x20..0x7f).contains(c))
 }
 
-/// Removes the request's enrolment when its body (or the handler) ends.
+/// Removes the request's enrolment when its body (or the handler) ends, and stops its watchdog.
 struct Enrolment {
     inner: Arc<ProxyInner>,
     id: u64,
+    done: Cancel,
 }
 
 impl Drop for Enrolment {
     fn drop(&mut self) {
         lock(&self.inner.state).streams.remove(&self.id);
+        self.done.cancel();
+    }
+}
+
+/// Progress of one streaming response, read by its watchdog.
+#[derive(Default)]
+struct Progress {
+    streaming: AtomicBool,
+    bytes: AtomicU64,
+}
+
+/// Ends a request that outlives the stream's time cap, or that streams nothing for `idle`: a player that stopped
+/// reading never polls its body again, so the cap cannot live in the body. Cancelling the request drops the player's
+/// connection, which frees its slot. Runs from enrolment until the request ends.
+async fn watchdog(
+    req: Cancel,
+    done: Cancel,
+    progress: Arc<Progress>,
+    idle: Duration,
+    cap: Duration,
+) {
+    let deadline = tokio::time::sleep(cap);
+    tokio::pin!(deadline);
+    let mut last = 0u64;
+    loop {
+        tokio::select! {
+            _ = done.canceled() => return,
+            _ = req.canceled() => return,
+            _ = &mut deadline => {
+                req.cancel();
+                return;
+            }
+            _ = tokio::time::sleep(idle) => {
+                if progress.streaming.load(Ordering::Acquire) {
+                    let now = progress.bytes.load(Ordering::Acquire);
+                    if now == last {
+                        req.cancel();
+                        return;
+                    }
+                    last = now;
+                }
+            }
+        }
     }
 }
 
@@ -683,11 +727,20 @@ async fn handle(
             Enrolment {
                 inner: Arc::clone(&inner),
                 id,
+                done: Cancel::new(),
             },
         )
     };
     // Cancelling the request drops its connection.
     conn_cancel.link_to(&req_cancel);
+    let progress = Arc::new(Progress::default());
+    tokio::spawn(watchdog(
+        req_cancel.clone(),
+        enrol.done.clone(),
+        Arc::clone(&progress),
+        inner.cfg.idle_timeout,
+        inner.cfg.max_duration,
+    ));
     let retired = || tag.as_ref().is_some_and(|t| !t.fence().is_current());
 
     let permit = tokio::select! {
@@ -735,11 +788,10 @@ async fn handle(
             .map_err(|never| match never {})
             .boxed_unsync()
     } else {
+        progress.streaming.store(true, Ordering::Release);
         ProxyBody {
             inner: up.body,
-            idle: Box::pin(tokio::time::sleep(inner.cfg.idle_timeout)),
-            idle_for: inner.cfg.idle_timeout,
-            deadline: Box::pin(tokio::time::sleep(inner.cfg.max_duration)),
+            progress: Arc::clone(&progress),
             cancel: req_cancel.canceled_owned(),
             _hold: Hold {
                 _permit: permit,
@@ -766,12 +818,10 @@ struct Hold {
     _tag: Option<super::owner_gen::OwnerTag>,
 }
 
-/// The upstream body with the idle-progress timeout, the stream's time cap and its cancellation.
+/// The upstream body with its cancellation; every chunk counts as progress for the request's watchdog.
 struct ProxyBody {
     inner: ProxyBodyBox,
-    idle: Pin<Box<tokio::time::Sleep>>,
-    idle_for: Duration,
-    deadline: Pin<Box<tokio::time::Sleep>>,
+    progress: Arc<Progress>,
     cancel: BoxFuture<'static, ()>,
     _hold: Hold,
 }
@@ -791,29 +841,12 @@ impl Body for ProxyBody {
                 "media request canceled",
             ))));
         }
-        if this.deadline.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Some(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "media stream time cap",
-            ))));
+        let r = Pin::new(&mut this.inner).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(frame))) = &r {
+            let n = frame.data_ref().map_or(0, |d| d.len()) as u64;
+            this.progress.bytes.fetch_add(n.max(1), Ordering::AcqRel);
         }
-        match Pin::new(&mut this.inner).poll_frame(cx) {
-            Poll::Pending => {
-                if this.idle.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Some(Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "media upstream idle",
-                    ))));
-                }
-                Poll::Pending
-            }
-            Poll::Ready(Some(Ok(frame))) => {
-                let next = tokio::time::Instant::now() + this.idle_for;
-                this.idle.as_mut().reset(next);
-                Poll::Ready(Some(Ok(frame)))
-            }
-            other => other,
-        }
+        r
     }
 
     fn is_end_stream(&self) -> bool {

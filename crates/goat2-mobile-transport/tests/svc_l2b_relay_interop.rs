@@ -1010,3 +1010,29 @@ async fn a_tunnel_across_a_device_sleep_or_retire_takes_no_new_session() {
     let (status, _) = get_over(after, &node.node_id, "/hello").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sessions_dropped_right_after_open_are_closed_at_the_node() {
+    let relay = Relay::spawn(true);
+    let node = TestNode::start(&relay).await;
+    let url = relay.url();
+    let tunnels = Tunnels::default();
+    assert_eq!(
+        tunnels.probe(&url, &node.node_id, false).await,
+        ProbeOutcome::Supported
+    );
+    // Each session's CLOSE must follow its OPEN on the tunnel: a CLOSE that overtook it would be ignored by the
+    // relay and leave the session open at the node.
+    for _ in 0..20 {
+        let c = tunnels
+            .dial(&url, &node.node_id, false, &Cancel::new())
+            .await
+            .expect("dial");
+        assert!(c.is_tunnel());
+        drop(c);
+    }
+    eventually("every dropped session to close at the node", || {
+        node.opens() == 20 && node.closes() == 20
+    })
+    .await;
+}

@@ -28,7 +28,7 @@ use crate::pen::wire::{
 use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -265,7 +265,12 @@ impl Tunnels {
             .entry(relay_key(relay_url))
             .or_default()
             .probing = true;
-        probe(&self.inner, url, relay_url.to_owned()).await
+        // The probe runs in a task of its own: a caller that gives up never leaves the relay marked as probing.
+        let inner = Arc::clone(&self.inner);
+        let relay = relay_url.to_owned();
+        tokio::spawn(async move { probe(&inner, url, relay).await })
+            .await
+            .unwrap_or(ProbeOutcome::Unreachable)
     }
 
     /// A new session on a tunnel at `relay_url`, or [TunnelError::Unsupported] when the relay is not known to offer
@@ -572,6 +577,7 @@ impl TunnelSock {
                 self.pong.notify_one();
                 true
             }
+            LinkEvent::Alive => true,
             LinkEvent::End(code) => {
                 self.fail(code);
                 false
@@ -614,7 +620,7 @@ impl TunnelSock {
                 };
                 if overflow {
                     if let Some(link) = self.link.get() {
-                        let _ = link.ctrl_tx.send(Message::Binary(
+                        link.send_frame(Message::Binary(
                             MuxFrame::close(frame.sid, close_code::TIMEOUT)
                                 .encode()
                                 .into(),
@@ -660,12 +666,7 @@ impl TunnelSock {
             rx,
             closed: false,
         };
-        if link
-            .data_tx
-            .send(Message::Binary(MuxFrame::open(sid).encode().into()))
-            .await
-            .is_err()
-        {
+        if !link.send_frame(Message::Binary(MuxFrame::open(sid).encode().into())) {
             return None;
         }
         if let Some(t) = self.tunnels.upgrade() {
@@ -745,11 +746,11 @@ async fn connect(sock: &Arc<TunnelSock>, verify: bool, timeout: Duration) -> Res
     let me = Arc::clone(sock);
     let link = Link::start(ws, &sock.cfg, move |ev| me.on_event(ev));
     let stop = link.stop.clone();
-    let ctrl = link.ctrl_tx.clone();
+    let probe_link = link.clone();
     let _ = sock.link.set(link);
     if verify {
         // The first tunnel at a relay proves the relay speaks the contract's tunnel: ping is answered with pong.
-        let _ = ctrl.send(Message::Text("ping".into()));
+        probe_link.ping();
         let pong = tokio::select! {
             _ = sock.pong.notified() => true,
             _ = stop.canceled() => false,
@@ -824,12 +825,13 @@ impl TunnelStream {
             .link
             .get()
             .ok_or(TunnelError::Closed(close_code::ABNORMAL))?;
-        link.data_tx
-            .send(Message::Binary(
-                MuxFrame::data(self.sid, payload).encode().into(),
-            ))
-            .await
-            .map_err(|_| TunnelError::Closed(lock(&self.sock.state).end_code))
+        let len = payload.len() + HEADER_LEN;
+        link.send_data(
+            Message::Binary(MuxFrame::data(self.sid, payload).encode().into()),
+            len,
+        )
+        .await
+        .map_err(|_| TunnelError::Closed(lock(&self.sock.state).end_code))
     }
 
     pub async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
@@ -837,28 +839,16 @@ impl TunnelStream {
     }
 
     pub fn set_queue_limit(&self, bytes: usize) {
-        self.rx.limit.store(bytes, Ordering::Release);
+        self.rx.set_limit(bytes);
     }
 
-    /// Ends this session only (CLOSE on the tunnel, after any data already sent).
+    /// Ends this session only (CLOSE on the tunnel, queued after any data already sent; never skipped, even when the
+    /// caller's future is dropped).
     pub async fn close(mut self, code: u16) {
-        self.closed = true;
-        if self.live()
-            && let Some(link) = self.sock.link.get()
-        {
-            let _ = link
-                .data_tx
-                .send(Message::Binary(
-                    MuxFrame::close(self.sid, code).encode().into(),
-                ))
-                .await;
-        }
-        self.sock.forget(self.sid);
+        self.close_now(code);
     }
-}
 
-impl Drop for TunnelStream {
-    fn drop(&mut self) {
+    fn close_now(&mut self, code: u16) {
         if self.closed {
             return;
         }
@@ -866,12 +856,16 @@ impl Drop for TunnelStream {
         if self.live()
             && let Some(link) = self.sock.link.get()
         {
-            let _ = link.ctrl_tx.send(Message::Binary(
-                MuxFrame::close(self.sid, close_code::NORMAL)
-                    .encode()
-                    .into(),
+            link.send_frame(Message::Binary(
+                MuxFrame::close(self.sid, code).encode().into(),
             ));
         }
         self.sock.forget(self.sid);
+    }
+}
+
+impl Drop for TunnelStream {
+    fn drop(&mut self) {
+        self.close_now(close_code::NORMAL);
     }
 }

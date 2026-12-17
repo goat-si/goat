@@ -65,8 +65,18 @@ pub fn parse_headers_json(headers_json: &str) -> Result<HeaderMap, PoolError> {
     if trimmed.is_empty() {
         return Ok(out);
     }
+    if trimmed.len() > MAX_HEADERS_JSON_BYTES {
+        return Err(PoolError::Invalid(format!(
+            "headers JSON exceeds {MAX_HEADERS_JSON_BYTES} bytes"
+        )));
+    }
     let raw: BTreeMap<String, String> = serde_json::from_str(trimmed)
         .map_err(|e| PoolError::Invalid(format!("invalid headers JSON: {e}")))?;
+    if raw.len() > MAX_REQUEST_HEADERS {
+        return Err(PoolError::Invalid(format!(
+            "more than {MAX_REQUEST_HEADERS} request headers"
+        )));
+    }
     for (k, v) in raw {
         if !is_valid_header_token(&k) {
             return Err(PoolError::Invalid(format!(
@@ -85,7 +95,8 @@ pub fn parse_headers_json(headers_json: &str) -> Result<HeaderMap, PoolError> {
             .map_err(|_| PoolError::Invalid(format!("invalid HTTP header name {k:?}")))?;
         let value = HeaderValue::from_bytes(v.as_bytes())
             .map_err(|_| PoolError::Invalid(format!("invalid HTTP header value for {k:?}")))?;
-        out.insert(name, value);
+        out.try_insert(name, value)
+            .map_err(|_| PoolError::Invalid("too many request headers".into()))?;
     }
     Ok(out)
 }

@@ -5,6 +5,11 @@ use super::*;
 pub(crate) struct IoStats {
     pub(crate) read: AtomicU64,
     pub(crate) ended: AtomicBool,
+    /// The owner generation the current request is written for (None: untagged). Checked before the first byte of
+    /// each request reaches the stream.
+    pub(crate) fence: Mutex<Option<OwnerFence>>,
+    /// The current request's first byte was written.
+    pub(crate) wrote: AtomicBool,
 }
 
 /// Counts bytes read (a reused session that died before the host sent a byte may be retried) and records the stream's
@@ -46,9 +51,23 @@ impl AsyncWrite for CountingIo {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let stats = Arc::clone(&self.stats);
-        let r = Pin::new(&mut self.inner).poll_write(cx, buf);
-        if matches!(r, Poll::Ready(Err(_))) {
+        // The last check before the first byte of a request: never written for a retired owner generation. Checked on
+        // every poll until a byte went out, so a write that was pending across a retirement is refused too.
+        if !buf.is_empty()
+            && !stats.wrote.load(Ordering::Acquire)
+            && lock(&stats.fence).as_ref().is_some_and(|f| !f.is_current())
+        {
             stats.ended.store(true, Ordering::Release);
+            return Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "this phone key was signed out",
+            )));
+        }
+        let r = Pin::new(&mut self.inner).poll_write(cx, buf);
+        match &r {
+            Poll::Ready(Ok(n)) if *n > 0 => stats.wrote.store(true, Ordering::Release),
+            Poll::Ready(Err(_)) => stats.ended.store(true, Ordering::Release),
+            _ => {}
         }
         r
     }
@@ -76,6 +95,8 @@ impl Session {
         let stats = Arc::new(IoStats {
             read: AtomicU64::new(0),
             ended: AtomicBool::new(false),
+            fence: Mutex::new(None),
+            wrote: AtomicBool::new(false),
         });
         let io = CountingIo {
             inner: io,
@@ -105,6 +126,12 @@ impl Session {
         !self.sender.is_closed()
             && !self.conn.is_finished()
             && !self.stats.ended.load(Ordering::Acquire)
+    }
+
+    /// Arms the owner fence for the next request written on this session.
+    pub(crate) fn arm_write_fence(&self, fence: Option<OwnerFence>) {
+        *lock(&self.stats.fence) = fence;
+        self.stats.wrote.store(false, Ordering::Release);
     }
 
     /// Closes the session: the connection shuts its stream down, bounded by `bound`.

@@ -19,10 +19,10 @@ impl ClientSocket {
     pub(crate) fn start(ws: Ws, cfg: &TunnelConfig) -> Self {
         let (tx, rx) = inbox();
         let ended = Arc::new(OnceLock::<u16>::new());
-        let ctrl_slot: Arc<OnceLock<mpsc::UnboundedSender<Message>>> = Arc::new(OnceLock::new());
-        let ctrl_for_reader = Arc::clone(&ctrl_slot);
+        let link_slot: Arc<OnceLock<Link>> = Arc::new(OnceLock::new());
+        let link_for_reader = Arc::clone(&link_slot);
         let link = Link::start(ws, cfg, move |ev| match ev {
-            LinkEvent::Pong => true,
+            LinkEvent::Pong | LinkEvent::Alive => true,
             LinkEvent::Binary(b) => {
                 if ended.get().is_some() {
                     return false;
@@ -32,11 +32,8 @@ impl ClientSocket {
                 }
                 let _ = ended.set(close_code::TIMEOUT);
                 tx.end(TunnelError::Closed(close_code::TIMEOUT));
-                if let Some(ctrl) = ctrl_for_reader.get() {
-                    let _ = ctrl.send(Message::Close(Some(CloseFrame {
-                        code: CloseCode::from(close_code::TIMEOUT),
-                        reason: "".into(),
-                    })));
+                if let Some(link) = link_for_reader.get() {
+                    link.close(close_code::TIMEOUT);
                 }
                 true
             }
@@ -47,7 +44,7 @@ impl ClientSocket {
                 false
             }
         });
-        let _ = ctrl_slot.set(link.ctrl_tx.clone());
+        let _ = link_slot.set(link.clone());
         Self {
             link,
             rx,
@@ -62,9 +59,9 @@ impl ClientSocket {
         if self.closed || self.link.stop.is_canceled() {
             return Err(TunnelError::Closed(close_code::ABNORMAL));
         }
+        let len = payload.len();
         self.link
-            .data_tx
-            .send(Message::Binary(payload.into()))
+            .send_data(Message::Binary(payload.into()), len)
             .await
             .map_err(|_| TunnelError::Closed(close_code::ABNORMAL))
     }
@@ -74,7 +71,7 @@ impl ClientSocket {
     }
 
     pub fn set_queue_limit(&self, bytes: usize) {
-        self.rx.limit.store(bytes, Ordering::Release);
+        self.rx.set_limit(bytes);
     }
 
     pub async fn close(mut self, code: u16) {

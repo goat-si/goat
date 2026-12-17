@@ -18,6 +18,7 @@
 
 use super::owner_gen::{Owner, OwnerFence, OwnerRegistry, OwnerSweeper, OwnerTag};
 use super::{BoxFuture, Cancel, ClockReading, SvcClock, SystemSvcClock, lock};
+use crate::pen::wire::close_code;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -64,6 +65,9 @@ pub const HARD_MAX_RESPONSE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_ERROR_RESPONSE_BYTES: u64 = 64 * 1024;
 pub const MAX_UPLOAD_REQUEST_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_UPLOAD_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
+/// Bounds of a request's headers JSON (the app sends a handful; HeaderMap itself panics past 32768 entries).
+pub const MAX_HEADERS_JSON_BYTES: usize = 64 * 1024;
+pub const MAX_REQUEST_HEADERS: usize = 100;
 
 /// A byte stream the pool can run HTTP/1.1 on (a Pen service stream).
 pub trait PoolIo: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
@@ -248,7 +252,7 @@ pub struct PoolRequest {
 
 struct Waiter {
     id: u64,
-    tx: oneshot::Sender<Result<(Session, bool), PoolError>>,
+    tx: oneshot::Sender<Result<(Lease, bool), PoolError>>,
     /// May make a second session dial (it waited out the busy grace, or retries a dead session).
     urgent: Arc<AtomicBool>,
 }
@@ -397,7 +401,9 @@ impl HttpPool {
                 return Err(PoolError::Retired);
             }
             let http_req = build_request(target, req).await?;
-            let (mut s, reused) = inner
+            // From here the session is a lease: whatever ends this request (an error, a cancel, this future dropped)
+            // gives its slot back.
+            let (mut lease, reused) = inner
                 .acquire(&key, target, &fence, attempt > 0, &stop)
                 .await
                 .map_err(|e| if retired() { PoolError::Retired } else { e })?;
@@ -405,9 +411,10 @@ impl HttpPool {
             // a request written.
             if retired() || stop.is_canceled() {
                 // The session is unused: it goes back for the next request (a retired key's is closed by release).
-                inner.release(&key, s, true);
+                lease.release(true);
                 return Err(stop_err(retired()));
             }
+            let s = lease.session_mut()?;
             let mark = s.stats.read.load(Ordering::Acquire);
             let ready = tokio::select! {
                 biased;
@@ -415,13 +422,10 @@ impl HttpPool {
                 r = s.sender.ready() => Some(r),
             };
             match ready {
-                None => {
-                    inner.release(&key, s, false);
-                    return Err(stop_err(retired()));
-                }
+                None => return Err(stop_err(retired())),
                 Some(Err(_)) => {
                     // The connection ended before a byte of this request: any request moves on.
-                    inner.release(&key, s, false);
+                    drop(lease);
                     if attempt == 0 && !stop.is_canceled() {
                         continue;
                     }
@@ -429,18 +433,17 @@ impl HttpPool {
                 }
                 Some(Ok(())) => {}
             }
-            // The last check before the first byte of the request.
             if retired() {
-                inner.release(&key, s, false);
                 return Err(PoolError::Retired);
             }
+            // The connection writes the request on its own task: the fence goes with it and is checked again right
+            // before the first byte reaches the stream.
+            let s = lease.session_mut()?;
+            s.arm_write_fence(fence.clone());
             let sent = s.sender.try_send_request(http_req);
             let res = tokio::select! {
                 biased;
-                _ = stop.canceled() => {
-                    inner.release(&key, s, false);
-                    return Err(stop_err(retired()));
-                }
+                _ = stop.canceled() => return Err(stop_err(retired())),
                 r = sent => r,
             };
             match res {
@@ -449,7 +452,7 @@ impl HttpPool {
                     let guard = Guard {
                         pool: Some(Arc::clone(inner)),
                         key,
-                        session: Some(s),
+                        session: lease.take(),
                         keep,
                         stop: stop.clone(),
                         owner,
@@ -459,8 +462,11 @@ impl HttpPool {
                 }
                 Err(err) => {
                     let unsent = err.message().is_some();
-                    let got_bytes = s.stats.read.load(Ordering::Acquire) > mark;
-                    inner.release(&key, s, false);
+                    let got_bytes = lease.session_mut()?.stats.read.load(Ordering::Acquire) > mark;
+                    drop(lease);
+                    if retired() {
+                        return Err(PoolError::Retired);
+                    }
                     let retry = attempt == 0
                         && !stop.is_canceled()
                         && (unsent || (reused && idempotent && !got_bytes));
@@ -535,6 +541,7 @@ impl HttpPool {
                 PoolError::Http("the session closed".into())
             });
         }
+        s.arm_write_fence(fence.clone());
         let sent = s.sender.try_send_request(http_req);
         let res = tokio::select! {
             biased;
@@ -591,7 +598,7 @@ impl PoolInner {
         owner: &Option<OwnerFence>,
         fresh: bool,
         stop: &Cancel,
-    ) -> Result<(Session, bool), PoolError> {
+    ) -> Result<(Lease, bool), PoolError> {
         let (id, mut rx, urgent) = {
             let mut st = lock(&self.state);
             if stop.is_canceled() {
@@ -611,7 +618,7 @@ impl PoolInner {
                 return Err(PoolError::Retired);
             }
             if !fresh && let Some(s) = self.take_idle_locked(&mut st, key) {
-                return Ok((s, true));
+                return Ok((Lease::new(self, key, s), true));
             }
             // take_idle_locked never collects the key it was given.
             let Some(np) = st.nodes.get_mut(key) else {
@@ -660,8 +667,8 @@ impl PoolInner {
                         }
                     }
                     // Handed over just as this request gave up: it is unused, so it goes back for the next one.
-                    if let Ok(Ok((s, _))) = rx.await {
-                        self.release(key, s, true);
+                    if let Ok(Ok((lease, _))) = rx.await {
+                        lease.release(true);
                     }
                     return Err(PoolError::Canceled);
                 }
@@ -737,7 +744,15 @@ impl PoolInner {
             return;
         }
         match res {
-            Err(PoolError::Canceled) if epoch != cur_epoch => {
+            // During the handshake Pen reports a cancelled setup as a timeout (4408); only an eviction makes either
+            // replaceable (Go evictedSetupError). A refusal, crypto failure, offline answer or capacity error is not.
+            Err(
+                PoolError::Canceled
+                | PoolError::Dial {
+                    code: Some(close_code::TIMEOUT),
+                    ..
+                },
+            ) if epoch != cur_epoch => {
                 // An eviction cancelled its setup; no HTTP byte was sent. Dial again on the new path.
                 self.maybe_dial_locked(&mut st, key);
                 self.gc_locked(&mut st, key);
@@ -764,7 +779,7 @@ impl PoolInner {
             }
             Ok(s) => {
                 np.live += 1;
-                if let Some(s) = hand_locked(np, s, false) {
+                if let Some(s) = hand_locked(self, np, key, s, false) {
                     self.put_idle_locked(&mut st, key, s);
                 }
                 self.maybe_dial_locked(&mut st, key);
@@ -787,7 +802,7 @@ impl PoolInner {
             self.gc_locked(&mut st, key);
             return;
         }
-        if let Some(s) = hand_locked(np, s, true) {
+        if let Some(s) = hand_locked(self, np, key, s, true) {
             self.put_idle_locked(&mut st, key, s);
         }
     }
@@ -797,10 +812,26 @@ impl PoolInner {
     fn drop_locked(self: &Arc<Self>, key: &str, s: Session) {
         let me = Arc::clone(self);
         let key = key.to_owned();
-        tokio::spawn(async move {
-            s.close(me.cfg.close_bound).await;
-            me.closed(&key);
-        });
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    s.close(me.cfg.close_bound).await;
+                    me.closed(&key);
+                });
+            }
+            // Outside a runtime (a lease dropped at shutdown): the session is dropped and its slot given back from a
+            // thread, since this one may hold the pool lock.
+            Err(_) => {
+                drop(s);
+                std::thread::spawn(move || {
+                    let mut st = lock(&me.state);
+                    if let Some(np) = st.nodes.get_mut(&key) {
+                        np.live = np.live.saturating_sub(1);
+                    }
+                    me.gc_locked(&mut st, &key);
+                });
+            }
+        }
     }
 
     fn closed(self: &Arc<Self>, key: &str) {
@@ -875,6 +906,10 @@ impl PoolInner {
     }
 
     fn gc_locked(&self, st: &mut PoolState, key: &str) {
+        // Waiters whose request was dropped are gone.
+        if let Some(np) = st.nodes.get_mut(key) {
+            np.waiters.retain(|w| !w.tx.is_closed());
+        }
         let gone = st.nodes.get(key).is_some_and(|np| {
             np.live == 0 && np.dialing.is_none() && np.waiters.is_empty() && np.idle.is_empty()
         });
@@ -923,20 +958,28 @@ impl PoolInner {
         if closing.is_empty() {
             return;
         }
-        let mut set = tokio::task::JoinSet::new();
+        // Every close runs in a task of its own and gives its slot back when it returns, even when this wait is given up.
+        let n = closing.len();
+        let (done_tx, mut done_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         for (key, s) in closing {
             let me = Arc::clone(self);
-            set.spawn(async move {
+            let done = done_tx.clone();
+            tokio::spawn(async move {
                 s.close(me.cfg.close_bound).await;
                 me.closed(&key);
+                let _ = done.send(());
             });
         }
+        drop(done_tx);
         // A close still running after the wait goes on behind the dial.
         let _ = tokio::time::timeout(self.cfg.close_idle_wait, async {
-            while set.join_next().await.is_some() {}
+            for _ in 0..n {
+                if done_rx.recv().await.is_none() {
+                    break;
+                }
+            }
         })
         .await;
-        set.detach_all();
     }
 }
 
@@ -981,20 +1024,70 @@ impl OwnerSweeper for PoolSweeper {
     }
 }
 
+/// Gives `s` to the oldest waiter still waiting, as a lease; returns it when there is none. A waiter whose request was
+/// dropped (its receiver closed) is skipped, so the session is never stranded in a dead hand-over.
+fn hand_locked(
+    pool: &Arc<PoolInner>,
+    np: &mut NodePool,
+    key: &str,
+    s: Session,
+    reused: bool,
+) -> Option<Session> {
+    let mut lease = Lease::new(pool, key, s);
+    while let Some(w) = np.waiters.pop_front() {
+        match w.tx.send(Ok((lease, reused))) {
+            Ok(()) => return None,
+            Err(Ok((back, _))) => lease = back,
+            Err(Err(_)) => return None,
+        }
+    }
+    lease.take()
+}
+
+/// A session out of the pool for one request. Dropping it gives the slot back (the session is closed); [Lease::release]
+/// gives it back reusable.
+pub(crate) struct Lease {
+    pool: Arc<PoolInner>,
+    key: String,
+    session: Option<Session>,
+}
+
+impl Lease {
+    fn new(pool: &Arc<PoolInner>, key: &str, s: Session) -> Self {
+        Self {
+            pool: Arc::clone(pool),
+            key: key.to_owned(),
+            session: Some(s),
+        }
+    }
+
+    fn session_mut(&mut self) -> Result<&mut Session, PoolError> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| PoolError::Http("the session lease was already spent".into()))
+    }
+
+    fn take(&mut self) -> Option<Session> {
+        self.session.take()
+    }
+
+    fn release(mut self, reusable: bool) {
+        if let Some(s) = self.session.take() {
+            self.pool.release(&self.key, s, reusable);
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(s) = self.session.take() {
+            self.pool.release(&self.key, s, false);
+        }
+    }
+}
+
 fn fail_waiters(np: &mut NodePool, err: PoolError) {
     for w in np.waiters.drain(..) {
         let _ = w.tx.send(Err(err.clone()));
     }
-}
-
-/// Gives `s` to the oldest waiter still waiting; returns it when there is none.
-fn hand_locked(np: &mut NodePool, mut s: Session, reused: bool) -> Option<Session> {
-    while let Some(w) = np.waiters.pop_front() {
-        match w.tx.send(Ok((s, reused))) {
-            Ok(()) => return None,
-            Err(Ok((back, _))) => s = back,
-            Err(Err(_)) => unreachable!("a hand-over sends Ok"),
-        }
-    }
-    Some(s)
 }
