@@ -196,6 +196,29 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             ),
         ),
         (
+            "opencodex_child_link",
+            PeerRpcRequest::new(
+                "req-child-link",
+                PeerRpcBody::OpencodexChildLink {
+                    request: serde_json::from_value(json!({
+                        "action": "attach", "linkId": "lnk_00000000000000ab", "apiKeyId": "key_1",
+                        "key": "ocx_data_0123456789abcdef0123456789abcdef01234567",
+                        "tunnelPort": 19200, "homeListenerPort": 4510
+                    }))
+                    .unwrap(),
+                },
+            ),
+        ),
+        (
+            "opencodex_child_link_status",
+            PeerRpcRequest::new(
+                "req-child-link-status",
+                PeerRpcBody::OpencodexChildLink {
+                    request: serde_json::from_value(json!({"action": "status"})).unwrap(),
+                },
+            ),
+        ),
+        (
             "fleet_update_report",
             PeerRpcRequest::new(
                 "req-fleet-report",
@@ -1487,4 +1510,57 @@ async fn fleet_proxy_requires_remote_update_and_a_local_hub() {
             );
         }
     }
+}
+/// A full peer asking off a Pen session (no proven caller key) or without a Pen binding is refused before anything
+/// runs: no record, no process.
+#[tokio::test]
+async fn opencodex_child_link_needs_a_bound_pen_member_on_its_own_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = open_test_host(dir.path()).await;
+    let worker = Peer {
+        node_id: "worker-node".into(),
+        name: "worker-node".into(),
+    };
+    let full_peer = Peer {
+        node_id: "full-peer".into(),
+        name: "full-peer".into(),
+    };
+    let access = build_access(&worker.node_id, &full_peer.node_id);
+    let attach = || {
+        PeerRpcRequest::new(
+            "req-link",
+            PeerRpcBody::OpencodexChildLink {
+                request: serde_json::from_value(json!({
+                    "action": "attach", "linkId": "lnk_00000000000000ab", "apiKeyId": "key_1",
+                    "key": "ocx_data_0123456789abcdef0123456789abcdef01234567",
+                    "tunnelPort": 19200, "homeListenerPort": 4510
+                }))
+                .unwrap(),
+            },
+        )
+    };
+    let resp = handle_peer_rpc_with_access(&host, &full_peer, attach(), Some(&access)).await;
+    let err = resp.error.expect("refused");
+    assert_eq!(
+        (err.code, err.reason.as_str()),
+        (ErrorCode::PermissionDenied, "not_pen_member")
+    );
+    assert!(!err.message.contains("0123456789abcdef"));
+    // Through the /mesh/rpc entry with a proven key but no Pen links on this host: refused the same way.
+    let resp = WsHost::opencodex_child_link_rpc(
+        &host,
+        &full_peer,
+        Some("key"),
+        &access,
+        "req-link".into(),
+        serde_json::from_value(json!({"action": "status"})).unwrap(),
+    )
+    .await;
+    assert_eq!(resp.error.expect("refused").reason, "not_pen_member");
+    assert!(
+        !dir.path()
+            .join(goat2_host_service::service::opencodex_child_link::RECORD_FILE)
+            .exists()
+    );
+    host.shutdown().await;
 }

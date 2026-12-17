@@ -230,6 +230,10 @@ pub async fn handle_peer_rpc_body(
             }
             return ui_artifact_read(host, req_id, artifact_id, version, offset, len).await;
         }
+        // Off a Pen session (no proven caller key) this is refused; /mesh/rpc serves it through WsHost.
+        PeerRpcBody::OpencodexChildLink { request } => {
+            crate::opencodex_child_link::surface(host, &peer.node_id, None, access, request).await
+        }
         PeerRpcBody::OpencodexChildSync { link_id } => {
             // Fleet maintenance from this machine's OpenCodex Home: full peers only (checked again here for
             // callers without the stream gate).

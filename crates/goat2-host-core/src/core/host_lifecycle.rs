@@ -36,6 +36,8 @@ impl Host {
         // Child server updates a Hub restart deferred are kept here and resumed (#4768).
         self.fleet_updater()
             .set_rollout_journal(self.inner.opts.data_dir.join("fleet-rollout.json"));
+        // This machine's OpenCodex Child link over Pen (its record, then its forward once Pen knows the Home again).
+        crate::opencodex_child_link::start(self);
         // Restore completion watchers BEFORE queued runs resume (P1-NEW-2).
         self.inner.mesh.remote_dispatch().restore_watchers(self);
         crate::mcp::remote_dispatch::start_cancel_retries(self);
@@ -336,6 +338,8 @@ impl Host {
         self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.mesh.remote_dispatch().shutdown();
         let _ = (self.board().flush()).inspect_err(|e| tracing::warn!(%e, "board flush failed"));
+        // The OpenCodex Child link's forward stops before Pen does; ocx-child stays attached for the next start.
+        self.fleet_updater().child_link().shutdown().await;
         if let Some(links) = self.inner.mesh.remote_links().get() {
             links.stop_all();
         }

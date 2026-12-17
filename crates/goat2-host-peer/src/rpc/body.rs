@@ -74,6 +74,15 @@ pub enum PeerRpcBody {
     OpencodexChildSync {
         link_id: String,
     },
+    /// The Home asks this machine to attach, detach or report its OpenCodex Child link over Pen 2
+    /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_LINK]): a supervised `goat2-pen forward` to the asking machine itself
+    /// and `ocx-child attach` with the link's data key on stdin. Closed actions only; needs
+    /// [crate::peer::PeerCapability::RemoteUpdate] (full peers only), and the handler also requires the asker to be a
+    /// bound Pen member of this machine. The attach carries the one credential that crosses Pen 2 (see
+    /// [goat2_contracts::opencodex_child_link]); the answer is a [goat2_contracts::opencodex_child_link::OpenCodexChildLinkStatus].
+    OpencodexChildLink {
+        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
+    },
     /// Another machine's Update dialog asks this machine for its own update check
     /// ([crate::peer::MESH_CAP_FLEET_UPDATE_REPORT], #4264). Read-only; needs
     /// [crate::peer::PeerCapability::RemoteUpdate] (full peers only). The answer is a

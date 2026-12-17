@@ -77,6 +77,7 @@ pub mod memory_sync;
 pub mod model;
 pub mod model_policy;
 pub mod notifications;
+pub mod opencodex_child_link;
 pub mod panel;
 pub mod parent;
 pub mod peer;

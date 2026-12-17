@@ -16,6 +16,7 @@ schemars = "1.2"
 regex = "1"
 sha2 = "0.10"
 url.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }

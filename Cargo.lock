@@ -1607,6 +1607,7 @@ dependencies = [
  "sha2 0.10.9",
  "ts-rs",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2931,6 +2932,7 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

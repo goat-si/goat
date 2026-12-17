@@ -192,6 +192,7 @@ impl PeerRpcBody {
             | Self::UiPatchProviderInstance { .. }
             | Self::UiProviderFlow { .. }
             | Self::OpencodexChildSync { .. }
+            | Self::OpencodexChildLink { .. }
             | Self::FleetUpdateReport { .. }
             | Self::MachineDrain { .. }
             | Self::MachineDecommission { .. }
