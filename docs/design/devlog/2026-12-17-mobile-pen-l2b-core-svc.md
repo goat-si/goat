@@ -1,0 +1,156 @@
+# Mobile Go to Rust Phase 2 L2-B-core: v2 tunnel, HTTP pool, owner generations, media proxy
+
+## Goal
+Phase 2 of removing Go from the mobile Pen stack, slice L2-B-core: the pure Rust core of the phone's HTTP side of Pen,
+ported from the Go oracle and proven against a real relay. Four modules under
+`crates/goat2-mobile-transport/src/svc/`:
+
+1. `tunnel_v2.rs`: the relay's multiplexed client tunnel (`GET /v2/tunnel/<nodeId>`) with automatic fallback to a
+   `/v1/client/<nodeId>` socket when the relay answers 404 (switch off), sleep-gap and staleness retirement.
+2. `http_pool.rs`: per-(phone key, node, service, owner generation) HTTP/1.1 keep-alive pool over Pen byte streams: at
+   most 2 live, 1 idle, 30 s idle TTL, 250 ms busy grace, cancellation, background close that still counts toward the
+   cap, eviction epoch; plus `fetch_to_sink` with the same sink/`.etag` sidecar layout as the Go path, so the app's
+   media and voice cache files stay valid across the switch.
+3. `owner_gen.rs`: single owner generation fence (monotonic per owner name; a retired generation's request, dial,
+   hand-over, idle reuse, media route and close can never touch a newer generation's work).
+4. `media_proxy.rs`: loopback HTTP/1.1 Range proxy on `127.0.0.1:0` for native players, capability URL
+   `/m/<token>/<routeId>/<file>` with a 32-byte CSPRNG token and 16-byte route ids, constant-time token check,
+   secrets in `Zeroizing` and never in `Debug` or errors, Range/If-Range forwarding and streaming.
+
+No UniFFI surface and no app change in this slice: the FFI wiring (replacing Go `FetchToSink`/`MediaProxy` behind the
+native module) is a later L2-B slice. Users see no change yet.
+
+## Baseline & Audit Evidence
+Baseline: origin/goat2 9c6d9c4d62 (2026-12-17). Inferred from reading code at that commit:
+
+- Go oracle, HTTP tunnel: `apps/mobile/modules/goat-pen/go/http_tunnel.go` (FetchToSink/FetchToSinkResume/Upload*,
+  header/path validation, forbidden request headers, 64 KiB error body, ETag sidecar, Content-Range resume, keepAfter).
+- Go oracle, pool + owners: `apps/mobile/modules/goat-pen/go/session_pool.go` (maxLive 2, maxIdle 1, idle 30 s, busy
+  grace 250 ms, sleep gap 2 s, close-idle wait 1 s, epoch eviction, owner key suffix, sweepOwner, retry rules: GET/HEAD
+  retried once on a reused session that died before any response byte; uploads only when nothing was written).
+- Go oracle, media proxy: `apps/mobile/modules/goat-pen/go/media_proxy.go` (64 routes LRU with dedup key, 2 streams,
+  32 KiB chunks, 20 s dial, 30 s idle, 30 min max, header allowlist, 410 for retired owner, enrol-before-wait).
+- Go oracle, v2 tunnel client: `pen/internal/relay/tunnel.go` (probe with ping/pong, 404 or other 4xx except
+  401/403/429 marks unsupported for 1 h, unreachable retries after PingInterval, stale after PingInterval+15 s, sleep gap
+  2 s, idle close 30 s, write timeout 10 s, SID allocation skipping 0 and live, up to 3 open attempts then socket).
+- Contract: `pen/protocol/CONTRACT.md` "Multiplexed tunnel (v2)", "Uplink authentication", "Client sessions".
+- Relay switch: `pen/internal/cli/relaycmd.go` `--enable-v2-tunnel` (default off, 404).
+- Rust today: `pen/wire.rs` already has `MuxFrame`, `RelayAckTracker`, `websocket_url`, `close_code`,
+  `effective_relay_close_code`; `pen/client.rs` `dial_outer_ws`/`OuterLink` are private and owned by another lane, so
+  `svc` carries its own small WS client for tunnel and v1 sockets (same caps: 1 MiB message, ping 30 s, acks 64 KiB).
+- hyper 1.13.0, hyper-util 0.1.21, http-body-util 0.1.5 are already in `Cargo.lock` (via other crates); `subtle` 2.6.1
+  is already in this crate's graph.
+
+## Plan
+
+### Module boundaries (all in `goat2-mobile-transport`, layer 0, no workspace deps)
+- `svc/mod.rs`: `pub mod`s, `SvcClock` (monotonic + wall reading, injectable; `SystemSvcClock`), shared
+  `ct_eq` via `subtle`, `BoxFuture`, the `PoolIo` trait (`AsyncRead + AsyncWrite + Send + Unpin`, `idle_ok()`).
+- `svc/tunnel_v2.rs`: `Tunnels` (Arc), `TunnelConfig`, `RelayConn { Tunnel(TunnelStream) | Socket(ClientSocket) }`
+  with `send`/`recv`/`close`, `RelayConnIo` (byte-stream adapter: one flush = one message, <= 1 MiB - header),
+  `TunnelError`, `ProbeOutcome`.
+  - `dial(relay, node, control)`: supported relay -> tunnel session (up to 3 opens) else v1 socket; unknown relay -> v1
+    socket now + one background probe (Go parity: no dial is slowed). `probe()` is public so callers/tests can learn
+    support before dialing.
+  - Probe: upgrade + `ping` -> `pong` within ProbeTimeout (15 s default). 404 / other 4xx except 401/403/429 ->
+    unsupported for 1 h; upgrade without pong -> unsupported 1 h; 4404 close -> offline (not unsupported); unreachable ->
+    retry after 30 s.
+  - Tunnel socket: one reader and one writer task; writer sends `ping` every 30 s and acks every 64 KiB received;
+    each write bounded by 10 s, a stalled write fails every session with 4408; protocol violations (OPEN/reserved from
+    relay, malformed) end the tunnel 4402; per-session inbox bounded (16 MiB, overflow closes that session 4408).
+  - Retire/stale/sleep: `retire()` (network change, resume) stops new sessions, the tunnel ends with its last session.
+    `open` refuses a tunnel with no inbound for 45 s or whose wall-minus-monotonic gap since last inbound > 2 s (device
+    slept): it retires it and opens a fresh one; existing sessions keep running until they end.
+  - Idle close 30 s after the last session; a 0 SID, duplicate SID never sent.
+  - No entitlement header (phone dials never send one, as today).
+- `svc/http_pool.rs`: `HttpPool` (Arc) over a `PoolDialer` (`dial(PoolTarget, DialFence) -> BoxFuture<Result<Box<dyn
+  PoolIo>, PoolError>>`); hyper `client::conn::http1` per session over a counting IO wrapper.
+  - Key = phone key id | node id | node noise pub | service [| owner name | generation].
+  - acquire: newest fresh idle, else waiter; one dial in flight per key; dial when nothing is live or a waiter waited out
+    the busy grace (250 ms) and live < 2; dial failure answers every waiter when nothing is live, else only urgent ones.
+  - Release: kept only when the exchange read its whole body, keep-alive allowed (not HEAD/204/304/close, delimited
+    body), not timed out/cancelled, epoch and generation current, stream healthy; else closed in a background task that
+    keeps the slot counted until close returns (never more than 2 open, closing included).
+  - Idle: at most 1, 30 s by both monotonic and wall clocks, wall-minus-mono gap > 2 s drops it (device slept).
+  - `evict()` bumps the epoch, cancels setup of in-flight dials, closes idle sessions; `close_idle_for_node` (waits up
+    to 1 s) for dials that need a phone slot.
+  - Exchange: `request(target, owner: Option<OwnerTag>, PoolRequest, CancelToken)` -> `PooledResponse` with a
+    streaming body; the session returns to the pool when the body hits EOF, and is closed when the body is dropped early.
+    Retry once on a fresh dial: idempotent request on a reused session that failed before any response byte; any
+    request hyper reports as never sent.
+  - `fetch_to_sink` / `upload`: Go-equivalent validation (path, header names/values, forbidden headers, timeouts 1..120 s,
+    idle-progress timeout, 30 min cap, maxBytes <= 256 MiB, upload <= 128 MiB, upload response <= 8 MiB), atomic temp
+    `.pen-fetch-*` + rename, error bodies <= 64 KiB, keepPartial with strong ETag sidecar `<sink>.etag`, appendOn206
+    with ETag + Content-Range start check, truncate on overflow.
+- `svc/owner_gen.rs`: `OwnerRegistry` (Arc): max 16 owners, max 256 tagged ops per owner, name 1..128 printable ASCII.
+  `generation(name)` (0 = refused), `commit_retirement(name)` (atomic increment), `tag(name, gen) -> OwnerTag` guard
+  (refused when not current, over cap), `OwnerTag::is_current()`, `sweep(name, below)` cancels tagged ops (their
+  CancelToken) and calls registered sweepers (pool, media proxies, held weakly).
+- `svc/media_proxy.rs`: `MediaProxy::start(upstream: Arc<dyn MediaUpstream>, owners, MediaProxyConfig)` on tokio
+  `TcpListener 127.0.0.1:0` with hyper `server::conn::http1` (header read timeout 10 s, keep-alive).
+  - URL `http://127.0.0.1:<port>/m/<token43>/<route22>/<file>`. Request checks, in order: method GET/HEAD (405 + Allow);
+    path shape (404); token `ct_eq` (403); `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (403, against DNS
+    rebinding); unknown route (404); retired route (410). Range/If-Range forwarded only when <= 256 bytes and Range
+    starts `bytes=`; nothing else forwarded.
+  - 64 routes LRU with dedup key (owner, gen, phone key, node, node pub, service, path); 2 concurrent streams
+    (semaphore); request enrolled before it waits for a slot so a sweep cancels it; owner re-checked after the slot and
+    right before the upstream request; 30 s idle-progress, 30 min cap; response header allowlist (Content-Type/Length/
+    Range, Accept-Ranges, Cache-Control, X-Content-Type-Options, ETag, Last-Modified) plus
+    `Cache-Control: no-store` only when upstream sent none; body streamed chunk by chunk.
+  - `PoolUpstream` adapter (`MediaUpstream` over `HttpPool`, `Connection: close` like Go, after
+    `close_idle_for_node`).
+  - Secrets: token and route ids in `Zeroizing<String>`; `Debug` prints only the port; errors never carry URLs.
+
+### Cargo
+`hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }`,
+`hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }`,
+`http-body-util = "0.1.5"`, `subtle = "2.6"`; same versions as the lockfile. `check-apple-deps.sh` must still pass
+on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
+
+### Tests (failure first)
+- Unit (in modules): tunnel SID allocation, stale/sleep-gap refusal with an injected clock, probe classification of 404 /
+  401 / 429; pool limits (third request waits, 2 live max, 1 idle max, 30 s TTL by both clocks, sleep gap drop, busy grace
+  second dial, dial failure fan-out, evict epoch, retry rules) with an in-memory dialer serving HTTP via hyper server over
+  `tokio::io::duplex`; owner gen (monotonic, cap 16/256, stale tag refused, sweep cancels only older gens, stale close
+  cannot release into the new generation's pool); media proxy (token mismatch 403, wrong Host 403, bad method 405,
+  unknown 404, retired 410, Range 206 passthrough, header allowlist, Debug has no token); fetch_to_sink sidecar layout.
+- Real-server gate `tests/svc_l2b_relay_interop.rs` (unix): build `goat2-pen` from `pen/` once into
+  `CARGO_TARGET_TMPDIR`, run `goat2-pen relay serve --plain --listen 127.0.0.1:0` twice (with and without
+  `--enable-v2-tunnel`) from a scrubbed environment, wait for the "relay listening on" line (bounded 10 s) before any
+  scenario deadline. A Rust test node authenticates a real uplink (Ed25519 challenge) and serves HTTP/1.1 with Range on
+  each relay session. Scenarios: ON: probe supported, sessions ride one tunnel (one WS upgrade for many sessions), GET
+  and Range over tunnel; OFF: probe 404 -> unsupported, dial falls back to v1 and works; pool over real relay holds 2 live
+  / 1 idle and drops idle after TTL (injected short TTL); owner retirement blocks a stale generation and its sweep closes
+  its idle session; media proxy over the real relay: bad token 403, good token + Range 206 streams the right bytes.
+- Gates: `cargo test --locked -p goat2-mobile-transport`, `cargo clippy -p goat2-mobile-transport --all-targets -- -D
+  warnings`, `cargo fmt --check`, `check-apple-deps.sh`, `check-layers.py` (manifests), `pnpm check:ratchets`,
+  `check:discipline`, `git diff --check`; the relay interop test 20 runs under CPU load on this Linux lane machine.
+
+### Files
+- `crates/goat2-mobile-transport/src/svc/{mod.rs,tunnel_v2.rs,http_pool.rs,owner_gen.rs,media_proxy.rs}` (new)
+- `crates/goat2-mobile-transport/src/lib.rs` (`pub mod svc;`)
+- `crates/goat2-mobile-transport/Cargo.toml`, `Cargo.lock`
+- `crates/goat2-mobile-transport/tests/svc_l2b_relay_interop.rs` (new)
+- this devlog
+
+## Decisions
+- 2026-12-17 lead: `svc` has its own WS client: `pen/client.rs` belongs to another open PR and its link type is private.
+  Wiring the tunnel into the PathRace dial is a follow-up in the lane that owns `client.rs`.
+- 2026-12-17 lead: "voice cache compatible" is read as: the Rust fetch writes the same sink, temp and `.etag` sidecar
+  files with the same commit rules as Go, so caches written by either path resume under the other.
+- 2026-12-17 lead: media proxy answers a wrong token with 403 (Go: 404), and checks `Host`, per the slice brief.
+- 2026-12-17 lead: the test node is Rust (raw HTTP on relay sessions, no Noise): it proves tunnel, fallback, pool and proxy
+  against the real relay; Noise over these sessions is already proven by the L1-D harness.
+
+## Active Branches/SHAs
+| Branch | Owner | Scope | Tip |
+|---|---|---|---|
+| (this lane's branch) | L2-B-core lead | svc core | see PR |
+
+## Verification Proofs
+NOT RUN yet: everything (plan stage).
+
+## Open Gaps
+- FFI wiring and app switch (later L2-B slice).
+- Tunnel in the PathRace dial (owner of `pen/client.rs`).
+
