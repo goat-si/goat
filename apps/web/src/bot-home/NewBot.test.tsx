@@ -107,6 +107,8 @@ function makeClient(commandImpl = vi.fn().mockResolvedValue({ ok: true, value: {
   return {
     client: {
       command: commandImpl,
+      watchSettings(cb: (value: unknown) => void) { cb({ defaultExecutionMachine: "last" }); return () => {}; },
+      watchFleet(cb: (value: unknown) => void) { cb({ snapshot: { machines: [] } }); return () => {}; },
       clientSettingsCommand: vi.fn().mockResolvedValue({ ok: true, value: {} }),
       getSnapshot: () => ({ state: { cards: {}, bots: {} }, connection: "open" }),
       subscribe: () => () => {},
@@ -464,4 +466,56 @@ describe("NewBotDialog one-step creation (S2e)", () => {
     expect(host.querySelector<HTMLElement>('[data-color="goat"]')?.getAttribute("aria-pressed")).toBe("false");
     expect(host.querySelector<SVGPathElement>('[data-part="body"]')?.getAttribute("fill")).toBe("#E9782F");
   });
+});
+
+it("blocks unresolved defaults, uses the remote catalog with no local providers, and remembers only a successful create", async () => {
+  const { client, command } = makeClient(vi.fn().mockResolvedValue({ ok: true, value: { botId: "bot-new", threadId: "pilot-chat" } }));
+  const studio = { nodeId: "studio", name: "Studio" };
+  const mini = { nodeId: "mini", name: "Mini" };
+  let settings!: (value: { defaultExecutionMachine: string }) => void;
+  const watchMachineProviders = vi.fn((machine, emit) => {
+    emit(multiProviderEntries().filter(e => e.instanceId === (machine.nodeId === studio.nodeId ? "codex" : "antigravity")));
+    return () => {};
+  });
+  Object.assign(client, {
+    watchSettings(cb: typeof settings) { settings = cb; return () => {}; },
+    watchFleet(cb: (value: unknown) => void) {
+      cb({ snapshot: { machines: [studio, mini].map(machine => ({ status: { machine, state: "online", path: "direct" } })) } });
+      return () => {};
+    },
+    watchHostCapability(_field: string, emit: (value: boolean) => void) { emit(true); return () => {}; },
+    watchMachineProviders,
+    onMachineProvidersRefused: () => () => {},
+    watchMachineProviderState: () => () => {},
+  });
+  const onCreated = vi.fn();
+  const { port } = makePort([]);
+  const key = "goat2:last-execution-machine:v1";
+  localStorage.removeItem(key);
+  const host = render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+    <ProvidersProvider port={port}><NewBotDialog onClose={vi.fn()} onCreated={onCreated}
+      initial={{ name: "Pilot", modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }} /></ProvidersProvider>
+  </HostProvider>);
+  const create = () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click();
+  await act(async () => create());
+  expect(command).not.toHaveBeenCalled();
+  await act(async () => settings({ defaultExecutionMachine: "removed" }));
+  expect(host.textContent).toContain("removed is no longer in your fleet.");
+  await act(async () => create());
+  expect(command).not.toHaveBeenCalled();
+  await act(async () => settings({ defaultExecutionMachine: "studio" }));
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Runs on"]')!;
+  expect(select.value).toBe("studio");
+  expect(watchMachineProviders).toHaveBeenCalledWith(studio, expect.any(Function));
+  await act(async () => { select.value = "mini"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(host.textContent).toContain("Gemini 3.5 Pro");
+  command.mockResolvedValueOnce({ ok: false, error: { message: "Refused" } });
+  await act(async () => create());
+  expect(localStorage.getItem(key)).toBeNull();
+  await act(async () => create());
+  expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: "create_bot", name: "Pilot", machine: mini,
+    modelSelection: expect.objectContaining({ instanceId: "antigravity", model: "gemini-3.5-pro" }) }));
+  expect(onCreated).toHaveBeenCalledWith("bot-new", mini, "pilot-chat");
+  expect(localStorage.getItem(key)).toBe("mini");
+  localStorage.removeItem(key);
 });

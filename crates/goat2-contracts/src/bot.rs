@@ -718,6 +718,7 @@ mod tests {
         assert!(reencoded.get("excludeSharedMemory").is_none());
 
         let isolated = BotProfile {
+            default_work_machine_id: None,
             runtime_mode: None,
             bot_id: BotId::new("bot-iso"),
             name: "Isolated".into(),

@@ -83,7 +83,9 @@ it("subscribes to fleet and elevates online remote machines", async () => {
     makeHostDouble({
       onSend: (frame, { push }) => {
         if (frame.type === "subscribe_fleet")
-          push({ type: "fleet", subId: frame.subId, snapshot: { machines: [...machines] } });
+          push({ type: "fleet", subId: frame.subId, snapshot: {
+            machines: [...machines], home: { nodeId: "remote2", voterCount: 1 },
+          } });
         if (frame.type === "subscribe_fleet") fleetSub = frame.subId;
         if (frame.type === "set_machine_interest" || frame.type === "open_machine")
           Queue.offerUnsafe(events, frame);
@@ -108,6 +110,8 @@ it("subscribes to fleet and elevates online remote machines", async () => {
         yield* session.ready;
         yield* Queue.take(events);
         yield* Queue.take(events);
+        expect(getMobileFleetSnapshots().find((snapshot) => snapshot.environmentId === "machine")?.homeNodeId)
+          .toBe("remote2");
         if (exercise) {
           host.push({ type: "fleet", subId: fleetSub, snapshot: { machines } });
           selectMobileFleetMachine({ environmentId: "machine", nodeId: "remote" });

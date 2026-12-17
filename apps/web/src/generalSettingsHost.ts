@@ -32,6 +32,7 @@ export type HostGeneralSettingsField =
   | "keepAwakeWhileAgentsWork"
   | "finalConfirm"
   | "promptSuggestions"
+  | "defaultExecutionMachine"
   | "automaticRuntimeUpdates"
   | "automaticServerUpdates"
   | "textGenerationModelSelection"
@@ -209,7 +210,8 @@ export function useHostGeneralSettings(options?: { readonly localOnly?: boolean 
     setSaving((prev) => ({ ...prev, [field]: false }));
     if (!outcome.ok) {
       setErrors((prev) => ({ ...prev, [field]: outcome.error }));
-    } else {
+    } else if (field !== "defaultExecutionMachine") {
+      // A relay acknowledgement cannot confirm a machine choice. Only the destination feed does.
       setLiveSettings((prev) => {
         const base = prev ?? DEFAULT_HOST_SETTINGS;
         return {

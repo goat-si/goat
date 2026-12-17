@@ -29,6 +29,10 @@ function holdsSecret(root: unknown): boolean {
 // The rule in AGENTS.md and docs/internals/agent-surface.md#settings: a setting reaches agents by
 // being classified here, never through a tool of its own.
 describe("settings access", () => {
+  it("reserves the default execution machine for the person starting work", () => {
+    expect(SETTINGS_ACCESS.defaultExecutionMachine.access).toBe("person");
+  });
+
   it("classifies every server setting exactly once", () => {
     expect([...keys].sort()).toEqual(
       [

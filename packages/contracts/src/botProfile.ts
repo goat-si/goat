@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   IsoDateTime,
+  MachineNodeId,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -49,6 +50,7 @@ export const BotProfile = Schema.Struct({
   defaultModelSelection: Schema.NullOr(ModelSelection),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   defaultProjectId: Schema.NullOr(ProjectId),
+  defaultWorkMachineId: Schema.optionalKey(MachineNodeId),
   environmentId: EnvironmentId,
   sessionThreadId: ThreadId,
   chatTabs: Schema.optionalKey(Schema.Array(Schema.Struct({

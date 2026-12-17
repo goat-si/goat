@@ -334,6 +334,7 @@ async fn stalled_bot_update_does_not_block_another_bot_send() {
     let update = tokio::spawn(async move {
         update_host
             .command(ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 machine: None,
                 req_id: "update".into(),
                 client_request_id: "update-stalled".into(),

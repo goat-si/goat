@@ -76,6 +76,7 @@ import {
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
   EnvironmentId,
+  MachineNodeId,
   NonNegativeInt,
   OmittedWhenNull,
   ProjectId,
@@ -1244,6 +1245,8 @@ export const ServerSettings = Schema.Struct({
   finalConfirm: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Offer a predicted next prompt in the composer after a run completes. Default true. */
   promptSuggestions: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** "last" and "hub" are reserved choices within the node id syntax. */
+  defaultExecutionMachine: MachineNodeId.pipe(Schema.withDecodingDefault(Effect.succeed("last"))),
 
   projectSettingsOverrides: Schema.Record(ProjectId, ProjectSettingsOverrides).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -1703,6 +1706,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   finalConfirm: Schema.optionalKey(Schema.Boolean),
   promptSuggestions: Schema.optionalKey(Schema.Boolean),
+  defaultExecutionMachine: Schema.optionalKey(MachineNodeId),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
     Schema.Record(

@@ -312,7 +312,12 @@ it.each(["decode", "write"] as const)(
     const message = queuedMessage();
     expect(message.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
     await enqueueThreadOutboxMessage(message);
-    const prepared = await prepareQueuedMessageAttachments(message, true);
+    // Enqueue captures the Pool fence (#6208). Drain the published entry, as the delivery worker does.
+    const [queued] = Object.values(
+      appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    ).flat();
+    expect(queued).toMatchObject({ ...message, classificationUnknown: true });
+    const prepared = await prepareQueuedMessageAttachments(queued!, true);
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") throw new Error("Outbox preparation abandoned");
     expect(prepared.prepared.pendingAttachmentIds).toEqual(["pending-1"]);

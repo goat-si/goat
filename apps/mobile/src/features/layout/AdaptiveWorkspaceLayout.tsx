@@ -548,13 +548,22 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
       const environment = newTaskNoProjectDefault({ projects, connectedEnvironments: appAtomRegistry.get(workspaceConnections.environmentsAtom), preferredEnvironmentId: listEnvironmentId });
       if (environment !== null) {
         rememberNewTaskStartLocation(noProjectStartLocation(environment));
-        handleSelectThreadRoute({ draft: { requestId: destination.draft.requestId, environmentId: environment, projectId: NO_PROJECT_START_LOCATION_ID } });
+        handleSelectThreadRoute({
+          draft: {
+            defaultMachine: true,
+            requestId: destination.draft.requestId,
+            environmentId: environment,
+            projectId: NO_PROJECT_START_LOCATION_ID,
+          },
+        });
         return;
       }
-      current.navigation.dispatch(CommonActions.navigate("NewTaskProject"));
+      current.navigation.dispatch(
+        CommonActions.navigate("NewTaskProject", { defaultMachine: "1" }),
+      );
       return;
     }
-    handleSelectThreadRoute(destination);
+    handleSelectThreadRoute({ draft: { ...destination.draft, defaultMachine: true } });
   }, [handleSelectThreadRoute]);
   const handleNewTaskCommand = useCallback(() => {
     handleStartNewTask();

@@ -776,6 +776,7 @@ function rescanGoat2GlobalSkills(
 }
 
 interface Goat2ServerSettingsInput {
+  readonly defaultExecutionMachine?: string;
   readonly enableCua: boolean;
   readonly cuaStrictInputGuards: boolean;
   readonly finalConfirm: boolean;
@@ -790,6 +791,9 @@ interface Goat2ServerSettingsInput {
 // Absent keys take the GOAT 2 host defaults (crates/goat2-contracts/src/settings.rs).
 function toV1ServerSettingsInput(hostSettings: HostSettings): Goat2ServerSettingsInput {
   return {
+    ...(hostSettings.defaultExecutionMachine !== undefined
+      ? { defaultExecutionMachine: hostSettings.defaultExecutionMachine }
+      : {}),
     enableCua: hostSettings.computerUseEnabled ?? true,
     cuaStrictInputGuards: hostSettings.cuaStrictInputGuards ?? true,
     finalConfirm: hostSettings.finalConfirm ?? false,
@@ -1111,7 +1115,7 @@ export const makeGoat2RpcSession = (
               machineInterestSinkFromTransport({ send: (frame) => send(wire.command(frame)) }),
             );
             yield* Effect.addFinalizer(() => Effect.sync(() => fleet.close()));
-            yield* followGoat2Fleet(wire, (machines) => fleet.update(machines));
+            yield* followGoat2Fleet(wire, (machines, homeNodeId) => fleet.update(machines, homeNodeId));
           })),
         ),
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),

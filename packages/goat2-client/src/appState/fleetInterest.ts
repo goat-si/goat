@@ -13,6 +13,7 @@ export { VISIBLE_IDLE_MACHINES, VISIBLE_MACHINES_MAX, fleetMachineBusy, visibleF
 export interface MobileFleetSnapshot {
   readonly environmentId: string;
   readonly localNodeId: string;
+  readonly homeNodeId?: string | null;
   readonly machines: ReadonlyArray<FleetMachine>;
 }
 
@@ -32,11 +33,10 @@ interface ScreenHold {
 const screenHolds = new Set<ScreenHold>();
 
 function publish() {
-  snapshots = [...sessions].map((session) => ({
-    environmentId: session.environmentId,
-    localNodeId: session.localNodeId,
-    machines: session.machines,
-  }));
+  // A different host answering first must not make a pending fleet look empty.
+  snapshots = [...sessions].flatMap(({ environmentId, localNodeId, homeNodeId, machines }) =>
+    homeNodeId === undefined ? [] : [{ environmentId, localNodeId, homeNodeId, machines }],
+  );
   for (const listener of listeners) listener();
 }
 
@@ -84,7 +84,8 @@ export class FleetInterestSession {
   readonly environmentId: string;
   readonly localNodeId: string;
   machines: ReadonlyArray<FleetMachine> = [];
-  private published = false;
+  /** Undefined until the first frame, null when the fleet has no Home. */
+  homeNodeId: string | null | undefined;
   /** Plane ① counter order for this socket's fleet: every frame is ordered here, before it is published. */
   private readonly counters = createMachineCounterStore();
   private readonly visible = new Map<string, () => void>();
@@ -111,12 +112,12 @@ export class FleetInterestSession {
     this.screen.delete(hold);
   }
 
-  update(incoming: ReadonlyArray<FleetMachine>): void {
+  update(incoming: ReadonlyArray<FleetMachine>, homeNodeId: string | null = null): void {
     const machines = orderFleetMachines(this.counters, incoming, Date.now());
-    const changed = !this.published || !sameFleetMembers(this.machines, machines);
+    const changed = this.homeNodeId !== homeNodeId || !sameFleetMembers(this.machines, machines);
     this.machines = machines;
     if (!changed) return;
-    this.published = true;
+    this.homeNodeId = homeNodeId;
     this.syncFocus();
     // Every remote fleet member stays "visible" whatever its momentary state: peer links flap online/offline under
     // load, and releasing the hold on each flap made the host drop that machine's cards again (live, 2026-12-03).

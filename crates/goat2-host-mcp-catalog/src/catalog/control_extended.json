@@ -258,7 +258,7 @@
     "path": "bot.update",
     "name": "goat_bot_update",
     "summary": "Update an existing bot's configuration.",
-    "description": "Update an existing bot's name, purpose, face, default model selection, instructions, or runtime mode by botId. Always requires explicit single-call bot.write person approval (even in full-access; never silently covered by settings.write) and clientRequestId. Reconcile with bot.read.",
+    "description": "Update an existing bot's name, purpose, face, default model selection, instructions, default work machine, or runtime mode by botId. Always requires explicit single-call bot.write person approval (even in full-access; never silently covered by settings.write) and clientRequestId. Reconcile with bot.read.",
     "guide": "Patch an existing bot's configuration on this machine. Requires botId and clientRequestId. Always opens an explicit single-call Approve/Decline bot.write approval card naming the botId without consuming the key (even in full-access; never silently covered by settings.write session approvals). Reconcile with bot.read after an uncertain outcome.",
     "effect": "destructive",
     "capability": "settings.write",
@@ -375,6 +375,13 @@
           "type": "string",
           "maxLength": 16384,
           "description": "Optional updated custom instructions for the bot."
+        },
+        "defaultWorkMachineId": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "description": "Machine node id for new work started by this bot. Pass null to clear it."
         },
         "runtimeMode": {
           "type": "string",

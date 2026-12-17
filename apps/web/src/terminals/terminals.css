@@ -611,3 +611,11 @@
 .goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
 .goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
 .goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }
+
+.goat-terminals-default {
+  margin-inline-start: 0.5em;
+  padding: 0.125em 0.5em;
+  border-radius: 0.375em;
+  background: var(--surface-row-selected);
+  color: var(--fg-muted);
+}

@@ -38,6 +38,29 @@ afterEach(() => {
 });
 
 describe("FleetInterestSession", () => {
+  it("keeps a second host's fleet unknown until that host answers", () => {
+    const first = session("first", recordingSink().sink);
+    session("waiting", recordingSink().sink);
+    first.update([], null);
+    expect(getMobileFleetSnapshots().map((fleet) => fleet.environmentId)).toEqual(["first"]);
+  });
+
+  it("publishes Home changes and clears even when membership stays the same", () => {
+    const fleet = session("paired", recordingSink().sink);
+    const machines = [machine("local"), machine("peer")];
+    const homes: Array<string | null | undefined> = [];
+    const stop = subscribeMobileFleetSnapshots(() => homes.push(getMobileFleetSnapshots()[0]?.homeNodeId));
+    try {
+      fleet.update(machines, "local");
+      fleet.update(machines, "peer");
+      fleet.update(machines, "peer");
+      fleet.update(machines, null);
+      expect(homes).toEqual(["local", "peer", null]);
+    } finally {
+      stop();
+    }
+  });
+
   it("holds remote fleet members visible, focuses and opens the selected one, and drops to summary while hidden", () => {
     const { levels, opened, sink } = recordingSink();
     const fleet = session("env-a", sink);
