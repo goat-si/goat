@@ -1008,7 +1008,17 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
     let wire = std::str::from_utf8(&bytes).unwrap();
     assert!(!wire.contains("local-gate-canary") && !wire.contains("local-webhook-canary"));
 
-    // Another computer installs only the portable routine.
+    // Another computer installs only the portable routine, and a local routine of its own
+    // whose chat id happens to match a moved chat stays where it is.
+    let mut foreign = gate.clone();
+    foreign.id = "foreign".into();
+    foreign.title = "Foreign".into();
+    b.scheduled_tasks()
+        .store()
+        .lock()
+        .unwrap()
+        .insert_task(&foreign)
+        .unwrap();
     stage(&b, "move", &bytes).await.unwrap();
     activate(&b, "move").await.unwrap();
     let titles: Vec<_> = b
@@ -1016,12 +1026,15 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
         .list_tasks(None)
         .unwrap()
         .into_iter()
+        .filter(|t| t.scheduled_task_id != "foreign")
         .map(|t| t.title)
         .collect();
     assert_eq!(titles, ["Plain"]);
+    let foreign = b.scheduled_tasks().get_task("foreign").unwrap().unwrap();
+    assert_eq!(foreign.bound_thread_id.as_deref(), Some(thread.as_str()));
 
     // Installing its own archive, this computer keeps its local-only routines running.
-    let map = stage(&a, "self", &bytes).await.unwrap();
+    let map = stage_own(&a, "self", &bytes).await.unwrap();
     activate(&a, "self").await.unwrap();
     let installed = a
         .bot(&BotId::new(&map["A/goat"]))

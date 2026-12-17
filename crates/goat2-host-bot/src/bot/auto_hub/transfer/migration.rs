@@ -155,7 +155,8 @@ pub(super) async fn stage(host: &Host, v: &View, operation: &str) -> Outcome<Rep
         "wrong Hub installation target",
     )?;
     let receipt = clean_target(v, &v.me)?;
-    let (body, main, digest, expected) = if let Some(g) = &v.hub.grant {
+    // Only an adoption installs this computer's own verified seal (g.machine == me).
+    let (body, main, digest, expected, own) = if let Some(g) = &v.hub.grant {
         let incumbent = verify_copy(host, v).await?;
         let (s, body) = adoption::verified(host, operation, g).await?;
         require(
@@ -168,17 +169,22 @@ pub(super) async fn stage(host: &Host, v: &View, operation: &str) -> Outcome<Rep
         if s.rank <= incumbent {
             return Ok(Reply::Incumbent {});
         }
-        (body, s.main, g.digest.clone(), s.roster)
+        (body, s.main, g.digest.clone(), s.roster, true)
     } else {
         (
             copy(host, receipt).await?.1,
             v.hub.main.clone(),
             receipt.digest.clone(),
             v.hub.roster.clone(),
+            false,
         )
     };
     let key = install_key(operation, &digest);
-    let roster = archive::stage(host, &key, &body).await?;
+    let roster = if own {
+        archive::stage_own(host, &key, &body).await?
+    } else {
+        archive::stage(host, &key, &body).await?
+    };
     require(
         roster.keys().eq(expected.keys()) && roster.contains_key(&main),
         "invalid staged Hub roster",

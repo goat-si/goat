@@ -84,7 +84,8 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec
 
 /// Installing an archive gives each chat a new id. Local-only routines never travel, but
 /// the computer that holds them can be the one installing its own archive: rebind them to
-/// the installed chats so they keep running. Other computers have none to rebind.
+/// the installed chats so they keep running. Only a verified installation of this
+/// computer's own seal calls this; thread ids from another computer mean nothing here.
 pub(super) fn rebind_local(host: &Host, map: &Mapping) -> ResultOf<()> {
     let mut store = host
         .scheduled_tasks()

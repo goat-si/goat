@@ -350,6 +350,8 @@ impl Gates {
 // The sender may already hold an immutable copy of the claim. Like any write
 // after a sealed copy, the release then needs a revision of its own, so no
 // move or takeover installs that stale copy over the released occurrence.
+// Where that reservation is refused (logged), the stale copy can still be
+// certified; an ownership change before the next claim then skips it.
 pub(super) async fn claim_timers(
     host: &Host,
     claim: &mut (dyn FnMut() + Send),
