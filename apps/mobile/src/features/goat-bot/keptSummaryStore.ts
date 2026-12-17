@@ -14,10 +14,7 @@ import * as Schema from "effect/Schema";
 
 export const KEPT_KINDS = ["bots", "asks"] as const;
 export type KeptKind = (typeof KEPT_KINDS)[number];
-/**
- * `home` is a pooled Home's last verified roster, kept under the Home computer the phone selected.
- * It is display data only and never a per-computer read, so it stays out of KEPT_KINDS.
- */
+/** `home` is the single Pool Home state of a computer; it is never a per-computer read. */
 export type StoredKind = KeptKind | "home";
 export const KEPT_SUMMARY_TTL = 7 * 24 * 60 * 60 * 1000;
 
@@ -44,13 +41,6 @@ const Asks = Schema.Struct({
   total: NonNegativeInt,
   truncated: Schema.Boolean,
 });
-// Both pairing proofs and the fleet travel with the rows, so a restore can check them again.
-const Home = Schema.Struct({
-  destination: EnvironmentId,
-  destinationScope: Schema.String,
-  clusterId: Schema.String,
-  bots: Bots,
-});
 const scopeAndTime = { scope: Schema.String, readAt: NonNegativeInt };
 const decodeBots = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -62,29 +52,42 @@ const decodeAsks = Schema.decodeUnknownOption(
     Schema.Struct({ ...scopeAndTime, kind: Schema.Literal("asks"), data: Asks }),
   ),
 );
-const decodeHome = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({ ...scopeAndTime, kind: Schema.Literal("home"), data: Home }),
-  ),
+
+// A computer keeps one Pool Home state under one key: its last verified roster, or a tombstone
+// that retired it. Every write is ordered by its time, so a retirement needs no pairing lookup and
+// only a newer answer replaces it.
+const HOME_SCOPE = "current";
+const PoolHomeRoster = Schema.Struct({
+  kind: Schema.Literal("home"),
+  scope: Schema.String,
+  readAt: NonNegativeInt,
+  data: Schema.Struct({ clusterId: Schema.String, bots: Bots }),
+});
+const PoolHomeTombstone = Schema.Struct({
+  kind: Schema.Literal("home"),
+  retiredAt: NonNegativeInt,
+  readAt: NonNegativeInt,
+});
+const decodePoolHome = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Union([PoolHomeRoster, PoolHomeTombstone])),
 );
+export type PoolHomeRecord = typeof PoolHomeRoster.Type;
+export type PoolHomeState = PoolHomeRecord | typeof PoolHomeTombstone.Type;
+export type PoolHomeWrite =
+  | { readonly scope: string; readonly readAt: number; readonly clusterId: string; readonly bots: ReadonlyArray<BotProfile> }
+  | { readonly retiredAt: number };
+export const isPoolHomeRecord = (state: PoolHomeState | null): state is PoolHomeRecord =>
+  state !== null && "scope" in state;
 
 interface Contents {
   bots: typeof Bots.Type;
   asks: typeof Asks.Type;
-  home: typeof Home.Type;
-}
-export interface PoolHomeAnswer {
-  readonly destination: EnvironmentId;
-  readonly destinationScope: string;
-  readonly clusterId: string;
-  readonly bots: ReadonlyArray<BotProfile>;
 }
 interface Answers {
   bots: ChannelListBotsResult;
   asks: ChannelListOpenAsksResult;
-  home: PoolHomeAnswer;
 }
-export interface KeptSummary<K extends StoredKind> {
+export interface KeptSummary<K extends KeptKind> {
   readonly kind: K;
   readonly scope: string;
   readonly readAt: number;
@@ -113,17 +116,16 @@ interface InvalidationStore {
 interface ReadLease {
   readonly id: EnvironmentId;
   readonly valid: (() => boolean) | undefined;
-  readonly writtenAt: Record<StoredKind, Map<string, number>>;
+  readonly writtenAt: Record<KeptKind, Map<string, number>>;
 }
 
-const decoders: { [K in StoredKind]: (raw: unknown) => Option.Option<KeptSummary<K>> } = {
+const decoders: { [K in KeptKind]: (raw: unknown) => Option.Option<KeptSummary<K>> } = {
   bots: decodeBots,
   asks: decodeAsks,
-  home: decodeHome,
 };
 
 /** Display fields of the shown bots only: no purpose, instructions, threads or tabs. */
-function rosterRows(bots: ReadonlyArray<BotProfile>): Contents["bots"] {
+export function rosterRows(bots: ReadonlyArray<BotProfile>): Contents["bots"] {
   return bots
     .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
     .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
@@ -137,15 +139,12 @@ function rosterRows(bots: ReadonlyArray<BotProfile>): Contents["bots"] {
     });
 }
 
-export const summarize: { [K in StoredKind]: (answer: Answers[K]) => Contents[K] } = {
+export const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] } = {
   bots: ({ bots }: Answers["bots"]) => rosterRows(bots),
   asks: ({ asks, total, truncated }: Answers["asks"]) => ({
     asks: asks.map(({ botId, kind, taskId, askedAt }) => ({ botId, kind, taskId, askedAt })),
     total,
     truncated,
-  }),
-  home: ({ destination, destinationScope, clusterId, bots }: Answers["home"]) => ({
-    destination, destinationScope, clusterId, bots: rosterRows(bots),
   }),
 };
 
@@ -220,7 +219,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     return !globalMarked && !envMarked;
   }
 
-  async function readKind<K extends StoredKind>(
+  async function readKind<K extends KeptKind>(
     lease: ReadLease,
     kind: K,
     scopes: ReadonlyArray<string>,
@@ -291,13 +290,13 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       const previous = leases.get(id);
       if (previous !== undefined && isCurrent(previous)) return previous;
       const lease: ReadLease = {
-        id, valid: storage.capture?.(id), writtenAt: { bots: new Map(), asks: new Map(), home: new Map() },
+        id, valid: storage.capture?.(id), writtenAt: { bots: new Map(), asks: new Map() },
       };
       leases.set(id, lease);
       return lease;
     },
     isCurrent,
-    restore<K extends StoredKind>(
+    restore<K extends KeptKind>(
       lease: ReadLease,
       kind: K,
       scopes: ReadonlyArray<string>,
@@ -342,7 +341,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         return isCurrent(lease) ? { bots, asks } : { bots: null, asks: null };
       });
     },
-    keep<K extends StoredKind>(
+    keep<K extends KeptKind>(
       lease: ReadLease,
       kind: K,
       scope: string,
@@ -376,17 +375,41 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         await reconcile(now);
         await recoverInvalidation(null);
       }),
-    /** Remove one kept record if `matches` accepts it, after any write already queued. */
-    forget: <K extends StoredKind>(
-      id: EnvironmentId,
-      kind: K,
-      scope: string,
-      matches: (entry: KeptSummary<K>) => boolean,
+    /** The computer's Pool Home state: its roster (unless older than `now` allows) or a tombstone. */
+    readPoolHome: (lease: ReadLease, now: number) =>
+      serialized(async (): Promise<PoolHomeState | null> => {
+        if (!isCurrent(lease)) return null;
+        await reconcile();
+        await recoverInvalidations(lease.id);
+        if (!isCurrent(lease)) return null;
+        const raw = await storage.read(lease.id, "home", HOME_SCOPE);
+        const state = raw === null ? null : Option.getOrNull(decodePoolHome(raw));
+        if (!isCurrent(lease) || state === null) return null;
+        return isPoolHomeRecord(state) && now >= state.readAt + KEPT_SUMMARY_TTL ? null : state;
+      }),
+    /**
+     * Replace the Pool Home state unless the stored one is newer, or `replaces` refuses the stored
+     * state. Decided inside the write queue, so a late write can never undo a newer one.
+     */
+    writePoolHome: (
+      lease: ReadLease,
+      next: PoolHomeWrite,
+      replaces: (stored: PoolHomeState | null) => boolean = () => true,
     ) =>
       serialized(async () => {
-        const raw = await storage.read(id, kind, scope);
-        const entry = raw === null ? null : Option.getOrNull(decoders[kind](raw));
-        if (entry !== null && matches(entry)) await storage.remove(id, kind, scope);
+        if (!isCurrent(lease)) return;
+        await reconcile();
+        await recoverInvalidations(lease.id);
+        if (!isCurrent(lease)) return;
+        const raw = await storage.read(lease.id, "home", HOME_SCOPE);
+        const stored = raw === null ? null : Option.getOrNull(decodePoolHome(raw));
+        const at = "retiredAt" in next ? next.retiredAt : next.readAt;
+        const storedAt = stored === null ? -1 : "retiredAt" in stored ? stored.retiredAt : stored.readAt;
+        if (storedAt > at || !replaces(stored)) return;
+        const payload = JSON.stringify("retiredAt" in next
+          ? { kind: "home", retiredAt: at, readAt: at }
+          : { kind: "home", scope: next.scope, readAt: at, data: { clusterId: next.clusterId, bots: rosterRows(next.bots) } });
+        await storage.write(lease.id, "home", payload, HOME_SCOPE, at, () => isCurrent(lease));
       }),
     pruneRosters: () => serialized(async () => { await storage.pruneRosters?.(); }),
     purge,

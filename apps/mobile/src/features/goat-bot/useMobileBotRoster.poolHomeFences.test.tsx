@@ -228,7 +228,9 @@ async function phone(disk: Map<string, string>, proofs: Map<EnvironmentId, strin
 }
 
 const proofsOf = () => new Map<EnvironmentId, string>([[home, "pa"], [hub, "pb"]]);
-const kept = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.includes("|home:"));
+// Kept rosters on disk; tombstones are not.
+const kept = (disk: Map<string, string>) =>
+  [...disk].filter(([name, value]) => name.includes("|home:") && "scope" in JSON.parse(value)).map(([name]) => name);
 async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()) {
   const app = await phone(disk, proofs);
   await app.connect();
@@ -247,12 +249,9 @@ async function settledThenDropped(disk: Map<string, string>, proofs = proofsOf()
 // Runs first: Pool readings are process state, and later tests confirm other fleets.
 it("retires the secondary's older roster when the Hub answers through its own pairing", async () => {
   const disk = new Map<string, string>();
-  disk.set("home-a|home:pa", JSON.stringify({
+  disk.set("home-a|home:current", JSON.stringify({
     kind: "home", scope: "pa", readAt: now - 60_000,
-    data: {
-      destination: home, destinationScope: "pa", clusterId: "fleet",
-      bots: [{ botId: "main", role: "main", name: "Old", avatar: null }],
-    },
+    data: { clusterId: "fleet", bots: [{ botId: "main", role: "main", name: "Old", avatar: null }] },
   }));
   const app = await phone(disk, proofsOf());
   try {

@@ -1,7 +1,8 @@
 import { expectedOwner, logicalBot, poolProfiles, sameRoster } from "./mobilePoolOwner";
 import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
 import type { BotProfile } from "@goat2/contracts";
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { queryDenied } from "../../persistence/queryDenied";
@@ -9,7 +10,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
 import { KEPT_SUMMARY_TTL, summarize } from "./keptSummaryStore";
-import { connectionRefusedAtom } from "./keptPerComputerStore";
+import { connectionRefusedAtom, getKeptSummaryPersistence } from "./keptPerComputerStore";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
 import { environmentPresentations } from "../../state/presentation";
@@ -88,10 +89,16 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
   const active = useAppActive();
   const remote = owner !== undefined && owner.nodeId !== environmentId;
+  // A Pool settlement belongs to the pairings that answered it. A replaced prepared pairing on either
+  // computer starts a new session, so the old answer neither acts nor feeds a cache.
+  const pairingAtom = getKeptSummaryPersistence(registry)?.pairingAtom;
+  const destinationPairing = useAtomValue((poolRoute && environmentId !== null && pairingAtom?.(environmentId)) || NO_PAIRING);
+  const sourcePairing = useAtomValue((poolRoute && pairingAtom?.(poolRoute.sourceId)) || NO_PAIRING);
   const selection = useMemo(() => JSON.stringify([
     environmentId, supportsMembers, home.pickedEnvironmentId, home.botRef?.threadId,
     poolRoute && [poolRoute.sourceId, poolRoute.mainId, expectedOwner(poolRoute.owner), poolRoute.owner.roster],
-  ]), [environmentId, supportsMembers, home.pickedEnvironmentId, home.botRef?.threadId, poolRoute]);
+    poolRoute && [destinationPairing, sourcePairing],
+  ]), [environmentId, supportsMembers, home.pickedEnvironmentId, home.botRef?.threadId, poolRoute, destinationPairing, sourcePairing]);
   // Only the opaque reference leaves this hook. The Home check closes over both
   // applied readings, including replacement sessions with identical owner counters.
   const isHomeCurrent = home.isHomeCurrent;
@@ -468,6 +475,7 @@ export function useMobileBotRoster(options?: {
 
 const noSubscription = () => () => {};
 const noPreview = () => null;
+const NO_PAIRING = Atom.make<string | null>(null);
 const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
 
 /**

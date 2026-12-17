@@ -68,6 +68,17 @@ reproduced by tests):
   binding (timestamp, pairings and bot ids, no profile data) so it cannot be re-accepted under the new
   one. A two-computer answer and a skipped or failed write-through queue the retirement of the
   Home's older records.
+- Second fresh final review (head 188bba9729: 0 P0 / 4 P1) still found disk cleanup that depended on
+  resolving pairing scopes. Owner (origin thread, 2026-12-17) approved Option A, with a fallback to the
+  memory-only scope (Option B) if a disk-layer P1 remained after one more final review. Option A: each
+  computer keeps one Pool Home state under one key, its last verified roster or a timestamped
+  tombstone, and every write is ordered by time inside the store's write queue. Retirements (another
+  fleet or a standalone status, a replaced prepared pairing, a superseded answer, a write that cannot
+  be proven or fails) overwrite that state with a tombstone and need no pairing lookup; only a newer
+  answer replaces a tombstone. A restore requires the roster's pairing proof among the phone's stored
+  proofs and the prepared one. Purges end the settlement binding, the warm in-memory Pool roster
+  forgets purged computers and refuses a re-offer under another pairing, and both prepared pairing
+  fingerprints join the live roster session, so a replaced pairing needs a fresh answer to act.
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -85,9 +96,11 @@ reproduced by tests):
   the round-1 head 0b96735d05, 5 passed after the fixes. Rewritten for round 2 (two-computer Homes are
   memory-only); with the two round-2 tests added to the single-computer suite, 7 of 14 fail on
   3dd0c7effa and 14 pass on the next head. Four more regressions for the final-review findings fail on
-  4e5268ee31 and pass on the next head (18 Pool Home tests in total).
+  4e5268ee31 and pass on the next head (18 Pool Home tests in total). Option A moved both suites to
+  the single-state format and added regressions for the round-4 findings (21 tests); 12 fail with the
+  188bba9729 implementation, including the purge re-offer.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3360 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3363 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
-import { installKeptSummaryPersistence } from "./keptPerComputerStore";
+import { installKeptSummaryPersistence, purgeKeptSummaries } from "./keptPerComputerStore";
 import { createKeptSummaryStore, KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { mobilePoolObserver } from "./mobilePoolOwner";
 import { followKeptPerComputerCatalog, resetKeptPerComputerForTests } from "./useKeptPerComputer";
@@ -161,8 +161,8 @@ async function phone(disk: Map<string, string>) {
   const registry = AtomRegistry.make();
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
-  // The pairing proof secure storage holds for the hub; a re-pair replaces it.
-  const proof: { scope: string | null } = { scope: "a" };
+  // The pairing proofs secure storage holds for the hub; a re-pair replaces them.
+  const proof: { scopes: readonly string[] | "unreadable" } = { scopes: ["a"] };
   const store = createKeptSummaryStore({
     read: async (_id, kind, scope) => disk.get(kind + ":" + scope) ?? null,
     write: async (_id, kind, value, scope) => { disk.set(kind + ":" + scope, value); },
@@ -173,7 +173,10 @@ async function phone(disk: Map<string, string>) {
   });
   const uninstall = installKeptSummaryPersistence(registry, {
     store, accountAtom, pairingAtom: () => pairing,
-    scopes: async () => (registry.get(accountAtom) === "account" && proof.scope !== null ? [proof.scope] : []),
+    scopes: async () => {
+      if (proof.scopes === "unreadable") throw new Error("Secure storage is unavailable");
+      return registry.get(accountAtom) === "account" ? proof.scopes : [];
+    },
   });
   const stopCatalog = followKeptPerComputerCatalog(registry);
   registry.set(catalogAtom, { isReady: true, entries: new Map([[hub, { enabled: true }]]) });
@@ -245,11 +248,12 @@ async function phone(disk: Map<string, string>) {
   return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, revise, unmount, close, link });
 }
 
-function seededHome(disk: Map<string, string>, readAt = now - 60_000) {
-  disk.set("home:a", JSON.stringify({
-    kind: "home", scope: "a", readAt,
+const state = (disk: Map<string, string>) => JSON.parse(disk.get("home:current") ?? "null");
+function seededHome(disk: Map<string, string>, readAt = now - 60_000, scope = "a") {
+  disk.set("home:current", JSON.stringify({
+    kind: "home", scope, readAt,
     data: {
-      destination: hub, destinationScope: "a", clusterId: "fleet",
+      clusterId: "fleet",
       bots: [
         { botId: "main", role: "main", name: "GOAT", avatar: null },
         { botId: "scout", role: "member", name: "Scout", avatar: null },
@@ -295,18 +299,20 @@ it("paints the last verified Pool roster on cold start before the socket connect
   }
 });
 
-it("ignores an expired or other-pairing cache", async () => {
-  const disk = new Map<string, string>();
-  seededHome(disk, now - KEPT_SUMMARY_TTL - 1);
-  disk.set("home:b", disk.get("home:a")!.replace('"scope":"a"', '"scope":"b"'));
-  const app = await phone(disk);
-  try {
-    expect(app.grid.bots).toEqual([]);
-    expect(app.grid.displayOnlyRefresh).toBe(false);
-  } finally {
-    await app.close();
-  }
-});
+it.each([["expired", now - KEPT_SUMMARY_TTL - 1, "a"], ["another pairing's", now - 60_000, "b"]])(
+  "ignores an %s cache",
+  async (_name, readAt, scope) => {
+    const disk = new Map<string, string>();
+    seededHome(disk, readAt, scope);
+    const app = await phone(disk);
+    try {
+      expect(app.grid.bots).toEqual([]);
+      expect(app.grid.displayOnlyRefresh).toBe(false);
+    } finally {
+      await app.close();
+    }
+  },
+);
 
 it("keeps the roster through a transient drop and restores it in the next process", async () => {
   const disk = new Map<string, string>();
@@ -315,12 +321,10 @@ it("keeps the roster through a transient drop and restores it in the next proces
     await first.connect();
     await first.answer(full);
     expect(names(first.grid)).toEqual(["GOAT", "Scout", "Echo"]);
-    expect(JSON.parse(disk.get("home:a") ?? "null")).toMatchObject({
-      kind: "home", scope: "a", readAt: now, data: { destination: hub, destinationScope: "a", clusterId: "fleet" },
-    });
+    expect(state(disk)).toMatchObject({ kind: "home", scope: "a", readAt: now, data: { clusterId: "fleet" } });
     // The display summary keeps no private profile fields.
-    expect(disk.get("home:a")).not.toContain("Private purpose");
-    expect(disk.get("home:a")).not.toContain("thread-");
+    expect(disk.get("home:current")).not.toContain("Private purpose");
+    expect(disk.get("home:current")).not.toContain("thread-");
 
     await first.drop("reconnecting");
     expect(names(first.grid)).toEqual(["GOAT", "Scout", "Echo"]);
@@ -374,8 +378,7 @@ it("reconciles on foreground resume and drops a deleted bot only after the live 
     expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
     expect(app.grid.displayOnlyRefresh).toBe(false);
     expect(app.grid.isRosterCurrent()).toBe(true);
-    expect(JSON.parse(disk.get("home:a") ?? "null").data.bots.map((row: { name: string }) => row.name))
-      .toEqual(["GOAT", "Scout"]);
+    expect(state(disk).data.bots.map((row: { name: string }) => row.name)).toEqual(["GOAT", "Scout"]);
   } finally {
     await app.close();
   }
@@ -392,7 +395,7 @@ it("clears the cached roster on unpair", async () => {
     await act(async () => app.registry.set(catalogAtom, { isReady: true, entries: new Map() }));
     await flush();
     expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home:a")).toBe(false);
+    expect(disk.has("home:current")).toBe(false);
   } finally {
     await app.close();
   }
@@ -409,7 +412,7 @@ it("clears the cached roster on sign-out or account switch", async () => {
     await act(async () => app.registry.set(app.accountAtom, "other"));
     await flush();
     expect(app.grid.bots).toEqual([]);
-    expect(disk.has("home:a")).toBe(false);
+    expect(disk.has("home:current")).toBe(false);
   } finally {
     await app.close();
   }
@@ -442,12 +445,14 @@ it("drops rows proven through a replaced pairing for good", async () => {
     await app.answer(full);
     await app.drop();
     expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    // Secure storage now holds both the old and the new proof; only the prepared one may paint.
     await act(async () => {
-      app.proof.scope = "z";
+      app.proof.scopes = ["a", "z"];
       app.registry.set(app.pairing, "z");
     });
     await flush();
     expect(app.grid.bots).toEqual([]);
+    expect(state(disk)).toMatchObject({ retiredAt: now });
     // Clearing the preparation, as a drop does, cannot show them again.
     await act(async () => app.registry.set(app.pairing, null));
     await flush();
@@ -463,13 +468,13 @@ it("retires the kept roster when the Home leaves the Pool while Bot Home is not 
   try {
     await app.connect();
     await app.answer(full);
-    expect(disk.has("home:a")).toBe(true);
+    expect(state(disk)).toMatchObject({ scope: "a" });
     await app.unmount();
     await app.drop();
     const { poolOwner: _pool, ...standalone } = status;
     await app.connect(standalone as HostStatus);
     await app.drop();
-    expect(disk.has("home:a")).toBe(false);
+    expect(state(disk)).toMatchObject({ retiredAt: now });
   } finally {
     await app.close();
   }
@@ -488,7 +493,7 @@ it("drops rows for good when the pairing is replaced while the live roster is on
     await app.answer(full);
     expect(app.grid.displayOnlyRefresh).toBe(false);
     await act(async () => {
-      app.proof.scope = "z";
+      app.proof.scopes = ["a", "z"];
       app.registry.set(app.pairing, "z");
     });
     await flush();
@@ -500,7 +505,7 @@ it("drops rows for good when the pairing is replaced while the live roster is on
   }
 });
 
-it("retires another fleet's record once the pairing proof can be read again", async () => {
+it("retires another fleet's record durably even while the pairing proof cannot be read", async () => {
   const disk = new Map<string, string>();
   const app = await phone(disk);
   try {
@@ -508,16 +513,54 @@ it("retires another fleet's record once the pairing proof can be read again", as
     await app.answer(full);
     await app.unmount();
     await app.drop();
-    app.proof.scope = null;
+    app.proof.scopes = "unreadable";
     const { poolOwner: _pool, ...standalone } = status;
     await app.connect(standalone as HostStatus);
     await app.drop();
-    expect(disk.has("home:a")).toBe(true);
-    app.proof.scope = "a";
-    await act(async () => { vi.advanceTimersByTime(6_000); });
-    await app.connect(standalone as HostStatus);
+    // The tombstone needs no proof, so the next process restores nothing even before any status.
+    expect(state(disk)).toMatchObject({ retiredAt: now });
+  } finally {
+    await app.close();
+  }
+  const next = await phone(disk);
+  try {
+    expect(next.grid.bots).toEqual([]);
+  } finally {
+    await next.close();
+  }
+});
+
+it("keeps a removal on disk when the proof for writing the new roster cannot be read", async () => {
+  const disk = new Map<string, string>();
+  const app = await phone(disk);
+  try {
+    await app.connect();
+    await app.answer(full);
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    app.proof.scopes = "unreadable";
+    await app.revise();
+    await app.answer(echoDeleted, "2");
+    expect(names(app.grid)).toEqual(["GOAT", "Scout"]);
+    expect(state(disk)).toMatchObject({ retiredAt: now + 1_000 });
+  } finally {
+    await app.close();
+  }
+  const next = await phone(disk);
+  try {
+    expect(names(next.grid)).not.toContain("Echo");
+  } finally {
+    await next.close();
+  }
+});
+
+it("does not accept the same answer again after a purge", async () => {
+  const app = await phone(new Map());
+  try {
+    await app.connect();
+    await app.answer(full);
+    await act(async () => purgeKeptSummaries(app.registry));
     await app.drop();
-    expect(disk.has("home:a")).toBe(false);
+    expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();
   }
@@ -535,7 +578,7 @@ it("catches up on a fleet confirmed before the summary persistence was installed
   const app = await phone(disk);
   try {
     await flush();
-    expect(disk.has("home:a")).toBe(false);
+    expect(state(disk)).toMatchObject({ retiredAt: now });
     expect(app.grid.bots).toEqual([]);
   } finally {
     await app.close();

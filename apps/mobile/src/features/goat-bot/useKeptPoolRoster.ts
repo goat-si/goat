@@ -6,7 +6,9 @@ import { useContext, useEffect } from "react";
 import { environmentCatalog } from "../../connection/catalog";
 import { useDeadlinePassed } from "../../lib/clock";
 import { samePairings } from "./keptAnswerWrites";
-import { connectionRefusedAtom, getKeptSummaryPersistence, keptReadEpochAtom, staleAtom } from "./keptPerComputerStore";
+import {
+  connectionRefusedAtom, getKeptSummaryPersistence, keptReadEpochAtom, onKeptSummaryPurge, staleAtom,
+} from "./keptPerComputerStore";
 import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { isComputerReadable, useComputerReadable, useComputerRefused } from "./useKeptPerComputer";
 import type { MobilePoolRoute } from "./mobilePoolOwner";
@@ -16,12 +18,17 @@ const none = Atom.make<string | null>(null);
 const zero = Atom.make(0);
 const noRestart = Atom.make(null);
 type Entry = {
-  key: string; rows: readonly BotProfile[]; expires: number; epoch: number; sourceEpoch: number;
+  key: string; sourceId: EnvironmentId; rows: readonly BotProfile[]; expires: number; epoch: number; sourceEpoch: number;
   account: string | null; pairing: string | null; sourcePairing: string | null;
   source: ConnectionCatalogEntry | undefined; destination: ConnectionCatalogEntry | undefined;
   homeCurrent: () => boolean;
 };
 const rosters = new WeakMap<AtomRegistry.AtomRegistry, Map<EnvironmentId, Entry>>();
+// A purge of either computer forgets the rows it proved.
+onKeptSummaryPurge((registry, purged) => {
+  const map = rosters.get(registry);
+  for (const [id, entry] of map ?? []) if (purged === null || id === purged || entry.sourceId === purged) map!.delete(id);
+});
 
 /** In-memory, display-only rows. The complete owner key and both connection identities fence reuse. */
 export function useKeptPoolRoster(
@@ -62,7 +69,13 @@ export function useKeptPoolRoster(
       !samePairings(destination, registry.get(environmentCatalog.catalogValueAtom).entries.get(id))) return;
     let map = rosters.get(registry);
     if (!map) rosters.set(registry, (map = new Map()));
-    map.set(id, { key, rows, expires: readAt + KEPT_SUMMARY_TTL, epoch, sourceEpoch, account,
+    // The same answer offered again under another pairing is not proof for it.
+    const prior = map.get(id);
+    if (prior?.rows === rows && (prior.pairing !== pairing || prior.sourcePairing !== sourcePairing)) {
+      map.delete(id);
+      return;
+    }
+    map.set(id, { key, sourceId, rows, expires: readAt + KEPT_SUMMARY_TTL, epoch, sourceEpoch, account,
       pairing, sourcePairing, source, destination, homeCurrent });
     rememberPoolHome(registry, route, rows, readAt);
   }, [allowed, id, sourceId, route, rows, readAt, homeCurrent, registry, key, epoch, sourceEpoch, account, pairingAtom, sourcePairingAtom, persistence,
