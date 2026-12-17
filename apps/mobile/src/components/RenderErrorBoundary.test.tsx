@@ -67,3 +67,41 @@ describe("RenderFailureView", () => {
     }
   });
 });
+
+describe("RenderFailureView technical details", () => {
+  it("shows where a release error was thrown, so a screenshot names the component", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <RenderFailureView
+            details={[
+              "TypeError: Object is not a function",
+              "    at anonymous (address at main.jsbundle:1:812345)",
+              "    at useSettingsRows (address at main.jsbundle:1:812100)",
+              "Component stack:",
+              "",
+              "    at LocalSettingsRouteScreen (address at main.jsbundle:1:811900)",
+            ].join("\n")}
+            retry={vi.fn()}
+          />,
+        );
+      });
+      expect(container.textContent).not.toContain("LocalSettingsRouteScreen");
+      act(() => {
+        Array.from(container.querySelectorAll("button"))
+          .find((b) => b.textContent === "Technical details")
+          ?.click();
+      });
+      expect(container.textContent).toContain("TypeError: Object is not a function");
+      expect(container.textContent).toContain("at useSettingsRows");
+      expect(container.textContent).toContain("in LocalSettingsRouteScreen");
+      expect(container.textContent).not.toContain("main.jsbundle");
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
