@@ -206,6 +206,16 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   - P1 eviction: `evictNativePenTunnelSessions` keeps evicting Go (pool and socket tunnels, `go/session_pool.go:83-90`)
     and also evicts Rust when its service exists. The zero-Go proof covers request dispatch only (fetch, upload, media
     route, cancel); eviction and retirement have their own dual-backend tests.
+- 2026-12-18 Astra 6.3 plan review round 3: FAIL, 2 P1. Amendments:
+  - P1 eviction at the confirmation: Go reads `ctx.Err()` synchronously at the confirmation (`pen/internal/pathrace/pathrace.go:28-33,480-487`),
+    so pool cancellation must be visible there too. The dial's flag and wakeup are now those of a `Cancel` child of the
+    pool's `DialFence` cancel (`Cancel::child` cancels children synchronously, flag before notify): core accessors
+    `DialFence::cancel()` and `Cancel::{flag, notifier}` (this lane's `svc/http_pool.rs`, `svc/common.rs`), passed as
+    `dial_session(.., cancel.notifier(), cancel.flag())`. Owner retirement cancels the live dials' child cancels of that
+    owner, under the dial-table mutex, before the registry commit. No watcher remains.
+  - P1 epoch: an owner epoch change is never retried: the ticket is settled once and the call throws
+    `PenOwnerRetiredError` (`penHttpTunnel.ts:255-259`). Only an activation change before dispatch restarts the
+    operation once, on a new ticket, with the original owner fence.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
