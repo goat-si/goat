@@ -308,11 +308,7 @@ export function buildLinuxDesktopWrapper(exeName: string): string {
     "done",
     'dir=$(CDPATH= cd "$(dirname "$script")" && pwd) || exit 1',
     'if command -v ldd >/dev/null 2>&1; then',
-    '  missing=$({',
-    `    LC_ALL=C ldd "$dir/${exeName}" 2>/dev/null`,
-    '    node="$dir/resources/node/bin/node"',
-    '    [ ! -x "$node" ] || LC_ALL=C ldd "$node" 2>/dev/null',
-    "  } | awk '$2 == \"=>\" && $3 == \"not\" && $4 == \"found\" { print $1 }' | sort -u)",
+    `  missing=$(LC_ALL=C ldd "$dir/${exeName}" 2>/dev/null | awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }' | sort -u)`,
     '  if [ -n "$missing" ]; then',
     "    printf 'GOAT 2: Missing Linux runtime libraries:\\n%s\\n' \"$missing\" >&2",
     '    echo "Install the runtime packages for your Ubuntu version: https://github.com/goat-si/goat/blob/goat2/docs/RELEASE.md#start-the-linux-desktop" >&2',
@@ -712,10 +708,9 @@ export async function packagePlatformRelease(
     }
 
     const runtimeDir = resolve(options.serverRuntimeDir);
-    await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(resourcesDir, "node"), runtimeDir, "desktop Node runtime");
-    const desktopNode = join(resourcesDir, rt.serverNodeRelPath(platform));
-    await assertPlatformBinaryArch(desktopNode, platform, arch, "desktop Node runtime");
-    if (platform === "linux") await chmod(desktopNode, 0o755);
+    // No Node runtime in the desktop app: no Node helper ships since forge Step 6B and Node Exit EH-2
+    // (scripts/verify-electron-fuses.ts BUNDLED_NODE_HELPERS), and nothing in the app or its host starts one. The
+    // server archive above keeps its own Node.
     const ortRel = rt.serverOrtRelPath(platform);
     if (ortRel !== null) {
       const ortSrc = join(runtimeDir, ortRel);

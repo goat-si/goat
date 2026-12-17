@@ -1116,12 +1116,9 @@ cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
-# Use the same pinned, checksum-verified Node distribution as the server release.
-node --input-type=module -e '
-  import { fetchServerRuntime } from "./scripts/release/fetch-server-runtime.ts";
-  await fetchServerRuntime({ platform: "darwin", arch: "arm64", outDir: process.argv[1], cacheDir: process.argv[2], hcPin: null, ortPin: null });
-' "$OUT/node-runtime" "$HOME/.cache/goat2/downloads"
-ditto "$OUT/node-runtime/node" "$RES/node"
+# No Node runtime in the app (about 140 MB): no Node helper ships since forge Step 6B (#5188) and Node Exit EH-2
+# (#5211) (scripts/verify-electron-fuses.ts BUNDLED_NODE_HELPERS is empty), and nothing in the app or its host
+# starts Contents/Resources/node/bin/node. The server archive keeps its own Node (package-mac-release.ts).
 
 echo "==> Electron fuses (7 security locks; Node inspector off unless a Dev build sets GOAT2_DEV_INSPECT=1)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"

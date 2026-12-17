@@ -721,9 +721,10 @@ describe("packagePlatformRelease", () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-win-"));
     try {
       const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "windows", "arm64");
-      // R5-P1-1: Seed a hoisted link-free tree with transitive deps + .bin shim in the bundled Node runtime (no Node helper
-      // ships after forge Step 6B and EH-2; the runtime goes through the same link-free copy).
-      const helperNm = join(serverRuntimeDir, "node", "node_modules");
+      // R5-P1-1: Seed a hoisted link-free tree with transitive deps + .bin shim in herdr-core (no Node helper ships after
+      // forge Step 6B and EH-2, and the desktop app ships no Node runtime; herdr-core goes through the same link-free copy
+      // into both the server zip and the desktop app).
+      const helperNm = join(serverRuntimeDir, "herdr-core", "node_modules");
       await mkdir(join(helperNm, "@bufbuild", "protobuf"), { recursive: true });
       await writeFile(join(helperNm, "@bufbuild", "protobuf", "package.json"), JSON.stringify({ name: "@bufbuild/protobuf", type: "module", main: "index.js" }));
       await writeFile(join(helperNm, "@bufbuild", "protobuf", "index.js"), "export const protoOk = true;\n");
@@ -808,8 +809,10 @@ describe("packagePlatformRelease", () => {
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\cua-driver-uia\.exe"/u);
       assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\bin\\conpty\\conpty\.dll"/u);
       // R5-P1-1: Hoisted helper packages appear as exact Delete/RMDir targets.
-      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\node\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
-      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\node\\node_modules\\@cursor\\sdk\\index\.js"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\herdr-core\\node_modules\\@bufbuild\\protobuf\\index\.js"/u);
+      assert.match(nsiScript, /Delete "\$INSTDIR\\resources\\herdr-core\\node_modules\\@cursor\\sdk\\index\.js"/u);
+      // The desktop app ships no Node runtime (the server zip keeps its own).
+      assert.doesNotMatch(nsiScript, /resources\\node\\/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources\\bin"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR\\resources"/u);
       assert.match(nsiScript, /RMDir "\$INSTDIR"/u);
