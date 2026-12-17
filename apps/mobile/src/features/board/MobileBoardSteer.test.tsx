@@ -10,14 +10,16 @@ const mock = vi.hoisted(() => ({
   members: [] as Array<{ memberId: string; threadKey: string; active: boolean }>,
   post: null as unknown as (input: PostInput) => Promise<PostResult>,
   ids: 0,
+  epoch: "first",
 }));
 const member = (memberId: string, threadKey: string, active = true) => ({ memberId, threadKey, active });
 vi.mock("./useMobileBoard", () => ({
   useMobileBoard: () => ({
+    boardId: "brd_owner",
     state: {
       status: "ready",
       patch: {
-        summary: { goal: { title: "Goal", line: "" }, readOnly: false, tombstoned: false, attentionCount: 0 },
+        summary: { epoch: mock.epoch, goal: { title: "Goal", line: "" }, readOnly: false, tombstoned: false, attentionCount: 0 },
         members: mock.members,
         outcomes: [],
         attention: [],
@@ -159,6 +161,7 @@ function mount() {
 afterEach(() => {
   vi.unstubAllGlobals();
   mock.ids = 0;
+  mock.epoch = "first";
 });
 
 describe("Quick steer drafts", () => {
@@ -203,6 +206,89 @@ describe("Quick steer drafts", () => {
     expect(view.input().value).toBe("only for beta");
     await view.press("Send");
     expect(post.mock.calls[0]![0]).toMatchObject({ text: "only for beta", to: ["m-a"] });
+    view.unmount();
+  });
+
+  it("keeps a departed member's pending post and retry with that member", async () => {
+    mock.members = [member("m-a", "thread-a"), member("m-b", "thread-b")];
+    const answers: Array<(result: PostResult) => void> = [];
+    const post = vi.fn((_input: PostInput) => new Promise<PostResult>((resolve) => answers.push(resolve)));
+    mock.post = post;
+    const view = mount();
+    await view.open();
+    view.type("alpha only");
+    await view.press("Send");
+    mock.members = [member("m-a", "thread-a", false), member("m-b", "thread-b")];
+    view.render();
+    await view.press("Beta");
+    expect(view.input().value).toBe("");
+    await act(async () => answers[0]!({ ok: false, code: "timeout", message: "lost reply" }));
+    expect(view.button("Send")?.disabled).toBe(true);
+    mock.members = [member("m-a", "thread-a"), member("m-b", "thread-b")];
+    view.render();
+    await view.press("Alpha");
+    expect(view.input().value).toBe("alpha only");
+    mock.members = [member("m-b", "thread-b")];
+    view.render();
+    await view.press("Beta");
+    expect(view.input().value).toBe("");
+    mock.members = [member("m-a", "thread-a"), member("m-b", "thread-b")];
+    view.render();
+    await view.press("Alpha");
+    await view.press("Try again");
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    await act(async () => answers[1]!({ ok: true }));
+    view.unmount();
+  });
+
+  it("does not reuse a draft when a replacement board has the same member id", async () => {
+    mock.members = [member("m-a", "thread-a")];
+    const view = mount();
+    await view.open();
+    view.type("old board only");
+    mock.epoch = "replacement";
+    mock.members = [member("m-a", "thread-b")];
+    view.render();
+    expect(view.selected()).toEqual(["Beta"]);
+    expect(view.input().value).toBe("");
+    expect(view.button("Send")?.disabled).toBe(true);
+    view.unmount();
+  });
+
+  it("retires the retry when the user clears and retypes identical text", async () => {
+    mock.members = [member("m-a", "thread-a")];
+    const post = vi.fn(async (_input: PostInput): Promise<PostResult> =>
+      ({ ok: false, code: "timeout", message: "lost reply" }));
+    mock.post = post;
+    const view = mount();
+    await view.open();
+    view.type("go");
+    await view.press("Send");
+    view.type("");
+    expect(view.button("Try again")).toBeUndefined();
+    view.type("go");
+    await view.press("Send");
+    expect(post.mock.calls[1]![0].clientRequestId).not.toBe(post.mock.calls[0]![0].clientRequestId);
+    view.unmount();
+  });
+
+  it.each([true, false])("keeps a retyped draft independent of a late result (ok=%s)", async (ok) => {
+    mock.members = [member("m-a", "thread-a")];
+    const answers: Array<(result: PostResult) => void> = [];
+    const post = vi.fn((_input: PostInput) => new Promise<PostResult>((resolve) => answers.push(resolve)));
+    mock.post = post;
+    const view = mount();
+    await view.open();
+    view.type("again");
+    await view.press("Send");
+    view.type("");
+    view.type("again");
+    await act(async () => answers[0]!(ok ? { ok } : { ok, code: "timeout", message: "lost reply" }));
+    expect(view.input().value).toBe("again");
+    expect(view.button("Try again")).toBeUndefined();
+    await view.press("Send");
+    expect(post.mock.calls[1]![0].clientRequestId).not.toBe(post.mock.calls[0]![0].clientRequestId);
+    await act(async () => answers[1]!({ ok: true }));
     view.unmount();
   });
 

@@ -13,7 +13,8 @@ vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: { atom: () =
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => AsyncResult.success(f.client), subscribe: () => () => {} } }));
 vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1"] : [] }) }));
 vi.mock("../../connection/board-core", () => ({ BOARD_LOCAL_MACHINE: "local", resolveBoardCoreNative: async () => f.native ? {} : null, createBoardCoreSession: () => ({ attach: f.attach, apply: f.apply, drain: f.drain, detach: f.detach, markRead: f.markRead }) }));
-vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+const randomUUID = vi.hoisted(() => vi.fn(() => "uuid"));
+vi.mock("expo-crypto", () => ({ randomUUID }));
 import { useMobileBoard, useMobileBoardPeek, type MobileBoardController } from "./useMobileBoard";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -23,6 +24,7 @@ const patch = { full: true, summary: { highWaterSeq: 1 }, events: [{ eventId: "n
 const summary = { boardId: "brd_owner" };
 
 beforeEach(() => {
+  randomUUID.mockReset();
   f.supported = true; f.native = true; f.events = []; f.actions = [];
   f.attach.mockReset().mockReturnValue({ ok: true, value: patch });
   f.apply.mockReset().mockReturnValue({ ok: true, value: { applied: true } });
@@ -146,6 +148,55 @@ describe("useMobileBoard", () => {
     expect(f.actions.map((item) => (item as { action: string }).action)).toEqual(["join_thread"]);
     result.unmount();
   });
+  it("reuses an implicit post id across lost replies and rotates after success or editing", async () => {
+    let serial = 0;
+    randomUUID.mockImplementation(() => `id-${++serial}`);
+    const ids: string[] = [];
+    let accepted = false;
+    f.client["goat2.boardAction"] = ({ input }: { input: { clientRequestId: string } }) => {
+      ids.push(input.clientRequestId);
+      return accepted ? Effect.succeed({ action: "post" }) : Effect.fail({ reason: "timeout" });
+    };
+    const result = await mount();
+    const post = result.board().post;
+    const message = { kind: "answer", text: "go", to: ["a"], replyTo: "ask" } as const;
+    await post(message);
+    await post({ ...message, to: ["b"] });
+    accepted = true;
+    await post({ ...message });
+    accepted = false;
+    await post(message);
+    await post({ ...message, text: "edited" });
+    await post(message);
+    await post({ ...message, urgent: true });
+    await post({ ...message, replyTo: "other" });
+    await post({ ...message, kind: "instruction" });
+    result.unmount();
+    expect(ids).toEqual(["id-1", "id-2", "id-1", "id-3", "id-4", "id-5", "id-6", "id-7", "id-8"]);
+  });
+
+  it("does not let a late success retire the edited post's retry id", async () => {
+    let serial = 0;
+    randomUUID.mockImplementation(() => `id-${++serial}`);
+    const ids: string[] = [];
+    let accept!: () => void;
+    const first = new Promise<void>(resolve => { accept = resolve; });
+    f.client["goat2.boardAction"] = ({ input }: { input: { clientRequestId: string } }) => {
+      ids.push(input.clientRequestId);
+      return ids.length === 1 ? Effect.promise(async () => { await first; return { action: "post" }; })
+        : Effect.fail({ reason: "timeout" });
+    };
+    const result = await mount();
+    const post = result.board().post;
+    const pending = post({ kind: "answer", text: "first" });
+    await post({ kind: "answer", text: "second" });
+    accept();
+    await pending;
+    await post({ kind: "answer", text: "second" });
+    result.unmount();
+    expect(ids).toEqual(["id-1", "id-2", "id-2"]);
+  });
+
   it("posts with the caller's clientRequestId so a retry repeats the same post", async () => {
     f.client["goat2.boardAction"] = (input: { action: string }) => { f.actions.push(input); return Effect.succeed({ action: input.action }); };
     const result = await mount();
