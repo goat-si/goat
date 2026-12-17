@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::home_lock::HOME_LOCK_WAIT;
 use super::*;
 
 const KEY: &str = "ocx_data_0123456789abcdef0123456789abcdef01234567";
