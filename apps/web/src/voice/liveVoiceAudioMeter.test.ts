@@ -92,7 +92,7 @@ describe("assistant playout: normal, ducked, cut", () => {
 // From a v2 frame to the playout: what is audible follows turns and generations, never captions.
 // ---------------------------------------------------------------------------
 
-const frame = (seq: number, payload: object) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 0, payload });
+const frame = (seq: number, payload: object) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 1, payload });
 const caption = (rev: number, op: string, text: string | undefined, extra: object = {}) => ({
   kind: "caption",
   turnId: "t1",
@@ -106,9 +106,9 @@ const caption = (rev: number, op: string, text: string | undefined, extra: objec
   ...extra,
 });
 function channelWith(effects: LiveV2Effect[]) {
-  let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 0 });
+  let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
   const ch = new LiveV2Channel(
-    { sessionId: "s1", epoch: "e1", scopeRevision: 0 },
+    { sessionId: "s1", epoch: "e1", scopeRevision: 1 },
     { send: () => true, dispatch: (event) => (timeline = reduceLiveTimeline(timeline, event)), getTimeline: () => timeline, now: () => 0, onEffect: (effect) => effects.push(effect) },
   );
   return { ch };
@@ -124,7 +124,7 @@ describe("an interrupt whose caption never named a generation", () => {
     const { ch } = channelWith(effects);
     const audio = { volume: 1 } as HTMLAudioElement;
     const generation = { current: "g0" };
-    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
     const receive = (raw: string) => {
       const accepted = ch.receive(raw);
       for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);
@@ -190,7 +190,7 @@ it("takes the playing generation from a snapshot when the phase that announced i
   const { ch } = channelWith(effects);
   const audio = { volume: 1 } as HTMLAudioElement;
   const generation = { current: "g0" };
-  const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+  const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
   const receive = (raw: string) => {
     const accepted = ch.receive(raw);
     for (const effect of effects.splice(0)) applyLiveV2Effect(effect, deps);

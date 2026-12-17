@@ -10,11 +10,13 @@ import {
   declineLiveVoiceActivity,
   followLiveVoiceThread,
   getLiveVoiceSnapshot,
+  registerLiveVoiceWorkspaceBridge,
   restartLiveVoiceCall,
   sendLiveVoiceTypedInput,
   startLiveVoiceSession,
   stopLiveVoiceSession,
   switchLiveVoiceTarget,
+  triggerLiveVoiceBargeIn,
 } from "./liveVoiceSession.ts";
 import { getLiveTimelineItems } from "./liveVoiceTimeline.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
@@ -41,7 +43,7 @@ const descriptor = {
   playbackFeedback: true,
   observations: ["thread"],
 };
-const frame = (seq: number, payload: object, extra: object = {}) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 0, payload, ...extra });
+const frame = (seq: number, payload: object, extra: object = {}) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 1, payload, ...extra });
 const caption = (rev: number, op: string, text: string | undefined, extra: object = {}) => ({
   kind: "caption",
   turnId: "t1",
@@ -80,14 +82,22 @@ describe("Live v2 negotiation", () => {
     expect(pickLiveV2Transport("auto", null)).toBeNull();
   });
 
-  it("names the target by kind and id, and refuses a start answer for another transport", () => {
+  it("names the target in the host's canonical forms, and refuses a start answer for another transport", () => {
+    // crates/goat2-host-mcp-dispatch/src/live_actions/scope.rs: thread:<id>, bot:<id> (its default session),
+    // bot:<id>:thread:<id> (one of its chat tabs).
     expect(liveV2TargetRef("thread_live", "thr-1", null)).toBe("thread:thr-1");
-    expect(liveV2TargetRef("bot_live", "thr-1", "main")).toBe("bot:main");
+    expect(liveV2TargetRef("bot_live", "bot-session", "main", "bot-session")).toBe("bot:main");
+    expect(liveV2TargetRef("bot_live", null, "main")).toBe("bot:main");
+    expect(liveV2TargetRef("bot_live", "tab-2", "main", "bot-session")).toBe("bot:main:thread:tab-2");
+    // The session thread is not known on this page: the explicit form, which the host also resolves.
+    expect(liveV2TargetRef("bot_live", "tab-2", "main")).toBe("bot:main:thread:tab-2");
     expect(liveV2TargetRef("bot_live", "thr-1", null)).toBeNull();
+    // A remote bot's machine-scoped chat cannot be named on this host's wire: the call stays on v1.
+    expect(liveV2TargetRef("bot_live", "node-7:tab-2", "main", "bot-session")).toBeNull();
     const started = {
       sessionId: "s1",
       epoch: "e1",
-      scopeRevision: 0,
+      scopeRevision: 1,
       acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
       media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16_000 },
       expiresAt: 10,
@@ -102,7 +112,7 @@ describe("Live v2 negotiation", () => {
     const started = {
       sessionId: "s1",
       epoch: "e1",
-      scopeRevision: 0,
+      scopeRevision: 1,
       acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] },
       media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16_000 },
       // The value of the contract's own fixture (crates/goat2-contracts/tests/live_voice_v2.rs): far over u32.
@@ -147,7 +157,7 @@ describe("Live v2 frame codec", () => {
   });
 
   it("refuses to send a control over the host's 32 KiB limit", () => {
-    const control = (text: string): LiveV2ClientFrame => ({ kind: "typed_input", sessionId: "s1", epoch: "e1", scopeRevision: 0, clientEventId: "c1", args: { text } });
+    const control = (text: string): LiveV2ClientFrame => ({ kind: "typed_input", sessionId: "s1", epoch: "e1", scopeRevision: 1, clientEventId: "c1", args: { text } });
     expect(encodeLiveV2ClientFrame(control("짧은 글"))).toContain("typed_input");
     expect(encodeLiveV2ClientFrame(control("가".repeat(12_000)))).toBeNull();
   });
@@ -155,12 +165,12 @@ describe("Live v2 frame codec", () => {
 
 describe("Live v2 channel", () => {
   function channel() {
-    let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 0 });
+    let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
     let now = 0;
     const sent: Array<{ kind: string; args: Record<string, unknown>; scopeRevision: number }> = [];
     const effects: LiveV2Effect[] = [];
     const ch = new LiveV2Channel(
-      { sessionId: "s1", epoch: "e1", scopeRevision: 0 },
+      { sessionId: "s1", epoch: "e1", scopeRevision: 1 },
       {
         send: (text) => {
           sent.push(JSON.parse(text) as (typeof sent)[number]);
@@ -252,11 +262,126 @@ describe("Live v2 channel", () => {
     expect(c.ch.control("interrupt", { outputGeneration: "g1" })).toBe(true);
     const ids = c.sent.map((f) => (f as unknown as { clientEventId: string }).clientEventId);
     expect(new Set(ids).size).toBe(2);
-    expect(c.sent[0]).toMatchObject({ kind: "decide", sessionId: "s1", epoch: "e1", scopeRevision: 0, args: { requestId: "req-1", approve: false } });
+    expect(c.sent[0]).toMatchObject({ kind: "decide", sessionId: "s1", epoch: "e1", scopeRevision: 1, args: { requestId: "req-1", approve: false } });
     expect(c.ch.control("typed_input", { text: "가".repeat(12_000) })).toBe(false);
   });
 });
 
+
+describe("Live v2 scope change (select_scope)", () => {
+  type Sent = { kind: string; scopeRevision: number; args: Record<string, unknown> };
+  function moving(workScopes: string[] = ["thread"]) {
+    let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
+    const sent: Sent[] = [];
+    const effects: LiveV2Effect[] = [];
+    const ch = new LiveV2Channel(
+      {
+        sessionId: "s1",
+        epoch: "e1",
+        scopeRevision: 1,
+        targetRef: "thread:a",
+        acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: workScopes as never, playbackFeedback: false, observations: ["thread"] },
+      },
+      {
+        send: (text) => (sent.push(JSON.parse(text) as Sent), true),
+        dispatch: (event) => (timeline = reduceLiveTimeline(timeline, event)),
+        getTimeline: () => timeline,
+        now: () => 0,
+        onEffect: (effect) => effects.push(effect),
+      },
+    );
+    return { ch, sent, effects };
+  }
+  /** The host's answer to a completed move: a snapshot stamped with the new revision (events.rs change_scope). */
+  const acknowledged = (seq: number, revision: number) =>
+    frame(seq, { kind: "snapshot", throughSeq: seq, activeSegments: [], recentFinals: [], generations: [], jobs: [], notices: [] }, { scopeRevision: revision });
+
+  it("holds every control until the host acknowledges the new revision, then sends it stamped with that revision", () => {
+    const c = moving();
+    expect(c.ch.selectScope("thread:b")).toBe(true);
+    expect(c.sent).toEqual([expect.objectContaining({ kind: "select_scope", scopeRevision: 1, args: { targetRef: "thread:b" } })]);
+    expect(c.ch.target).toBe("thread:b");
+    expect(c.ch.control("typed_input", { text: "그 스레드도 봐줘" })).toBe(true);
+    expect(c.ch.control("interrupt", { outputGeneration: "g1" })).toBe(true);
+    // An approval of the old scope and a proposal for the old target would be refused at the new revision.
+    expect(c.ch.control("decide", { requestId: "req-old", approve: false })).toBe(true);
+    const lost = vi.fn();
+    const kept = vi.fn();
+    expect(c.ch.deliver("provider_event", { type: "tool_proposal", callId: "c-old", targetRef: "thread:a", goal: "old" }, lost)).toBe("held");
+    expect(c.ch.deliver("provider_event", { type: "tool_proposal", callId: "c-new", targetRef: "thread:b", goal: "new" }, kept)).toBe("held");
+    // A frame of the old revision does not end the wait: the host may still be resolving the new target.
+    expect(c.ch.receive(frame(1, caption(1, "append", "still the old scope ")))).toBe(true);
+    expect(c.sent).toHaveLength(1);
+    expect(lost).not.toHaveBeenCalled();
+
+    expect(c.ch.receive(acknowledged(2, 2))).toBe(true);
+    expect(c.ch.switching).toBe(false);
+    expect(c.sent.slice(1).map((f) => [f.kind, f.scopeRevision])).toEqual([
+      ["typed_input", 2],
+      ["interrupt", 2],
+      ["provider_event", 2],
+    ]);
+    expect(c.sent.at(-1)?.args).toMatchObject({ callId: "c-new", targetRef: "thread:b" });
+    expect(lost).toHaveBeenCalledWith(false);
+    expect(kept).toHaveBeenCalledWith(true);
+    // From now on controls go out at once, with the new revision.
+    c.ch.control("typed_input", { text: "고마워" });
+    expect(c.sent.at(-1)).toMatchObject({ kind: "typed_input", scopeRevision: 2 });
+  });
+
+  it("sends a second move only after the first is acknowledged, never two at once", () => {
+    const c = moving();
+    c.ch.selectScope("thread:b");
+    c.ch.selectScope("thread:c");
+    expect(c.sent.filter((f) => f.kind === "select_scope")).toHaveLength(1);
+    expect(c.ch.target).toBe("thread:c");
+    c.ch.control("typed_input", { text: "for c" });
+    c.ch.receive(acknowledged(1, 2));
+    expect(c.sent.map((f) => [f.kind, f.scopeRevision, f.args["targetRef"]])).toEqual([
+      ["select_scope", 1, "thread:b"],
+      ["select_scope", 2, "thread:c"],
+    ]);
+    expect(c.ch.switching).toBe(true);
+    c.ch.receive(acknowledged(2, 3));
+    expect(c.sent.at(-1)).toMatchObject({ kind: "typed_input", scopeRevision: 3, args: { text: "for c" } });
+  });
+
+  it("reports a refused move once, drops what was held, and raises no notice of its own", () => {
+    const c = moving();
+    c.ch.selectScope("thread:b");
+    const held = vi.fn();
+    expect(c.ch.deliver("typed_input", { text: "held" }, held)).toBe("held");
+    expect(c.ch.receive(frame(1, { kind: "error", code: "not_allowed", recoverable: true }))).toBe(true);
+    expect(c.effects).toEqual([{ kind: "scope_refused" }]);
+    expect(held).toHaveBeenCalledWith(false);
+    expect(c.ch.switching).toBe(false);
+    expect(c.ch.target).toBe("thread:a");
+    expect(c.sent.map((f) => f.kind)).toEqual(["select_scope"]);
+  });
+
+  it("drops what was held when the session ends during a move", () => {
+    const c = moving();
+    c.ch.selectScope("thread:b");
+    const held = vi.fn();
+    c.ch.deliver("typed_input", { text: "held" }, held);
+    c.ch.receive(frame(1, { kind: "closed", code: "revoked", recoverable: false }));
+    expect(held).toHaveBeenCalledWith(false);
+    expect(c.ch.switching).toBe(false);
+    expect(c.sent.map((f) => f.kind)).toEqual(["select_scope"]);
+  });
+
+  it("proposes work only for the bound target of a session that may propose there", () => {
+    const owner = moving();
+    expect(owner.ch.canPropose("thread:a")).toBe(true);
+    expect(owner.ch.canPropose("thread:b")).toBe(false);
+    owner.ch.selectScope("thread:b");
+    expect(owner.ch.canPropose("thread:b")).toBe(true);
+    expect(owner.ch.canPropose("thread:a")).toBe(false);
+    // A paired phone or a peer scope: reads only (live_actions/mod.rs capabilities).
+    expect(moving([]).ch.canPropose("thread:a")).toBe(false);
+    expect(moving(["thread"]).ch.canPropose("bot:main")).toBe(false);
+  });
+});
 
 describe("Live v2 review regressions", () => {
   it("refuses frames the host's decoder would refuse: unknown fields, counters over u32, textless appends, user interrupts, UTF-8 size", () => {
@@ -286,10 +411,10 @@ describe("Live v2 review regressions", () => {
   });
 
   function channelWith(effects: LiveV2Effect[]) {
-    let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 0 });
+    let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
     const sent: string[] = [];
     const ch = new LiveV2Channel(
-      { sessionId: "s1", epoch: "e1", scopeRevision: 0 },
+      { sessionId: "s1", epoch: "e1", scopeRevision: 1 },
       { send: (text) => (sent.push(text), true), dispatch: (event) => (timeline = reduceLiveTimeline(timeline, event)), getTimeline: () => timeline, now: () => 0, onEffect: (effect) => effects.push(effect) },
     );
     return { ch, sent };
@@ -309,11 +434,11 @@ describe("Live v2 review regressions", () => {
     const sent: string[] = [];
     const channelOf = (playbackFeedback: boolean) =>
       new LiveV2Channel(
-        { sessionId: "s1", epoch: "e1", scopeRevision: 0, acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: [], playbackFeedback, observations: [] } },
+        { sessionId: "s1", epoch: "e1", scopeRevision: 1, acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: [], playbackFeedback, observations: [] } },
         { send: (text) => (sent.push(text), true), dispatch: (event) => reduceLiveTimeline(createLiveTimeline(), event), getTimeline: () => createLiveTimeline(), now: () => 0, onEffect: () => {} },
       );
     let active = channelOf(false);
-    const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => null, pcm: () => pcm as never, channel: () => active, generation: { current: "g1" }, onIdle: () => {}, onTerminal: () => {} };
+    const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => null, pcm: () => pcm as never, channel: () => active, generation: { current: "g1" }, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
     for (const effect of effects) applyLiveV2Effect(effect, deps);
     // The person is told what the host refused; a control that merely no longer applied raises nothing.
     expect(patches).toEqual([{ noticeCause: "not_allowed" }, { noticeCause: "scope_changed" }]);
@@ -361,7 +486,7 @@ describe("Live v2 review regressions", () => {
     const { ch } = channelWith(effects);
     const audio = { volume: 1 } as HTMLAudioElement;
     const generation = { current: "g0" };
-    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {} };
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
     const play = (from: number) => {
       for (const effect of effects.splice(from)) applyLiveV2Effect(effect, deps);
     };
@@ -393,7 +518,7 @@ describe("Live v2 review regressions", () => {
   it("leaves the playout alone for a cut that names neither a generation nor the reply that is playing", () => {
     livePlayout.reset({ clearSpeakerMute: true });
     const audio = { volume: 1 } as HTMLAudioElement;
-    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {} };
+    const deps = { patch: () => {}, audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
     applyLiveV2Effect({ kind: "playing", generation: "g2" }, deps);
     applyLiveV2Effect({ kind: "cut", generation: undefined, current: false }, deps);
     expect(audio.volume).toBe(1);
@@ -407,7 +532,7 @@ describe("Live v2 review regressions", () => {
     livePlayout.reset({ clearSpeakerMute: true });
     const audio = { volume: 1 } as HTMLAudioElement;
     const patches: Array<Record<string, unknown>> = [];
-    const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {} };
+    const deps = { patch: (patch: Record<string, unknown>) => patches.push(patch), audio: () => audio, pcm: () => null, channel: () => null, generation: { current: "g2" }, onIdle: () => {}, onTerminal: () => {}, onScopeRefused: () => {} };
     applyLiveV2Effect({ kind: "playing", generation: "g2" }, deps);
     applyLiveV2Effect({ kind: "cut", generation: "g1", current: false }, deps);
     expect(audio.volume).toBe(1);
@@ -482,9 +607,9 @@ describe("Live v2 review regressions", () => {
 
     // An event that fits the smallest envelope but not this session's is dropped at the flush, and the
     // events behind it still go out, in order.
-    const envelope = (delta: string) => JSON.stringify({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: { type: "delta", itemId: "edge", role: "assistant", delta } }).length;
+    const envelope = (delta: string) => JSON.stringify({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 1, clientEventId: "c", args: { type: "delta", itemId: "edge", role: "assistant", delta } }).length;
     const edge = { type: "delta" as const, itemId: "edge", role: "assistant" as const, delta: "x".repeat(32 * 1024 - envelope("")) };
-    expect(encodeLiveV2ClientFrame({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 0, clientEventId: "c", args: edge })).not.toBeNull();
+    expect(encodeLiveV2ClientFrame({ kind: "provider_event", sessionId: "s", epoch: "e", scopeRevision: 1, clientEventId: "c", args: edge })).not.toBeNull();
     expect(early.send(null, { type: "speech_start", itemId: "a" })).toBe(true);
     expect(early.send(null, edge, (delivered) => settled.push(delivered))).toBe(true);
     expect(early.send(null, { type: "speech_end", itemId: "a" })).toBe(true);
@@ -538,9 +663,8 @@ const startedResponse = (sessionId: string, transport: string) => ({
 
 describe("live voice start negotiation (v2 host, v1 host, no usable host)", () => {
   beforeEach(() => {
+    // The v2 wire is on by default: nothing in storage, as in a fresh browser.
     localStorage.clear();
-    // The rollout switch of the v2 wire is off by default; these tests are about a browser that has it on.
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
     resetLiveVoiceCapabilitiesForTest();
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
     FakeSocket.instances = [];
@@ -553,16 +677,22 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     localStorage.clear();
   });
 
-  const liveV2 = { transports: ["local_stt"], providers: ["local"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] };
-  const started = { sessionId: "v2-1", epoch: "e1", scopeRevision: 0, acceptedFeatures: { canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: [] }, media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 }, expiresAt: 1 };
-  const hostFrame = (seq: number, payload: object, extra: object = {}) => ({ v: 2, sessionId: "v2-1", epoch: "e1", seq, scopeRevision: 0, payload, ...extra });
+  // What the landed host sends (crates/goat2-host-speech/src/speech/realtime/{http,v2}.rs at c4cd423907): discovery is
+  // media only (every feature off), a start answers at scope revision 1, and the local owner's thread scope gets work
+  // and thread reads, with typing only on the Codex and Gemini routes and no playback feedback from this bridge.
+  const liveV2 = { transports: ["local_stt"], providers: ["local"], canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] };
+  const ownerFeatures = (canType: boolean) => ({ canType, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: false, observations: ["thread"] });
+  const started = { sessionId: "v2-1", epoch: "e1", scopeRevision: 1, acceptedFeatures: ownerFeatures(false), media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 }, expiresAt: 1_800_000_000_000 };
+  const geminiStarted = { ...started, acceptedFeatures: ownerFeatures(true), media: { kind: "gemini_pcm", format: "pcm16", sampleRateHz: 24_000 } };
+  const hostFrame = (seq: number, payload: object, extra: object = {}) => ({ v: 2, sessionId: "v2-1", epoch: "e1", seq, scopeRevision: 1, payload, ...extra });
 
   it("negotiates v2 from the host's v2 capabilities route, binds the transcript to the session and sends typed input as a control", async () => {
-    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    // Typing is a Gemini (or Codex) feature on the landed host: this call runs on Gemini.
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "gemini_live" });
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
-      if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+      if (url.endsWith("/api/speech/live/v2/capabilities")) return json({ ...liveV2, transports: ["gemini_pcm", "local_stt"], providers: ["gemini", "local"] });
       if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
-      if (url.endsWith("/api/speech/live/v2/sessions")) return json(started, 201);
+      if (url.endsWith("/api/speech/live/v2/sessions")) return json(geminiStarted, 201);
       if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
       return json({ ok: true });
     });
@@ -571,7 +701,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     const posts = fetchMock.mock.calls.map(([url, init]) => ({ url: String(url), body: init?.body }));
     expect(posts.some((post) => post.url.endsWith("/api/speech/live/sessions"))).toBe(false);
     const startBody = JSON.parse(String(posts.find((post) => post.url.endsWith("/api/speech/live/v2/sessions"))?.body)) as Record<string, unknown>;
-    expect(startBody).toMatchObject({ targetRef: "thread:thr-1", media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 } });
+    expect(startBody).toMatchObject({ targetRef: "thread:thr-1", media: { kind: "gemini_pcm", format: "pcm16", sampleRateHz: 16000 } });
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, sessionId: "v2-1", canType: true, state: "listening" });
     const socket = FakeSocket.instances[0]!;
     expect(socket.url).toContain("/ws/speech/live/v2/v2-1");
@@ -607,7 +737,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions/"))).toBe(false);
   });
 
-  it("goes back to the v1 wire as soon as the rollout switch is turned off, whatever was loaded before", async () => {
+  it("goes back to the v1 wire as soon as the kill switch is set, whatever was loaded before", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const starts: string[] = [];
     const fetchMock = vi.fn(async (url: string) => {
@@ -625,29 +755,30 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
       return json({ ok: true });
     });
     vi.stubGlobal("fetch", fetchMock);
-    // With the switch on the descriptor is loaded and a call runs on v2.
+    // By default the descriptor is loaded and a call runs on v2.
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
-    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, canType: true });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, canType: false });
     const v2Socket = FakeSocket.instances.at(-1)!;
-    // The switch is turned off without a reload, in the middle of that call: nothing more travels on the v2
+    v2Socket.emit(hostFrame(1, { kind: "work", jobId: "job-1", revision: 1, state: "needs_confirmation", targetRef: "thread:thr-1", title: "Send to release checklist", links: [], requestId: "req-1", actions: ["approve", "decline"] }));
+    // The kill switch is set without a reload, in the middle of that call: nothing more travels on the v2
     // wire, in either direction, and the call ends with a cause instead of going on half alive.
-    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
     const sentBefore = v2Socket.sent.length;
-    expect(sendLiveVoiceTypedInput("이건 보내지면 안 돼")).toBe(false);
+    declineLiveVoiceActivity("job-1", 1);
     expect(v2Socket.sent).toHaveLength(sentBefore);
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
-    v2Socket.emit(hostFrame(1, { kind: "caption", turnId: "t1", role: "user", segmentId: "s1", utteranceId: "u1", rev: 1, op: "final", text: "late" }));
-    expect(getLiveTimelineItems()).toEqual([]);
+    v2Socket.emit(hostFrame(2, { kind: "caption", turnId: "t1", role: "user", segmentId: "s1", utteranceId: "u1", rev: 1, op: "final", text: "late" }));
+    expect(getLiveTimelineItems().some((item) => item.kind === "utterance")).toBe(false);
     // The loaded descriptor is still in the store; the next call does not use it.
     await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, sessionId: "v1-1", v2Transport: null });
     expect(starts).toEqual(["v2", "v1"]);
     expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toBeNull();
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
     expect(liveV2DescriptorOf(getLiveVoiceCapabilitiesSnapshot())).toEqual(liveV2);
   });
 
-  it("posts no v2 start when the switch is turned off while the call is still being set up", async () => {
+  it("posts no v2 start when the kill switch is set while the call is still being set up", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
     let openMicrophone: () => void = () => {};
     const track = { stop: vi.fn(), enabled: true };
@@ -680,7 +811,7 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
       const starting = startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
       for (let i = 0; i < 3; i += 1) await flushPromises();
       expect(getLiveVoiceSnapshot()).toMatchObject({ state: "connecting", protocol: 2 });
-      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
       openMicrophone();
       await starting;
       expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/speech/live/v2/sessions"))).toBe(false);
@@ -691,8 +822,8 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     }
   });
 
-  it("stays on the v1 wire while the rollout switch is off, without asking the host's v2 route", async () => {
-    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+  it("stays on the v1 wire while the kill switch is set, without asking the host's v2 route", async () => {
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const fetchMock = vi.fn(async (url: string) => {
       if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
@@ -831,6 +962,108 @@ describe("live voice start negotiation (v2 host, v1 host, no usable host)", () =
     expect(first.controls().at(-1)).toMatchObject({ kind: "stop" });
     expect(starts).toEqual(["thread:thr-1", "thread:thr-2"]);
     expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", activeThreadId: "thr-2", errorCause: null });
+  });
+
+  /** A v2 thread call on the on-device route, with the host's answers recorded. */
+  async function startMovableCall() {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const starts: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+        if (url.endsWith("/api/speech/live/v2/sessions")) {
+          starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
+          return json({ ...started, sessionId: "v2-" + starts.length }, 201);
+        }
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening", targetMode: "follow" });
+    return { starts, socket: FakeSocket.instances.at(-1)! };
+  }
+  const kinds = (socket: FakeSocket) => socket.controls().map((control) => (control as unknown as { kind: string; scopeRevision: number }).kind);
+
+  it("moves a running call with select_scope and sends what the person did meanwhile only at the host's new revision", async () => {
+    const { starts, socket } = await startMovableCall();
+    socket.emit(hostFrame(1, { kind: "phase", turnId: "t1", outputGeneration: "g1", input: "listening", output: "playing" }));
+    expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    expect(socket.controls().at(-1)).toMatchObject({ kind: "select_scope", scopeRevision: 1, args: { targetRef: "thread:thr-2" } });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ activeThreadId: "thr-2", sessionId: "v2-1" });
+    // Stop speaking while the host resolves the new thread: before the fix this interrupt went out at revision 1
+    // and the host, once moved, refused it with scope_changed.
+    await triggerLiveVoiceBargeIn();
+    expect(kinds(socket)).toEqual(["select_scope"]);
+    socket.emit(hostFrame(2, { kind: "snapshot", throughSeq: 2, activeSegments: [], recentFinals: [], generations: [], jobs: [], notices: [] }, { scopeRevision: 2 }));
+    expect(socket.controls().at(-1)).toMatchObject({ kind: "interrupt", scopeRevision: 2, args: { outputGeneration: "g1" } });
+    expect(getLiveVoiceSnapshot()).toMatchObject({ noticeCause: null, sessionId: "v2-1", activeThreadId: "thr-2" });
+    expect(starts).toEqual(["thread:thr-1"]);
+  });
+
+  it("starts a new session on the opened thread when the host refuses the move or never answers it", async () => {
+    const { starts, socket } = await startMovableCall();
+    expect(followLiveVoiceThread("thr-2", "Thread two")).toBe(true);
+    socket.emit(hostFrame(1, { kind: "error", code: "not_allowed", recoverable: true }));
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    expect(starts).toEqual(["thread:thr-1", "thread:thr-2"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", sessionId: "v2-2", activeThreadId: "thr-2", noticeCause: null, targetMode: "follow" });
+
+    // No answer at all: after the host's own resolve bound the call moves by restarting.
+    const second = FakeSocket.instances.at(-1)!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(followLiveVoiceThread("thr-3", "Thread three")).toBe(true);
+      expect(second.controls().at(-1)).toMatchObject({ kind: "select_scope", args: { targetRef: "thread:thr-3" } });
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(starts).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1_500);
+    } finally {
+      vi.useRealTimers();
+    }
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    expect(starts).toEqual(["thread:thr-1", "thread:thr-2", "thread:thr-3"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "listening", activeThreadId: "thr-3" });
+  });
+
+  it("starts Bot Live on the bot's canonical target: the bot for its default chat, the tab for another chat", async () => {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const starts: string[] = [];
+    const unregister = registerLiveVoiceWorkspaceBridge({
+      getContextSource: (input) => ({
+        mode: input.mode,
+        activeThreadId: input.threadId,
+        activeBotId: input.botId,
+        activeBotName: null,
+        client: { getSnapshot: () => ({ state: { cards: {}, threads: {}, bots: { main: { botId: "main", sessionThreadId: "bot-session" } } } }) } as never,
+      }),
+      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true as const })),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+        if (url.endsWith("/api/speech/live/v2/sessions")) {
+          starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
+          return json({ ...started, acceptedFeatures: { ...started.acceptedFeatures, workScopes: ["bot"] } }, 201);
+        }
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    try {
+      await startLiveVoiceSession({ scopeKey: "bot-session", mode: "bot_live", threadId: "bot-session", botId: "main", botName: "GOAT" });
+      expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening" });
+      await startLiveVoiceSession({ scopeKey: "tab-2", mode: "bot_live", threadId: "tab-2", botId: "main", botName: "GOAT" });
+      // The target menu's "bot" entry names no chat: the bot's default one.
+      await startLiveVoiceSession({ scopeKey: "bot:main", mode: "bot_live", botId: "main", botName: "GOAT" });
+      expect(starts).toEqual(["bot:main", "bot:main:thread:tab-2", "bot:main"]);
+    } finally {
+      unregister();
+    }
   });
 
   it("releases a session the host created for a start that was superseded, through its socket", async () => {

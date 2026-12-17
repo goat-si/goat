@@ -380,8 +380,7 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     expect(asked.length).toBeLessThanOrEqual(3);
   });
 
-  it("asks a busy v2 host nothing more once the rollout switch is turned off", async () => {
-    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+  it("asks a busy v2 host nothing more once the kill switch is set", async () => {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
     const liveV2 = { transports: ["local_stt"], providers: ["local"], canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] };
     const started = { sessionId: "v2-1", epoch: "1", scopeRevision: 1, acceptedFeatures: { canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] }, media: { kind: "local_stt", format: "pcm16", sampleRateHz: 16000 }, expiresAt: 1_800_000_000_000 };
@@ -407,8 +406,8 @@ describe("one microphone lock on the host (v1 wire, the default)", () => {
     await vi.advanceTimersByTimeAsync(700);
     const askedBefore = v2Posts;
     expect(askedBefore).toBeGreaterThanOrEqual(2);
-    // The switch is turned off while the start waits to ask again.
-    localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    // The kill switch is set while the start waits to ask again.
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
     busy = false;
     await vi.advanceTimersByTimeAsync(5_000);
     await switching;

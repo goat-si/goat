@@ -178,14 +178,37 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   // The screen must not name a target the host is not bound to: a session that is still connecting (its start
   // names the old thread), a v2 host that cannot be told, and Gemini (the host ends it on a move) all restart.
   const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
-  const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.control("select_scope", { targetRef })));
+  // On v2 the channel holds every control until the host acknowledges the new scope revision.
+  const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
     return true;
   }
+  if (activeV2?.switching) watchScopeSwitch(activeV2);
   patchLiveVoiceSnapshot({ activeThreadId: threadId, contextLabel: label ?? snap.contextLabel });
   addLiveMarker("target_changed", label ?? undefined);
   return true;
+}
+
+/** The host answers a move within its own 10 s resolve bound (v2.rs RPC_TIMEOUT); this one waits a little longer. */
+const SCOPE_SWITCH_TIMEOUT_MS = 12_000;
+let scopeSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+
+function watchScopeSwitch(channel: LiveV2Channel): void {
+  if (scopeSwitchTimer !== null) clearTimeout(scopeSwitchTimer);
+  scopeSwitchTimer = setTimeout(() => {
+    scopeSwitchTimer = null;
+    if (activeV2 !== channel || !channel.switching) return;
+    channel.abandonScopeSwitch();
+    restartOnScreenTarget();
+  }, SCOPE_SWITCH_TIMEOUT_MS);
+}
+
+/** The host is not bound to the target the screen names: a new session starts on it, and the transcript stays. */
+function restartOnScreenTarget(): void {
+  const snap = getLiveVoiceSnapshot();
+  const input = liveVoiceInputOf(snap);
+  if (input && isLiveVoiceSessionActive(snap)) void switchLiveVoiceTarget(input);
 }
 
 function applyMicMute(): void {
@@ -227,7 +250,8 @@ function removeLifecycleListeners(): void {
 function detachSessionMedia(): void {
   if (reconnectTimer !== null) clearTimeout(reconnectTimer);
   if (retryTimer !== null) clearTimeout(retryTimer);
-  reconnectTimer = retryTimer = null;
+  if (scopeSwitchTimer !== null) clearTimeout(scopeSwitchTimer);
+  reconnectTimer = retryTimer = scopeSwitchTimer = null;
   providerQueue.clear();
   stopMediaStream(activeMicStream);
   activeMicStream = null;
@@ -537,6 +561,7 @@ function handleV2Effect(effect: LiveV2Effect): void {
       if (closed && status.code === "user_end") void endLiveVoiceCall();
       else failLiveVoiceCall(causeFromV2Status(status), null, status.retryAfterMs);
     },
+    onScopeRefused: restartOnScreenTarget,
   });
 }
 
@@ -602,13 +627,27 @@ function wireByok(gen: number, channel: RTCDataChannel, mode: LiveVoiceMode, ini
     ...(v2
       ? {
           forward: (event, settled) => providerQueue.send(activeV2, event, settled),
-          targetRefFor: (threadId: string) => {
-            const snap = getLiveVoiceSnapshot();
-            return snap.mode === "thread_live" && snap.activeThreadId === threadId ? liveV2TargetRef("thread_live", threadId, null) : null;
-          },
+          targetRefFor: v2ProposalTarget,
         }
       : {}),
   });
+}
+
+/**
+ * The target a v2 write proposal for this thread names, or null when the host would refuse it: the host takes a
+ * proposal only for the target the session is bound to (Thread Live: the bound thread; Bot Live: the bot's own
+ * chat, never another thread) and only when the session may propose work there.
+ */
+function v2ProposalTarget(threadId: string): string | null {
+  const snap = getLiveVoiceSnapshot();
+  const input = liveVoiceInputOf(snap);
+  if (!input) return null;
+  const bound = snap.mode === "bot_live" ? (snap.activeThreadId ?? botSessionThreadOf(snap.activeBotId)) : snap.activeThreadId;
+  if (bound !== threadId) return null;
+  const targetRef = v2TargetOf(input);
+  if (targetRef === null) return null;
+  // Until the host's socket is open the session's features are not on this page yet; the host decides then.
+  return activeV2 === null || activeV2.canPropose(targetRef) ? targetRef : null;
 }
 
 async function openWebRtc(gen: number): Promise<string | undefined> {
@@ -726,8 +765,11 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
     locale: voiceLocale(readVoicePreferences()),
     openWebRtc: () => openWebRtc(gen),
     wireProviderChannel: () => {
+      // On v2 the host seeds the bound thread's sanitized history into the provider session itself
+      // (realtime/v2/startup.rs, byok.rs sideband): this page adds only its workspace header (the first item),
+      // never the turns again, or the model would hear every turn twice.
       const source = resolveLiveVoiceContextSource({ mode: input.mode, threadId: input.threadId ?? null, botId: input.botId ?? null, botName: input.botName ?? null });
-      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, source ? buildLiveVoiceInitialItems(source) : [], true);
+      if (activeDataChannel) wireByok(gen, activeDataChannel, input.mode, source ? buildLiveVoiceInitialItems(source).slice(0, 1) : [], true);
     },
     applyAnswer: async (sdp) => {
       await activePeer?.setRemoteDescription({ type: "answer", sdp });
@@ -758,7 +800,18 @@ function connectV2(gen: number, base: string, input: StartLiveVoiceInput, transp
   });
 }
 
-const v2TargetOf = (input: StartLiveVoiceInput) => liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, input.botId ?? input.scopeKey);
+/** The default session thread of a bot on this host, when the workspace has its profile. */
+function botSessionThreadOf(botId: string | null | undefined): string | null {
+  if (!botId) return null;
+  const source = resolveLiveVoiceContextSource({ mode: "bot_live", threadId: null, botId, botName: null });
+  return source?.client.getSnapshot().state.bots[botId]?.sessionThreadId ?? null;
+}
+
+/** A Bot Live call names its bot and, for a chat tab, that tab; a Thread Live call names its thread. */
+const v2TargetOf = (input: StartLiveVoiceInput) =>
+  input.mode === "bot_live"
+    ? liveV2TargetRef("bot_live", input.threadId ?? null, input.botId ?? null, botSessionThreadOf(input.botId))
+    : liveV2TargetRef(input.mode, input.threadId ?? input.scopeKey, null);
 
 /** Connects one session of the call. The snapshot already says what the person sees (connecting, reconnecting, switching). */
 async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect" | "switch"): Promise<void> {

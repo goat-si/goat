@@ -159,6 +159,14 @@ function str(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+/**
+ * On the v2 wire the host takes a proposal only for the target the call is bound to (v2.rs Request::check): in
+ * Bot Live that is the bot's own chat. The model is told so, and why a refused proposal was refused.
+ */
+const V2_BOT_LIVE_NOTE =
+  " In this call delegate_to_thread can only send to this bot's own chat; to get another thread worked on, ask the bot there and it will delegate.";
+const V2_UNBOUND_DETAIL = "This call can send only to the thread it is bound to, and only when it is allowed to send there.";
+
 export function wireByokDataChannel(
   dataChannel: RTCDataChannel,
   mode: LiveVoiceMode,
@@ -189,7 +197,7 @@ export function wireByokDataChannel(
         type: "session.update",
         session: {
           type: "realtime",
-          instructions: buildByokSessionInstructions(source),
+          instructions: buildByokSessionInstructions(source) + (callbacks.forward && mode === "bot_live" ? V2_BOT_LIVE_NOTE : ""),
           tools: liveVoiceByokTools(mode),
           tool_choice: "auto",
         },
@@ -263,7 +271,7 @@ export function wireByokDataChannel(
         // other one is answered here instead of being sent to be refused.
         const targetRef = callbacks.targetRefFor(outcome.pending.threadId);
         if (targetRef === null) {
-          sendByokToolOutput(dataChannel, callId, JSON.stringify({ ok: false, error: "not_available_in_this_call" }));
+          sendByokToolOutput(dataChannel, callId, JSON.stringify({ ok: false, error: "not_available_in_this_call", detail: V2_UNBOUND_DETAIL }));
           return;
         }
         // v2: the host owns approval; nothing is sent here. The model hears "waiting for approval" only once the

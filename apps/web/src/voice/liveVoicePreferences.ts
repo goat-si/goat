@@ -34,19 +34,19 @@ export const LIVE_VOICE_PREFERENCES_STORAGE_KEY = "goat2:live-voice-preferences:
 export const LIVE_VOICE_PREFERENCES_CHANGED_EVENT = "goat2:live-voice-preferences-changed";
 
 /**
- * The rollout switch of the Live v2 wire on web, off by default. The v2 channel is complete against the
- * contract and its tests, but the web client has not made a real call against a v2 host yet, and a review of
- * the landed host's source found gaps that only matter on that wire (docs/design/devlog/2026-12-17-live-web.md,
- * "Before the v2 switch flips"). Until then every call runs on the v1 wire, which every host serves. Setting
- * this key to "1" lets this browser negotiate v2 with a host that offers it.
+ * The kill switch of the Live v2 wire on web. v2 is on by default: a call negotiates it with a host that
+ * advertises it (GET /api/speech/live/v2/capabilities) and stays on the v1 wire with a host that does not.
+ * Setting this key to "0" turns v2 off for this browser at once, a call in progress included
+ * (docs/design/devlog/2026-12-17-live-web-v2-activation.md).
  */
 export const LIVE_V2_SWITCH_STORAGE_KEY = "goat2:live-v2";
 
 export function isLiveV2Enabled(): boolean {
   try {
-    return typeof localStorage !== "undefined" && localStorage.getItem(LIVE_V2_SWITCH_STORAGE_KEY) === "1";
+    return typeof localStorage === "undefined" || localStorage.getItem(LIVE_V2_SWITCH_STORAGE_KEY) !== "0";
   } catch {
-    return false;
+    // Storage blocked: nobody can have set the kill switch, so the default holds.
+    return true;
   }
 }
 

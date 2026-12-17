@@ -410,8 +410,6 @@ it("Settings lists Gemini Live only on a host whose v2 descriptor offers it", as
   await page.viewport(900, 1400);
   setWebLocaleForTest("en");
   (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
-  // The v2 wire is behind its rollout switch; this is a browser that has it on.
-  localStorage.setItem("goat2:live-v2", "1");
   const liveV2 = { transports: ["gemini_pcm", "local_stt"], providers: ["gemini", "local"], canType: true, canSaveSummary: false, workScopes: ["thread"], playbackFeedback: true, observations: [] };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
