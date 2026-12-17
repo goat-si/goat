@@ -1540,6 +1540,65 @@ async fn emit_private(
 }
 
 #[tokio::test]
+async fn owner_privacy_frame_wipes_pixels_but_only_permission_loss_revokes_control() {
+    use crate::cua::live_control::{AdmittedDesktopTarget, DesktopLiveControl};
+    use goat2_host_screen::screen::live_control::ControlAlive;
+    use std::sync::atomic::AtomicBool;
+
+    let signal = LiveStateSignal::new();
+    let provider = Arc::new(MockProvider {
+        snap: Mutex::new(open_snapshot()),
+        signal: signal.clone(),
+    });
+    let source = MockSource::new();
+    let target = sample_target();
+    let control = DesktopLiveControl::for_frame_test(
+        signal.clone(),
+        AdmittedDesktopTarget {
+            pid: target.pid,
+            window_id: target.window_id,
+            app_key: app_key(&target.app_id),
+            driver_app_id: target.app_id,
+            window_bounds: None,
+        },
+    );
+    let hub = LiveFramesHub::with_control(provider, source.clone(), Some(control.clone()));
+    let tid = target.thread_id;
+    let revoked = Arc::new(Notify::new());
+    let notice = revoked.clone();
+    hub.take_control(
+        77,
+        ControlAlive::from(Arc::new(AtomicBool::new(true))),
+        &tid,
+        Arc::new(move |_| notice.notify_one()),
+    )
+    .await
+    .unwrap();
+    let mut sub = hub.subscribe(sample_watch(None, None));
+    let (frames_id, targets) = source.wait_calls(1).await;
+    emit_private(&source, &signal, frames_id, &targets[0]).await;
+    let (event, _, wipe) = sub.next_stamped().await.unwrap();
+    assert!(wipe);
+    assert_eq!(
+        event,
+        PreviewFrameEvent::Unavailable {
+            reason: PreviewFrameNoPicture::Private
+        }
+    );
+    assert!(control.state().has_thread_lease(&tid));
+
+    source.emit(HelperFrameMessage::Unavailable {
+        frames_id,
+        key: targets[0].key.clone(),
+        reason: PreviewFrameNoPicture::ScreenRecordingNotGranted,
+    });
+    tokio::time::timeout(Duration::from_secs(2), revoked.notified())
+        .await
+        .expect("permission loss revokes");
+    assert!(!control.state().has_thread_lease(&tid));
+}
+
+#[tokio::test]
 async fn hub_preserves_private_wipe_across_subsequent_paused_and_stopped_refusals() {
     let signal = LiveStateSignal::new();
     let provider = Arc::new(MockProvider {

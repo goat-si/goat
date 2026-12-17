@@ -74,6 +74,18 @@ impl DesktopLiveControlProvider for FakeProvider {
     }
 }
 
+impl DesktopLiveControl {
+    pub(in crate::cua) fn for_frame_test(
+        signal: Arc<LiveStateSignal>,
+        target: AdmittedDesktopTarget,
+    ) -> Arc<Self> {
+        Arc::new(Self::new(
+            DesktopLiveControlState::new(signal),
+            FakeProvider::with_target(target),
+        ))
+    }
+}
+
 fn sample_target() -> AdmittedDesktopTarget {
     AdmittedDesktopTarget {
         pid: 4242,

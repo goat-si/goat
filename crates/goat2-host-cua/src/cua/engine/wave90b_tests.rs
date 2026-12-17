@@ -404,6 +404,46 @@ async fn window_stack_occlusion_refuses_click_not_sent_and_redacts_peer_metadata
 }
 
 #[tokio::test]
+async fn owner_privacy_without_takeover_agent_input_still_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, log) = setup_engine(dir.path());
+    engine
+        .call(
+            wave90b_ctx(None),
+            AppMethod::BindApp,
+            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+        )
+        .await
+        .expect("bind");
+
+    for (secure, title, expected) in [
+        (true, "Draft", "secure_input"),
+        (false, "Safari - Private Browsing", "private_surface"),
+    ] {
+        engine.secure_input_override.store(secure, Ordering::SeqCst);
+        let mut window = target_window();
+        window.title = Some(title.into());
+        engine.set_window_stack_probe(SequenceProbe::fixed(vec![window]));
+        let err = engine
+            .call(
+                wave90b_ctx(Some(AppBinding {
+                    pid: 42,
+                    window_id: 7,
+                })),
+                AppMethod::TypeText,
+                json!({"text": "agent"}),
+            )
+            .await
+            .expect_err("agent input must fail before dispatch");
+        assert_eq!(err.code(), expected);
+        assert!(err.nothing_sent());
+    }
+    let calls = read_logged_calls(&log);
+    assert!(calls.iter().any(|call| call["tool"] == "list_windows"));
+    assert!(!calls.iter().any(|call| call["tool"] == "type_text"));
+}
+
+#[tokio::test]
 async fn long_type_text_dispatches_as_single_rpc_to_driver() {
     let dir = tempfile::Builder::new()
         .prefix("cua-single-rpc-type-")

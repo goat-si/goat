@@ -787,6 +787,23 @@ mod tests {
         .expect("capture backend should shut down once unwatched");
     }
 
+    #[test]
+    fn owner_privacy_frame_classifies_secure_input_as_private() {
+        for code in [
+            "secure_input_active",
+            "private_mode",
+            "password_field_protected",
+        ] {
+            assert_eq!(
+                map_envelope_error_reason(
+                    &json!({"result": {"structuredContent": {"code": code}}})
+                ),
+                PreviewFrameNoPicture::Private,
+                "{code}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn driver_frame_source_maps_refusals_and_transport_loss() {
         assert_eq!(
