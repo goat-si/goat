@@ -323,6 +323,10 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
   - P2 taken: `dial_session_over` takes one absolute deadline (on tokio's clock, so a paused test clock moves both)
     before the pairing slot wait and discovery and shares it between `bounded_dial` and the writers' gate. P3 taken: the
     stale JS-flag note above is marked superseded.
+- 2026-12-18 Astra 6.3 code review round 3 at d38e0ba2f6: PASS, 0 P0 / 0 P1 (round-2 P1 fixed; in-memory comparison
+  reproduced the late Go dial at 5121c00521 in all four pair/resume x held close/held load cases, none at d38e0ba2f6).
+  d4dce3740e after it is test-only: the cancel tests await the ended bridge call instead of a zero timer
+  (check-discipline `test-fixed-sleep`).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -330,8 +334,8 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
 | goat/d02272b2 | L2-E lead | this lane | see PR |
 
 ## Verification Proofs
-Observed on this Linux lane machine (lidge) at 5121c00521 (base `origin/goat2` 62b313f8f6) unless a line names another
-commit.
+Observed on this Linux lane machine (lidge) at d4dce3740e (base `origin/goat2` 62b313f8f6), the code head of the PR,
+unless a line names another commit (the commit after it changes this devlog only).
 
 - `cargo test --locked -p goat2-mobile-transport -p goat2-client-ffi`: 395 passed, 0 failed (30 binaries). New:
   `tests/pen_go_l2e.rs` 10 tests against a real `goat2-pen relay serve` with and without `--enable-v2-tunnel` and a
@@ -343,21 +347,21 @@ commit.
   dict frames arrive as text, an ungranted one closes 1003); `tests/pen_l2e_paths.rs`; unit tests for the name cache,
   the writer gates, session close codes, the hint-store network fence, the close-idle runtime, the Z1 processor, speech
   routes and the offer withdrawal.
-- Mutations, each reverted and the tree checked clean: 13 (idle-slot freeing, error precedence, tunnel legs, Z1
+- Mutations, each reverted and the tree checked clean: 14 (idle-slot freeing, error precedence, tunnel legs, Z1
   processor, winner gating, abandoned and gated flushed frames, Go's 4429 words, hint-store fence, close-idle runtime,
-  v1 and tunnel send codes, old-path winner): each turned its test red.
+  v1 and tunnel send codes, old-path winner, pairing dial guard): each turned its test red.
 - `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets --locked -- -D warnings`: ok.
   `cargo fmt --all -- --check`: ok.
 - `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, Apple FFI dependency check
   passed (ios, ios-sim, darwin). NOT RUN there: the Swift smoke test (no swiftc).
 - Android arm64: `build-goat-pen-rs.sh android` (`GOAT_PEN_RS_ANDROID_ABIS=arm64-v8a`, 16 KB aligned),
-  `build-pen-mobile.sh android` (Go AAR with the new export), `expo prebuild --platform android`, then
+  `build-pen-mobile.sh android` (Go AAR with the new export, at 5121c00521; no Go change since), `expo prebuild --platform android`, then
   `./gradlew -PreactNativeArchitectures=arm64-v8a :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest
   :goat-mobile-pen-native:compileDebugKotlin`: BUILD SUCCESSFUL, `GoatPenRsServiceGroupsTest` 4 tests, 0 failures.
-- `go test ./...` in `apps/mobile/modules/goat-pen/go`: ok (new `TestCloseIdleTunnelSessionsForNodeClosesOnlyThatKeysSessions`).
-- Mobile: `vitest run src/connection src/lib/penServicesSwitch.test.ts src/native`: 724 tests passed, 0 failed; 18 files
-  fail at import with `Cannot read properties of undefined (reading 'config')`, the same 17 connection files fail the same
-  way at base with this slice's sources stashed (and `src/native/composerEditorRevision.test.ts`, untouched here).
+- `go test ./...` in `apps/mobile/modules/goat-pen/go` at 5121c00521 (no Go change since): ok (new
+  `TestCloseIdleTunnelSessionsForNodeClosesOnlyThatKeysSessions`).
+- Mobile: `vitest run src/connection src/lib/penServicesSwitch.test.ts src/native`: 77 files, 882 passed, 1 skipped,
+  0 failed (the import failures an earlier run showed at 5121c00521 did not recur).
   `pnpm --filter @goat/mobile typecheck`: ok. `pnpm lint:oxlint`: ok. `node scripts/check-ratchets.ts`: pass.
   `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings. `git diff --check origin/goat2`: ok.
 - NOT RUN: Swift compile, iOS simulator and a Hermes run of the new GoatPenRs functions (no Xcode on this lane; coordinator
