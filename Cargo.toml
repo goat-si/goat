@@ -40,6 +40,7 @@ goat2-parity = { path = "crates/goat2-parity" }
 goat2-pen-cli = { path = "crates/goat2-pen-cli" }
 goat2-pen-discovery = { path = "crates/goat2-pen-discovery" }
 goat2-pen-net = { path = "crates/goat2-pen-net" }
+goat2-pen-node = { path = "crates/goat2-pen-node" }
 goat2-pen-proto = { path = "crates/goat2-pen-proto" }
 goat2-pen-store = { path = "crates/goat2-pen-store" }
 goat2-phone = { path = "crates/goat2-phone" }

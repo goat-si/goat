@@ -63,11 +63,11 @@ PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
 PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
 # The Rust Pen host port (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture"):
 # each Go package maps to the goat2-pen-* crate that ports it. goat2-pen-cli's differential harness (D8) runs the Go
-# goat2-pen built from this checkout, so every Go package compiled into it also selects goat2-pen-cli; goat2-pen-net's
-# tests also run a Go relay and daemon. pen/conformance-vectors/host is the test-only Go package that writes the port's
-# vectors; the phone and host crates read none of them.
-PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_CLI = (
-    "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-cli",
+# goat2-pen built from this checkout, so every Go package compiled into it also selects goat2-pen-cli; the tests of
+# goat2-pen-net and goat2-pen-node (the daemon port, P2-0) also run a Go relay and daemon. pen/conformance-vectors/host
+# is the test-only Go package that writes the port's vectors; the phone and host crates read none of them.
+PEN_PROTO, PEN_STORE, PEN_NET, PEN_DISCOVERY, PEN_NODE, PEN_CLI = (
+    "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-cli",
 )
 CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
@@ -84,9 +84,10 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pen/internal/stream/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
     # The uplink challenge answer (relay/uplink.go) is ported in goat2-pen-proto.
     ("pen/internal/relay/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
-    ("pen/internal/relayserver/", (*PEN_PHONE, PEN_NET, PEN_CLI)),
-    # Control-op types and admission dispatch (proto); pending, forgets and versions files (store).
-    ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_CLI)),
+    ("pen/internal/relayserver/", (*PEN_PHONE, PEN_NET, PEN_NODE, PEN_CLI)),
+    # Control-op types and admission dispatch (proto); pending, forgets and versions files (store); the daemon itself
+    # (node, which also embeds daemon/dashboard/* with include_str!).
+    ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_NODE, PEN_CLI)),
     # The PQ policy and its saved pq-require marker (cli/pqflag.go: proto and store).
     ("pen/internal/cli/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_CLI)),
     ("pen/internal/phoneoracle/", PEN_PHONE),

@@ -236,7 +236,9 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertNotIn("goat2-client-ffi", data["touched"])
         self.assertIn("goat2-host-mesh", data["touched"])
 
-    PEN_RUST_CRATES = {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-cli"}
+    PEN_RUST_CRATES = {
+        "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-node", "goat2-pen-cli",
+    }
 
     def test_pen_go_packages_select_the_rust_crates_that_port_them(self) -> None:
         # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture": the crate that ports
@@ -253,12 +255,16 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/relay/uplink.go": {"goat2-pen-proto", "goat2-pen-net", "goat2-pen-cli"},
             "pen/internal/traffic/meter.go": {"goat2-pen-net", "goat2-pen-cli"},
             "pen/internal/pathrace/pathrace.go": {"goat2-pen-net", "goat2-pen-cli"},
-            "pen/internal/relayserver/relayserver.go": {"goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/relayserver/relayserver.go": {"goat2-pen-net", "goat2-pen-node", "goat2-pen-cli"},
             "pen/internal/daemon/control.go": {
-                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-cli",
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
             },
             "pen/internal/daemon/pending.go": {
-                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-cli",
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
+            },
+            # goat2-pen-node embeds the dashboard assets with include_str! (lane P2-I).
+            "pen/internal/daemon/dashboard/app.js": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
             },
             "pen/internal/mdns/wire.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/magicdns/dial.go": {"goat2-pen-discovery", "goat2-pen-cli"},
@@ -284,6 +290,15 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(data["mode"], "scoped")
         self.assertEqual(data["touched"], ["goat2-pen-discovery", "goat2-pen-net", "goat2-pen-proto", "goat2-pen-store"])
         self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES)
+
+    def test_the_node_crate_selects_itself_and_the_cli_only(self) -> None:
+        # goat2-pen-node (layer 3, P2-0) is used only by goat2-pen-cli; no host or phone crate depends on it (D10).
+        data = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="crates/goat2-pen-node/src/runtime/mod.rs\n").stdout
+        )
+        self.assertEqual(data["mode"], "scoped")
+        self.assertEqual(data["touched"], ["goat2-pen-node"])
+        self.assertEqual(set(data["crates"]), {"goat2-pen-node", "goat2-pen-cli"})
 
     def test_deleted_or_unowned_crates_path_and_unknown_path_fail_open(self) -> None:
         for path in (
@@ -463,6 +478,13 @@ class PrRustTestShardTests(unittest.TestCase):
         for crate in ("goat2-pen-cli", "goat2-pen-proto", "goat2-pen-store", "goat2-mobile-transport"):
             self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
         self.assertNotIn("goat2-pen-discovery", core[0])
+
+    def test_a_go_daemon_change_runs_the_node_that_ports_it(self) -> None:
+        # pen/internal/daemon is ported by goat2-pen-node (P2-0); its tests run in the core shard with the other ports.
+        core = self.plan("pen/internal/daemon/control.go")["core"]
+        self.assertEqual(len(core), 1)
+        for crate in ("goat2-pen-node", "goat2-pen-cli", "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"):
+            self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
 
     def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:
         for paths in (("Cargo.lock",), (".github/workflows/ci.yml",), ("rust-toolchain.toml", "docs/a.md")):

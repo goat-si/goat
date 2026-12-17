@@ -3396,6 +3396,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-pen-discovery",
  "goat2-pen-net",
+ "goat2-pen-node",
  "goat2-pen-proto",
  "goat2-pen-store",
  "libc",
@@ -3453,6 +3454,42 @@ dependencies = [
  "tracing",
  "url",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "goat2-pen-node"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "futures-util",
+ "goat2-engine-api",
+ "goat2-pen-discovery",
+ "goat2-pen-net",
+ "goat2-pen-proto",
+ "goat2-pen-store",
+ "hmac 0.12.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "socket2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

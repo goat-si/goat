@@ -13,14 +13,16 @@ workspace = true
 # Binaries (lane P1-C): src/bin/goat2-pen-rust.rs and src/bin/goat2-dev-pen-rust.rs, discovered by file name. Never
 # goat2-pen-rs, the phone library's package name.
 
-# Layer 4 (goat2-pen-node and goat2-pen-relay join at layer 3 in P2-0 and P3-0). Never a goat2-host* dependency (D10).
+# Layer 4, above goat2-pen-node (layer 3, P2-0) and goat2-pen-relay (layer 3, P3-0). Never a goat2-host* dependency (D10).
 [package.metadata.goat2]
 layer = 4
 
-# Every dependency lane P1-C needs is declared here by P1-0, so Cargo.lock changes once.
+# Every dependency lane P1-C needs is declared here by P1-0, so Cargo.lock changes once; P2-0 adds goat2-pen-node for
+# the Phase 2 verbs (src/verbs/).
 [dependencies]
 goat2-pen-discovery.workspace = true
 goat2-pen-net.workspace = true
+goat2-pen-node.workspace = true
 goat2-pen-proto.workspace = true
 goat2-pen-store.workspace = true
 serde.workspace = true

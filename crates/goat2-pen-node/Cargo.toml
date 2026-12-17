@@ -1,0 +1,67 @@
+[package]
+name = "goat2-pen-node"
+version = "0.0.0"
+description = "The Pen node (daemon) of the Rust Pen host (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): runtime and control socket, membership, relay links, sessions, services, discovery, accounts, phone and browser clients and the dashboard."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer 3. Never a goat2-host* dependency (D10), and no quinn: the node reaches the relay through goat2-pen-net.
+[package.metadata.goat2]
+layer = 3
+
+# Every dependency lanes P2-A to P2-I need is declared here by P2-0, so Cargo.lock changes once. Each is already in
+# Cargo.lock at this version through the Phase 1 crates or the host.
+[dependencies]
+goat2-pen-discovery.workspace = true
+goat2-pen-net.workspace = true
+goat2-pen-proto.workspace = true
+goat2-pen-store.workspace = true
+base64.workspace = true
+bytes = "1"
+futures-util.workspace = true
+# PENSVC/1 delivery and the dashboard session (pen/internal/daemon/services.go, dashboard.go: crypto/hmac).
+hmac.workspace = true
+# The dashboard server and the account, entitlement, forgets and revocation clients (net/http in
+# pen/internal/daemon/{dashboard,account,account_join,codejoin,forgets,revocation}.go).
+http-body-util = "0.1.5"
+hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+rand.workspace = true
+# Patterns of clientops.go and dashboard.go.
+regex.workspace = true
+# tls12: Go's HTTPS clients accept TLS 1.2 servers (crypto/tls minimum), as in goat2-pen-net.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# The control socket is AF_UNIX on every OS; tokio has none on Windows (as goat2-pen-cli).
+socket2 = { version = "0.6", features = ["all"] }
+# Constant-time comparisons of secrets (crypto/subtle, hmac.Equal).
+subtle = "2.6"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing.workspace = true
+url.workspace = true
+webpki-roots = "0.26"
+zeroize.workspace = true
+
+# Signals, process groups and the user name of the host keys (os/user).
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# The control socket's user DACL, the awake clock (QueryUnbiasedInterruptTime), CREATE_NO_WINDOW and the computer
+# name of the host keys.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+
+[dev-dependencies]
+# Live tests against Go relay, daemon and logintest children: scrub_host_runtime_env for the children.
+goat2-engine-api.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
