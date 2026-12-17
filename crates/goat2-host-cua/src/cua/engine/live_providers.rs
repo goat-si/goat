@@ -418,7 +418,16 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 err.message().to_owned(),
             ));
         }
-        // Re-verify ALL gates after awaiting `engine.driver(...)` (TOCTOU fence).
+        // Only an admitted live-control call may claim owner input. Older drivers
+        // reject unknown fields, so require positive evidence for this exact tool.
+        let mut args = args;
+        if let Some(driver) = inner.driver.as_ref()
+            && driver.tool_param_support(tool, "owner_input").await
+                == crate::cua::driver::ToolParamSupport::Supported
+        {
+            args["owner_input"] = Value::Bool(true);
+        }
+        // Recheck revocation and lease ownership after both driver awaits.
         check_gates(&mut inner)?;
         let explicitly_approved = engine
             .live_approved
@@ -448,6 +457,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 ));
             }
         }
+        check_gates(&mut inner)?;
         // UIPI pre-refusal (Windows): the person's live input to a higher-integrity window would be
         // dropped by Windows without an error.
         if let Some(refusal) = crate::cua::uipi::preflight(target.window_id, u64::from(target.pid))
@@ -514,8 +524,14 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 .await
                 == SessionRecoveryOutcome::RevivedOnExistingTransport
             && !driver_outcome_safety(Some(tool), &reply.envelope, Some(&forwarded)).possible_commit
-            && let Some(live_driver) = inner.driver.as_ref()
         {
+            check_gates(&mut inner)?;
+            let Some(live_driver) = inner.driver.as_ref() else {
+                return Err(LiveViewControlError::new(
+                    "not_available",
+                    "Computer use driver is unavailable.",
+                ));
+            };
             reply = live_driver.call_envelope(tool, forwarded, deadline).await;
             person_stopped = engine.dispatch_embedded_daemon_signals(&inner, &reply.envelope);
             CuaAppEngine::record_driver_call_outcome_for_tool(
@@ -562,10 +578,12 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             };
             return match code {
                 // Keep the lease and agent exclusion. Never retry rejected input.
-                "secure_input_active" | "private_mode" => Err(LiveViewControlError::new(
-                    "private",
-                    "The driver refused input on this protected surface.",
-                )),
+                "secure_input_active" | "private_mode" | "password_field_protected" => {
+                    Err(LiveViewControlError::new(
+                        "private",
+                        "The driver refused input on this protected surface.",
+                    ))
+                }
                 "aborted_by_user" | "emergency_stopped" | "stopped_by_person" => {
                     engine.live_control_state.revoke_all();
                     Err(LiveViewControlError::new(

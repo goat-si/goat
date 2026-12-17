@@ -761,3 +761,42 @@ async fn sidecar_observe_preserves_android_refusal_codes_and_honors_short_timeou
     let _ = release_tx.send(());
     let _ = stall_server.await;
 }
+
+#[test]
+fn android_status_icon_metadata_never_overrides_surface_proof() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+    for flag in ["isStatusBarIcon", "is_status_bar_icon"] {
+        let icon = json!({
+            "packageName": crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role": "icon", (flag): true,
+            "bounds":{"x": 80, "y": 4, "width": 24, "height": 24}
+        });
+        let check = |item| detect_sensitive_surface_leak(&guard, &json!({"windows":[item]}));
+        assert_eq!(check(icon.clone()), None);
+        for (key, value) in [
+            (flag, json!(false)),
+            ("role", json!("notification")),
+            ("type", json!("notification")),
+            ("role", json!(null)),
+            ("isSecure", json!(true)),
+            ("isSensitive", json!(true)),
+            ("contentDescription", json!("preview")),
+            ("inRecents", json!(true)),
+            ("notificationShadeOpen", json!(true)),
+            (
+                "bounds",
+                json!({"x": 0, "y": 0, "width": 300, "height": 90}),
+            ),
+        ] {
+            let mut item = icon.clone();
+            item[key] = value;
+            assert!(check(item).is_some(), "{flag} {key}");
+        }
+        for detail in [
+            json!({"inRecents":true, "windows":[icon]}),
+            json!({"notificationShadeOpen":true, "notifications":[icon]}),
+            json!({"recentApps":[icon]}),
+        ] {
+            assert!(detect_sensitive_surface_leak(&guard, &detail).is_some());
+        }
+    }
+}

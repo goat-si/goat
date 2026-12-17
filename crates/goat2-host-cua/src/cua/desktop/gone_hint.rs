@@ -21,6 +21,10 @@ pub fn candidate_windows_from(
         .collect()
 }
 
+pub(super) fn closed_window_step(window_id: u64) -> String {
+    format!("The bound window (window_id: {window_id}) is closed. Pick one from screen.discover().")
+}
+
 pub fn gone_hint(
     mut error: ScreenRunError,
     bound: &BoundWindow,
@@ -29,6 +33,7 @@ pub fn gone_hint(
     if error.detail.as_deref() != Some("window_gone") {
         return error;
     }
+    error.next_step = closed_window_step(bound.window_id);
     if error.candidate_windows.is_empty()
         && let Some(list) = windows
     {
@@ -45,7 +50,10 @@ pub fn gone_hint(
     if windows.is_empty() {
         return error;
     }
-    let prefix = "That window is closed. Windows seen open in this cell: ";
+    let prefix = format!(
+        "The bound window (window_id: {}) is closed. Windows seen open in this cell: ",
+        bound.window_id
+    );
     let mut choices = Vec::new();
     for window in &windows {
         let sheet = window

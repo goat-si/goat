@@ -121,12 +121,23 @@ pub(super) fn classify_driver_error(
     // The bound window closed before the call ran: binding again is the way on. An input the
     // driver says may already have acted keeps that below.
     if !effect_is(structured, "unverifiable")
-        && refusal_code(structured) == Some("window_id_not_found")
+        && (refusal_code(structured) == Some("window_id_not_found")
+            || (tool == Some("get_window_state")
+                && matches!(
+                    refusal_code(structured),
+                    Some("window_gone" | "WindowNotFound" | "window_not_found")
+                )))
     {
         let mut error = fail(
             "target_missing",
             "That window is closed; pick one from screen.discover().",
         );
+        if let Some(id) = args
+            .and_then(|a| a.get("window_id"))
+            .and_then(Value::as_u64)
+        {
+            error.next_step = super::super::gone_hint::closed_window_step(id);
+        }
         error.detail = Some("window_gone".to_owned());
         return Some(error);
     }

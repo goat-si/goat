@@ -133,3 +133,14 @@ fn named_actions_resolve_exact_alias_and_displayed_names() {
     assert_eq!(missing.code, "invalid_argument");
     assert_eq!(validate_named_action(None, Some(&r)).unwrap(), None);
 }
+
+#[test]
+fn owner_privacy_agent_arguments_cannot_opt_into_live_control() {
+    let args = json!({"owner_input":true, "ownerInput":true});
+    for method in ["type_text", "press_key", "click", "set_value"] {
+        let forwarded =
+            build_forwarded_input(method, args.as_object().unwrap(), &bound(), None, None);
+        assert!(!forwarded.contains_key("owner_input"), "{method}");
+        assert!(!forwarded.contains_key("ownerInput"), "{method}");
+    }
+}

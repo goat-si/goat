@@ -206,6 +206,12 @@ impl CommandEngine {
         state.sessions.contains_key(device_id)
     }
 
+    pub(crate) async fn supports_hevc_stream(&self, device_id: &str) -> Option<bool> {
+        let state = self.state.lock().await;
+        let session = state.sessions.get(device_id)?;
+        Some(session.driver.capabilities().supports_hevc_stream)
+    }
+
     pub async fn register_device_driver(
         &self,
         descriptor: DeviceDescriptor,

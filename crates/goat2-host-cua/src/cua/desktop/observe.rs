@@ -419,11 +419,15 @@ fn oversized(reply: &EnvelopeReply) -> bool {
 
 /// #5973. The driver may echo the target IDs even when a tree read failed.
 /// Keep typed causes (including ones lifted out of a background refusal) intact.
-fn tree_refusal(envelope: &Value) -> Option<ScreenRunError> {
+fn tree_refusal(envelope: &Value, window_id: u64) -> Option<ScreenRunError> {
     use crate::cua::refusal_routing::RecoveryAction;
 
     let code = super::driver_replies::driver_refusal_code(envelope)?;
-    let mut error = driver_error(envelope, Some("get_window_state"), None)?;
+    let mut error = driver_error(
+        envelope,
+        Some("get_window_state"),
+        Some(&json!({"window_id":window_id})),
+    )?;
     if error.effect_started || !matches!(error.code, "unsupported" | "driver_refused") {
         return Some(error);
     }
@@ -477,7 +481,7 @@ fn verify(
             .as_ref()
             .err()
             .is_none_or(|e| e.error.code == "downstream_failure")
-        && let Some(error) = tree_refusal(&reply.envelope)
+        && let Some(error) = tree_refusal(&reply.envelope, expected_window_id)
     {
         reader.retired = true;
         retire(bound, observations);
@@ -489,7 +493,11 @@ fn verify(
             reader.retired = true;
             retire(bound, observations);
             // #5789. Preserve the driver's refusal when no window was returned.
-            let error = match driver_error(&reply.envelope, Some("get_window_state"), None) {
+            let error = match driver_error(
+                &reply.envelope,
+                Some("get_window_state"),
+                Some(&json!({"window_id":expected_window_id})),
+            ) {
                 Some(driver) if checked.error.code == "downstream_failure" => driver,
                 _ => checked.error,
             };
@@ -504,6 +512,27 @@ fn verify(
 /// Hint surfaced when a Chromium/Electron `AXWebArea` window appears occluded or produces an
 /// identical screenshot after input due to background compositor paint throttling (`thr_2f1197e5`).
 pub const CHROMIUM_BACKGROUND_PAINT_FREEZE_HINT: &str = "Chromium/Electron AXWebArea may pause background repainting while occluded; screenshots can look frozen until the window is uncovered or brought to front with app.bringToFront() (after foreground approval). Verify state with app.observe().";
+
+fn tree_not_ready(state: &Map<String, Value>) -> bool {
+    if state.get("degraded") != Some(&Value::Bool(true))
+        || !state
+            .get("elements")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    {
+        return false;
+    }
+    let Some(reason) = string(state.get("degraded_reason")) else {
+        return false;
+    };
+    let reason = reason.to_ascii_lowercase();
+    reason.starts_with("ax_tree_empty")
+        || ((reason.contains("chromium") || reason.contains("electron"))
+            && (reason.contains("warmup")
+                || reason.contains("warm-up")
+                || reason.contains("not_ready")
+                || reason.contains("not ready")))
+}
 
 fn state_has_ax_web_area(state: &Map<String, Value>) -> bool {
     if state

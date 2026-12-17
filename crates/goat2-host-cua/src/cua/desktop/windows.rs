@@ -756,7 +756,7 @@ pub fn match_bind_window(
     if found.is_empty() {
         let mut e = fail(
             "target_missing",
-            "That window is closed; pick one from screen.discover().",
+            super::gone_hint::closed_window_step(requested_window),
         );
         e.detail = Some("window_gone".into());
         return Err(Box::new(e));

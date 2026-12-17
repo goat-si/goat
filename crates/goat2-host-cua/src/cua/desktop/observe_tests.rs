@@ -22,6 +22,7 @@ struct Fake {
     windows_seq: Mutex<VecDeque<Value>>,
     sent: Mutex<Vec<Value>>,
     list_deadlines: Mutex<Vec<i64>>,
+    read_error: bool,
     image: Option<SizedImage>,
     now: AtomicI64,
 }
@@ -34,6 +35,7 @@ impl Default for Fake {
             windows_seq: Mutex::default(),
             sent: Mutex::default(),
             list_deadlines: Mutex::default(),
+            read_error: false,
             image: None,
             now: AtomicI64::new(1_000),
         }
@@ -79,8 +81,10 @@ impl ObserveDriver for Fake {
             .unwrap()
             .pop_front()
             .expect("a scripted reply");
+        let mut envelope = settled(next);
+        envelope["result"]["isError"] = json!(self.read_error);
         Ok(EnvelopeReply {
-            envelope: settled(next),
+            envelope,
             images: self.image.iter().cloned().collect(),
         })
     }
@@ -1098,6 +1102,7 @@ async fn cua_n1_explicit_window_id_and_ambiguous_replacements_fail_closed_with_c
     .await
     .expect_err("explicit window_id must fail closed with window_gone");
     assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+    assert!(err.error.next_step.contains("window_id: 7"));
     assert!(err.evict_target && bound_explicit.window_id == 7);
     assert_eq!(err.error.candidate_windows.len(), 1);
     assert_eq!(err.error.candidate_windows[0].window_id, 99);
@@ -1328,5 +1333,66 @@ async fn observe_forwards_query_role_pushdown_and_include_ocr_flags() {
             .await
             .expect_err("invalid or disagreeing include_ocr must fail");
         assert_eq!(err.error.code, "invalid_argument", "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn degraded_empty_tree_guidance_is_specific_and_actionable() {
+    for (reason, degraded, empty, warn) in [
+        ("ax_tree_empty: no children", true, true, true),
+        ("chromium_ax_warmup_not_ready", true, true, true),
+        ("Electron accessibility warmup not ready", true, true, true),
+        ("other", true, true, false),
+        ("ax_tree_empty", false, true, false),
+        ("ax_tree_empty", true, false, false),
+    ] {
+        let mut reply = state(7, json!({"degraded":degraded, "degraded_reason":reason}));
+        if empty {
+            reply["elements"] = json!([]);
+            reply["tree_markdown"] = json!("");
+        }
+        let out = observe(
+            &Fake::new(vec![reply]).with_windows(front_modal_listing()),
+            &mut ScreenObservations::default(),
+            &mut BoundWindow::new(target(), 42, 7, "electron.exe".into()),
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .unwrap();
+        let warnings = out.value["warnings"].to_string();
+        assert_eq!(
+            warnings.contains("app.observe()") && warnings.contains("app.screenshot()"),
+            warn,
+            "{reason}: {warnings}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn missing_window_diagnostic_names_the_bound_window() {
+    for code in ["window_id_not_found", "window_gone", "WindowNotFound"] {
+        let mut fake = Fake::new(vec![
+            json!({"effect":"refused","code":code,"message":"window_id: 999"}),
+        ]);
+        fake.read_error = true;
+        let err = observe(
+            &fake,
+            &mut ScreenObservations::default(),
+            &mut BoundWindow::new(target(), 42, 7123, "electron.exe".into()),
+            &mut 1,
+            false,
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.error.detail.as_deref(), Some("window_gone"));
+        assert!(
+            err.error.next_step.contains("window_id: 7123"),
+            "{code}: {}",
+            err.error.next_step
+        );
+        assert!(!err.error.next_step.contains("999"));
     }
 }

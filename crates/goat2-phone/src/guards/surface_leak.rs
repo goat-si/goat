@@ -111,25 +111,52 @@ fn entry_is_secure(entry: &Value) -> bool {
 
 // A bundle can own a status glyph without exposing its window. Size alone would
 // also exempt small previews. Require a chrome role and a complete top-band box.
-fn is_status_icon(entry: &Value) -> bool {
+fn is_status_icon(entry: &Value, shade_open: bool) -> bool {
     const BAND: f64 = 48.0;
     let Some(obj) = entry.as_object() else {
         return false;
     };
-    if !matches!(
-        str_field(obj, &["role", "type"]),
-        Some("status_bar_icon" | "status_bar" | "system_icon" | "icon")
-    ) || entry_is_secure(entry)
+    let chrome_role = |role: &str| {
+        matches!(
+            role,
+            "status_bar_icon" | "status_bar" | "system_icon" | "icon"
+        )
+    };
+    // Android's explicit marker corroborates chrome, never substitutes for it.
+    for key in ["isStatusBarIcon", "is_status_bar_icon"] {
+        if let Some(marker) = obj.get(key)
+            && (marker.as_bool() != Some(true)
+                || shade_open
+                || is_recents_or_switcher_context(obj)
+                || notification_shade_open(obj)
+                || ["role", "type"]
+                    .iter()
+                    .filter_map(|key| obj.get(*key))
+                    .any(|v| !v.as_str().is_some_and(chrome_role)))
+        {
+            return false;
+        }
+    }
+    if !str_field(obj, &["role", "type"]).is_some_and(chrome_role)
+        || entry_is_secure(entry)
         || bool_field(
             obj,
             &["isSensitive", "is_sensitive", "isPrivate", "is_private"],
         )
-        || ["title", "text", "body", "value", "label"]
-            .iter()
-            .any(|key| {
-                obj.get(*key)
-                    .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-            })
+        || [
+            "title",
+            "text",
+            "body",
+            "value",
+            "label",
+            "contentDescription",
+            "content_description",
+        ]
+        .iter()
+        .any(|key| {
+            obj.get(*key)
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        })
     {
         return false;
     }
@@ -167,6 +194,22 @@ fn is_recents_or_switcher_context(obj: &serde_json::Map<String, Value>) -> bool 
         }
     }
     false
+}
+
+fn notification_shade_open(obj: &serde_json::Map<String, Value>) -> bool {
+    bool_field(
+        obj,
+        &[
+            "notificationShadeOpen",
+            "notification_shade_open",
+            "notificationCenterOpen",
+            "notification_center_open",
+            "shadeExpanded",
+            "shade_expanded",
+            "notificationCenterActive",
+            "notification_center_active",
+        ],
+    )
 }
 
 fn is_launcher_bundle(fg: Option<&str>) -> bool {
@@ -390,6 +433,7 @@ pub fn detect_sensitive_surface_leak(
         }
     }
 
+    let shade_open = notification_shade_open(obj) || is_system_ui_bundle(fg);
     // 3. Multi-window / split-screen / PiP visible windows.
     for key in [
         "visibleWindows",
@@ -415,7 +459,7 @@ pub fn detect_sensitive_surface_leak(
                             reason: "a sensitive app card is visible in Recents or launcher overview",
                         });
                     }
-                    if is_status_icon(item) {
+                    if is_status_icon(item, shade_open) {
                         continue;
                     }
                     return Some(SensitiveSurfaceLeak {
@@ -428,16 +472,6 @@ pub fn detect_sensitive_surface_leak(
     }
 
     // 4. SystemUI notification shade / notification center leak guard.
-    let shade_open = bool_field(
-        obj,
-        &[
-            "notificationShadeOpen",
-            "notification_shade_open",
-            "notificationCenterActive",
-            "notification_center_active",
-        ],
-    ) || is_system_ui_bundle(fg);
-
     for key in [
         "notifications",
         "activeNotifications",
@@ -467,7 +501,7 @@ pub fn detect_sensitive_surface_leak(
                         .filter_map(|k| m.get(*k).and_then(Value::as_str))
                         .any(contains_sensitive_notification_text)
                 });
-                if (denied_bundle && (in_overview || !is_status_icon(item)))
+                if (denied_bundle && (in_overview || !is_status_icon(item, shade_open)))
                     || flagged_sensitive
                     || (shade_open && sensitive_text)
                 {
@@ -487,7 +521,7 @@ pub fn detect_sensitive_surface_leak(
                 continue;
             };
             if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b))
-                && (in_overview || !is_status_icon(el))
+                && (in_overview || !is_status_icon(el, shade_open))
             {
                 return Some(SensitiveSurfaceLeak {
                     code: "sensitive_notification_shade",

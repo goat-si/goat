@@ -72,7 +72,10 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
 /// Deterministic `error_code -> next_step` recovery playbook shared across host surfaces.
 pub fn recovery_next_step(code: &str) -> Option<&'static str> {
     match code {
-        "uiautomation_busy" | "accessibility_busy" => Some(
+        "accessibility_busy" => Some(
+            "Wait for the other accessibility client to finish, then call phone.observe() again before acting.",
+        ),
+        "uiautomation_busy" => Some(
             "Wait briefly for the conflicting accessibility client to finish, or call phone.releaseHid() and retry; nothing was sent.",
         ),
         "device_busy" | "driver_busy" | "input_busy" => Some(

@@ -7,6 +7,7 @@
 //! - Non-symlink check on socket & parent directory plus Unix `peer_cred()` UID verification.
 //! - Graceful teardown on `shutdown()` and `Drop` (bounded terminate + reap, zero zombie children).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -262,6 +263,7 @@ pub struct SidecarTransport {
     next_id: AtomicU64,
     daemon_generation: AtomicU64,
     last_peer_identity: StdMutex<Option<UdsPeerIdentity>>,
+    hevc_support: StdMutex<HashMap<String, bool>>,
     stderr_ring: StderrRingBuffer,
 }
 
@@ -320,6 +322,7 @@ impl SidecarTransport {
             next_id: AtomicU64::new(1),
             daemon_generation: AtomicU64::new(1),
             last_peer_identity: StdMutex::new(None),
+            hevc_support: StdMutex::default(),
             stderr_ring: StderrRingBuffer::new(),
         }
     }
@@ -331,6 +334,10 @@ impl SidecarTransport {
     }
 
     fn bump_daemon_generation(&self) {
+        self.hevc_support
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
         *self
             .last_peer_identity
@@ -674,30 +681,59 @@ impl SidecarTransport {
         Err(map_uds_error(resp.error))
     }
 
-    fn parse_device_list(val: Value, label: &str) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        if let Some(arr) = val.as_array() {
-            serde_json::from_value(Value::Array(arr.clone()))
-                .map_err(|e| PhoneError::Transport(format!("invalid {label} response: {e}")))
-        } else if let Some(devices) = val.get("devices") {
-            serde_json::from_value(devices.clone())
-                .map_err(|e| PhoneError::Transport(format!("invalid devices field: {e}")))
-        } else {
-            Ok(Vec::new())
+    pub(crate) fn cached_hevc_support(&self, device_id: &str) -> Option<bool> {
+        self.hevc_support
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(device_id)
+            .copied()
+    }
+
+    fn parse_device_list(
+        &self,
+        val: Value,
+        label: &str,
+    ) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        let (rows, label) = match val.get("devices") {
+            Some(devices) => (devices, "devices field".to_owned()),
+            None if val.is_array() => (&val, format!("{label} response")),
+            None => {
+                self.hevc_support
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clear();
+                return Ok(Vec::new());
+            }
+        };
+        let devices: Vec<DeviceDescriptor> = serde_json::from_value(rows.clone())
+            .map_err(|e| PhoneError::Transport(format!("invalid {label}: {e}")))?;
+        // Keep optional stream evidence outside the shared descriptor wire format.
+        let mut support = self.hevc_support.lock().unwrap_or_else(|p| p.into_inner());
+        support.clear();
+        for (device, row) in devices.iter().zip(rows.as_array().into_iter().flatten()) {
+            if let Some(value) = row
+                .get("supportsHevcStream")
+                .or_else(|| row.get("supports_hevc_stream"))
+                .and_then(Value::as_bool)
+            {
+                support.insert(device.device_id.clone(), value);
+            }
         }
+        Ok(devices)
     }
 
     pub async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let val = self
             .call_with_fallback("list_devices", json!({}), "describe", json!({}))
             .await?;
-        Self::parse_device_list(val, "list_devices")
+        self.parse_device_list(val, "list_devices")
     }
 
     pub async fn refresh_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
         let val = self
             .call_with_fallback("refresh_devices", json!({}), "list_devices", json!({}))
             .await?;
-        Self::parse_device_list(val, "refresh_devices")
+        self.parse_device_list(val, "refresh_devices")
     }
 
     pub async fn describe(&self, device_id: Option<&str>) -> Result<Value, PhoneError> {

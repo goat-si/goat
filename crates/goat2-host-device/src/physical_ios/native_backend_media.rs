@@ -235,8 +235,17 @@ impl NativeRustIosBackend {
             return Err(native_unavailable("live video"));
         };
         let dev_id = self.resolve_device_id(&canonical).await;
+        let hevc = self.adapter().supports_hevc_stream(&dev_id).await;
         if source == super::InputSource::Agent && self.pixel_epoch(&dev_id).is_none() {
             return Err(PhysicalIosError::ControlDisabled);
+        }
+        if self.requires_video_upgrade(&dev_id) {
+            return Err(PhysicalIosError::UnsupportedIosVersion);
+        }
+        if hevc == Some(false) {
+            return Err(PhysicalIosError::SidecarUnavailable(
+                super::HEVC_UNAVAILABLE.into(),
+            ));
         }
         Ok(SidecarWsEndpoint {
             url: ep.stream_url(&dev_id),

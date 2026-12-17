@@ -286,6 +286,8 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
             code: err.code,
             reason: err.message,
         },
+        // Only a read can establish that accessibility contention had no side effects.
+        "accessibility_busy" => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
         code if crate::refusal::transient_busy_code(code).is_some() => PhoneError::Busy {
             code: crate::refusal::transient_busy_code(code)
                 .unwrap_or("device_busy")
@@ -320,7 +322,8 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         return map_uds_error(None);
     };
     match err.code.as_str() {
-        "dex_not_bundled"
+        "accessibility_busy"
+        | "dex_not_bundled"
         | "screenshot_consent"
         | "window_not_ready"
         | "foreground_app_unknown"
@@ -498,6 +501,7 @@ mod tests {
     #[test]
     fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {
         for (code, message) in [
+            ("accessibility_busy", "occupied"),
             ("dex_not_bundled", "missing helper"),
             ("screenshot_consent", "consent needed"),
             ("window_not_ready", "waiting for window"),
@@ -527,6 +531,10 @@ mod tests {
                 "expected observe PolicyDenied for {code}, got {observe_err:?}"
             );
 
+            let read =
+                crate::adapter_helpers::sidecar_error_receipt("observe", &observe_err, false);
+            assert_eq!(read.effect, crate::ActionEffect::NotSent);
+            assert!(read.nothing_sent);
             assert_eq!(crate::refusal::policy_denied_code(code), code);
             assert!(crate::recovery_next_step(code).is_some(), "{code}");
 
@@ -535,18 +543,20 @@ mod tests {
                 code: code.to_owned(),
                 message: message.to_owned(),
             }));
+            let write = crate::adapter_helpers::sidecar_error_receipt("act", &mutating_err, true);
+            assert_eq!(write.effect, crate::ActionEffect::Unknown);
+            assert!(!write.nothing_sent);
             assert!(
                 matches!(mutating_err, PhoneError::Transport(_)),
                 "mutating map_uds_error must keep {code} fail-closed as Transport, got {mutating_err:?}"
             );
         }
 
-        let busy = map_observe_uds_error(Some(UdsError {
-            code: "accessibility_busy".into(),
-            message: "occupied".into(),
-        }));
-        assert!(matches!(busy, PhoneError::Busy {code, ..} if code == "accessibility_busy"));
-        assert!(crate::recovery_next_step("accessibility_busy").is_some());
+        assert!(
+            crate::recovery_next_step("accessibility_busy")
+                .unwrap()
+                .contains("phone.observe()")
+        );
 
         let unknown_observe = map_observe_uds_error(Some(UdsError {
             code: "unexpected_driver_fault".to_owned(),

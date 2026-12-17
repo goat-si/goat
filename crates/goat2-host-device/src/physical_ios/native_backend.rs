@@ -52,6 +52,7 @@ pub(super) type TestCaptureHook = Arc<dyn Fn(&str) -> TestObserveCapture + Send 
 #[derive(Default)]
 struct NativeState {
     udid_map: HashMap<String, String>,
+    legacy_video_devices: HashSet<String>,
     viewports: HashMap<String, CachedViewport>,
     last_snapshots: HashMap<String, SnapshotId>,
     keep_awake: HashSet<String>,
@@ -214,6 +215,10 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| udid.to_owned())
     }
 
+    pub(super) fn requires_video_upgrade(&self, dev_id: &str) -> bool {
+        self.lock_state().legacy_video_devices.contains(dev_id)
+    }
+
     pub(super) fn cached_device_ids(&self) -> Vec<String> {
         self.lock_state().udid_map.values().cloned().collect()
     }
@@ -320,6 +325,13 @@ impl NativeRustIosBackend {
         for desc in devices {
             st.udid_map
                 .insert(desc.device_id.to_ascii_uppercase(), desc.device_id.clone());
+            if super::parse_ios_major_version(&desc.os_version)
+                .is_some_and(|major| major < super::MIN_LIVE_VIDEO_IOS_MAJOR)
+            {
+                st.legacy_video_devices.insert(desc.device_id.clone());
+            } else {
+                st.legacy_video_devices.remove(&desc.device_id);
+            }
             let class = classify_descriptor(desc);
             st.viewports.insert(
                 desc.device_id.clone(),

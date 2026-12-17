@@ -292,6 +292,16 @@ impl Goat2PhoneAdapter {
         self.sidecar.is_attached_socket() || !self.engine.has_local_device(device_id).await
     }
 
+    /// Per-device evidence only. Missing metadata does not rule out video.
+    pub async fn supports_hevc_stream(&self, device_id: &str) -> Option<bool> {
+        if !self.sidecar.is_attached_socket()
+            && let Some(supported) = self.engine.supports_hevc_stream(device_id).await
+        {
+            return Some(supported);
+        }
+        self.sidecar.cached_hevc_support(device_id)
+    }
+
     /// Returns `true` when `device_id` is registered as an in-process local driver.
     pub async fn has_local_device(&self, device_id: &str) -> bool {
         self.engine.has_local_device(device_id).await

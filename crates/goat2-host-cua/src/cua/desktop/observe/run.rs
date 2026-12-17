@@ -238,6 +238,12 @@ pub async fn run_observe(
         .collect()
     };
     let len = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len());
+    if !capture && tree_not_ready(&state) {
+        push_warning_unique(
+            &mut reader.warnings,
+            "The accessibility tree is not ready. Retry app.observe() shortly or use app.screenshot() to inspect the window.",
+        );
+    }
     let warning_bytes = if reader.warnings.is_empty() {
         0
     } else {

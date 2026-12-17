@@ -27,6 +27,7 @@ pub(super) const NATIVE_AGENT_TOKEN: &str = "native-agent-bearer-token-dist00";
 
 struct ContractPhoneDriver {
     descriptor: DeviceDescriptor,
+    hevc: bool,
     locked: AtomicBool,
     lock_unknown: AtomicBool,
     secure_field_value: StdMutex<Option<String>>,
@@ -43,6 +44,7 @@ struct ContractPhoneDriver {
 impl ContractPhoneDriver {
     fn new(udid: &str) -> Arc<Self> {
         Arc::new(Self {
+            hevc: true,
             descriptor: DeviceDescriptor {
                 device_id: udid.to_owned(),
                 host_id: "local".to_owned(),
@@ -126,7 +128,7 @@ impl PhoneDriver for ContractPhoneDriver {
         DeviceCapabilities {
             platform: Platform::PhysicalIos,
             supports_ax_tree: true,
-            supports_hevc_stream: true,
+            supports_hevc_stream: self.hevc,
             supports_hid_input: true,
             supports_lock_state: true,
             supports_zero_touch_secret: true,
@@ -919,3 +921,41 @@ async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
 
 #[path = "native_backend_tests_tap.rs"]
 mod tap_tests;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_stream_checks_device_video_support_before_returning_a_url() {
+    let daemon = native_daemon_tests::FakeDaemon::start().await;
+    for (version, hevc, expected) in [
+        ("27.0", true, None),
+        ("unknown", true, None),
+        ("26.9.1", true, Some("unsupported_ios_version")),
+        ("27.1", false, Some("sidecar_unavailable")),
+    ] {
+        let mut driver = ContractPhoneDriver::new(NATIVE_UDID);
+        let device = Arc::get_mut(&mut driver).unwrap();
+        device.descriptor.os_version = version.into();
+        device.hevc = hevc;
+        let mut backend =
+            NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver).await;
+        backend.link = Some(native_backend::DaemonLink::Fixed(daemon.endpoint.clone()));
+        for source in [InputSource::Operator, InputSource::Agent] {
+            let result = backend
+                .native_stream_endpoint(NATIVE_UDID, "hvcc", source)
+                .await;
+            if let Some(code) = expected {
+                let err = result
+                    .err()
+                    .expect("unsupported device received a stream URL");
+                assert_eq!(err.code(), code);
+                if hevc {
+                    assert!(err.public_message().contains("27.0"));
+                } else {
+                    assert!(err.public_message().contains("screenshot"));
+                }
+            } else {
+                assert_eq!(result.unwrap().url, daemon.endpoint.stream_url(NATIVE_UDID));
+            }
+        }
+    }
+}

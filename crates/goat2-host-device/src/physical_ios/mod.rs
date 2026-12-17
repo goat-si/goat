@@ -157,6 +157,9 @@ pub enum PhysicalIosError {
     /// A person's control change could not be saved (`config.json`); a Disable stays in effect.
     SettingsFailed(String),
 }
+const HEVC_UNAVAILABLE: &str =
+    "HEVC live video is unavailable on this device. Use a screenshot instead.";
+
 impl PhysicalIosError {
     /// An unreachable usbmuxd probe on a host running `os` (`std::env::consts::OS`). Only Linux names
     /// the usbmuxd step: macOS runs usbmuxd itself and Windows reaches Apple Mobile Device Service
@@ -264,6 +267,7 @@ impl PhysicalIosError {
             Self::WifiUnavailable => {
                 "Check the device address, local network access and VPN routing. Reconnect by USB to verify pairing."
             }
+            Self::SidecarUnavailable(reason) if reason == HEVC_UNAVAILABLE => HEVC_UNAVAILABLE,
             Self::SidecarUnavailable(_) | Self::NeedsSetup(_) => "Device service unavailable",
             Self::Timeout => "Device operation timed out",
             Self::DeviceBusy => "Device is busy; retry shortly",

@@ -361,7 +361,7 @@ async fn wait_for_preserves_category_evidence_releases_inner_and_rebinds_after_a
 }
 
 #[cfg(unix)]
-async fn check_owner_privacy_refusal(code: &str) {
+async fn check_owner_privacy_refusal(code: &str, advertised: Option<bool>) {
     use goat2_contracts::{LiveViewInputEvent, LiveViewInputText};
     use goat2_host_screen::screen::live_control::ControlAlive;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -381,6 +381,16 @@ async fn check_owner_privacy_refusal(code: &str) {
             handled = True
 "#.replace("REFUSAL", code);
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
+    let script = if let Some(supported) = advertised {
+        let mut props = json!({"text":{"type":"string"}});
+        if supported {
+            props["owner_input"] = json!({"type":"boolean"});
+        }
+        let schema = json!({"name":"type_text","description":"Text", "inputSchema":{"type":"object","properties":props}});
+        script.replace(r#""tools": ["#, &format!(r#""tools": [{schema}, "#))
+    } else {
+        script
+    };
     let launch = DriverLaunch {
         executable: write_fake_mcp_executable(dir.path(), "owner-refusal", &script),
         state_dir: dir.path().join("cua"),
@@ -401,6 +411,14 @@ async fn check_owner_privacy_refusal(code: &str) {
     )
     .await
     .expect("bind admitted app");
+    if advertised == Some(true) {
+        let err = engine
+            .call(bound_ctx(), AppMethod::TypeText, json!({"text":"refuse"}))
+            .await
+            .expect_err("agent must respect password refusal");
+        assert_eq!(err.code(), "private");
+        assert!(err.nothing_sent());
+    }
     let revoked = Arc::new(AtomicBool::new(false));
     let notice = revoked.clone();
     hub.take_control(
@@ -414,7 +432,7 @@ async fn check_owner_privacy_refusal(code: &str) {
 
     if code == "secure_input_active" {
         engine.set_helper_secure_input_active(true);
-    } else {
+    } else if code == "private_mode" {
         engine.update_live_target_title(&tid, 42, 7, "Safari - Private Browsing");
     }
     let text = |value| LiveViewInputEvent::Text {
@@ -425,9 +443,21 @@ async fn check_owner_privacy_refusal(code: &str) {
             .send_input(77, &tid, text(shape))
             .await
             .expect_err(shape);
+        if advertised == Some(true) {
+            let last_call: Value = std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .rfind(|entry| entry["tool"] == "type_text")
+                .unwrap();
+            assert_eq!(last_call["args"]["owner_input"], true);
+        }
         assert_eq!(err.code, "private", "{shape}");
         assert!(!err.message.contains("raw detail"));
-        assert!(engine.live_control_state.holds_lease(77, &tid, 42, 7), "{code}");
+        assert!(
+            engine.live_control_state.holds_lease(77, &tid, 42, 7),
+            "{code}"
+        );
         assert!(!revoked.load(Ordering::SeqCst));
     }
     let blocked = engine
@@ -446,18 +476,34 @@ async fn check_owner_privacy_refusal(code: &str) {
     assert_eq!(locked.code, "paused");
     assert!(revoked.load(Ordering::SeqCst));
     assert!(!engine.live_control_state.has_thread_lease(&tid));
+    let calls: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["tool"] == "type_text")
+        .collect();
+    let agent_calls = usize::from(advertised == Some(true));
+    assert_eq!(calls.len(), 5 + agent_calls);
+    for (i, call) in calls.iter().enumerate() {
+        let expected = (i >= agent_calls && advertised == Some(true)).then_some(json!(true));
+        assert_eq!(
+            call["args"].get("owner_input"),
+            expected.as_ref(),
+            "call {i}"
+        );
+    }
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_privacy_secure_input_refusal_keeps_lease() {
-    check_owner_privacy_refusal("secure_input_active").await;
+    check_owner_privacy_refusal("secure_input_active", None).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_privacy_private_mode_refusal_keeps_lease() {
-    check_owner_privacy_refusal("private_mode").await;
+    check_owner_privacy_refusal("private_mode", None).await;
 }
 
 #[cfg(unix)]
@@ -805,4 +851,16 @@ fn app_error_preserves_specific_static_guard_guidance_and_missing_codes() {
         mapped.detail().map(|d| d.as_str()),
         Some("chat_point_refused")
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_privacy_password_refusal_preserves_legacy_lease() {
+    check_owner_privacy_refusal("password_field_protected", Some(false)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn owner_privacy_schema_opt_in_excludes_agent_dispatch() {
+    check_owner_privacy_refusal("password_field_protected", Some(true)).await;
 }

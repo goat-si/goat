@@ -91,12 +91,13 @@ struct FakeState {
     /// The next this many `control release` requests are dropped unanswered (a transport
     /// failure; the lease stays).
     fail_releases: AtomicUsize,
+    video_support: StdMutex<Option<bool>>,
 }
 
-struct FakeDaemon {
+pub(super) struct FakeDaemon {
     _dir: tempfile::TempDir,
     socket: PathBuf,
-    endpoint: DaemonWsEndpoint,
+    pub(super) endpoint: DaemonWsEndpoint,
     state: Arc<FakeState>,
     uds_calls: Arc<StdMutex<Vec<(String, Value)>>>,
     ws_requests: WsRequests,
@@ -105,7 +106,7 @@ struct FakeDaemon {
 }
 
 impl FakeDaemon {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("d.sock");
         let state = Arc::new(FakeState {
@@ -132,6 +133,7 @@ impl FakeDaemon {
             release_begin: tokio::sync::Notify::new(),
             release_resume: tokio::sync::Notify::new(),
             fail_releases: AtomicUsize::new(0),
+            video_support: StdMutex::new(None),
         });
         let uds_calls = Arc::new(StdMutex::new(Vec::new()));
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -303,6 +305,7 @@ async fn handle_uds(
         })),
         "refresh_devices" | "list_devices" => Ok(json!({"devices": [{
             "deviceId": NATIVE_UDID, "hostId": "local-usbmuxd", "platform": "physical_ios",
+            "supportsHevcStream": *state.video_support.lock().unwrap(),
             "name": "iPhone", "osVersion": "27.3", "transport": "usb", "locked": null,
             "orientation": "portrait", "scaleFactor": 3.0
         }]})),
@@ -3235,4 +3238,22 @@ async fn supervisor_early_exit_is_a_marked_launch_failure() {
     assert_eq!(failure.kind, SidecarFailureKind::Launch);
     assert_eq!(failure.detail(), "exited_before_ready_3");
     daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn native_stream_checks_device_video_support_from_daemon_discovery() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    for support in [Some(false), None, Some(true)] {
+        *fake.state.video_support.lock().unwrap() = support;
+        backend.list_devices().await.unwrap();
+        let result = backend
+            .operator_stream_endpoint(NATIVE_UDID, "annexb")
+            .await;
+        if support == Some(false) {
+            assert_eq!(result.err().unwrap().code(), "sidecar_unavailable");
+        } else {
+            assert_eq!(result.unwrap().url, fake.endpoint.stream_url(NATIVE_UDID));
+        }
+    }
 }
