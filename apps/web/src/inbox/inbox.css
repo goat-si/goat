@@ -196,7 +196,7 @@
   border: 1px solid transparent;
   background: transparent;
   border-radius: 6px;
-  padding: 4px 2px;
+  padding: 0.25rem 0;
   flex: 1 1 auto;
   display: inline-flex;
   align-items: center;
@@ -209,7 +209,8 @@
   line-height: 16px;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 

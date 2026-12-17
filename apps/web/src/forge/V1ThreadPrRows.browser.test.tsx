@@ -36,13 +36,14 @@ it("shows the Cmd/Ctrl+click hint under the PR row tooltip", async () => {
     root.unmount();
     host.remove();
   });
-  const row = await expect.poll(() => document.querySelector<HTMLElement>('[data-thread-pr-row="7712"]')).toBeTruthy().then(
-    () => document.querySelector<HTMLElement>('[data-thread-pr-row="7712"]')!,
-  );
+  // Vitest reuses the tab and pointer across files. Start outside the trigger so Base UI
+  // sees a fresh pointer entry and mouse movement before its hover rest delay.
+  await userEvent.hover(page.getByRole("button", { name: "Show 1 more" }));
+  const row = page.getByRole("button", { name: /#7712 .*S12 forge UI slice/ });
   await userEvent.hover(row);
-  await expect.poll(() => document.querySelector("[data-pr-system-browser-hint]")?.textContent ?? "", { timeout: 5000 }).toMatch(
-    /^(⌘|Ctrl)\+click to open in your browser$/,
-  );
+  const hint = page.getByText(/^(⌘|Ctrl)\+click to open in your browser$/);
+  await expect.element(hint, { timeout: 5000 }).toBeVisible();
+  expect(hint.element().matches("[data-pr-system-browser-hint]")).toBe(true);
   await page.screenshot({ path: "../../../../.vitest/pr-modifier-click-hint.png" });
 });
 

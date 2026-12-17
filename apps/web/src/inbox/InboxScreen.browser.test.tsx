@@ -153,6 +153,16 @@ it("fits localized filters, clears a miss, and resolves a pending decision to an
           expect(tops[0]).toBe(tops[1]);
           expect(tops[2]).toBe(tops[3]);
           for (const button of buttons) expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+          // Exercise wider system font metrics even on hosts with narrow default glyphs.
+          if (locale === "es" && width === 168) {
+            await page.screenshot({ element: pane, path: "../../../../.vitest/inbox-es-narrow.png" });
+            for (const button of buttons) button.style.letterSpacing = "0.08em";
+            expect(rail.scrollWidth).toBeLessThanOrEqual(rail.clientWidth);
+            for (const button of buttons) {
+              expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+              button.style.removeProperty("letter-spacing");
+            }
+          }
           expect(rail.scrollWidth, `${locale} at ${width}`).toBeLessThanOrEqual(rail.clientWidth);
         }
       }

@@ -25,6 +25,8 @@ export interface UserMessageInlineEditorProps {
   readonly onRestoreFilesOnly: (planHash?: string) => Promise<RewindEditOutcome>;
 }
 
+const actionClass = "h-auto min-h-7 max-w-full whitespace-normal wrap-anywhere sm:h-auto sm:min-h-6";
+
 export function UserMessageInlineEditor({
   request,
   isWorking,
@@ -166,20 +168,18 @@ export function UserMessageInlineEditor({
       ) : (
         <p className="text-2xs text-muted-foreground">{tr("rollback.branch.sideEffectsNotice")}</p>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          {canRestoreFiles ? (
-            <Button type="button" size="xs" variant="ghost-muted" data-restore-files-only="" disabled={!canRestoreOnly} onClick={restoreOnly}>
-              <RotateCcwIcon className="size-3" />
-              {tr("editFromHere.restoreFilesOnly")}
-            </Button>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button type="button" size="xs" variant="ghost" disabled={busy} data-user-message-cancel="" onClick={cancel}>
+      <div className="flex flex-wrap items-center gap-2">
+        {canRestoreFiles ? (
+          <Button type="button" size="xs" variant="ghost-muted" className={actionClass} data-restore-files-only="" disabled={!canRestoreOnly} onClick={restoreOnly}>
+            <RotateCcwIcon className="size-3" />
+            {tr("editFromHere.restoreFilesOnly")}
+          </Button>
+        ) : null}
+        <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+          <Button type="button" size="xs" variant="ghost" className={actionClass} disabled={busy} data-user-message-cancel="" onClick={cancel}>
             {tr("rollback.dialog.cancel")}
           </Button>
-          <Button type="button" size="xs" variant="default" disabled={!canSend} data-user-message-resend="" onClick={send}>
+          <Button type="button" size="xs" variant="default" className={actionClass} disabled={!canSend} data-user-message-resend="" onClick={send}>
             {busy ? tr("rollback.branch.sending") : tr(withFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
           </Button>
         </div>

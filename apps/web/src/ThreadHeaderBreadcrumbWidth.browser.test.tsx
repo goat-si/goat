@@ -43,7 +43,10 @@ for (const [width, height] of [[1280, 800], [900, 800]] as const) it(`keeps the 
     const navWidth = nav.getBoundingClientRect().width
     const parentWidth = parentCrumb.getBoundingClientRect().width
     const titleWidth = titleText.getBoundingClientRect().width
-    const titleNeeds = titleText.scrollWidth
+    // scrollWidth rounds to integer pixels. Compare the box and the uncut text in fractional CSS pixels.
+    const titleRange = document.createRange()
+    titleRange.selectNodeContents(titleText)
+    const titleNeeds = titleRange.getBoundingClientRect().width
     const measured = { navWidth, parentWidth, titleWidth, titleNeeds }
     // The parent crumb is cut short with an ellipsis inside a bounded width ...
     expect(parentText.scrollWidth, JSON.stringify(measured)).toBeGreaterThan(parentText.clientWidth)

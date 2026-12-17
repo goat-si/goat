@@ -52,6 +52,7 @@ for (const scene of ["disk-usage", "1NEM-1"] as const) {
         await expect.poll(() => add.mock.calls.length).toBe(2);
         await act(async () => fake.setDiskUsageSceneLevel("critical"));
         expect(add).toHaveBeenCalledTimes(2);
+        expect(String(add.mock.calls[1]?.[0].description)).toContain("Settings › Memory & Storage › Storage");
         const action = add.mock.calls[1]?.[0].actionProps;
         if (!action?.onClick) throw new Error("Missing Free up space action");
         expect(action.children).toBe("Free up space");
@@ -100,7 +101,7 @@ it("disk-usage: the warning and its button speak the chosen language", async () 
     const [low, critical] = add.mock.calls.map((call) => call[0]);
     expect(low?.title).toMatch(/의 디스크 공간이 부족해요$/);
     expect(critical?.title).toMatch(/의 디스크 공간이 거의 다 찼어요$/);
-    expect(String(critical?.description)).toMatch(/^.+ 중 .+ 남았어요\. 설정 > 저장 공간에서 GOAT가 정리할 수 있는 항목을 볼 수 있어요\.$/);
+    expect(String(critical?.description)).toMatch(/^.+ 중 .+ 남았어요\. 설정 › 메모리 및 저장소 › 저장 공간에서 GOAT가 정리할 수 있는 항목을 볼 수 있어요\.$/);
     expect(critical?.actionProps?.children).toBe("공간 확보하기");
   } finally {
     await act(async () => root.unmount());
