@@ -106,3 +106,15 @@ fn a_late_preview_can_extend_or_shorten_a_pause_without_losing_resumed_speech() 
         640 * 28
     );
 }
+
+#[test]
+fn standalone_korean_answers_do_not_override_continuations() {
+    for text in ["사과", "보고서", "여기서"] {
+        assert_eq!(silence_ms(text, 400), 550, "{text}");
+        assert_eq!(silence_ms(&format!("{text},"), 400), 1400);
+        assert_eq!(silence_ms(&format!("일단 {text}"), 400), 1400);
+    }
+    for text in ["사과를", "보고서를", "집에서", "도착해서", "그리고"] {
+        assert_eq!(silence_ms(text, 400), 1400, "{text}");
+    }
+}

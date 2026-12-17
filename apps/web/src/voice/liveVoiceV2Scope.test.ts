@@ -14,6 +14,7 @@ import {
   triggerLiveVoiceBargeIn,
 } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
+import { correctableFrom, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import { LiveV2Channel, liveV2TargetRef, parseLiveV2Capabilities, pickLiveV2Transport, type LiveV2Effect } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 
@@ -315,7 +316,7 @@ describe("a running v2 call on a moving target (v2 host)", () => {
   const hostFrame = (seq: number, payload: object, extra: object = {}) => ({ v: 2, sessionId: "v2-1", epoch: "e1", seq, scopeRevision: 1, payload, ...extra });
 
   /** A v2 thread call on the on-device route, with the host's answers recorded. */
-  async function startMovableCall(preference: "composable_pipeline" | "gemini_live" = "composable_pipeline", transport = "local_stt") {
+  async function startMovableCall(preference: "composable_pipeline" | "gemini_live" = "composable_pipeline", transport = "local_stt", canType = false) {
     writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: preference });
     const media = transport === "gemini_pcm" ? { kind: "gemini_pcm", format: "pcm16", sampleRateHz: 24_000 } : started.media;
     const starts: string[] = [];
@@ -326,7 +327,7 @@ describe("a running v2 call on a moving target (v2 host)", () => {
         if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
         if (url.endsWith("/api/speech/live/v2/sessions")) {
           starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
-          return json({ ...started, media, sessionId: "v2-" + starts.length }, 201);
+          return json({ ...started, acceptedFeatures: { ...started.acceptedFeatures, canType }, media, sessionId: "v2-" + starts.length }, 201);
         }
         if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "v1-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
         if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
@@ -353,25 +354,26 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening", activeThreadId: "bot-chat", errorCause: null });
   });
 
-  it("restarts instead of moving to a thread a peer machine holds, whose scope the host would not keep", async () => {
+  it("never names a thread a peer machine holds on v2: the host would bind whichever machine holds that id now", async () => {
     const { starts, socket } = await startMovableCall();
     expect(followLiveVoiceThread("peer-thr", "On the studio")).toBe(true);
     for (let i = 0; i < 6; i += 1) await flushPromises();
     expect(kinds(socket)).not.toContain("select_scope");
-    expect(starts).toEqual(["thread:thr-1", "thread:peer-thr"]);
+    // Before: a v2 start for "thread:peer-thr", which the host resolves to its current holder, not the machine asked for.
+    expect(starts).toEqual(["thread:thr-1"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "remote_machine" });
   });
 
   // How this page keys a card another machine holds (host/threadIdentity.ts threadKey).
   const remoteKey = ':remote:["node-7","peer-raw"]';
   const remoteBotKey = ':remote:["hub-1","hub-chat"]';
 
-  it("names a thread another machine holds by its own id on v2, so the host resolves its peer card", async () => {
+  it("ends a call that follows into a thread another machine holds instead of binding a same-id thread", async () => {
     const { starts } = await startMovableCall();
     expect(followLiveVoiceThread(remoteKey, "On the studio")).toBe(true);
     for (let i = 0; i < 6; i += 1) await flushPromises();
-    // Before the fix the machine-scoped key could not be named and the call fell back to a v1 start on this host.
-    expect(starts).toEqual(["thread:thr-1", "thread:peer-raw"]);
-    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, activeThreadId: remoteKey, errorCause: null });
+    expect(starts).toEqual(["thread:thr-1"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "remote_machine" });
   });
 
   it.each([
@@ -398,6 +400,13 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     expect(posted.some((url) => url.endsWith("/api/speech/live/sessions"))).toBe(false);
   });
 
+
+  it("sends a correction on v2 as the corrected words alone, because the host captions what it receives", async () => {
+    const { socket } = await startMovableCall("composable_pipeline", "local_stt", true);
+    expect(sendLiveVoiceCorrection("  PR 4532 머지해줘  ")).toBe(true);
+    const typed = socket.controls().map((control) => control as unknown as { kind: string; args: { text?: string } }).filter((control) => control.kind === "typed_input").at(-1);
+    expect(typed?.args.text).toBe("PR 4532 머지해줘");
+  });
 
   it("activates nothing once the opt-in is withdrawn while the start answer is read", async () => {
     localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
@@ -536,5 +545,15 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe("which transcript rows a correction may come from", () => {
+  it("only rows after the last scope change or earlier session, since a correction goes to the current target", () => {
+    expect(correctableFrom([{ id: "a" }, { id: "b" }])).toBe(0);
+    expect(correctableFrom([{ id: "h1:a" }, { id: "h1:b" }, { id: "c" }])).toBe(2);
+    expect(correctableFrom([{ id: "a" }, { id: "marker-3" }, { id: "b" }])).toBe(2);
+    expect(correctableFrom([{ id: "a" }, { id: "scope-2" }, { id: "b" }, { id: "c" }])).toBe(2);
+    expect(correctableFrom([{ id: "a" }, { id: "marker-1" }])).toBe(2);
   });
 });

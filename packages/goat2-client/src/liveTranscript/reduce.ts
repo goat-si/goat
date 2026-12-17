@@ -95,6 +95,7 @@ function rowFor(parts: readonly LiveSegment[]): LiveUtterance | undefined {
     startedAtMs: first.started,
     lang: detectLang(text),
     providerFinal: parts.every((p) => p.status === "final"),
+    typed: first.role === "user" && parts.every((p) => p.owner === "text"),
     state: interrupted
       ? "interrupted"
       : open

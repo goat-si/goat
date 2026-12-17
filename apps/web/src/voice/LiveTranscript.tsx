@@ -7,6 +7,7 @@ import { LiveIcon } from "./liveVoiceIcons.tsx";
 import { LiveActivityCard, LiveActivityGroup } from "./LiveActivityCard.tsx";
 import { LiveUtteranceBlock } from "./LiveUtteranceBlock.tsx";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas.tsx";
+import { correctableFrom } from "./liveVoiceCorrection.ts";
 import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine.ts";
 import { sendLiveVoiceTypedInput } from "./liveVoiceSession.ts";
 import { liveTimelineNow, useLiveTimelineItem, useLiveTimelineRows, type LiveTimelineSummary } from "./liveVoiceTimeline.ts";
@@ -63,6 +64,7 @@ export interface LiveTranscriptProps {
 export function LiveTranscript({ visualState, muted, assistantName, canType, active, summary, onPreviewThread }: LiveTranscriptProps) {
   const t = useWebT();
   const rows = useLiveTimelineRows();
+  const correctFrom = correctableFrom(rows);
   const stickRef = useRef<StickToBottom | null>(null);
   const [scroll, setScroll] = useState({ following: true, missed: false });
   // Mount-once ref callback: one ResizeObserver, one passive scroll listener, no effect.
@@ -120,11 +122,11 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, act
               </ul>
             </div>
           ) : null}
-          {rows.map((row) =>
+          {rows.map((row, index) =>
             row.kind === "group" ? (
               <LiveActivityGroup key={row.id} memberIds={row.memberIds} onPreviewThread={onPreviewThread} />
             ) : (
-              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canType && active} onPreviewThread={onPreviewThread} />
+              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canType && active && index >= correctFrom} onPreviewThread={onPreviewThread} />
             ),
           )}
         </div>

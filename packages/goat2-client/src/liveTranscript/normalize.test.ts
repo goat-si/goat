@@ -46,9 +46,9 @@ it("never cuts a grapheme, number, URL or abbreviation", () => {
 });
 
 it("recognizes only whole silence phantoms, never real short replies", () => {
-  for (const phantom of ["시청해 주셔서 감사합니다.", "구독과 좋아요 부탁드립니다!", "MBC 뉴스 이덕영입니다.", "Thanks for watching!", "Subtitles by the Amara.org community", "♪♪", "[Music]", "..."])
+  for (const phantom of ["시청해 주셔서 감사합니다.", "구독과 좋아요 부탁드립니다!", "MBC 뉴스 이덕영입니다.", "Thanks for watching!", "Subtitles by the Amara.org community", "♪♪", "[Music]", "(박수)"])
     expect(isSilencePhantom(phantom), phantom).toBe(true);
-  for (const real of ["감사합니다", "네", "thank you", "Thanks!", "자막", "이 영상 시청해 주셔서 감사합니다 라고 끝에 넣어줘", "subscribe 버튼 어디 있어?", ""])
+  for (const real of ["감사합니다", "네", "thank you", "Thanks!", "자막", "음악", "music", "MBC 뉴스 관련 질문입니다", "please open amara.org now", "...", "이 영상 시청해 주셔서 감사합니다 라고 끝에 넣어줘", "subscribe 버튼 어디 있어?", ""])
     expect(isSilencePhantom(real), real).toBe(false);
 });
 
@@ -58,4 +58,6 @@ it("collapses a speech model's repetition loop but keeps doubled words", () => {
   expect(collapseRepeats("감사합니다감사합니다감사합니다")).toBe("감사합니다");
   expect(collapseRepeats("네 네 알겠어요")).toBe("네 네 알겠어요");
   expect(collapseRepeats("PR 올려줘 그리고 리뷰 요청해줘")).toBe("PR 올려줘 그리고 리뷰 요청해줘");
+  // Digits repeat on purpose; short emphasis is speech.
+  for (const kept of ["예산은 1000000원", "123123123", "100 100 100", "그래그래그래", "하하하하하하"]) expect(collapseRepeats(kept)).toBe(kept);
 });

@@ -21,6 +21,8 @@ export interface LiveUtterance {
   readonly folded: boolean;
   readonly state: LiveUtteranceState;
   readonly providerFinal: boolean;
+  /** Typed by the person (never heard by a recognizer), so nothing that cleans up recognized speech applies to it. */
+  readonly typed?: boolean;
   readonly lang: "ko" | "en" | "und";
   readonly startedAtMs: number;
   readonly paragraphBreaks: readonly number[];

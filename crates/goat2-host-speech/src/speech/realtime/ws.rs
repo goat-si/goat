@@ -214,6 +214,7 @@ struct ComposableStt {
     open_turn: Option<u64>,
     turn: LiveTurn,
     bytes: u64,
+    preview_emitted: bool,
 }
 
 impl ComposableStt {
@@ -225,8 +226,17 @@ impl ComposableStt {
                 .cancel_session(&composable_stt_session(session, turn))
                 .await;
         }
-        self.bytes = 0;
+        *self = Self::default();
     }
+}
+
+fn emit_user_preview(session: &LiveVoiceSession, turn_id: u64, delta: String) {
+    session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
+        session_id: session.session_id.clone(),
+        turn_id,
+        role: "user".into(),
+        delta,
+    });
 }
 
 /// Finishes the current composable STT turn: a non-empty transcript becomes `TranscriptDone`
@@ -251,12 +261,15 @@ async fn commit_composable_turn(
     let finished = backend
         .finish_session(&stt_session, speech_cfg, stt.bytes, &accel)
         .await;
-    stt.open_turn = None;
-    stt.bytes = 0;
-    let turn = std::mem::take(&mut stt.turn);
+    let finished_slot = std::mem::take(stt);
     match finished {
         Ok(text) if session.gate.should_accept_output(turn_id) => {
-            let Some(text) = turn.finish(&text) else {
+            let Some(text) = finished_slot.turn.finish(&text) else {
+                // Composable deltas replace the preview. Clear it before the client
+                // can promote a rejected interim transcript on timeout.
+                if finished_slot.preview_emitted {
+                    emit_user_preview(session, turn_id, String::new());
+                }
                 return;
             };
             session.emit_event(LiveVoiceServerEvent::TranscriptDone {
@@ -396,14 +409,14 @@ async fn feed_composable(
             .is_some_and(|open| open != session.gate.active_turn_id())
         {
             stt.cancel_open(service, session).await;
-            stt.turn = LiveTurn::default();
             vad.reset();
         }
-        let chunk = stt.turn.push(vad, pcm);
+        let mut chunk = stt.turn.push(vad, pcm);
         emit_vad(session, &chunk);
         // A speech onset can itself interrupt playback. Its audio belongs to the new turn.
         let turn_id = session.gate.active_turn_id();
-        if stt.open_turn.is_some_and(|open| open != turn_id) {
+        let changed_turn = stt.open_turn.is_some_and(|open| open != turn_id);
+        if changed_turn {
             stt.cancel_open(service, session).await;
             stt.turn.restart_with(vad, &chunk);
         }
@@ -418,20 +431,27 @@ async fn feed_composable(
             pcm.len()
         };
         let (audio, tail) = pcm.split_at(len);
+        let audio = if changed_turn && chunk.speech_started {
+            // The cancelled slot may already have received pre-roll and part of
+            // the onset. Replay the VAD's complete frames in the new slot, plus
+            // the current partial frame that normal raw feeds won't send again.
+            chunk
+                .voiced_pcm16
+                .extend_from_slice(&audio[chunk.processed_bytes..]);
+            chunk.voiced_pcm16.as_slice()
+        } else {
+            audio
+        };
         stt.open_turn = Some(turn_id);
-        stt.bytes = stt.bytes.saturating_add(len as u64);
+        stt.bytes = stt.bytes.saturating_add(audio.len() as u64);
         let accel = service.fallback().snapshot().active_backend;
         let slot = composable_stt_session(session, turn_id);
         if let Ok(Some(partial)) = backend.transcribe_chunk(&slot, cfg, audio, &accel).await
             && session.gate.should_accept_output(turn_id)
             && let Some(delta) = stt.turn.preview(&partial)
         {
-            session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
-                session_id: session.session_id.clone(),
-                turn_id,
-                role: "user".into(),
-                delta,
-            });
+            emit_user_preview(session, turn_id, delta);
+            stt.preview_emitted = true;
         }
         if chunk.end_of_speech {
             commit_composable_turn(service, session, cfg, stt).await;

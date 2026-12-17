@@ -114,6 +114,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       innerForm = { value: pose.inner, velocity: 0 };
       paint();
     };
+    const settledAt = (pose: OrbPose) => springSettled(scale, pose.scale) && springSettled(halo, pose.halo) && springSettled(innerForm, pose.inner);
     const stopLoop = () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       rafId = null;
@@ -155,7 +156,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       halo = stepSpring(halo, target.halo, dt, spring);
       innerForm = stepSpring(innerForm, target.inner, dt, spring);
       paint();
-      const settled = springSettled(scale, target.scale) && springSettled(halo, target.halo) && springSettled(innerForm, target.inner);
+      const settled = settledAt(target);
       if (speaking) {
         const levels = sampleLiveVoiceAudioLevels(stateRef.current.muted, nowMs);
         const level = stateRef.current.visualState === "user_speaking" ? levels.inputLevel : levels.outputLevel;
@@ -180,6 +181,12 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
         return;
       }
       if (!audible()) stopWake();
+      // A re-render that changes nothing for the orb (a transcript delta, the clock) never wakes the loop; only a pose
+      // still to reach does. In an audible state at rest the cheap wake check keeps listening for sound.
+      if (rafId === null && settledAt(targetNow())) {
+        if (audible()) scheduleWake();
+        return;
+      }
       startLoop();
     };
     const onTheme = () => {
@@ -205,7 +212,9 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     };
   });
 
-  // Post-commit sync (no cleanup returned): a new visual state or size moves the pose or restarts the loop.
+  // Post-commit sync (no cleanup returned): a new visual state, mute or size moves the pose or restarts the loop. The
+  // key remounts this marker on each change, so the callback runs again even where React Compiler keeps one identity
+  // for it (an unchanged identity is never re-attached, and the orb then ignored every state change after mount).
   const syncVisualProps = (node: HTMLSpanElement | null) => {
     if (node) controllerRef.current?.sync();
   };
@@ -222,7 +231,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       style={{ width: size, height: size }}
       aria-hidden="true"
     >
-      <span ref={syncVisualProps} hidden />
+      <span key={visualState + ":" + String(muted) + ":" + String(size)} ref={syncVisualProps} hidden />
       <canvas ref={attachCanvas} width={size} height={size} style={{ width: size, height: size }} data-live-orb-canvas="" />
       {ring ? (
         <svg className="goat2-live-orb-ring" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round">

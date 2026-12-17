@@ -65,7 +65,8 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .goat2-live-orb .goat2-live-orb-ring {
+  /* As specific as the per-state rings above, and later, so the OS setting alone stops every ring. */
+  .goat2-live-orb[data-orb-ring] .goat2-live-orb-ring {
     animation: none;
   }
   .goat2-live-orb .goat2-live-orb-ring > :not(.goat2-live-orb-ring-still) {

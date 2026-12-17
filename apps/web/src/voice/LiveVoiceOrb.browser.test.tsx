@@ -12,6 +12,7 @@ import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type { LiveUtterance } from "@goat2/client/live-transcript";
 import { setWebLocaleForTest } from "../i18n/index";
+import { escapeOwnedAbove } from "../ui-state/escapeStack";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas";
 import { LiveUtteranceBlock } from "./LiveUtteranceBlock";
 import { resetAllLiveVoiceMeters, updateLiveVoiceAudioLevels } from "./liveVoiceAudioMeter";
@@ -136,16 +137,56 @@ it("under GOAT's reduced motion setting the waiting ring is a still dotted circl
   expect(getComputedStyle(ring.querySelector("path")!).display).toBe("none");
 });
 
+it("follows a state change after mount: a reply that starts moves the disc", async () => {
+  await page.viewport(400, 300);
+  updateLiveVoiceAudioLevels(0, 0.9);
+  mount(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 120 }));
+  await frames(30);
+  const resting = discEdge(orb("listening"));
+  act(() => root?.render(createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 120 })));
+  await frames(40);
+  // Before: the orb kept its listening pose, because the post-commit sync never ran again after mount.
+  expect(discEdge(orb("assistant_speaking"))).toBeGreaterThan(resting + 4);
+});
+
+
+it("a re-render that changes nothing for a resting orb draws no frames", async () => {
+  updateLiveVoiceAudioLevels(0, 0);
+  const view = mount(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 72 }));
+  await frames(30);
+  let requested = 0;
+  const original = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback) => {
+    requested += 1;
+    return original(callback);
+  };
+  try {
+    for (let i = 0; i < 5; i += 1) act(() => root?.render(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 72 })));
+    // Six real frames, counted through the unspied scheduler.
+    await new Promise<void>((resolve) => {
+      let left = 6;
+      const step = () => (--left <= 0 ? resolve() : original(step));
+      original(step);
+    });
+    // Before: every parent render restarted the frame loop.
+    expect(requested).toBe(0);
+    expect(view.querySelector("canvas")).not.toBeNull();
+  } finally {
+    window.requestAnimationFrame = original;
+  }
+});
+
 for (const theme of ["light", "dark"] as const) {
   it(theme + ": a line grows with a muted tentative tail, and a settled line is fixed in place", async () => {
     await page.viewport(520, 360);
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
     const base = { kind: "utterance", role: "user", source: "", folded: false, providerFinal: false, lang: "ko", startedAtMs: 0, paragraphBreaks: [] } as const;
-    const interim: LiveUtterance = { ...base, id: "u1", text: "오늘 배포 전에", held: "PR 리뷰 먼저", state: "interim" };
+    const interim: LiveUtterance = { ...base, id: "u1", source: "오늘 배포 전에 PR 리뷰 먼저", text: "오늘 배포 전에", held: "PR 리뷰 먼저", state: "interim" };
     const settled: LiveUtterance = { ...base, id: "u2", text: "PR 4523 머지해줘", held: "", state: "final", providerFinal: true };
     const phantom: LiveUtterance = { ...base, id: "u3", text: "시청해 주셔서 감사합니다.", held: "", state: "final", providerFinal: true };
     const looped: LiveUtterance = { ...base, id: "u4", text: "다음 단계로 가자 다음 단계로 가자 다음 단계로 가자", held: "", state: "final", providerFinal: true };
+    const typed: LiveUtterance = { ...base, id: "u5", text: "Thanks for watching", held: "", state: "final", providerFinal: true, typed: true, lang: "en" };
     const view = mount(
       createElement(
         "div",
@@ -154,12 +195,14 @@ for (const theme of ["light", "dark"] as const) {
         createElement(LiveUtteranceBlock, { item: settled, assistantName: "GOAT", canCorrect: true }),
         createElement(LiveUtteranceBlock, { item: phantom, assistantName: "GOAT" }),
         createElement(LiveUtteranceBlock, { item: looped, assistantName: "GOAT" }),
+        createElement(LiveUtteranceBlock, { item: typed, assistantName: "GOAT" }),
       ),
     );
-    // A settled line that is only a silence phantom is not shown; a speech model's loop is shown once.
+    // A settled heard line that is only a silence phantom is not shown; a speech model's loop is shown once; a line the
+    // person typed is never filtered.
     expect(view.textContent).not.toContain("시청해");
-    expect([...view.querySelectorAll("[data-live-utterance]")].at(-1)?.textContent).toContain("다음 단계로 가자");
     expect(view.textContent?.match(/다음 단계로 가자/gu)).toHaveLength(1);
+    expect(view.textContent).toContain("Thanks for watching");
     const tail = view.querySelector<HTMLElement>("[data-live-tentative]")!;
     expect(tail.textContent).toBe(" PR 리뷰 먼저");
     const row = tail.closest<HTMLElement>("[data-live-utterance]")!;
@@ -176,6 +219,8 @@ for (const theme of ["light", "dark"] as const) {
     const input = view.querySelector<HTMLInputElement>("[data-live-correct-input]")!;
     expect(input.value).toBe("PR 4523 머지해줘");
     expect(document.activeElement).toBe(input);
+    // The open editor owns Escape, so the call's own Escape (collapse the panel) stands aside.
+    expect(escapeOwnedAbove(input)).toBe(true);
     expect(view.querySelector<HTMLButtonElement>("[data-live-correct-send]")!.disabled).toBe(true);
     await page.screenshot({ path: SHOT_DIR + "/utterance-correct-" + theme + ".png" });
     act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));

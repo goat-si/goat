@@ -35,12 +35,16 @@ impl Ending {
         };
         let lower = last.to_ascii_lowercase();
         let punctuated = text.ends_with(['.', '?', '!', '。', '？', '！']);
-        // Check connectives before short answers or final syllables (notably -니까).
-        if text.ends_with([',', '，', '、', '…'])
-            || text.ends_with("...")
-            || (!punctuated
-                && (UNFINISHED.iter().any(|suffix| last.ends_with(suffix))
-                    || TRAILING_WORDS.contains(&lower.as_str())))
+        if text.ends_with([',', '，', '、', '…']) || text.ends_with("...") {
+            return Self::Unfinished;
+        }
+        // Only exempt the exact standalone answer. A longer phrase ending in
+        // the same syllables may still be a connective or a particle.
+        let standalone = matches!(words, "사과" | "보고서" | "여기서");
+        if !punctuated
+            && !standalone
+            && (UNFINISHED.iter().any(|suffix| last.ends_with(suffix))
+                || TRAILING_WORDS.contains(&lower.as_str()))
         {
             return Self::Unfinished;
         }

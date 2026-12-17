@@ -11,6 +11,7 @@ import { normalizeDisplay, type LiveUtterance } from "@goat2/client/live-transcr
 import { collapseRepeats, isSilencePhantom } from "@goat2/client/live-transcript/phantom";
 import { useWebT } from "../i18n/index.ts";
 import { StreamingWordReveal } from "../motion/StreamingWordReveal.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import { LiveTip } from "./LiveDock.tsx";
@@ -29,11 +30,12 @@ function paragraphsOf(text: string, breaks: readonly number[]): string[] {
   return out.filter((part) => part.length > 0);
 }
 
-/** The words after the settled part, spaced as they will be once settled. */
-function tentativeTail(text: string, held: string): string {
+/** The words after the settled part, spaced as the recognizer spaced them (a word still being spoken stays joined). */
+function tentativeTail(text: string, held: string, source: string): string {
   const tail = held.replace(/\s+/gu, " ").trim();
   if (!tail) return "";
-  return text && !/^[,.!?…:;%)}\]”’»]/u.test(tail) ? " " + tail : tail;
+  const before = source.slice(0, Math.max(0, source.length - held.length));
+  return text && (/\s$/u.test(before) || /^\s/u.test(held)) ? " " + tail : tail;
 }
 
 function CorrectionForm({ initial, onDone }: { readonly initial: string; readonly onDone: (sent: boolean) => void }) {
@@ -51,6 +53,8 @@ function CorrectionForm({ initial, onDone }: { readonly initial: string; readonl
       {...imeForm}
       className="goat2-live-correct"
       data-live-correct-form=""
+      /* An Escape owner (ui-state/escapeStack.ts): while the editor is open, Escape closes it, not the panel. */
+      data-slot="live-correct-popup"
       onSubmit={(event) => {
         event.preventDefault();
         if (changed && sendLiveVoiceCorrection(value)) onDone(true);
@@ -66,7 +70,7 @@ function CorrectionForm({ initial, onDone }: { readonly initial: string; readonl
         data-live-correct-input=""
         onChange={(event) => setValue(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== "Escape") return;
+          if (event.key !== "Escape" || isImeComposingEvent(event)) return;
           // Escape closes the editor only; the panel keeps its own Escape for collapsing.
           event.stopPropagation();
           onDone(false);
@@ -100,13 +104,15 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
   const [corrected, setCorrected] = useState(false);
   const full = showAll && item.folded;
   const spoken = full ? normalizeDisplay(item.source) : item.text;
-  const text = item.role === "user" ? collapseRepeats(spoken) : spoken;
+  // Recognized speech only: typed lines and GOAT's words are shown as they are.
+  const heard = item.role === "user" && item.typed !== true;
+  const text = heard ? collapseRepeats(spoken) : spoken;
   const paragraphs = paragraphsOf(text, full ? [] : item.paragraphBreaks);
   const streaming = item.state === "streaming";
-  const tail = item.role === "user" && item.state === "interim" ? tentativeTail(text, item.held) : "";
+  const tail = item.role === "user" && item.state === "interim" ? tentativeTail(text, item.held, item.source) : "";
   const waiting = !text && !tail && (item.state === "interim" || streaming);
   const fixable = canCorrect && item.role === "user" && item.state === "final" && text.length > 0 && !corrected;
-  if (item.role === "user" && (item.state === "final" || item.state === "incomplete") && isSilencePhantom(text)) return null;
+  if (heard && (item.state === "final" || item.state === "incomplete") && isSilencePhantom(text)) return null;
   if (correcting && fixable) {
     return (
       <div className="goat2-live-utterance" data-live-utterance="" data-role="user" data-state="correcting" lang={item.lang === "und" ? undefined : item.lang}>
@@ -166,13 +172,6 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
           </span>
         );
       })}
-      {!paragraphs.length && tail ? (
-        <span className="goat2-live-utterance-paragraph">
-          <span className="goat2-live-utterance-tentative" data-live-tentative="">
-            {tail}
-          </span>
-        </span>
-      ) : null}
       {fixable ? (
         <LiveTip label={t("liveVoiceOrb.correctAction")}>
           <button type="button" className="goat2-live-correct-trigger" data-live-correct="" aria-label={t("liveVoiceOrb.correctAction")} onClick={() => setCorrecting(true)}>

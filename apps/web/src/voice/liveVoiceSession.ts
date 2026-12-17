@@ -177,7 +177,7 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   const targetRef = activeV2 ? liveV2MoveTarget(activeV2, threadId) : null;
   // The screen never names a target the host is not bound to: a connecting session, a move the host would not keep
   // (liveV2MoveTarget) and Gemini (ended on a move) restart. On v2 the channel holds controls until the host acknowledges.
-  const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
+  const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm" && !(snap.transport !== "byok_realtime" && liveTargetIsRemote({ scopeKey: threadId, mode: "thread_live", threadId }));
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {
     void switchLiveVoiceTarget({ scopeKey: threadId, mode: "thread_live", threadId, contextLabel: label ?? undefined, targetMode: "follow" });
@@ -426,8 +426,8 @@ export function sendLiveVoiceTypedInput(raw: string, shown?: string): boolean {
   const text = raw.trim().slice(0, 4_000);
   const snap = getLiveVoiceSnapshot();
   if (!text || !isLiveVoiceSessionActive(snap) || !snap.canType) return false;
-  // v2: the host records every message, so typed text never falls through to the provider's own open channel.
-  if (snap.protocol === 2) return activeV2 !== null && activeV2.control("typed_input", { text });
+  // v2: the host records every message as sent (a correction goes as the corrected words alone), never via the provider.
+  if (snap.protocol === 2) return activeV2 !== null && activeV2.control("typed_input", { text: shown ?? text });
   if (!activeByok?.sendTypedInput(text)) return false;
   typedSerial += 1;
   dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "typed-" + typedSerial, mode: "final", sourceKind: "text", text: shown ?? text, atMs: liveTimelineNow() });
@@ -783,7 +783,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     // A target the v2 wire cannot name stays on v1; one on another machine only on the key route (liveTargetIsRemote).
     const v2Transport = liveV2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
     // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
-    if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
+    if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall(liveTargetIsRemote(input) ? "remote_machine" : "transport_unavailable", null);
     if (caps && !v2Transport && !caps.transports.some((entry) => entry.available)) {
       return failLiveVoiceCall("setup_needed", null);
     }

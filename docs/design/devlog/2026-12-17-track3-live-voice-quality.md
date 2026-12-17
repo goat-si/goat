@@ -33,8 +33,7 @@ a peer thread or the Hub's bot) fell back to a v1 start on this host with an id 
 - `packages/goat2-client/src/liveTranscript/phantom.ts` (new, exported as `@goat2/client/live-transcript/phantom`): a
   settled user line that is only a known silence phantom (video outros, subtitle credits, music notes) is recognized, and
   a phrase of one to six words repeated three or more times collapses to one; ordinary short replies and doubled words
-  stay. The web row (`LiveUtteranceBlock.tsx`) and the pill preview apply it when they show the person's words; the
-  timeline itself keeps every row. It is a module and subpath of its own because the Live session chunk is at its budget
+  stay. The web row (`LiveUtteranceBlock.tsx`) applies it to recognized user lines; the timeline itself keeps every row. It is a module and subpath of its own because the Live session chunk is at its budget
   (`check:entry-bundle` `live-voice-session` 21,000 B gzip): kept in `normalize.ts` or re-exported from the package index
   it landed in that chunk (21,430 B) or merged the session into the panel chunk. Mobile does not apply it yet; its row
   can adopt the same two functions.
@@ -49,25 +48,48 @@ a peer thread or the Hub's bot) fell back to a v1 start on this host with an id 
 
 ## Secondary machine routing (lead, P0-7)
 
-- `liveVoiceV2Binding.ts`: a user or worker thread another machine holds (`:remote:[node, id]` key) is named on v2 by its
-  own id (`thread:<id>`); the host resolves a unique, reachable peer card for it and refuses anything else
-  (`live_actions/scope.rs`). A bot's chat on another machine cannot be named.
-- `liveVoiceSession.ts` `connect`: when such a call would run on v1, only the OpenAI key route may serve it (its tools run on
-  this page and name the machine). Any other v1 route ends with the new cause `remote_machine`, which says the
-  conversation is on another computer and offers Voice settings. Mobile through a secondary already refuses a remote
-  thread (`liveConversation.ts`); routing a phone's call to the Hub needs a host relay and is left open.
+- `liveVoiceV2Binding.ts`: a thread another machine holds (a `:remote:[node, id]` key, or a card that names a machine) is
+  never named on v2. The host resolves `thread:<id>` to whichever machine holds that id now
+  (`live_actions/scope.rs` `peer_card`), without the machine the page asked for, so the call could bind a same-id
+  thread elsewhere (review round 1, P0). Naming the machine needs a host contract change and is left open.
+- `liveVoiceSession.ts` `connect`: such a call runs only on the OpenAI key route (v1, whose tools run on this page and name
+  the machine). Every other route, Gemini included, ends with the new cause `remote_machine` ("this conversation is on
+  another computer", Voice settings). A running v1 call that follows into such a thread restarts through the same gate
+  instead of moving in place. Mobile through a secondary already refuses a remote thread (`liveConversation.ts`);
+  routing a phone's call to the Hub needs a host relay and is left open. Open (P2): Live > switch to the bot names only a
+  bot id, so a Hub bot picked there is not recognized as remote on v1 (unchanged from the base).
+
+## Review round 1 (Astra 6.3 and Neon on 26ee980bcb3)
+
+Astra: 2 P0 / 6 P1; Neon: 0 P0 / 3 P1 (overlapping). All fixed, each with a test:
+
+- P0 wrong machine: above (v2 peer naming removed; follow restarts through the gate).
+- P0 stale correction: only rows after the last scope change or earlier session offer a fix (`correctableFrom` in
+  `liveVoiceCorrection.ts`); a correction always goes to the call's current target.
+- P1 phantom/loops: digits never collapse ("1000000", "123123123"), unspaced collapse only for Hangul units of three or
+  more syllables, stage directions only in brackets, broadcaster sign-offs only with a three-syllable name, Amara only as
+  a credit; typed lines (`LiveUtterance.typed`) and GOAT's words are never filtered; the pill shows the raw tail again.
+- P1 rejected v1 preview: the host clears an emitted preview with an empty same-turn user delta (Host speech section).
+- P1 v2 correction text: v2 sends the corrected words alone (the host captions what it receives).
+- P1 Escape: the correction editor is an Escape owner (`data-slot="live-correct-popup"`), with an IME guard.
+- P1 reduced motion: the OS media query now matches the per-state ring selectors' specificity.
+- Found while proving Neon's P2 (orb restarts on every render): the orb never re-synced after mount at all. Its
+  post-commit ref callback kept one identity under React Compiler, so a state change (listening to speaking) left the
+  pose and loop as they were; this was already so on the base. A key on the sync marker now remounts it on every
+  visual change (browser test fails on the earlier canvas), and a render that changes nothing draws no frames.
 
 ## Verification (lead)
 
-- `@goat2/client` vitest `src/liveTranscript`: 46 passed, including the phantom and repetition cases.
-- `apps/web` vitest unit + unit-compiled `src/voice`: 158 passed; `orbMotion.test.ts` 13, meter timing 4 new.
+- `@goat2/client` vitest `src/liveTranscript`: 46 passed, including the phantom, repetition and digit cases.
+- `apps/web` vitest unit + unit-compiled `src/voice`: 160 passed after round 1; `orbMotion.test.ts` 13, meter timing 4 new.
   `liveVoiceV2Scope.test.ts` 3 new tests failed on the base binding and session (v1 start posted for a remote thread and
-  the Hub bot; peer thread not named on v2) and pass now.
-- Chromium (`--project browser src/voice`): 14 passed, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
+  the Hub bot) and pass now; round 1 replaced the v2 peer naming tests with ones that expect `remote_machine`, and added
+  the v2 correction text test (red on the earlier session) and `correctableFrom`.
+- Chromium (`--project browser src/voice`): 16 passed after round 1, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
   only for the person's voice, barge-in contraction, ring per state; motion: no frame carries more than a third of a
   level step; reduced motion ring; tentative tail, a hidden phantom line, a loop shown once and the correction form in light and dark).
 - `pnpm typecheck` in `apps/web`, `pnpm check:ratchets`, `pnpm lint:oxlint` on the touched folders, `check:entry-bundle`
-  (session 20,866 / 21,000 B, panel 21,206 / 24,000 B gzip): pass.
+  (session 20,897 / 21,000 B, panel 21,359 / 24,000 B gzip): pass.
 
 NOT RUN: a real microphone in a real room and a listening test with the trained on-device model; motion was checked with
 synthetic levels in Chromium. NOT RUN: mobile UI (no mobile file changed; the shared transcript change reaches mobile
@@ -75,12 +97,12 @@ through `@goat2/client`).
 
 ## Host speech (Astra)
 
-Base `a0d476596ef50186d79963bd7f90872180c70ca5`. This section describes the working tree before the lead's commit.
+Original base `a0d476596ef50186d79963bd7f90872180c70ca5`. Review fixes are relative to `26ee980bcb393f0c818841eaa8be70e8e79b2614`.
 Paths below are relative to `crates/goat2-host-speech/src/speech/`.
 
 - `endpoint.rs` classifies the latest accepted nonempty preview and stores its ending category. `realtime/ws.rs` uses it in local v2 and composable v1. Both stop at the first endpoint in packed PCM and process the remainder as a new turn. Explicit v1 commits still finish immediately.
 - `vad.rs` counts debounced voiced frames separately from pre-roll and quiet frames. The new limit preserves elapsed silence and takes effect on the next complete frame. Resumed speech can still cancel the end. Dictation and other transports keep fixed thresholds and a 300 ms default.
-- `transcript_guard.rs` screens previews and finals for whole outro and credit lines, nonverbal output, and more than six words from under 250 ms of voice. It reduces three or more consecutive copies of a one-to-six-word phrase to one and preserves doubled words. A rejected final yields an empty v2 discard or no v1 transcript.
+- `transcript_guard.rs` screens previews and finals for whole outro and credit lines, nonverbal output, and more than six words from under 250 ms of voice. It reduces three or more consecutive copies of a one-to-six-word phrase to one and preserves doubled words. A rejected final yields a v2 discard. Composable v1 clears a previously emitted preview with an empty user delta on the same turn.
 
 | Latest signal, in precedence order | Silence target | Reason |
 | --- | ---: | --- |
@@ -104,11 +126,19 @@ Observed red before implementation, then green in the final run:
 
 The expanded `drops_only_whole_outros_credits_and_nonverbal_captions` also failed on an ellipsis in a news sign-off before normalization was corrected.
 
-Final local checks on this slice:
+### Host review fixes
 
-- `scripts/disk-preflight.sh` passed with 835 GB free and kache 2.4.0 ready.
+All three new regressions failed on the reviewed code and passed after the fixes.
+
+- `rejected_or_empty_final_clears_only_an_emitted_user_preview` caught missing replacements after both a rejected and a blank final. In `realtime/ws.rs`, the open slot tracks whether it sent a preview. Accepted finals and slots with no visible preview send no empty delta. The wire format stays unchanged.
+- `barge_in_restores_split_onset_and_preroll_without_duplicating_a_partial_frame` measured 1160 bytes in the new slot before the fix. It now verifies all 3200 expected bytes in order. On a VAD interruption the new slot gets the two pre-roll frames, the debounced onset and the trailing partial frame exactly once.
+- `standalone_korean_answers_do_not_override_continuations` caught a 1400 ms hold on a brief standalone answer. Only the exact words 사과, 보고서 and 여기서 bypass the suffix heuristic when used alone. A comma, ellipsis or longer phrase retains the continuation rules.
+
+Final local checks after review:
+
+- `scripts/disk-preflight.sh` passed with 830 GB free and kache 2.4.0 ready.
 - `cargo fmt -p goat2-host-speech -- --check` exited 0.
-- `cargo test -p goat2-host-speech` passed 170 tests with 0 failed, 0 ignored and 0 filtered out. No doc tests were defined.
+- `cargo test -p goat2-host-speech` passed 173 tests with 0 failed, 0 ignored and 0 filtered out. No doc tests were defined.
 - `cargo clippy -p goat2-host-speech --all-targets -- -D warnings` exited 0.
 - All touched Rust files are below 1000 lines. Local worker tests moved from `realtime/v2_tests.rs` to `realtime/local_v2_tests.rs`.
 
