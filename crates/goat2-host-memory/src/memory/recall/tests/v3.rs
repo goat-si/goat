@@ -64,6 +64,22 @@ async fn v3_recall_pulls_named_entity_and_open_task_with_tags_within_budget() {
     );
 }
 
+/// The search slices follow the deadline the caller gave recall. Production keeps its 40 ms
+/// joined probe and 6 ms single-term probes; a caller without deadline pressure (the tests above)
+/// gives every probe room, so a busy machine cannot cut one probe's FTS lane and reorder the
+/// merged ranking (CI run 50141978381 ranked the filler page above the open task that way).
+#[test]
+fn recall_search_slices_follow_the_turn_deadline() {
+    let slices = |deadline: Duration, probes: usize| {
+        super::super::backend::probe_time_budgets_ms(primary_search_time_budget(deadline), probes)
+    };
+    let production = Duration::from_millis(MEMORY_RECALL_DEADLINE_MS);
+    assert_eq!(slices(production, 4), [40, 6, 6, 6]);
+    assert_eq!(slices(production, 3), [40, 10, 10]);
+    assert_eq!(slices(production, 1), [40]);
+    assert_eq!(slices(NON_DEADLINE_TEST_BUDGET, 4), [3333, 555, 555, 555]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn v3_recall_includes_external_hits_for_threads_and_shared_bots_never_isolated_bots() {
