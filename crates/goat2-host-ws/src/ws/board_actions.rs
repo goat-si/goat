@@ -71,40 +71,9 @@ pub(super) async fn act(
                 result: Box::new(result),
             }
         }
-        BoardWsAction::PlanUpdate { mut input } => {
+        BoardWsAction::PlanUpdate { input } => {
             let board_id = input.board_id.clone();
-            if !v2
-                && let Ok(current) = service
-                    .plan_read(
-                        &person,
-                        goat2_contracts::BoardPlanReadInput {
-                            board_id: board_id.clone(),
-                        },
-                    )
-                    .await
-                && current.plan.revision == input.expected_revision
-            {
-                let prev: std::collections::HashMap<_, _> = current
-                    .plan
-                    .outcomes
-                    .into_iter()
-                    .map(|o| (o.id, (o.channel, o.members)))
-                    .collect();
-                for outcome in &mut input.outcomes {
-                    if let Some((ch, mem)) = prev.get(&outcome.id) {
-                        if outcome.channel.is_none() {
-                            outcome.channel = ch.clone();
-                        }
-                        if outcome.members.is_empty() {
-                            outcome.members = mem.clone();
-                        }
-                    }
-                }
-            }
-            let mut result = service.plan_update(&person, input).await?;
-            if !v2 {
-                super::strip_plan_v2(&mut result.plan);
-            }
+            let result = plan_update_compat(service.as_ref(), &person, input, v2).await?;
             hub.nudge(&board_id);
             BoardWsActionResult::PlanUpdate {
                 result: Box::new(result),
@@ -154,6 +123,49 @@ pub(super) async fn act(
             }
         }
     })
+}
+
+/// Preserves v2 outcome metadata when a legacy (non-v2) client submits a plan update.
+/// Fails closed if reading the current plan fails so a transient error never strips metadata.
+pub(super) async fn plan_update_compat(
+    service: &dyn goat2_host_ports::board::BoardService,
+    person: &BoardCaller,
+    mut input: goat2_contracts::BoardPlanUpdateInput,
+    v2: bool,
+) -> BoardServiceResult<goat2_contracts::BoardPlanUpdateResult> {
+    if !v2 {
+        let current = service
+            .plan_read(
+                person,
+                goat2_contracts::BoardPlanReadInput {
+                    board_id: input.board_id.clone(),
+                },
+            )
+            .await?;
+        if current.plan.revision == input.expected_revision {
+            let prev: std::collections::HashMap<_, _> = current
+                .plan
+                .outcomes
+                .into_iter()
+                .map(|o| (o.id, (o.channel, o.members)))
+                .collect();
+            for outcome in &mut input.outcomes {
+                if let Some((ch, mem)) = prev.get(&outcome.id) {
+                    if outcome.channel.is_none() {
+                        outcome.channel = ch.clone();
+                    }
+                    if outcome.members.is_empty() {
+                        outcome.members = mem.clone();
+                    }
+                }
+            }
+        }
+    }
+    let mut result = service.plan_update(person, input).await?;
+    if !v2 {
+        super::strip_plan_v2(&mut result.plan);
+    }
+    Ok(result)
 }
 
 /// The person enrols `thread_id` on the owner's board as an explicit member (it sees nothing posted
