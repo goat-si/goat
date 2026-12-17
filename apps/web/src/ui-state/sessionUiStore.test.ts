@@ -100,6 +100,27 @@ describe("session UI store across host restarts and account boundaries", () => {
     }
   });
 
+  it("does not bring them back after a signed-out answer to a cold renderer, even for the same account", async () => {
+    const first = await renderer();
+    desktopHost(run(4100, "before-sign-out-fixture"));
+    const before = open(first, run(4100, "before-sign-out-fixture"), "owner");
+    before.store().set(prefs);
+    before.close();
+
+    // The person signed out while the app was closed: the next renderer's first answer is "signed out".
+    const next = await renderer();
+    const endpoint = run(4100, "after-sign-out-fixture");
+    desktopHost(endpoint);
+    next.identity.confirmHostAccount(httpOf(endpoint), null);
+    const after = open(next, endpoint, "owner");
+    try {
+      expect(after.client().storageScope).not.toMatch(/^volatile:/);
+      expect(kept(after.store().get())).toEqual({ railPrefs: undefined, railBots: [], pinned: [] });
+    } finally {
+      after.close();
+    }
+  });
+
   it("isolates another account and a sign-out on the same endpoint", async () => {
     const m = await renderer();
     const endpoint = run(4100, "account-fixture");
@@ -123,7 +144,7 @@ describe("session UI store across host restarts and account boundaries", () => {
     }
   });
 
-  it("adopts the owner's state from its current per-run key and drops orphaned per-run keys", async () => {
+  it("adopts the owner's state from its current per-run key and removes only that key", async () => {
     const m = await renderer();
     const endpoint = run(4100, "per-run-fixture");
     desktopHost(endpoint);
@@ -135,13 +156,14 @@ describe("session UI store across host restarts and account boundaries", () => {
       const state = session.store().get();
       expect(kept(state)).toEqual(prefs);
       expect(state.threadId).toBe("t-1");
-      expect(Object.keys(localStorage).filter((key) => key.startsWith("goat2.ui.v2.") || key === "goat2.ui.v1")).toEqual([]);
+      expect(Object.keys(localStorage).filter((key) => key.startsWith("goat2.ui.v2.") || key === "goat2.ui.v1"))
+        .toEqual(["goat2.ui.v2.orphan-from-an-earlier-host-run"]);
     } finally {
       session.close();
     }
   });
 
-  it("hands the pre-#6023 shared settings to the first verified owner only, without its navigation", async () => {
+  it("hands only account-free layout from the pre-#6023 shared key, once, to the first verified owner", async () => {
     localStorage.setItem("goat2.ui.v1", JSON.stringify({ ...prefs, sidebarOpen: false, threadId: "t-shared", mode: "threads" }));
     const m = await renderer();
     const endpoint = run(4100, "shared-fixture");
@@ -149,7 +171,8 @@ describe("session UI store across host restarts and account boundaries", () => {
     const session = open(m, endpoint, "owner");
     try {
       const state = session.store().get();
-      expect(kept(state)).toEqual(prefs);
+      // The shared key names no owner: its rail destinations and pane layout go, its pins and rail bots do not.
+      expect(kept(state)).toEqual({ railPrefs: prefs.railPrefs, railBots: [], pinned: [] });
       expect(state.sidebarOpen).toBe(false);
       expect(state.threadId).toBeNull();
       expect(state.mode).toBe("bots");

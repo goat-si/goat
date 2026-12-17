@@ -8,6 +8,8 @@ const generationKey = "goat2.session-generation.v1";
 const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
 let verified: { endpoint: string; account: string } | null = null;
 let blocked = false;
+/** This renderer already started a generation for "no owner", so repeated signed-out answers do not rotate again. */
+let signedOutFenced = false;
 const listeners = new Set<() => void>();
 
 function notify() {
@@ -16,11 +18,13 @@ function notify() {
 
 export function confirmHostAccount(config: { baseUrl: string; token: string }, accountId: string | null) {
   const next = accountId && config.token ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]) } : null;
-  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
-  // Only a different owner (another account, or none) starts a new generation. The same account answering on a new
+  // A different owner (another account, or none) starts a new generation, and so does the first signed-out answer a
+  // fresh renderer gets: the person may have signed out while it was closed. The same account answering on a new
   // credential (the host issues one per server start) keeps it, so the owner's UI state outlives a host restart.
-  const changed = verified !== null && verified.account !== next?.account;
+  const changed = next === null ? verified !== null || !signedOutFenced : verified !== null && verified.account !== next.account;
+  if (!changed && verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
   verified = next;
+  signedOutFenced = next === null;
   if (changed) rotate();
   notify();
 }
@@ -47,8 +51,10 @@ export function hostUiScope(desktop: boolean, url: string | null, credential: st
   if (!verified || !hostStorageScope(desktop, url, credential) || !url) return null;
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    if (parsed.protocol === "ws:") parsed.protocol = "http:";
     const generation = localStorage.getItem(generationKey) ?? "";
-    return digest(["goat2-ui-v3", location.origin, generation, verified.account, desktop, desktop ? null : parsed.host]);
+    return digest(["goat2-ui-v3", location.origin, generation, verified.account, desktop, desktop ? null : parsed.origin]);
   } catch { return null; }
 }
 
@@ -70,6 +76,7 @@ function rotate() {
 
 export function invalidateAccount() {
   verified = null;
+  signedOutFenced = true;
   rotate();
   notify();
 }

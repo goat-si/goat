@@ -10,10 +10,12 @@ const UI_KEY_PREFIX = "goat2.ui.v3.";
 const PER_RUN_KEY_PREFIX = "goat2.ui.v2.";
 /** The key before #6023: one for every owner of this origin. */
 const SHARED_KEY = "goat2.ui.v1";
-/** What the shared key hands over: the person's settings, never navigation or read state. */
+/**
+ * What the shared key hands over. It names no owner, so only layout that says nothing about an account goes: the rail's
+ * built-in destinations and which panes are open. Pins, rail bots, provider choices, navigation and read state stay.
+ */
 const SHARED_SETTINGS = [
-  "pinned", "railBots", "railPrefs", "sidebarOpen", "panelOpen", "threadsFoldOpen", "snoozedShelfOpen",
-  "providersKeptOff", "providersHidden", "hiddenBotSuggestions",
+  "railPrefs", "sidebarOpen", "panelOpen", "threadsFoldOpen", "snoozedShelfOpen",
 ] as const satisfies ReadonlyArray<keyof UiState>;
 
 export function sessionUiStore(client: HostClient, initial: Partial<UiState>, scene: string | null): UiStore {
@@ -28,21 +30,19 @@ export function sessionUiStore(client: HostClient, initial: Partial<UiState>, sc
 
 /**
  * A verified owner without a v3 key takes the state it kept under its current per-run key (same owner, same host run),
- * else the settings from the shared pre-#6023 key. Then both earlier formats are removed: no client reads per-run keys
- * any more (each named a host run that is gone), and the shared key goes after its one hand-over so a later account
- * never inherits it.
+ * else the layout from the shared pre-#6023 key. The adopted per-run key is removed (other hosts' per-run keys are left
+ * to their own owners), and the shared key goes after its one hand-over so a later account never takes it.
  */
 function adoptEarlierUi(key: string, runScope: string | null): void {
   try {
+    const perRunKey = runScope ? PER_RUN_KEY_PREFIX + runScope : null;
     if (localStorage.getItem(key) === null) {
-      const perRun = runScope ? localStorage.getItem(PER_RUN_KEY_PREFIX + runScope) : null;
+      const perRun = perRunKey ? localStorage.getItem(perRunKey) : null;
       const adopted = perRun ?? sharedSettings(localStorage.getItem(SHARED_KEY));
       if (adopted !== null) localStorage.setItem(key, adopted);
     }
-    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
-      const name = localStorage.key(i);
-      if (name !== null && (name === SHARED_KEY || name.startsWith(PER_RUN_KEY_PREFIX))) localStorage.removeItem(name);
-    }
+    if (perRunKey) localStorage.removeItem(perRunKey);
+    localStorage.removeItem(SHARED_KEY);
   } catch { /* storage refused: the store starts from its defaults, as before */ }
 }
 

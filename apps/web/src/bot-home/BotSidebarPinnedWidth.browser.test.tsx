@@ -18,7 +18,9 @@ import { BotSidebar } from "./BotSidebar.tsx";
 
 const bot = (botId: string, name: string, role: BotRowData["role"] = "member"): BotRowData =>
   ({ botId, threadId: null, name, purpose: "", face: null, role, state: "idle", line: "Ready", updatedAt: null, card: null });
-const ROWS = [bot("main", "GOAT", "main"), bot("scout", "Scout"), bot("ops", "Ops"), bot("docs", "Docs"), bot("qa", "QA")];
+const ROWS = [bot("main", "GOAT", "main"), bot("scout", "Scout"), bot("ops", "Ops"), bot("docs", "Docs"), bot("qa", "QA"),
+  bot("ux", "UX"), bot("ci", "CI"), bot("db", "DB"), bot("pm", "PM")];
+const EIGHT = ["main", "scout", "ops", "docs", "qa", "ux", "ci", "db"];
 
 let cleanup: (() => void) | null = null;
 afterEach(() => {
@@ -96,6 +98,21 @@ describe("pinned bot tiles in a narrow sidebar", () => {
     expect(boxes[0]!.width).toBeCloseTo((grid.width - 12) / 4, 0);
     expect(Math.round(expectWholeTile(host, "qa").top)).toBeGreaterThan(Math.round(boxes[0]!.top));
   });
+
+  for (const [width, columns] of [[168, 2], [200, 3], [256, 4]] as const) {
+    it(`shows two rows of ${columns} before Show more with eight pinned at ${width} px`, async () => {
+      const host = await sidebar(width, EIGHT);
+      const grid = host.querySelector<HTMLElement>("[data-pinned-grid]")!;
+      expect(grid.dataset.pinnedColumns).toBe(String(columns));
+      const shown = [...grid.querySelectorAll<HTMLElement>("[data-tile]")];
+      expect(shown).toHaveLength(2 * columns);
+      expect(new Set(shown.map((tile) => Math.round(tile.getBoundingClientRect().top))).size).toBe(2);
+      for (const tile of shown) expectWholeTile(host, tile.dataset.tile!);
+      const toggle = host.querySelector<HTMLElement>("[data-pinned-toggle]");
+      if (columns === 4) expect(toggle).toBeNull();
+      else expect(toggle?.textContent).toContain(String(EIGHT.length - 2 * columns));
+    });
+  }
 
   for (const theme of ["light", "dark"] as const) {
     it(`captures the narrow sidebar with one and four pinned bots (${theme})`, async () => {
