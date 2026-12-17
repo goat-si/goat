@@ -59,7 +59,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
     # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
-    # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them.
+    # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
+    # and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
     *(
         (prefix, ("goat2-host-mesh", "goat2-host", "goat2-mesh", "goat2-mobile-transport", "goat2-client-ffi"))
         for prefix in (
@@ -70,6 +71,8 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "pen/internal/stream/",
             "pen/internal/daemon/",
             "pen/internal/cli/",
+            "pen/internal/phoneoracle/",
+            "pen/internal/interoptest/",
             "pen/mobile/",
             "pen/conformance-vectors/",
             "pen/protocol/",

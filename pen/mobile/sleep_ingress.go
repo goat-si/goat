@@ -3,11 +3,8 @@ package mobile
 import (
 	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -22,6 +19,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 	"github.com/goat-si/goat/apps/pen/internal/strictjson"
 )
 
@@ -33,23 +31,14 @@ const (
 	// DefaultSleepPayloadCap is the default maximum plaintext payload size per envelope.
 	DefaultSleepPayloadCap = 16 << 10
 	// HardSleepPayloadCap is the absolute upper bound on plaintext payload size per envelope.
-	HardSleepPayloadCap = 64 << 10
+	HardSleepPayloadCap = phoneoracle.SleepHardPayloadCap
 
-	sleepEnvelopeVersion       byte = 1
-	sleepEnvelopeVersionSigned byte = 2
-	p256UncompressedLen             = 65
-	sleepGCMNonceLen                = 12
-	sleepGCMTagLen                  = 16
-	sleepEnvelopeOverhead           = 1 + p256UncompressedLen + sleepGCMNonceLen + sleepGCMTagLen
-	sleepSignedOverhead             = 1 + ed25519.PublicKeySize + ed25519.SignatureSize + p256UncompressedLen + sleepGCMNonceLen + sleepGCMTagLen
-	sleepIngressHKDFInfo            = "pen-sleep-ingress-p256-v1"
-	sleepIngressSigPrefix           = "pen-sleep-ingress-sig-v2\x00"
-	maxSleepEnvelopeIDLen           = 128
-	maxSleepCursorLen               = 256
-	maxSleepRelayRespBytes          = 4 << 20
-	maxSleepPostRespBytes           = 64 << 10
-	maxSleepErrBodyBytes            = 512
-	maxSleepSeenDigests             = 4096
+	maxSleepEnvelopeIDLen  = 128
+	maxSleepCursorLen      = 256
+	maxSleepRelayRespBytes = 4 << 20
+	maxSleepPostRespBytes  = 64 << 10
+	maxSleepErrBodyBytes   = 512
+	maxSleepSeenDigests    = 4096
 )
 
 var (
@@ -58,10 +47,10 @@ var (
 	// ErrSleepQueueStopped is returned when an operation is attempted after Stop.
 	ErrSleepQueueStopped = errors.New("mobile: sleep ingress queue stopped")
 	// ErrSleepEnvelopeInvalid is returned for malformed, oversized, or tampered envelopes.
-	ErrSleepEnvelopeInvalid = errors.New("mobile: invalid sleep ingress envelope")
+	ErrSleepEnvelopeInvalid = phoneoracle.ErrSleepEnvelopeInvalid
 	// ErrSleepEnvelopeUntrusted is returned when sender authentication is required and the envelope
 	// is unsigned, signed by an untrusted key, or fails Ed25519 verification.
-	ErrSleepEnvelopeUntrusted = errors.New("mobile: untrusted sleep ingress sender")
+	ErrSleepEnvelopeUntrusted = phoneoracle.ErrSleepEnvelopeUntrusted
 	// ErrSleepAuthNotConfigured is returned by PullFromRelay when no trusted Ed25519 sender has been
 	// registered on the queue (relay pulls require authenticated senders by default).
 	ErrSleepAuthNotConfigured = fmt.Errorf("%w: no trusted sender configured for relay pull", ErrSleepEnvelopeUntrusted)
@@ -254,205 +243,46 @@ func (q *SleepIngressQueue) PendingCount() int {
 	return len(q.queue)
 }
 
-func deriveSleepAEADKey(shared, ephPub, recipientPub []byte) ([]byte, error) {
-	salt := make([]byte, 0, len(ephPub)+len(recipientPub))
-	salt = append(salt, ephPub...)
-	salt = append(salt, recipientPub...)
-	return hkdf.Key(sha256.New, shared, salt, sleepIngressHKDFInfo, 32)
-}
-
-func sleepEnvelopeAAD(ephPub, recipientPub []byte) []byte {
-	aad := make([]byte, 0, 1+len(ephPub)+len(recipientPub))
-	aad = append(aad, sleepEnvelopeVersion)
-	aad = append(aad, ephPub...)
-	aad = append(aad, recipientPub...)
-	return aad
-}
-
-func sleepSignedEnvelopeAAD(senderPub, ephPub, recipientPub []byte) []byte {
-	aad := make([]byte, 0, 1+len(senderPub)+len(ephPub)+len(recipientPub))
-	aad = append(aad, sleepEnvelopeVersionSigned)
-	aad = append(aad, senderPub...)
-	aad = append(aad, ephPub...)
-	aad = append(aad, recipientPub...)
-	return aad
-}
-
-func sleepSignedMessage(recipientPub, senderPub, ephPub, nonce, ct []byte) []byte {
-	m := make([]byte, 0, len(sleepIngressSigPrefix)+len(recipientPub)+1+len(senderPub)+len(ephPub)+len(nonce)+len(ct))
-	m = append(m, sleepIngressSigPrefix...)
-	m = append(m, recipientPub...)
-	m = append(m, sleepEnvelopeVersionSigned)
-	m = append(m, senderPub...)
-	m = append(m, ephPub...)
-	m = append(m, nonce...)
-	return append(m, ct...)
-}
-
 // SealSleepEnvelope encrypts plaintext for recipientPub (65-byte uncompressed P-256 public key)
 // using ephemeral P-256 ECDH + HKDF-SHA256 + AES-256-GCM (v1 unsigned format).
 func SealSleepEnvelope(recipientPub, plaintext []byte) ([]byte, error) {
-	if len(plaintext) > HardSleepPayloadCap {
-		return nil, fmt.Errorf("%w: plaintext exceeds %d bytes", ErrSleepEnvelopeInvalid, HardSleepPayloadCap)
-	}
-	recKey, err := ecdh.P256().NewPublicKey(recipientPub)
-	if err != nil {
-		return nil, fmt.Errorf("%w: bad recipient P-256 key", ErrSleepEnvelopeInvalid)
-	}
-	ephPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	ephPrivBytes := ephPriv.Bytes()
-	defer zeroBytes(ephPrivBytes)
-
-	shared, err := ephPriv.ECDH(recKey)
-	if err != nil {
-		return nil, err
-	}
-	defer zeroBytes(shared)
-
-	ephPubBytes := ephPriv.PublicKey().Bytes()
-	recPubBytes := recKey.Bytes()
-	aesKey, err := deriveSleepAEADKey(shared, ephPubBytes, recPubBytes)
-	if err != nil {
-		return nil, err
-	}
-	defer zeroBytes(aesKey)
-
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-
-	out := make([]byte, 0, sleepEnvelopeOverhead+len(plaintext))
-	out = append(out, sleepEnvelopeVersion)
-	out = append(out, ephPubBytes...)
-	out = append(out, nonce...)
-	out = gcm.Seal(out, nonce, plaintext, sleepEnvelopeAAD(ephPubBytes, recPubBytes))
-	return out, nil
+	return phoneoracle.SealSleepEnvelope(recipientPub, plaintext)
 }
 
 // SealSleepEnvelopeSigned encrypts plaintext for recipientPub and signs the envelope with sender's
 // Ed25519 key (v2 authenticated format binding senderPub, recipientPub, ephemeral key, nonce, and ciphertext).
 func SealSleepEnvelopeSigned(recipientPub []byte, sender *Identity, plaintext []byte) ([]byte, error) {
-	if sender == nil || sender.id == nil || len(sender.id.SignPriv) != ed25519.PrivateKeySize || len(sender.id.SignPub) != ed25519.PublicKeySize {
+	if sender == nil || sender.id == nil {
 		return nil, errors.New("mobile: sender identity is required")
 	}
-	if len(plaintext) > HardSleepPayloadCap {
-		return nil, fmt.Errorf("%w: plaintext exceeds %d bytes", ErrSleepEnvelopeInvalid, HardSleepPayloadCap)
-	}
-	recKey, err := ecdh.P256().NewPublicKey(recipientPub)
-	if err != nil {
-		return nil, fmt.Errorf("%w: bad recipient P-256 key", ErrSleepEnvelopeInvalid)
-	}
-	ephPriv, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	ephPrivBytes := ephPriv.Bytes()
-	defer zeroBytes(ephPrivBytes)
-
-	shared, err := ephPriv.ECDH(recKey)
-	if err != nil {
-		return nil, err
-	}
-	defer zeroBytes(shared)
-
-	ephPubBytes := ephPriv.PublicKey().Bytes()
-	recPubBytes := recKey.Bytes()
-	aesKey, err := deriveSleepAEADKey(shared, ephPubBytes, recPubBytes)
-	if err != nil {
-		return nil, err
-	}
-	defer zeroBytes(aesKey)
-
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-
-	aad := sleepSignedEnvelopeAAD(sender.id.SignPub, ephPubBytes, recPubBytes)
-	ct := gcm.Seal(nil, nonce, plaintext, aad)
-	sig := ed25519.Sign(sender.id.SignPriv, sleepSignedMessage(recPubBytes, sender.id.SignPub, ephPubBytes, nonce, ct))
-
-	out := make([]byte, 0, sleepSignedOverhead+len(plaintext))
-	out = append(out, sleepEnvelopeVersionSigned)
-	out = append(out, sender.id.SignPub...)
-	out = append(out, sig...)
-	out = append(out, ephPubBytes...)
-	out = append(out, nonce...)
-	out = append(out, ct...)
-	return out, nil
+	return phoneoracle.SealSleepEnvelopeSigned(recipientPub, sender.id, plaintext)
 }
 
 func (q *SleepIngressQueue) authRequiredLocked() bool {
 	return q.requireAuth || len(q.trustedSenders) > 0
 }
 
-func (q *SleepIngressQueue) validateEnvelopeLocked(envelope []byte) (version byte, senderPub, ephPubBytes, nonce, ct []byte, err error) {
-	if len(envelope) == 0 {
-		return 0, nil, nil, nil, nil, fmt.Errorf("%w: empty envelope", ErrSleepEnvelopeInvalid)
+// validateEnvelopeLocked parses envelope and applies the queue's sender policy: an unsigned envelope only while no
+// authenticated sender is required, a signed one only from a trusted sender (when any is set) with a valid signature.
+func (q *SleepIngressQueue) validateEnvelopeLocked(envelope []byte) (phoneoracle.SleepEnvelope, error) {
+	if len(envelope) > 0 && envelope[0] == phoneoracle.SleepEnvelopeVersion && q.authRequiredLocked() {
+		return phoneoracle.SleepEnvelope{}, fmt.Errorf("%w: unsigned v1 envelope rejected", ErrSleepEnvelopeUntrusted)
 	}
-	switch envelope[0] {
-	case sleepEnvelopeVersion:
+	env, err := phoneoracle.ParseSleepEnvelope(envelope, q.maxPayload)
+	if err != nil {
+		return phoneoracle.SleepEnvelope{}, err
+	}
+	if env.Version == phoneoracle.SleepEnvelopeVersionSigned {
 		if q.authRequiredLocked() {
-			return 0, nil, nil, nil, nil, fmt.Errorf("%w: unsigned v1 envelope rejected", ErrSleepEnvelopeUntrusted)
-		}
-		maxEnvLen := sleepEnvelopeOverhead + q.maxPayload
-		if len(envelope) < sleepEnvelopeOverhead || len(envelope) > maxEnvLen {
-			return 0, nil, nil, nil, nil, fmt.Errorf("%w: envelope length %d out of bounds", ErrSleepEnvelopeInvalid, len(envelope))
-		}
-		ephPubBytes = envelope[1 : 1+p256UncompressedLen]
-		nonce = envelope[1+p256UncompressedLen : 1+p256UncompressedLen+sleepGCMNonceLen]
-		ct = envelope[1+p256UncompressedLen+sleepGCMNonceLen:]
-		return sleepEnvelopeVersion, nil, ephPubBytes, nonce, ct, nil
-
-	case sleepEnvelopeVersionSigned:
-		maxEnvLen := sleepSignedOverhead + q.maxPayload
-		if len(envelope) < sleepSignedOverhead || len(envelope) > maxEnvLen {
-			return 0, nil, nil, nil, nil, fmt.Errorf("%w: signed envelope length %d out of bounds", ErrSleepEnvelopeInvalid, len(envelope))
-		}
-		off := 1
-		senderPub = envelope[off : off+ed25519.PublicKeySize]
-		off += ed25519.PublicKeySize
-		sig := envelope[off : off+ed25519.SignatureSize]
-		off += ed25519.SignatureSize
-		ephPubBytes = envelope[off : off+p256UncompressedLen]
-		off += p256UncompressedLen
-		nonce = envelope[off : off+sleepGCMNonceLen]
-		off += sleepGCMNonceLen
-		ct = envelope[off:]
-
-		if q.authRequiredLocked() {
-			if _, ok := q.trustedSenders[string(senderPub)]; !ok {
-				return 0, nil, nil, nil, nil, fmt.Errorf("%w: sender key not trusted", ErrSleepEnvelopeUntrusted)
+			if _, ok := q.trustedSenders[string(env.SenderPub)]; !ok {
+				return phoneoracle.SleepEnvelope{}, fmt.Errorf("%w: sender key not trusted", ErrSleepEnvelopeUntrusted)
 			}
 		}
-		if !ed25519.Verify(ed25519.PublicKey(senderPub), sleepSignedMessage(q.pubBytes, senderPub, ephPubBytes, nonce, ct), sig) {
-			return 0, nil, nil, nil, nil, fmt.Errorf("%w: invalid sender signature", ErrSleepEnvelopeUntrusted)
+		if !env.VerifySender(q.pubBytes) {
+			return phoneoracle.SleepEnvelope{}, fmt.Errorf("%w: invalid sender signature", ErrSleepEnvelopeUntrusted)
 		}
-		return sleepEnvelopeVersionSigned, senderPub, ephPubBytes, nonce, ct, nil
-
-	default:
-		return 0, nil, nil, nil, nil, fmt.Errorf("%w: unsupported version %d", ErrSleepEnvelopeInvalid, envelope[0])
 	}
+	return env, nil
 }
 
 // EnqueueEncrypted validates (including sender authentication when configured) and buffers an
@@ -463,11 +293,11 @@ func (q *SleepIngressQueue) EnqueueEncrypted(envelope []byte) error {
 	if q.stopped {
 		return ErrSleepQueueStopped
 	}
-	_, _, ephPubBytes, _, _, err := q.validateEnvelopeLocked(envelope)
+	env, err := q.validateEnvelopeLocked(envelope)
 	if err != nil {
 		return err
 	}
-	if _, err := ecdh.P256().NewPublicKey(ephPubBytes); err != nil {
+	if _, err := ecdh.P256().NewPublicKey(env.EphPub); err != nil {
 		return fmt.Errorf("%w: invalid ephemeral P-256 key", ErrSleepEnvelopeInvalid)
 	}
 	if len(q.queue) >= q.maxDepth {
@@ -481,50 +311,16 @@ func (q *SleepIngressQueue) openEnvelopeLocked(envelope []byte) (plaintext []byt
 	if q.stopped || q.priv == nil {
 		return nil, nil, ErrSleepQueueStopped
 	}
-	ver, verifiedSender, ephPubBytes, nonce, ct, err := q.validateEnvelopeLocked(envelope)
+	env, err := q.validateEnvelopeLocked(envelope)
 	if err != nil {
 		return nil, nil, err
 	}
-	ephPub, err := ecdh.P256().NewPublicKey(ephPubBytes)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: invalid ephemeral key", ErrSleepEnvelopeInvalid)
-	}
-	shared, err := q.priv.ECDH(ephPub)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: ecdh failed", ErrSleepEnvelopeInvalid)
-	}
-	defer zeroBytes(shared)
-
-	aesKey, err := deriveSleepAEADKey(shared, ephPubBytes, q.pubBytes)
+	pt, err := env.Open(q.priv, q.maxPayload)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer zeroBytes(aesKey)
-
-	block, err := aes.NewCipher(aesKey)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, nil, err
-	}
-	var aad []byte
-	if ver == sleepEnvelopeVersionSigned {
-		aad = sleepSignedEnvelopeAAD(verifiedSender, ephPubBytes, q.pubBytes)
-	} else {
-		aad = sleepEnvelopeAAD(ephPubBytes, q.pubBytes)
-	}
-	pt, err := gcm.Open(nil, nonce, ct, aad)
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: authentication failed", ErrSleepEnvelopeInvalid)
-	}
-	if len(pt) > q.maxPayload {
-		zeroBytes(pt)
-		return nil, nil, fmt.Errorf("%w: plaintext exceeds payload cap", ErrSleepEnvelopeInvalid)
-	}
-	if len(verifiedSender) > 0 {
-		senderPub = append([]byte(nil), verifiedSender...)
+	if len(env.SenderPub) > 0 {
+		senderPub = append([]byte(nil), env.SenderPub...)
 	}
 	return pt, senderPub, nil
 }
@@ -632,7 +428,7 @@ func (q *SleepIngressQueue) OpenSealedEnvelopeBase64(envelopeB64 string) ([]byte
 		q.mu.Unlock()
 		return nil, ErrSleepQueueStopped
 	}
-	maxEncoded := ident.B64.EncodedLen(sleepSignedOverhead + q.maxPayload)
+	maxEncoded := ident.B64.EncodedLen(phoneoracle.SleepSignedOverhead + q.maxPayload)
 	q.mu.Unlock()
 	if len(envelopeB64) > maxEncoded {
 		return nil, fmt.Errorf("%w: base64url envelope length %d exceeds cap", ErrSleepEnvelopeInvalid, len(envelopeB64))
@@ -979,7 +775,7 @@ func PostSealedSleepEnvelope(id *Identity, baseURL, accountID, deviceID string, 
 	if !validPushDeviceID(deviceID) {
 		return nil, errors.New("mobile: invalid sleep ingress device id")
 	}
-	if len(envelope) < sleepEnvelopeOverhead || len(envelope) > sleepSignedOverhead+HardSleepPayloadCap {
+	if len(envelope) < phoneoracle.SleepEnvelopeOverhead || len(envelope) > phoneoracle.SleepSignedOverhead+HardSleepPayloadCap {
 		return nil, fmt.Errorf("%w: envelope length %d out of bounds", ErrSleepEnvelopeInvalid, len(envelope))
 	}
 	if timeoutMs <= 0 {
@@ -1232,7 +1028,7 @@ func (q *SleepIngressQueue) PullFromRelay(id *Identity, baseURL, accountID, devi
 		nextCursor:      parsed.NextCursor,
 		hasMore:         parsed.HasMore,
 	}
-	maxEncodedLen := ident.B64.EncodedLen(sleepSignedOverhead + maxPayload)
+	maxEncodedLen := ident.B64.EncodedLen(phoneoracle.SleepSignedOverhead + maxPayload)
 	seenIDs := make(map[string]struct{}, len(parsed.Envelopes))
 
 	for _, wireEnv := range parsed.Envelopes {
