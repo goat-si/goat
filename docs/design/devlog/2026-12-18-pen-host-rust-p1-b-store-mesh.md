@@ -42,7 +42,8 @@ yet. Go is the oracle (D4): every vector here is written by Go, and Go productio
 2. Go corpus `mesh-view.json` (>= 500 seeded record sets: forks, revokes plain and compromised, epochs 1 and 2,
    shares, owners, accounts, locks, malformed and opaque bodies, Unicode, number and base64 edge cases), checked by
    `crates/goat2-pen-proto/tests/mesh_view_vectors.rs`: each record's decode and verify result, Go's `Compute` view, and
-   Go's `Store.Merge` over arrival batches (added records, cap refusals, kept records, bare hashes, view), byte-equal.
+   Go's `Store.Merge` over arrival batches and a replay batch (added records, cap refusals, kept records, bare hashes,
+   view), byte-equal.
    `mesh_protocol_vectors.rs` replays the existing `pen/protocol/vectors/mesh.json` and `owner.json`.
 3. Store modules, then `crates/goat2-pen-store/tests/state_go_interop.rs`: every Go home through Rust's load and save
    equals Go's own load and save of it byte for byte (and the two full homes stay unchanged), with Go's `identity --json`
@@ -78,7 +79,7 @@ the same rule as a guard on the disk union it would write.
   earlier-form offers book moves), Rust must write Go's rewrite, not the input.
 - Go's `choosePrev` walks children in map order when more heads exist than a record may name; Rust walks them by hash,
   one of Go's orders. Vectors never depend on that choice.
-- The corpus is 3.7 MB: 520 sets keep about 4,000 records; smaller sets would test less per case.
+- The corpus is 4.0 MB: 520 sets with replays keep about 4,400 records; smaller sets would test less per case.
 
 ## Audits
 
@@ -90,15 +91,63 @@ proofs. P2 items taken: the PQ marker test, cross-channel and lenient-base64 vec
 state edge cases, `offers.json` compared as entries where Go wrote it from its map, `left`/`down` names, a narrow Go
 helper (the shared black-box harness stays P1-C's).
 
+Code review, same reviewer and settings: round 1 on `5812dae773`, REQUEST CHANGES, 0 P0, 4 P1: the Windows ACE
+constant did not compile (windows-sys 0.61 has it only under `SystemServices`; now a documented local `u8`); the save
+guard judged the raw disk union instead of what the next load keeps (now `StoreFile::into_set(..).compute_view()`); shared
+merges verified before the duplicate check, unlike Go (now Go's order, see Open Gaps); JSON nesting recursed (parse, clone,
+drop and write are now iterative, 10000 levels on a 256 KiB stack). P2/P3 fixed with them: repeated `[]string` members keep
+earlier elements for `null`, `[]byte` takes CR/LF and number arrays, `assertion: null` is kept on mesh lines, D7a
+presence files by metadata only, redacted `Debug` on secret-bearing types, offers compared by raw entry bytes, a bounded
+ready-line wait, a pending fixture with a verified and a tampered card, pool-eviction, 17-lock and replay batches in the
+corpus, `selfN` overflow refused, an empty clearing marker skipped. Round 2 on `25d603ff8f`: 0 P0, 1 P1: after a
+drop-only shared merge Go keeps the cached view, and `check_merge` read it; it now judges a freshly computed view, with a
+warm/cold regression test that fails on the old code. Round 3 on `96733ec9b3`: APPROVE, 0 P0, 0 P1. Rounds 2 and 3 go past
+the two-round default because round 2 still found a P1.
+
 Mutation checks (each injected bug, then reverted): compromised revokes treated as plain, case-variant members
 accepted, `=` skipped by the base64 decoder (caught after adding padded and line-broken key spellings to the corpus),
-`relaysOff` always written, `pending` never `null`, `pool` left out of mesh.json: every one fails a vector or round
-trip test.
+`relaysOff` always written, `pending` never `null`, `pool` left out of mesh.json, verify-before-dedup in shared merges,
+the cached view in `check_merge`: every one fails a vector, round trip or D7a test.
 
 ## Verification Proofs
 
-(pending)
+On `96733ec9b3` (macOS, Go 1.27.4):
+
+- `cargo test --locked -p goat2-pen-store -p goat2-pen-proto`: 27 passed, 0 failed (520 seeded mesh cases with replay
+  batches, the two protocol vector files, 22 Go homes Go -> Rust -> Go, Rust homes through Go, both locks both ways,
+  permissions, 19 D7a fixtures, transitions, deep nesting).
+- `cargo clippy --locked -p goat2-pen-store -p goat2-pen-proto --all-targets -- -D warnings`: clean.
+  `cargo fmt --all -- --check`: clean. `git diff --check`: clean.
+- `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...`: ok, also with
+  `GOEXPERIMENT=nojsonv2` (the v1 engine Go 1.26 uses).
+- `python3 scripts/check-layers.py --manifests`: ok, 72 crates, 0 violations. `pnpm check:ratchets`: exit 0.
+  `node scripts/check-discipline.ts origin/goat2`: 0 findings.
+
+Native Linux (lidge, uid 1000, Go from the module cache offline), on `25d603ff8f`: the same cargo test set (26 then),
+clippy, Go vet and tests all passed; a Rust home is 0700 with 0600 files. Native Windows (DESKTOP-7ITA50E, cargo only),
+on `96733ec9b3` applied to `62b313f8f6`: clippy `-D warnings` clean (the first compile of the DACL code), the store
+and proto library tests and `state_d7a` passed; `icacls` shows one ACE for the user, `(OI)(CI)(F)` on the home folder
+and `(I)(F)` on `identity.json`, no other entries.
+
+NOT RUN: Go <-> Rust lock interop and the Go home round trips on native Windows (no reachable Windows machine has Go;
+installing toolchains is owner-only); Go 1.26 itself (CI's version; vectors are checked under the v1 engine instead);
+the cannot-restrict permission case as root (it needs a non-root user; Linux and macOS ran as non-root).
 
 ## Open Gaps
 
-(pending)
+1. D4, for the Pen owner: Go's `mergeShared` (`pen/internal/mesh/shares.go`) checks a record's stored hash before
+   verifying it, so a freshly decoded copy of a stored record competes for a share place again and can push another
+   record out; and the merge that only drops records keeps the cached view and change count (`Merge` invalidates only
+   when something was added). Rust does both as Go does (the corpus pins it). D7a checks are safe (they replay fresh), but
+   later lanes must not read `RecordSet::view()` after a drop-only merge for security decisions until Go is fixed and the
+   vectors regenerate.
+2. `mesh-view.json` is 4.0 MB; no case fills the 3840/4096-record caps (a full set would add about 2.5 MB).
+3. The shared black-box harness, the `identity` verb and wiring `check_home` into `up` are P1-C's; the sync and account
+   session loops and the invite book operations are P2-B and P2-G's.
+4. The native Windows Go interop proof waits for coordinator item C-2 (a Windows CI job with Go).
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/aa3acf02` | lane P1-B | this devlog's files | see PR (2026-12-18) |
