@@ -63,11 +63,11 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
    lengths are checked before any decoding: options and identity JSON 4 KiB, downlink 96 Ki characters, payload the
    base64url length of 64 KiB (longer: `ERR_OFFLINE_PAYLOAD_TOO_LARGE`), sealed state `MAX_SEALED_STATE_CHARS`
    (longer: `ERR_OFFLINE_INVALID`, never a wipe), token 64, sequence list 256 entries, reason 1 KiB.
-4. **Sequences stay exact in JS.** Every sequence Rust publishes is at most 2^53-1: a downlink header is decoded
-   (`Header::decode`) and refused before the core opens or applies it; `restore` refuses a state whose next sequence is
-   above the limit; `enqueue` checks the next sequence before sealing (new read-only accessor
-   `OfflineOutbox::next_sequence` in `svc/outbox.rs`); a lease that would hand out an unsafe sequence is released and
-   refused.
+4. **Sequences stay exact in JS.** Every sequence Rust hands to JS is at most 2^53-1, checked in the FFI (no core
+   change): a downlink header is decoded (`Header::decode`) and an unsafe sequence refused before the core opens or applies
+   it; an `enqueue` that returns 2^53-1 or more (its successor could not be handed out) drops that outbox from the
+   registry and is refused, so the in-memory change is discarded and the saved state stays the truth; a lease that would
+   hand out an unsafe sequence is released and refused.
 5. **Create generates the recipient key in Rust.** `create` takes the recipient P-256 scalar only for Go-parity tests;
    an empty or absent value makes Rust draw one from the OS CSPRNG (bounded retries, `Zeroizing` buffer), so the scalar
    never passes through JS. JS reads `recipientPublicKey` for pairing; the scalar lives only inside the sealed state.
@@ -124,7 +124,6 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
 
 - New `crates/goat2-client-ffi/src/pen_outbox_ffi.rs`; `src/lib.rs` (one `mod` and one `pub use` line);
   `Cargo.toml`/`Cargo.lock` (direct `zeroize`).
-- `crates/goat2-mobile-transport/src/svc/outbox.rs`: the read-only `next_sequence()` accessor only.
 - New `crates/goat2-client-ffi/tests/pen_outbox_ffi.rs`.
 - `apps/mobile/modules/goat-pen-rs/ios/GoatPenRs+Outbox.swift`, `android/.../GoatPenRsOutbox.kt`: `rustVersion = 1`, the
   registry and the static functions.
@@ -135,7 +134,7 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
 - This devlog.
 
 Not touched: `GoatPenRs+{Pairing,HttpMedia,Sleep}.swift`, `GoatPenRs{Pairing,HttpMedia,Sleep}.kt`, `GoatPenRsModule`,
-`penServicesSwitch.ts` (used as is), L1-E files, every other file under `goat2-mobile-transport/src/svc/`.
+`penServicesSwitch.ts` (used as is), L1-E files, `goat2-mobile-transport/src/svc/*`.
 
 ## Failure-first tests
 
@@ -181,10 +180,52 @@ origin/goat2 HEAD`; `git diff --check`. Astra 6.3 (high, default tier) plan and 
 
 NOT RUN (planned, coordinator QA after the Draft PR, per the lane brief): Android Gradle compile and unit tests, and a
 Hermes -> Expo -> Rust round trip on the iOS simulator and an Android emulator with the switch configured `rust`:
-`GoatPenRs.Outbox.version() === 1`, create and `recipientPublicKey`, enqueue, export and restore, a wrong data key rejects
+`GoatPenRs.Outbox.version() === 1`, create and `recipientPublicKey`, restore of the Go vector state
+(`go_vectors.json` `outbox.sealedState` with its `dek`, which carries a granted uplink key), enqueue, export and restore, a wrong data key rejects
 `ERR_SEALED_KEY_LOST` (JS wipes), an invalid identity rejects `ERR_OFFLINE_INVALID` (no wipe), no GoatPen (Go) module
 call, and the default record rejects `ERR_OFFLINE_UNAVAILABLE`. This lane has no Kotlin toolchain, and the brief assigns
 simulator QA to the coordinator.
+
+## Verification
+
+Pinned head: see the PR (the devlog commit itself is the last one before the push).
+
+Failure first: `tests/pen_outbox_ffi.rs` was committed with the plan's API before the module existed and did not compile
+(E0432, the 17 functions unresolved); `penOfflineOutbox.test.ts` failed to load before `penOfflineOutbox.ts` existed; the five
+new lifecycle tests in `encrypted-approval-outbox.test.ts` failed (5 of 14) before the wrapper change. Mutations, each applied
+alone, the named test run red, then reverted (final tree green):
+
+| mutation | red test |
+|---|---|
+| downlink header sequence check off | `a_downlink_sequence_beyond_2_pow_53_is_refused_before_the_core_opens_it` |
+| enqueue bound `>=` 2^53-1 relaxed to `>` | `sequences_stay_within_2_pow_53_minus_1_across_enqueue_lease_and_restore` |
+| lease sequence check off | same |
+| data key parsed before the identity in `restore` | `go_sealed_state_restores_with_the_hex_key_and_fails_closed` |
+| failed save does not close the native outbox | 2 tests in `encrypted-approval-outbox.test.ts` |
+| failClosed without the `finally` close | 1 test in `encrypted-approval-outbox.test.ts` |
+| stale result does not close and poison | `penOfflineOutbox.test.ts` stale test |
+| an uncoded native error settles `error` instead of `fatal` | latch test |
+| a refused `revoke` keeps the handle | latch test |
+| non-Rust tickets dispatched anyway | 4 tests in `penOfflineOutbox.test.ts` |
+
+Gates on the final tree:
+
+- `cargo test --locked -p goat2-client-ffi`: every suite ok, including `pen_outbox_ffi` (13) and the module's unit tests (4).
+- `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets --locked -- -D warnings`: clean.
+  `cargo fmt --all -- --check`: clean.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, `check-apple-deps` ok on
+  aarch64-apple-ios, -ios-sim and -darwin, the staticlib exports 72 `PenOutboxRegistry` method symbols, and the Swift 6
+  smoke prints `smoke: outbox ok` (Go vector grant, enqueue, lease, ack, sealed export and restore, Go sealed state with
+  Go's tombstone bytes, `ERR_SEALED_KEY_LOST` for a wrong key, `ERR_OFFLINE_INVALID` for a bad identity).
+- vitest (`penOfflineOutbox`, `encrypted-approval-outbox`, `penServicesSwitch`, `serviceGroups`, `startupModuleGraph`,
+  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 253 tests passed.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2
+  HEAD` (0 findings), `git diff --check`: clean.
+- Worst case on the JS thread (decision 2), release build on an M-series Mac Studio, 256 approvals of 64 KiB with
+  maximum ids: 30,551,402 sealed characters of the 36,031,184 cap; 256 enqueues 62 ms, export 103 ms, restore 31 ms
+  (a phone is slower; a typical queue is a few small approvals).
+- NOT RUN: Android Gradle compile and unit tests (no Kotlin toolchain on this machine); the iOS simulator and Android
+  emulator round trip listed under Verification floor (coordinator QA after the Draft PR, required before Ready).
 
 ## Open gaps
 
@@ -201,3 +242,9 @@ simulator QA to the coordinator.
   coordinator's QA gate named under Verification floor, and locally the Swift smoke drives the real dylib through the
   generated Swift API while a vitest pins the JS, Swift and Kotlin function names. (P2) zeroization and redaction
   (decision 6), safe sequences (decision 4), Go's revoked behavior, re-entry and a stale key loss without wipe (tests).
+- 2026-12-18 Astra 6.3 plan review round 2 at `3af8a2960e`: FAIL, 1 P1 and 3 P2; native QA after the Draft PR accepted as long
+  as it passes before Ready. Taken: (P1) no `svc/outbox.rs` accessor: sequences are bounded in the FFI and an exhausted
+  outbox is dropped before anything is published (decision 4); (P2) the QA checklist restores the Go vector state, which
+  carries a granted uplink key, before enqueueing; (P2) a failed adoption closes the handle it was given (tested three
+  times in a row); (P2) the exhaustion boundary round trip is tested (2^53-2 enqueued, exported and restored; 2^53-1
+  refused and the outbox dropped).
