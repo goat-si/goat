@@ -549,8 +549,7 @@ pub(super) async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord)
 }
 
 #[cfg(test)]
-#[tokio::test]
-async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
+async fn granted_learner() -> (Host, tempfile::TempDir) {
     use goat2_host_mesh::control_plane::{
         ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode,
     };
@@ -568,22 +567,12 @@ async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
     // Recreate a restart with an applied learner and no surviving join task.
     let wait = node.raft().wait(Some(Duration::from_secs(5)));
     tokio::select! {
-        result = cp.add_learner(id, "second") => panic!("unexpected join: {result:?}"),
+        result = node.add_learner(id, "second") => panic!("unexpected join: {result:?}"),
         result = wait.metrics(
             |m| m.committed_membership_config.membership().get_node(&id).is_some(),
             "committed learner",
         ) => { result.unwrap(); }
     }
-    let record = |name: &str| {
-        plan::new_record(
-            name,
-            None,
-            None,
-            serde_json::from_value(json!({})).unwrap(),
-            false,
-            0,
-        )
-    };
     // Forget must report a residual learner when the Hub still needs it.
     use goat2_control::state::{Command, HubCommand, HubGrant, LineageId, Response};
     node.record_entry_format().await.unwrap();
@@ -634,6 +623,96 @@ async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
             "{reply:?}"
         );
     }
+    (host, dir)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn machine_forget_6212_reports_partial_and_retries_after_unbinding() {
+    use crate::api::SurfaceResult;
+    use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
+    use std::sync::Arc;
+    struct Offline;
+    impl PeerTransport for Offline {
+        fn open(&self, _: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let (host, _dir) = granted_learner().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "second",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2026-12-17T00:00:00Z",
+        )
+        .unwrap();
+    *host.pen_links_slot().lock().unwrap() = Some(PenLinks::with_transport(
+        Arc::new(Offline),
+        "here".into(),
+        goat2_host_mesh::remote_links::RemoteLinks::new(),
+        bindings.clone(),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    ));
+    let forget =
+        |key: &str| crate::control::machine::forget_authorized(&host, "second", key.to_owned());
+    let SurfaceResult::Ok { value: partial, .. } = forget("first").await else {
+        panic!("binding not forgotten")
+    };
+    assert!(bindings.node_of("second").is_none());
+    assert_eq!(partial["controlRecord"], "error");
+    assert_eq!(
+        partial["controlRecordRemoved"], false,
+        "missing partial outcome"
+    );
+    assert!(
+        partial["retryHint"]
+            .as_str()
+            .unwrap()
+            .contains("machine.forget")
+    );
+    let cp = host.control_plane();
+    let node = cp.node().unwrap();
+    node.propose(
+        goat2_control::state::HubCommand::Abort {
+            generation: 1,
+            operation: "adopt".into(),
+        }
+        .into(),
+    )
+    .await
+    .unwrap();
+    let SurfaceResult::Ok {
+        value: complete, ..
+    } = forget("retry").await
+    else {
+        panic!("unbound retry refused")
+    };
+    assert_eq!(complete["controlRecordRemoved"], true);
+    assert_eq!(complete["controlRecord"], "removed");
+    assert!(node.metrics_view().learners.is_empty());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
+    use goat2_control::state::{HubCommand, Response};
+    let (host, _dir) = granted_learner().await;
+    let cp = host.control_plane();
+    let node = cp.node().unwrap();
+    let record = |name: &str| {
+        plan::new_record(
+            name,
+            None,
+            None,
+            serde_json::from_value(json!({})).unwrap(),
+            false,
+            0,
+        )
+    };
     let blocked = stage_fleet_forget(&host, &record("second")).await;
     assert_eq!(blocked.status, Status::Failed);
     assert_eq!(
