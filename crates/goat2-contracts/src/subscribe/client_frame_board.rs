@@ -35,6 +35,9 @@ macro_rules! client_frame_board {
                 #[ts(optional)]
                 #[schemars(with = "crate::BoardEpoch")]
                 epoch: Option<crate::BoardEpoch>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                v2: bool,
             },
             /// Stop watching a board; answered by an empty `command_result` (also when it was not watched).
             #[serde(deserialize_with = "closed_unsubscribe_board")]

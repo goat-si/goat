@@ -36,8 +36,8 @@ pub use zstd_bridge::{client_ws_zstd_offer, decode_client_ws_zstd};
 pub use activity::{MonotonicClock, SystemClock};
 pub use board_ffi::{
     BoardProjectorHandle, FfiBoardApplyResult, FfiBoardAttentionEntry, FfiBoardAttentionItem,
-    FfiBoardAttentionKind, FfiBoardAuthor, FfiBoardDeliveryState, FfiBoardEventKind,
-    FfiBoardEventRow, FfiBoardGoal, FfiBoardIgnoreReason, FfiBoardMemberRow,
+    FfiBoardAttentionKind, FfiBoardAuthor, FfiBoardChannelRow, FfiBoardDeliveryState,
+    FfiBoardEventKind, FfiBoardEventRow, FfiBoardGoal, FfiBoardIgnoreReason, FfiBoardMemberRow,
     FfiBoardMembershipOrigin, FfiBoardOutcome, FfiBoardPatch, FfiBoardReceiptRow,
     FfiBoardRejection, FfiBoardScope, FfiBoardSummary, FfiBoardSystemNote, FfiBoardTrustPartition,
     MAX_BOARD_SNAPSHOT_JSON_BYTES, MAX_BOARD_UPDATE_JSON_BYTES,

@@ -39,7 +39,7 @@ pub(super) async fn receive(
                 .and_then(|c| c.bot_id);
             let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));
             let (service, checks) = (host.board().service_dyn(), (dispatch, launched, full));
-            serve_board_call(service.as_ref(), t, call, checks, hub_write, enrol).await
+            serve_board_call(host, service.as_ref(), t, call, checks, hub_write, enrol).await
         }
         PeerRpcBody::BoardPushWake { wake } => {
             let thread = wake.thread_id.clone();

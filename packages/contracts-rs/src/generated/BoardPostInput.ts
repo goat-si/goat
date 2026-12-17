@@ -12,4 +12,4 @@ export type BoardPostInput = { boardId: BoardId, kind: BoardEventKind, text: str
 /**
  * Retry key, unique per caller for 24 hours.
  */
-clientRequestId: string, };
+clientRequestId: string, channel?: string, outcomeId?: string, };

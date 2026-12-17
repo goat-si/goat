@@ -4,9 +4,10 @@
 //! ledger; nothing here is trusted for identity.
 
 use goat2_contracts::{
-    BoardAckInput, BoardErrorBody, BoardEventId, BoardId, BoardJoinInput, BoardLeaveInput,
-    BoardMemberId, BoardMembersInput, BoardPlanReadInput, BoardPlanUpdateInput, BoardPostInput,
-    BoardReadInput, BoardTrustPartition, BoardWaitInput, BoardWaiterId, ThreadId,
+    BoardAckInput, BoardChannelInput, BoardChannelOp, BoardErrorBody, BoardEventId, BoardId,
+    BoardJoinInput, BoardLeaveInput, BoardMemberId, BoardMembersInput, BoardPlanReadInput,
+    BoardPlanUpdateInput, BoardPostInput, BoardReadInput, BoardTrustPartition, BoardWaitInput,
+    BoardWaiterId, ThreadId,
 };
 use goat2_host_api::{ErrorCode, SurfaceResult};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ pub enum BoardPeerCall {
     Post(BoardPostInput),
     Wait(BoardWaitInput),
     Ack(BoardAckInput),
+    Channel(BoardChannelInput),
     Members(BoardMembersInput),
     Join(BoardJoinInput),
     Leave(BoardLeaveInput),
@@ -47,6 +49,7 @@ impl BoardPeerCall {
             Self::Post(_) => "board.post",
             Self::Wait(_) => "board.wait",
             Self::Ack(_) => "board.ack",
+            Self::Channel(_) => "board.channel",
             Self::Members(_) => "board.members",
             Self::Join(_) => "board.join",
             Self::Leave(_) => "board.leave",
@@ -61,6 +64,7 @@ impl BoardPeerCall {
             Self::Post(i) => &i.board_id,
             Self::Wait(i) => &i.board_id,
             Self::Ack(i) => &i.board_id,
+            Self::Channel(i) => &i.board_id,
             Self::Members(i) => &i.board_id,
             Self::Join(i) => &i.board_id,
             Self::Leave(i) => &i.board_id,
@@ -69,10 +73,50 @@ impl BoardPeerCall {
         }
     }
 
+    pub fn check_capabilities(&self, capabilities: &[String]) -> Result<(), BoardPeerError> {
+        if self.requires_v2()
+            && !capabilities
+                .iter()
+                .any(|c| c == crate::peer::MESH_CAP_BOARD_V2)
+        {
+            return Err(BoardPeerError::UnsupportedPeer);
+        }
+        Ok(())
+    }
+
+    pub fn requires_v2(&self) -> bool {
+        match self {
+            Self::Channel(_) => true,
+            Self::Read(i) => {
+                i.tail.is_some() || !i.seqs.is_empty() || i.channel.is_some() || i.compact
+            }
+            Self::Post(i) => {
+                i.channel.is_some()
+                    || i.outcome_id.is_some()
+                    || i.to.iter().any(|id| id.as_str().starts_with(['@', '#']))
+            }
+            Self::Wait(i) => {
+                i.filter.mentions_only.is_some()
+                    || i.filter.scope.is_some()
+                    || i.filter.channel.is_some()
+                    || !i.filter.channels.is_empty()
+            }
+            Self::Join(i) => i.alias.is_some() || !i.channels.is_empty(),
+            Self::PlanUpdate(i) => i
+                .outcomes
+                .iter()
+                .any(|o| o.channel.is_some() || !o.members.is_empty()),
+            Self::Ack(_) | Self::Leave(_) | Self::Members(_) | Self::PlanRead(_) => false,
+        }
+    }
+
     /// Whether the call can change the board (it then runs to its end even if the asking stream
     /// closes, and on a Hub bot's board under the Hub's write admission). A wait counts: it can park
     /// a durable waiter.
     pub fn writes(&self) -> bool {
+        if let Self::Channel(input) = self {
+            return input.op != BoardChannelOp::List;
+        }
         matches!(
             self,
             Self::Post(_)
@@ -108,6 +152,7 @@ impl BoardPeerCall {
             Self::Post(i) => serde_json::to_value(i),
             Self::Wait(i) => serde_json::to_value(i),
             Self::Ack(i) => serde_json::to_value(i),
+            Self::Channel(i) => serde_json::to_value(i),
             Self::Members(i) => serde_json::to_value(i),
             Self::Join(i) => serde_json::to_value(i),
             Self::Leave(i) => serde_json::to_value(i),
@@ -294,7 +339,7 @@ pub fn remote_partition(full_peer: bool) -> BoardTrustPartition {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BoardPeerError {
     /// The machine does not advertise [crate::peer::MESH_CAP_BOARD]: nothing was sent.
-    #[error("the machine does not serve boards across machines (board/1); nothing was sent")]
+    #[error("the machine does not support the requested board protocol version; nothing was sent")]
     UnsupportedPeer,
     /// The machine answered with a refusal.
     #[error("{message}")]
@@ -421,6 +466,19 @@ pub fn launch_origin<'a>(
         .into_iter()
         .find(|d| d.remote_peer_node_id == node && d.remote_thread_id.as_ref() == Some(thread))
         .map(|d| d.origin_thread_id.clone())
+}
+
+/// The peer machine name for a thread this host dispatched from `owner`.
+pub fn board_peer_name<'a>(
+    dispatched: impl IntoIterator<Item = &'a DispatchedThread>,
+    owner: &ThreadId,
+    thread: &ThreadId,
+) -> Option<String> {
+    dispatched
+        .into_iter()
+        .filter(|d| &d.origin_thread_id == owner && d.remote_thread_id.as_ref() == Some(thread))
+        .max_by_key(|d| &d.created_at)
+        .map(|d| d.remote_peer_name.clone())
 }
 
 /// `node` launched this host's `thread` (its launch bindings).

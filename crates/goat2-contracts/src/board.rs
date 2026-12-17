@@ -84,6 +84,11 @@ pub const BOARD_PLAN_MAX_OUTCOMES: usize = 64;
 /// `unsubscribe_board`, `board_action` and `board_update`): `phone_hello.hello.capabilities` and
 /// `host_status.boardWs`.
 pub const BOARD_WS_CAPABILITY: &str = "board_ws/1";
+/// Channel updates require this capability and a subscription with v2 enabled.
+pub const BOARD_WS_V2_CAPABILITY: &str = "board_ws/2";
+pub const BOARD_DEFAULT_CHANNEL: &str = "main";
+pub const BOARD_MAX_CHANNELS: usize = 64;
+pub const BOARD_READ_COMPACT_MAX_BYTES: usize = 6 * 1024;
 /// Most boards one WebSocket connection watches at once; another `subscribe_board` is refused.
 pub const BOARD_WS_MAX_SUBSCRIPTIONS: usize = 32;
 /// Most boards `list_for_thread` returns.
@@ -240,6 +245,12 @@ pub struct BoardEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub system: Option<BoardSystemChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome_id: Option<String>,
 }
 
 /// How a thread became a member.
@@ -277,6 +288,29 @@ pub struct BoardMembership {
     #[schemars(with = "u64")]
     pub last_read_seq: u64,
     pub trust_partition: BoardTrustPartition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub channels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<BoardMemberStatus>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub muted: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub last_post_seq: Option<u64>,
 }
 
 /// The board's declared goal.
@@ -294,6 +328,12 @@ pub struct BoardGoal {
 pub struct BoardOutcome {
     pub id: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub members: Vec<String>,
 }
 
 /// The board's declarative plan, updated with optimistic concurrency on `revision`.
@@ -358,6 +398,18 @@ pub struct BoardWaitFilter {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub urgent_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mentions_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<BoardWaitScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub channels: Vec<String>,
 }
 
 /// A durable parked waiter.
@@ -515,6 +567,19 @@ pub struct BoardReadInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub query: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tail: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "safe_seqs")]
+    #[ts(optional, as = "Option<Vec<u64>>")]
+    #[schemars(with = "Vec<u64>")]
+    pub seqs: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub compact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -538,6 +603,10 @@ pub struct BoardReadResult {
     pub next_after_seq: u64,
     /// More visible events follow `nextAfterSeq`.
     pub more: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "safe_seqs")]
+    #[ts(optional, as = "Option<Vec<u64>>")]
+    #[schemars(with = "Vec<u64>")]
+    pub unavailable_seqs: Vec<u64>,
 }
 
 /// `board.post`.
@@ -564,6 +633,12 @@ pub struct BoardPostInput {
     pub attachment_ids: Vec<BoardAttachmentId>,
     /// Retry key, unique per caller for 24 hours.
     pub client_request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub outcome_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -572,6 +647,9 @@ pub struct BoardPostResult {
     pub event: BoardEvent,
     /// The request id was seen before with the same payload; nothing new was written.
     pub replayed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoardMemberId>>")]
+    pub unwoken: Vec<BoardMemberId>,
 }
 
 /// `board.wait`: return events after `afterSeq`, or park until one arrives.
@@ -658,6 +736,12 @@ pub struct BoardMembersInput {
 pub struct BoardMembersResult {
     pub board_id: BoardId,
     pub members: Vec<BoardMembership>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoardChannel>>")]
+    pub channels: Vec<BoardChannel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoardRosterEntry>>")]
+    pub roster: Vec<BoardRosterEntry>,
 }
 
 /// `board.join`: the calling thread joins; it sees only what is posted from now on.
@@ -665,6 +749,12 @@ pub struct BoardMembersResult {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardJoinInput {
     pub board_id: BoardId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -752,210 +842,35 @@ pub struct BoardSummary {
     pub tombstoned: bool,
     /// History is damaged or from a newer build; the board can be read but not written.
     pub read_only: bool,
-}
-
-/// A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.
-///
-/// The WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,
-/// `join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the
-/// person's explicit hand-off of one thread onto a board.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(
-    tag = "action",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-pub enum BoardWsAction {
-    Post {
-        input: BoardPostInput,
-    },
-    Ack {
-        input: BoardAckInput,
-    },
-    Join {
-        input: BoardJoinInput,
-    },
-    Leave {
-        input: BoardLeaveInput,
-    },
-    PlanUpdate {
-        input: BoardPlanUpdateInput,
-    },
-    /// `board.read` as the person: every event, members' pre-join history included.
-    Read {
-        input: BoardReadInput,
-    },
-    Members {
-        input: BoardMembersInput,
-    },
-    PlanRead {
-        input: BoardPlanReadInput,
-    },
-    /// The board's summary, or none when the owner never created one (nothing is created).
-    Summary {
-        board_id: BoardId,
-    },
-    /// The boards a thread owns or is an active member of.
-    ListForThread {
-        thread_id: ThreadId,
-    },
-    /// The person enrols `threadId` on the board as an explicit member: it sees only what is posted
-    /// from its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share
-    /// a trust partition; the owner's board is created when it has none yet. Moving a thread under
-    /// another never enrols it by itself.
-    JoinThread {
-        board_id: BoardId,
-        thread_id: ThreadId,
-    },
-}
-
-impl BoardWsAction {
-    /// The board the action names, when it names one.
-    pub fn board_id(&self) -> Option<&BoardId> {
-        match self {
-            Self::Post { input } => Some(&input.board_id),
-            Self::Ack { input } => Some(&input.board_id),
-            Self::Join { input } => Some(&input.board_id),
-            Self::Leave { input } => Some(&input.board_id),
-            Self::PlanUpdate { input } => Some(&input.board_id),
-            Self::Read { input } => Some(&input.board_id),
-            Self::Members { input } => Some(&input.board_id),
-            Self::PlanRead { input } => Some(&input.board_id),
-            Self::Summary { board_id } | Self::JoinThread { board_id, .. } => Some(board_id),
-            Self::ListForThread { .. } => None,
-        }
-    }
-
-    /// Whether the action changes a board (a paired phone needs its operate scope for it).
-    pub fn is_mutation(&self) -> bool {
-        matches!(
-            self,
-            Self::Post { .. }
-                | Self::Ack { .. }
-                | Self::Join { .. }
-                | Self::Leave { .. }
-                | Self::PlanUpdate { .. }
-                | Self::JoinThread { .. }
-        )
-    }
-}
-
-/// One board a thread belongs to, as `list_for_thread` returns it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardThreadBoard {
-    pub summary: BoardSummary,
-    pub membership: BoardMembership,
-}
-
-/// Answer to `list_for_thread`: the thread's own board first, then the boards it joined, by board id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardThreadBoards {
-    pub thread_id: ThreadId,
-    pub boards: Vec<BoardThreadBoard>,
-    /// More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub truncated: bool,
-}
-
-/// Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(
-    tag = "action",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum BoardWsActionResult {
-    Post {
-        result: Box<BoardPostResult>,
-    },
-    Ack {
-        result: Box<BoardAckResult>,
-    },
-    Join {
-        result: Box<BoardJoinResult>,
-    },
-    Leave {
-        result: Box<BoardLeaveResult>,
-    },
-    PlanUpdate {
-        result: Box<BoardPlanUpdateResult>,
-    },
-    Read {
-        result: Box<BoardReadResult>,
-    },
-    Members {
-        result: Box<BoardMembersResult>,
-    },
-    PlanRead {
-        result: Box<BoardPlanReadResult>,
-    },
-    Summary {
-        board_id: BoardId,
-        /// Absent when the owner never created a board.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        summary: Option<Box<BoardSummary>>,
-    },
-    ListForThread {
-        result: Box<BoardThreadBoards>,
-    },
-    JoinThread {
-        result: Box<BoardJoinResult>,
-    },
-}
-
-/// Answer to `subscribe_board` (`commandResult.value.boardSubscription`). `board_update` frames for
-/// the board follow it, each after `afterSeq`; a failed subscribe answers a `command_result` error whose
-/// `reason` is the board error code and whose `details` is the [BoardErrorBody].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct BoardSubscription {
-    pub board_id: BoardId,
-    /// Absent when the owner has not created the board yet (nothing is created); updates start once it
-    /// exists.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub summary: Option<BoardSummary>,
-    /// Events after this sequence (and the given epoch) arrive as `board_update` frames: the
-    /// subscribe's `afterSeq`, or the board's high water when none was given.
-    #[serde(with = "crate::serde_util::safe_u64")]
-    #[ts(as = "u64")]
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero",
+        with = "crate::serde_util::safe_u64"
+    )]
+    #[ts(optional, as = "Option<u64>")]
     #[schemars(with = "u64")]
-    pub after_seq: u64,
+    pub channels_revision: u64,
 }
 
-/// A change the host pushes to clients watching a board.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum BoardUpdate {
-    Event {
-        event: Box<BoardEvent>,
-    },
-    Member {
-        membership: BoardMembership,
-    },
-    Receipt {
-        board_id: BoardId,
-        receipt: BoardDeliveryReceipt,
-    },
-    Plan {
-        plan: BoardPlan,
-    },
-    Summary {
-        summary: BoardSummary,
-    },
-    /// The live view lost its place (history compacted past it, or the board's epoch changed). No
-    /// more updates follow on this subscription: read again and subscribe with a new cursor.
-    Resync {
-        board_id: BoardId,
-        error: BoardErrorBody,
-    },
+#[path = "board_ws.rs"]
+mod ws;
+pub use ws::*;
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+mod safe_seqs {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    #[derive(Serialize, Deserialize)]
+    struct Seq(#[serde(with = "crate::serde_util::safe_u64")] u64);
+    pub fn serialize<S: Serializer>(values: &[u64], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(values.iter().copied().map(Seq))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u64>, D::Error> {
+        Ok(Vec::<Seq>::deserialize(d)?
+            .into_iter()
+            .map(|seq| seq.0)
+            .collect())
+    }
 }

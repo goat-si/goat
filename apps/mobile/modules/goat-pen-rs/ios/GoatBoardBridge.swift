@@ -182,6 +182,8 @@ private func boardDict(_ value: FfiBoardEventRow) -> [String: Any] {
   if let field = value.untrustedSource { result["untrustedSource"] = field }
   result["createdAt"] = value.createdAt
   if let field = value.system { result["system"] = boardDict(field) }
+  if let field = value.channel { result["channel"] = field }
+  if let field = value.outcomeId { result["outcomeId"] = field }
   return result
 }
 
@@ -202,6 +204,12 @@ private func boardDict(_ value: FfiBoardMemberRow) -> [String: Any] {
   result["active"] = value.active
   result["lastReadSeq"] = Double(value.lastReadSeq)
   result["trustPartition"] = boardWire(value.trustPartition)
+  if let field = value.alias { result["alias"] = field }
+  if let field = value.hostName { result["hostName"] = field }
+  result["channels"] = value.channels
+  if let field = value.status { result["status"] = field }
+  result["muted"] = value.muted
+  if let field = value.lastPostSeq { result["lastPostSeq"] = Double(field) }
   return result
 }
 
@@ -210,6 +218,11 @@ private func boardDict(_ value: FfiBoardOutcome) -> [String: Any] {
   result["id"] = value.id
   result["text"] = value.text
   result["index"] = Double(value.index)
+  result["status"] = value.status
+  if let field = value.latestSeq { result["latestSeq"] = Double(field) }
+  if let field = value.channel { result["channel"] = field }
+  result["members"] = value.members
+  result["hostNames"] = value.hostNames
   return result
 }
 
@@ -229,6 +242,8 @@ private func boardDict(_ value: FfiBoardPatch) -> [String: Any] {
   result["receipts"] = value.receipts.map(boardDict)
   result["members"] = value.members.map(boardDict)
   result["removedMemberIds"] = value.removedMemberIds
+  result["channels"] = value.channels.map(boardDict)
+  result["removedChannelNames"] = value.removedChannelNames
   return result
 }
 
@@ -273,6 +288,20 @@ private func boardDict(_ value: FfiBoardSummary) -> [String: Any] {
   if let field = value.goal { result["goal"] = boardDict(field) }
   if let field = value.lastEventAt { result["lastEventAt"] = field }
   result["heldEventCount"] = Double(value.heldEventCount)
+  result["attentionCount"] = Double(value.attentionCount)
+  result["channelsRevision"] = Double(value.channelsRevision)
+  return result
+}
+
+private func boardDict(_ value: FfiBoardChannelRow) -> [String: Any] {
+  var result: [String: Any] = [:]
+  result["name"] = value.name
+  if let field = value.topic { result["topic"] = field }
+  result["archived"] = value.archived
+  result["subscribers"] = value.subscribers
+  result["createdAt"] = value.createdAt
+  result["eventCount"] = Double(value.eventCount)
+  result["unreadCount"] = Double(value.unreadCount)
   result["attentionCount"] = Double(value.attentionCount)
   return result
 }

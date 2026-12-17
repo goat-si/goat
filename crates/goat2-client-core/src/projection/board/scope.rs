@@ -2,10 +2,11 @@
 
 use super::{
     BOARD_MAX_HELD_EVENTS, BOARD_MAX_OUTCOMES, BOARD_MAX_REMOVAL_LOG, BOARD_MAX_SETTLED_MARKERS,
-    BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind,
-    BoardEventRecord, BoardGoalRecord, BoardIgnoreReason, BoardMemberRecord, BoardPlanRecord,
-    BoardReceiptRecord, BoardRejection, BoardScopeKey, BoardSnapshot, BoardSummaryRecord,
-    BoardSystemNote, BoardUpdateInput, ProjectedBoardAttentionEntry, ProjectedBoardOutcome,
+    BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardChannelRecord, BoardDeliveryState,
+    BoardEventKind, BoardEventRecord, BoardGoalRecord, BoardIgnoreReason, BoardMemberRecord,
+    BoardMemberStatus, BoardOutcomeStatus, BoardPlanRecord, BoardReceiptRecord, BoardRejection,
+    BoardScopeKey, BoardSnapshot, BoardSummaryRecord, BoardSystemNote, BoardUpdateInput,
+    ProjectedBoardAttentionEntry, ProjectedBoardOutcome,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,7 @@ pub(super) struct Tracked<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemovalKind {
+    Channel,
     Event,
     Outcome,
     Attention,
@@ -48,6 +50,9 @@ enum MemberChange {
 
 #[derive(Clone, Debug)]
 pub(super) struct ScopeState {
+    pub(super) channels: BTreeMap<String, Tracked<BoardChannelRecord>>,
+    pub(super) channels_revision: u64,
+    pub(super) reported_channels_revision: u64,
     pub(super) key: BoardScopeKey,
     pub(super) revision: u64,
     /// The oldest `from_revision` an incremental patch can continue from.
@@ -135,6 +140,9 @@ impl ScopeState {
         Self {
             key,
             revision,
+            channels: BTreeMap::new(),
+            channels_revision: 0,
+            reported_channels_revision: 0,
             floor: revision,
             high_water_seq: 0,
             known_high_water_seq: 0,
@@ -205,6 +213,8 @@ impl ScopeState {
 
         let rev = base_revision.saturating_add(1);
         let mut state = Self::empty(key, rev);
+        state.channels_revision = snapshot.summary.as_ref().map_or(0, |s| s.channels_revision);
+        state.set_channels(snapshot.channels, rev);
         state.high_water_seq = applied;
         state.known_high_water_seq = snapshot.high_water.max(applied);
         state.retained_from_seq = snapshot.retained_from_seq;
@@ -276,6 +286,7 @@ impl ScopeState {
             }
         }
         state.last_read_seq = state.last_read_seq.min(state.high_water_seq);
+        state.refresh_overview(rev);
         Ok(state)
     }
 
@@ -284,6 +295,7 @@ impl ScopeState {
     }
 
     fn commit(&mut self, rev: u64) -> BoardApplyOutcome {
+        self.refresh_overview(rev);
         self.revision = rev;
         BoardApplyOutcome::Applied { revision: rev }
     }
@@ -304,6 +316,25 @@ impl ScopeState {
         update: BoardUpdateInput,
     ) -> Result<BoardApplyOutcome, BoardRejection> {
         match update {
+            BoardUpdateInput::Channels {
+                board_id,
+                revision,
+                channels,
+            } => {
+                check_board(&self.key, &board_id)?;
+                // A members snapshot can omit archived channels. Accept the initial full
+                // list at the same revision when it fills those gaps.
+                if revision < self.channels_revision
+                    || (revision == self.channels_revision
+                        && channels.iter().all(|c| self.channels.contains_key(&c.name)))
+                {
+                    return Ok(self.ignored(BoardIgnoreReason::Unchanged));
+                }
+                let rev = self.next_rev();
+                self.channels_revision = revision;
+                self.set_channels(channels, rev);
+                Ok(self.commit(rev))
+            }
             BoardUpdateInput::Event(event) => self.apply_event(*event),
             BoardUpdateInput::Member(member) => {
                 let rev = self.next_rev();
@@ -403,9 +434,15 @@ impl ScopeState {
             self.last_event_at = Some(event.created_at.clone());
         }
         match &event.system {
-            Some(BoardSystemNote::MemberJoined { member }) => {
+            // A historical join must not replace a newer roster from the snapshot.
+            Some(BoardSystemNote::MemberJoined { member })
+                if self
+                    .current_generation_of(&member.member_id)
+                    .is_none_or(|g| g < member.membership_generation) =>
+            {
                 self.upsert_member(member.clone(), rev);
             }
+            Some(BoardSystemNote::MemberJoined { .. }) => {}
             Some(BoardSystemNote::MemberLeft {
                 member_id,
                 membership_generation,
@@ -618,6 +655,104 @@ impl ScopeState {
         Ok(())
     }
 
+    fn set_channels(&mut self, channels: Vec<BoardChannelRecord>, rev: u64) {
+        let next: BTreeMap<_, _> = channels
+            .into_iter()
+            .map(|value| (value.name.clone(), Tracked { value, rev }))
+            .collect();
+        for name in std::mem::replace(&mut self.channels, next).into_keys() {
+            if !self.channels.contains_key(&name) {
+                self.log_removal(RemovalKind::Channel, name, rev);
+            }
+        }
+    }
+
+    fn refresh_overview(&mut self, rev: u64) {
+        if !self.channels.is_empty() {
+            let mut counts = BTreeMap::new();
+            for row in self.events.values() {
+                let e = &row.value;
+                let count = counts
+                    .entry(e.channel.as_deref().unwrap_or("main"))
+                    .or_insert((0, 0, 0));
+                count.0 += 1;
+                count.1 += u64::from(e.seq > self.last_read_seq);
+                count.2 += u64::from(self.is_pinned(e));
+            }
+            for row in self.channels.values_mut() {
+                let c = &mut row.value;
+                let next = counts.get(c.name.as_str()).copied().unwrap_or_default();
+                if (c.event_count, c.unread_count, c.attention_count) != next {
+                    (c.event_count, c.unread_count, c.attention_count) = next;
+                    row.rev = rev;
+                }
+            }
+        }
+        if self.outcomes.is_empty() {
+            return;
+        }
+        // Index each held event once. Explicit outcome ids never bleed into other
+        // outcomes sharing the same channel.
+        let mut activity = BTreeMap::new();
+        for event in self.events.values().map(|r| &r.value) {
+            let key = match event.outcome_id.as_deref() {
+                Some(id) => (true, id),
+                None if event.system.is_none() => {
+                    (false, event.channel.as_deref().unwrap_or("main"))
+                }
+                None => continue,
+            };
+            let entry = activity.entry(key).or_insert((event, false));
+            entry.0 = event;
+            entry.1 |= self.is_pinned(event);
+        }
+        for row in &mut self.outcomes {
+            let o = &mut row.value;
+            let mut hosts = BTreeSet::new();
+            let mut working = false;
+            for m in self.members.values().map(|r| &r.value).filter(|m| m.active) {
+                if o.members.iter().any(|id| {
+                    id == &m.member_id
+                        || id == &m.thread_key
+                        || m.alias.as_deref() == Some(id.trim_start_matches('@'))
+                        || (id == "@owner" && m.origin == super::BoardMembershipOrigin::Owner)
+                }) {
+                    if let Some(name) = &m.host_name {
+                        hosts.insert(name.clone());
+                    }
+                    working |= !m.muted && m.status == Some(BoardMemberStatus::Working);
+                }
+            }
+            let by_id = activity.get(&(true, o.id.as_str()));
+            let by_channel = o
+                .channel
+                .as_deref()
+                .and_then(|name| activity.get(&(false, name.trim_start_matches('#'))));
+            let linked = [by_id, by_channel];
+            let latest = linked
+                .into_iter()
+                .flatten()
+                .map(|(event, _)| *event)
+                .max_by_key(|event| event.seq);
+            let attention = linked.into_iter().flatten().any(|(_, pending)| *pending);
+            let status = if attention {
+                BoardOutcomeStatus::NeedsYou
+            } else if latest.is_some_and(|e| e.kind == BoardEventKind::Done) {
+                BoardOutcomeStatus::Done
+            } else if working || latest.is_some_and(|e| e.kind == BoardEventKind::Progress) {
+                BoardOutcomeStatus::Working
+            } else {
+                BoardOutcomeStatus::Waiting
+            };
+            if replace(&mut o.status, status)
+                | replace(&mut o.latest_seq, latest.map(|e| e.seq))
+                | replace(&mut o.host_names, hosts.into_iter().collect())
+            {
+                row.rev = rev;
+            }
+        }
+    }
+
     fn set_plan(&mut self, plan: BoardPlanRecord, rev: u64) {
         self.plan_revision = Some(plan.revision);
         self.goal = plan.goal;
@@ -631,19 +766,23 @@ impl ScopeState {
                 continue;
             }
             let value = ProjectedBoardOutcome {
+                channel: outcome.channel,
+                members: outcome.members,
+                latest_seq: None,
+                status: BoardOutcomeStatus::Waiting,
+                host_names: Vec::new(),
                 id: outcome.id,
                 text: outcome.text,
                 index: next.len() as u32,
             };
-            let kept = self
-                .outcomes
-                .iter()
-                .find(|held| held.value == value)
-                .map(|held| held.rev);
-            next.push(Tracked {
-                value,
-                rev: kept.unwrap_or(rev),
+            let kept = self.outcomes.get(next.len()).filter(|held| {
+                let old = &held.value;
+                old.id == value.id
+                    && old.text == value.text
+                    && old.channel == value.channel
+                    && old.members == value.members
             });
+            next.push(kept.cloned().unwrap_or(Tracked { value, rev }));
         }
         let removed: Vec<String> = self
             .outcomes
@@ -661,6 +800,10 @@ impl ScopeState {
     fn merge_summary(&mut self, summary: BoardSummaryRecord) -> bool {
         let mut changed = false;
         changed |= replace(&mut self.owner_thread_id, Some(summary.owner_thread_id));
+        let channels = self
+            .reported_channels_revision
+            .max(summary.channels_revision);
+        changed |= replace(&mut self.reported_channels_revision, channels);
         let known = self.known_high_water_seq.max(summary.high_water);
         changed |= replace(&mut self.known_high_water_seq, known);
         let retained = self.retained_from_seq.max(summary.retained_from_seq);
@@ -692,6 +835,7 @@ impl ScopeState {
         }
         self.last_read_seq = target;
         self.revision = self.next_rev();
+        self.refresh_overview(self.revision);
         true
     }
 

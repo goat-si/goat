@@ -11,7 +11,8 @@ import type {
 import type { CommandResult } from "@goat2/client";
 
 export interface BoardSource {
-  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
+  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq?: number; readonly epoch?: BoardEpoch; readonly v2?: boolean }) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
+  readonly watchHostStatus?: (cb: (status: { readonly boardWs?: boolean; readonly boardWsV2?: boolean } | null) => void) => () => void;
   readonly boardAction: (action: BoardWsAction) => Promise<CommandResult>;
   /** Connection changes (open, closed, reconnecting). */
   readonly subscribeConnection?: ((cb: () => void) => () => void) | undefined;

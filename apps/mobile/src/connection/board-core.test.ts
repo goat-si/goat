@@ -26,6 +26,17 @@ describe("board native boundary", () => {
     };
     expect(parseBoardPatch(swiftPatch)).toBe(swiftPatch);
   });
+  it("checks v2 channels, member state and outcome fields when present", () => {
+    const release = { name: "release", archived: false, subscribers: ["m"], createdAt: "now", eventCount: 1, unreadCount: 1, attentionCount: 1 };
+    const v2 = { ...patch, summary: { ...patch.summary, channelsRevision: 3 }, channels: [release], removedChannelNames: [],
+      members: [{ memberId: "m", threadKey: "worker", origin: "implicit_child", membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal", alias: "build", hostName: "machine", channels: ["release"], status: "working", muted: false, lastPostSeq: 1 }],
+      events: [{ ...patch.events[0], channel: "release", outcomeId: "o" }],
+      outcomes: [{ ...patch.outcomes[0], status: "needs_you", latestSeq: 1, channel: "release", members: ["m"], hostNames: ["machine"] }] };
+    expect(parseBoardPatch(v2)).toBe(v2);
+    for (const invalid of [{ channels: [{ ...release, subscribers: [2] }] }, { outcomes: [{ ...v2.outcomes[0], status: "active" }] }, { members: [{ ...v2.members[0], muted: 1 }] }]) {
+      expect(parseNativeResult({ ok: true, value: { ...v2, ...invalid } }, parseBoardPatch).ok).toBe(false);
+    }
+  });
   it("returns the original full patch and typed results", () => {
     const session = createBoardCoreSession(native);
     expect(session.attach(scope, "{}")).toEqual(good);

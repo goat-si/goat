@@ -31,6 +31,10 @@ fn f16_opening_a_store_over_historical_threads_creates_no_board_folders() {
                 .read(
                     &AuthenticatedPrincipal::Person,
                     &goat2_contracts::BoardReadInput {
+                        tail: None,
+                        seqs: vec![],
+                        channel: None,
+                        compact: false,
                         board_id: board,
                         after_seq: None,
                         epoch: None,
@@ -72,6 +76,8 @@ fn f16_snapshot_lagging_the_journal_is_caught_up_by_tail_replay() {
         .join(
             &joiner,
             &goat2_contracts::BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )
@@ -160,6 +166,8 @@ fn f16_plan_file_lagging_the_journal_is_rewritten() {
                 expected_revision: 0,
                 goal: None,
                 outcomes: vec![goat2_contracts::BoardOutcome {
+                    channel: None,
+                    members: vec![],
                     id: "o1".into(),
                     text: "Done.".into(),
                 }],

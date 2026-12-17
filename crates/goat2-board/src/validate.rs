@@ -104,3 +104,34 @@ pub fn validate_plan(input: &BoardPlanUpdateInput) -> BoardResult<()> {
 #[cfg(test)]
 #[path = "validate_tests.rs"]
 mod tests;
+
+fn slug(raw: &str) -> BoardResult<String> {
+    if raw.len() > 32
+        || !raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(BoardError::InvalidInput("invalid channel or alias".into()));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+pub(crate) fn channel_name(raw: &str) -> BoardResult<String> {
+    slug(
+        raw.strip_prefix("@#")
+            .or_else(|| raw.strip_prefix('#'))
+            .unwrap_or(raw),
+    )
+}
+
+pub(crate) fn alias_name(raw: &str) -> BoardResult<String> {
+    let name = slug(raw.strip_prefix('@').unwrap_or(raw))?;
+    if matches!(
+        name.as_str(),
+        "owner" | "all" | "main" | "person" | "system"
+    ) {
+        return Err(BoardError::InvalidInput("reserved alias".into()));
+    }
+    Ok(name)
+}

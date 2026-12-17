@@ -20,17 +20,17 @@ mod tests;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    BoardAckInput, BoardAckResult, BoardErrorBody, BoardErrorCode, BoardId, BoardJoinInput,
-    BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMembersInput, BoardMembersResult,
-    BoardPlanReadInput, BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult,
-    BoardPostInput, BoardPostResult, BoardReadInput, BoardReadResult, BoardSummary, BoardWaitInput,
-    BoardWaitResult,
+    BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardErrorBody,
+    BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult,
+    BoardMembersInput, BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult,
+    BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput,
+    BoardReadResult, BoardSummary, BoardWaitInput, BoardWaitResult,
 };
 
 pub use admission::{
     AttachmentBlobIndex, AttachmentHold, BoardAttachments, THREAD_BLOBS_DIR, ThreadBlobAttachments,
 };
-pub use dispatch::{BoardTool, dispatch_tool};
+pub use dispatch::{BoardTool, dispatch_tool, live_members};
 pub use effects::{BoardEffectHub, BoardEffectListenerId};
 pub use goat2_board::AuthenticatedPrincipal as BoardCaller;
 pub use goat2_board::delivery::DeliveryIntent;
@@ -106,6 +106,12 @@ pub trait BoardService: Send + Sync + 'static {
         caller: &BoardCaller,
         input: BoardAckInput,
     ) -> BoardServiceResult<BoardAckResult>;
+    /// `board.channel`.
+    async fn channel(
+        &self,
+        caller: &BoardCaller,
+        input: BoardChannelInput,
+    ) -> BoardServiceResult<BoardChannelResult>;
     /// `board.members`.
     async fn members(
         &self,
@@ -138,4 +144,49 @@ pub trait BoardService: Send + Sync + 'static {
     ) -> BoardServiceResult<BoardPlanUpdateResult>;
     /// Delete the board: writes stop, waiters and deliveries are cancelled, history stays read-only.
     async fn tombstone(&self, caller: &BoardCaller, board_id: &BoardId) -> BoardServiceResult<()>;
+}
+
+pub fn local_board_host(host: &dyn crate::api::WsHost) -> String {
+    host.this_machine()
+        .map(|m| m.name)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(goat2_fleet::probe::hostname)
+        .unwrap_or_else(goat2_fleet::label::machine_label)
+}
+
+/// Card state is live. Never persist it or expose machine labels across trust partitions.
+pub fn enrich_members(
+    host: &dyn crate::api::WsHost,
+    result: &mut BoardMembersResult,
+    external: bool,
+) {
+    use goat2_contracts::{BoardMemberStatus, BoardTrustPartition};
+    let owner = result.board_id.owner_thread_id();
+    let mut local = None;
+    for member in &mut result.members {
+        let card = host.store().card(&member.thread_key);
+        if member.active
+            && !member.muted
+            && card.as_ref().is_some_and(|c| c.active_run_id.is_some())
+        {
+            member.status = Some(BoardMemberStatus::Working);
+        }
+        member.host_name = if external || member.trust_partition == BoardTrustPartition::External {
+            None
+        } else if card.is_some() {
+            Some(local.get_or_insert_with(|| local_board_host(host)).clone())
+        } else {
+            owner
+                .as_ref()
+                .and_then(|o| host.board_peer_name(o, &member.thread_key))
+                .or_else(|| member.host_name.take())
+        };
+    }
+    for (entry, member) in result.roster.iter_mut().zip(&result.members) {
+        debug_assert_eq!(entry.member_id, member.member_id);
+        entry.host_name.clone_from(&member.host_name);
+        if let Some(status) = member.status {
+            entry.status = status;
+        }
+    }
 }

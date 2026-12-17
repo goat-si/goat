@@ -27,6 +27,9 @@ pub const OFFSET_STRIDE: u64 = 64;
 pub struct Record {
     pub v: u64,
     pub pos: u64,
+    /// Alias releases need a replayable clock even when no event was posted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_at_ms: Option<u64>,
     #[serde(flatten)]
     pub body: RecordBody,
 }
@@ -38,6 +41,9 @@ pub struct Record {
     rename_all_fields = "camelCase"
 )]
 pub enum RecordBody {
+    Channel {
+        delta: ChannelDelta,
+    },
     /// A board event. Membership changes and the tombstone are host-written system events.
     Event {
         seq: u64,
@@ -50,16 +56,22 @@ pub enum RecordBody {
         event: Box<BoardEvent>,
     },
     /// A delivery moved forward.
-    Receipt { receipt: BoardDeliveryReceipt },
+    Receipt {
+        receipt: BoardDeliveryReceipt,
+    },
     /// A waiter parked.
-    WaiterParked { waiter: BoardWaiterView },
+    WaiterParked {
+        waiter: BoardWaiterView,
+    },
     /// A waiter ended (ready, expired, left, restart).
     WaiterClosed {
         waiter_id: BoardWaiterId,
         reason: String,
     },
     /// The plan's new revision, in full.
-    Plan { plan: BoardPlan },
+    Plan {
+        plan: BoardPlan,
+    },
     /// The board's effective wake policy changed (no `thread_key`), or one member thread's policy was
     /// pinned (an explicit request to be woken by that thread's results pins `always`).
     WakePolicy {
@@ -74,6 +86,8 @@ pub enum RecordBody {
 #[serde(rename_all = "camelCase")]
 pub struct IdempotencyEntry {
     pub payload_hash: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwoken: Vec<BoardMemberId>,
     pub event_id: BoardEventId,
     pub seq: u64,
     pub at_ms: u64,
@@ -111,4 +125,36 @@ pub struct Snapshot {
 pub struct PlanFile {
     pub v: u64,
     pub plan: BoardPlan,
+}
+
+/// Channel and member changes replay in journal order, independently of event sequence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", rename_all_fields = "camelCase")]
+pub enum ChannelDelta {
+    Create {
+        channel: goat2_contracts::BoardChannel,
+    },
+    Archive {
+        name: String,
+    },
+    Subscribe {
+        name: String,
+        member_id: BoardMemberId,
+    },
+    Unsubscribe {
+        name: String,
+        member_id: BoardMemberId,
+    },
+    SetAlias {
+        member_id: BoardMemberId,
+        alias: Option<String>,
+    },
+    SetMuted {
+        member_id: BoardMemberId,
+        muted: bool,
+    },
+    SetHostName {
+        member_id: BoardMemberId,
+        host_name: Option<String>,
+    },
 }

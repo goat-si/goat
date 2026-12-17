@@ -100,6 +100,14 @@ fn only_board_frames_are_taken() {
         },
     };
     assert!(matches!(take_frame(frame), Ok(Taken::Action { .. })));
+    let sub = serde_json::from_value(
+        serde_json::json!({"type":"subscribe_board","reqId":"s","boardId":"brd_a","v2":true}),
+    )
+    .unwrap();
+    assert!(matches!(
+        take_frame(sub),
+        Ok(Taken::Subscribe { v2: true, .. })
+    ));
     let other = ClientFrame::Pong { at: "now".into() };
     assert!(take_frame(other).is_err());
 }

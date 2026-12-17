@@ -1586,4 +1586,4 @@ expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clie
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */
-epoch?: BoardEpoch, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction, };
+epoch?: BoardEpoch, v2?: boolean, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction, };

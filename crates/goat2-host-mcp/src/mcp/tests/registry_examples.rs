@@ -550,6 +550,9 @@ fn registry_examples_decode() {
                 "board.ack" => {
                     serde_json::from_value::<goat2_contracts::BoardAckInput>(a).map(|_| ())
                 }
+                "board.channel" => {
+                    serde_json::from_value::<goat2_contracts::BoardChannelInput>(a).map(|_| ())
+                }
                 "board.members" => {
                     serde_json::from_value::<goat2_contracts::BoardMembersInput>(a).map(|_| ())
                 }

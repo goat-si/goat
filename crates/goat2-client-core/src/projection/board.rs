@@ -27,8 +27,10 @@
 //!   and `ask` event, grouped by `rootEventId`. An entry leaves only when a receipt for it reaches `resolved` or an
 //!   `answer` replies to it; a `read` receipt never clears it. Unresolved attention events are never evicted.
 //! - **Plan**: outcomes keep the plan's order, capped at [BOARD_MAX_OUTCOMES] (first id wins on a duplicate); only an
-//!   outcome whose text or position changed is re-sent, so progress events never touch outcomes. A plan revision at or
-//!   below the held one is ignored.
+//!   outcome is re-sent when its plan fields, linked activity or assigned hosts change. An explicit outcome id
+//!   takes precedence over channel grouping. A plan revision at or below the held one is ignored.
+//! - **Channels**: each revision replaces the list. Counts cover held events and the viewer's read marker.
+//!   Summary revisions may lead the list while a watch catches up.
 //! - **Reading**: [BoardProjector::mark_read_up_to] moves `last_read_seq` forward only, never past the high water.
 //!   `frozen_new_after_seq` is set once when the scope is first attached (to the last read sequence, when unread events
 //!   exist) and stays put while the person reads, so the "new" divider does not move. A reset of an attached scope (a
@@ -110,9 +112,43 @@ pub enum BoardTrustPartition {
     External,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardMemberStatus {
+    Working,
+    Waiting,
+    Done,
+    Muted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardOutcomeStatus {
+    NeedsYou,
+    Working,
+    Done,
+    Waiting,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct BoardChannelRecord {
+    pub name: String,
+    pub topic: Option<String>,
+    pub archived: bool,
+    pub subscribers: Vec<String>,
+    pub created_at: String,
+    pub event_count: u64,
+    pub unread_count: u64,
+    pub attention_count: u64,
+}
+
 /// One thread's membership on a board.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardMemberRecord {
+    pub alias: Option<String>,
+    pub host_name: Option<String>,
+    pub channels: Vec<String>,
+    pub status: Option<BoardMemberStatus>,
+    pub muted: bool,
+    pub last_post_seq: Option<u64>,
     pub member_id: String,
     pub thread_key: String,
     pub origin: BoardMembershipOrigin,
@@ -139,6 +175,8 @@ pub enum BoardSystemNote {
 /// One board event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardEventRecord {
+    pub channel: Option<String>,
+    pub outcome_id: Option<String>,
     pub board_id: String,
     pub epoch: String,
     pub seq: u64,
@@ -189,6 +227,8 @@ pub struct BoardGoalRecord {
 /// One declared outcome as the plan lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardOutcomeRecord {
+    pub channel: Option<String>,
+    pub members: Vec<String>,
     pub id: String,
     pub text: String,
 }
@@ -206,6 +246,7 @@ pub struct BoardPlanRecord {
 /// The board as a list row or header shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardSummaryRecord {
+    pub channels_revision: u64,
     pub board_id: String,
     pub owner_thread_id: String,
     pub epoch: String,
@@ -221,6 +262,7 @@ pub struct BoardSummaryRecord {
 /// What a scope starts from: one board read, plus what else the client fetched with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardSnapshot {
+    pub channels: Vec<BoardChannelRecord>,
     pub board_id: String,
     pub epoch: String,
     /// The board's high water as the host reported it.
@@ -246,6 +288,11 @@ pub struct BoardSnapshot {
 /// One live change for a scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoardUpdateInput {
+    Channels {
+        board_id: String,
+        revision: u64,
+        channels: Vec<BoardChannelRecord>,
+    },
     Event(Box<BoardEventRecord>),
     Member(BoardMemberRecord),
     Receipt {
@@ -259,6 +306,11 @@ pub enum BoardUpdateInput {
 /// One outcome in plan order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedBoardOutcome {
+    pub channel: Option<String>,
+    pub members: Vec<String>,
+    pub status: BoardOutcomeStatus,
+    pub latest_seq: Option<u64>,
+    pub host_names: Vec<String>,
     pub id: String,
     pub text: String,
     pub index: u32,
@@ -295,6 +347,7 @@ pub struct ProjectedBoardAttention {
 /// The scope header, sent whole in every patch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectedBoardSummary {
+    pub channels_revision: u64,
     pub revision: u64,
     pub board_id: String,
     pub epoch: String,
@@ -323,6 +376,8 @@ pub struct ProjectedBoardSummary {
 /// What changed in a scope after `from_revision` (or everything, when `full`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoardPatch {
+    pub channels: Vec<BoardChannelRecord>,
+    pub removed_channel_names: Vec<String>,
     pub scope: BoardScopeKey,
     /// 0 for a full patch.
     pub from_revision: u64,
@@ -347,7 +402,9 @@ pub struct BoardPatch {
 impl BoardPatch {
     /// No row changed (the summary may still carry a new read marker or flag).
     pub fn has_no_rows(&self) -> bool {
-        self.outcomes.is_empty()
+        self.channels.is_empty()
+            && self.removed_channel_names.is_empty()
+            && self.outcomes.is_empty()
             && self.removed_outcome_ids.is_empty()
             && self.attention.is_empty()
             && self.removed_attention_root_ids.is_empty()

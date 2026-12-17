@@ -24,6 +24,8 @@ fn scope() -> BoardScopeKey {
 
 fn event(seq: u64, kind: BoardEventKind) -> BoardEventRecord {
     BoardEventRecord {
+        channel: None,
+        outcome_id: None,
         board_id: BOARD.into(),
         epoch: EPOCH.into(),
         seq,
@@ -67,6 +69,12 @@ fn by_member(mut event: BoardEventRecord, member_id: &str, generation: u64) -> B
 
 fn member(thread: &str, member_id: &str, generation: u64, joined_at_seq: u64) -> BoardMemberRecord {
     BoardMemberRecord {
+        alias: None,
+        host_name: None,
+        muted: false,
+        last_post_seq: None,
+        channels: vec![],
+        status: None,
         member_id: member_id.into(),
         thread_key: thread.into(),
         origin: BoardMembershipOrigin::ExplicitJoin,
@@ -80,6 +88,7 @@ fn member(thread: &str, member_id: &str, generation: u64, joined_at_seq: u64) ->
 
 fn snapshot(events: Vec<BoardEventRecord>, high_water: u64) -> BoardSnapshot {
     BoardSnapshot {
+        channels: vec![],
         board_id: BOARD.into(),
         epoch: EPOCH.into(),
         high_water,
@@ -104,6 +113,8 @@ fn plan(revision: u64, outcomes: &[(&str, &str)]) -> BoardPlanRecord {
         outcomes: outcomes
             .iter()
             .map(|(id, text)| BoardOutcomeRecord {
+                channel: None,
+                members: vec![],
                 id: (*id).into(),
                 text: (*text).into(),
             })
@@ -231,6 +242,7 @@ fn epoch_board_gap_and_detached_scope_are_refused_without_changing_the_scope() {
         Err(BoardRejection::BoardMismatch { .. })
     ));
     let summary = BoardSummaryRecord {
+        channels_revision: 0,
         board_id: BOARD.into(),
         owner_thread_id: "thr_owner".into(),
         epoch: "epoch-2".into(),
@@ -1032,5 +1044,87 @@ fn answer_markers_beyond_the_bound_drop_oldest_first() {
         roots,
         vec!["ask_1"],
         "only the oldest markers past the bound are gone"
+    );
+}
+
+#[test]
+fn channels_track_unread_attention_and_outcome_resolution() {
+    use goat2_client_core::projection::board::{BoardChannelRecord, BoardOutcomeStatus};
+    let mut projector = BoardProjector::new();
+    let mut ask = event(1, BoardEventKind::Ask);
+    ask.channel = Some("release".into());
+    let mut snap = snapshot(vec![ask], 1);
+    let mut target = plan(1, &[("o", "Ship")]);
+    target.outcomes[0].channel = Some("release".into());
+    snap.plan = Some(target);
+    snap.channels = vec![BoardChannelRecord {
+        name: "release".into(),
+        ..Default::default()
+    }];
+    let full = projector.reset(&scope(), snap).unwrap();
+    assert_eq!(full.outcomes[0].status, BoardOutcomeStatus::NeedsYou);
+    assert_eq!(full.channels[0].attention_count, 1);
+    assert_eq!(full.channels[0].unread_count, 1);
+    projector.mark_read_up_to(&scope(), 1).unwrap();
+    projector
+        .apply(&scope(), receipt(1, "bmb_a", BoardDeliveryState::Resolved))
+        .unwrap();
+    let delta = projector.drain(&scope(), full.revision).unwrap();
+    assert_eq!(delta.channels[0].attention_count, 0);
+    assert_eq!(delta.channels[0].unread_count, 0);
+    let mut done = event(2, BoardEventKind::Done);
+    done.outcome_id = Some("o".into());
+    projector
+        .apply(&scope(), BoardUpdateInput::Event(Box::new(done)))
+        .unwrap();
+    let delta = projector.drain(&scope(), delta.revision).unwrap();
+    assert_eq!(delta.outcomes[0].status, BoardOutcomeStatus::Done);
+    assert_eq!(delta.outcomes[0].latest_seq, Some(2));
+}
+
+#[test]
+fn same_channel_outcomes_do_not_share_explicit_posts_or_replay_stale_lists() {
+    use goat2_client_core::projection::board::{BoardChannelRecord, BoardOutcomeStatus};
+    let mut projector = BoardProjector::new();
+    let mut snap = snapshot(vec![], 0);
+    let mut target = plan(1, &[("a", "Ship"), ("b", "Verify")]);
+    for entry in &mut target.outcomes {
+        entry.channel = Some("release".into());
+    }
+    snap.plan = Some(target.clone());
+    let first = projector.reset(&scope(), snap).unwrap();
+    let channels = |revision| BoardUpdateInput::Channels {
+        board_id: BOARD.into(),
+        revision,
+        channels: vec![BoardChannelRecord {
+            name: "release".into(),
+            ..Default::default()
+        }],
+    };
+    projector.apply(&scope(), channels(3)).unwrap();
+    let mut update = progress(1);
+    update.channel = Some("release".into());
+    update.outcome_id = Some("a".into());
+    projector.apply(&scope(), ev(update)).unwrap();
+    let next = projector.drain(&scope(), first.revision).unwrap();
+    assert_eq!(next.outcomes.len(), 1);
+    assert_eq!(next.outcomes[0].id, "a");
+    assert_eq!(next.outcomes[0].status, BoardOutcomeStatus::Working);
+    assert_eq!(next.channels[0].event_count, 1);
+    for revision in [2, 3] {
+        assert!(matches!(
+            projector.apply(&scope(), channels(revision)).unwrap(),
+            BoardApplyOutcome::Ignored { .. }
+        ));
+    }
+    target.revision = 2;
+    projector
+        .apply(&scope(), BoardUpdateInput::Plan(target))
+        .unwrap();
+    assert!(
+        projector
+            .drain(&scope(), next.revision)
+            .unwrap()
+            .has_no_rows()
     );
 }

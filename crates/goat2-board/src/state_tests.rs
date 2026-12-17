@@ -20,6 +20,12 @@ fn an_event_index_from_an_older_snapshot_never_gains_the_fast_path() {
 fn f16_state_snapshot_preserves_membership_indexes() {
     let mut state = BoardState::default();
     let member = BoardMembership {
+        alias: None,
+        host_name: None,
+        channels: vec![],
+        muted: false,
+        status: None,
+        last_post_seq: None,
         member_id: BoardMemberId::new("bmb_1"),
         thread_key: ThreadId::new("thread_1"),
         origin: BoardMembershipOrigin::ExplicitJoin,

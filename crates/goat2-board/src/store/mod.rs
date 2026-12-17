@@ -99,6 +99,11 @@ pub trait BoardStore: Send + Sync {
         caller: &AuthenticatedPrincipal,
         input: &BoardLeaveInput,
     ) -> BoardResult<BoardLeaveResult>;
+    fn channel(
+        &self,
+        caller: &AuthenticatedPrincipal,
+        input: &BoardChannelInput,
+    ) -> BoardResult<BoardChannelResult>;
     fn members(
         &self,
         caller: &AuthenticatedPrincipal,

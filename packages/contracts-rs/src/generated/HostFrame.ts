@@ -437,6 +437,10 @@ codexHooks?: boolean,
  */
 boardWs?: boolean,
 /**
+ * This host accepts v2 board subscriptions with channel updates.
+ */
+boardWsV2?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */

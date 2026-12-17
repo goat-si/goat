@@ -1,0 +1,5 @@
+{
+  "boardId": "brd_thr_a",
+  "channel": "build",
+  "op": "subscribe"
+}

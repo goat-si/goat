@@ -22,7 +22,7 @@ export function BoardSeqLink({ seq, store, onJump }: { readonly seq: number; rea
   const jump = () => {
     if (cached) { onJump(seq); return; }
     setOpen(true);
-    void store.lookupSeq(seq);
+    void store.revealSeq(seq).then(found => { if (found) onJump(seq); });
   };
   const preview = event ? (event.text.length > PREVIEW_CHARS ? event.text.slice(0, PREVIEW_CHARS) + "\u2026" : event.text) : unavailable ? t("board.unavailable") : "\u2026";
   return (

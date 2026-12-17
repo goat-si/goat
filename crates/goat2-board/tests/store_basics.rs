@@ -187,6 +187,10 @@ fn f10_foreign_epoch_is_refused_with_current_epoch() {
         .read(
             &AuthenticatedPrincipal::Person,
             &BoardReadInput {
+                tail: None,
+                seqs: vec![],
+                channel: None,
+                compact: false,
                 board_id: f.board.clone(),
                 after_seq: Some(0),
                 epoch: Some(goat2_contracts::BoardEpoch::new("old")),
@@ -223,6 +227,8 @@ fn f12_explicit_joiner_sees_nothing_before_it_joined_even_after_reopen() {
         .join(
             &joiner,
             &BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )
@@ -251,6 +257,10 @@ fn f12_explicit_joiner_sees_nothing_before_it_joined_even_after_reopen() {
             .read(
                 &joiner,
                 &BoardReadInput {
+                    tail: None,
+                    seqs: vec![],
+                    channel: None,
+                    compact: false,
                     board_id: f.board.clone(),
                     after_seq: None,
                     epoch: None,
@@ -286,6 +296,8 @@ fn f13_plan_revision_is_compare_and_swap_and_survives_reopen() {
             line: "One ordered history.".into(),
         }),
         outcomes: vec![goat2_contracts::BoardOutcome {
+            channel: None,
+            members: vec![],
             id: "o1".into(),
             text: "Crash safe.".into(),
         }],
@@ -424,6 +436,8 @@ fn f27_tombstone_blocks_writes_cancels_waiters_and_late_acks_do_not_revive() {
                 .join(
                     &joiner,
                     &BoardJoinInput {
+                        alias: None,
+                        channels: vec![],
                         board_id: f.board.clone()
                     }
                 )
@@ -465,6 +479,8 @@ fn membership_join_leave_and_stale_threads() {
         .join(
             &joiner,
             &BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )
@@ -482,6 +498,10 @@ fn membership_join_leave_and_stale_threads() {
     let after_leave = f.store.read(
         &joiner,
         &BoardReadInput {
+            tail: None,
+            seqs: vec![],
+            channel: None,
+            compact: false,
             board_id: f.board.clone(),
             after_seq: None,
             epoch: None,
@@ -495,6 +515,8 @@ fn membership_join_leave_and_stale_threads() {
         .join(
             &joiner,
             &BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )
@@ -548,6 +570,8 @@ fn a_child_that_left_is_never_enrolled_again_implicitly() {
         .join(
             &child,
             &BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )
@@ -575,6 +599,8 @@ fn non_members_and_external_threads_are_kept_apart() {
         .join(
             &external,
             &BoardJoinInput {
+                alias: None,
+                channels: vec![],
                 board_id: f.board.clone(),
             },
         )

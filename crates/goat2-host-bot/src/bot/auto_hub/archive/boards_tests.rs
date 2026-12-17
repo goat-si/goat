@@ -84,6 +84,8 @@ pub(crate) async fn busy_board(host: &Host) -> (ThreadId, BoardEpoch, BoardWaite
     };
     let me = BoardCaller::thread(owner.clone(), personal);
     let post = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board.clone(),
         kind: BoardEventKind::Instruction,
         text: format!("deploy with {CANARY}"),
@@ -122,6 +124,10 @@ async fn events(
     epoch: &BoardEpoch,
 ) -> Vec<goat2_contracts::BoardEvent> {
     let input = BoardReadInput {
+        tail: None,
+        seqs: Vec::new(),
+        channel: None,
+        compact: false,
         board_id: BoardId::for_owner(owner),
         after_seq: Some(0),
         epoch: Some(epoch.clone()),
@@ -159,6 +165,8 @@ async fn boards_move_whole_redacted_and_renamed_before_activation() {
     let (owner, epoch, waiter) = busy_board(&a).await;
     // A message that happens to be a thread id is text, not an identity: it moves as written.
     let id_text = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: BoardId::for_owner(&owner),
         kind: BoardEventKind::Progress,
         text: owner.as_str().to_owned(),

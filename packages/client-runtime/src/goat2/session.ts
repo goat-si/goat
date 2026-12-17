@@ -881,7 +881,7 @@ export const registerGoat2MachineMethods = () => ({
 export function registerGoat2BoardMethods() {
   return {
     "goat2.subscribeBoard": (wire: Wire, raw: unknown) => {
-      const input = raw as { boardId: string; afterSeq?: number; epoch?: string };
+      const input = raw as { boardId: string; afterSeq?: number; epoch?: string; v2?: boolean };
       type Event = { type: "subscribed"; subscription: BoardSubscription } | { type: "update"; update: BoardUpdate };
       return Stream.callback<Event, unknown>(queue => Effect.gen(function* () {
         const buffered: BoardUpdate[] = [];

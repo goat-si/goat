@@ -467,6 +467,13 @@ pub fn render_json_schemas() -> Files {
     schema_file::<BoardErrorBody>(&mut files, "BoardErrorBody");
     schema_file::<BoardReadInput>(&mut files, "BoardReadInput");
     schema_file::<BoardReadResult>(&mut files, "BoardReadResult");
+    schema_file::<BoardMemberStatus>(&mut files, "BoardMemberStatus");
+    schema_file::<BoardWaitScope>(&mut files, "BoardWaitScope");
+    schema_file::<BoardChannelOp>(&mut files, "BoardChannelOp");
+    schema_file::<BoardChannel>(&mut files, "BoardChannel");
+    schema_file::<BoardChannelInput>(&mut files, "BoardChannelInput");
+    schema_file::<BoardChannelResult>(&mut files, "BoardChannelResult");
+    schema_file::<BoardRosterEntry>(&mut files, "BoardRosterEntry");
     schema_file::<BoardPostInput>(&mut files, "BoardPostInput");
     schema_file::<BoardPostResult>(&mut files, "BoardPostResult");
     schema_file::<BoardWaitInput>(&mut files, "BoardWaitInput");

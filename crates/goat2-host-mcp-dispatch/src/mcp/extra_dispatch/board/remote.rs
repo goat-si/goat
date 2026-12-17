@@ -60,6 +60,7 @@ pub(super) async fn forward(
     if let Err(message) = call.check() {
         return SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false);
     }
+    // board_peer_rpc gates the typed call on the negotiated capabilities before sending.
     let body = PeerRpcBody::BoardCall {
         caller_thread_id: caller.thread_id.clone(),
         call,

@@ -1,6 +1,7 @@
 // Board activity (Cycle 06): events grouped by author within a few minutes, the frozen "new" divider before the first
 // event after the pinned read position, and nothing reordered or animated as routine progress arrives. New events are
 // appended below, so the scroll position the person holds stays put (browser scroll anchoring).
+import { eventChannel, resolveMemberAlias } from "./boardPresentation.ts";
 import type { BoardEvent } from "@goat2/contracts-rs";
 import { ChevronDownIcon, ChevronRightIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
@@ -15,7 +16,9 @@ const timeOf = (iso: string): string => {
   return Number.isFinite(at) ? timeFormat.format(at) : "";
 };
 
-export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggle, onJump, nameOf }: {
+export function BoardTimeline({ view, channel = "all", members, frozenSeq, highlight, store, open, onToggle, onJump, nameOf }: {
+  readonly channel?: string;
+  readonly members?: BoardView["members"];
   readonly view: BoardView;
   readonly frozenSeq: number | null;
   readonly highlight: number | null;
@@ -26,8 +29,11 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
   readonly nameOf: (author: BoardEvent["author"]) => AuthorDisplay | string;
 }) {
   const t = useWebT();
-  const newSeq = firstNewSeq(view.events, frozenSeq);
-  const groups = groupEvents(view.events, frozenSeq);
+  const aliases = new Map((members ?? view.members).map(member => [member.memberId, resolveMemberAlias(member)]));
+  const events = channel === "all" ? view.events : view.events.filter(event => eventChannel(event) === channel);
+  const archived = view.channels.some(row => row.name === channel && row.archived);
+  const newSeq = firstNewSeq(events, frozenSeq);
+  const groups = groupEvents(events, frozenSeq);
   return (
     <section className="board-section" aria-label={t("board.activity")} data-board-timeline="">
       <button type="button" className="board-section__toggle" aria-expanded={open} onClick={onToggle} data-board-timeline-toggle="">
@@ -35,9 +41,11 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
           {open ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
         </span>
         <span className="board-section__title">{t("board.activity")}</span>
-        <span className="board-section__pill">{view.events.length}</span>
+        <span className="board-section__pill">{events.length}</span>
         <span className="board-section__hint">{open ? t("board.hideActivity") : t("board.showActivity")}</span>
       </button>
+      {open && archived ? <p className="board-note">{t("board.archivedChannel", { channel })}</p> : null}
+      {open && channel !== "all" && !events.length ? <p className="board-note">{t("board.emptyChannel", { channel })}</p> : null}
       {open ? (
         <ol className="board-timeline">
           {groups.map((group) => {
@@ -61,6 +69,7 @@ export function BoardTimeline({ view, frozenSeq, highlight, store, open, onToggl
                     <BoardEventRow
                       key={event.seq}
                       event={event}
+                      aliases={aliases}
                       store={store}
                       onJump={onJump}
                       highlighted={highlight === event.seq}

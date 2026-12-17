@@ -22,6 +22,15 @@
     "boardId": {
       "$ref": "#/$defs/BoardId"
     },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "compact": {
+      "type": "boolean"
+    },
     "epoch": {
       "anyOf": [
         {
@@ -47,6 +56,24 @@
       "description": "Case-insensitive text filter within what the caller may see.",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "seqs": {
+      "items": {
+        "format": "uint64",
+        "maximum": 9007199254740991,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "type": "array"
+    },
+    "tail": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
         "null"
       ]
     }

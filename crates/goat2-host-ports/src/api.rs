@@ -771,6 +771,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn board(&self) -> Option<Arc<crate::board::HostBoardRuntime>> {
         None
     }
+    /// The peer on which this owner launched the member, from the host dispatch ledger.
+    fn board_peer_name(&self, _owner: &ThreadId, _thread: &ThreadId) -> Option<String> {
+        None
+    }
     /// The host resolves trust from the thread's full lineage. Without a resolver, refuse joins.
     fn board_partition(&self, _thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
         None

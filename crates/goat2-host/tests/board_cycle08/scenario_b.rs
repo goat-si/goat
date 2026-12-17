@@ -422,6 +422,10 @@ pub async fn run(size: Size, scratch: Option<&std::path::Path>) -> Measured {
         let mut after = 0;
         loop {
             let input = goat2_contracts::BoardReadInput {
+                tail: None,
+                seqs: Vec::new(),
+                channel: None,
+                compact: false,
                 board_id: board.clone(),
                 after_seq: Some(after),
                 epoch: Some(epoch.clone()),

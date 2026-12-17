@@ -831,6 +831,13 @@ impl WsHost for Host {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.forge.checkpoints().clone())
     }
+    fn board_peer_name(&self, owner: &ThreadId, thread: &ThreadId) -> Option<String> {
+        let state = (self.inner.mesh.remote_dispatch().state)
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        goat2_host_peer::rpc::board_peer_name(state.persisted.dispatched.values(), owner, thread)
+    }
+
     fn board_partition(&self, thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
         Some(crate::bot::capabilities::board_partition(self, thread))
     }

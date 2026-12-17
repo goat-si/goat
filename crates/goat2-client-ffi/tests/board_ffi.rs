@@ -370,6 +370,7 @@ fn swift_and_kotlin_bindings_carry_the_board_surface() {
         "func removeScope(scope: FfiBoardScope) throws  -> Bool",
         "public struct FfiBoardScope",
         "public struct FfiBoardPatch",
+        "public struct FfiBoardChannelRow",
         "public struct FfiBoardSummary",
         "public struct FfiBoardOutcome",
         "public struct FfiBoardAttentionItem",
@@ -392,6 +393,7 @@ fn swift_and_kotlin_bindings_carry_the_board_surface() {
         "fun `applyUpdateJson`(`scope`: FfiBoardScope, `updateJson`: kotlin.String): FfiBoardApplyResult",
         "fun `drainPatch`(`scope`: FfiBoardScope, `fromRevision`: kotlin.ULong): FfiBoardPatch?",
         "data class FfiBoardPatch",
+        "data class FfiBoardChannelRow",
         "sealed class FfiBoardRejection",
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
@@ -430,4 +432,38 @@ fn a_resync_update_refuses_with_its_cursor_details_and_leaves_the_scope_unchange
         handle.apply_update_json(scope(), other.to_string()),
         Err(FfiBoardRejection::BoardMismatch { .. })
     ));
+}
+
+#[test]
+fn channel_snapshot_and_removal_cross_the_ffi() {
+    let handle = BoardProjectorHandle::new();
+    let mut input = fixture(&snapshot_json(13));
+    input["channels"] = json!([{"name":"release","createdAt":"now","archived":false,"subscribers":["bmb_worker_1"]}]);
+    input["summary"]["channelsRevision"] = json!(4);
+    input["read"]["events"][0]["channel"] = json!("release");
+    input["read"]["events"][0]["outcomeId"] = json!("o1");
+    input["members"]["members"][0]["alias"] = json!("builder");
+    input["members"]["members"][0]["hostName"] = json!("machine");
+    input["members"]["members"][0]["status"] = json!("working");
+    input["plan"]["plan"]["outcomes"][0]["members"] = json!(["@builder"]);
+    let first = handle
+        .reset_snapshot_json(scope(), input.to_string())
+        .unwrap();
+    assert_eq!(first.channels[0].unread_count, 1);
+    assert_eq!(first.outcomes[0].host_names, ["machine"]);
+    assert_eq!(first.outcomes[0].status, "working");
+    assert_eq!(first.outcomes[0].latest_seq, Some(14));
+    assert_eq!(first.summary.channels_revision, 4);
+    handle
+        .apply_update_json(
+            scope(),
+            json!({"type":"channels","boardId":scope().board_id,"revision":5,"channels":[]})
+                .to_string(),
+        )
+        .unwrap();
+    let delta = handle
+        .drain_patch(scope(), first.revision)
+        .unwrap()
+        .unwrap();
+    assert_eq!(delta.removed_channel_names, ["release"]);
 }
