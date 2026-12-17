@@ -312,7 +312,7 @@ it("closing the launcher while its chat is being created opens no terminal after
   expect(onClose).not.toHaveBeenCalled();
 });
 
-it("when the picked machine goes offline, the default machine starts from its own folder", async () => {
+it.each(["offline", "removed", "denied"])("blocks Open when the explicit machine is %s until another pick", async (reason) => {
   const lab = { environmentId: "env-2", label: "Lab", status: "online" };
   mocks.fleet = [studio, lab];
   mocks.shells = [studioChat, { ...studioChat, id: "lab-chat", environmentId: "env-2", worktreePath: "/lab/repo", updatedAt: "2026-12-09T10:00:00Z" }];
@@ -320,8 +320,21 @@ it("when the picked machine goes offline, the default machine starts from its ow
   await act(() => byTestId("terminal-launcher-machine-env-2")?.click());
   await type("terminal-launcher-custom-folder", "/lab/other");
   expect(container.textContent).toContain("Lab · /lab/other");
-  mocks.fleet = [studio, { ...lab, status: "offline" }];
+  if (reason === "removed") mocks.fleet = [studio];
+  if (reason === "offline") mocks.fleet = [studio, { ...lab, status: "offline" }];
+  if (reason === "denied") mocks.noTerminalScope.add("env-2");
   await render();
+  expect(openButton()?.disabled).toBe(true);
+  expect(byTestId("terminal-launcher-machine-env-1")?.getAttribute("aria-selected")).toBe("false");
+  if (reason === "removed") {
+    expect(container.textContent).toContain("Lab is no longer in your fleet.");
+  } else {
+    expect(byTestId("terminal-launcher-machine-env-2")?.getAttribute("aria-selected")).toBe("true");
+  }
+  await act(() => openButton()?.click());
+  expect(mocks.openTerminalInThread).not.toHaveBeenCalled();
+  await act(() => byTestId("terminal-launcher-machine-env-1")?.click());
+  expect(openButton()?.disabled).toBe(false);
   expect(byTestId("terminal-launcher-machine-env-1")?.getAttribute("aria-selected")).toBe("true");
   expect(byTestId<HTMLInputElement>("terminal-launcher-custom-folder")?.value).toBe("");
   expect(container.textContent).toContain("Studio · /work/app");

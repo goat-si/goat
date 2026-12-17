@@ -455,7 +455,7 @@ export function MobileBotRoster(props: {
                   : {}),
                 onNewBot: () => {
                   if (!readableNow() || environmentId === null || listed === null) return;
-                  if (host.environmentId !== environmentId) setNewBotOn(environmentId);
+                  if (host.environmentId !== environmentId || !host.isCurrent()) setNewBotOn(environmentId);
                   else startNewBot(environmentId, listed, create, openIfStillHere(), mount, uuidv4);
                 },
                 onLongPressBot: (entry) => {

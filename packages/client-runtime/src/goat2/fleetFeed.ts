@@ -28,7 +28,7 @@ class FleetSummaryUnanswered {
 /** Calls onMachines with the fleet, sorted by node id like the host's own list, on subscribe and on each change. */
 export function followGoat2Fleet(
   wire: Wire,
-  onMachines: (machines: ReadonlyArray<FleetMachine>, homeNodeId: string | null) => void,
+  onMachines: (machines: ReadonlyArray<FleetMachine>, homeNodeId: string | null | undefined) => void,
   options?: { readonly firstFrameMs?: number },
 ): Effect.Effect<void, unknown> {
   const whole = wire.subscribe({ type: "subscribe_fleet" }).pipe(
@@ -48,7 +48,8 @@ export function followGoat2Fleet(
         const next = applyFleetSummaryFrame(state, frame);
         if (next === null) return;
         if (next.answered) answered = true;
-        onMachines(next.machines, next.homeNodeId);
+        // A provisional delta can populate counts but cannot establish this socket's Home.
+        onMachines(next.machines, answered ? next.homeNodeId : undefined);
       }),
     ),
   );

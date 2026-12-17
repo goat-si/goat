@@ -36,10 +36,20 @@ describe("followGoat2Fleet", () => {
   const followHomes = (host: ReturnType<typeof makeHostDouble>, count: number) =>
     Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const wire = yield* makeGoat2Wire(host.socket);
-      const homes = yield* Queue.unbounded<string | null>();
+      const homes = yield* Queue.unbounded<string | null | undefined>();
       yield* followGoat2Fleet(wire, (_, home) => void Queue.offerUnsafe(homes, home)).pipe(Effect.forkScoped);
       return yield* Effect.all(Array.from({ length: count }, () => Queue.take(homes)));
     })));
+
+  it("keeps Home unknown through a provisional delta until the current summary arrives", async () => {
+    const host = makeHostDouble({
+      subscriptions: { subscribe_fleet_summary: [
+        { type: "fleet_delta", seq: 1, homeNodeId: "early" },
+        { type: "fleet_summary", seq: 2, machines: [], alertCount: 0, homeNodeId: "current" },
+      ] },
+    });
+    expect(await followHomes(host, 2)).toEqual([undefined, "current"]);
+  });
 
   it("keeps Home through unrelated deltas, replaces it on summaries and clears it on null", async () => {
     const host = makeHostDouble({

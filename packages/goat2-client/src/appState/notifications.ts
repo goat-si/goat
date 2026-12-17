@@ -89,6 +89,8 @@ export type Goat2NotificationSettingsReadResult =
       readonly goatBotAlerts: GoatBotAlerts;
       /** The host's composer prompt suggestions switch (HostSettings.promptSuggestions, default true). */
       readonly promptSuggestions: boolean;
+      /** Defaults synthesized for a damaged or newer file must never route new work. */
+      readonly executionMachineReadFailed?: true;
       /** Absent on an older host. Only a reported value confirms support. */
       readonly defaultExecutionMachine?: string;
       readonly canWrite: boolean;

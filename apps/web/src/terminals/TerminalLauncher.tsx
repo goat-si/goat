@@ -47,6 +47,10 @@ export function TerminalLauncher({ variant, running, localName, onOpenTerminal, 
   const machine = resolved.kind === "remote" ? resolved : null;
   const preferred = { machineId: machine?.nodeId ?? "local", machineName: machine?.name ?? localName };
   const groups = groupLocations(locations, query, blocked ? undefined : preferred);
+  // Pending has no trustworthy destination. Once known, the person may explicitly
+  // open a folder on another machine, never one on the unavailable target.
+  const folderBlocked = (id: string) => resolved.kind === "pending" ||
+    (resolved.kind === "unavailable" && resolved.nodeId === id);
   const startThread = () => {
     const intent = { intent: "explicit", machine: machine ? { nodeId: machine.nodeId, name: machine.name } : null } as const;
     beginNewThreadDraft(intent);
@@ -55,7 +59,7 @@ export function TerminalLauncher({ variant, running, localName, onOpenTerminal, 
   const multiMachine = new Set(locations.map((l) => l.machineId)).size > 1;
   const nothing = shownRunning.length === 0 && groups.length === 0;
   const move = (event: ReactKeyboardEvent, delta: 1 | -1) => {
-    const items = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-launcher-item]") ?? [])];
+    const items = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-launcher-item]:enabled") ?? [])];
     if (items.length === 0) return;
     event.preventDefault();
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -124,7 +128,8 @@ export function TerminalLauncher({ variant, running, localName, onOpenTerminal, 
                   <button type="button" data-launcher-item="" className="goat-machine-action" onClick={startThread}>{t("app.executionMachine.newThread", { machine: group.machineName })}</button>
                 </div>}
                 {group.locations.map((location) => (
-                  <button key={location.key} type="button" className="goat-terminals-launcher-item" data-launcher-item="" data-launcher-location={location.cwd} onClick={() => onOpenLocation(location)}>
+                  <button key={location.key} type="button" className="goat-terminals-launcher-item" data-launcher-item="" data-launcher-location={location.cwd}
+                    disabled={folderBlocked(group.machineId)} onClick={() => onOpenLocation(location)}>
                     <FolderGlyph />
                     <span className="goat-terminals-launcher-name">{location.cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || location.cwd}</span>
                     <span className="goat-terminals-launcher-meta">{location.cwd}</span>

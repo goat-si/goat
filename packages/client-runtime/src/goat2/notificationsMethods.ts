@@ -15,6 +15,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type { HostFrame } from "./frames.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
 
 const presenceSeqByWire = new WeakMap<object, number>();
@@ -23,6 +24,19 @@ function nextPresenceSeq(wire: object): number {
   const next = (presenceSeqByWire.get(wire) ?? 0) + 1;
   presenceSeqByWire.set(wire, next);
   return next;
+}
+
+/** Both live routing and command readback must distinguish an old host from a failed read. */
+export function executionSettingsFromFrame(frame: Extract<HostFrame, { type: "settings" }>, canWrite: boolean) {
+  const issue = frame.settingsReadIssue;
+  if (issue != null && issue.kind !== "mcp_servers") {
+    return { canWrite: false, executionMachineReadFailed: true as const };
+  }
+  const value = frame.settings.defaultExecutionMachine;
+  return {
+    canWrite: canWrite && issue == null,
+    ...(value !== undefined ? { defaultExecutionMachine: value } : {}),
+  };
 }
 
 export function readGoat2NotificationSettings(
@@ -59,10 +73,7 @@ export function readGoat2NotificationSettings(
       notifications: frame.settings.notifications ?? DEFAULT_HOST_NOTIFICATION_SETTINGS,
       goatBotAlerts: frame.settings.goatBotAlerts,
       promptSuggestions: frame.settings.promptSuggestions ?? true,
-      ...(frame.settings.defaultExecutionMachine !== undefined
-        ? { defaultExecutionMachine: frame.settings.defaultExecutionMachine }
-        : {}),
-      canWrite,
+      ...executionSettingsFromFrame(frame, canWrite),
     };
     return result;
   }).pipe(
@@ -115,6 +126,9 @@ export function updateGoat2NotificationSettings(
       // An older destination can acknowledge the patch while dropping the key.
       const saved = yield* readGoat2NotificationSettings(wire);
       if (!saved.ok) return saved;
+      if (saved.executionMachineReadFailed) {
+        return { ok: false as const, message: "The computer could not read its settings." };
+      }
       if (saved.defaultExecutionMachine === undefined) {
         return { ok: false as const, message: "Update this computer to choose a default machine." };
       }

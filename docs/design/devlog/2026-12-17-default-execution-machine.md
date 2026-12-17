@@ -254,4 +254,3 @@ machine is the resolver's result for every setting (the session-only `lastTermin
 rule; per-machine folder memory stays); mobileTerminalSheet.ts:169-177 no longer picks an unrelated online machine
 for a hub/pinned default (blocked with Use this machine / Choose machine, A1); with `last` and an offline last machine
 it opens on this machine. Tests: thread -> terminal, bot -> terminal, app restart, offline last -> this machine.
-

@@ -191,6 +191,7 @@ vi.mock("./MobileBotRosterView", () => ({
 vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
   useExecutionCatalog: () => ({ machines: [] }),
   useExecutionMachine: () => ({
+    isCurrent: () => true,
     primary: state.roster.environmentId,
     environmentId: state.roster.environmentId,
   }),

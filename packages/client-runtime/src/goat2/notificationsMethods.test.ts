@@ -17,6 +17,32 @@ import type { Goat2Wire } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
 describe("goat2 notificationsMethods", () => {
+  it.effect("never routes or confirms Last used from unreadable, newer or unknown settings defaults", () =>
+    Effect.scoped(Effect.gen(function* () {
+      for (const kind of ["unreadable", "newer", "future_issue", "mcp_servers"]) {
+        const host = makeHostDouble({
+          subscriptions: {
+            subscribe_settings: [{
+              type: "settings",
+              settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: kind === "mcp_servers" ? "desk" : "last" },
+              settingsReadIssue: { kind },
+            }],
+          },
+        });
+        const wire = yield* makeGoat2Wire(host.socket);
+        const read = yield* readGoat2NotificationSettings(wire);
+        if (kind === "mcp_servers") {
+          expect(read).toMatchObject({ ok: true, defaultExecutionMachine: "desk" });
+        } else {
+          expect(read).toMatchObject({ ok: true, executionMachineReadFailed: true });
+          expect(read).not.toHaveProperty("defaultExecutionMachine");
+          expect(yield* updateGoat2NotificationSettings(wire, { defaultExecutionMachine: "last" }))
+            .toMatchObject({ ok: false });
+        }
+      }
+    })),
+  );
+
   it.effect("rejects invalid execution choices at the mobile method boundary before sending a patch", () =>
     Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble({

@@ -1,4 +1,3 @@
-import { HostExecutionMachineSetting } from "./HostExecutionMachineSetting";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
@@ -73,7 +72,6 @@ export function SettingsKeyboardRouteScreen() {
           </SettingsSection>
         </SettingsSectionEntrance>
         <HostPromptSuggestionsSetting />
-        <HostExecutionMachineSetting />
       </ScrollView>
     </SettingsScreen>
   );

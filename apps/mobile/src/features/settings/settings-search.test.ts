@@ -62,6 +62,7 @@ describe("filterSettingsSections", () => {
         section.rows.map((row) => row.label),
       ]),
     },
+    { query: "default machine", expected: [["Connections", ["Environments"]]] },
     { query: "   ", expected: visible("") },
     { query: "appear", expected: [["Interface", ["Appearance"]]] },
     { query: "KEYBOARD", expected: [["Interface", ["Keyboard"]]] },

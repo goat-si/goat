@@ -4,12 +4,12 @@ import { createRoot } from "react-dom/client";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { GOAT2_NOTIFICATIONS_METHODS } from "@goat2/client/notifications";
+import { FleetInterestSession } from "@goat2/client/fleet-interest";
 import { useExecutionMachine } from "./useExecutionMachine";
 
 const data = vi.hoisted(() => ({
   primary: "studio",
   call: vi.fn(),
-  snapshots: [{ environmentId: "studio", localNodeId: "studio", homeNodeId: "lab", machines: [] }],
 }));
 vi.mock("@effect/atom-react", () => ({ useAtomValue: () => data.primary }));
 vi.mock("../goatBotHomeEnvironment", () => ({ mobileGoatBotHomeEnvironmentIdAtom: {} }));
@@ -26,15 +26,17 @@ vi.mock("../use-atom-command", () => ({ useAtomCommand: () => data.call }));
 vi.mock("../hostNotificationSettingsReader", () => ({
   callGoat2NotificationsCommand: {},
 }));
-vi.mock("@goat2/client/fleet-interest", () => ({
-  subscribeMobileFleetSnapshots: () => () => {},
-  getMobileFleetSnapshots: () => data.snapshots,
-}));
 vi.mock("../../persistence/hot-shell-store", () => ({
   defaultHotShellKvStore: { getStringSync: () => null },
 }));
+function studioSession() {
+  return new FleetInterestSession("studio", "studio", { openMachine: vi.fn(), setMachineInterest: vi.fn() });
+}
+
 it("targets only the primary host and waits for destination readback, including after a switch", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const session = studioSession();
+  session.update([], "lab");
   const root = createRoot(document.createElement("div"));
   let current!: ReturnType<typeof useExecutionMachine>;
   function Probe() {
@@ -65,6 +67,10 @@ it("targets only the primary host and waits for destination readback, including 
       payload: { defaultExecutionMachine: "last" },
     },
   });
+  let lab!: FleetInterestSession;
+  await act(() => {
+    lab = new FleetInterestSession("lab", "lab", { openMachine: vi.fn(), setMachineInterest: vi.fn() });
+  });
   const pending = Promise.withResolvers<ReturnType<typeof response>>();
   data.primary = "lab";
   data.call.mockReturnValueOnce(pending.promise);
@@ -75,4 +81,73 @@ it("targets only the primary host and waits for destination readback, including 
   expect(await current.save("hub")).toBe(false);
   expect(data.call).toHaveBeenCalledTimes(4);
   await act(() => root.unmount());
+  session.close();
+  lab.close();
+});
+
+it("blocks automatic routing on a settings read issue even when the returned default is last", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  data.primary = "studio";
+  const session = studioSession();
+  data.call.mockResolvedValueOnce(AsyncResult.success({
+    ok: true, defaultExecutionMachine: "last", executionMachineReadFailed: true, canWrite: true,
+  }));
+  function Probe() {
+    const host = useExecutionMachine();
+    return host.failed && !host.environmentId ? "blocked" : host.resolution.kind;
+  }
+  const container = document.createElement("div");
+  const view = createRoot(container);
+  try {
+    await act(() => view.render(<Probe />));
+    expect(container.textContent).toBe("blocked");
+  } finally {
+    await act(() => view.unmount());
+    session.close();
+  }
+});
+
+it("keeps the mounted roster current and waits for both new socket frames on reconnect", async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  data.primary = "studio";
+  data.call.mockResolvedValueOnce(AsyncResult.success({ ok: true, defaultExecutionMachine: "last" }));
+  const first = studioSession();
+  first.update([], "lab");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let isCurrent!: () => boolean;
+  function RosterTarget() {
+    const host = useExecutionMachine();
+    isCurrent = host.isCurrent;
+    return host.environmentId ?? host.resolution.kind;
+  }
+  let next!: FleetInterestSession;
+  try {
+    await act(() => root.render(<RosterTarget />));
+    expect(container.textContent).toBe("studio");
+    const atTap = isCurrent;
+    expect(atTap()).toBe(true);
+    await act(() => first.updateExecutionSettings({ defaultExecutionMachine: "hub", canWrite: true }));
+    expect(atTap()).toBe(false);
+    expect(container.textContent).toBe("lab");
+    const pending = Promise.withResolvers<unknown>();
+    data.call.mockReturnValueOnce(pending.promise);
+    await act(() => { next = studioSession(); });
+    expect(container.textContent).toBe("pending");
+    await act(() => first.updateExecutionSettings({ defaultExecutionMachine: "studio", canWrite: true }));
+    await act(() => next.updateExecutionSettings({ defaultExecutionMachine: "hub", canWrite: true }));
+    expect(container.textContent).toBe("pending");
+    await act(() => next.update([], "studio"));
+    expect(container.textContent).toBe("studio");
+    await act(() => pending.resolve(AsyncResult.success({ ok: true, defaultExecutionMachine: "lab" })));
+    expect(container.textContent).toBe("studio");
+    // The connection presentation can lag behind the socket teardown.
+    data.call.mockResolvedValue(AsyncResult.success({ ok: true, defaultExecutionMachine: "studio" }));
+    await act(async () => next.close());
+    expect(container.textContent).toBe("pending");
+  } finally {
+    await act(() => root.unmount());
+    first.close();
+    next?.close();
+  }
 });

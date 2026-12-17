@@ -5,7 +5,7 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/bot.ts";
 import { useId, useState, type ReactNode } from "react";
-import type { BotFace as Face, MachineRef } from "@goat2/contracts-rs";
+import type { BotFace as Face, MachineRef, ServerProviderEntry } from "@goat2/contracts-rs";
 import { executionMachineBlocksStart } from "@goat2/client";
 import { ExecutionMachineNotice, useExecutionMachine } from "../executionMachine.tsx";
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
@@ -44,6 +44,7 @@ interface SavedNewBotDraft {
   readonly purpose: string;
   readonly face: Face;
   readonly modelSelection: Selection | null;
+  readonly pickedMachine: MachineRef | null | undefined;
 }
 
 // Preserved when the user jumps out of New Bot to configure Media Studio so unsaved form input is not lost.
@@ -75,11 +76,12 @@ function useBotDraft(initial: NewBotProps["initial"]) {
   const [purpose, setPurpose] = useState(initial?.purpose ?? restoredDraft?.purpose ?? "");
   const [face, setFace] = useState<Face>({ ...(initial?.face ?? restoredDraft?.face ?? { shape: "squircle", color: "goat" }), goat: false });
   const [pickedSelection, setPickedSelection] = useState<Selection | null>(initial?.modelSelection ?? restoredDraft?.modelSelection ?? null);
+  const [pickedMachine, setPickedMachine] = useState(restoredDraft?.pickedMachine);
   const [moreOpen, setMoreOpen] = useState(Boolean(initial?.purpose ?? restoredDraft?.purpose));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   return { name, setName, purpose, setPurpose, face, setFace, pickedSelection, setPickedSelection, moreOpen, setMoreOpen,
-    error, setError, busy, setBusy };
+    pickedMachine, setPickedMachine, error, setError, busy, setBusy };
 }
 
 type Draft = ReturnType<typeof useBotDraft>;
@@ -94,7 +96,7 @@ export function NewBotDialog(props: NewBotProps) {
 function NewBotDestination(props: NewBotProps & { draft: Draft }) {
   const t = useWebT();
   const remoteBots = useHostCapability(useClient(), "remoteBots");
-  const [picked, setPicked] = useState<MachineRef | null | undefined>(undefined);
+  const { pickedMachine: picked, setPickedMachine } = props.draft;
   const { resolved, rows, localName } = useExecutionMachine(picked);
   const [choosing, setChoosing] = useState(false);
   const machine = resolved.kind === "remote"
@@ -102,9 +104,10 @@ function NewBotDestination(props: NewBotProps & { draft: Draft }) {
   const blocked = executionMachineBlocksStart(resolved);
   const unsupported = machine !== null && remoteBots !== true;
   const pick = (next: MachineRef | null) => {
-    setPicked(next);
+    setPickedMachine(next);
     setChoosing(false);
-    props.draft.setPickedSelection(null);
+    const previous = picked === undefined ? machine : picked;
+    if (next?.nodeId !== previous?.nodeId) props.draft.setPickedSelection(null);
     props.draft.setError(null);
   };
   const canChoose = remoteBots && rows.length > 1;
@@ -135,6 +138,16 @@ function NewBotDestination(props: NewBotProps & { draft: Draft }) {
   return machine && remoteBots ? <RemoteProvidersScope key={machine.nodeId} machine={machine}>{form}</RemoteProvidersScope> : form;
 }
 
+// client_settings_get reads only the connected host. Use the remote provider's marked
+// default, or its first model when the catalog does not mark one.
+function remoteBotDefault(entries: readonly ServerProviderEntry[] | null): Selection | null {
+  const first = firstHealthyProviderSelection(entries);
+  if (!first) return null;
+  const provider = entries?.find(entry => entry.instanceId === first.instanceId);
+  const preferred = provider?.probe.models.find(model => model.isDefault);
+  return preferred ? { ...first, model: preferred.slug } : first;
+}
+
 function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked, picker }: NewBotProps & {
   draft: Draft; machine: MachineRef | null; blocked: boolean; picker?: ReactNode;
 }) {
@@ -149,11 +162,9 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
     clearPreservedMediaSetupDraft();
     onClose();
   };
-  // A saved default applies until the user picks a provider/model explicitly.
-  const savedDefault = useWelcomeDefault();
-  const preferred = pickedSelection ?? savedDefault;
-  const selection = machine && !startableSelection(preferred, providerEntries, null).ok
-    ? firstHealthyProviderSelection(providerEntries) : preferred;
+  // Keep an explicit pick even if it disappears so submit explains why it cannot be used.
+  const savedDefault = useWelcomeDefault(machine === null && !blocked);
+  const selection = pickedSelection ?? (machine ? remoteBotDefault(providerEntries) : savedDefault);
   const modelName = selection
     ? providerEntries?.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model)?.name ?? selection.model
     : webT("welcome.defaults.chooseModel");
@@ -213,6 +224,7 @@ function NewBotForm({ onClose, onCreated, scopedMachine, draft, machine, blocked
                     purpose,
                     face,
                     modelSelection: pickedSelection,
+                    pickedMachine: draft.pickedMachine,
                   });
                   onClose();
                   openMediaStudio();

@@ -559,7 +559,9 @@
   transition: background-color 90ms ease-out;
 }
 
-.goat-terminals-launcher-item:hover,
+.goat-terminals-launcher-item:disabled { cursor: default; }
+.goat-terminals-launcher-item:disabled .goat-terminals-launcher-name { color: var(--fg-faint); }
+.goat-terminals-launcher-item:enabled:hover,
 .goat-terminals-launcher-item:focus-visible { background-color: var(--surface-row-hover); transition-duration: 0ms; }
 
 .goat-terminals-launcher-name {

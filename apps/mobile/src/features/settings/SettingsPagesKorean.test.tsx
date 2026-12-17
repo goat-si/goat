@@ -134,6 +134,7 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
 }));
 
+import { HostExecutionMachineSetting } from "./HostExecutionMachineSetting";
 import { SettingsDecisionInboxRouteScreen } from "./SettingsDecisionInboxRouteScreen";
 import { SettingsFollowUpRouteScreen } from "./SettingsFollowUpRouteScreen";
 import { SettingsKeyboardRouteScreen } from "./SettingsKeyboardRouteScreen";
@@ -153,7 +154,8 @@ function korean(page: () => ReactNode) {
 
 describe("Settings pages read in Korean", () => {
   it("names the default machine and Last used on the host settings page", () => {
-    const screen = korean(() => <SettingsKeyboardRouteScreen />);
+    const screen = korean(() => <HostExecutionMachineSetting />);
+    expect(korean(() => <SettingsKeyboardRouteScreen />).text).not.toContain("기본 실행 기기");
     expect(screen.text).toContain("기본 실행 기기");
     expect(screen.text).toContain("마지막으로 쓴 기기");
   });

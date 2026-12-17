@@ -86,7 +86,7 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const createThread = useAtomCommand(threadEnvironment.create, { reportFailure: false });
   const [query, setQuery] = useState("");
   const host = useExecutionMachine();
-  const [pickedMachine, setPickedMachine] = useState<string | null>(null);
+  const [pickedMachine, setPickedMachine] = useState<{ id: string; label: string } | null>(null);
   // The folder picked or typed belongs to the machine it was chosen on; another machine (picked, or the default after
   // that one went offline) starts from its own folders.
   const [folderChoice, setFolderChoice] = useState<{
@@ -144,10 +144,10 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
       lastUsedAt: chats[0] === undefined ? 0 : usedAt(chats[0]),
     };
   });
-  const list = terminalLauncherMachines({ machines, lastPickedId: pickedMachine, query });
-  const explicit = machines.find((m) => m.id === pickedMachine && m.online);
-  const machineId = explicit?.id ?? host.environmentId;
-  const notice = explicit ? null : machineBlockMessage(gt, host.resolution);
+  const list = terminalLauncherMachines({ machines, lastPickedId: pickedMachine?.id ?? null, query });
+  // An explicit pick still belongs to this launch if the machine disappears or loses access.
+  const machineId = pickedMachine?.id ?? host.environmentId;
+  const notice = pickedMachine === null ? machineBlockMessage(gt, host.resolution) : null;
   const machine = machines.find((entry) => entry.id === machineId) ?? null;
   const transport = machine?.transport ?? null;
   const serverConfig = useEnvironmentServerConfig(machine?.direct === true ? transport : null);
@@ -183,7 +183,10 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
   const blocked = (() => {
     if (machines.length === 0) return gt("Pair a machine to open terminals on it.");
     if (notice !== null) return notice;
-    if (!machine || !machine.awake) return gt("No machine is online.");
+    if (!machine && pickedMachine !== null)
+      return gt("{machine} is no longer in your fleet.", { machine: pickedMachine.label });
+    if (!machine) return gt("No machine is online.");
+    if (!machine.awake) return gt("{machine} is offline.", { machine: machine.label });
     if (!machine.canOperate) return gt("No terminal access");
     if (machine.needsChat) {
       return gt("No folders on {machine} yet. Start a thread there first.", { machine: machine.label });
@@ -284,7 +287,7 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
         accessibilityState={{ selected, disabled: row.disabled }}
         disabled={row.disabled}
         onPress={() => {
-          setPickedMachine(row.id);
+          setPickedMachine({ id: row.id, label: row.label });
           setCreationError(null);
         }}
         style={{
@@ -366,7 +369,7 @@ function NewTerminalLauncher(props: { readonly onClose: () => void }) {
             catalog={host}
             message={notice}
             onPick={(id) => {
-              setPickedMachine(id);
+              setPickedMachine({ id, label: host.machines.find((m) => m.environmentId === id)?.name ?? id });
               setQuery("");
             }}
             retry={host.failed ? host.retry : undefined}

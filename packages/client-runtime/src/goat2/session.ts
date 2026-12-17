@@ -93,7 +93,7 @@ import { registerGoat2RemoteLiveAccessMethods } from "./remoteLiveAccessMethods.
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2SlackChannelMethods } from "./slackChannelMethods.ts";
 import { registerGoat2UnifiedBotChannelMethods } from "./unifiedBotChannelMethods.ts";
-import { registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
+import { executionSettingsFromFrame, registerGoat2NotificationsMethods } from "./notificationsMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
@@ -1079,6 +1079,8 @@ export const makeGoat2RpcSession = (
       });
     };
     const observer = options.recordIdentity === false ? undefined : socketObservers.get(socket);
+    let fleet: FleetInterestSession | undefined;
+    yield* Effect.addFinalizer(() => Effect.sync(() => fleet?.close()));
     const getHello = yield* wire.hello.pipe(
       Effect.mapError(mapError),
       Effect.flatMap((h) =>
@@ -1092,6 +1094,19 @@ export const makeGoat2RpcSession = (
           : Effect.succeed(h),
       ),
       Effect.tap((hello) => Effect.sync(() => {
+        if (options.recordIdentity !== false) {
+          const send = (operation: Effect.Effect<unknown, unknown>) => {
+            Effect.runFork(operation.pipe(
+              Effect.catch((error) => Effect.logWarning("GOAT 2 machine interest failed", error)),
+            ));
+          };
+          // The shared coordinator's frames go out as host commands; send runs each one and logs a failure.
+          fleet = new FleetInterestSession(
+            hello.environmentId,
+            hello.environmentId,
+            machineInterestSinkFromTransport({ send: (frame) => send(wire.command(frame)) }),
+          );
+        }
         observer?.identified(hello.environmentId, hello.scopes);
         observer?.botPreview?.(goat2BotPreview(wire, hello.environmentId));
       })),
@@ -1101,23 +1116,13 @@ export const makeGoat2RpcSession = (
     const ready = getHello.pipe(Effect.asVoid);
     if (options.recordIdentity !== false) {
       yield* getHello.pipe(
-        Effect.flatMap((hello) =>
-          Effect.scoped(Effect.gen(function* () {
-            const send = (operation: Effect.Effect<unknown, unknown>) => {
-              Effect.runFork(operation.pipe(
-                Effect.catch((error) => Effect.logWarning("GOAT 2 machine interest failed", error)),
-              ));
-            };
-            // The shared coordinator's frames go out as host commands; send runs each one and logs a failure.
-            const fleet = new FleetInterestSession(
-              hello.environmentId,
-              hello.environmentId,
-              machineInterestSinkFromTransport({ send: (frame) => send(wire.command(frame)) }),
-            );
-            yield* Effect.addFinalizer(() => Effect.sync(() => fleet.close()));
-            yield* followGoat2Fleet(wire, (machines, homeNodeId) => fleet.update(machines, homeNodeId));
-          })),
-        ),
+        Effect.flatMap(() => {
+          const owner = fleet;
+          if (!owner) return Effect.void;
+          return followGoat2Fleet(wire, (machines, homeNodeId) => {
+            if (homeNodeId !== undefined) owner.update(machines, homeNodeId);
+          }).pipe(Effect.ensuring(Effect.sync(() => owner.invalidateFleet())));
+        }),
         Effect.catch((error) => Effect.logWarning("GOAT 2 fleet subscription failed", error)),
         Effect.forkIn(sessionScope),
       );
@@ -1224,10 +1229,12 @@ export const makeGoat2RpcSession = (
     const ensureSettingsSubscription = Effect.gen(function* () {
       if (yield* Ref.getAndSet(settingsStreamStarted, true)) return;
       yield* getHello.pipe(
-        Effect.andThen(
+        Effect.flatMap((hello) =>
           wire.subscribe({ type: "subscribe_settings" }).pipe(
             Stream.runForEach((frame) => {
               if (frame.type !== "settings") return Effect.void;
+              const canWrite = hello.scopes === undefined || hello.scopes.includes("settings:write");
+              fleet?.updateExecutionSettings(executionSettingsFromFrame(frame, canWrite));
               const settingsInput = toV1ServerSettingsInput(frame.settings);
               const settings = decodeServerSettings(settingsInput);
               const event: ServerConfigStreamSettingsUpdatedEvent = {
@@ -1247,6 +1254,9 @@ export const makeGoat2RpcSession = (
             }),
           ),
         ),
+        Effect.ensuring(Effect.sync(() =>
+          fleet?.updateExecutionSettings({ canWrite: false, executionMachineReadFailed: true }),
+        )),
         Effect.catch(() => Effect.void),
         Effect.forkIn(sessionScope),
       );

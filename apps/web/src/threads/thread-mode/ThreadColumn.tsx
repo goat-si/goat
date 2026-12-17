@@ -544,8 +544,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
         // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
-        void waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current)
-          .then((remoteKey) => { if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); } });
+        void openRemoteStart(r.value.threadId, newTarget.machine);
       }
       else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
@@ -553,6 +552,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       composer.restoreAfterFailedSend(snapshot);
     }
   };
+  const openRemoteStart = (threadId: string, machine: MachineRef) => waitForRemoteThread(
+    () => client.getSnapshot().state.cards, threadId, machine, () => mounted.current,
+    key => { replaceNextPlace(); onStarted(key); },
+  );
   const queued = handoff.queued;
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
   // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
@@ -574,11 +577,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
-      const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
-      if (!remoteKey || !mounted.current) return null;
-      replaceNextPlace();
-      onStarted(remoteKey);
-      return remoteKey;
+      return openRemoteStart(r.value.threadId, newTarget.machine);
     }
     replaceNextPlace();
     onStarted(r.value.threadId);

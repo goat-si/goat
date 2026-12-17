@@ -17,7 +17,19 @@ export interface MobileFleetSnapshot {
   readonly machines: ReadonlyArray<FleetMachine>;
 }
 
+export interface MobileExecutionSettings {
+  readonly canWrite: boolean;
+  readonly defaultExecutionMachine?: string;
+  readonly executionMachineReadFailed?: true;
+}
+
+// The same validated phone socket owns both routing inputs. Its pending settings snapshot
+// has a fresh identity even if React never rendered an intervening disconnected state.
 const sessions = new Set<FleetInterestSession>();
+const currentSessions = new Map<string, FleetInterestSession>();
+export function getMobileExecutionSettings(environmentId: string | null) {
+  return environmentId === null ? undefined : currentSessions.get(environmentId)?.executionSettings;
+}
 const listeners = new Set<() => void>();
 let snapshots: ReadonlyArray<MobileFleetSnapshot> = [];
 let hidden = false;
@@ -34,7 +46,7 @@ const screenHolds = new Set<ScreenHold>();
 
 function publish() {
   // A different host answering first must not make a pending fleet look empty.
-  snapshots = [...sessions].flatMap(({ environmentId, localNodeId, homeNodeId, machines }) =>
+  snapshots = [...currentSessions.values()].flatMap(({ environmentId, localNodeId, homeNodeId, machines }) =>
     homeNodeId === undefined ? [] : [{ environmentId, localNodeId, homeNodeId, machines }],
   );
   for (const listener of listeners) listener();
@@ -86,6 +98,20 @@ export class FleetInterestSession {
   machines: ReadonlyArray<FleetMachine> = [];
   /** Undefined until the first frame, null when the fleet has no Home. */
   homeNodeId: string | null | undefined;
+  executionSettings: { readonly value?: MobileExecutionSettings } = {};
+
+  updateExecutionSettings(value: MobileExecutionSettings): void {
+    if (currentSessions.get(this.environmentId) !== this) return;
+    this.executionSettings = { value };
+    for (const listener of listeners) listener();
+  }
+
+  invalidateFleet(): void {
+    if (currentSessions.get(this.environmentId) !== this || this.homeNodeId === undefined) return;
+    this.homeNodeId = undefined;
+    publish();
+  }
+
   /** Plane ① counter order for this socket's fleet: every frame is ordered here, before it is published. */
   private readonly counters = createMachineCounterStore();
   private readonly visible = new Map<string, () => void>();
@@ -97,7 +123,11 @@ export class FleetInterestSession {
     this.localNodeId = localNodeId;
     // The phone opens a machine once per connection: coming back from the background restores its level only.
     this.coordinator = new MachineInterestCoordinator(sink, { initialHidden: hidden, openMachineOnce: "per-connection" });
+    const previous = currentSessions.get(environmentId);
     sessions.add(this);
+    currentSessions.set(environmentId, this);
+    if (previous) publish();
+    else for (const listener of listeners) listener();
     this.coordinator.onOpen();
     for (const hold of screenHolds) this.applyScreenHold(hold);
   }
@@ -113,6 +143,7 @@ export class FleetInterestSession {
   }
 
   update(incoming: ReadonlyArray<FleetMachine>, homeNodeId: string | null = null): void {
+    if (currentSessions.get(this.environmentId) !== this) return;
     const machines = orderFleetMachines(this.counters, incoming, Date.now());
     const changed = this.homeNodeId !== homeNodeId || !sameFleetMembers(this.machines, machines);
     this.machines = machines;
@@ -158,6 +189,8 @@ export class FleetInterestSession {
     this.screen.clear();
     this.coordinator.onClosed();
     sessions.delete(this);
+    if (currentSessions.get(this.environmentId) !== this) return;
+    currentSessions.delete(this.environmentId);
     publish();
   }
 }

@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type MobileExecutionSettings,
+  getMobileExecutionSettings,
   getMobileFleetSnapshots,
   subscribeMobileFleetSnapshots,
 } from "@goat2/client/fleet-interest";
@@ -33,7 +35,10 @@ export function useExecutionCatalog(destination?: EnvironmentId) {
     environments[0]?.environmentId ??
     null;
   const snapshots = useSyncExternalStore(subscribeMobileFleetSnapshots, getMobileFleetSnapshots);
-  return mobileExecutionMachines(primary, environments, snapshots);
+  return {
+    ...mobileExecutionMachines(primary, environments, snapshots),
+    isFleetCurrent: () => snapshots === getMobileFleetSnapshots(),
+  };
 }
 
 export function useExecutionMachine() {
@@ -41,36 +46,42 @@ export function useExecutionMachine() {
   const { primary } = catalog;
   const connected = catalog.machines.some((m) => m.environmentId === primary && m.available);
   const call = useAtomCommand(callGoat2NotificationsCommand, { reportFailure: false });
-  const [revision, reload] = useState(0);
+  const live = useSyncExternalStore(subscribeMobileFleetSnapshots, () => getMobileExecutionSettings(primary));
+  const [retry, reload] = useState<{ live: typeof live }>();
   // A response belongs to a particular connection and read. Reconnects start pending again.
-  const request = useMemo(() => ({ primary, connected, revision }), [primary, connected, revision]);
+  const request = useMemo(
+    () => ({ primary, connected, retry, live }),
+    [primary, connected, retry, live],
+  );
   const [reading, setReading] = useState<{
     request: typeof request;
-    value: Goat2NotificationSettingsReadResult | null;
+    value: MobileExecutionSettings | null;
   }>();
   // oxlint-disable-next-line goat/react-effect-budget -- read this paired host's settings on opening the surface or reconnecting
   useEffect(() => {
     let current = true;
-    if (request.primary !== null && request.connected) {
+    // Most screens open after the live settings subscription has answered. Bound the
+    // initial wait with the normal settings command and discard it on any live update.
+    if (!request.primary || !request.connected || !request.live) return;
+    const retrying = request.retry?.live === request.live && request.live.value?.executionMachineReadFailed;
+    if (!request.live.value || retrying) {
       void call({
         environmentId: request.primary,
         input: { method: GOAT2_NOTIFICATIONS_METHODS.get },
       }).then((result) => {
-        if (current)
-          setReading({
-            request,
-            value: AsyncResult.isSuccess(result)
-              ? (result.value as Goat2NotificationSettingsReadResult | null)
-              : null,
-          });
+        if (!current) return;
+        const answer = AsyncResult.isSuccess(result)
+          ? (result.value as Goat2NotificationSettingsReadResult | null)
+          : null;
+        setReading({ request, value: answer?.ok ? answer : null });
       });
     }
     return () => {
       current = false;
     };
   }, [request, call]);
-  const value = reading?.request === request ? reading.value : undefined;
-  const settings = value?.ok ? value : undefined;
+  const value = reading?.request === request ? reading.value : connected ? live?.value : undefined;
+  const settings = value && !value.executionMachineReadFailed ? value : undefined;
   const lastUsed = useSyncExternalStore(subscribeLastExecutionMachine, () =>
     lastExecutionMachine(primary),
   );
@@ -95,14 +106,7 @@ export function useExecutionMachine() {
       : null;
     // The runtime returns the value from the destination's settings frame, after the command.
     if (!answer?.ok || answer.defaultExecutionMachine !== setting) return false;
-    setReading((previous) =>
-      previous?.request === request
-        ? {
-            request,
-            value: { ...settings, defaultExecutionMachine: answer.defaultExecutionMachine },
-          }
-        : previous,
-    );
+    setReading({ request, value: { ...settings, defaultExecutionMachine: setting } });
     return true;
   }
   return {
@@ -110,7 +114,12 @@ export function useExecutionMachine() {
     ...resolved,
     settings,
     save,
+    // The roster can quick-create in the same tick as a settings or fleet push, before React renders.
+    isCurrent: () =>
+      getMobileExecutionSettings(primary) === live &&
+      catalog.isFleetCurrent() &&
+      lastExecutionMachine(primary) === lastUsed,
     failed: value !== undefined && !settings,
-    retry: () => reload((n) => n + 1),
+    retry: () => reload({ live }),
   };
 }

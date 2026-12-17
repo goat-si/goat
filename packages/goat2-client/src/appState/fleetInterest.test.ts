@@ -38,6 +38,18 @@ afterEach(() => {
 });
 
 describe("FleetInterestSession", () => {
+  it("invalidates an overlapping socket before the replacement fleet arrives and ignores late frames", () => {
+    const first = session("paired", recordingSink().sink);
+    first.update([], "old");
+    const second = session("paired", recordingSink().sink);
+    expect(getMobileFleetSnapshots()).toEqual([]);
+    first.update([], "stale");
+    expect(getMobileFleetSnapshots()).toEqual([]);
+    second.update([], "new");
+    first.close();
+    expect(getMobileFleetSnapshots().map((fleet) => fleet.homeNodeId)).toEqual(["new"]);
+  });
+
   it("keeps a second host's fleet unknown until that host answers", () => {
     const first = session("first", recordingSink().sink);
     session("waiting", recordingSink().sink);
