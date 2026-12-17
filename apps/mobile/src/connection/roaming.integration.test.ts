@@ -115,7 +115,6 @@ const pen = vi.hoisted(() => ({
   socketPath: vi.fn(async () => "direct"),
   onTransportActivity: () => ({ remove() {} }),
   evictPenTunnelSessions: vi.fn(async () => 0),
-  updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}),
   addNetworkPathListener: os.path.listen,
   networkPathSummary: vi.fn(async () =>
     os.platform === "android" ? "satisfied|wifi:validated:wlan0" : "satisfied|wifi|wifi:en0",
@@ -124,6 +123,13 @@ const pen = vi.hoisted(() => ({
   forgetRelayWinners: vi.fn(async () => {}),
 }));
 vi.mock("@goat/mobile-pen-native", () => pen);
+// The account room broadcast goes through the pairing group's routing (L2-A-wire), which tells each room on its
+// backend; this records the state the platform hands that routing and keeps the rest of the group real.
+const rooms = vi.hoisted(() => ({ updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}) }));
+vi.mock("./penPairingServices", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./penPairingServices")>();
+  return { ...actual, penPairingServices: () => ({ ...actual.penPairingServices(), ...rooms }) };
+});
 // The Go-free native shell (goat-native-controls GoatPenShell): the OS path, LAN and background marks.
 const shell = vi.hoisted(() => ({
   addListener(name: string, listener: (event: never) => void) {
@@ -773,7 +779,7 @@ it("keeps background idle work bounded during repeated path notifications", () =
         yield* tick(3_000);
       }
       expect(counters()).toEqual(before);
-      expect(pen.updateActiveAccountRoomsNetworkState.mock.calls.at(-1)).toEqual(["background"]);
+      expect(rooms.updateActiveAccountRoomsNetworkState.mock.calls.at(-1)).toEqual(["background"]);
       app("active");
       yield* tick(1_000);
       expect(yield* h.state).toMatchObject({ phase: "connected" });
