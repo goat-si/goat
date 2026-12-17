@@ -163,6 +163,11 @@ impl PenLinks {
         self.bindings.node_of(device_id).is_some()
     }
 
+    /// An unreadable cache cannot establish that a binding is absent.
+    pub fn bindings_readable(&self) -> bool {
+        self.bindings.readable()
+    }
+
     /// The persisted switch state, or None for an unknown device.
     pub fn machine_enabled(&self, device_id: &str) -> Option<bool> {
         self.bindings.machine_enabled(device_id)

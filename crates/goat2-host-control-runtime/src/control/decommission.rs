@@ -37,6 +37,7 @@ use crate::mcp::remote_dispatch::{FleetPeerCap, MachineDrainAnswer, fleet_peer_c
 
 pub use machine_side::{handle_peer_decommission, handle_peer_forget};
 pub use stages::ask_peer_to_forget;
+pub(super) use stages::forget_control;
 use stages::*;
 
 // The records, outcomes, options summary and hook checks live in goat2-host-ports (Wave F).

@@ -219,4 +219,88 @@ describe("hot-shell-store (L1 synchronous snapshot)", () => {
     updateHotShellComposerDraftSync("machine-0:thread-1", "");
     expect(readHotShellSnapshotSync()?.composerDrafts["machine-0:thread-1"]).toBeUndefined();
   });
+
+  it("forwards flushBatchSync on defaultHotShellKvStore, skips caching >4 KiB payloads, and fences async completion against clearAllSync and sync overwrites", async () => {
+    const rows = new Map<string, string>();
+    let runSyncCount = 0;
+    let getFirstSyncCount = 0;
+    let releaseAsync: (() => void) | null = null;
+    const mockDb = {
+      execSync: () => {},
+      getFirstSync: <T,>(_sql: string, ...params: ReadonlyArray<unknown>): T | null => {
+        getFirstSyncCount += 1;
+        const value = rows.get(String(params[0] ?? ""));
+        return (value === undefined ? null : { value }) as T | null;
+      },
+      runSync: (sql: string, ...params: ReadonlyArray<unknown>) => {
+        runSyncCount += 1;
+        if (sql.startsWith("INSERT INTO hot_shell_kv")) {
+          for (let i = 0; i + 2 < params.length; i += 3) {
+            rows.set(String(params[i]), String(params[i + 1]));
+          }
+        } else if (sql.startsWith("DELETE FROM hot_shell_kv WHERE key =")) {
+          rows.delete(String(params[0]));
+        } else if (sql.startsWith("DELETE FROM hot_shell_kv WHERE key IN")) {
+          for (const p of params) rows.delete(String(p));
+        } else if (sql === "DELETE FROM hot_shell_kv") {
+          rows.clear();
+        }
+      },
+      runAsync: async (sql: string, ...params: ReadonlyArray<unknown>) => {
+        await new Promise<void>((resolve) => {
+          releaseAsync = resolve;
+        });
+        if (sql.startsWith("INSERT INTO hot_shell_kv")) {
+          for (let i = 0; i + 2 < params.length; i += 3) {
+            rows.set(String(params[i]), String(params[i + 1]));
+          }
+        }
+      },
+    };
+
+    const backend = createSqliteSyncKvBackend(mockDb);
+    resetHotShellStoreForTests(backend, { durable: true });
+    const { defaultHotShellKvStore } = await import("./hot-shell-store");
+    try {
+      runSyncCount = 0;
+      const entries = Array.from({ length: 25 }, (_, i) => [`k:${i}`, `v:${i}`] as const);
+      defaultHotShellKvStore.flushBatchSync?.(entries);
+      expect(runSyncCount).toBe(1);
+
+      // Large (> 4 KiB) values must not be pinned in the L0 read cache.
+      const largePayload = "x".repeat(5_000);
+      defaultHotShellKvStore.setStringSync("large:baseline", largePayload);
+      getFirstSyncCount = 0;
+      expect(defaultHotShellKvStore.getStringSync("large:baseline")).toBe(largePayload);
+      expect(defaultHotShellKvStore.getStringSync("large:baseline")).toBe(largePayload);
+      expect(getFirstSyncCount).toBe(2);
+
+      // Delayed flushBatchAsync completion after clearAllSync must NOT re-populate stale data in L0 cache.
+      const pendingClearRace = defaultHotShellKvStore.flushBatchAsync?.([["k:clear", "stale"]]);
+      expect(releaseAsync).not.toBeNull();
+      defaultHotShellKvStore.clearAllSync();
+      rows.clear();
+      if (releaseAsync !== null) {
+        (releaseAsync as () => void)();
+        releaseAsync = null;
+      }
+      await pendingClearRace;
+      // Clear rows to simulate the clear winning in storage; L0 cache must not serve "stale".
+      rows.delete("k:clear");
+      expect(defaultHotShellKvStore.getStringSync("k:clear")).toBeNull();
+
+      // Delayed flushBatchAsync completion after a newer sync write must NOT clobber the newer cached value.
+      const pendingOverwriteRace = defaultHotShellKvStore.flushBatchAsync?.([["k:ver", "old"]]);
+      expect(releaseAsync).not.toBeNull();
+      defaultHotShellKvStore.setStringSync("k:ver", "new");
+      if (releaseAsync !== null) {
+        (releaseAsync as () => void)();
+        releaseAsync = null;
+      }
+      await pendingOverwriteRace;
+      expect(defaultHotShellKvStore.getStringSync("k:ver")).toBe("new");
+    } finally {
+      resetHotShellStoreForTests();
+    }
+  });
 });

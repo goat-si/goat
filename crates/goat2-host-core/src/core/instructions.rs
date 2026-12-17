@@ -141,12 +141,13 @@ const MESSAGING_SCOPE: &str = "any thread in your mode (remote `host`; mesh work
 
 /// The messaging rule. Board first (C04): with the board tools listed, routine handoffs go on the
 /// board, `thread.send` stays the fast path to steer a working child, and typed urgency escalates.
+/// A thread outside the caller's boards (an independent thread) is still messaged with `thread.send`
+/// (#6220: "only steers a busy child" made agents give up on handing work to one). The mode scope
+/// stays with `thread.send` itself; spelling it out here would break the 2,000 B section ceiling.
 fn messaging_rule(board: bool) -> String {
     match board {
-        true => {
-            "- Handoffs via `board.*` (`urgent` escalates); `thread.send` only steers a busy child."
-                .to_owned()
-        }
+        true => "- Handoffs via `board.*` (`urgent` escalates); `thread.send` for a busy child or off-board threads."
+            .to_owned(),
         false => ["- Read/message ", MESSAGING_SCOPE, "."].concat(),
     }
 }

@@ -700,7 +700,13 @@ const wakeupChanges = Stream.mergeAll(
             }
 
             const subscription = subscribeAppState((state) => {
-              setMobileFleetHidden(state !== "active");
+              // Brief iOS "inactive" peeks (Control Center, Face ID, app switcher) must not demote
+              // all N fleet machines to summary and re-elevate them milliseconds later.
+              if (state === "background") {
+                setMobileFleetHidden(true);
+              } else if (state === "active") {
+                setMobileFleetHidden(false);
+              }
               if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
                 mobileSocketGovernor.onAppStateChange(
                   state === "active" ? "active" : state === "inactive" ? "inactive" : "background",

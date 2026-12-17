@@ -1,8 +1,9 @@
 //! Official `grok` (xAI / Grok Build) CLI BYOS image adapter.
 //!
 //! Security & isolation invariants (empirically verified against `grok 2.0.15`):
-//! - Auth probe runs strictly `grok whoami` (bounded 2s timeout, never reads `~/.grok/auth.json`,
-//!   `~/.progrok/auth.json`, or Keychain tokens, and never logs account emails or PII).
+//! - Install and sign-in probe: `grok_launch::probe` (`grok models`, bounded, never an agent
+//!   turn, never reads token contents or logs account emails). Every call runs with the program,
+//!   `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok provider slot.
 //! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
 //!   spawning so shell proxy vars cannot hijack execution, while passing `-m auto` so native
 //!   Grok Build `GenerateImage` stays reachable even when `~/.grok/config.toml` has custom models.
@@ -14,7 +15,6 @@
 //!   (`read_confined_file_under_root` / `find_and_read_generated_image`), bounded by
 //!   `MEDIA_GENERATED_IMAGE_MAX_BYTES` and verified with `sniff_image_mime`.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -24,9 +24,9 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
+use crate::byos::grok_launch::GrokCliLaunch;
 use crate::byos::{
-    ByosCliRunner, CliCommandSpec, contains_http_status_code, find_and_read_generated_image,
-    stage_reference_images,
+    ByosCliRunner, contains_http_status_code, find_and_read_generated_image, stage_reference_images,
 };
 use crate::error::MediaGenError;
 use crate::inputs::{AdmittedMediaInput, read_confined_file_under_root, sniff_image_mime};
@@ -38,7 +38,6 @@ pub const GROK_CLI_MODEL_ID: &str = "grok-cli-image";
 pub const GROK_CLI_DISPLAY_NAME: &str = "Grok CLI Image";
 pub const GROK_CLI_MAX_REFS: u8 = 8;
 
-const GROK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const GROK_EXEC_TIMEOUT: Duration = Duration::from_secs(165);
 const GROK_ASPECT_RATIOS: &[&str] = &["1:1", "4:3", "3:4", "16:9", "9:16"];
 const GROK_DISALLOWED_TOOLS: &str = "Shell,Execute,Delete,Task";
@@ -82,44 +81,12 @@ pub fn capability(configured: bool) -> MediaModelCapability {
     }
 }
 
-/// Probe whether `grok` is installed and signed in (`grok whoami`).
-/// Never logs stdout/stderr so account email/PII is never exposed.
-pub async fn probe(runner: &dyn ByosCliRunner) -> bool {
-    if runner.which("grok").is_none() {
-        return false;
-    }
-    let spec = CliCommandSpec {
-        program: "grok".to_owned(),
-        args: vec!["whoami".to_owned()],
-        cwd: None,
-        env_remove: GROK_STRIPPED_ENV_VARS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_remove_prefixes: GROK_STRIPPED_ENV_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_set: BTreeMap::new(),
-        timeout: GROK_PROBE_TIMEOUT,
-    };
-    match runner.run(spec).await {
-        Ok(out) => {
-            if !out.success() {
-                return false;
-            }
-            let combined = format!("{}\n{}", out.stdout, out.stderr).to_ascii_lowercase();
-            combined.contains("logged in") || combined.contains("signed in")
-        }
-        Err(_) => false,
-    }
-}
-
 /// Execute image generation or editing via sandboxed `grok -p` (`GenerateImage` built-in tool).
 pub async fn run_image(
     req: &ValidatedImageRequest,
     references: &[AdmittedMediaInput],
     runner: &dyn ByosCliRunner,
+    launch: &GrokCliLaunch,
 ) -> Result<ProviderMediaOutput, MediaGenError> {
     if req.transparent_background {
         return Err(MediaGenError::UnsupportedCapability(
@@ -151,9 +118,8 @@ pub async fn run_image(
     let started_at = SystemTime::now().checked_sub(Duration::from_secs(2));
     let prompt = build_grok_prompt(workdir.path(), req, &staged_refs);
 
-    let spec = CliCommandSpec {
-        program: "grok".to_owned(),
-        args: vec![
+    let spec = launch.command(
+        vec![
             "--cwd".to_owned(),
             workdir.path().display().to_string(),
             "-m".to_owned(),
@@ -177,18 +143,9 @@ pub async fn run_image(
             "-p".to_owned(),
             prompt,
         ],
-        cwd: Some(workdir.path().to_path_buf()),
-        env_remove: GROK_STRIPPED_ENV_VARS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_remove_prefixes: GROK_STRIPPED_ENV_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_set: BTreeMap::new(),
-        timeout: GROK_EXEC_TIMEOUT,
-    };
+        Some(workdir.path().to_path_buf()),
+        GROK_EXEC_TIMEOUT,
+    );
 
     let output = runner.run(spec).await?;
     let parsed = parse_grok_stream(&output.stdout);

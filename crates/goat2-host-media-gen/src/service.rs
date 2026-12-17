@@ -20,6 +20,7 @@ use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
 use crate::byos::grok_cli_video;
+use crate::byos::grok_launch::GrokCliLaunch;
 use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities_with_circuits};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
@@ -198,7 +199,10 @@ impl MediaGenService {
     /// Return the live capability catalog across BYOK Vault and signed-in BYOS CLIs,
     /// filtered by persisted ON/OFF provider preferences (15s single-flight cache).
     pub async fn capabilities_live(&self) -> MediaCapabilitiesResponse {
-        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let live = self
+            .live_probe_cache
+            .get_or_probe(&self.byos_runtime, &self.data_dir)
+            .await;
         let prefs = load_prefs(&self.data_dir);
         merge_capabilities_with_circuits(
             |name| self.has_allowlisted_secret(name),
@@ -327,7 +331,10 @@ impl MediaGenService {
     ) -> Result<MediaGenerationResult, MediaGenError> {
         Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let live = self
+            .live_probe_cache
+            .get_or_probe(&self.byos_runtime, &self.data_dir)
+            .await;
         let prefs = load_prefs(&self.data_dir);
         let validated = validate_generate_image_live_with_circuit(
             args,
@@ -355,7 +362,10 @@ impl MediaGenService {
     ) -> Result<MediaGenerationResult, MediaGenError> {
         Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let live = self
+            .live_probe_cache
+            .get_or_probe(&self.byos_runtime, &self.data_dir)
+            .await;
         let prefs = load_prefs(&self.data_dir);
         let validated = validate_edit_image_live_with_circuit(
             args,
@@ -384,7 +394,10 @@ impl MediaGenService {
     ) -> Result<MediaGenerationResult, MediaGenError> {
         Self::enforce_pre_spawn_guards(ctx, args.output_path.as_deref())?;
         let policy = self.save_policy(ctx);
-        let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
+        let live = self
+            .live_probe_cache
+            .get_or_probe(&self.byos_runtime, &self.data_dir)
+            .await;
         let prefs = load_prefs(&self.data_dir);
         let validated = validate_generate_video_live_with_circuit(
             args,
@@ -581,6 +594,10 @@ impl MediaGenService {
                         &keyframes,
                         &references,
                         self.byos_runtime.cli_runner.as_ref(),
+                        &GrokCliLaunch::resolve(
+                            &self.data_dir,
+                            self.byos_runtime.grok_home.as_deref(),
+                        ),
                         self.endpoints.download_policy,
                     )
                     .await
@@ -794,6 +811,10 @@ impl MediaGenService {
                         &validated,
                         &references,
                         self.byos_runtime.cli_runner.as_ref(),
+                        &GrokCliLaunch::resolve(
+                            &self.data_dir,
+                            self.byos_runtime.grok_home.as_deref(),
+                        ),
                     )
                     .await
                 }

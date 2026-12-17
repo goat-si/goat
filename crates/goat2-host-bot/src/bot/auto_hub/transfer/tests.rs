@@ -284,7 +284,7 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &H
     let mut claims = 0;
     let result = owner
         .bot_runtime()
-        .claim_bot_timers(owner, &mut || claims += 1)
+        .claim_bot_timers(owner, &mut || claims += 1, &mut |_: &str| ())
         .await;
     assert!(result.is_err());
     assert_eq!(
@@ -296,7 +296,10 @@ pub(in crate::bot::auto_hub) async fn timer_admission(owner: &Host, receiver: &H
     let blocked = g.incoming.lock().await;
     {
         let mut claim = || claims += 1;
-        let sealing = owner.bot_runtime().claim_bot_timers(owner, &mut claim);
+        let mut release = |error: &str| panic!("a sealed claim was released: {error}");
+        let sealing = owner
+            .bot_runtime()
+            .claim_bot_timers(owner, &mut claim, &mut release);
         tokio::pin!(sealing);
         tokio::select! {
             result = &mut sealing => panic!("timer sealed despite blocked receiver: {result:?}"),

@@ -98,6 +98,7 @@
   "composer.holdOther": "Waiting for another Codex turn",
   "composer.holdOtherNamed": "Codex is working on turn {turn} that no message here started, such as a goal continuation. This message starts when it ends.",
   "composer.holdOtherUnnamed": "Codex is working on a turn that no message here started, such as a goal continuation. This message starts when it ends.",
+  "composer.hubBotUnavailable": "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.",
   "composer.inline": "Inline",
   "composer.insertSkill": "Insert skill",
   "composer.localMachine": "Local machine",

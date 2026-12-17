@@ -373,6 +373,72 @@ impl FallbackTabPort {
             .forget(&key);
     }
 
+    /// The open tab of `thread` a person's close names: `tab_id` exactly as the relay or this port
+    /// records it, or the bare id the panel and the agent's cells use for a desktop tab, whose relay
+    /// id is its runtime id (`["env","thread",epoch,"<bare>"]`, popups `...:popup:<n>`).
+    pub fn resolve_closable_tab(&self, thread: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        if let Some(found) = self.resolve_live_tab(thread, Some(tab_id)) {
+            return Some(found);
+        }
+        let names = |recorded: &str| bare_tab_id(recorded).as_deref() == Some(tab_id);
+        if self.desktop_ready() {
+            let (owners, _) = self.desktop.watch_owners(thread);
+            if let Some(entry) = owners
+                .into_iter()
+                .find(|entry| !entry.closed && names(entry.tab_ref.tab_id.as_str()))
+            {
+                return Some(entry.tab_ref);
+            }
+        }
+        let thread_key = self.desktop.thread_key(thread)?;
+        let recorded = self
+            .tab_owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_tab
+            .keys()
+            .find(|(tk, id)| tk == thread_key.as_str() && names(id))
+            .map(|(_, id)| id.clone())?;
+        self.resolve_live_tab(thread, Some(&recorded))
+    }
+
+    /// True when `tab_id` (exact or bare, as [Self::resolve_closable_tab]) of `thread` is known on a
+    /// browser that cannot be reached now: opened here on a detached desktop or a stopped headless
+    /// browser, or still held open in the relay's records of a detached desktop. A close cannot reach
+    /// it, yet it is not known to be closed.
+    pub fn holds_unreachable_tab(&self, thread: &ThreadId, tab_id: &str) -> bool {
+        let Some(thread_key) = self.desktop.thread_key(thread) else {
+            return false;
+        };
+        let names =
+            |recorded: &str| recorded == tab_id || bare_tab_id(recorded).as_deref() == Some(tab_id);
+        if !self.desktop_ready() {
+            let (owners, _) = self.desktop.watch_owners(thread);
+            if owners
+                .iter()
+                .any(|entry| !entry.closed && names(entry.tab_ref.tab_id.as_str()))
+            {
+                return true;
+            }
+        }
+        let owners = self.tab_owners.lock().unwrap_or_else(|e| e.into_inner());
+        owners
+            .by_tab
+            .iter()
+            .filter(|((tk, id), _)| tk == thread_key.as_str() && names(id))
+            .any(|(_, record)| match record.backend {
+                TabBackend::Desktop => !self.desktop_ready(),
+                TabBackend::Headless => self.headless.as_ref().is_none_or(|h| h.is_closed()),
+            })
+    }
+}
+
+/// A desktop tab's bare id inside its relay runtime id (the agent's cells and the panel use it).
+fn bare_tab_id(recorded: &str) -> Option<String> {
+    crate::screen::supervisor::clean_tab_id(Some(recorded))
+}
+
+impl FallbackTabPort {
     /// Subscribes to desktop tab owner/close events for immediate live-view gate fencing.
     pub fn subscribe_desktop_owners(
         &self,
@@ -532,8 +598,10 @@ impl TabPort for FallbackTabPort {
                 receipt: None,
             });
         }
-        // Never send under a policy older than the settings (the watch may not have woken yet).
-        self.apply_browser_policy().await;
+        // Never send under a policy older than the settings (the watch may not have woken yet). The
+        // policy step is this host's own work (it may close an older desktop's agent tabs), never
+        // held to the grant of the caller whose request ran it.
+        crate::screen::admission::host_owned(self.apply_browser_policy()).await;
         let sent = match backend {
             TabBackend::Desktop => self.desktop.send(thread, request, deadline).await,
             TabBackend::Headless => match &self.headless {

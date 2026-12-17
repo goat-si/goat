@@ -215,6 +215,23 @@ class CiSelectRustCratesTests(unittest.TestCase):
                 self.assertIn(expected_crate, data["touched"])
                 self.assertIn(expected_crate, data["crates"])
 
+    def test_pen_transport_packages_also_select_the_phone_transport(self) -> None:
+        for path in (
+            "pen/internal/relayserver/relayserver.go",
+            "pen/internal/daemon/clients.go",
+            "pen/internal/session/session.go",
+            "pen/mobile/failback.go",
+            "pen/conformance-vectors/01-noise-handshake.json",
+        ):
+            with self.subTest(path=path):
+                data = json.loads(self.run_cached("--changed-stdin", stdin_text=f"{path}\n").stdout)
+                for crate in ("goat2-mobile-transport", "goat2-client-ffi", "goat2-host-mesh", "goat2-host"):
+                    self.assertIn(crate, data["touched"])
+        # Other pen/ paths keep the host-only mapping.
+        data = json.loads(self.run_cached("--changed-stdin", stdin_text="pen/internal/mdns/mdns.go\n").stdout)
+        self.assertNotIn("goat2-client-ffi", data["touched"])
+        self.assertIn("goat2-host-mesh", data["touched"])
+
     def test_deleted_or_unowned_crates_path_and_unknown_path_fail_open(self) -> None:
         for path in (
             "crates/goat2-deleted-crate/src/lib.rs",
@@ -370,6 +387,11 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertEqual(plan, {
             "core": ["cargo test --locked --no-fail-fast -p goat2-memory"],
             "host-crates": ["cargo test --locked --no-fail-fast -p goat2-host-ws"],
+        })
+
+    def test_a_transport_change_also_runs_the_ffi_harness(self) -> None:
+        self.assertEqual(self.plan("crates/goat2-mobile-transport/src/pen/failback.rs"), {
+            "core": ["cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport"],
         })
 
     def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:

@@ -1401,6 +1401,66 @@ describe("GOAT 2 shell stream", () => {
     expect(result.after).toMatchObject({ threadId: encodeRemoteMachineThreadId("uuid-lidge", "thr_lidge_lane") });
   });
 
+  it("re-keys a held child when its launcher's machine arrives inside one cards_changed batch, a card sent twice included", async () => {
+    // The batch is checked for moved launchers once, after all its cards are held (not once per added card).
+    const worker05 = { nodeId: "uuid-worker-05", name: "worker-05" };
+    const launcherHost = { nodeId: "uuid-launcher-host", name: "launcher-host" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "e", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+    });
+    const child = {
+      ...card("thr_from_launcher"),
+      machine: worker05,
+      status: "running",
+      launchedBy: { kind: "launch", threadId: "thr_launcher_parent", environmentId: "launcher-pen-base32-id", environmentLabel: "launcher-host", threadTitle: "Parent", via: "thread_launch" },
+    } as ThreadCard;
+    const childKey = encodeRemoteMachineThreadId("uuid-worker-05", "thr_from_launcher");
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket, { hostNodeId: "uuid-hub" });
+      const items = yield* Queue.unbounded<import("@goat2/contracts").OrchestrationV2ShellStreamItem>();
+      const fiber = yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Shell(wire, {}, { includeRemote: true }), (item) => Queue.offer(items, item)));
+      yield* Queue.take(items);
+      yield* Queue.take(items);
+      const sub = host.sent.find((f) => f.type === "subscribe_cards");
+      if (!sub || sub.type !== "subscribe_cards") throw new Error("missing cards subscription");
+      const updates = Effect.gen(function* () {
+        const seen = new Map<string, import("@goat2/contracts").OrchestrationV2ThreadShell>();
+        // The moved child is the last card of its flush: it joins the batch after the cards that arrived.
+        while (!seen.has(childKey)) {
+          const item = yield* Queue.take(items);
+          if (item.kind === "thread.updated") seen.set(item.thread.id, item.thread);
+        }
+        return seen;
+      });
+      host.push({ type: "card_changed", subId: sub.subId, card: { ...child, cardSeq: 1 } });
+      const before = yield* updates;
+      host.push({
+        type: "cards_changed",
+        subId: sub.subId,
+        cards: [
+          { ...card("thr_other"), machine: launcherHost, title: "first", cardSeq: 2 },
+          { ...card("thr_launcher_parent"), machine: launcherHost, cardSeq: 3 },
+          { ...card("thr_other"), machine: launcherHost, title: "second", cardSeq: 4 },
+        ] as Array<ThreadCard>,
+      });
+      const after = yield* updates;
+      yield* Fiber.interrupt(fiber);
+      return { before, after };
+    })).pipe(Effect.timeout("3 seconds")));
+    expect(result.before.get(childKey)?.launchedBy).toMatchObject({ threadId: encodeRemoteMachineThreadId("launcher-pen-base32-id", "thr_launcher_parent") });
+    expect(result.after.get(childKey)?.launchedBy).toMatchObject({ threadId: encodeRemoteMachineThreadId("uuid-launcher-host", "thr_launcher_parent") });
+    expect(result.after.get(encodeRemoteMachineThreadId("uuid-launcher-host", "thr_other"))?.title).toBe("second");
+    expect([...result.after.keys()].sort()).toEqual([
+      childKey,
+      encodeRemoteMachineThreadId("uuid-launcher-host", "thr_launcher_parent"),
+      encodeRemoteMachineThreadId("uuid-launcher-host", "thr_other"),
+    ].sort());
+  });
+
   it("refreshes a remote launcher's running work when a child names its machine by another node id", async () => {
     const cc05 = { nodeId: "uuid-cc05", name: "cc-05" };
     const lidge = { nodeId: "uuid-lidge", name: "lidge" };

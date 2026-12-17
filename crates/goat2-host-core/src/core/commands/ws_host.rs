@@ -832,32 +832,27 @@ impl WsHost for Host {
         Some(self.inner.forge.checkpoints().clone())
     }
     fn board_peer_name(&self, owner: &ThreadId, thread: &ThreadId) -> Option<String> {
-        let state = (self.inner.mesh.remote_dispatch().state)
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        goat2_host_peer::rpc::board_peer_name(state.persisted.dispatched.values(), owner, thread)
+        let rd = self.inner.mesh.remote_dispatch();
+        let s = rd.state.lock().unwrap_or_else(|p| p.into_inner());
+        goat2_host_peer::rpc::board_peer_name(s.persisted.dispatched.values(), owner, thread)
     }
-
     fn board_partition(&self, thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
         Some(crate::bot::capabilities::board_partition(self, thread))
     }
-
     async fn begin_board_write(
         &self,
         board: &goat2_contracts::BoardId,
     ) -> Result<Option<Box<dyn Send + Sync>>, String> {
-        let bot = board
+        let card = board
             .owner_thread_id()
-            .and_then(|t| self.inner.store.card(&t))
-            .and_then(|c| c.bot_id);
-        if bot.is_none() {
-            return Ok(None);
+            .and_then(|t| self.inner.store.card(&t));
+        match card.and_then(|c| c.bot_id) {
+            None => Ok(None),
+            Some(_) => Ok(Some(Box::new(
+                self.bot_runtime().begin_bot_write(self).await?,
+            ))),
         }
-        Ok(Some(Box::new(
-            self.bot_runtime().begin_bot_write(self).await?,
-        )))
     }
-
     fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
         Some(self.inner.mcp.board().clone())
     }

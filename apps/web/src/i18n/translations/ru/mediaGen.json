@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "Ключ сохранён",
   "mediaGen.providers.manage": "Настроить провайдеры",
   "mediaGen.providers.noneActive": "Нет активных моделей",
+  "mediaGen.providers.notInstalled": "Не установлено",
   "mediaGen.providers.notSignedIn": "Не выполнен вход",
   "mediaGen.providers.replaceKeyPlaceholder": "Заменить сохранённый ключ",
   "mediaGen.providers.routeLocalCli": "Локальная подписка",

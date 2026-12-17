@@ -25,7 +25,8 @@ import {
 import { installMotionController } from "./motion/index.ts";
 import { scheduleMarkdownPrewarm } from "./markdownPrewarm.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
-import { UiStore, type UiState } from "./ui-state/uiState.ts";
+import type { UiStore, UiState } from "./ui-state/uiState.ts";
+import { sessionUiStore } from "./ui-state/sessionUiStore.ts";
 
 guardDomAgainstPageTranslation();
 if (isElectronRenderer()) {
@@ -49,11 +50,7 @@ const ThreadPopoutRoute = lazy(() => import("./popout/ThreadPopoutRoute.tsx").th
 /** How long the first render waits for its start route chunks before it renders with their placeholders. */
 const FIRST_FRAME_WAIT_MS = 3_000;
 
-function sessionUi(client: HostContextValue["client"], initial: Partial<UiState>) {
-  const scope = client.storageScope;
-  return new UiStore(initial, scene ? null : client.getSnapshot().demo ? "goat2.demo.ui.v1"
-    : scope && !scope.startsWith("volatile:") ? `goat2.ui.v2.${scope}` : null);
-}
+const sessionUi = (client: HostContextValue["client"], initial: Partial<UiState>) => sessionUiStore(client, initial, scene);
 
 // HostProvider remounts this subtree only on an owner change, never on socket loss.
 function SessionApp({ initial, ui }: { initial: HostContextValue["client"]; ui: UiStore }) {

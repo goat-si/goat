@@ -516,10 +516,10 @@ describe("mobile connection platform wakeups and network transitions", () => {
     native.forgetRelayWinners.mockReset().mockResolvedValue(undefined);
   });
 
-  /** The phone sleeps with GOAT in the foreground: the 2 s wake-watch tick sees the wall clock jump 25 s. */
+  /** The phone sleeps with GOAT in the foreground: the 5 s wake-watch tick sees the wall clock jump 25 s. */
   async function wakeFromForegroundSleep(): Promise<void> {
     const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 25_000);
-    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     dateNowSpy.mockRestore();
   }
 
@@ -902,7 +902,7 @@ describe("mobile connection platform wakeups and network transitions", () => {
         native.evictPenTunnelSessions.mockClear();
         const jumpedNow = Date.now() + 25_000;
         const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(jumpedNow);
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(5_000);
         dateNowSpy.mockRestore();
 
         await vi.waitFor(() => expect(received).toContain("application-active-long"));

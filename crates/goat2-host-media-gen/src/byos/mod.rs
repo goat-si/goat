@@ -15,6 +15,7 @@ pub mod antigravity_cli;
 pub mod codex_cli;
 pub mod grok_cli;
 pub mod grok_cli_video;
+pub mod grok_launch;
 pub mod probe;
 
 use std::collections::BTreeMap;
@@ -23,7 +24,9 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use goat2_contracts::{MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES};
+use goat2_contracts::{
+    MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCliAuthState,
+};
 use goat2_engine_api::path_env::resolve_program;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, ProcessTree, spawn_locked};
 
@@ -58,6 +61,15 @@ impl CliCommandOutput {
     }
 }
 
+/// The state of an installed CLI whose sign-in check answered `signed_in`.
+pub(crate) fn signed_in_state(signed_in: bool) -> MediaCliAuthState {
+    if signed_in {
+        MediaCliAuthState::SignedIn
+    } else {
+        MediaCliAuthState::NotSignedIn
+    }
+}
+
 /// Dependency-injection seam for official BYOS CLI subprocesses.
 #[async_trait]
 pub trait ByosCliRunner: Send + Sync {
@@ -76,7 +88,12 @@ pub struct SystemByosCliRunner;
 impl ByosCliRunner for SystemByosCliRunner {
     fn which(&self, program: &str) -> Option<PathBuf> {
         let path_env = std::env::var_os("PATH");
-        resolve_program(Path::new(program), path_env.as_deref(), None).ok()
+        let resolved = resolve_program(Path::new(program), path_env.as_deref(), None).ok()?;
+        // An absolute program (a pinned binary) comes back as written: it must exist.
+        if Path::new(program).is_absolute() && !resolved.is_file() {
+            return None;
+        }
+        Some(resolved)
     }
 
     async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {

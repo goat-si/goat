@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "別のビューアが操作中",
   "browser.remote.back": "戻る",
   "browser.remote.captureFailed": "{machine} でタブをキャプチャできませんでした",
+  "browser.remote.closeFailed": "ブラウザのタブを閉じられませんでした",
   "browser.remote.closed": "このタブは {machine} で閉じられました",
   "browser.remote.connecting": "{machine} のライブブラウザビューに接続しています…",
   "browser.remote.controllingBanner": "{machine} を操作中",

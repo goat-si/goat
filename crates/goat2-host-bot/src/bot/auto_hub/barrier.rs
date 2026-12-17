@@ -22,6 +22,7 @@ pub(crate) async fn begin(host: &Host) -> Result<BotWrite, String> {
 pub(crate) async fn claim_timers(
     host: &Host,
     claim: &mut (dyn FnMut() + Send),
+    release: &mut (dyn FnMut(&str) + Send),
 ) -> Result<(), String> {
     let _ticket = BotWrite::admit(host)?;
     if !super::pool::automatic(host) {
@@ -31,7 +32,7 @@ pub(crate) async fn claim_timers(
     if !super::pool::switch(host) {
         return Err("Hub bot writes require the Pool to be enabled".into());
     }
-    transfer::claim_timers(host, claim).await
+    transfer::claim_timers(host, claim, release).await
 }
 
 pub(crate) async fn flush(host: &Host) -> Result<(), String> {

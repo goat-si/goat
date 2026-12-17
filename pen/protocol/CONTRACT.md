@@ -964,6 +964,12 @@ A handshake that finds no free slot is refused with 4429 before message 2, after
 
 The line states that the far end proved it holds that Noise key. In the exact form nothing is written to stderr before it (no trace output). On failure the command writes a message to stderr and exits with 255. For a port target the exact form writes no ready line. A pipe also watches the node's view and closes the session with 4401 when either end is revoked.
 
+`goat2-pen forward` takes a member the same exact way:
+
+`goat2-pen forward --node <nodeId> --noise <noisePub> <localPort> <port>`
+
+It listens on `127.0.0.1:<localPort>` and opens one `tcp` session per accepted connection to `<port>` on the member whose nodeId and `noisePub` text in this machine's view are exactly the ones given, with no name or prefix lookup, as the name form `goat2-pen forward <localPort> <node>:<port>` does for a member it looks up by name, nodeId or prefix. Either flag, even given empty, selects the exact form, which then needs both flags, a nodeId of 26 b32 characters, a 32-byte b64 key and a bare `<port>`: anything else, or a member that is missing or has another key, is refused with a message on stderr before the command listens or dials (exit 2 for usage, 1 otherwise). Each session's handshake requires the far end to hold that Noise key. `--node` and `--noise` may each be given once; a second one is a usage error. The exact form writes no ready or path line, and like the name form it stops when the node's view, watched through its running daemon, shows either end revoked (with no daemon running there is no view to watch, and a forward that started then learns of no revocation). It changes nothing on the wire.
+
 Since v1.9 the ready line is followed, in the same write, by exactly one path line naming the path the session won:
 
 `pen-path v1 direct <class>` LF, where `<class>` is the winning direct candidate's address class: `tailscale` (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), `lan` (RFC 1918, `fc00::/7`, link-local, loopback) or `other`; or

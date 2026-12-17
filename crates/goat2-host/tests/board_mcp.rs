@@ -267,6 +267,16 @@ fn self_caller_template() -> Caller {
     }
 }
 
+/// Whether the board exists in the store (read without any thread's call, which could create it).
+fn board_exists(rig: &Rig, board: &str) -> bool {
+    rig.host
+        .board()
+        .store()
+        .summary(&BoardId::new(board))
+        .unwrap()
+        .is_some()
+}
+
 fn reason(result: &SurfaceResult) -> String {
     match result {
         SurfaceResult::Error { error } => error.reason.clone(),
@@ -701,6 +711,137 @@ async fn sidebar_reparent_grants_nothing_until_join_and_leave_revokes_waits_and_
     // The owner's own replay still answers with its event.
     let replay = rig.post(&owner, &board, "after the join", "after-1").await;
     assert_eq!(replay["replayed"], true);
+}
+
+/// #6220: a thread that moves itself under an owner that never used its board (`thread.organize`
+/// reparent) joins that board, which the join creates `board_only`, and both sides post to each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_moved_under_an_owner_without_a_board_joins_it_and_both_post() {
+    let rig = Rig::new().await;
+    let owner = rig.start("owner", None).await;
+    let moved = rig.start("moved", None).await;
+    let board = board_of(&owner);
+
+    rig.ok(
+        &moved,
+        "thread.organize",
+        json!({"action": "reparent", "parentThreadId": owner.id, "clientRequestId": "move-1"}),
+    )
+    .await;
+    let card = rig.host.store().card(&moved.id).unwrap();
+    assert_eq!(
+        card.organized_parent_thread_id,
+        Some(Some(owner.id.clone()))
+    );
+    assert!(card.parent.is_none() && card.launched_by.is_none());
+    assert!(!board_exists(&rig, &board), "nothing used the board yet");
+
+    // Before the join, a missing board says how it comes to exist.
+    let (why, details) = rig
+        .refused(&moved, "board.read", json!({"boardId": board}))
+        .await;
+    assert_eq!(why, "not_found");
+    assert!(
+        details["message"].as_str().unwrap().contains("board.join"),
+        "{details}"
+    );
+    assert!(!board_exists(&rig, &board));
+
+    let joined = rig
+        .ok(&moved, "board.join", json!({"boardId": board}))
+        .await;
+    assert_eq!(joined["membership"]["origin"], "explicit_join", "{joined}");
+    assert!(board_exists(&rig, &board));
+    assert_eq!(
+        rig.host
+            .board()
+            .store()
+            .wake_policy(&BoardId::new(&board))
+            .unwrap(),
+        Some(goat2_host_ports::board::BoardEffectiveWakePolicy::BoardOnly)
+    );
+
+    let members = rig
+        .ok(&moved, "board.members", json!({"boardId": board}))
+        .await;
+    let owner_member = members["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["origin"] == "owner")
+        .map(|member| member["memberId"].clone())
+        .unwrap_or_else(|| panic!("no owner member: {members}"));
+    let moved_member = joined["membership"]["memberId"].clone();
+
+    rig.ok(
+        &moved,
+        "board.post",
+        json!({"boardId": board, "kind": "progress", "text": "handoff from the moved thread", "to": [owner_member], "clientRequestId": "moved-1"}),
+    )
+    .await;
+    rig.ok(
+        &owner,
+        "board.post",
+        json!({"boardId": board, "kind": "instruction", "text": "reply from the owner", "to": [moved_member], "clientRequestId": "owner-1"}),
+    )
+    .await;
+    for (who, sees) in [
+        (&owner, "handoff from the moved thread"),
+        (&moved, "reply from the owner"),
+    ] {
+        let texts = rig.read_texts(who, &board).await;
+        assert!(texts.iter().any(|(_, text)| text == sees), "{texts:?}");
+    }
+}
+
+/// #6220: a join refused by any check (not under the owner, a lower runtime mode, another trust
+/// partition) never creates the board it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_join_never_creates_an_unused_board() {
+    let rig = Rig::new().await;
+    let owner = rig.start("owner", None).await;
+    let board = board_of(&owner);
+
+    let stranger = rig.start("stranger", None).await;
+    let (why, _) = rig
+        .refused(&stranger, "board.join", json!({"boardId": board}))
+        .await;
+    assert_eq!(why, "forbidden");
+    assert!(!board_exists(&rig, &board));
+
+    let lower = rig.start_in("lower", None, RuntimeMode::Auto).await;
+    rig.organize_under(&lower.id, &owner.id);
+    let (why, details) = rig
+        .refused(&lower, "board.join", json!({"boardId": board}))
+        .await;
+    assert_eq!(why, "forbidden");
+    assert!(details.to_string().contains("runtime mode"), "{details}");
+    assert!(!board_exists(&rig, &board));
+
+    let external = rig.create_thread(
+        &format!(
+            "{}c6220",
+            goat2_contracts::DISCORD_CONVERSATION_THREAD_PREFIX
+        ),
+        None,
+        ThreadKind::Worker,
+    );
+    rig.organize_under(&external.thread_id, &owner.id);
+    let refused = rig
+        .direct(&external, "board.join", json!({"boardId": board}))
+        .await;
+    match refused {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "forbidden", "{error:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!board_exists(&rig, &board));
+
+    // Using a board tool without joining creates nothing either.
+    let (why, _) = rig
+        .refused(&lower, "board.read", json!({"boardId": board}))
+        .await;
+    assert_eq!(why, "not_found");
+    assert!(!board_exists(&rig, &board));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1269,6 +1410,35 @@ async fn hub_freeze_refuses_worker_mcp_post_before_commit() {
         rig.direct(&worker, "board.post", post).await,
         SurfaceResult::Ok { .. }
     ));
+}
+
+/// #6220 review: a join that would create a bot's unused board takes the same Hub write admission as
+/// a post, so a frozen Hub creates nothing and the retry after the thaw joins.
+#[tokio::test]
+async fn hub_freeze_refuses_a_join_that_would_create_a_bot_board() {
+    let rig = Rig::new().await;
+    // The owner's own (LocalOwner) main bot is in the personal partition, so a personal thread
+    // moved under its session thread may join; nothing used the board yet.
+    let bot = rig
+        .host
+        .bots_snapshot()
+        .into_iter()
+        .find(|bot| bot.role == goat2_contracts::BotRole::Main)
+        .expect("the main bot");
+    let board = BoardId::for_owner(&bot.session_thread_id);
+    let moved = rig.create_thread("thr_join_moved", None, ThreadKind::Worker);
+    rig.organize_under(&moved.thread_id, &bot.session_thread_id);
+    assert!(rig.host.board().store().summary(&board).unwrap().is_none());
+    rig.host.bot_admission().freeze(rig._data.path()).unwrap();
+    let join = json!({"boardId": board});
+    let result = rig.direct(&moved, "board.join", join.clone()).await;
+    assert_eq!(reason(&result), "board_frozen", "{result:?}");
+    assert!(matches!(result, SurfaceResult::Error { error } if error.retryable));
+    assert!(rig.host.board().store().summary(&board).unwrap().is_none());
+    rig.host.bot_admission().thaw(rig._data.path()).unwrap();
+    let joined = rig.direct(&moved, "board.join", join).await;
+    assert!(matches!(joined, SurfaceResult::Ok { .. }), "{joined:?}");
+    assert!(rig.host.board().store().summary(&board).unwrap().is_some());
 }
 
 #[tokio::test]

@@ -106,3 +106,19 @@ it("clears a channel filter before sending an outcome jump to the timeline", () 
   expect(view.container.querySelector("output")?.textContent).toBe("all/2");
   view.unmount();
 });
+
+it.each([
+  ["not_available", "{machine} is unavailable"],
+  ["remote_outdated", "Update GOAT on {machine}"],
+])("offers a retry for a remote %s before the first snapshot", (code, copy) => {
+  mock.state = { status: "error", code, message: "host refusal", boardKnown: false };
+  const remote = ThreadId.make("goat2-remote:peer:thread");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<MobileBoardHost environmentId={environmentId} threadId={remote} canOperateThread />));
+    act(() => { expect(openBoard(scopedThreadKey(environmentId, remote))).toBe(true); });
+    expect(container.textContent).toContain(copy);
+    expect(container.textContent).toContain("Try again");
+  } finally { act(() => root.unmount()); }
+});

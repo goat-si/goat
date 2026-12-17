@@ -1,4 +1,5 @@
 import { ProjectId, ThreadId, type ThreadPullRequestLink } from "@goat2/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { v2Project, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
@@ -8,6 +9,7 @@ import {
   type ShellStreamEvent,
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
+  sameThreadPullRequests,
 } from "./shellReducer.ts";
 
 const repositoryIdentity = {
@@ -336,6 +338,46 @@ describe("reuseUnchangedThreadShells", () => {
     const next = reuseUnchangedThreadShells({ ...v2ShellSnapshot, threads: [linked] }, incoming);
     expect(next).toBe(incoming);
     expect(next.threads[0]?.pullRequests).toEqual([]);
+  });
+
+  it("compares rows by content: a row decoded again keeps the previous object, and any changed field replaces it", () => {
+    // What a second decode of the same wire row gives: new objects and new DateTime values with the same content.
+    const again = (row: typeof linked) => ({
+      ...row,
+      createdAt: DateTime.makeUnsafe(DateTime.toEpochMillis(row.createdAt)),
+      updatedAt: DateTime.makeUnsafe(DateTime.toEpochMillis(row.updatedAt)),
+      lineage: { ...row.lineage },
+      pullRequests: row.pullRequests.map((entry) => ({ ...entry })),
+    });
+    const previous = { ...v2ShellSnapshot, threads: [linked, { ...other, pullRequests: [link] }] };
+    const same = reuseUnchangedThreadShells(previous, {
+      ...v2ShellSnapshot,
+      snapshotSequence: 5,
+      threads: previous.threads.map(again),
+    });
+    expect(same.snapshotSequence).toBe(5);
+    expect(same.threads[0]).toBe(previous.threads[0]);
+    expect(same.threads[1]).toBe(previous.threads[1]);
+    expect(sameThreadPullRequests(linked.pullRequests, again(linked).pullRequests)).toBe(true);
+    expect(sameThreadPullRequests(linked.pullRequests, [{ ...link, number: 4 }])).toBe(false);
+    expect(sameThreadPullRequests(linked.pullRequests, undefined)).toBe(false);
+
+    const laterUpdate = { ...again(linked), updatedAt: DateTime.add(linked.updatedAt, { seconds: 1 }) };
+    const nestedChange = { ...again(linked), lineage: { ...linked.lineage, rootThreadId: ThreadId.make("another-root") } };
+    const linkChange = { ...again(linked), pullRequests: [{ ...link, number: 4 }] };
+    for (const changed of [laterUpdate, nestedChange, linkChange]) {
+      const next = reuseUnchangedThreadShells({ ...v2ShellSnapshot, threads: [linked] }, { ...v2ShellSnapshot, threads: [changed] });
+      expect(next.threads[0]).toBe(changed);
+    }
+    // A live delta that repeats the row moves only the cursor; the same for an unchanged project.
+    const seed = { ...v2ShellSnapshot, threads: [linked], snapshotSequence: 4 };
+    const repeated = applyShellStreamEvent(seed, { kind: "thread.updated", location: "active", sequence: 5, thread: again(linked) });
+    expect(repeated.threads).toBe(seed.threads);
+    expect(repeated.snapshotSequence).toBe(5);
+    const projectAgain = { ...v2Project, scripts: [...v2Project.scripts] };
+    const merged = mergeShellSnapshotProjects({ ...v2ShellSnapshot, projects: [v2Project] }, { ...v2ShellSnapshot, snapshotSequence: 9, projects: [projectAgain] });
+    expect(merged.projects[0]).toBe(v2Project);
+    expect(mergeShellSnapshotProjects({ ...v2ShellSnapshot, projects: [v2Project] }, { ...v2ShellSnapshot, projects: [{ ...projectAgain, title: "Renamed" }] }).projects[0]?.title).toBe("Renamed");
   });
 });
 

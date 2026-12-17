@@ -449,16 +449,29 @@ export const watchConnectedHubProxyDiscovery = Effect.gen(function* () {
         }),
       ),
     );
+  /**
+   * Only a session on a primary, bearer or relay route can be a hub (`updates` drops every other prepared target), so
+   * an entry with none of those routes gets no watcher: a fleet of Pen machines held one idle watcher each.
+   */
+  const watchable = (entry: ConnectionCatalogEntry | undefined) =>
+    entry !== undefined &&
+    entry.enabled &&
+    connectionRoutes(entry).some(
+      (route) =>
+        route.target._tag === "PrimaryConnectionTarget" ||
+        route.target._tag === "BearerConnectionTarget" ||
+        route.target._tag === "RelayConnectionTarget",
+    );
   yield* SubscriptionRef.changes(registry.entries).pipe(
     Stream.runForEach((entries) =>
       Effect.gen(function* () {
         for (const [environmentId, watcher] of watchers) {
-          if (entries.get(environmentId)?.enabled === true) continue;
+          if (watchable(entries.get(environmentId))) continue;
           yield* Fiber.interrupt(watcher);
           watchers.delete(environmentId);
         }
         for (const [environmentId, entry] of entries) {
-          if (!entry.enabled || watchers.has(environmentId)) continue;
+          if (!watchable(entry) || watchers.has(environmentId)) continue;
           watchers.set(
             environmentId,
             yield* watchHubProxyDiscovery(updates(environmentId)).pipe(Effect.forkScoped),

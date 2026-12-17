@@ -40,7 +40,7 @@ export const mobileFleet = createFleetPageAtoms({
   presentationAtom: environmentPresentations.presentationAtom,
   serverConfigsAtom: environmentServerConfigsAtom,
   primaryEnvironmentIdAtom: NO_PRIMARY_ENVIRONMENT,
-  threadShellsAtom: environmentThreadShells.threadShellsAtom,
+  threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   // A host can stop answering while Fleet is open; nothing pushes that change.
   remoteLaunches: fleetQuery(WS_METHODS.remoteLaunchesList, 60_000),
   cloudMachines: fleetQuery(WS_METHODS.cloudMachinesList),

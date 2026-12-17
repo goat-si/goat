@@ -93,13 +93,25 @@ pub(super) async fn probe(
 }
 
 pub(super) fn solo(v: &View) -> bool {
-    // A reserved invitation does not add a Raft member.
-    v.member_count == 1
+    // A Raft learner cannot receive Hub writes until admitted and
+    // format-compatible. An unprotected revision has no copy to seal.
+    v.members.len() == 1
+        && v.members.contains(&v.me)
+        && v.voters.len() == 1
+        && v.voters.contains(&v.me)
         && v.me == v.hub.owner
         && v.hub.ready()
         && v.hub.grant.is_none()
         && v.hub.clean.is_none()
-        && v.hub.dirty.is_none()
+        && v.hub.dirty.as_ref().is_none_or(|d| d.replicas.is_empty())
+}
+
+pub(super) fn unprotected_alone(v: &View) -> bool {
+    sole_owner(v)
+        && v.me == v.leader
+        && v.hub.ready()
+        && v.hub.grant.is_none()
+        && v.online.iter().all(|machine| machine == &v.me)
 }
 
 pub(super) fn sole_owner(v: &View) -> bool {

@@ -6,7 +6,8 @@
 import "../i18n/groups/board.ts";
 import "./board.css";
 import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import type { BoardEvent, BoardMembership } from "@goat2/contracts-rs";
+import { threadKey } from "../host/threadIdentity.ts";
+import type { MachineRef, BoardEvent, BoardMembership } from "@goat2/contracts-rs";
 import { PlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -33,14 +34,16 @@ const OUTCOMES_SHOWN = 6;
 export interface BoardOverviewProps {
   readonly client: BoardHostClient;
   readonly threadId: string;
+  readonly machine?: MachineRef | null | undefined;
   /** The Board tab is showing (the panel is open on it). Hiding it marks the board seen and releases attention holds. */
   readonly visible: boolean;
   readonly onOpenThread: (key: string) => void;
 }
 
-function MemberRow({ client, store, member, showHost, steering, onSteer, onOpenThread }: {
+function MemberRow({ client, machine, store, member, showHost, steering, onSteer, onOpenThread }: {
   readonly client: BoardHostClient;
   readonly store: BoardStore;
+  readonly machine?: MachineRef | null | undefined;
   readonly member: BoardMembership;
   readonly showHost: boolean;
   readonly steering: boolean;
@@ -48,7 +51,8 @@ function MemberRow({ client, store, member, showHost, steering, onSteer, onOpenT
   readonly onOpenThread: (key: string) => void;
 }) {
   const t = useWebT();
-  const card = useMemberCard(client, member.threadKey);
+  const key = threadKey(member.threadKey, machine);
+  const card = useMemberCard(client, key);
   const title = card?.title?.trim();
   const compact = formatMemberFallback(member.threadKey);
   const name = title || compact;
@@ -98,7 +102,7 @@ function MemberRow({ client, store, member, showHost, steering, onSteer, onOpenT
             {t("board.steer")}
           </button>
         ) : null}
-        <LiveRescueMenu client={client} threadKey={member.threadKey} title={name} onOpenThread={onOpenThread} />
+        <LiveRescueMenu client={client} threadKey={key} title={name} onOpenThread={onOpenThread} />
       </span>
       {steering ? <QuickSteerPopover store={store} member={member} name={name} onClose={closeSteer} /> : null}
     </li>
@@ -184,7 +188,7 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
   );
 }
 
-function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
+function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
   const t = useWebT();
   const snapshot = useBoard(store);
   const attention = useBoardAttention(store);
@@ -197,7 +201,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       const allCards = client.getSnapshot().state.cards;
       return view.members
         .map((member) => {
-          const card = resolveMemberCard(allCards, member.threadKey);
+          const card = resolveMemberCard(allCards, threadKey(member.threadKey, machine));
           return `${member.memberId}:${card?.title ?? ""}:${card?.activeRunId ? "1" : "0"}`;
         })
         .join("|");
@@ -237,10 +241,10 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   const editing = snapshot.plan.draft !== null;
   const roster = new Map(view.roster.map(row => [row.memberId, row]));
   const members = view.members.map(member => ({ ...member, ...roster.get(member.memberId) }));
-  const sortedMembers = sortBoardMembers(members, cards);
+  const sortedMembers = sortBoardMembers(members, cards, machine);
   const showHost = boardHasMultipleHosts(members, view.roster);
-  const workingCount = members.filter(member => resolveMemberStatus(member, undefined, resolveMemberCard(cards, member.threadKey)) === "working").length;
-  const summaries = projectOutcomeSummaries(shownOutcomes, view.events, snapshot.attention, members, cards);
+  const workingCount = members.filter(member => resolveMemberStatus(member, undefined, resolveMemberCard(cards, threadKey(member.threadKey, machine))) === "working").length;
+  const summaries = projectOutcomeSummaries(shownOutcomes, view.events, snapshot.attention, members, cards, machine);
   const tabs = projectChannelTabs(view.channels, view.events, snapshot.attention, frozenSeq ?? null);
   const selected = tabs.length > 2 && tabs.some(tab => tab.id === channel) ? channel : "all";
   const activeAttentionCount = attention.items.filter((item) => !item.held).length;
@@ -259,7 +263,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       const compact = formatMemberFallback(memberId);
       return { label: compact, rawTitle: compact !== memberId ? memberId : undefined, isFallbackId: compact !== memberId };
     }
-    return resolveMemberLabel(cards, member);
+    return resolveMemberLabel(cards, member, machine);
   };
   const nameOf = (author: BoardEvent["author"]): AuthorDisplay =>
     author.kind === "person"
@@ -287,9 +291,9 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       <div ref={visible ? whileVisible : undefined} className="board-overview__body">
         {view.status === "loading" ? <p className="board-note" role="status" aria-busy="true">{t("board.loading")}</p> : null}
         {view.status === "missing" ? <p className="board-note" role="status" data-board-missing="">{t("board.noBoard")}</p> : null}
-        {view.status === "error" ? (
+        {view.status === "error" || view.error === "not_available" || view.error === "remote_outdated" ? (
           <div className="board-note board-note--error" role="alert" data-board-error={view.error ?? ""}>
-            <span>{t("board.loadFailed")}</span>
+            <span>{view.error === "not_available" ? t("board.peerUnavailable") : view.error === "remote_outdated" ? t("board.peerOutdated") : t("board.loadFailed")}</span>
             <button type="button" className="board-button board-button--quiet" onClick={() => store.retry()}>{t("board.retry")}</button>
           </div>
         ) : null}
@@ -401,6 +405,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
                 <ul className="board-members">
                   {sortedMembers.map((member) => (
                     <MemberRow
+                      machine={machine}
                       key={member.memberId}
                       client={client}
                       store={store}
@@ -433,7 +438,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   );
 }
 
-export function BoardOverview({ client, threadId, visible, onOpenThread }: BoardOverviewProps) {
-  const store = boardStoreOfThread(client, threadId);
-  return store ? <Overview key={threadId} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
+export function BoardOverview({ client, machine, threadId, visible, onOpenThread }: BoardOverviewProps) {
+  const store = boardStoreOfThread(client, threadId, null, machine);
+  return store ? <Overview key={threadKey(threadId, machine)} machine={machine} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
 }

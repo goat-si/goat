@@ -1,12 +1,34 @@
 //! Board refusals as surface errors: the board's code is the reason, its body the details.
 
-use goat2_contracts::BoardErrorCode;
+use goat2_contracts::{BoardErrorCode, BoardId};
 use goat2_host_ports::board::BoardServiceError;
 use serde_json::{Value, json};
 
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
 
 use super::access::Access;
+
+/// A `not_found` that says how the board comes to exist (#6220). `joining`: the call was
+/// `board.join`, which creates the board for a caller allowed to join, so only a missing owner is left.
+pub(super) fn explain_not_found(
+    mut error: BoardServiceError,
+    board: &BoardId,
+    joining: bool,
+) -> BoardServiceError {
+    if error.code() != BoardErrorCode::NotFound {
+        return error;
+    }
+    error.body.message = match (board.owner_thread_id(), joining) {
+        (None, _) => "no such board: a board id is brd_<owner thread id>".to_owned(),
+        (Some(owner), true) => {
+            format!("no such board: its owner thread {owner} is not on this host")
+        }
+        (Some(owner), false) => format!(
+            "no such board: {board} does not exist yet, or its owner thread {owner} is not on this host. The owner and its direct children create it by using it; a thread placed under the owner in the sidebar creates it with board.join."
+        ),
+    };
+    error
+}
 
 /// The surface error for a refused board call. A post's `attachment_rejected` adds where board
 /// attachments come from: the owner thread's uploads (a member's own uploads are not copied).

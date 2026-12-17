@@ -3,6 +3,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -11,6 +12,7 @@ import { Goat2PenConnectionTarget } from "./model.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import { activeDemandIds } from "./registryDemand.ts";
 import { awaitConnectionState, makeHarness } from "./registry.testkit.ts";
+import { EnvironmentSupervisor } from "./supervisor.ts";
 
 function makePenTarget(index: number): Goat2PenConnectionTarget {
   return new Goat2PenConnectionTarget({
@@ -232,6 +234,70 @@ describe("EnvironmentRegistry bounded maxConcurrentConnections", () => {
             "pen:node-25",
           ]);
           expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(30);
+        }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      }),
+  );
+
+  it.effect(
+    "a demand change leaves machines that were already idle alone: no session is published for them again, and a machine added outside the demand set is not dialed until it is focused",
+    () =>
+      Effect.gen(function* () {
+        const targets = Array.from({ length: 6 }, (_, idx) => makePenTarget(idx + 1));
+        const envIds = targets.map((t) => t.environmentId);
+        const harness = yield* makeHarness(targets, [], [], { maxConcurrentConnections: 2 });
+
+        yield* Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+          yield* registry.start;
+          yield* awaitConnectionState(registry, envIds[0]!, (s) => s.phase === "connected");
+
+          // Every session value the idle env-2 supervisor publishes, from its current (empty) one on.
+          const idleSessions = yield* Ref.make<ReadonlyArray<boolean>>([]);
+          yield* registry
+            .runStream(
+              envIds[1]!,
+              Stream.unwrap(
+                EnvironmentSupervisor.pipe(
+                  Effect.map((supervisor) => SubscriptionRef.changes(supervisor.session)),
+                ),
+              ),
+            )
+            .pipe(
+              Stream.runForEach((session) =>
+                Ref.update(idleSessions, (seen) => [...seen, Option.isSome(session)]),
+              ),
+              Effect.forkScoped,
+            );
+          yield* TestClock.adjust("500 millis");
+          expect(yield* Ref.get(idleSessions)).toEqual([false]);
+
+          // Four demand changes, each of which evicts env-2 (and env-3, env-5, env-6) again.
+          for (const focused of [envIds[3]!, null, envIds[3]!, null]) {
+            yield* registry.setActiveDemand!({ homeEnvironmentId: envIds[0]!, focusedEnvironmentId: focused });
+            yield* TestClock.adjust("1 second");
+          }
+          yield* awaitConnectionState(registry, envIds[3]!, (s) => !s.desired && s.phase === "available");
+          expect(yield* Ref.get(idleSessions)).toEqual([false]);
+          expect((yield* registry.state(envIds[0]!)).phase).toBe("connected");
+          // env-1 once, env-4 twice: the evicted env-4 released its session each time.
+          expect(yield* Ref.get(harness.sessions)).toHaveLength(3);
+          expect(yield* Ref.get(harness.releasedSessions)).toBe(2);
+
+          // A machine paired while it is outside the demand set joins the catalog without a dial.
+          const added = makePenTarget(7);
+          expect(yield* registry.registerPen!(added)).toBe(true);
+          yield* TestClock.adjust("1 second");
+          expect((yield* SubscriptionRef.get(registry.entries)).has(added.environmentId)).toBe(true);
+          expect(yield* Ref.get(harness.sessions)).toHaveLength(3);
+          const addedState = yield* registry.state(added.environmentId);
+          expect(addedState).toMatchObject({ desired: false, phase: "available" });
+
+          // Focusing it dials it; the home machine keeps its session.
+          yield* registry.setActiveDemand!({ homeEnvironmentId: envIds[0]!, focusedEnvironmentId: added.environmentId });
+          yield* awaitConnectionState(registry, added.environmentId, (s) => s.phase === "connected");
+          expect((yield* registry.state(envIds[0]!)).phase).toBe("connected");
+          expect([...(yield* Ref.get(harness.connectedRoutes))].at(-1)).toBe("pen:node-7");
+          expect(yield* Ref.get(idleSessions)).toEqual([false]);
         }).pipe(Effect.provide(harness.layer), Effect.scoped);
       }),
   );

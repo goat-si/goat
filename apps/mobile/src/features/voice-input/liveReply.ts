@@ -59,7 +59,7 @@ export function liveRunSteps(items: readonly unknown[] | undefined, runId: strin
   return steps.slice(-5);
 }
 
-// Voice turns never enter the editor, command parser, draft recovery or outbox.
+// Voice turns bypass the command parser and outbox. A Hub refusal keeps the utterance as a draft.
 // Resolves with the spoken answer, or null when the run ended without one.
 export async function sendUtterance(io: SpeechIO, text: string, nodeId: string) {
   const { environmentId, threadId, botId } = io.target;

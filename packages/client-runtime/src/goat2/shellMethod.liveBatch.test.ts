@@ -73,6 +73,64 @@ describe("subscribeGoat2Shell live card batches", () => {
     expect(batches[0]?.map((item) => (item.kind === "thread.updated" ? item.thread.title : item.kind)).sort()).toEqual(["t6", "t7"]);
   });
 
+  it("saves keep the copied cards until a card changes, and an inbox list that changes no request leaves the waiting batch alone", async () => {
+    const store = createGoat2ShellCursorStore();
+    let saves = 0;
+    const cursorStore: typeof store = { ...store, set: (id, entry) => { saves += 1; store.set(id, entry); } };
+    const h = host("env-reuse", [card("a", 1), card("b", 2)], { epoch: "ep", cardSeq: 2 });
+    const until = (done: () => boolean) =>
+      Effect.gen(function* () {
+        while (!done()) yield* Effect.yieldNow;
+      });
+    const result = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(h.socket);
+          const items: Array<OrchestrationV2ShellStreamItem> = [];
+          // A batch window no test reaches: only a flush the shell decides on emits the waiting card.
+          yield* subscribeGoat2Shell(wire, {}, { cursorStore, cardUpdateBatchMs: 600_000 }).pipe(
+            Stream.runForEach((item) => Effect.sync(() => { items.push(item); })),
+            Effect.forkScoped,
+          );
+          yield* until(() => items.some((item) => item.kind === "synchronized") && store.get("env-reuse") !== undefined);
+          const cardsSub = h.sent.find((frame) => frame.type === "subscribe_cards");
+          const inboxSub = h.sent.find((frame) => frame.type === "subscribe_inbox");
+          if (cardsSub?.type !== "subscribe_cards" || inboxSub?.type !== "subscribe_inbox") throw new Error("no subscriptions");
+          const first = store.get("env-reuse");
+
+          // The host's caught_up frames after changes this client does not hold: the cursor moves, no card does.
+          for (const cardSeq of [3, 4, 5]) h.push({ type: "cards_caught_up", subId: cardsSub.subId, cursor: { epoch: "ep", cardSeq } });
+          yield* until(() => store.get("env-reuse")?.cursor?.cardSeq === 5);
+          const idle = store.get("env-reuse");
+
+          saves = 0;
+          items.length = 0;
+          h.push({ type: "card_changed", subId: cardsSub.subId, card: card("a", 6, "renamed") });
+          // A list that docks nothing new, then one that docks a request on "b": the second one is the sync point.
+          h.push({ type: "inbox", subId: inboxSub.subId, items: [] });
+          h.push({ type: "inbox", subId: inboxSub.subId, items: [{ status: "open", dock: { threadId: "b", requestId: "request" }, createdAt: "2026-11-01T00:00:00Z" } as never] });
+          yield* until(() => items.filter((item) => item.kind === "thread.updated").length >= 2);
+          return { first, idle, last: store.get("env-reuse"), saves, titles: items.map((item) => (item.kind === "thread.updated" ? item.thread.title : item.kind)) };
+        }),
+      ).pipe(Effect.timeout("10 seconds")),
+    );
+    // Each caught_up saved its cursor over the same copies: no card, project or inbox item changed.
+    expect(result.idle).not.toBe(result.first);
+    expect(result.idle?.cursor).toEqual({ epoch: "ep", cardSeq: 5 });
+    expect(result.idle?.cards).toBe(result.first?.cards);
+    expect(result.idle?.realProjects).toBe(result.first?.realProjects);
+    expect(result.idle?.inbox).toBe(result.first?.inbox);
+    // The empty list neither emitted the waiting card nor saved: the list that docks "b" flushed it, then projected "b".
+    expect(result.titles).toEqual(["renamed", "b"]);
+    expect(result.saves).toBe(2);
+    // A changed card and a changed list are copied again.
+    expect(result.last?.cards).not.toBe(result.first?.cards);
+    expect(result.last?.cards.get("a")?.title).toBe("renamed");
+    expect(result.first?.cards.get("a")?.title).toBe("a");
+    expect(result.last?.inbox).toHaveLength(1);
+    expect(result.last?.realProjects).toBe(result.first?.realProjects);
+  });
+
   it("a socket lost before the batch flushes leaves the saved cursor where its emitted cards are, so a resume replays", async () => {
     const cursorStore = createGoat2ShellCursorStore();
     const first = host("env-lost", [card("a", 1)], { epoch: "ep", cardSeq: 1 });

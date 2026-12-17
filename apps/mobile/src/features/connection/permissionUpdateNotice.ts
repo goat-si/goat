@@ -12,8 +12,13 @@ import { environmentSession } from "../../state/session";
 
 const storageKey = "goat.permission-update.v1";
 
-const legacyPermissionEnvironmentsAtom = Atom.make((get) =>
-  [...get(environmentPresentations.presentationsAtom).entries()].flatMap(
+const EMPTY_LEGACY_ENVIRONMENTS: ReadonlyArray<
+  ReturnType<typeof projectEnvironmentPresentation>
+> = Object.freeze([]);
+let previousLegacyEnvironments = EMPTY_LEGACY_ENVIRONMENTS;
+
+const legacyPermissionEnvironmentsAtom = Atom.make((get) => {
+  const next = [...get(environmentPresentations.presentationsAtom).entries()].flatMap(
     ([environmentId, presentation]) => {
       const session = get(environmentSession.sessionStateAtom(environmentId));
       return session._tag === "Success" &&
@@ -22,8 +27,24 @@ const legacyPermissionEnvironmentsAtom = Atom.make((get) =>
         ? [projectEnvironmentPresentation(environmentId, presentation)]
         : [];
     },
-  ),
-).pipe(Atom.withLabel("mobile:legacy-permission-environments"));
+  );
+  if (next.length === 0) {
+    previousLegacyEnvironments = EMPTY_LEGACY_ENVIRONMENTS;
+    return previousLegacyEnvironments;
+  }
+  if (
+    previousLegacyEnvironments.length === next.length &&
+    next.every(
+      (env, i) =>
+        previousLegacyEnvironments[i]?.environmentId === env.environmentId &&
+        previousLegacyEnvironments[i]?.label === env.label,
+    )
+  ) {
+    return previousLegacyEnvironments;
+  }
+  previousLegacyEnvironments = next;
+  return next;
+}).pipe(Atom.withLabel("mobile:legacy-permission-environments"));
 
 async function loadDismissedEnvironmentIds(
   shouldSkipRead: () => boolean,

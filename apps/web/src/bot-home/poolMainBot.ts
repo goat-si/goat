@@ -36,6 +36,8 @@ export interface PoolMainReader {
   readonly snapshot: () => PoolSnapshot;
   /** Reads the roster again now (a change made on the Hub from here); a read in flight reads once more after it. */
   readonly refresh: () => void;
+  /** The last host status named a Hub (a route, ready or not): "waiting" then means its roster is not verified yet. */
+  readonly pooled: () => boolean;
 }
 
 function routeFor(status: HostStatus): Route | "waiting" | null {
@@ -185,11 +187,12 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
       if (inFlight) changedDuringRead = true;
       else read();
     },
+    pooled: () => pooled,
   };
 }
 
 const readers = new WeakMap<object, PoolMainReader>();
-const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null, snapshot: () => null, refresh: () => {} };
+const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null, snapshot: () => null, refresh: () => {}, pooled: () => false };
 
 export function poolMainReaderFor(client: Partial<PoolClient>): PoolMainReader {
   if (typeof client.watchHostStatus !== "function" || typeof client.command !== "function") return NO_READER;
@@ -239,6 +242,37 @@ export function botSendTarget(bot: BotRowData): OutboxTarget {
   return { botId: bot.botId, ...(bot.threadId ? { threadId: bot.threadId } : {}),
     ...(bot.card?.machine ? { machine: bot.card.machine } : {}),
     ...(bot.expectedPoolOwner ? { expectedPoolOwner: bot.expectedPoolOwner } : {}) };
+}
+
+/** #6208: where a message typed in a thread view (Threads, a popout, the Changes panel) goes. A Hub's bot conversation
+ * (a main or member bot's session or one of its chat tabs, as the host's BotProfile::owns_chat counts them) carries the
+ * fence Bot Home sends with, read from the current verified roster. Null while that roster does not hold the
+ * conversation on that machine (the Hub moved, its roster changed, or this is another machine's copy), or while a
+ * known Hub's roster is still unverified: every machine under a Hub refuses an unfenced bot send (send_owner.rs), so
+ * the text stays here instead. Before any host status is known the bot id rides along and the client's Hub gate
+ * (HostStatusFeed.checkPoolTarget) decides. */
+export function threadSendTarget(client: Partial<PoolClient>, card: Pick<ThreadCard, "id" | "kind" | "botId" | "machine">): OutboxTarget | null {
+  const target: OutboxTarget = { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) };
+  if (card.kind !== "bot" || !card.botId) return target;
+  const reader = poolMainReaderFor(client);
+  const pool = reader.snapshot();
+  if (pool === null) return target;
+  if (pool === "waiting") return reader.pooled() ? null : { ...target, botId: card.botId };
+  // A Pool route without an owner (an older Hub) has no fence to carry.
+  if (!pool.fence) return target;
+  const onHub = card.machine?.nodeId === (pool.local ? undefined : pool.machine.nodeId);
+  const profile = onHub ? [pool.profile, ...(pool.members ?? [])].find((p) => p.botId === card.botId) : undefined;
+  const owns = profile !== undefined && (profile.sessionThreadId === card.id ||
+    (profile.chatTabs ?? []).some((tab) => tab.threadId === card.id));
+  return owns ? { ...target, botId: card.botId, expectedPoolOwner: pool.fence } : null;
+}
+
+/** The same destination under the same Hub tuple: a send pinned before an await goes out only if nothing moved. */
+export function sameSendTarget(a: OutboxTarget, b: OutboxTarget): boolean {
+  const x = a.expectedPoolOwner;
+  const y = b.expectedPoolOwner;
+  return a.threadId === b.threadId && a.botId === b.botId && a.machine?.nodeId === b.machine?.nodeId &&
+    x?.clusterId === y?.clusterId && x?.nodeId === y?.nodeId && x?.generation === y?.generation && x?.rosterRevision === y?.rosterRevision;
 }
 
 export function botCanSend(client: HostClient, bot: BotRowData): boolean {

@@ -190,7 +190,7 @@ fn resolve_image_candidate(
                     "Codex CLI is turned off in Media Studio settings.".into(),
                 ));
             }
-            if !live.codex_cli_logged_in {
+            if !live.codex_cli_logged_in() {
                 return Err(MediaGenError::AuthMissing(
                     "Codex CLI is not signed in. Run `codex login` to use codex_cli.".into(),
                 ));
@@ -212,7 +212,7 @@ fn resolve_image_candidate(
                     "Antigravity CLI is turned off in Media Studio settings.".into(),
                 ));
             }
-            if !live.antigravity_cli_logged_in {
+            if !live.antigravity_cli_logged_in() {
                 return Err(MediaGenError::AuthMissing(
                     "Antigravity CLI is not signed in. Run `agy login` to use antigravity_cli."
                         .into(),
@@ -235,7 +235,7 @@ fn resolve_image_candidate(
                     "Grok CLI is turned off in Media Studio settings.".into(),
                 ));
             }
-            if !live.grok_cli_logged_in {
+            if !live.grok_cli_logged_in() {
                 return Err(MediaGenError::AuthMissing(
                     "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
                 ));
@@ -310,7 +310,7 @@ fn resolve_image_candidate(
             }
         }
         if m.eq_ignore_ascii_case(CODEX_CLI_MODEL_ID) {
-            let ready = live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER);
+            let ready = live.codex_cli_logged_in() && prefs.is_enabled(CODEX_CLI_PROVIDER);
             if ready {
                 ready_matches.push(ResolvedImageCandidate::from_cap(codex_cli::capability(
                     true,
@@ -323,7 +323,7 @@ fn resolve_image_candidate(
         }
         if m.eq_ignore_ascii_case(ANTIGRAVITY_CLI_MODEL_ID) {
             let ready =
-                live.antigravity_cli_logged_in && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER);
+                live.antigravity_cli_logged_in() && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER);
             if ready {
                 ready_matches.push(ResolvedImageCandidate::from_cap(
                     antigravity_cli::capability(true),
@@ -336,7 +336,7 @@ fn resolve_image_candidate(
             }
         }
         if m.eq_ignore_ascii_case(GROK_CLI_MODEL_ID) {
-            let ready = live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER);
+            let ready = live.grok_cli_logged_in() && prefs.is_enabled(GROK_CLI_PROVIDER);
             if ready {
                 ready_matches.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
             } else {
@@ -390,17 +390,17 @@ fn resolve_image_candidate(
             }
         }
     }
-    if live.codex_cli_logged_in && prefs.is_enabled(CODEX_CLI_PROVIDER) {
+    if live.codex_cli_logged_in() && prefs.is_enabled(CODEX_CLI_PROVIDER) {
         ready_candidates.push(ResolvedImageCandidate::from_cap(codex_cli::capability(
             true,
         )));
     }
-    if live.antigravity_cli_logged_in && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER) {
+    if live.antigravity_cli_logged_in() && prefs.is_enabled(ANTIGRAVITY_CLI_PROVIDER) {
         ready_candidates.push(ResolvedImageCandidate::from_cap(
             antigravity_cli::capability(true),
         ));
     }
-    if live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
+    if live.grok_cli_logged_in() && prefs.is_enabled(GROK_CLI_PROVIDER) {
         ready_candidates.push(ResolvedImageCandidate::from_cap(grok_cli::capability(true)));
     }
 
@@ -479,7 +479,7 @@ fn resolve_video_profile(
                 "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
             ));
         }
-        if !live.grok_cli_logged_in {
+        if !live.grok_cli_logged_in() {
             return Err(MediaGenError::AuthMissing(
                 "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
             ));
@@ -503,7 +503,7 @@ fn resolve_video_profile(
                     "Provider 'grok_cli' is turned off in Media Studio settings.".into(),
                 ));
             }
-            if !live.grok_cli_logged_in {
+            if !live.grok_cli_logged_in() {
                 return Err(MediaGenError::AuthMissing(
                     "Grok CLI is not signed in. Run `grok login` to use grok_cli.".into(),
                 ));
@@ -582,7 +582,8 @@ fn resolve_video_profile(
                     }
                 }
             }
-            if !has_source_video && live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
+            if !has_source_video && live.grok_cli_logged_in() && prefs.is_enabled(GROK_CLI_PROVIDER)
+            {
                 return Ok(&GROK_CLI_VIDEO_PROFILE);
             }
             if let Some(fallback) = open_circuit_fallback {

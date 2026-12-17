@@ -5,6 +5,8 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
+import { threadSendTarget } from "../bot-home/poolMainBot.ts";
+import { webT } from "../i18n/index.ts";
 import { buildLiveVoiceContextDelta, redactVoiceContextText } from "./liveVoiceContext.ts";
 import {
   followLiveVoiceThread,
@@ -101,12 +103,16 @@ export function LiveVoiceWorkspaceHost({
         const curClient = propsRef.current.client;
         const card = curClient.getSnapshot().state.cards[threadId];
         if (!card) return { ok: false, code: "thread_not_found" };
+        // #6208: a Hub bot conversation is told under its Hub's fence, as Bot Home sends.
+        const target = threadSendTarget(curClient, card);
+        if (!target) return { ok: false, code: "send_failed", detail: webT("composer.hubBotUnavailable") };
         const result = await curClient.command({
           type: "send_input",
           threadId: card.id,
           text,
           mode: "followup",
           ...(card.machine ? { machine: card.machine } : {}),
+          ...(target.expectedPoolOwner ? { expectedPoolOwner: target.expectedPoolOwner } : {}),
         });
         return result.ok ? { ok: true } : { ok: false, code: "send_failed", ...(result.error?.message ? { detail: result.error.message } : {}) };
       },

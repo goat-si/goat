@@ -66,6 +66,9 @@ export interface HotShellKvStore {
   readonly setStringSync: (key: string, value: string) => void;
   readonly deleteKeySync: (key: string) => void;
   readonly clearAllSync: () => void;
+  readonly flushBatchSync?: (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ) => void;
   readonly flushBatchAsync?: (
     entries: ReadonlyArray<readonly [key: string, value: string | null]>,
   ) => Promise<void>;
@@ -164,24 +167,138 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
   const runAsync = database.runAsync;
   const maxUpsertsPerStatement = 300;
   const maxDeletesPerStatement = 500;
+  const maxReadCacheEntries = 256;
+  const maxReadCacheValueBytes = 4096;
+  const maxReadCacheTotalBytes = 256 * 1024;
+  const readCache = new Map<string, { readonly value: string | null; readonly bytes: number }>();
+  let readCacheTotalBytes = 0;
+  let cacheEpoch = 0;
+  const keyVersion = new Map<string, number>();
+
+  const maxKeyVersionEntries = 1024;
+  let nextKeyVersion = 0;
+  const bumpKey = (key: string): number => {
+    const next = (nextKeyVersion += 1);
+    if (keyVersion.has(key)) {
+      keyVersion.delete(key);
+    } else if (keyVersion.size >= maxKeyVersionEntries) {
+      const oldest = keyVersion.keys().next();
+      if (!oldest.done) keyVersion.delete(oldest.value);
+    }
+    keyVersion.set(key, next);
+    return next;
+  };
+
+  const cacheEvict = (key: string) => {
+    const existing = readCache.get(key);
+    if (existing !== undefined) {
+      readCache.delete(key);
+      readCacheTotalBytes -= existing.bytes;
+    }
+  };
+
+  const cacheSet = (key: string, value: string | null) => {
+    cacheEvict(key);
+    // UTF-8 byte length is always >= JS UTF-16 code unit length, so oversized payloads
+    // short-circuit in O(1) without scanning megabytes in JS.
+    if (value !== null && value.length > maxReadCacheValueBytes) return;
+    const bytes = value === null ? 0 : utf8ByteLength(value);
+    if (bytes > maxReadCacheValueBytes) return;
+    while (
+      readCache.size >= maxReadCacheEntries ||
+      (readCache.size > 0 && readCacheTotalBytes + bytes > maxReadCacheTotalBytes)
+    ) {
+      const oldest = readCache.keys().next();
+      if (oldest.done) break;
+      cacheEvict(oldest.value);
+    }
+    readCache.set(key, { value, bytes });
+    readCacheTotalBytes += bytes;
+  };
+
+  const flushBatchSync = (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ) => {
+    if (entries.length === 0) return;
+    const deduped = new Map<string, string | null>();
+    for (const [key, value] of entries) {
+      deduped.set(key, value);
+    }
+    const upserts: Array<readonly [string, string]> = [];
+    const deletes: Array<string> = [];
+    for (const [key, value] of deduped) {
+      bumpKey(key);
+      cacheEvict(key);
+      if (value === null) deletes.push(key);
+      else upserts.push([key, value]);
+    }
+    const now = Date.now();
+    for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
+      const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
+      const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
+      const params: Array<string | number> = [];
+      for (const [key, value] of chunk) {
+        params.push(key, value, now);
+      }
+      database.runSync(
+        `INSERT INTO hot_shell_kv (key, value, updated_at)
+         VALUES ${placeholders}
+         ON CONFLICT (key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+        ...params,
+      );
+      for (const [key, value] of chunk) {
+        cacheSet(key, value);
+      }
+    }
+    for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
+      const chunk = deletes.slice(i, i + maxDeletesPerStatement);
+      const placeholders = chunk.map(() => "?").join(", ");
+      database.runSync(
+        `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
+        ...chunk,
+      );
+      for (const key of chunk) {
+        cacheSet(key, null);
+      }
+    }
+  };
 
   return {
     getStringSync: (key) => {
+      const cached = readCache.get(key);
+      if (cached !== undefined) {
+        return cached.value;
+      }
       const row = database.getFirstSync<{ readonly value: string }>(
         "SELECT value FROM hot_shell_kv WHERE key = ?",
         key,
       );
-      return row?.value ?? null;
+      const value = row?.value ?? null;
+      cacheSet(key, value);
+      return value;
     },
     setStringSync: (key, value) => {
+      bumpKey(key);
+      cacheEvict(key);
       database.runSync(upsertSql, key, value, Date.now());
+      cacheSet(key, value);
     },
     deleteKeySync: (key) => {
+      bumpKey(key);
+      cacheEvict(key);
       database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
+      cacheSet(key, null);
     },
     clearAllSync: () => {
+      cacheEpoch += 1;
+      keyVersion.clear();
       database.runSync("DELETE FROM hot_shell_kv");
+      readCache.clear();
+      readCacheTotalBytes = 0;
     },
+    flushBatchSync,
     ...(typeof runAsync === "function"
       ? {
           // Run single-statement multi-row upserts/deletes directly on the configured connection
@@ -191,14 +308,22 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
             entries: ReadonlyArray<readonly [key: string, value: string | null]>,
           ) => {
             if (entries.length === 0) return;
+            const startEpoch = cacheEpoch;
+            const deduped = new Map<string, string | null>();
+            for (const [key, value] of entries) {
+              deduped.set(key, value);
+            }
+            const expectedVersions = new Map<string, number>();
             const upserts: Array<readonly [string, string]> = [];
             const deletes: Array<string> = [];
-            for (const [key, value] of entries) {
+            for (const [key, value] of deduped) {
+              expectedVersions.set(key, bumpKey(key));
               if (value === null) deletes.push(key);
               else upserts.push([key, value]);
             }
             const now = Date.now();
             for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
+              if (cacheEpoch !== startEpoch) return;
               const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
               const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
               const params: Array<string | number> = [];
@@ -214,8 +339,15 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                    updated_at = excluded.updated_at`,
                 ...params,
               );
+              if (cacheEpoch !== startEpoch) return;
+              for (const [key, value] of chunk) {
+                if (keyVersion.get(key) === expectedVersions.get(key)) {
+                  cacheSet(key, value);
+                }
+              }
             }
             for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
+              if (cacheEpoch !== startEpoch) return;
               const chunk = deletes.slice(i, i + maxDeletesPerStatement);
               const placeholders = chunk.map(() => "?").join(", ");
               await runAsync.call(
@@ -223,6 +355,12 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                 `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
                 ...chunk,
               );
+              if (cacheEpoch !== startEpoch) return;
+              for (const key of chunk) {
+                if (keyVersion.get(key) === expectedVersions.get(key)) {
+                  cacheSet(key, null);
+                }
+              }
             }
           },
         }
@@ -482,6 +620,17 @@ export const defaultHotShellKvStore: HotShellKvStore = {
   setStringSync: (key, value) => getDefaultHotShellStore().kv.setStringSync(key, value),
   deleteKeySync: (key) => getDefaultHotShellStore().kv.deleteKeySync(key),
   clearAllSync: () => getDefaultHotShellStore().kv.clearAllSync(),
+  flushBatchSync: (entries) => {
+    const kv = getDefaultHotShellStore().kv;
+    if (kv.flushBatchSync !== undefined) {
+      kv.flushBatchSync(entries);
+      return;
+    }
+    for (const [key, value] of entries) {
+      if (value === null) kv.deleteKeySync(key);
+      else kv.setStringSync(key, value);
+    }
+  },
   flushBatchAsync: async (entries) => {
     const kv = getDefaultHotShellStore().kv;
     if (kv.flushBatchAsync !== undefined) {

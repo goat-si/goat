@@ -52,6 +52,12 @@ camino = "1"
 tempfile.workspace = true
 # tests/conversation_cache_cycles.rs: another process holding the write lock.
 rusqlite.workspace = true
+# tests/pen_go_interop.rs: the manual failback clock (never in the app library), the PENSVC/1 MACs of the test
+# service, and its nonces.
+goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features = false, features = ["manual-clock"] }
+hmac.workspace = true
+sha2.workspace = true
+getrandom = "0.4"
 
 # tests/conversation_cache_cycles.rs: the external lock probe (F_GETLK) and the descriptor scan.
 [target.'cfg(unix)'.dev-dependencies]

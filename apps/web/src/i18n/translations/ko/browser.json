@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "다른 사용자가 제어 중",
   "browser.remote.back": "뒤로",
   "browser.remote.captureFailed": "{machine}에서 탭을 캡처하지 못했어요",
+  "browser.remote.closeFailed": "브라우저 탭을 닫지 못했어요",
   "browser.remote.closed": "{machine}에서 이 탭이 닫혔어요",
   "browser.remote.connecting": "{machine}의 라이브 브라우저 뷰에 연결하는 중…",
   "browser.remote.controllingBanner": "{machine} 제어 중",

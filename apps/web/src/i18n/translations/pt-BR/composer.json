@@ -98,6 +98,7 @@
   "composer.holdOther": "Aguardando outro turno do Codex",
   "composer.holdOtherNamed": "O Codex trabalha no turno {turn}, que nenhuma mensagem aqui iniciou, como a continuação de uma meta. Esta mensagem começa quando ele terminar.",
   "composer.holdOtherUnnamed": "O Codex trabalha em um turno que nenhuma mensagem aqui iniciou, como a continuação de uma meta. Esta mensagem começa quando ele terminar.",
+  "composer.hubBotUnavailable": "O Hub ou a lista de bots dele mudou ou está indisponível. Reabra a conversa antes de enviar.",
   "composer.inline": "Em linha",
   "composer.insertSkill": "Inserir habilidade",
   "composer.localMachine": "Máquina local",

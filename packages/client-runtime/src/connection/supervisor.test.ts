@@ -862,6 +862,53 @@ describe("EnvironmentSupervisor", () => {
     }),
   );
 
+  it.effect("a supervisor nobody wants does not publish its empty session again on wakeups or network changes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness();
+      const supervisor = yield* EnvironmentSupervisor.make(RELAY_ENTRY, {
+        initiallyDesired: false,
+      }).pipe(Effect.provide(harness.dependencies));
+      yield* awaitState(supervisor.state, (state) => state.phase === "available");
+      const sessions = yield* Ref.make<ReadonlyArray<boolean>>([]);
+      const prepared = yield* Ref.make<ReadonlyArray<boolean>>([]);
+      yield* SubscriptionRef.changes(supervisor.session).pipe(
+        Stream.runForEach((value) => Ref.update(sessions, (seen) => [...seen, Option.isSome(value)])),
+        Effect.forkScoped,
+      );
+      yield* SubscriptionRef.changes(supervisor.prepared).pipe(
+        Stream.runForEach((value) => Ref.update(prepared, (seen) => [...seen, Option.isSome(value)])),
+        Effect.forkScoped,
+      );
+      // Both subscribers hold the current (empty) value before anything is signalled.
+      while ((yield* Ref.get(sessions)).length < 1 || (yield* Ref.get(prepared)).length < 1) yield* Effect.yieldNow;
+
+      for (const reason of ["application-active", "application-active-long", "network-changed"] as const) {
+        yield* harness.wake(reason);
+      }
+      // The network change wakes the loop (the available state shows the network), which clears its lease again.
+      yield* harness.setNetworkStatus("offline");
+      yield* awaitState(supervisor.state, (state) => state.phase === "available" && state.network === "offline");
+      yield* harness.setNetworkStatus("online");
+      yield* awaitState(supervisor.state, (state) => state.phase === "available" && state.network === "online");
+      expect(yield* Ref.get(sessions)).toEqual([false]);
+      expect(yield* Ref.get(prepared)).toEqual([false]);
+
+      // A real session still publishes, and its end clears both refs once.
+      yield* supervisor.connect;
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      yield* supervisor.disconnect;
+      yield* awaitState(supervisor.state, (state) => state.phase === "available");
+      yield* harness.wake("application-active");
+      yield* harness.setNetworkStatus("offline");
+      yield* awaitState(supervisor.state, (state) => state.phase === "available" && state.network === "offline");
+      expect(yield* Ref.get(sessions)).toEqual([false, true, false]);
+      // Each stage of the attempt reports its prepared connection; it is cleared once.
+      const preparedSeen = yield* Ref.get(prepared);
+      expect(preparedSeen.filter((some) => !some)).toHaveLength(2);
+      expect([preparedSeen[0], preparedSeen[1], preparedSeen.at(-1)]).toEqual([false, true, false]);
+    }),
+  );
+
   it.effect("does not churn a healthy session when credentials change", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

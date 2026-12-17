@@ -680,6 +680,40 @@ impl ScheduleStore {
         Ok(eligible)
     }
 
+    /// Put back occurrences whose claim could not be confirmed, so nothing that never fired is
+    /// lost: each `(id, due_at_ms, claimed_next_ms)` becomes due again and shows `error` as a
+    /// failed last run (a run still in progress keeps `running`). A row paused, rescheduled or
+    /// reclaimed since the claim (its watermark moved) keeps its state. Returns how many rows
+    /// were put back.
+    pub fn release_claimed_tasks(
+        &mut self,
+        claims: &[(String, i64, Option<i64>)],
+        error: &str,
+        now_ms: i64,
+    ) -> Result<usize, ScheduleError> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let mut released = 0;
+        for (id, due_at_ms, claimed_next_ms) in claims {
+            released += tx
+                .execute(
+                    "UPDATE scheduled_tasks
+                     SET next_run_at_ms = ?2,
+                         last_run_error = ?3,
+                         last_run_status = CASE last_run_status
+                             WHEN 'running' THEN 'running' ELSE 'failed' END,
+                         updated_at_ms = ?4
+                     WHERE id = ?1 AND enabled = 1 AND next_run_at_ms IS ?5",
+                    params![id, due_at_ms, error, now_ms, claimed_next_ms],
+                )
+                .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        if released > 0 {
+            self.record_write();
+        }
+        Ok(released)
+    }
+
     /// Record that a firing was accepted/dispatched into a thread.
     /// Optionally persists `bound_thread_id_update` (used when `fresh_session` creates its
     /// reusable thread on first firing). Returns the updated `TaskRecord` if the task still exists.

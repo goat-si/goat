@@ -320,10 +320,14 @@ pub trait BotRuntime: Send + Sync + 'static {
         BotWrite::admit(host).is_err()
     }
 
+    /// `claim` advances the due bot timers. When the claim cannot be sealed afterwards,
+    /// `release` runs with the reason while the claim's admission is still held, so the
+    /// occurrences that did not fire become due again (#6215).
     async fn claim_bot_timers(
         &self,
         host: &Host,
         claim: &mut (dyn FnMut() + Send),
+        _release: &mut (dyn for<'r> FnMut(&'r str) + Send),
     ) -> Result<(), String> {
         let _ticket = BotWrite::admit(host)?;
         claim();
@@ -333,6 +337,14 @@ pub trait BotRuntime: Send + Sync + 'static {
     async fn finish_bot_write(&self, _host: &Host, _seal: bool) -> Result<(), String> {
         Err("Hub transfer runtime is unavailable".into())
     }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) enum Stall {
+    Admission,
+    Finish,
+    Receipt,
 }
 
 mod admission;

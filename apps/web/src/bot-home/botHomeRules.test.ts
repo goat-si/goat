@@ -8,7 +8,7 @@ import { suggestions, SUGGESTED_LIMIT } from "../slot-features/bot-inspector/bot
 import type { HostClient } from "../host/client.ts";
 import { computersHubState, SLACK_REFRESH_MS, slackHubState, slackStatusStore } from "./connectStatus.ts";
 import { filterLibrary, formatBytes, libraryGroupOf, libraryItems } from "../slot-features/bot-inspector/libraryItems.ts";
-import { PINNED_CAP, pinnedTiles, rosterRows } from "./pinnedBots.ts";
+import { PINNED_COLUMNS, PINNED_ROWS, pinnedColumns, pinnedTiles, rosterRows } from "./pinnedBots.ts";
 
 const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowData["role"] = "member"): BotRowData =>
   ({ botId, threadId: null, name: botId, purpose: "", face: null, role, state, line: "", updatedAt: null, card: null });
@@ -16,13 +16,19 @@ const bot = (botId: string, state: BotRowData["state"] = "idle", role: BotRowDat
 describe("pinnedTiles and rosterRows", () => {
   const rows = Array.from({ length: 10 }, (_, i) => bot("b" + i));
   it("caps the grid at two rows of four until expanded, skipping pins whose bot is gone", () => {
-    expect(PINNED_CAP).toBe(8);
+    expect(PINNED_COLUMNS * PINNED_ROWS).toBe(8);
     const ids = [...rows.map((r) => r.botId), "deleted"];
     expect(pinnedTiles(rows, ids, false)).toMatchObject({ hidden: 2 });
     expect(pinnedTiles(rows, ids, false).shown.map((r) => r.botId)).toEqual(ids.slice(0, 8));
     expect(pinnedTiles(rows, ids, true)).toMatchObject({ hidden: 0 });
     expect(pinnedTiles(rows, ids, true).shown).toHaveLength(10);
     expect(pinnedTiles(rows, ["b3", "b1"], false).shown.map((r) => r.botId)).toEqual(["b3", "b1"]);
+  });
+  it("caps a narrower grid at two rows of the columns that fit it (quarter row, at least 52 px a tile)", () => {
+    expect([0, 100, 108, 163, 164, 219, 220, 400].map(pinnedColumns)).toEqual([4, 1, 2, 2, 3, 3, 4, 4]);
+    const ids = rows.map((r) => r.botId);
+    expect(pinnedTiles(rows, ids, false, 2)).toMatchObject({ hidden: 6 });
+    expect(pinnedTiles(rows, ids, false, 3).shown).toHaveLength(6);
   });
   it("lists every unpinned bot once: main first, then needs-you, then working, then the rest in host order", () => {
     const list = [bot("z"), bot("w", "working"), bot("m", "idle", "main"), bot("n", "needs-you"), bot("p"), bot("a")];

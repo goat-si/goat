@@ -68,7 +68,7 @@ export function LiveRescueMenu({ client, threadKey, title, onOpenThread }: {
         <span id={menuId} role="menu" className="board-menu" data-board-rescue-menu="">
           <button type="button" role="menuitem" className="board-menu__item" onClick={() => { close(); onOpenThread(threadKey); }}>{t("board.openThread")}</button>
           {running ? <button type="button" role="menuitem" className="board-menu__item" data-board-stop="" onClick={() => void stop(false)}>{t("board.stop")}</button> : null}
-          {running ? <button type="button" role="menuitem" className="board-menu__item board-menu__item--danger" data-board-force-stop="" onClick={() => void stop(true)}>{t("board.forceStop")}</button> : null}
+          {running && !card?.machine ? <button type="button" role="menuitem" className="board-menu__item board-menu__item--danger" data-board-force-stop="" onClick={() => void stop(true)}>{t("board.forceStop")}</button> : null}
         </span>
       ) : null}
       {error !== null ? <span className="board-note board-note--error" role="alert" data-board-rescue-error="">{error}</span> : null}

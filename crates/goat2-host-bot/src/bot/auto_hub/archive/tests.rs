@@ -964,3 +964,90 @@ async fn auto_hub_orphan_imports_preserve_one_live_route_and_leave_dangling_refs
     a.shutdown().await;
     b.shutdown().await;
 }
+/// #6215: a gate-script or webhook routine never travels in an archive. The computer that
+/// installs its own archive (late-solo adoption) rebinds it to the installed chat instead.
+#[tokio::test]
+async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
+    use crate::scheduled_tasks::{CreateTaskRequest, StoredSchedule};
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let thread = a.bot(&BotId::new("goat")).unwrap().session_thread_id;
+    let tasks = a.scheduled_tasks();
+    let plain = tasks
+        .create_task(CreateTaskRequest {
+            title: "Plain".into(),
+            prompt: "Check in".into(),
+            bound_thread_id: Some(thread.to_string()),
+            project_id: "source-only".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut gate = tasks.get_task(&plain.scheduled_task_id).unwrap().unwrap();
+    gate.id = "gate".into();
+    gate.title = "Gate".into();
+    gate.gate_script = Some("exit 1 # local-gate-canary".into());
+    let mut hook = gate.clone();
+    hook.id = "hook".into();
+    hook.title = "Hook".into();
+    hook.gate_script = None;
+    hook.schedule = StoredSchedule::Webhook {
+        signature: None,
+        max_delivery_age_minutes: None,
+        dedupe: None,
+        filters: None,
+        allow_checks_without_pull_request: None,
+    };
+    hook.next_run_at_ms = None;
+    hook.webhook_token = Some("local-webhook-canary".into());
+    {
+        let mut store = tasks.store().lock().unwrap();
+        store.insert_task(&gate).unwrap();
+        store.insert_task(&hook).unwrap();
+    }
+    let bytes = export(&a, &roster()).await.unwrap();
+    let wire = std::str::from_utf8(&bytes).unwrap();
+    assert!(!wire.contains("local-gate-canary") && !wire.contains("local-webhook-canary"));
+
+    // Another computer installs only the portable routine, and a local routine of its own
+    // whose chat id happens to match a moved chat stays where it is.
+    let mut foreign = gate.clone();
+    foreign.id = "foreign".into();
+    foreign.title = "Foreign".into();
+    b.scheduled_tasks()
+        .store()
+        .lock()
+        .unwrap()
+        .insert_task(&foreign)
+        .unwrap();
+    stage(&b, "move", &bytes).await.unwrap();
+    activate(&b, "move").await.unwrap();
+    let titles: Vec<_> = b
+        .scheduled_tasks()
+        .list_tasks(None)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.scheduled_task_id != "foreign")
+        .map(|t| t.title)
+        .collect();
+    assert_eq!(titles, ["Plain"]);
+    let foreign = b.scheduled_tasks().get_task("foreign").unwrap().unwrap();
+    assert_eq!(foreign.bound_thread_id.as_deref(), Some(thread.as_str()));
+
+    // Installing its own archive, this computer keeps its local-only routines running.
+    let map = stage_own(&a, "self", &bytes).await.unwrap();
+    activate(&a, "self").await.unwrap();
+    let installed = a
+        .bot(&BotId::new(&map["A/goat"]))
+        .unwrap()
+        .session_thread_id;
+    assert_ne!(installed, thread);
+    for id in ["gate", "hook"] {
+        let task = tasks.get_task(id).unwrap().unwrap();
+        assert_eq!(task.bound_thread_id.as_deref(), Some(installed.as_str()));
+        assert!(task.gate_script.is_some() || task.webhook_token.is_some());
+    }
+    let original = tasks.get_task(&plain.scheduled_task_id).unwrap().unwrap();
+    assert_eq!(original.bound_thread_id.as_deref(), Some(thread.as_str()));
+    a.shutdown().await;
+    b.shutdown().await;
+}

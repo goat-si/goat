@@ -8,7 +8,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { makeCard } from "./testing/projectViewFixtures.ts";
 import { TopSectionList, type ShortcutActions } from "./TopSectionList.tsx";
-import { ThreadRenameInput } from "../components/sidebar/SidebarThreadRow.tsx";
+import { ThreadRenameInput, type SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow.tsx";
 import { changeTopSections, readTopSections } from "./topSections.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,7 +39,7 @@ function setup(cards: Goat2SidebarCard[], actions: Partial<ShortcutActions> = {}
   const cardByKey = new Map(threads.map((thread, index) => [keyOf(thread), cards[index]!]));
   localStorage.setItem(storageKey, JSON.stringify({ sections: [{ id: "rel", title: "Release", collapsed: false, members: cards.map(card => threadKey(card.id, card.machine)) }], hideInProjects: false }));
   const full: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn(), ...actions };
-  const props = { state: readTopSections(), threads, keyOf, cardByKey, actions: full, active: null, ...extra };
+  const props = { state: readTopSections(), threads, keyOf, cardByKey, actions: full, active: null, sortOrder: "updated_at" as const, ...extra };
   return { ...mount(createElement(TopSectionList, props)), props, threads, actions: full };
 }
 
@@ -107,4 +107,50 @@ it("+ on a section header starts a new thread for that section", () => {
   const { host } = setup([makeCard("a")], {}, { onNewThread });
   act(() => host.querySelector<HTMLButtonElement>('[data-top-section="rel"] [data-top-new-thread]')!.click());
   expect(onNewThread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "rel", title: "Release" }));
+});
+
+// #6198: rows inside a section follow the sidebar's thread sort (Recent activity or Creation date) like the project rows;
+// the sections keep the order the person gave them, and each row keeps its provider icon.
+it("orders section rows by the sidebar thread sort while the sections keep their order and icons", () => {
+  setWebLocaleForTest("en");
+  const cards = [
+    makeCard("old", { createdAt: "2026-11-02T10:00:00.000Z", updatedAt: "2026-12-01T09:00:00.000Z" }),
+    makeCard("mid", { createdAt: "2026-11-03T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z",
+      engine: { providerInstanceId: "claude", modelSelection: { instanceId: "claude", model: "opus" }, runtimeMode: "full-access", cwd: "/work/alpha" } }),
+    makeCard("new", { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-12-01T11:00:00.000Z" }),
+    makeCard("hot", { createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z" }),
+  ];
+  const shells = (list: Goat2SidebarCard[]) => {
+    const byId = Object.fromEntries(list.map(card => [card.id, card]));
+    const threads = list.map(card => cardShell(card, byId)!);
+    return { threads, cardByKey: new Map(threads.map((thread, index) => [keyOf(thread), list[index]!])) };
+  };
+  localStorage.setItem(storageKey, JSON.stringify({ hideInProjects: false, sections: [
+    { id: "rel", title: "Release", collapsed: false, members: ["old", "mid", "new"] },
+    { id: "ops", title: "Ops", collapsed: false, members: ["hot"] },
+  ] }));
+  const codex = { instanceId: "codex", driverKind: "codex", enabled: true, displayName: "Codex" } as SidebarProviderEntry;
+  const claude = { instanceId: "claude", driverKind: "claudeAgent", enabled: true, displayName: "Claude" } as SidebarProviderEntry;
+  const actions: ShortcutActions = { providers: new Map([["codex", codex], ["claude", claude]]), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn() };
+  const props = { state: readTopSections(), ...shells(cards), keyOf, actions, active: null, sortOrder: "updated_at" as const };
+  const { host, rerender } = mount(createElement(TopSectionList, props));
+  const order = () => [...host.querySelectorAll("[data-top-section]")].map(section =>
+    section.getAttribute("data-top-section") + ":" + [...section.querySelectorAll("[data-top-member]")].map(row => row.getAttribute("data-top-member")).join(","));
+  // Each row keeps its own thread's provider icon wherever the sort puts it.
+  const icons = () => [...host.querySelectorAll("[data-top-member]")].map(row =>
+    row.getAttribute("data-top-member") + "=" + row.querySelector('[role="img"]')?.getAttribute("aria-label"));
+  const expectedIcons = (ids: string) => ids.split(",").map(id => id + "=" + (id === "mid" ? "Claude" : "Codex"));
+  expect(order()).toEqual(["rel:new,mid,old", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("new,mid,old,hot"));
+
+  // A message in the bottom thread makes it the most recent: it moves to the top of its own section only.
+  const sent = cards.map(card => card.id === "old" ? { ...card, updatedAt: "2026-12-01T12:30:00.000Z" } : card);
+  rerender(createElement(TopSectionList, { ...props, ...shells(sent) }));
+  expect(order()).toEqual(["rel:old,new,mid", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("old,new,mid,hot"));
+
+  rerender(createElement(TopSectionList, { ...props, ...shells(sent), sortOrder: "created_at" }));
+  expect(order()).toEqual(["rel:mid,old,new", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("mid,old,new,hot"));
+  expect(readTopSections().sections.map(section => section.members)).toEqual([["old", "mid", "new"], ["hot"]]);
 });

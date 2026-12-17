@@ -673,8 +673,9 @@ impl BotRuntime for BotService {
         &self,
         host: &Host,
         claim: &mut (dyn FnMut() + Send),
+        release: &mut (dyn for<'r> FnMut(&'r str) + Send),
     ) -> Result<(), String> {
-        super::auto_hub::barrier::claim_timers(host, claim).await
+        super::auto_hub::barrier::claim_timers(host, claim, release).await
     }
 
     async fn finish_bot_write(&self, host: &Host, seal: bool) -> Result<(), String> {

@@ -1304,10 +1304,12 @@ async fn bot_timer_contention_preserves_the_occurrence_until_one_dispatch() {
     let mut attempts = 0;
     let mut try_claim = async || {
         svc.runner()
-            .claim_due_with(&host, due, async |claim| {
+            .claim_due_with(&host, due, async |claim, release| {
                 attempts += 1;
                 let _exclusive = gate.try_write().map_err(|_| "Hub writes still active")?;
-                host.bot_runtime().claim_bot_timers(&host, claim).await
+                host.bot_runtime()
+                    .claim_bot_timers(&host, claim, release)
+                    .await
             })
             .await
             .unwrap()
@@ -1345,7 +1347,7 @@ async fn bot_timer_rechecks_a_freeze_that_races_admission() {
     let before = svc.task_record_for_test(&id);
     let claimed = svc
         .runner()
-        .claim_due_with(&host, due, async |claim| {
+        .claim_due_with(&host, due, async |claim, release| {
             let mut freeze_then_claim = || {
                 // Freeze closes admission before reporting the live ticket.
                 assert!(
@@ -1356,7 +1358,7 @@ async fn bot_timer_rechecks_a_freeze_that_races_admission() {
                 claim();
             };
             host.bot_runtime()
-                .claim_bot_timers(&host, &mut freeze_then_claim)
+                .claim_bot_timers(&host, &mut freeze_then_claim, release)
                 .await
         })
         .await
@@ -1368,27 +1370,80 @@ async fn bot_timer_rechecks_a_freeze_that_races_admission() {
     host.shutdown().await;
 }
 
+/// #6215: a claim the Hub could not seal fires nothing, but its occurrence must not be lost
+/// either. The runtime releases it under the claim's admission: it is due again, the reason
+/// shows on the routine, and the next sealed claim fires it exactly once.
 #[tokio::test]
-async fn uncertain_bot_timer_seal_never_dispatches_or_schedules_a_retry() {
+async fn unsealed_bot_timer_claim_stays_due_records_why_and_fires_once_later() {
     let (_dir, host, fake) = open_host(true).await;
     let (svc, thread, id, due) = due_bot_timer(&host);
     let claimed = svc
         .runner()
-        .claim_due_with(&host, due, async |claim| {
-            host.bot_runtime().claim_bot_timers(&host, claim).await?;
+        .claim_due_with(&host, due, async |claim, release| {
+            host.bot_runtime()
+                .claim_bot_timers(&host, claim, &mut |_: &str| ())
+                .await?;
             assert!(svc.store().try_lock().is_ok(), "store locked during seal");
+            assert_eq!(
+                svc.task_record_for_test(&id).next_run_at_ms,
+                Some(due + HOUR),
+                "the claim advanced the watermark before the seal"
+            );
+            // The Hub runtime calls release while it still holds the claim's admission.
+            release("Hub acknowledgment lost");
             Err("Hub acknowledgment lost".into())
         })
         .await
         .unwrap();
     assert!(claimed.is_empty());
     let task = svc.task_record_for_test(&id);
-    assert_eq!(task.next_run_at_ms, Some(due + HOUR));
-    assert_eq!(task.last_run_status, LastRunStatus::Never);
+    assert_eq!(task.next_run_at_ms, Some(due), "the occurrence stays due");
+    assert_eq!(task.last_run_status, LastRunStatus::Failed);
+    assert_eq!(task.run_count, 0);
     assert!(task.recent_runs.is_empty());
-    assert_eq!(svc.fire_due_for_test(&host, due).await, 0);
-    assert_eq!(svc.fire_due_for_test(&host, due + 2 * MIN).await, 0);
+    let error = task
+        .last_run_error
+        .expect("the failure shows on the routine");
+    assert!(error.contains("Hub acknowledgment lost"), "{error}");
     assert!(fake.turn_inputs(&thread).is_empty());
+
+    // The next claim seals and fires the same occurrence once, clearing the error.
+    assert_eq!(svc.fire_due_for_test(&host, due + 2 * MIN).await, 1);
+    let task = wait_settled(&svc, &id).await;
+    assert_eq!(task.last_run_status, LastRunStatus::Succeeded);
+    assert_eq!(task.last_run_error, None);
+    assert_eq!(fake.turn_inputs(&thread).len(), 1);
+    assert_eq!(svc.fire_due_for_test(&host, due + 3 * MIN).await, 0);
+    let task = svc.task_record_for_test(&id);
+    assert_eq!(task.run_count, 1);
+    assert_eq!(task.next_run_at_ms, Some(due + 2 * MIN + HOUR));
+    host.shutdown().await;
+}
+
+/// A release never overrides what happened to the row after the claim: an edit or pause wins.
+#[tokio::test]
+async fn releasing_a_claim_leaves_a_routine_changed_since_the_claim_alone() {
+    let (_dir, host, _fake) = open_host(true).await;
+    let (svc, thread, id, due) = due_bot_timer(&host);
+    let claimed = svc
+        .runner()
+        .claim_due_with(&host, due, async |claim, release| {
+            host.bot_runtime()
+                .claim_bot_timers(&host, claim, &mut |_: &str| ())
+                .await?;
+            assert_eq!(
+                svc.pause_tasks_for_thread(thread.as_str()).unwrap(),
+                std::slice::from_ref(&id)
+            );
+            release("Hub acknowledgment lost");
+            Err("Hub acknowledgment lost".into())
+        })
+        .await
+        .unwrap();
+    assert!(claimed.is_empty());
+    let task = svc.task_record_for_test(&id);
+    assert!(!task.enabled);
+    assert_eq!(task.last_run_error, None);
     host.shutdown().await;
 }
 

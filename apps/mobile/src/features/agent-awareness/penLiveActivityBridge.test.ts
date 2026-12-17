@@ -368,4 +368,64 @@ describe("penLiveActivityBridge", () => {
     expect(appliedStatuses).toEqual(["State A", "State B", "State A"]);
     bridge.dispose();
   });
+
+  it("flushes a recurring identical approval immediately when a coalesced running update is in flight", async () => {
+    const clock = createFakeClock();
+    const resolvers: Array<() => void> = [];
+    const appliedStatuses: Array<string> = [];
+    let started = false;
+    const active = {
+      id: "la-recurring-approval",
+      update: vi.fn((props: AgentActivityProps) => {
+        const status = props.activities[0]?.status ?? "";
+        return new Promise<void>((resolve) => {
+          resolvers.push(() => {
+            appliedStatuses.push(status);
+            resolve();
+          });
+        });
+      }),
+      end: vi.fn(async () => {}),
+      getPushToken: vi.fn(async () => null),
+      addPushTokenListener: vi.fn(() => ({ remove: () => {} })),
+    } as unknown as LiveActivity<AgentActivityProps>;
+
+    const bridge = createPenLiveActivityBridge({
+      now: clock.now,
+      timers: clock,
+      isSupported: () => true,
+      getActivities: () => (started ? [active] : []),
+      startActivity: (props) => {
+        started = true;
+        appliedStatuses.push(props.activities[0]?.status ?? "");
+        return active;
+      },
+      updateActivity: (activity, props, staleDate) => activity.update(props, staleDate),
+      endActivity: (activity, policy) => activity.end(policy),
+    });
+
+    const approvalA = makeSnapshot([makeRow({ phase: "waiting_for_approval", status: "Approve tool" })]);
+    const runningB = makeSnapshot([makeRow({ phase: "running", status: "Running step" })]);
+
+    await bridge.publish(approvalA);
+    clock.advance(2_100);
+    // Elapsed >= 2s window -> runningB submits via the non-urgent elapsed path and stays in flight.
+    const slowRunning = bridge.publish(runningB);
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(1);
+
+    // Same approvalA returns while runningB is in flight -> must flush immediately (0 timers queued).
+    const returnApproval = bridge.publish(approvalA);
+    expect(clock.pendingCount()).toBe(0);
+
+    resolvers[0]?.();
+    await slowRunning;
+    await Promise.resolve();
+    expect(resolvers).toHaveLength(2);
+    resolvers[1]?.();
+    await returnApproval;
+
+    expect(appliedStatuses).toEqual(["Approve tool", "Running step", "Approve tool"]);
+    bridge.dispose();
+  });
 });

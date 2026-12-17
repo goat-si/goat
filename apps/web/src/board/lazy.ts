@@ -4,16 +4,16 @@
 // Board tab (part "panel") with its needs-you count (part "count") on that tab and on the header's panel toggle.
 import { lazy, useSyncExternalStore } from "react";
 
-type StatusWatchable = { readonly watchHostStatus?: (cb: (status: { readonly boardWs?: boolean } | null) => void) => () => void };
+type StatusWatchable = { readonly watchHostStatus?: (cb: (status: { readonly boardWs?: boolean; readonly remoteBoard?: boolean } | null) => void) => () => void };
 
 /** Latest host_status.boardWs per client (board_ws/1). */
-const capability = new WeakMap<object, boolean>();
+const capability = new WeakMap<object, { local: boolean; remote: boolean }>();
 
 /** Whether the connected host serves thread boards over the WebSocket. */
-export function useBoardCapability(client: StatusWatchable): boolean {
+export function useBoardCapability(client: StatusWatchable, remote = false): boolean {
   return useSyncExternalStore(
-    (onChange) => client.watchHostStatus?.((status) => { capability.set(client, status?.boardWs === true); onChange(); }) ?? (() => {}),
-    () => capability.get(client) === true,
+    (onChange) => client.watchHostStatus?.((status) => { capability.set(client, { local: status?.boardWs === true, remote: status?.boardWs === true && status.remoteBoard === true }); onChange(); }) ?? (() => {}),
+    () => capability.get(client)?.[remote ? "remote" : "local"] === true,
   );
 }
 

@@ -22,9 +22,13 @@ use futures_util::StreamExt;
 use goat2_mobile_transport::pen::client::{
     BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome, InboundBinaryProcessor,
     MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor, PenClientError,
-    PenDialOptions, SocketNegotiationState, WinningPathKind, dial_pen_session,
-    dial_pen_session_with_hints, refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
+    PenDialOptions, PenDialed, SocketNegotiationState, WinningPathKind, dial_pen_session_cached,
+    dial_session, listed_session, refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
     upgrade_inner_websocket_with_cancel,
+};
+use goat2_mobile_transport::pen::failback::{
+    FailbackClock, FailbackScheduler, FailbackWatch, MoveFn, REDIAL_CLOSE_CODE, REDIAL_REASON,
+    RelayProber,
 };
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_b64url, encode_b64url, node_id as derive_node_id,
@@ -377,6 +381,13 @@ struct SocketSlot {
     canceled_flag: Arc<AtomicBool>,
     outbound: Arc<BoundedOutboundQueue>,
     negotiation: Arc<Mutex<SocketNegotiationState>>,
+    /// The relay that carries the socket (`None` before it opened or on a direct path).
+    relay: Mutex<Option<String>>,
+    /// Set once a failback move took this socket (its terminal close is 4000); retained notify.
+    redial: Notify,
+    /// The socket's terminal cause once something claimed it ahead of its close (a failback move). First wins:
+    /// every finish path reports it (finish_socket_once), whichever path finishes the socket.
+    terminal: Mutex<Option<(u16, String)>>,
 }
 
 struct ManagerState {
@@ -398,6 +409,8 @@ struct ManagerInner {
     /// The Go-owned direct-address cache; when set, this transport holds no hints of its own.
     hint_store: Option<Arc<dyn PenDirectHintStore>>,
     binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
+    /// Moves sockets that landed on a relay other than the node's primary back to it.
+    failback: FailbackScheduler,
     total_text_frames_in: AtomicU64,
     total_binary_frames_in: AtomicU64,
     total_frames_out: AtomicU64,
@@ -444,6 +457,20 @@ impl ManagerInner {
         binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
         hint_store: Option<Arc<dyn PenDirectHintStore>>,
     ) -> Self {
+        Self::build_with_failback(
+            config,
+            binary_processor,
+            hint_store,
+            FailbackScheduler::system(),
+        )
+    }
+
+    fn build_with_failback(
+        config: PenTransportConfig,
+        binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
+        hint_store: Option<Arc<dyn PenDirectHintStore>>,
+        failback: FailbackScheduler,
+    ) -> Self {
         Self {
             config,
             state: Mutex::new(ManagerState {
@@ -459,6 +486,7 @@ impl ManagerInner {
             direct_cache: Arc::new(DirectAddrCache::new()),
             hint_store,
             binary_processor,
+            failback,
             total_text_frames_in: AtomicU64::new(0),
             total_binary_frames_in: AtomicU64::new(0),
             total_frames_out: AtomicU64::new(0),
@@ -520,6 +548,41 @@ impl PenTransportManager {
             })?;
         self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Rust-only constructor with an injected failback clock and relay prober (tests drive a manual clock; the
+    /// UniFFI constructors use the system clock and the WebSocket prober).
+    pub fn with_failback(
+        config: PenTransportConfig,
+        clock: Arc<dyn FailbackClock>,
+        prober: Arc<dyn RelayProber>,
+    ) -> Result<Arc<Self>, PenTransportError> {
+        config.validate()?;
+        Ok(Arc::new(Self {
+            inner: Arc::new(ManagerInner::build_with_failback(
+                config,
+                None,
+                None,
+                FailbackScheduler::new(clock, prober),
+            )),
+        }))
+    }
+
+    /// Rust-only: the relay that carries an open socket (`None` when unknown, direct or closed).
+    pub fn socket_relay(&self, socket_id: &str) -> Option<String> {
+        let slot = self.lookup_active_slot(socket_id).ok()?;
+        slot.relay.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Rust-only hook for the app's background quiesce: pausing stops every failback timer and probe; resuming
+    /// starts them again.
+    pub fn set_failback_paused(&self, paused: bool) {
+        self.inner.failback.set_paused(paused);
+    }
+
+    /// Rust-only: nodes with a failback schedule now (sockets on a relay other than the node's primary).
+    pub fn failback_watched_nodes(&self) -> usize {
+        self.inner.failback.watched_nodes()
     }
 
     fn lookup_active_slot(&self, socket_id: &str) -> Result<Arc<SocketSlot>, PenTransportError> {
@@ -603,6 +666,9 @@ impl PenTransportManager {
                 canceled_flag: Arc::new(AtomicBool::new(false)),
                 outbound: Arc::new(BoundedOutboundQueue::new()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+                relay: Mutex::new(None),
+                redial: Notify::new(),
+                terminal: Mutex::new(None),
             });
 
             {
@@ -1141,6 +1207,17 @@ fn finish_socket_once(
     if slot.closed.swap(true, Ordering::AcqRel) {
         return;
     }
+    // A cause claimed before this finish (under the same lock the claim checked closed with) wins over the
+    // caller's: a cancel, an app close, a shutdown or the reader racing a failback move still report 4000.
+    let claimed = slot
+        .terminal
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let (code, reason, clean, refusal_reason, error) = match claimed {
+        Some((code, reason)) => (code, reason, false, None, None),
+        None => (code, reason, clean, refusal_reason, error),
+    };
     slot.canceled_flag.store(true, Ordering::Release);
     slot.cancel.notify_waiters();
     slot.outbound.close_now();
@@ -1219,8 +1296,9 @@ async fn run_socket_lifecycle(
     };
     let dial_res = match &shared {
         Some(dial) => {
-            dial_pen_session_with_hints(
+            dial_session(
                 &dial_opts,
+                &listed_session(&dial_opts),
                 &identity,
                 &inner.winners,
                 &dial.hints,
@@ -1229,7 +1307,8 @@ async fn run_socket_lifecycle(
             )
             .await
         }
-        None => dial_pen_session(
+        // Without a hint store the in-memory cache already dropped the raced endpoints.
+        None => dial_pen_session_cached(
             &dial_opts,
             &identity,
             &inner.winners,
@@ -1238,10 +1317,20 @@ async fn run_socket_lifecycle(
             &slot.canceled_flag,
         )
         .await
-        .map(|(link, session, path)| (link, session, path, Vec::new())),
+        .map(|dialed| PenDialed {
+            raced: Vec::new(),
+            ..dialed
+        }),
     };
 
-    let (outer_link, session, winning_path, raced) = match dial_res {
+    let PenDialed {
+        link: outer_link,
+        session,
+        path: winning_path,
+        relay: winning_relay,
+        primary: primary_relay,
+        raced,
+    } = match dial_res {
         Ok(ok) => ok,
         Err(err) => {
             let (code, refusal_reason, reason) = map_client_error(&err);
@@ -1306,19 +1395,30 @@ async fn run_socket_lifecycle(
         return;
     }
 
+    let dial_opts_node_id = dial_opts.node_id.clone();
     let cache = Arc::clone(&inner.direct_cache);
+    let winners = inner.winners.clone();
     match shared.take() {
         Some(dial) => {
-            tokio::spawn(dial.report_session(cache, dial_opts, identity, winning_path, raced));
+            tokio::spawn(dial.report_session(
+                cache,
+                dial_opts,
+                identity,
+                winning_path,
+                raced,
+                winners,
+            ));
         }
         None => {
             tokio::spawn(async move {
-                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
+                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path, &winners)
+                    .await;
             });
         }
     }
     let path_kind: PenPathKind = winning_path.into();
     *slot.path_kind.lock().unwrap_or_else(|e| e.into_inner()) = path_kind;
+    *slot.relay.lock().unwrap_or_else(|e| e.into_inner()) = winning_relay.clone();
 
     // Transition Pending -> Active and arm `open_in_progress` BEFORE releasing locks so a
     // concurrent `cancel_open`/`shutdown` can NEVER deliver `on_close` before `on_open`.
@@ -1412,6 +1512,19 @@ async fn run_socket_lifecycle(
         );
         return;
     }
+
+    // A socket on a relay other than the node's primary is watched until it ends (the watch drops with this
+    // task); a move closes it 4000 so the app dials again and lands on the primary.
+    let _failback: Option<FailbackWatch> = match (&winning_relay, &primary_relay) {
+        (Some(used), Some(primary)) => inner.failback.watch(
+            &tokio::runtime::Handle::current(),
+            &dial_opts_node_id,
+            primary,
+            used,
+            redial_on_move(&slot),
+        ),
+        _ => None,
+    };
 
     let (mut ws_sink, mut ws_stream) = ws.split();
     let outbound = Arc::clone(&slot.outbound);
@@ -1620,6 +1733,12 @@ async fn run_socket_lifecycle(
 
     tokio::pin!(writer_task);
     let (code, reason, clean, error) = tokio::select! {
+        // A failback move claimed the socket: its Close(4000) is queued ahead of everything; give the writer a
+        // bounded moment to send it (it may be stuck in a write) and end with 4000 whatever the reader sees.
+        () = slot.redial.notified() => {
+            let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut writer_task).await;
+            (REDIAL_CLOSE_CODE, REDIAL_REASON.to_owned(), false, None)
+        }
         r = reader_task => {
             // Drain any terminal Close frame (e.g. 1003 or 1011) queued by reader_task so the
             // peer receives the protocol/listener error close frame before the socket drops.
@@ -1646,6 +1765,40 @@ async fn run_socket_lifecycle(
     };
 
     finish_socket_once(&inner, &slot, final_code, reason, clean, None, error);
+}
+
+/// The failback move of one socket: claim its terminal outcome with Close(4000) unless it already ended or is
+/// closing for another reason (an earlier close wins), then wake its lifecycle task. The slot is held weakly, so a
+/// later socket reusing the id is never touched.
+fn redial_on_move(slot: &Arc<SocketSlot>) -> MoveFn {
+    let weak = Arc::downgrade(slot);
+    Box::new(move || {
+        let Some(slot) = weak.upgrade() else {
+            return false;
+        };
+        {
+            // Claim under the terminal lock: a finish that already swapped closed wins (no move); a finish that
+            // swaps it after this check reads the claim and reports 4000. A Close already queued (an app close)
+            // makes the push fail, so an earlier close wins too.
+            let mut terminal = slot.terminal.lock().unwrap_or_else(|e| e.into_inner());
+            if terminal.is_some() || slot.closed.load(Ordering::Acquire) {
+                return false;
+            }
+            if slot
+                .outbound
+                .try_push(OutboundWsFrame::Close {
+                    code: REDIAL_CLOSE_CODE,
+                    reason: REDIAL_REASON.into(),
+                })
+                .is_err()
+            {
+                return false;
+            }
+            *terminal = Some((REDIAL_CLOSE_CODE, REDIAL_REASON.into()));
+        }
+        slot.redial.notify_one();
+        true
+    })
 }
 
 fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
@@ -1701,5 +1854,115 @@ mod tests {
         ));
         manager.shutdown();
         assert!(manager.stats().shutdown);
+    }
+
+    /// Records the close events of one slot.
+    struct Closes(Mutex<Vec<(u16, String)>>);
+
+    impl PenSocketListener for Closes {
+        fn on_open(&self, _: String, _: u64, _: PenPathKind) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_text_frame(&self, _: String, _: u64, _: String) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_binary_frame(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
+            self.0.lock().unwrap().push((event.code, event.reason));
+            Ok(())
+        }
+    }
+
+    fn active_slot(inner: &Arc<ManagerInner>, id: &str) -> (Arc<SocketSlot>, Arc<Closes>) {
+        let closes = Arc::new(Closes(Mutex::new(Vec::new())));
+        let slot = Arc::new(SocketSlot {
+            socket_id: id.into(),
+            generation: 1,
+            is_speech: false,
+            listener: Arc::clone(&closes) as Arc<dyn PenSocketListener>,
+            phase: Mutex::new(SlotPhase::Active),
+            path_kind: Mutex::new(PenPathKind::Relay),
+            callback_gate: Mutex::new(CallbackOrderGate::default()),
+            closed: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            canceled_flag: Arc::new(AtomicBool::new(false)),
+            outbound: Arc::new(BoundedOutboundQueue::new()),
+            negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            relay: Mutex::new(None),
+            redial: Notify::new(),
+            terminal: Mutex::new(None),
+        });
+        let mut st = inner.state.lock().unwrap();
+        st.slots.insert(id.into(), Arc::clone(&slot));
+        st.active_sockets += 1;
+        (slot, closes)
+    }
+
+    fn inner() -> Arc<ManagerInner> {
+        Arc::new(ManagerInner::build(
+            PenTransportConfig::default(),
+            None,
+            None,
+        ))
+    }
+
+    #[test]
+    fn a_failback_move_wins_over_every_later_finish() {
+        let inner = inner();
+        for (code, reason) in [
+            (1000u16, "app close"),
+            (1001, "transport shutdown"),
+            (1006, "reader saw EOF"),
+        ] {
+            let (slot, closes) = active_slot(&inner, "m");
+            assert!(redial_on_move(&slot)(), "the move takes a live socket");
+            finish_socket_once(&inner, &slot, code, reason.into(), true, None, None);
+            assert_eq!(
+                *closes.0.lock().unwrap(),
+                vec![(REDIAL_CLOSE_CODE, REDIAL_REASON.to_owned())],
+                "a {reason} after the move reports the move"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_end_or_close_wins_over_a_failback_move() {
+        let inner = inner();
+        // The socket already finished.
+        let (slot, closes) = active_slot(&inner, "a");
+        finish_socket_once(&inner, &slot, 1000, "app close".into(), true, None, None);
+        assert!(
+            !redial_on_move(&slot)(),
+            "a finished socket refuses the move"
+        );
+        assert_eq!(
+            *closes.0.lock().unwrap(),
+            vec![(1000, "app close".to_owned())]
+        );
+        // The app's close is queued, the writer has not sent it yet.
+        let (slot, closes) = active_slot(&inner, "b");
+        slot.outbound
+            .try_push(OutboundWsFrame::Close {
+                code: 1000,
+                reason: "bye".into(),
+            })
+            .unwrap();
+        assert!(
+            !redial_on_move(&slot)(),
+            "a closing socket refuses the move"
+        );
+        finish_socket_once(&inner, &slot, 1000, "bye".into(), true, None, None);
+        assert_eq!(*closes.0.lock().unwrap(), vec![(1000, "bye".to_owned())]);
+        // A socket id reused by a new socket is never touched by the old socket's move.
+        let (old, _) = active_slot(&inner, "c");
+        let mv = redial_on_move(&old);
+        finish_socket_once(&inner, &old, 1000, String::new(), true, None, None);
+        drop(old);
+        let (fresh, fresh_closes) = active_slot(&inner, "c");
+        assert!(!mv(), "the old socket's move found no socket");
+        assert!(fresh.terminal.lock().unwrap().is_none());
+        assert!(fresh_closes.0.lock().unwrap().is_empty());
     }
 }

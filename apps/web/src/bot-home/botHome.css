@@ -156,10 +156,15 @@
   padding-bottom: 8px;
 }
 .bh-tile { position: relative; }
+/* A quarter of the row (four per row in the default sidebar), but never narrower than --bh-tile-min (the grid sets it
+   from pinnedBots.ts PINNED_TILE_MIN_PX, which also counts the columns for Show more): a narrow sidebar wraps to fewer,
+   whole tiles instead of squeezing four into it. The grid centres a short row, so one or two pinned bots sit in the
+   middle at that same size. */
 [data-pinned-grid] > .bh-tile {
   box-sizing: border-box;
-  flex: 0 0 calc((100% - 12px) / 4);
-  min-width: 0;
+  flex: 0 0 max(calc((100% - 12px) / 4), var(--bh-tile-min));
+  max-width: 100%;
+  min-width: var(--bh-tile-min);
 }
 .bh-tile-main {
   align-items: center;

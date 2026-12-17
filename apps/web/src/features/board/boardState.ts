@@ -4,7 +4,7 @@
 // cursor_expired, epoch_mismatch and cursor_ahead start over. Drafts, the hold switch and the plan draft live here
 // too, so closing the board or its popover never loses what the person typed.
 import { holdThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
-import type { BoardEvent, BoardGoal, BoardMembersResult, BoardMembership, BoardOutcome, BoardUpdate } from "@goat2/contracts-rs";
+import type { BoardEvent, BoardGoal, BoardMembersResult, BoardMembership, BoardOutcome, BoardUpdate, MachineRef } from "@goat2/contracts-rs";
 import {
   BOARD_CATCH_UP_PAGE,
   BOARD_FIRST_PAGE,
@@ -17,7 +17,7 @@ import {
   type AttentionItem,
   type BoardView,
 } from "./boardModel.ts";
-import { connectionOpen, newClientRequestId, runBoardAction, subscriptionOf, type BoardFailure, type BoardSource } from "./boardSource.ts";
+import { boardSourceFor, connectionOpen, newClientRequestId, runBoardAction, subscriptionOf, type BoardFailure, type BoardSource } from "./boardSource.ts";
 
 /** A Quick steer draft for one member. The request id is kept across retries of the same text (no duplicate post). */
 export interface SteerDraft {
@@ -91,6 +91,7 @@ function writeSeen(boardId: string, seq: number): void {
 
 export interface BoardStoreOptions {
   readonly releaseGraceMs?: number;
+  readonly seenKey?: string;
 }
 
 function withMembers(view: BoardView, result: BoardMembersResult): BoardView {
@@ -276,6 +277,9 @@ export class BoardStore {
     this.recoveredSeq = Math.max(this.recoveredSeq, read.value.result.nextAfterSeq);
     let view = applyRead({ ...this.snapshot.view, epoch: this.snapshot.view.epoch ?? read.value.result.epoch }, read.value.result);
     if (read.value.result.epoch !== view.epoch) return this.resync();
+    for (const response of [members, plan]) {
+      if (!response.ok && ["not_available", "remote_outdated"].includes(response.failure.code)) return this.failLoad(response.failure);
+    }
     if (members.ok && request === this.memberRequest) view = withMembers(view, members.value.result);
     if (channels?.ok && channels.value.result.channelsRevision >= view.channelsRevision) {
       const { channels: rows, channelsRevision } = channels.value.result;
@@ -312,6 +316,9 @@ export class BoardStore {
     ]);
     if (generation !== this.generation) return;
     let view = this.snapshot.view;
+    for (const response of [members, plan]) {
+      if (!response.ok && ["not_available", "remote_outdated"].includes(response.failure.code)) return this.failLoad(response.failure);
+    }
     if (members.ok && request === this.memberRequest) view = withMembers(view, members.value.result);
     if (channels?.ok && channels.value.result.channelsRevision >= view.channelsRevision) {
       const { channels: rows, channelsRevision } = channels.value.result;
@@ -382,7 +389,7 @@ export class BoardStore {
 
   /** The read position the "new" divider pins when the board opens: this device's last seen seq, else the owner's. */
   entrySeq(): number | null {
-    const seen = readSeen(this.boardId);
+    const seen = readSeen(this.options.seenKey ?? this.boardId);
     if (seen !== null) return seen;
     const ownerId = this.snapshot.view.summary?.ownerThreadId;
     const owner = this.snapshot.view.members.find((member) => member.origin === "owner" || member.threadKey === ownerId);
@@ -392,7 +399,7 @@ export class BoardStore {
   /** Remember the newest seq shown as seen (when the board closes). */
   markSeen(): void {
     const seq = this.snapshot.view.lastSeq;
-    if (seq > 0) writeSeen(this.boardId, seq);
+    if (seq > 0) writeSeen(this.options.seenKey ?? this.boardId, seq);
   }
 
   /** One event by seq for a #seq link: the cached one, else read exactly that seq (afterSeq: seq - 1, limit: 1). */
@@ -566,16 +573,16 @@ const stores = new WeakMap<object, Map<string, BoardStore>>();
  * The shared store of one board scope. The scope is the client (account generation), the environment and machine the
  * board lives on and the board id; an epoch change inside it starts the view over (resync).
  */
-export function boardStoreFor(source: BoardSource, scope: { readonly environmentId?: string | null; readonly machine?: string | null; readonly boardId: string }, options?: BoardStoreOptions): BoardStore {
+export function boardStoreFor(source: BoardSource, scope: { readonly environmentId?: string | null; readonly machine?: MachineRef | null; readonly boardId: string }, options?: BoardStoreOptions): BoardStore {
   let byScope = stores.get(source);
   if (!byScope) {
     byScope = new Map();
     stores.set(source, byScope);
   }
-  const key = [scope.environmentId ?? "", scope.machine ?? "", scope.boardId].join("|");
+  const key = JSON.stringify([scope.environmentId, scope.machine?.nodeId, scope.boardId]);
   let store = byScope.get(key);
   if (!store) {
-    store = new BoardStore(source, scope.boardId, options);
+    store = new BoardStore(boardSourceFor(source, scope.machine), scope.boardId, scope.machine ? { ...options, seenKey: key } : options);
     byScope.set(key, store);
   }
   return store;

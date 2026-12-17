@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
+	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -22,13 +23,49 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
 
-// RunForward listens on 127.0.0.1:<localPort> and opens one session per connection to node:port.
+// RunForward listens on 127.0.0.1:<localPort> and opens one session per connection to node:port, or, in the exact
+// form (--node and --noise), to port on exactly that node (contract "Exact dial and the ready line").
 func RunForward(args []string, stdout, stderr io.Writer) int {
-	pos, err := parse(newFlags("forward", stderr), args)
+	return forwardCmd(context.Background(), args, stdout, stderr, func(local int) (net.Listener, error) {
+		return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(local)))
+	})
+}
+
+// onceString is a string flag that may be given once: a second --node or --noise is refused, never overwritten.
+type onceString struct {
+	v   string
+	set bool
+}
+
+func (o *onceString) String() string { return o.v }
+
+func (o *onceString) Set(s string) error {
+	if o.set {
+		return errors.New("given more than once")
+	}
+	o.v, o.set = s, true
+	return nil
+}
+
+// forwardCmd is RunForward with its parent context and its listener (listen gets the local port) given. The stop
+// signals end the forward once it listens; before that they end the process as they always did.
+func forwardCmd(ctx context.Context, args []string, stdout, stderr io.Writer, listen func(local int) (net.Listener, error)) int {
+	fs := newFlags("forward", stderr)
+	var nodeFlag, noiseFlag onceString
+	fs.Var(&nodeFlag, "node", "exact node id, with --noise: no name or prefix lookup")
+	fs.Var(&noiseFlag, "noise", "the Noise key the --node member must have in this machine's view")
+	node, noise := &nodeFlag.v, &noiseFlag.v
+	pos, err := parse(fs, args)
 	if err != nil {
 		return 2
 	}
-	if len(pos) != 2 {
+	// Either flag, even given empty, asks for the exact form, which never falls back to a name lookup.
+	exact := flagPassed(fs, "node") || flagPassed(fs, "noise")
+	if exact && (*node == "" || *noise == "" || len(pos) != 2) {
+		fmt.Fprintln(stderr, "usage: goat2-pen forward --node <nodeId> --noise <noisePub> <localPort> <port>")
+		return 2
+	}
+	if !exact && len(pos) != 2 {
 		fmt.Fprintln(stderr, "usage: goat2-pen forward <localPort> <node>:<port>")
 		return 2
 	}
@@ -36,11 +73,25 @@ func RunForward(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	i := strings.LastIndexByte(pos[1], ':')
-	if i < 0 {
-		return fail(stderr, errors.New("target must be <node>:<port>"))
+	name, target := "", pos[1]
+	if exact {
+		if !ident.ValidNodeID(*node) {
+			return fail(stderr, fmt.Errorf("bad --node %q: a node id is 26 lowercase base32 characters", *node))
+		}
+		if _, err := ident.DecodeKey(*noise); err != nil {
+			return fail(stderr, fmt.Errorf("bad --noise %q: a Noise key is 32 bytes in unpadded base64url", *noise))
+		}
+		if strings.Contains(target, ":") {
+			return fail(stderr, fmt.Errorf("the exact form takes <port> alone (the node is --node), not %q", target))
+		}
+	} else {
+		i := strings.LastIndexByte(target, ':')
+		if i < 0 {
+			return fail(stderr, errors.New("target must be <node>:<port>"))
+		}
+		name, target = target[:i], target[i+1:]
 	}
-	port, err := parsePort(pos[1][i+1:])
+	port, err := parsePort(target)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -52,15 +103,20 @@ func RunForward(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	m, err := Resolve(p.view.SortedMembers(), pos[1][:i])
+	var m mesh.Member
+	if exact {
+		m, err = ResolveExact(p.view.SortedMembers(), *node, *noise)
+	} else {
+		m, err = Resolve(p.view.SortedMembers(), name)
+	}
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(local)))
+	ln, err := listen(local)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
+	ctx, cancel := signal.NotifyContext(ctx, sessionStopSignals()...)
 	defer cancel()
 	return runForward(ctx, ln, st, p, m, port, stdout, stderr, nil)
 }

@@ -108,6 +108,20 @@ fn links(bindings: Arc<Bindings>, alerts: Arc<IdentityAlerts>) -> Arc<PenLinks> 
 }
 
 #[tokio::test]
+async fn unreadable_6212_cache_is_distinct_from_empty() {
+    let data = tempfile::tempdir().unwrap();
+    let empty = Bindings::load(data.path());
+    assert!(empty.readable());
+    std::fs::create_dir_all(data.path().join("mesh/cache.json")).unwrap();
+    let pen = links(
+        Arc::new(Bindings::load(data.path())),
+        Arc::new(IdentityAlerts::default()),
+    );
+    assert!(!pen.bindings_readable());
+    pen.stop();
+}
+
+#[tokio::test]
 async fn cached_member_is_not_purged_before_first_pen_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("remote.sqlite");

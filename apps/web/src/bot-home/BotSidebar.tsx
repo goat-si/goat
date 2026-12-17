@@ -15,7 +15,8 @@ import { pin, unpin, type UiState } from "../ui-state/uiState.ts";
 import { PinChromeIcon, SearchChromeIcon, WorkingPulseIcon } from "./BotChromeChips.tsx";
 import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
-import { PINNED_COLUMNS, pinnedTiles, rosterRows } from "./pinnedBots.ts";
+import { PINNED_GAP_PX, PINNED_TILE_MIN_PX, pinnedColumns, pinnedTiles, rosterRows } from "./pinnedBots.ts";
+import { observeResize } from "../lib/observeResize.ts";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 import "./botSidebarHeader.css";
@@ -97,12 +98,20 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [justPinned, setJustPinned] = useState<string | null>(null);
+  // The pinned grid's width decides how many tiles fit a row, so a narrow sidebar still shows two rows before Show more.
+  const [pinnedGridWidth, setPinnedGridWidth] = useState(0);
+  const measurePinnedGrid = (element: HTMLDivElement | null) => {
+    if (element === null) return;
+    setPinnedGridWidth(element.clientWidth);
+    return observeResize(element, () => setPinnedGridWidth(element.clientWidth));
+  };
+  const columns = pinnedColumns(pinnedGridWidth);
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const isSearching = trimmedQuery.length > 0;
   const visibleRows = isSearching
     ? rows.filter((r) => r.name.toLowerCase().includes(trimmedQuery) || r.line.toLowerCase().includes(trimmedQuery))
     : rows;
-  const tiles = pinnedTiles(visibleRows, ui.pinned, pinnedOpen || isSearching);
+  const tiles = pinnedTiles(visibleRows, ui.pinned, pinnedOpen || isSearching, columns);
   const pinnedCount = tiles.shown.length + tiles.hidden;
   const roster = rosterRows(visibleRows, ui.pinned);
   const select = (id: string) => { setUi({ mode: "bots", botId: id, panelThreadId: null }); onSelectBot?.(); };
@@ -312,10 +321,12 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
       {pinOffer}
       {pinnedCount > 0 ? (
         <div className="bh-pinned-frame">
-          <div role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={PINNED_COLUMNS} data-pinned-count={pinnedCount} {...dropOnTiles()}
-            style={{ display: "flex", flexWrap: "wrap", gap: 4, justifyContent: "center", paddingTop: 2,
-              // Expanded, the tiles scroll inside about three rows, so Show less, the roster and the Connect Hub stay reachable.
-              ...(pinnedOpen ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
+          <div ref={measurePinnedGrid} role="list" aria-label={copy.pinnedLabel} data-pinned-grid="" data-pinned-columns={columns} data-pinned-count={pinnedCount} {...dropOnTiles()}
+            style={{ display: "flex", flexWrap: "wrap", gap: PINNED_GAP_PX, justifyContent: "center", paddingTop: 2,
+              ["--bh-tile-min" as string]: PINNED_TILE_MIN_PX + "px",
+              // Expanded (or listing every match while searching), the tiles scroll inside about three rows, so Show less,
+              // the roster and the Connect Hub stay reachable.
+              ...(pinnedOpen || isSearching ? { maxHeight: PINNED_EXPANDED_MAX_HEIGHT, overflowY: "auto" as const } : {}) }}>
             {tiles.shown.map(tile)}
           </div>
           {tiles.hidden > 0 || pinnedOpen ? (

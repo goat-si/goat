@@ -302,6 +302,7 @@ export interface MobileNotificationDismissCoordinator {
     sessionEpoch?: number,
   ): Promise<boolean>;
   handleSilentDismissPush(notificationOrData: PresentedNotificationLike | Record<string, unknown>): Promise<boolean>;
+  invalidateAuthoritative(): void;
   syncAuthoritativeState(input: AuthoritativeStateInput): Promise<void>;
 }
 
@@ -328,6 +329,7 @@ export function createMobileNotificationDismissCoordinator(
   let liveSummaryBadgeCount: number | null = null;
   let lastAppliedBadge: number | null = null;
   let authoritativeSyncGen = 0;
+  let authoritativeDirty = false;
   let queue: Promise<void> = Promise.resolve();
 
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
@@ -526,10 +528,12 @@ export function createMobileNotificationDismissCoordinator(
       }
 
       if (shouldSweepNonAsks || shouldSweepThreadAsks || exactRequestIdToDismiss !== undefined) {
+        const authGenBefore = authoritativeSyncGen;
         const presented = await options.notifications.getPresentedNotificationsAsync();
         if (!isSessionEpochCurrent(environmentId, sessionEpoch)) {
           return false;
         }
+        const authDirty = authoritativeDirty || authoritativeSyncGen !== authGenBefore;
         const auth = authoritativeByEnv.get(environmentId);
         const toDismiss: Array<string> = [];
         for (const item of presented) {
@@ -538,15 +542,16 @@ export function createMobileNotificationDismissCoordinator(
             continue;
           }
           if (exactRequestIdToDismiss !== undefined && meta.requestId === exactRequestIdToDismiss) {
-            if (auth?.feedLoaded && auth.openRequestIds.has(exactRequestIdToDismiss)) {
+            if (authDirty || (auth?.feedLoaded && auth.openRequestIds.has(exactRequestIdToDismiss))) {
               continue;
             }
             toDismiss.push(meta.identifier);
             continue;
           }
           if (shouldSweepThreadAsks && meta.isAsk) {
-            // If authoritative tracking is active for this environment, require loaded feed/shells
-            // and revalidate so a stale WS sweep cannot erase a newer ask.
+            // If authoritative tracking is dirty or active for this environment, require loaded
+            // feed/shells and revalidate so a stale WS sweep cannot erase a newer ask.
+            if (authDirty) continue;
             if (auth !== undefined) {
               if (!auth.feedLoaded) continue;
               if (meta.requestId !== undefined) {
@@ -559,6 +564,7 @@ export function createMobileNotificationDismissCoordinator(
             continue;
           }
           if (shouldSweepNonAsks && !meta.isAsk) {
+            if (authDirty) continue;
             if (auth !== undefined) {
               if (!auth.shellsLoaded || nonAskContradictedByLiveReadState(auth, frame.threadId, meta)) {
                 continue;
@@ -567,8 +573,12 @@ export function createMobileNotificationDismissCoordinator(
             toDismiss.push(meta.identifier);
           }
         }
-        const completed = await dismissIdentifiers(toDismiss, () =>
-          isSessionEpochCurrent(environmentId, sessionEpoch),
+        const completed = await dismissIdentifiers(
+          toDismiss,
+          () =>
+            isSessionEpochCurrent(environmentId, sessionEpoch) &&
+            !authoritativeDirty &&
+            authoritativeSyncGen === authGenBefore,
         );
         if (!completed) return false;
       }
@@ -585,8 +595,11 @@ export function createMobileNotificationDismissCoordinator(
         state.highestBadgeSeq = frame.sequence;
         const clamped = clampBadge(frame.badgeCount);
         const auth = authoritativeByEnv.get(environmentId);
-        // Never flash a transient 0 from a single host's WS frame while its authoritative feed is still loading.
-        if (connectedEnvs.size <= 1 && !(clamped === 0 && auth !== undefined && !auth.feedLoaded)) {
+        // Never flash a transient 0 from a single host's WS frame while its authoritative feed is dirty or loading.
+        if (
+          connectedEnvs.size <= 1 &&
+          !(clamped === 0 && (authoritativeDirty || (auth !== undefined && !auth.feedLoaded)))
+        ) {
           await computeAndApplyBestEffortBadge(clamped);
         }
       }
@@ -620,12 +633,14 @@ export function createMobileNotificationDismissCoordinator(
 
       const envId = push.environmentId;
       const isConnected = envId !== undefined && connectedEnvs.has(envId);
-      const auth = envId !== undefined ? authoritativeByEnv.get(envId) : undefined;
 
       // Fail closed on missing environment when >1 machine is paired.
       const canMatchNotifications = envId !== undefined || pairedEnvs.size <= 1;
       if (canMatchNotifications) {
+        const authGenBefore = authoritativeSyncGen;
         const presented = await options.notifications.getPresentedNotificationsAsync();
+        const authDirty = authoritativeDirty || authoritativeSyncGen !== authGenBefore;
+        const auth = envId !== undefined ? authoritativeByEnv.get(envId) : undefined;
         const toDismiss: Array<string> = [];
 
         for (const item of presented) {
@@ -636,8 +651,8 @@ export function createMobileNotificationDismissCoordinator(
 
           if (isConnected) {
             // While connected, NEVER fall through to unverified disconnected dismissal: fail closed until
-            // authoritative live feed/shell snapshots prove the notification is actually settled.
-            if (auth === undefined) continue;
+            // fresh authoritative live feed/shell snapshots prove the notification is actually settled.
+            if (authDirty || auth === undefined) continue;
             if (push.requestId !== undefined) {
               if (meta.requestId !== push.requestId) continue;
               if (!auth.feedLoaded || auth.openRequestIds.has(push.requestId)) continue;
@@ -684,7 +699,10 @@ export function createMobileNotificationDismissCoordinator(
           toDismiss.push(meta.identifier);
         }
 
-        await dismissIdentifiers(toDismiss);
+        await dismissIdentifiers(
+          toDismiss,
+          () => !isConnected || (!authoritativeDirty && authoritativeSyncGen === authGenBefore),
+        );
       }
 
       if (push.badgeCount !== undefined) {
@@ -703,6 +721,7 @@ export function createMobileNotificationDismissCoordinator(
     return enqueue(async () => {
       // Drop superseded queued snapshots so stale connected lists never clobber newer state.
       if (syncGen !== authoritativeSyncGen) return;
+      authoritativeDirty = false;
 
       // Never mutate connectedEnvs or sessionEpoch here: setEnvironmentConnected owns connection lifecycle.
       // Only retain snapshots for environments that are currently connected (or in input if standalone).
@@ -793,12 +812,18 @@ export function createMobileNotificationDismissCoordinator(
     });
   };
 
+  const invalidateAuthoritative = () => {
+    authoritativeSyncGen += 1;
+    authoritativeDirty = true;
+  };
+
   return {
     setPairedEnvironments,
     setEnvironmentConnected,
     resetEnvironmentSession,
     handleWsDismissal,
     handleSilentDismissPush,
+    invalidateAuthoritative,
     syncAuthoritativeState,
   };
 }

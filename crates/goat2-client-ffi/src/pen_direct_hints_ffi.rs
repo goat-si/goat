@@ -17,7 +17,9 @@ use goat2_mobile_transport::pen::client::{
     CachedHints, PenDialOptions, WinningPathKind, fetch_direct_answer,
 };
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
-use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, shared_direct_candidate};
+use goat2_mobile_transport::pen::pathrace::{
+    DirectAddrCache, RelayWinnerCache, shared_direct_candidate,
+};
 use goat2_mobile_transport::pen::wire::allowed_relays;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -222,6 +224,7 @@ impl SharedDial {
         identity: PenIdentity,
         path: WinningPathKind,
         raced: Vec<String>,
+        winners: RelayWinnerCache,
     ) {
         let Some(token) = self.token.clone() else {
             return;
@@ -250,7 +253,7 @@ impl SharedDial {
             return;
         }
         let answer = if self.still_admitted(&admission) {
-            fetch_direct_answer(&opts, &identity, &self.hints).await
+            fetch_direct_answer(&opts, &identity, &self.hints, &winners).await
         } else {
             None
         };

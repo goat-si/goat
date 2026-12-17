@@ -48,6 +48,35 @@ fn surface_refused() -> SurfaceResult {
 
 #[async_trait]
 impl BotRuntime for NoBots {
+    #[cfg(test)]
+    async fn begin_bot_write(&self, host: &Host) -> Result<super::BotWrite, String> {
+        let mut write = super::BotWrite::admit(host)?;
+        match host.bot_admission().stall.get() {
+            Some(super::Stall::Admission) => {
+                host.bot_admission().stalled.notify_one();
+                std::future::pending().await
+            }
+            Some(_) => write.protect(()),
+            None => {}
+        }
+        Ok(write)
+    }
+
+    #[cfg(test)]
+    async fn finish_bot_write(&self, host: &Host, _seal: bool) -> Result<(), String> {
+        if matches!(host.bot_admission().stall.get(), Some(super::Stall::Finish)) {
+            host.bot_admission().stalled.notify_one();
+            std::future::pending().await
+        }
+        if matches!(
+            host.bot_admission().stall.get(),
+            Some(super::Stall::Receipt)
+        ) {
+            return Ok(());
+        }
+        Err("Hub transfer runtime is unavailable".into())
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

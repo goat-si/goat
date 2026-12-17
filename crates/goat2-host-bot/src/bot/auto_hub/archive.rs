@@ -518,6 +518,11 @@ fn install(host: &Host, op: &str, bytes: &[u8], action: Operation) -> ResultOf<R
         }
         ledger::install(host, &manifest.ledger, &map)?;
         routines::install(host, &manifest.routines, &map, &key)?;
+        // Thread ids are scoped to the computer that made them: only a verified
+        // installation of this computer's own seal may rebind its local routines.
+        if read(&dir.join("own"), MAX_BYTES)?.as_ref() == Some(&receipt) {
+            routines::rebind_local(host, &map)?;
+        }
         registry::register_hub_profiles(host, &profiles)?;
         publish(&dir.join("active"), &receipt)?;
     } else if action == Operation::Stage {
@@ -567,6 +572,26 @@ pub async fn stage(
     bytes: &[u8],
 ) -> Result<BTreeMap<String, String>, String> {
     validate(host, operation, bytes, Operation::Stage).await
+}
+
+/// Stage this computer's own verified seal (late-solo adoption). Its activation also
+/// rebinds the local-only routines of the reinstalled chats (#6215), so the marker is
+/// durable and bound to this exact staged receipt.
+pub(super) async fn stage_own(host: &Host, operation: &str, bytes: &[u8]) -> ResultOf<Roster> {
+    let roster = stage(host, operation, bytes).await?;
+    let (host, op) = (host.clone(), operation.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let _guard = INSTALL.lock().map_err(|_| "Hub install interrupted")?;
+        let dir = operation_dir(&host, &op, false)?;
+        let ready = read(&dir.join("ready"), MAX_BYTES)?.ok_or("missing Hub receipt")?;
+        if read(&dir.join("own"), MAX_BYTES)?.as_ref() != Some(&ready) {
+            publish(&dir.join("own"), &ready)?;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|_| "Hub staging interrupted")??;
+    Ok(roster)
 }
 
 /// The durable replica already lives in the bounded transfer store. Only an actual

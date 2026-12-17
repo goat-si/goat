@@ -199,6 +199,47 @@ describe("createCoalescedCursorKvStore", () => {
     expect(memory.getStringSync("k1")).toBe("v2");
     expect(cursors.getStringSync("k1")).toBe("v2");
   });
+
+  it("routes createCoalescedHotShellKvStore.flushBatchSync through the coalesced dirty map so reads stay consistent", async () => {
+    const { createCoalescedHotShellKvStore } = await import("./cursor-persistence");
+    const memory = createMemoryKvBackend();
+    const cursors = createCoalescedCursorKvStore(memory, { debounceMs: 500 });
+    const wrapped = createCoalescedHotShellKvStore(cursors, memory);
+
+    wrapped.setStringSync("k1", "stale-dirty");
+    wrapped.flushBatchSync?.([["k1", "fresh-batch"], ["k2", "v2"]]);
+    expect(wrapped.getStringSync("k1")).toBe("fresh-batch");
+    expect(wrapped.getStringSync("k2")).toBe("v2");
+    expect(memory.getStringSync("k1")).toBe("fresh-batch");
+    expect(cursors.pendingCount()).toBe(0);
+  });
+
+  it("clears inFlight visibility on clearPending so clearAllSync never serves stale in-flight values", async () => {
+    const memory = createMemoryKvBackend();
+    let releaseAsync: (() => void) | null = null;
+    const store: HotShellKvStore = {
+      getStringSync: memory.getStringSync,
+      setStringSync: memory.setStringSync,
+      deleteKeySync: memory.deleteKeySync,
+      clearAllSync: memory.clearAllSync,
+      flushBatchAsync: async () => {
+        await new Promise<void>((resolve) => {
+          releaseAsync = resolve;
+        });
+        throw new Error("aborted after clear");
+      },
+    };
+    const cursors = createCoalescedCursorKvStore(store, { debounceMs: 500 });
+    cursors.setString("k1", "v1");
+    const pending = cursors.flushAsync();
+    expect(cursors.getStringSync("k1")).toBe("v1");
+    cursors.clearPending();
+    memory.clearAllSync();
+    expect(cursors.getStringSync("k1")).toBeNull();
+    if (releaseAsync !== null) (releaseAsync as () => void)();
+    await pending;
+    expect(memory.getStringSync("k1")).toBeNull();
+  });
 });
 
 it("flushes writes made by background hooks synchronously", async () => {

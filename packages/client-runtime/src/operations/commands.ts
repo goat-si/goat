@@ -7,6 +7,8 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2CheckpointUnavailableError,
   WS_METHODS,
+  type BotProfile,
+  type ChannelListBotsInput,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
@@ -161,7 +163,18 @@ export interface SetThreadInteractionModeInput extends ThreadCommandInput {
   readonly interactionMode: ProviderInteractionMode;
 }
 
-export interface StartThreadTurnInput extends ThreadCommandInput {
+/** Local to the Pen adapter. Only the verified four-field owner goes on the wire. */
+export interface BotChatFence {
+  readonly expectedPoolOwner: NonNullable<ChannelListBotsInput["expectedPoolOwner"]>;
+  readonly accepts: (bots: readonly BotProfile[]) => boolean;
+}
+
+export interface BotChatTarget {
+  /** null blocks a known bot chat whose route is no longer available. */
+  readonly botChat?: BotChatFence | null | undefined;
+}
+
+export interface StartThreadTurnInput extends ThreadCommandInput, BotChatTarget {
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -701,6 +714,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   if (requestedMode === "start") {
     return yield* dispatchMessage(input.resendAfterSocketLoss !== false, {
       type: "message.dispatch",
+      ...(input.botChat !== undefined ? { botChat: input.botChat } : {}),
       commandId,
       createdBy: "user",
       creationSource: input.creationSource ?? "web",
@@ -774,6 +788,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     (serverResolvesCommandContext || projection?.messages.length === 0);
   return yield* dispatchMessage(input.resendAfterSocketLoss !== false, {
     type: "message.dispatch",
+    ...(input.botChat !== undefined ? { botChat: input.botChat } : {}),
     commandId,
     createdBy: "user",
     creationSource: input.creationSource ?? "web",

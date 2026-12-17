@@ -244,7 +244,7 @@ surface?: PreviewFrameSurface,
 /**
  * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
  */
-tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
 /**
  * Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only
  * when `host_status.remoteUsageLedger` is true. Not combined with `fleet`.
@@ -1586,4 +1586,18 @@ expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clie
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */
-epoch?: BoardEpoch, v2?: boolean, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction, };
+epoch?: BoardEpoch, v2?: boolean,
+/**
+ * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
+ * this host forwards the watch there. Omitted for this host's own boards.
+ */
+machine?: MachineRef, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId,
+/**
+ * The machine the board was watched on (the subscribe's `machine`); omitted for this host.
+ */
+machine?: MachineRef, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction,
+/**
+ * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
+ * this host forwards the action there. Omitted for this host's own boards.
+ */
+machine?: MachineRef, };

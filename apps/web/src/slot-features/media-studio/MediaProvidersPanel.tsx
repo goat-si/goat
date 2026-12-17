@@ -2,7 +2,7 @@
 // save or remove BYOK API keys directly into the host secrets vault (never localStorage, never
 // echoing stored plaintext). Monochrome neutral controls obeying DESIGN.md.
 import { useState } from "react";
-import type { MediaProviderStatus } from "@goat2/client";
+import { mediaProviderCliAuth, type MediaProviderStatus } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
@@ -56,7 +56,14 @@ export function MediaProvidersPanel({
       if (p.detected) return t("mediaGen.providers.keyFromEnv");
       return t("mediaGen.providers.keyNotSet");
     }
-    return p.detected ? t("mediaGen.providers.signedIn") : t("mediaGen.providers.notSignedIn");
+    switch (mediaProviderCliAuth(p)) {
+      case "not_installed":
+        return t("mediaGen.providers.notInstalled");
+      case "not_signed_in":
+        return t("mediaGen.providers.notSignedIn");
+      case "signed_in":
+        return t("mediaGen.providers.signedIn");
+    }
   }
 
   function renderRow(p: MediaProviderStatus) {

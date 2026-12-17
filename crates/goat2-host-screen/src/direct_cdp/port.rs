@@ -603,6 +603,11 @@ impl DirectCdpTabPort {
             if external_tab_id.is_some() && !agent_owned {
                 return refused("user_owned_tab");
             }
+            // A person's live-view close whose caller lost its grant while it waited for this tab
+            // never starts; one that starts runs to its end, cleanup included.
+            if !crate::screen::admission::admitted() {
+                return refused("not_authorized");
+            }
             return match browser.close_tab_checked(tab_id, deadline).await {
                 Ok(true) => outcome::dispatched_ok(
                     request_id,

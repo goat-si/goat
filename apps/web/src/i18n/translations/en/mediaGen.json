@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "Key saved",
   "mediaGen.providers.manage": "Set up providers",
   "mediaGen.providers.noneActive": "No enabled models",
+  "mediaGen.providers.notInstalled": "Not installed",
   "mediaGen.providers.notSignedIn": "Not signed in",
   "mediaGen.providers.replaceKeyPlaceholder": "Replace saved key",
   "mediaGen.providers.routeLocalCli": "Local subscription",

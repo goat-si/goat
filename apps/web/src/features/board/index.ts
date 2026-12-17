@@ -9,7 +9,7 @@ export {
   type AttentionItem,
   type BoardView,
 } from "./boardModel.ts";
-export { runBoardAction, isBoardSource, type BoardSource } from "./boardSource.ts";
+export { boardSourceFor, runBoardAction, isBoardSource, type BoardSource } from "./boardSource.ts";
 export { type BoardSnapshot, type BoardStore, type ShownAttention } from "./boardState.ts";
 export { boardStoreOfThread, useBoard, useBoardSelector } from "./useBoard.ts";
 export { useBoardAttention, useBoardAttentionCount } from "./useBoardAttention.ts";

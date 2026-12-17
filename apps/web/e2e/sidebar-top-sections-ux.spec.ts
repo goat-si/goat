@@ -64,10 +64,43 @@ for (const scheme of ["light", "dark"] as const) {
     await input.fill("Draft the release notes");
     await input.press("Enter");
     await expect(release.locator("[data-top-member]")).toHaveCount(5);
-    await expect(release.locator("[data-top-member]").last()).toContainText("Draft the release notes");
+    // #6198: the new thread is the most recent activity, so Recent activity (the default sort) lists it first.
+    await expect(release.locator("[data-top-member]").first()).toContainText("Draft the release notes");
     await expect(page.locator('[data-top-section="ops"] [data-top-member]')).toHaveCount(2);
   });
 }
+
+// #6198: section rows follow the sidebar's thread sort. With Recent activity a thread that just got a message rises to
+// the top of its own section; Creation date orders by when each thread started. The sections keep their order and every
+// row keeps its provider icon.
+test("section rows follow the sidebar thread sort while the sections keep their order", async ({ page }) => {
+  await open(page, "light");
+  const order = () => page.locator("[data-top-section]").evaluateAll(sections => sections.map(section =>
+    section.getAttribute("data-top-section") + ":" + [...section.querySelectorAll("[data-top-member]")].map(row => row.getAttribute("data-top-member")).join(",")));
+  await expect.poll(order).toEqual(["rel:t-billing,t-auth,t-csv,t-copy", "ops:t-mem,t-cron"]);
+  await page.screenshot({ path: test.info().outputPath("section-sort-before-send.png"), clip: sidebar });
+
+  await member(page, "t-copy").click();
+  const input = page.locator('[data-chat-column] [role="textbox"][aria-label="Message"]');
+  await input.fill("Shorten the welcome step");
+  await input.press("Enter");
+  await expect.poll(order).toEqual(["rel:t-copy,t-billing,t-auth,t-csv", "ops:t-mem,t-cron"]);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(900, 800);
+  await page.screenshot({ path: test.info().outputPath("section-sort-recent-activity.png"), clip: sidebar });
+  for (const row of await page.locator("[data-top-member]").all()) {
+    await expect(row.locator('[role="img"][aria-label]')).toHaveCount(1);
+  }
+
+  await page.locator("[data-sidebar-organize-trigger]").first().click();
+  await page.locator('[data-organize-section="sort-by"]').click();
+  await page.locator('[data-organize-thread-sort="created_at"]').click();
+  await page.keyboard.press("Escape");
+  await expect.poll(order).toEqual(["rel:t-csv,t-billing,t-auth,t-copy", "ops:t-cron,t-mem"]);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(900, 800);
+  await page.screenshot({ path: test.info().outputPath("section-sort-creation-date.png"), clip: sidebar });
+});
 
 test("Rename thread works from a section row while its project row is hidden", async ({ page }) => {
   await open(page, "light");

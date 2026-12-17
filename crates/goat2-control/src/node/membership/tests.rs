@@ -151,6 +151,7 @@ async fn joint_survives_restart_and_final_lag_after_leader_loss() {
     );
     assert!(a.auto_begin_voters([2].into()).await.is_err());
     assert!(a.add_learner(4, "D").await.is_err());
+    assert!(a.remove_learner(2).await.is_err(), "joint voter");
     let ack_b = retry(async || b.auto_ack_voters("A", &pending["B"]).await).await;
     assert!(c.auto_ack_voters("A", &pending["C"]).await.is_err());
     assert!(b.auto_ack_voters("C", &pending["B"]).await.is_err());
@@ -290,6 +291,7 @@ async fn lost_begin_after_committed_intent_resumes_without_new_request() {
     assert!(a.add_learner(4, "B").await.is_err());
     assert!(a.auto_begin_voters([2].into()).await.is_err());
     interrupt_after_intent(&a, [1, 2, 3].into()).await;
+    assert!(a.remove_learner(2).await.is_err(), "pending promotion");
     assert!(a.add_learner(4, "D").await.is_err());
     assert!(a.auto_finish_voters(BTreeMap::new()).await.is_err());
     let pending = a.auto_resume_voters().await.unwrap().unwrap();
@@ -356,6 +358,10 @@ async fn prepared_replacement_keeps_former_voter_and_other_learner() {
             "{response:?}"
         );
     }
+    assert!(
+        a.remove_learner(2).await.is_err(),
+        "prepared transfer target"
+    );
     interrupt_after_intent(&a, [2].into()).await;
     let (_, response) = a
         .propose(
@@ -427,5 +433,131 @@ async fn prepared_replacement_keeps_former_voter_and_other_learner() {
     assert_eq!(view.voters, ["B"]);
     assert_eq!(view.learners, ["A", "C", "D"]);
     d.shutdown().await;
+    shutdown(&network, [a, b, c]).await;
+}
+
+#[tokio::test]
+async fn refused_join_6212_rolls_back_and_leader_keeps_committing() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = ControlDir::open(data.path()).unwrap();
+    let network = Arc::new(Network::default());
+    let a = network.start(&dir, 1).await;
+    a.initialize([(1, BasicNode::new("A"))].into())
+        .await
+        .unwrap();
+    retry(async || a.record_entry_format().await).await;
+    network
+        .revoked
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    let err = tokio::time::timeout(Duration::from_secs(40), a.add_learner(2, "B"))
+        .await
+        .expect("join exceeded deadline")
+        .unwrap_err();
+    assert!(
+        a.metrics_view().learners.is_empty(),
+        "refused learner retained: {err}"
+    );
+    assert!(err.to_string().contains("rolled back"));
+    assert_eq!(
+        a.propose(Command::SetHome {
+            machine: "A".into()
+        })
+        .await
+        .unwrap()
+        .1,
+        Response::HomeSet
+    );
+    network.disconnect(1);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn removal_6212_releases_protected_dirty_and_preserves_voter() {
+    use crate::state::{HubCommand, HubDirty};
+    let data = tempfile::tempdir().unwrap();
+    let dirs = ["A", "B", "C"].map(|name| ControlDir::open(&data.path().join(name)).unwrap());
+    let network = Arc::new(Network::default());
+    let [a, b, c] = fleet(&network, &dirs).await;
+    retry(async || b.record_entry_format().await).await;
+    assert!(a.remove_learner(1).await.is_err());
+    assert!(a.remove_learner(3).await.unwrap());
+    assert!(!a.remove_learner(3).await.unwrap());
+    for cmd in [
+        Command::SetHome {
+            machine: "A".into(),
+        },
+        Command::PoolMainClaim {
+            machine: "A".into(),
+            bot_id: "goat".into(),
+            node: 1,
+        },
+        HubCommand::Initialize {
+            owner: "A".into(),
+            node: 1,
+            roster: [("A/goat".into(), "goat".into())].into(),
+        }
+        .into(),
+    ] {
+        a.propose(cmd).await.unwrap();
+    }
+    let Response::PoolBrain {
+        lease,
+        granted: true,
+    } = a
+        .propose(Command::PoolBrainAcquire {
+            machine: "A".into(),
+            node: 1,
+            ttl_ms: 15_000,
+            wall_ms: a.now_ms(),
+            waited_ms: 0,
+        })
+        .await
+        .unwrap()
+        .1
+    else {
+        panic!("missing owner lease")
+    };
+    let dirty = HubDirty {
+        generation: 1,
+        previous_revision: 0,
+        roster_revision: 1,
+        operation: "write".into(),
+        fence: lease.fence,
+        replicas: ["B".into()].into(),
+    };
+    let reply = a
+        .propose(HubCommand::Dirty { dirty }.into())
+        .await
+        .unwrap()
+        .1;
+    assert!(matches!(reply, Response::HubApplied { .. }), "{reply:?}");
+    assert!(a.remove_learner(2).await.unwrap());
+    let hub = a.read(|s| s.hub.clone().unwrap()).await;
+    assert!(
+        hub.dirty.as_ref().unwrap().replicas.is_empty(),
+        "last replica remains protected"
+    );
+    assert_eq!(hub.revision, 2);
+    assert_eq!(hub.dirty.unwrap().operation, "write");
+    assert_eq!(a.metrics_view().voters, ["A"]);
+    assert!(a.metrics_view().learners.is_empty());
+    assert!(a.check_brain_fence("A", lease.fence, 0).await.unwrap().live);
+    shutdown(&network, [a, b, c]).await;
+}
+
+#[tokio::test]
+async fn retry_6212_retains_lagging_established_learner() {
+    let data = tempfile::tempdir().unwrap();
+    let dirs = ["A", "B", "C"].map(|name| ControlDir::open(&data.path().join(name)).unwrap());
+    let network = Arc::new(Network::default());
+    let [a, b, c] = fleet(&network, &dirs).await;
+    network.disconnect(2);
+    assert!(a.remove_learner(3).await.unwrap());
+    assert!(a.add_learner(2, "B").await.is_err());
+    assert_eq!(
+        a.metrics_view().learners,
+        ["B"],
+        "removed established learner"
+    );
     shutdown(&network, [a, b, c]).await;
 }

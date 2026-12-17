@@ -24,7 +24,7 @@ export interface BoardScope {
   readonly epoch: string;
 }
 
-/** Machine id of a board the paired host itself keeps (boards on other machines are not routed, C02 open gap 3). */
+/** Machine id of a board the paired host itself keeps; remote boards use the owning node id. */
 export const BOARD_LOCAL_MACHINE = "local";
 
 export type BoardRejectionCode =

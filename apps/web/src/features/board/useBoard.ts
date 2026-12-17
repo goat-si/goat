@@ -1,14 +1,15 @@
 // React access to a board store (Cycle 06): one useSyncExternalStore per board scope, so only the components showing
 // that board re-render on its changes (no subscription to the whole card map or other boards).
+import type { MachineRef } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { boardIdOf } from "./boardModel.ts";
 import { boardStoreFor, type BoardSnapshot, type BoardStore } from "./boardState.ts";
 import { isBoardSource } from "./boardSource.ts";
 
 /** The store of a thread's own board on this host, or null when the client cannot serve boards. */
-export function boardStoreOfThread(client: unknown, ownerThreadId: string, environmentId?: string | null): BoardStore | null {
+export function boardStoreOfThread(client: unknown, ownerThreadId: string, environmentId?: string | null, machine?: MachineRef | null): BoardStore | null {
   if (!isBoardSource(client)) return null;
-  return boardStoreFor(client, { environmentId: environmentId ?? null, machine: null, boardId: boardIdOf(ownerThreadId) });
+  return boardStoreFor(client, { environmentId: environmentId ?? null, machine: machine ?? null, boardId: boardIdOf(ownerThreadId) });
 }
 
 const NOOP_SUBSCRIBE = () => () => {};

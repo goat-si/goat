@@ -244,6 +244,15 @@ impl BoardConn {
         }
         self.v2_conn
     }
+
+    pub(super) fn count(&mut self) -> usize {
+        self.subs.retain(|_, sub| !sub.handle.is_finished());
+        self.subs.len()
+    }
+
+    pub(super) fn action_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.actions.clone().try_acquire_owned().ok()
+    }
     /// Ends the board's subscription; a subscribe it had not answered yet is answered `cancelled`.
     fn remove(&mut self, tx: &Tx, board_id: &BoardId) {
         if let Some(sub) = self.subs.remove(board_id) {
@@ -301,6 +310,7 @@ pub(super) enum Taken {
 pub(super) fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
     match frame {
         ClientFrame::SubscribeBoard {
+            machine: None,
             req_id,
             board_id,
             after_seq,
@@ -313,10 +323,17 @@ pub(super) fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             epoch,
             v2,
         }),
-        ClientFrame::UnsubscribeBoard { req_id, board_id } => {
-            Ok(Taken::Unsubscribe { req_id, board_id })
-        }
-        ClientFrame::BoardAction { req_id, action, .. } => Ok(Taken::Action { req_id, action }),
+        ClientFrame::UnsubscribeBoard {
+            req_id,
+            board_id,
+            machine: None,
+        } => Ok(Taken::Unsubscribe { req_id, board_id }),
+        ClientFrame::BoardAction {
+            req_id,
+            action,
+            machine: None,
+            ..
+        } => Ok(Taken::Action { req_id, action }),
         other => Err(other),
     }
 }
@@ -328,6 +345,7 @@ pub(super) fn serve(
     tx: &Tx,
     conn: &mut BoardConn,
     taken: Taken,
+    remote_watches: usize,
 ) {
     let Some(hub) = hub.cloned() else {
         let req_id = match taken {
@@ -356,8 +374,7 @@ pub(super) fn serve(
             v2,
         } => {
             conn.remove(tx, &board_id);
-            conn.subs.retain(|_, sub| !sub.handle.is_finished());
-            if conn.subs.len() >= BOARD_WS_MAX_SUBSCRIPTIONS {
+            if conn.count() + remote_watches >= BOARD_WS_MAX_SUBSCRIPTIONS {
                 let error = BoardServiceError::new(
                     BoardErrorCode::RateLimited,
                     format!(
@@ -411,7 +428,7 @@ pub(super) fn serve(
                 conn.v2_conn = true;
             }
             let v2 = conn.v2_for(&action);
-            let Ok(slot) = conn.actions.clone().try_acquire_owned() else {
+            let Some(slot) = conn.action_slot() else {
                 let error = BoardServiceError::new(
                     BoardErrorCode::Busy,
                     format!(
@@ -515,6 +532,7 @@ fn update(tx: &Tx, board_id: &BoardId, update: BoardUpdate) {
     send(
         tx,
         HostFrame::BoardUpdate {
+            machine: None,
             board_id: board_id.clone(),
             update,
         },

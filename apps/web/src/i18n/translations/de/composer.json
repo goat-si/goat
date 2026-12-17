@@ -98,6 +98,7 @@
   "composer.holdOther": "Warten auf einen anderen Codex-Turn",
   "composer.holdOtherNamed": "Codex arbeitet an Turn {turn}, der nicht von einer Nachricht hier gestartet wurde, etwa einer Zielfortsetzung. Diese Nachricht startet danach.",
   "composer.holdOtherUnnamed": "Codex arbeitet an einem Turn, der nicht von einer Nachricht hier gestartet wurde, etwa einer Zielfortsetzung. Diese Nachricht startet danach.",
+  "composer.hubBotUnavailable": "Der Hub oder seine Bot-Liste hat sich geändert oder ist nicht verfügbar. Öffne den Chat erneut, bevor du sendest.",
   "composer.inline": "Im Einklang",
   "composer.insertSkill": "Skill einfügen",
   "composer.localMachine": "Lokaler Rechner",

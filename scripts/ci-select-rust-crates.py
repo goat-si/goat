@@ -58,10 +58,34 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("packages/contracts-rs/", ("goat2-contracts",)),
     ("packages/secret-redaction/", ("goat2-secret-redaction",)),
     ("apps/server/", ("goat2-host-device",)),
+    # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
+    # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them.
+    *(
+        (prefix, ("goat2-host-mesh", "goat2-host", "goat2-mesh", "goat2-mobile-transport", "goat2-client-ffi"))
+        for prefix in (
+            "pen/internal/session/",
+            "pen/internal/relay/",
+            "pen/internal/relayserver/",
+            "pen/internal/wire/",
+            "pen/internal/stream/",
+            "pen/internal/daemon/",
+            "pen/internal/cli/",
+            "pen/mobile/",
+            "pen/conformance-vectors/",
+            "pen/protocol/",
+        )
+    ),
     ("pen/", ("goat2-host-mesh", "goat2-host", "goat2-mesh")),
     ("scripts/fetch-cua-driver.sh", ("goat2-host-cua",)),
     ("scripts/install-goat2-server.sh", ("goat2-host-service",)),
     ("scripts/install-goat2-server.ps1", ("goat2-host-service",)),
+)
+
+# PR test companions: a PR that touches the key crate also runs the tests of these crates, which PR shards would
+# otherwise skip (they test touched crates only, without reverse dependencies). The phone transport's real-server
+# harness lives in goat2-client-ffi.
+PR_TEST_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("goat2-mobile-transport", ("goat2-client-ffi",)),
 )
 
 # Implicit cross-crate edges not declared in Cargo.toml (verified `include_str!`
@@ -397,6 +421,9 @@ def plan_pr_rust_tests(
 ) -> dict[str, list[str]]:
     """Cargo commands per PR test shard, for the touched crates only (no reverse dependencies)."""
     touched = select_from_changed_paths(paths, crate_dirs, rdeps, force_workspace=False, include_rdeps=False)["touched"]
+    for key, companions in PR_TEST_COMPANIONS:
+        if key in touched:
+            touched = sorted(set(touched) | {c for c in companions if c in crate_dirs})
     buckets: dict[str, list[str]] = {}
     host_lib = False
     host_tests: set[str] = set()

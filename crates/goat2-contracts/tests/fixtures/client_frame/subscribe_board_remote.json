@@ -1,0 +1,8 @@
+{
+  "type": "subscribe_board",
+  "reqId": "r-board-remote-1",
+  "boardId": "brd_thr_owner_1",
+  "afterSeq": 12,
+  "epoch": "7f0c2a8e-1c1e-4b7a-9a52-0d6c2b1f9e10",
+  "machine": {"nodeId":"7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13","name":"Mac Studio"}
+}

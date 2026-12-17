@@ -4,12 +4,14 @@
 // has none ("chip").
 import "../i18n/groups/board.ts";
 import "./board.css";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { boardStoreOfThread, useBoardAttentionCount, type BoardStore } from "../features/board/index.ts";
 
 export interface BoardTabCountProps {
   readonly client: unknown;
   readonly threadId: string;
+  readonly machine?: MachineRef | null | undefined;
   /** The element id the Board tab or the panel toggle names in aria-describedby ("tab", "toggle"). */
   readonly id?: string | undefined;
   readonly placement: "tab" | "toggle" | "chip";
@@ -39,7 +41,7 @@ function Count({ store, id, placement, onOpen }: Omit<BoardTabCountProps, "clien
   );
 }
 
-export function BoardTabCount({ client, threadId, ...rest }: BoardTabCountProps) {
-  const store = boardStoreOfThread(client, threadId);
+export function BoardTabCount({ client, threadId, machine, ...rest }: BoardTabCountProps) {
+  const store = boardStoreOfThread(client, threadId, null, machine);
   return store ? <Count store={store} {...rest} /> : null;
 }

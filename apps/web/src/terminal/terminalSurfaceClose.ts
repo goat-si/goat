@@ -8,6 +8,9 @@
 // since v1 shows that failure nowhere, the terminal comes back in an open terminal tab whose place shows the error.
 // Other surface kinds keep P3-W's store closes (V1ThreadRightPanel.tsx). When side chat tabs are among a multi-tab close
 // they leave through their archive path and the rest close here with closeListed. Listed in docs/PROVENANCE.md (P3-T panel move).
+// onClosed hears the tabs that actually left the panel this way (after the store close), so a Browser tab whose page
+// lives in a host's browser is closed there too (browser/hostBrowserTabClose.ts). A cancelled terminal close and a store
+// close that changed nothing (its anchor tab already gone) report nothing.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
 import { focusPanelTerminalAfterClose } from "../lib/terminalFocus";
@@ -46,17 +49,30 @@ function finishClose(ref: ScopedThreadRef, registry: ThreadTerminals, toClose: r
  * The right panel's four close actions over the store's own closes. registry null (no workspace folder, so no host
  * terminals: v1 without terminal access) or no terminal tab among the closed ones: the store close alone.
  */
-export function terminalSurfaceCloses(ref: ScopedThreadRef, registry: ThreadTerminals | null) {
+export function terminalSurfaceCloses(
+  ref: ScopedThreadRef,
+  registry: ThreadTerminals | null,
+  onClosed: (closed: readonly RightPanelSurface[]) => void = () => undefined,
+) {
   const store = useRightPanelStore.getState;
   const surfaces = () => selectThreadRightPanelState(store().byThreadKey, ref).surfaces;
+  // The store close, reporting those of toClose it really removed.
+  const reporting = (toClose: readonly RightPanelSurface[], closeInStore: () => void) => () => {
+    const before = new Set(surfaces().map((surface) => surface.id));
+    closeInStore();
+    const after = new Set(surfaces().map((surface) => surface.id));
+    const removed = toClose.filter((surface) => before.has(surface.id) && !after.has(surface.id));
+    if (removed.length > 0) onClosed(removed);
+  };
   const closeMany = (toClose: readonly RightPanelSurface[], closeInStore: () => void) => {
-    if (registry === null || !toClose.some((surface) => surface.kind === "terminal")) closeInStore();
-    else finishClose(ref, registry, toClose, closeInStore);
+    const close = reporting(toClose, closeInStore);
+    if (registry === null || !toClose.some((surface) => surface.kind === "terminal")) close();
+    else finishClose(ref, registry, toClose, close);
   };
   return {
     /** One tab. A terminal tab asks first; cancel keeps the tab and its terminals. */
     closeSurface(surface: RightPanelSurface): void {
-      const closeInStore = () => store().closeSurface(ref, surface.id);
+      const closeInStore = reporting([surface], () => store().closeSurface(ref, surface.id));
       if (registry === null || surface.kind !== "terminal") {
         closeInStore();
         return;

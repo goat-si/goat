@@ -163,9 +163,35 @@ const recordQueuedAttachmentUpload = Effect.fn("ComposerAttachments.recordQueued
   );
 });
 
+const EMPTY_COMPOSER_ATTACHMENT_UPLOAD_REQUESTS: ReadonlyArray<ComposerAttachmentUploadRequest> =
+  Object.freeze([]);
+
+function hasAnyPendingAttachment(
+  drafts: Readonly<Record<string, { readonly attachments: ReadonlyArray<unknown> }>>,
+  queuedMessagesByThreadKey: Readonly<
+    Record<string, ReadonlyArray<{ readonly attachments: ReadonlyArray<unknown> }>>
+  >,
+): boolean {
+  for (const draft of Object.values(drafts)) {
+    if (draft.attachments.length > 0) return true;
+  }
+  for (const queued of Object.values(queuedMessagesByThreadKey)) {
+    for (const message of queued) {
+      if (message.attachments.length > 0) return true;
+    }
+  }
+  return false;
+}
+
 // Each connected environment's session is read here so a granted or revoked
-// operate scope re-syncs the queue.
+// operate scope re-syncs the queue. Short-circuit before fanning in across N
+// environments when no draft or queued message carries an attachment.
 const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
+  const drafts = get(composerDraftUploadSourcesAtom);
+  const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  if (!hasAnyPendingAttachment(drafts, queuedMessagesByThreadKey)) {
+    return EMPTY_COMPOSER_ATTACHMENT_UPLOAD_REQUESTS;
+  }
   const environments = get(workspaceConnections.environmentsAtom);
   const connected = environments.filter(
     (environment) => environment.connectionState === "connected",
@@ -182,8 +208,8 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
     }
   }
   return composerAttachmentUploadRequests({
-    drafts: get(composerDraftUploadSourcesAtom),
-    queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    drafts,
+    queuedMessagesByThreadKey,
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
     knownEnvironmentIds: environments.map((environment) => environment.environmentId),
     connectedEnvironmentIds: new Set(connected.map((environment) => environment.environmentId)),

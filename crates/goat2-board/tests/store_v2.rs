@@ -695,7 +695,7 @@ fn owner_done_never_silences_emergency_or_ask_targets() {
     // so a crossed synchronous wait from worker2 back to owner is still refused.
     let _ = mw;
     let mut owner_ask_in = f.input(BoardEventKind::Ask, "owner-ask", "status?");
-    owner_ask_in.to = vec![mw2.member_id.into()];
+    owner_ask_in.to = vec![mw2.member_id];
     let owner_ask = f.post_input(&owner, owner_ask_in).unwrap().result.event;
     let mut ow = wait(&f);
     ow.after_seq = owner_ask.seq;

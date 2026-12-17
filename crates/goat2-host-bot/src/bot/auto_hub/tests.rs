@@ -299,6 +299,37 @@ pub(crate) async fn clean(owner: &Host) -> goat2_control::state::HubReceipt {
     .unwrap_or_else(|_| panic!("compatible learner did not certify the snapshot: {last_error:?}"))
 }
 
+/// Each routine's next run in the owner's next verified copy, read back from the receiver
+/// (#6215).
+pub(crate) async fn copied_routines(
+    owner: &Host,
+    receiver: &Host,
+) -> BTreeMap<String, Option<i64>> {
+    let receipt = clean(owner).await;
+    let body = transfer::replica_bytes(receiver, &receipt).await;
+    let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    manifest["routines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|routine| {
+            (
+                routine["id"].as_str().unwrap().to_owned(),
+                routine["next"].as_i64(),
+            )
+        })
+        .collect()
+}
+
+/// Stop or resume the receiver's acceptance of Hub copies.
+pub(crate) fn refuse_copies(receiver: &Host, refuse: bool) {
+    receiver
+        .bot_services()
+        .auto_hub
+        .refuse_copies
+        .store(refuse, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) async fn legacy_learner(
     hosts: &BTreeMap<String, Host>,
     send: impl AsyncFn(&'static str),
@@ -745,7 +776,7 @@ pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
     let mut count = 0;
     owner
         .bot_runtime()
-        .claim_bot_timers(owner, &mut || count += 1)
+        .claim_bot_timers(owner, &mut || count += 1, &mut |_: &str| ())
         .await
         .unwrap();
     assert_eq!(count, 1);
@@ -766,4 +797,333 @@ pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
         "timer returned at {applied} before fence check {confirmed}"
     );
     assert!(state(owner).await.unwrap().clean.is_some());
+}
+
+async fn assert_solo_progress(owner: &Host) {
+    let before = state(owner).await.unwrap();
+    let writer = transfer::begin(owner).await.unwrap();
+    let mut claims = 0;
+    for _ in 0..2 {
+        transfer::claim_timers(owner, &mut || claims += 1, &mut |reason| {
+            panic!("solo timer claim released: {reason}")
+        })
+        .await
+        .unwrap();
+        transfer::tick(owner).await.unwrap();
+    }
+    drop(writer);
+    assert_eq!(claims, 2);
+    let after = state(owner).await.unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.dirty, before.dirty);
+}
+
+pub(crate) async fn ineligible_learner(hosts: &BTreeMap<String, Host>) {
+    use crate::bot::pool::{NodeRecord, PoolRecord as _};
+    let (_locks, _) = join_learners(hosts).await;
+    let owner = &hosts["first"];
+    // The learner advertises its format asynchronously at startup. Use
+    // the persistent worker flag so its ineligibility cannot race that task.
+    NodeRecord(node(owner).unwrap())
+        .declare_worker("second")
+        .await
+        .unwrap();
+    assert!(
+        node(owner)
+            .unwrap()
+            .read(|s| s.pool_is_worker("second"))
+            .await
+    );
+    assert_eq!(node(owner).unwrap().metrics_view().learners, ["second"]);
+    assert_solo_progress(owner).await;
+}
+
+pub(crate) async fn prune_forgotten(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
+    assert_eq!(clean(owner).await.replica, "second");
+    assert_eq!(n.metrics_view().learners, ["second"]);
+    let cp = owner.control_plane();
+    let mut history = PruneHistory::new();
+    prune_learners(&cp, &mut history, |_| Some(true)).await;
+    assert_eq!(n.metrics_view().learners, ["second"]);
+    // Even an absent binding cannot evict a learner that has matched.
+    tokio::time::pause();
+    prune_learners(&cp, &mut history, |_| Some(false)).await;
+    tokio::time::advance(LEARNER_GRACE).await;
+    prune_learners(&cp, &mut history, |_| Some(false)).await;
+    tokio::time::resume();
+    assert_eq!(n.metrics_view().learners, ["second"]);
+    let changes = cp.watch_membership();
+    cp.remove_learner("second").await.unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert!(n.metrics_view().learners.is_empty());
+    let hub = state(owner).await.unwrap();
+    assert!(hub.clean.is_none() && hub.dirty.is_none());
+    assert_solo_progress(owner).await;
+}
+
+pub(crate) async fn offline_timers(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    let before = clean(owner).await;
+    let cp = owner.control_plane();
+    cp.detach_transport();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while transfer::online(owner).await.contains("second") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let writer = transfer::begin(owner).await.unwrap();
+    let mut claims = 0;
+    transfer::claim_timers(owner, &mut || claims += 1, &mut |reason| {
+        panic!("unprotected timer claim released: {reason}")
+    })
+    .await
+    .unwrap();
+    assert_eq!(claims, 1);
+    assert!(
+        state(owner)
+            .await
+            .unwrap()
+            .dirty
+            .unwrap()
+            .replicas
+            .is_empty()
+    );
+    assert!(connectors::test_confirmation(owner).is_err());
+    drop(writer);
+    cp.attach_transport(
+        Arc::new(Route {
+            sender: "first".into(),
+            remotes: vec![Arc::downgrade(&hosts["second"].control_plane())],
+        }),
+        None,
+    );
+    let after = clean(owner).await;
+    assert_eq!(after.replica, "second");
+    assert!(after.revision > before.revision);
+}
+
+pub(crate) async fn remove_last(hosts: &BTreeMap<String, Host>, dirty: bool) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    let _ = clean(owner).await;
+    if dirty {
+        drop(transfer::begin(owner).await.unwrap());
+        assert!(
+            !state(owner)
+                .await
+                .unwrap()
+                .dirty
+                .unwrap()
+                .replicas
+                .is_empty()
+        );
+    }
+    owner
+        .control_plane()
+        .remove_learner("second")
+        .await
+        .unwrap();
+    let hub = state(owner).await.unwrap();
+    assert!(hub.clean.is_none());
+    assert_eq!(
+        hub.dirty.is_some(),
+        dirty,
+        "clean removal created dirty revision"
+    );
+    if dirty {
+        assert!(hub.dirty.unwrap().replicas.is_empty());
+    }
+}
+
+pub(crate) async fn solo_ack(owner: &Host) {
+    connectors::test_confirmation(owner).expect("solo channel acknowledgment");
+    transfer::flush(owner).await.expect("explicit solo flush");
+}
+
+async fn stranded(owner: &Host, formatted: bool) -> Assignment {
+    let n = node(owner).unwrap();
+    let assignment = Assignment {
+        mesh: "fixture".into(),
+        founder: "first".into(),
+        origin: "first".into(),
+        cluster: n.lineage().id.clone(),
+        operation: uuid::Uuid::new_v4().to_string(),
+    };
+    let id = ControlPlaneHandle::auto_node_id(&n.lineage().id, "lost");
+    propose(
+        &n,
+        HubCommand::Assign {
+            generation: 1,
+            digest: assignment.digest().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    propose(
+        &n,
+        HubCommand::Reserve {
+            generation: 1,
+            machine: "lost".into(),
+            candidate: id,
+        },
+    )
+    .await
+    .unwrap();
+    // Crash after commit, before the handle can finish its join task.
+    let wait = n.raft().wait(Some(Duration::from_secs(5)));
+    tokio::select! {
+        result = n.add_learner(id, "lost") => panic!("unexpected result {result:?}"),
+        result = wait.metrics(
+            |m| m.committed_membership_config.membership().get_node(&id).is_some(),
+            "admission",
+        ) => { result.unwrap(); }
+    }
+    if formatted {
+        n.propose(goat2_control::state::Command::DesiredSet {
+            key: goat2_control::state::entry_format_key(id),
+            spec_json: "4".into(),
+            expected: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(n.read(|s| s.entry_format_of(id)).await, 4);
+    }
+    assignment
+}
+
+pub(crate) async fn check_prune(
+    owner: &Host,
+    binding: Option<bool>,
+    formatted: bool,
+    delayed: bool,
+) {
+    let _lock = owner.bot_services().auto_hub.transitions.lock().await;
+    stranded(owner, formatted).await;
+    let n = node(owner).unwrap();
+    let cp = owner.control_plane();
+    let mut history = PruneHistory::new();
+    tokio::time::pause();
+    prune_learners(&cp, &mut history, |_| binding).await;
+    assert_eq!(n.metrics_view().learners, ["lost"], "evicted without grace");
+    tokio::time::advance(LEARNER_GRACE - Duration::from_secs(1)).await;
+    if delayed {
+        // Simulate evidence from an earlier term. The current leader must
+        // restart its timer even if it observes the same missing binding.
+        history = history
+            .into_iter()
+            .map(|(mut key, time)| {
+                key.term -= 1;
+                (key, time)
+            })
+            .collect();
+        prune_learners(&cp, &mut history, |_| binding).await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        prune_learners(&cp, &mut history, |_| binding).await;
+        assert_eq!(n.metrics_view().learners, ["lost"]);
+        prune_learners(&cp, &mut history, |_| Some(true)).await;
+        tokio::time::advance(LEARNER_GRACE).await;
+    }
+    tokio::time::advance(Duration::from_secs(2)).await;
+    prune_learners(&cp, &mut history, |_| {
+        if delayed { Some(true) } else { binding }
+    })
+    .await;
+    tokio::time::resume();
+    if delayed || binding.is_none() {
+        assert_eq!(n.metrics_view().learners, ["lost"]);
+    } else {
+        assert!(
+            n.metrics_view().learners.is_empty(),
+            "stranded learner survived grace"
+        );
+    }
+}
+
+pub(crate) async fn rejoin_after_prune(hosts: &BTreeMap<String, Host>) {
+    let owner = &hosts["first"];
+    let lost = &hosts["lost"];
+    let leader_guard = owner.bot_services().auto_hub.transitions.lock().await;
+    let _joining = lost.bot_services().auto_hub.transitions.lock().await;
+    let record = stranded(owner, false).await;
+    let leader = node(owner).unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&record.cluster, "lost");
+    for (name, h) in hosts {
+        std::fs::write(
+            h.options()
+                .data_dir
+                .join(goat2_host_core::bot::runtime::ASSIGNMENT),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        h.control_plane().attach_transport(
+            Arc::new(Route {
+                sender: name.clone(),
+                remotes: hosts
+                    .values()
+                    .map(|other| Arc::downgrade(&other.control_plane()))
+                    .collect(),
+            }),
+            None,
+        );
+    }
+    let mut history = PruneHistory::new();
+    tokio::time::pause();
+    prune_learners(&owner.control_plane(), &mut history, |_| Some(true)).await;
+    tokio::time::advance(LEARNER_GRACE).await;
+    prune_learners(&owner.control_plane(), &mut history, |_| Some(true)).await;
+    tokio::time::resume();
+    assert!(leader.metrics_view().learners.is_empty());
+    lost.control_plane()
+        .adopt_learner(
+            &record.cluster,
+            id,
+            ClusterPeerConfig::new(leader.id(), "first").with_pen_node_id("first"),
+        )
+        .await
+        .unwrap();
+    assert!(member(&node(lost).unwrap(), "lost", &record.cluster).is_err());
+    let peers = Arc::new(hosts.clone());
+    let mesh = TestMesh {
+        me: "lost".into(),
+        peers: Arc::downgrade(&peers),
+    }
+    .mesh()
+    .unwrap();
+    drop(leader_guard);
+    formation::sync(lost, &mesh).await.unwrap();
+    assert_eq!(leader.metrics_view().learners, ["lost"]);
+    assert!(member(&node(lost).unwrap(), "lost", &record.cluster).is_ok());
+}
+
+pub(crate) async fn rebind_during_prune(owner: &Host) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = owner.bot_services().auto_hub.transitions.lock().await;
+    stranded(owner, true).await;
+    let cp = owner.control_plane();
+    let mut history = PruneHistory::new();
+    tokio::time::pause();
+    prune_learners(&cp, &mut history, |_| Some(false)).await;
+    tokio::time::advance(LEARNER_GRACE).await;
+    // Unbound at observation and immediately before the call. A new
+    // binding is visible when the removal acquires the membership gate.
+    let observations = AtomicUsize::new(0);
+    prune_learners(&cp, &mut history, |_| {
+        Some(observations.fetch_add(1, Ordering::SeqCst) >= 2)
+    })
+    .await;
+    tokio::time::resume();
+    assert_eq!(
+        node(owner).unwrap().metrics_view().learners,
+        ["lost"],
+        "evicted after rebind"
+    );
 }

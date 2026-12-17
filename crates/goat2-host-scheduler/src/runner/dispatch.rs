@@ -29,9 +29,16 @@ impl Runner {
         host: &Host,
         now: i64,
     ) -> Result<Vec<TaskRecord>, ScheduleError> {
-        self.claim_due_with(host, now, async |claim: &mut (dyn FnMut() + Send + '_)| {
-            host.bot_runtime().claim_bot_timers(host, claim).await
-        })
+        self.claim_due_with(
+            host,
+            now,
+            async |claim: &mut (dyn FnMut() + Send + '_),
+                   release: &mut (dyn FnMut(&str) + Send + '_)| {
+                host.bot_runtime()
+                    .claim_bot_timers(host, claim, release)
+                    .await
+            },
+        )
         .await
     }
 
@@ -39,7 +46,10 @@ impl Runner {
         &self,
         host: &Host,
         now: i64,
-        claim_bot_timers: impl AsyncFnOnce(&mut (dyn FnMut() + Send + '_)) -> Result<(), String>,
+        claim_bot_timers: impl AsyncFnOnce(
+            &mut (dyn FnMut() + Send + '_),
+            &mut (dyn FnMut(&str) + Send + '_),
+        ) -> Result<(), String>,
     ) -> Result<Vec<TaskRecord>, ScheduleError> {
         let pending = std::cell::RefCell::new(std::collections::BTreeMap::new());
         let mut claimed = self
@@ -68,22 +78,58 @@ impl Runner {
         }
         // Only the runtime knows when it can seal a timer claim. Until it calls
         // us the occurrence must remain due, even if another writer is active.
-        let mut bots = None;
+        let bots = std::sync::Mutex::new(None);
         let mut claim = || {
-            bots = Some(
-                self.store()
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .claim_due_tasks_if(now, |task| {
-                        allowed.get(&task.id).is_some_and(|id| {
-                            task.bound_thread_id.as_deref() == Some(id.as_str())
-                                && !host.bot_runtime().bot_writes_frozen(host)
-                                && crate::bot::output_still_valid(host, id).is_ok()
-                        })
-                    }),
-            );
+            let due = std::cell::RefCell::new(std::collections::BTreeMap::new());
+            let tasks = self
+                .store()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .claim_due_tasks_if(now, |task| {
+                    let allow = allowed.get(&task.id).is_some_and(|id| {
+                        task.bound_thread_id.as_deref() == Some(id.as_str())
+                            && !host.bot_runtime().bot_writes_frozen(host)
+                            && crate::bot::output_still_valid(host, id).is_ok()
+                    });
+                    if allow && let Some(at) = task.next_run_at_ms {
+                        due.borrow_mut().insert(task.id.clone(), at);
+                    }
+                    allow
+                });
+            *bots.lock().unwrap_or_else(|p| p.into_inner()) = Some((tasks, due.into_inner()));
         };
-        let sealed = claim_bot_timers(&mut claim).await;
+        // A claim the Hub could not seal fired nothing. Make it due again and say why, so
+        // the occurrence is retried and the failure shows on the routine (#6215).
+        let mut release = |error: &str| {
+            let claimed = bots.lock().unwrap_or_else(|p| p.into_inner());
+            let Some((Ok(tasks), due)) = claimed.as_ref() else {
+                return;
+            };
+            let claims: Vec<_> = tasks
+                .iter()
+                .filter_map(|t| Some((t.id.clone(), *due.get(&t.id)?, t.next_run_at_ms)))
+                .collect();
+            if claims.is_empty() {
+                return;
+            }
+            let message = format!("The Hub could not confirm this run, so it stays due: {error}");
+            match self
+                .store()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .release_claimed_tasks(&claims, &message, now)
+            {
+                Ok(released) => tracing::warn!(released, %error, "Hub timer claim released"),
+                Err(err) => {
+                    tracing::error!(%err, %error, "cannot release an unsealed Hub timer claim")
+                }
+            }
+        };
+        let sealed = claim_bot_timers(&mut claim, &mut release).await;
+        let bots = bots
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner())
+            .map(|(tasks, _)| tasks);
         if let Err(err) = &sealed {
             let phase = if bots.is_some() { "seal" } else { "admission" };
             tracing::warn!(phase, %err, "Hub timer claim failed");

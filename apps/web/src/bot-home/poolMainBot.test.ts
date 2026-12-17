@@ -8,7 +8,7 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import {
   POOL_MAIN_REFRESH_MS, POOL_MAIN_RETRY_MS, botCanSend, botSendTarget, createPoolMainReader,
-  outboxBelongsToBot, poolDraftKey, poolMainReaderFor, poolMainRows, type PoolMain,
+  outboxBelongsToBot, poolDraftKey, poolMainReaderFor, poolMainRows, threadSendTarget, type PoolMain,
 } from "./poolMainBot.ts";
 
 const HOME = { nodeId: "m-home", name: "Home Mac" };
@@ -478,4 +478,50 @@ it("rereads a local Hub on a profile-only edit and coalesces edits during a read
 
 it("retains the avatar machine on a remote roster row with no session card", () => {
   expect(poolMainRows({}, HOME_MAIN)[0]).toMatchObject({ avatarMachineId: HOME.nodeId, card: null });
+});
+
+it("#6208: a thread view's send target carries the Hub fence only for a conversation the verified roster holds", async () => {
+  const card = remoteCard("thr-home-main", HOME);
+  const { transport, client } = connectedClient(card);
+  const reader = poolMainReaderFor(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    // While the roster is read, the bot id rides along so the client's Hub gate decides.
+    expect(threadSendTarget(client, card)).toEqual({ threadId: card.id, machine: HOME, botId: "goat" });
+    const withTab = profile({ chatTabs: [{ threadId: "tab-open" }, { threadId: "tab-closed", closedAt: "2026-12-16T00:00:00Z" }] });
+    emitStatus(transport, { remoteBots: true, poolMain: { nodeId: HOME.nodeId, botId: "goat" }, poolOwner: owner(HOME.nodeId, "2") });
+    answer(transport, 0, { ok: true, bots: [withTab, ops] });
+    await settle();
+    const fence = { clusterId: "cluster", nodeId: HOME.nodeId, generation: "2", rosterRevision: "1" };
+    const at = (id: string, patch: Partial<ThreadCard> = {}) => remoteCard(id, HOME, patch);
+    expect(threadSendTarget(client, card)).toEqual({ threadId: card.id, machine: HOME, botId: "goat", expectedPoolOwner: fence });
+    // Chat tabs, open or closed, are the bot's chats as the host counts them (BotProfile::owns_chat).
+    expect(threadSendTarget(client, at("tab-open"))?.expectedPoolOwner).toEqual(fence);
+    expect(threadSendTarget(client, at("tab-closed"))?.expectedPoolOwner).toEqual(fence);
+    expect(threadSendTarget(client, at("ops-chat", { botId: "ops" }))).toEqual({ threadId: "ops-chat", machine: HOME, botId: "ops", expectedPoolOwner: fence });
+    // Another machine's copy, a session the bot does not own, or a bot outside the roster: nothing goes out.
+    expect(threadSendTarget(client, remoteCard("thr-home-main", OTHER))).toBeNull();
+    expect(threadSendTarget(client, at("someone-else"))).toBeNull();
+    expect(threadSendTarget(client, at("private-chat", { botId: "private" }))).toBeNull();
+    // Ordinary threads never take a fence.
+    const worker = at("w-1", { kind: "worker", botId: "goat" });
+    expect(threadSendTarget(client, worker)).toEqual({ threadId: "w-1", machine: HOME });
+  } finally { stop(); client.close(); }
+});
+
+it("#6208: without a Hub, or on a Pool route with no owner, a bot conversation's target is unchanged", async () => {
+  const card = remoteCard("thr-home-main", HOME);
+  const { transport, client } = connectedClient(card);
+  const reader = poolMainReaderFor(client);
+  const stop = reader.subscribe(() => {});
+  try {
+    emitStatus(transport, {});
+    expect(reader.snapshot()).toBeNull();
+    expect(threadSendTarget(client, card)).toEqual({ threadId: card.id, machine: HOME });
+    emitStatus(transport, { remoteBots: true, poolMain: { nodeId: HOME.nodeId, botId: "goat" } });
+    answer(transport, 0, { ok: true, bots: [profile()] });
+    await settle();
+    expect(reader.get()?.fence).toBeUndefined();
+    expect(threadSendTarget(client, card)).toEqual({ threadId: card.id, machine: HOME });
+  } finally { stop(); client.close(); }
 });

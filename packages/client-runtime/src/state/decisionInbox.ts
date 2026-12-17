@@ -387,6 +387,9 @@ export function createDecisionInboxAtoms(input: {
     if (!item.id.startsWith(prefix) || item.id.length === prefix.length) return;
     return { threadId, requestId: RuntimeRequestId.make(item.id.slice(prefix.length)) };
   };
+  // Kept while the same environments are connected in the same order: a presentation change that connects or
+  // disconnects nothing (a stage, a retry time) then leaves every reader below as it is.
+  let previousConnected: ReadonlyArray<EnvironmentId> = [];
   const connectedAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
     const connected: EnvironmentId[] = [];
@@ -395,8 +398,19 @@ export function createDecisionInboxAtoms(input: {
         connected.push(id);
       }
     }
-    return connected;
+    if (
+      previousConnected.length === connected.length &&
+      connected.every((id, index) => previousConnected[index] === id)
+    ) {
+      return previousConnected;
+    }
+    previousConnected = connected;
+    return previousConnected;
   }).pipe(Atom.withLabel("decision-inbox-connected"));
+  // Membership for the loops over every thread and every environment below (a list scan per thread before).
+  const connectedSetAtom = Atom.make(
+    (get): ReadonlySet<EnvironmentId> => new Set(get(connectedAtom)),
+  ).pipe(Atom.withLabel("decision-inbox-connected-set"));
 
   // The last approval list each enabled environment's feed gave. A disconnected environment keeps
   // its list, so an approval stays listed (and cannot be answered) until a loaded feed drops it.
@@ -404,12 +418,12 @@ export function createDecisionInboxAtoms(input: {
   type Known = { readonly handoffs: ReadonlyArray<DecisionHandoff>; readonly open: number };
   let knownHandoffs: ReadonlyMap<EnvironmentId, Known> = new Map();
   const knownHandoffsAtom = Atom.make((get) => {
-    const connected = get(connectedAtom);
+    const connected = get(connectedSetAtom);
     const next = new Map<EnvironmentId, Known>();
     for (const [id, entry] of get(input.catalogValueAtom).entries) {
       if (!entry.enabled) continue;
       const feed =
-        input.feedAtom !== undefined && connected.includes(id) ? get(input.feedAtom(id)) : null;
+        input.feedAtom !== undefined && connected.has(id) ? get(input.feedAtom(id)) : null;
       // A feed that sends only the newest approvals says how many are open in all.
       const known: Known | undefined =
         feed === null
@@ -427,18 +441,19 @@ export function createDecisionInboxAtoms(input: {
   const summaryAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
     const connected = get(connectedAtom);
+    const isConnected = get(connectedSetAtom);
     const unique = new Map<string, ScopedThreadRef>();
     const flagged = new Map<EnvironmentId, ScopedThreadRef[]>();
     // Threads flagged only for an approval; a known approval handoff may already count them.
     const approvalOnly = new Set<string>();
     const remoteHints: EnvironmentThreadShell[] = [];
     for (const thread of get(input.threadShellsAtom)) {
-      if (connected.includes(thread.environmentId) && thread.source.remoteMachine && thread.source.remoteNeedsYou) {
+      if (isConnected.has(thread.environmentId) && thread.source.remoteMachine && thread.source.remoteNeedsYou) {
         remoteHints.push(thread);
         continue;
       }
       if (
-        !connected.includes(thread.environmentId) ||
+        !isConnected.has(thread.environmentId) ||
         (!thread.hasPendingApprovals && !thread.hasPendingUserInput)
       )
         continue;
@@ -770,7 +785,7 @@ export function createDecisionInboxAtoms(input: {
   const feedAwayAtomFamily = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
       (get) =>
-        !get(connectedAtom).includes(environmentId) ||
+        !get(connectedSetAtom).has(environmentId) ||
         (input.feedAtom !== undefined && get(input.feedAtom(environmentId)) === null),
     ).pipe(Atom.withLabel("decision-inbox-feed-away:" + environmentId)),
   );

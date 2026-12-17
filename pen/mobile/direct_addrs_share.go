@@ -51,7 +51,7 @@ func (c *DirectAddrCache) reserveAskLocked(nodeID string, now time.Time) (uint64
 	if h, ok := c.inflight[nodeID]; ok && now.Sub(h.at) < askHoldFor {
 		return 0, false
 	}
-	if now.Sub(c.lastAsk[nodeID]) < directRefreshGap {
+	if now.Sub(c.lastAsk[nodeID].at) < directRefreshGap {
 		return 0, false
 	}
 	c.pruneAsksLocked(now)
@@ -64,7 +64,7 @@ func (c *DirectAddrCache) reserveAskLocked(nodeID string, now time.Time) (uint64
 	}
 	c.askSeq++
 	c.inflight[nodeID] = askHold{at: now, seq: c.askSeq}
-	c.lastAsk[nodeID] = now
+	c.lastAsk[nodeID] = askHistory{at: now}
 	return c.askSeq, true
 }
 
@@ -79,6 +79,9 @@ func (c *DirectAddrCache) releaseAskLocked(nodeID string, seq uint64) bool {
 
 // bumpNodeLocked raises nodeID's generation (its outstanding tokens go stale).
 func (c *DirectAddrCache) bumpNodeLocked(nodeID string) {
+	if h, ok := c.lastAsk[nodeID]; ok {
+		c.lastAsk[nodeID] = askHistory{at: h.at}
+	}
 	if _, ok := c.nodeGen[nodeID]; !ok && len(c.nodeGen) >= maxNodeGens {
 		c.clearGen++
 		c.nodeGen = map[string]int64{}
@@ -173,7 +176,7 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 // (4401 other than "unregistered"). With a stale token it changes nothing. A refusal forgets the node only when its
 // entry is for noisePub and was learned through phone (or does not say); with no entry it changes nothing. A relay
 // win drops the entry's candidates that lost the race (only an entry stored no later than the token was issued) and
-// asks again; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
+// asks again unless a recent answer had no candidates; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
 // caller asks the node itself under the reservation and must call CompleteShared with it.
 func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, raced string, refused bool) string {
 	key, ok := canonicalKey(noisePub)
@@ -208,6 +211,11 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, 
 			}
 			c.touchLocked(nodeID)
 			change = c.markLocked()
+		}
+		if c.lastAsk[nodeID].cooling(now, key, phone) {
+			c.mu.Unlock()
+			c.persistLater(change)
+			return ""
 		}
 	case winner == SharedWinnerDirect:
 		if has && e.Key == key && now.Sub(time.UnixMilli(e.At)) < directRefreshAge {

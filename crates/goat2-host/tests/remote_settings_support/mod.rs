@@ -86,6 +86,21 @@ impl WsHost for BoundHost {
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
     }
+    fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
+        WsHost::board(&self.host)
+    }
+    fn board_partition(
+        &self,
+        thread: &goat2_contracts::ThreadId,
+    ) -> Option<goat2_contracts::BoardTrustPartition> {
+        WsHost::board_partition(&self.host, thread)
+    }
+    async fn begin_board_write(
+        &self,
+        board: &goat2_contracts::BoardId,
+    ) -> Result<Option<Box<dyn Send + Sync>>, String> {
+        WsHost::begin_board_write(&self.host, board).await
+    }
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
     }

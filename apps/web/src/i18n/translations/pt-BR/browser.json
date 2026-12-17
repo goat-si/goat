@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "Controlado por outro visualizador",
   "browser.remote.back": "Voltar",
   "browser.remote.captureFailed": "Não foi possível capturar a aba em {machine}",
+  "browser.remote.closeFailed": "Não foi possível fechar a aba do navegador",
   "browser.remote.closed": "Esta aba foi fechada em {machine}",
   "browser.remote.connecting": "Conectando à visualização do navegador ao vivo em {machine}…",
   "browser.remote.controllingBanner": "Controlando {machine}",
