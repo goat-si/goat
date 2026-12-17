@@ -725,6 +725,10 @@ impl HoldingProxy {
                 tokio::spawn(async move {
                     let path = Arc::new(Mutex::new(String::new()));
                     let p2 = Arc::clone(&path);
+                    #[allow(
+                        clippy::result_large_err,
+                        reason = "tungstenite's handshake Callback signature returns its own error response"
+                    )]
                     let cb =
                         move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                               resp| {
