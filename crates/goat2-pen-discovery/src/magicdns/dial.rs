@@ -156,6 +156,12 @@ impl Dialer {
             return Err(Error::ServerName(sn.to_owned(), name));
         }
         let config = match config {
+            // Go always sends the MagicDNS name as SNI (dial.go:171), so a caller's config cannot turn it off.
+            Some(c) if !c.enable_sni => {
+                let mut c = (*c).clone();
+                c.enable_sni = true;
+                Arc::new(c)
+            }
             Some(c) => c,
             None => default_tls_config()?,
         };

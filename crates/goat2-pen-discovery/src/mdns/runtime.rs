@@ -15,7 +15,7 @@ use super::advertiser::{Advertiser, AdvertiserOptions, ServeState};
 use super::browser::{BROWSE_EVERY, BROWSE_WINDOW, Browser, BrowserOptions, exclude_self};
 use super::cache::Cache;
 use super::record::Record;
-use super::transport::{Transport, until_true};
+use super::transport::{RECV_ERROR_BACKOFF, Transport, until_true};
 use super::wire::FLAG_RESPONSE;
 
 /// Settings of `Discovery::start`.
@@ -120,6 +120,13 @@ impl<T: Transport> Discovery<T> {
     }
 }
 
+impl<T: Transport> Drop for Discovery<T> {
+    /// Ends the reader without a goodbye (only `stop` sends one), so a dropped runtime leaves no task behind.
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+
 async fn run<T: Transport>(
     transport: Arc<T>,
     advertiser: Advertiser<T>,
@@ -155,7 +162,7 @@ async fn run<T: Transport>(
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return,
-                Err(_) => tokio::task::yield_now().await,
+                Err(_) => tokio::time::sleep(RECV_ERROR_BACKOFF).await,
             },
         }
     }

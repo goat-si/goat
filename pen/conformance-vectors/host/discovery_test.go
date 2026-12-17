@@ -938,8 +938,8 @@ func TestDiscoveryAdvertiserVectors(t *testing.T) {
 // ---- MagicDNS ----
 
 type discoveryDNSReply struct {
-	Hex    string `json:"hex"`
-	KeepID bool   `json:"keep_id"`
+	Hex     string `json:"hex"`
+	WrongID bool   `json:"wrong_id"`
 }
 
 type discoveryDNSPlan struct {
@@ -1032,8 +1032,12 @@ func discoveryDNSServer(t *testing.T, plans map[string]discoveryDNSPlan) netip.A
 	t.Cleanup(func() { udp.Close(); tcp.Close() })
 	reply := func(q []byte, r discoveryDNSReply) []byte {
 		b, _ := hex.DecodeString(r.Hex)
-		if !r.KeepID && len(b) >= 2 && len(q) >= 2 {
+		if len(b) >= 2 && len(q) >= 2 {
 			copy(b, q[:2])
+			if r.WrongID {
+				// Every bit flipped, so the id never equals the query's whatever id the resolver drew.
+				b[0], b[1] = ^q[0], ^q[1]
+			}
 		}
 		return b
 	}
@@ -1169,7 +1173,7 @@ func TestDiscoveryMagicDNSVectors(t *testing.T) {
 	const n = "node.tailnet.ts.net."
 	ok := dnsmessage.Header{RCode: dnsmessage.RCodeSuccess}
 	r := func(b []byte) discoveryDNSReply { return discoveryDNSReply{Hex: hex.EncodeToString(b)} }
-	rp := func(b []byte, keep bool) *discoveryDNSReply { x := r(b); x.KeepID = keep; return &x }
+	rp := func(b []byte, wrong bool) *discoveryDNSReply { x := r(b); x.WrongID = wrong; return &x }
 	udp := func(bs ...[]byte) discoveryDNSPlan {
 		p := discoveryDNSPlan{UDP: []discoveryDNSReply{}}
 		for _, b := range bs {
@@ -1194,7 +1198,7 @@ func TestDiscoveryMagicDNSVectors(t *testing.T) {
 	kelvin := bytes.Replace(discoveryDNSAnswer(kq, dnsmessage.TypeA, ok, kq, discoveryA("100.64.0.5")),
 		[]byte("\x06kelvin"), []byte("\x08\xe2\x84\xaaelvin"), 1)
 	strayID := r(a(n, discoveryA("100.64.0.9")))
-	strayID.KeepID = true
+	strayID.WrongID = true
 	lookups := []discoveryLookupVector{
 		{Name: "a and aaaa", Family: "any", Plans: map[string]discoveryDNSPlan{
 			"A": udp(a(n, discoveryA("100.64.0.1"), n, discoveryA("100.100.1.2"))), "AAAA": udp(aaaa(n, discoveryAAAA("fd7a:115c:a1e0::1")))}},
@@ -1327,7 +1331,8 @@ func TestDiscoveryMagicDNSVectors(t *testing.T) {
 	}
 	discoveryCheckVector(t, "discovery-magicdns.json", map[string]any{
 		"note": "Go magicdns: name rules, buildQuery bytes, Resolver.Lookup against a scripted loopback server (ids " +
-			"patched unless keep_id; retry 100 ms), and Dialer resolve/dial/pinned with scripted lookups and dials; " +
+			"set to the query's, or to its bitwise complement with wrong_id; retry 100 ms), and Dialer " +
+			"resolve/dial/pinned with scripted lookups and dials; " +
 			"written by discovery_test.go.",
 		"names": names, "tailnet": tailnet, "queries": queries, "lookups": lookups, "dials": dials,
 	})
@@ -1489,6 +1494,11 @@ func TestDiscoveryDirectAddrsVectors(t *testing.T) {
 		"{\"v\":1,\"addrs\":[\"" + strings.Join(addrs17[:16], "\",\"") + "\"]}\n",
 		"{\"v\":1,\"addrs\":[\"" + strings.Join(addrs17, "\",\"") + "\"]}\n",
 		"{\"v\":1,\"addrs\":[],\"pad\":\"" + strings.Repeat("p", 1000) + "\"}\n",
+		"{\"v\":1,\"addrs\":[\"1.2.3.4:5\",\"1.2.3.4:6\"],\"addrs\":[\"1.2.3.4:7\"],\"addrs\":[null,null]}\n",
+		"{\"v\":1,\"addrs\":[\"1.2.3.4:5\"],\"addrs\":[],\"addrs\":[null]}\n",
+		"{\"v\":1,\"addrs\":[\"1.2.3.4:5\",\"1.2.3.4:6\",\"1.2.3.4:8\"],\"addrs\":[null,null,null]}\n",
+		"{\"v\":1,\"addrs\":[\"1.2.3.4:5\",\"1.2.3.4:6\",\"1.2.3.4:8\"],\"addrs\":[null,null,null,null,null]}\n",
+		"{\"v\":1,\"addrs\":[\"1.2.3.4:5\"],\"ADDRS\":null,\"addrs\":[null]}\n",
 	}
 	rnd := rand.New(rand.NewPCG(3, 5))
 	inputs := append([]string(nil), base...)

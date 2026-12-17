@@ -33,6 +33,10 @@ fn closed_error() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, "mdns: transport closed")
 }
 
+/// The pause before a receive loop reads again after a socket error other than the close (an ICMP-induced error, a
+/// full buffer), so a lasting error does not spin a core.
+pub(crate) const RECV_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Resolves once the flag is true or its sender is gone. The borrow of the flag ends inside, so a `select!` branch
 /// awaiting this keeps the enclosing future `Send`.
 pub(crate) async fn until_true(rx: &mut watch::Receiver<bool>) {

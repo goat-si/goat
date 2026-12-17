@@ -74,18 +74,46 @@ LAN addresses, signed `addrs`) stays with P2-F.
 - `cd pen && go vet ./conformance-vectors/host/... && go test -count=1 ./conformance-vectors/host/...`: ok;
   `TestDiscovery{MDNS,Cache,Advertiser,MagicDNS,TLS,DirectAddrs}Vectors` pass, `TestDiscoveryLiveHelper` skips outside
   the live test. Corpus: 432 mDNS packets (32 hand-made malformed or edge cases, 400 seeded mutations), 44 build cases,
-  12 cache scenarios (1,508 operations), 20 advertiser cases, 31 name cases, 26 lookups, 19 dials, and 27 + 10 + 543
+  12 cache scenarios (1,508 operations), 20 advertiser cases, 31 name cases, 26 lookups, 19 dials, and 27 + 10 + 548
   `addrs` cases (valid, encode, decode).
-- `cargo test --locked -p goat2-pen-discovery`: 12 unit, 11 vector, 1 runtime tests pass; the 2 live tests are ignored.
+- `cargo test --locked -p goat2-pen-discovery`: 18 unit, 11 vector, 1 runtime and 5 timing tests pass; the 2 live
+  tests are ignored.
 - `cargo test --locked -p goat2-pen-discovery --test discovery_live -- --ignored`: 2 passed (Go advertiser → Rust
   browser and goodbye; Rust runtime → Go browser and goodbye, over real 224.0.0.251:5353).
-- Mutations caught by the vectors (each applied alone, then reverted): no HTML escape of `<`, goodbye hold 1.5 s,
-  no U+212A folding, no TTL clamp in the parser, known-answer threshold TTL/2 + 1.
+- Mutations caught (each applied alone, then reverted): no HTML escape of `<`, goodbye hold 1.5 s, no U+212A folding,
+  no TTL clamp in the parser, known-answer threshold TTL/2 + 1 (vectors); SNI left off for a caller config and a
+  `null` element clearing a reused slot (vectors, after review); no one-second re-announce floor and a serve loop
+  that outlives its last handle (timing tests).
 - `cargo clippy -p goat2-pen-discovery --all-targets --locked -- -D warnings` and `cargo fmt --all -- --check`: clean.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings; `git diff --check origin/goat2...HEAD`: clean;
   `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `--manifests`: ok, 0 violations;
   `node scripts/check-ratchets.ts` (what `pnpm check:ratchets` runs): exit 0, no regression.
 - NOT RUN: live multicast on macOS (no macOS host in this lane); it is `#[ignore]` and opt-in on any Unix.
+  The compact-netmask read it would exercise is bounded by construction (copy at most `sa_len` bytes into a zeroed
+  local), and Linux cannot produce a compact netmask.
 - NOT RUN: a Windows build of `src/mdns/source.rs` (`GetAdaptersAddresses`): no Windows target with a C toolchain here
   (`ring`'s build script needs MinGW); the code follows windows-sys 0.61.2's signatures.
 - NOT RUN: CI opt-in labels (`ci:rust-test`, `ci:rust-full`, `ci:pen`); the brief leaves labels to the coordinator.
+
+## Review
+
+Round 1, Codex `gpt-6.3-astra` (high, default tier), on `62b313f8f6..6da399b84c`: CHANGES REQUESTED, 0 P0 and 2 P1,
+both accepted and fixed:
+
+- P1: `src/mdns/source.rs` read whole `sockaddr_in`/`sockaddr_in6` structs from `getifaddrs`, but Darwin hands out
+  compact netmasks of only the rounded `sa_len` (Apple Libinfo `getifaddrs.c`). Now each structure is copied, at most
+  `sa_len` bytes on the BSDs, into a zeroed local of its family's size; the netmask is read in the address's family;
+  a non-contiguous mask is skipped, as Go's `ParsePrefix` of `IPNet.String` skips it.
+- P1: the Windows path walked the buffer after three `ERROR_BUFFER_OVERFLOW` results. Now only a buffer that
+  `GetAdaptersAddresses` filled successfully is walked, exhaustion returns no prefixes, and a unicast address is read
+  only when `iSockaddrLength` covers its family's struct.
+
+P2 and P3 fixed forward in the same pass: a failed or cancelled `Advertiser::start` clears the running mark; the
+serve loop holds the advertiser weakly, so dropping every handle ends it; a dropped `Discovery` stops its reader;
+receive loops pause 10 ms after a socket error instead of spinning; a repeated `addrs` member reuses Go's slice
+(`null` keeps the old element, growth doubles); `dial_tls` always sends SNI, even for a caller config with
+`enable_sni = false`, and the TLS test now reads the server's ClientHello; the scripted resolvers' wrong ids are the
+query id's complement, never a fixed id that could match; new timing tests isolate the rate limiter, the 8-URL cap,
+the UDP resend and the re-announce interval. Kept as recorded differences: decoded mDNS names are Go-lossy text
+(equal to Go after `NormalizeName`, which every comparison applies); a handler's send is not interrupted by `stop`
+(UDP and memory sends do not block).

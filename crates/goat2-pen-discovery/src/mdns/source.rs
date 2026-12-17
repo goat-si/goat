@@ -153,36 +153,84 @@ pub fn local_interface_prefixes() -> Vec<Prefix> {
 
 #[cfg(unix)]
 mod imp {
+    use std::mem::{offset_of, size_of};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    use super::Prefix;
+    use super::{Prefix, contiguous_prefix_len};
 
-    /// Reads one address (and its mask's length) from a sockaddr of family AF_INET or AF_INET6.
+    const SIN: usize = size_of::<libc::sockaddr_in>();
+    const SIN6: usize = size_of::<libc::sockaddr_in6>();
+
+    /// The first N bytes of the sockaddr at sa, zero-filled past what it holds. On the BSDs a structure holds only
+    /// `sa_len` bytes: `getifaddrs` hands out compact netmasks shorter than their family's struct (Apple Libinfo
+    /// `getifaddrs.c` copies the rounded `sa_len`), and a missing tail is zero mask bits. Elsewhere getifaddrs gives
+    /// the whole struct of the family.
     ///
     /// # Safety
-    /// sa must be null or point to a sockaddr of at least the size its family implies.
-    unsafe fn read(sa: *const libc::sockaddr) -> Option<(IpAddr, u32)> {
-        if sa.is_null() {
+    /// sa must be non-null and point to a sockaddr from getifaddrs that, off the BSDs, is at least N bytes long.
+    unsafe fn bytes<const N: usize>(sa: *const libc::sockaddr) -> [u8; N] {
+        let mut out = [0u8; N];
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        // SAFETY: sa_len is the first byte of every BSD sockaddr, and getifaddrs never hands out an empty one.
+        let held = usize::from(unsafe { (*sa).sa_len });
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        )))]
+        let held = N;
+        // SAFETY: at most the bytes the structure holds, and at most N, into a local of N bytes.
+        unsafe { std::ptr::copy_nonoverlapping(sa.cast::<u8>(), out.as_mut_ptr(), held.min(N)) };
+        out
+    }
+
+    /// One interface address and its mask's prefix length; `None` for another family, a missing mask or a mask
+    /// that is not contiguous (Go's `IPNet.String` then has no prefix length and `netip.ParsePrefix` skips it).
+    ///
+    /// # Safety
+    /// Both pointers are null or sockaddrs from the same getifaddrs entry.
+    unsafe fn read(
+        addr: *const libc::sockaddr,
+        mask: *const libc::sockaddr,
+    ) -> Option<(IpAddr, u32)> {
+        if addr.is_null() || mask.is_null() {
             return None;
         }
-        // SAFETY: sa is non-null and, per the caller, valid for its family's struct.
-        unsafe {
-            match i32::from((*sa).sa_family) {
-                libc::AF_INET => {
-                    let sin = std::ptr::read_unaligned(sa.cast::<libc::sockaddr_in>());
-                    let bits = u32::from_be(sin.sin_addr.s_addr);
-                    Some((IpAddr::V4(Ipv4Addr::from(bits)), bits.count_ones()))
-                }
-                libc::AF_INET6 => {
-                    let sin6 = std::ptr::read_unaligned(sa.cast::<libc::sockaddr_in6>());
-                    let octets = sin6.sin6_addr.s6_addr;
-                    Some((
-                        IpAddr::V6(Ipv6Addr::from(octets)),
-                        u128::from_be_bytes(octets).count_ones(),
-                    ))
-                }
-                _ => None,
+        // SAFETY: addr is a full sockaddr of the family it names, so its family field is readable.
+        match i32::from(unsafe { (*addr).sa_family }) {
+            libc::AF_INET => {
+                let at = offset_of!(libc::sockaddr_in, sin_addr);
+                // SAFETY: an AF_INET address and its netmask are (at most) sockaddr_in sized.
+                let (a, m) = unsafe { (bytes::<SIN>(addr), bytes::<SIN>(mask)) };
+                let ip = u32::from_be_bytes(a[at..at + 4].try_into().ok()?);
+                let bits = contiguous_prefix_len(
+                    u32::from_be_bytes(m[at..at + 4].try_into().ok()?).into(),
+                    32,
+                )?;
+                Some((IpAddr::V4(Ipv4Addr::from(ip)), bits))
             }
+            libc::AF_INET6 => {
+                let at = offset_of!(libc::sockaddr_in6, sin6_addr);
+                // SAFETY: an AF_INET6 address and its netmask are (at most) sockaddr_in6 sized.
+                let (a, m) = unsafe { (bytes::<SIN6>(addr), bytes::<SIN6>(mask)) };
+                let ip: [u8; 16] = a[at..at + 16].try_into().ok()?;
+                let bits = contiguous_prefix_len(
+                    u128::from_be_bytes(m[at..at + 16].try_into().ok()?),
+                    128,
+                )?;
+                Some((IpAddr::V6(Ipv6Addr::from(ip)), bits))
+            }
+            _ => None,
         }
     }
 
@@ -201,10 +249,8 @@ mod imp {
             if ifa.ifa_flags & (libc::IFF_UP as libc::c_uint) == 0 {
                 continue;
             }
-            // SAFETY: ifa_addr and ifa_netmask are null or sockaddrs of the family they name.
-            let (Some((addr, _)), Some((_, bits))) = (unsafe { read(ifa.ifa_addr) }, unsafe {
-                read(ifa.ifa_netmask)
-            }) else {
+            // SAFETY: ifa_addr and ifa_netmask are null or sockaddrs of this entry.
+            let Some((addr, bits)) = (unsafe { read(ifa.ifa_addr, ifa.ifa_netmask) }) else {
                 continue;
             };
             if let Some(p) = u8::try_from(bits).ok().and_then(|b| Prefix::new(addr, b)) {
@@ -219,6 +265,7 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
+    use std::mem::size_of;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
@@ -228,28 +275,32 @@ mod imp {
     };
     use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows_sys::Win32::Networking::WinSock::{
-        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS,
     };
 
     use super::Prefix;
 
+    /// The address of a unicast entry, read only when the entry says it holds the whole struct of its family.
+    ///
     /// # Safety
-    /// sa must be null or point to a SOCKADDR of at least the size its family implies.
-    unsafe fn read(sa: *const SOCKADDR) -> Option<IpAddr> {
-        if sa.is_null() {
+    /// sa.lpSockaddr is null or points to sa.iSockaddrLength readable bytes.
+    unsafe fn read(sa: &SOCKET_ADDRESS) -> Option<IpAddr> {
+        let len = usize::try_from(sa.iSockaddrLength).ok()?;
+        if sa.lpSockaddr.is_null() || len < size_of::<SOCKADDR>() {
             return None;
         }
-        // SAFETY: sa is non-null and, per the caller, valid for its family's struct.
+        let p = sa.lpSockaddr.cast_const();
+        // SAFETY: at least a SOCKADDR is readable, and each family's struct is read only when len covers it.
         unsafe {
-            match (*sa).sa_family {
-                AF_INET => {
-                    let sin = std::ptr::read_unaligned(sa.cast::<SOCKADDR_IN>());
+            match (*p).sa_family {
+                AF_INET if len >= size_of::<SOCKADDR_IN>() => {
+                    let sin = std::ptr::read_unaligned(p.cast::<SOCKADDR_IN>());
                     Some(IpAddr::V4(Ipv4Addr::from(
                         sin.sin_addr.S_un.S_addr.to_ne_bytes(),
                     )))
                 }
-                AF_INET6 => {
-                    let sin6 = std::ptr::read_unaligned(sa.cast::<SOCKADDR_IN6>());
+                AF_INET6 if len >= size_of::<SOCKADDR_IN6>() => {
+                    let sin6 = std::ptr::read_unaligned(p.cast::<SOCKADDR_IN6>());
                     Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.u.Byte)))
                 }
                 _ => None,
@@ -260,9 +311,10 @@ mod imp {
     pub(super) fn local_interface_prefixes() -> Vec<Prefix> {
         let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
         let mut size: u32 = 16 * 1024;
-        let mut buf: Vec<u64> = Vec::new();
+        let mut filled: Option<Vec<u64>> = None;
+        // Go's net.adapterAddresses also retries on ERROR_BUFFER_OVERFLOW with the size it reports.
         for _ in 0..3 {
-            buf = vec![0u64; (size as usize).div_ceil(8)];
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
             // SAFETY: buf holds size bytes, 8-byte aligned, as GetAdaptersAddresses requires.
             let rc = unsafe {
                 GetAdaptersAddresses(
@@ -274,11 +326,18 @@ mod imp {
                 )
             };
             match rc {
-                0 => break,
+                0 => {
+                    filled = Some(buf);
+                    break;
+                }
                 ERROR_BUFFER_OVERFLOW => continue,
                 _ => return Vec::new(),
             }
         }
+        // Only a buffer GetAdaptersAddresses filled successfully is ever walked.
+        let Some(buf) = filled else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         let mut adapter = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
         while !adapter.is_null() {
@@ -293,8 +352,8 @@ mod imp {
                 // SAFETY: uni is a node of the adapter's unicast list inside buf.
                 let u = unsafe { &*uni };
                 uni = u.Next;
-                // SAFETY: lpSockaddr points to a SOCKADDR of iSockaddrLength bytes inside buf.
-                if let Some(addr) = unsafe { read(u.Address.lpSockaddr) } {
+                // SAFETY: Address describes a sockaddr of iSockaddrLength bytes inside buf.
+                if let Some(addr) = unsafe { read(&u.Address) } {
                     if let Some(p) = Prefix::new(addr, u.OnLinkPrefixLength) {
                         out.push(p);
                     }
@@ -310,6 +369,14 @@ mod imp {
     pub(super) fn local_interface_prefixes() -> Vec<super::Prefix> {
         Vec::new()
     }
+}
+
+/// The prefix length of a netmask held in the low `width` bits of mask, when its ones are contiguous from the top.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn contiguous_prefix_len(mask: u128, width: u32) -> Option<u32> {
+    let shifted = mask << (128 - width);
+    let ones = shifted.leading_ones();
+    (shifted.count_ones() == ones).then_some(ones)
 }
 
 #[cfg(test)]
@@ -344,6 +411,15 @@ mod tests {
             &PacketSource::Other("mem".into()),
             &local
         ));
+    }
+
+    #[test]
+    fn netmasks_must_be_contiguous() {
+        assert_eq!(contiguous_prefix_len(0xFFFF_FF00, 32), Some(24));
+        assert_eq!(contiguous_prefix_len(0, 32), Some(0));
+        assert_eq!(contiguous_prefix_len(0xFFFF_FFFF, 32), Some(32));
+        assert_eq!(contiguous_prefix_len(0xFF00_FF00, 32), None);
+        assert_eq!(contiguous_prefix_len(u128::MAX << 64, 128), Some(64));
     }
 
     #[test]

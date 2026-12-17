@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -16,7 +16,7 @@ use super::record::Record;
 use super::source::{
     PacketSource, Prefix, is_unicast_query_source, is_valid_on_link_source, source_rate_key,
 };
-use super::transport::{Transport, until_true};
+use super::transport::{RECV_ERROR_BACKOFF, Transport, until_true};
 use super::wire::{
     DEFAULT_TTL, MAX_QUESTIONS_PER_PACKET, Message, Question, SERVICE_TYPE, TYPE_PTR, TYPE_SRV,
     TYPE_TXT, build_announcement, build_goodbye, build_legacy_unicast_reply, decode_message,
@@ -111,6 +111,55 @@ impl ServeState {
             self.buckets.remove(&oldest);
         }
         self.buckets.entry(key.to_owned()).or_default().allow(now)
+    }
+}
+
+/// Clears the running mark unless disarmed, so a start that fails or is cancelled mid-announcement leaves the
+/// advertiser stopped.
+struct StartGuard<'a, T: Transport> {
+    adv: &'a Advertiser<T>,
+    armed: bool,
+}
+
+impl<T: Transport> Drop for StartGuard<'_, T> {
+    fn drop(&mut self) {
+        if self.armed {
+            *self.adv.running() = None;
+        }
+    }
+}
+
+/// The serve loop of `Advertiser::start`: queries, re-announces at the interval, and an end on `stop`, on the
+/// transport closing or once no handle is left.
+async fn serve<T: Transport>(weak: Weak<Inner<T>>, mut stop: watch::Receiver<bool>) {
+    let upgrade = |w: &Weak<Inner<T>>| w.upgrade().map(|inner| Advertiser { inner });
+    let Some(adv) = upgrade(&weak) else {
+        return;
+    };
+    let transport = Arc::clone(&adv.inner.transport);
+    let interval = adv.reannounce_interval();
+    drop(adv);
+    let mut state = ServeState::default();
+    let mut next = Instant::now() + interval;
+    let mut buf = vec![0u8; 4096];
+    loop {
+        tokio::select! {
+            _ = until_true(&mut stop) => return,
+            _ = tokio::time::sleep_until(next) => {
+                let Some(adv) = upgrade(&weak) else { return };
+                let _ = adv.announce().await;
+                next = Instant::now() + interval;
+            }
+            r = transport.recv_from(&mut buf) => match r {
+                Ok((n, src)) => {
+                    let Some(adv) = upgrade(&weak) else { return };
+                    let pkt = buf[..n].to_vec();
+                    adv.handle_query(&pkt, &src, &mut state).await;
+                }
+                Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return,
+                Err(_) => tokio::time::sleep(RECV_ERROR_BACKOFF).await,
+            },
+        }
     }
 }
 
@@ -392,17 +441,19 @@ impl<T: Transport> Advertiser<T> {
         Ok(())
     }
 
-    /// Sends the first announcement and answers queries until `stop` (`discovery.go:1220`). A failed first
-    /// announcement is returned and leaves the advertiser stopped.
+    /// Sends the first announcement and answers queries until `stop` (`discovery.go:1220`). A failed or cancelled
+    /// first announcement leaves the advertiser stopped. The loop holds the advertiser only weakly, so dropping every
+    /// handle (which drops the stop sender) ends it too.
     pub async fn start(&self) -> Result<(), Error> {
         let (stop, stop_rx) = watch::channel(false);
         self.mark_running(None, stop)?;
-        if let Err(e) = self.announce().await {
-            *self.running() = None;
-            return Err(e);
-        }
-        let this = self.clone();
-        let task = tokio::spawn(async move { this.serve(stop_rx).await });
+        let mut guard = StartGuard {
+            adv: self,
+            armed: true,
+        };
+        self.announce().await?;
+        guard.armed = false;
+        let task = tokio::spawn(serve(Arc::downgrade(&self.inner), stop_rx));
         if let Some(r) = self.running().as_mut() {
             r.task = Some(task);
         }
@@ -414,35 +465,13 @@ impl<T: Transport> Advertiser<T> {
     pub(crate) async fn start_external(&self) -> Result<(), Error> {
         let (stop, _) = watch::channel(false);
         self.mark_running(None, stop)?;
-        if let Err(e) = self.announce().await {
-            *self.running() = None;
-            return Err(e);
-        }
+        let mut guard = StartGuard {
+            adv: self,
+            armed: true,
+        };
+        self.announce().await?;
+        guard.armed = false;
         Ok(())
-    }
-
-    async fn serve(&self, mut stop: watch::Receiver<bool>) {
-        let mut state = ServeState::default();
-        let interval = self.reannounce_interval();
-        let mut next = Instant::now() + interval;
-        let mut buf = vec![0u8; 4096];
-        loop {
-            tokio::select! {
-                _ = until_true(&mut stop) => return,
-                _ = tokio::time::sleep_until(next) => {
-                    let _ = self.announce().await;
-                    next = Instant::now() + interval;
-                }
-                r = self.inner.transport.recv_from(&mut buf) => match r {
-                    Ok((n, src)) => {
-                        let pkt = buf[..n].to_vec();
-                        self.handle_query(&pkt, &src, &mut state).await;
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return,
-                    Err(_) => tokio::task::yield_now().await,
-                },
-            }
-        }
     }
 
     /// Stops answering and multicasts a goodbye (`discovery.go:1340`).
@@ -455,5 +484,105 @@ impl<T: Transport> Advertiser<T> {
             }
         }
         self.goodbye().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limits_per_source_and_for_multicast() {
+        let t0 = Instant::now();
+        let mut st = ServeState::default();
+        // A burst of 4 per source, then nothing until 2 tokens a second refill it.
+        assert_eq!(
+            (0..5)
+                .map(|_| st.allow_source("10.0.0.1", t0))
+                .collect::<Vec<_>>(),
+            [true, true, true, true, false]
+        );
+        assert!(
+            st.allow_source("10.0.0.2", t0),
+            "another source has its own bucket"
+        );
+        assert!(!st.allow_source("10.0.0.1", t0 + Duration::from_millis(499)));
+        assert!(st.allow_source("10.0.0.1", t0 + Duration::from_millis(500)));
+        assert!(!st.allow_source("10.0.0.1", t0 + Duration::from_millis(500)));
+        // A clock that goes back refills nothing.
+        assert!(!st.allow_source("10.0.0.1", t0));
+        // The multicast bucket has the same shape.
+        assert_eq!(
+            (0..5).map(|_| st.mcast.allow(t0)).collect::<Vec<_>>(),
+            [true, true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn the_least_recently_seen_source_leaves_a_full_table() {
+        let t0 = Instant::now();
+        let mut st = ServeState::default();
+        for i in 0..RATE_LIMIT_MAX_SOURCES {
+            for _ in 0..4 {
+                st.allow_source(&format!("s{i}"), t0 + Duration::from_millis(i as u64));
+            }
+        }
+        assert_eq!(st.buckets.len(), RATE_LIMIT_MAX_SOURCES);
+        // s1 was last seen at t0 + 1 ms, so this is exactly one second later for it.
+        let late = t0 + Duration::from_millis(1001);
+        assert!(st.allow_source("new", late));
+        assert_eq!(st.buckets.len(), RATE_LIMIT_MAX_SOURCES);
+        assert!(
+            !st.buckets.contains_key("s0"),
+            "the oldest source was dropped"
+        );
+        // s1 kept its empty bucket: one second refilled 2 tokens, so 2 more then a refusal.
+        assert_eq!(
+            (0..3)
+                .map(|_| st.allow_source("s1", late))
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn reannounce_interval_is_half_the_ttl_with_a_floor() {
+        let adv = |ttl: u32, every: Duration| {
+            let rec = Record {
+                instance: "a".into(),
+                ttl,
+                ..Default::default()
+            };
+            let opts = AdvertiserOptions {
+                reannounce_interval: every,
+                ..Default::default()
+            };
+            Advertiser::new(
+                rec,
+                Arc::new(super::super::MemoryBus::new().join("a")),
+                opts,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            adv(0, Duration::ZERO).reannounce_interval(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            adv(120, Duration::ZERO).reannounce_interval(),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            adv(1, Duration::ZERO).reannounce_interval(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            adv(3, Duration::ZERO).reannounce_interval(),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            adv(120, Duration::from_secs(7)).reannounce_interval(),
+            Duration::from_secs(7)
+        );
     }
 }

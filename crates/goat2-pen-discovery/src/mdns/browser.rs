@@ -14,7 +14,7 @@ use super::advertiser::NowFn;
 use super::cache::Cache;
 use super::record::{Record, is_valid_peer_addr, parse_response};
 use super::source::{PacketSource, Prefix, is_valid_on_link_source};
-use super::transport::Transport;
+use super::transport::{RECV_ERROR_BACKOFF, Transport};
 use super::wire::{SERVICE_TYPE, build_query};
 use crate::directaddrs;
 
@@ -140,7 +140,7 @@ impl<T: Transport> Browser<T> {
                         self.handle_response(&pkt, &src, &mut last_requery).await;
                     }
                     Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => break,
-                    Err(_) => tokio::task::yield_now().await,
+                    Err(_) => tokio::time::sleep(RECV_ERROR_BACKOFF).await,
                 },
             }
         }
@@ -203,4 +203,91 @@ pub fn direct_candidate_urls(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(node: &str, port: u16, addrs: &[&str]) -> Record {
+        Record {
+            node_id: node.into(),
+            port,
+            addresses: addrs.iter().map(|a| a.parse().unwrap()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn signed_first_then_lan_deduplicated_and_capped() {
+        let signed = vec![
+            "ws://1.1.1.1:1".to_owned(),
+            "ws://1.1.1.1:1".to_owned(),
+            "ws://2.2.2.2:2".to_owned(),
+        ];
+        let peers = [
+            peer("other", 7000, &["10.0.0.9"]),
+            peer("n", 0, &["10.0.0.8"]),
+            peer(
+                "n",
+                7000,
+                &[
+                    "10.0.0.1",
+                    "127.0.0.1",
+                    "fe80::1",
+                    "fd00::1",
+                    "::ffff:10.0.0.1",
+                    "10.0.0.2",
+                ],
+            ),
+        ];
+        let not_link_local =
+            |ip: IpAddr| !matches!(ip, IpAddr::V6(v6) if v6.segments()[0] == 0xfe80);
+        assert_eq!(
+            direct_candidate_urls(&signed, &peers, "n", not_link_local),
+            [
+                "ws://1.1.1.1:1",
+                "ws://2.2.2.2:2",
+                "ws://10.0.0.1:7000",
+                "ws://[fd00::1]:7000",
+                "ws://10.0.0.2:7000"
+            ]
+        );
+        assert_eq!(
+            direct_candidate_urls(&signed, &peers, "", |_| true),
+            ["ws://1.1.1.1:1", "ws://2.2.2.2:2"]
+        );
+        let many: Vec<String> = (0..10).map(|i| format!("ws://10.1.0.{i}:1")).collect();
+        assert_eq!(
+            direct_candidate_urls(&many, &peers, "n", |_| true).len(),
+            MAX_DIRECT_CANDIDATE_URLS
+        );
+        let lan: Vec<String> = (0..12).map(|i| format!("10.2.0.{i}")).collect();
+        let lan: Vec<&str> = lan.iter().map(String::as_str).collect();
+        let urls = direct_candidate_urls(&signed[..1], &[peer("n", 9, &lan)], "n", |_| true);
+        assert_eq!(urls.len(), MAX_DIRECT_CANDIDATE_URLS);
+        assert_eq!(urls[7], "ws://10.2.0.6:9");
+    }
+
+    #[test]
+    fn exclude_self_by_node_or_instance() {
+        let peers = vec![
+            Record {
+                node_id: "me".into(),
+                ..Default::default()
+            },
+            Record {
+                instance: "me".into(),
+                ..Default::default()
+            },
+            Record {
+                instance: "me".into(),
+                node_id: "you".into(),
+                ..Default::default()
+            },
+        ];
+        let left = exclude_self(peers, "me");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].node_id, "you");
+    }
 }

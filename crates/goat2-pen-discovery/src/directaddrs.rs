@@ -197,7 +197,7 @@ fn incoming(value: &Value) -> Result<(i64, Option<Vec<String>>), Error> {
         };
     };
     let mut v = 0i64;
-    let mut addrs: Option<Vec<String>> = None;
+    let mut addrs: Option<GoSlice> = None;
     let mut type_error: Option<String> = None;
     for (key, val) in members {
         if gojson::key_matches(key, "v") {
@@ -218,23 +218,9 @@ fn incoming(value: &Value) -> Result<(i64, Option<Vec<String>>), Error> {
         } else if gojson::key_matches(key, "addrs") {
             match val {
                 Value::Null => addrs = None,
-                Value::Array(items) => {
-                    let mut list = Vec::with_capacity(items.len());
-                    for item in items {
-                        match item {
-                            Value::String(s) => list.push(s.clone()),
-                            // A null element leaves the zero value.
-                            Value::Null => list.push(String::new()),
-                            other => {
-                                type_error.get_or_insert_with(|| {
-                                    format!("cannot unmarshal {} into addrs", other.kind())
-                                });
-                                list.push(String::new());
-                            }
-                        }
-                    }
-                    addrs = Some(list);
-                }
+                Value::Array(items) => addrs
+                    .get_or_insert_with(GoSlice::default)
+                    .decode(items, &mut type_error),
                 other => {
                     type_error.get_or_insert_with(|| {
                         format!("cannot unmarshal {} into addrs", other.kind())
@@ -245,7 +231,55 @@ fn incoming(value: &Value) -> Result<(i64, Option<Vec<String>>), Error> {
     }
     match type_error {
         Some(e) => Err(Error::Json(e)),
-        None => Ok((v, addrs)),
+        None => Ok((v, addrs.map(|s| s.to_vec()))),
+    }
+}
+
+/// A Go `[]string` as `encoding/json` reuses it when the same member is decoded twice (`decode.go` `array`): a
+/// backing array (its length is the capacity) and a length. A later array overwrites in place; a `null` element (or
+/// one of the wrong type) keeps what the backing array held at that index, also past the old length; growth doubles
+/// the capacity as `reflect.Value.Grow` does for 16-byte strings (1, 2, 4, ... 512; a 1,024-byte record holds fewer
+/// than 342 elements) and copies only the visible elements; an empty array makes a fresh empty slice.
+#[derive(Debug, Default)]
+struct GoSlice {
+    backing: Vec<String>,
+    len: usize,
+}
+
+impl GoSlice {
+    fn decode(&mut self, items: &[Value], type_error: &mut Option<String>) {
+        for (i, item) in items.iter().enumerate() {
+            if i >= self.backing.len() {
+                let cap = if self.backing.is_empty() {
+                    1
+                } else {
+                    self.backing.len() * 2
+                };
+                let mut grown = vec![String::new(); cap];
+                grown[..self.len].clone_from_slice(&self.backing[..self.len]);
+                self.backing = grown;
+            }
+            self.len = self.len.max(i + 1);
+            match item {
+                Value::String(s) => self.backing[i] = s.clone(),
+                Value::Null => {}
+                other => {
+                    type_error.get_or_insert_with(|| {
+                        format!("cannot unmarshal {} into addrs", other.kind())
+                    });
+                }
+            }
+        }
+        if items.len() < self.len {
+            self.len = items.len();
+        }
+        if items.is_empty() {
+            *self = GoSlice::default();
+        }
+    }
+
+    fn to_vec(&self) -> Vec<String> {
+        self.backing[..self.len].to_vec()
     }
 }
 
@@ -339,5 +373,12 @@ mod tests {
             Err(Error::Json(_))
         ));
         assert!(matches!(decode(b"null\n"), Err(Error::Version(0))));
+        // The second array reuses the first's backing array: a null keeps the old element, even past the new length.
+        let reuse = b"{\"v\":1,\"addrs\":[\"1.2.3.4:5\",\"1.2.3.4:6\"],\"addrs\":[\"1.2.3.4:7\"],\"addrs\":[null,null]}\n";
+        assert_eq!(decode(reuse).unwrap(), vec!["1.2.3.4:7", "1.2.3.4:6"]);
+        assert_eq!(
+            decode(b"{\"v\":1,\"addrs\":[\"1.2.3.4:5\"],\"addrs\":[],\"addrs\":[null]}\n"),
+            Err(Error::BadAddr(String::new()))
+        );
     }
 }

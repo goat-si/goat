@@ -449,8 +449,8 @@ fn family(name: &str) -> Family {
     }
 }
 
-/// The scripted resolver of the vectors: per query type, UDP replies in order and one TCP reply, ids patched to
-/// the query's unless keep_id.
+/// The scripted resolver of the vectors: per query type, UDP replies in order and one TCP reply, ids set to the
+/// query's, or to its bitwise complement with wrong_id (so a wrong id never collides with the drawn one).
 async fn dns_server(plans: Value) -> SocketAddr {
     let (udp, tcp) = loop {
         let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -476,8 +476,12 @@ async fn dns_server(plans: Value) -> SocketAddr {
     }
     fn reply(q: &[u8], r: &Value) -> Vec<u8> {
         let mut b = unhex(s(&r["hex"]));
-        if !r["keep_id"].as_bool().unwrap_or(false) && b.len() >= 2 && q.len() >= 2 {
+        if b.len() >= 2 && q.len() >= 2 {
             b[..2].copy_from_slice(&q[..2]);
+            if r["wrong_id"].as_bool().unwrap_or(false) {
+                b[0] = !q[0];
+                b[1] = !q[1];
+            }
         }
         b
     }
@@ -642,14 +646,21 @@ async fn magicdns_tls_dial_matches_go() {
         .with_no_client_auth()
         .with_single_cert(vec![leaf], key)
         .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_cfg));
+    let server_cfg = Arc::new(server_cfg);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = listener.local_addr().unwrap();
+    // Every ClientHello's SNI, in arrival order, read before the handshake goes on.
+    let (sni_tx, mut sni_rx) = tokio::sync::mpsc::unbounded_channel::<Option<String>>();
     tokio::spawn(async move {
         while let Ok((c, _)) = listener.accept().await {
-            let acceptor = acceptor.clone();
+            let (cfg, tx) = (Arc::clone(&server_cfg), sni_tx.clone());
             tokio::spawn(async move {
-                let _ = acceptor.accept(c).await;
+                let acceptor =
+                    tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), c);
+                if let Ok(start) = acceptor.await {
+                    let _ = tx.send(start.client_hello().server_name().map(str::to_owned));
+                    let _ = start.into_stream(cfg).await;
+                }
             });
         }
     });
@@ -672,6 +683,7 @@ async fn magicdns_tls_dial_matches_go() {
         connect_timeout: Duration::ZERO,
     };
     type Case<'a> = (&'a str, Option<Arc<rustls::ClientConfig>>, Option<&'a str>);
+    let test_ca_again = Arc::clone(&test_ca);
     let cases: [Case; 4] = [
         ("test_ca", Some(Arc::clone(&test_ca)), None),
         (
@@ -679,7 +691,11 @@ async fn magicdns_tls_dial_matches_go() {
             Some(Arc::clone(&test_ca)),
             Some("NODE.tailnet.ts.net."),
         ),
-        ("test_ca_other", Some(test_ca), Some("other.tailnet.ts.net")),
+        (
+            "test_ca_other",
+            Some(Arc::clone(&test_ca)),
+            Some("other.tailnet.ts.net"),
+        ),
         ("default_roots", None, None),
     ];
     for (name, cfg, sni) in cases {
@@ -689,6 +705,30 @@ async fn magicdns_tls_dial_matches_go() {
         let got = if res.is_ok() { "ok" } else { "error" };
         assert_eq!(got, s(&v["results"][name]), "tls {name}: {:?}", res.err());
     }
+    // Three handshakes reached the server (the other-name case is refused before any dial), each naming the
+    // MagicDNS name, never the IP.
+    for _ in 0..3 {
+        assert_eq!(
+            sni_rx.recv().await.unwrap().as_deref(),
+            Some("node.tailnet.ts.net")
+        );
+    }
+    // A caller config with SNI turned off still sends the name, as Go always does.
+    let mut no_sni = (*test_ca_again).clone();
+    no_sni.enable_sni = false;
+    let res = dialer
+        .dial_tls(
+            "tcp",
+            "node.tailnet.ts.net:443",
+            Some(Arc::new(no_sni)),
+            None,
+        )
+        .await;
+    assert!(res.is_ok(), "{:?}", res.err());
+    assert_eq!(
+        sni_rx.recv().await.unwrap().as_deref(),
+        Some("node.tailnet.ts.net")
+    );
 }
 
 fn addrs_kind(e: &directaddrs::Error) -> &'static str {
