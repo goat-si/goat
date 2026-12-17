@@ -134,4 +134,44 @@ warnings` on those crates, `cargo fmt --check`, `node scripts/check-ratchets.ts`
 - A Child host restart ends the forward; the Home sees `detached` in `status` and re-attaches with a new generation.
 - An abrupt host crash (no shutdown) can leave a `goat2-pen forward` running on unix until it is stopped; a later
   attach on the same port is then refused as `tunnel_port_in_use`.
+## Plan review r1 (Astra 6.3 high, REVISE: 6 P1, 2 P2, 1 P3) and dispositions
 
+These replace the matching parts of the design above.
+
+1. P1 credential exception: authorized by the lane brief (owner, 2026-12-17: the link key may cross Pen 2 only inside
+   the Noise RPC and reach `ocx-child` only on stdin; document the exception in this devlog and at the code). GOAT
+   custody ends at the stdin write: GOAT never writes the key to its disk, logs, traces, errors, argv, env or answers.
+   `ocx-child` then keeps the key in its own state on this machine (OpenCodex `state.rs write_link_key`), which its own
+   `ocx-child detach` removes; that persistence is OpenCodex's, stated here and at the code.
+2. P1 caller identity: the `/mesh/rpc` connection keeps the Pen delivery's proven caller (node id and Noise key of the
+   session handshake). `opencodex_child_link` is served only with that proof (a WsHost method, so the in-process path
+   without a delivery refuses `not_pen_member`). The handler requires: delivery caller node == authenticated peer,
+   `RemoteUpdate`, the node bound to a device (`bound_device_for_node`, `resolve_bound_device` round trip,
+   `is_authorized_bound_peer`, machine enabled, no identity alert for it), and this machine's current view of the node
+   (`resolve_peer`) holding exactly the delivery's Noise key. The forward uses that key. The same owner check runs again
+   before every forward restart and every 30 s while attached; a failed check stops the forward (`owner_revoked`).
+3. P1 ownership across restart and partial attach: a non-secret record `<dataDir>/opencodex-child-link.json` (owner
+   node, device, Noise key, link id, ports, phase `attaching|attached|detaching`, forward pid) is written before any
+   process starts and on each phase change. At host start: `attached` restarts the forward after the owner check;
+   `attaching`/`detaching` stay `uncertain` until the owner detaches. Before an attach, `ocx-child status --json` must
+   say not attached (else `unmanaged_attachment`: GOAT never replaces a link it did not make). detach needs the record's
+   owner and link id; exit 6 (residual) is `detach_residual` and keeps the record; exit 0 clears it.
+4. P1 admission fence: attach and detach rewrite the Codex config `ocx-child` owns, so each holds this machine's new-work
+   admission (`auto_update::hold_new_work`, refused `busy` with the busy count while anything works) and the
+   `FleetUpdater` `child_flight` shared with the fenced Child sync, both until the `ocx-child` process has ended
+   (a timeout kills and reaps it first).
+5. P1 readiness and lifecycle: no bind probe or connect probe. The forward is ready only when it printed its own line
+   `forwarding 127.0.0.1:<tunnelPort> -> ...` on stdout, which it writes after it listens and before it accepts
+   (`pen/internal/cli/forward.go:160`); `pen/protocol/CONTRACT.md` now states this line for both forms. An exit before
+   it fails the attach. Shutdown sets a closed fence under the slot (no new attach or restart), signals the monitor,
+   and joins it (SIGTERM, 3 s, kill, reap). The record's forward pid lets the next start stop a forward left by a
+   crashed host (only a live process whose executable name is the Pen binary's). Tests cover shutdown during
+   readiness, during attach, during backoff, and the retry ceiling.
+6. P1 Windows: the forward stays in `OwnedChild` (kill-on-close job). `ocx-child` runs through
+   `spawn_guard::spawn_locked` with a hidden console and scrubbed env but no job, so its daemon can break away as it asks
+   (`CREATE_BREAKAWAY_FROM_JOB`). NOT RUN on Windows in this lane.
+7. P2 secrets: no subprocess text crosses back or reaches a log: answers and `lastError` carry fixed reasons and exit
+   codes only. Tests add wrong types, duplicate fields, nested malformed requests and cloned `Debug`.
+8. P2 compatibility: no sender in this PR; the Home side (later PR) sends only to a peer advertising the capability.
+   `tunnelPort` and `homeListenerPort` must be 1024..=65535 before anything runs.
+9. P3: trailing blank line removed.
