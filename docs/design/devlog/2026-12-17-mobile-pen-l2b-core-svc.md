@@ -226,21 +226,26 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
 | (this lane's branch) | L2-B-core lead | svc core | see PR |
 
 ## Verification Proofs
-Observed on this lane machine (Linux), base 9c6d9c4d62 plus the lane commits:
-- `cargo test --locked -p goat2-mobile-transport` at f0c6b9082e: all suites ok (lib 62 incl. 8 svc,
-  `svc_l2b_relay_interop` 8, `svc_l2b_pool` 18, `svc_l2b_media_proxy` 6, `svc_l2b_review_regressions` 5, existing suites
-  unchanged).
+Observed on this lane machine (Linux) at b5028c1f54 (this slice merged with `goat2` 9fd7716d82):
+- `cargo test --locked -p goat2-mobile-transport`: every suite ok (lib 76 incl. this slice's 8 and L2-CD's,
+  `svc_l2b_relay_interop` 8, `svc_l2b_pool` 18, `svc_l2b_media_proxy` 6, `svc_l2b_review_regressions` 7, L2-CD and
+  older suites unchanged).
 - `svc_l2b_relay_interop` runs a real `goat2-pen relay serve --plain` built from this checkout, with and without
-  `--enable-v2-tunnel`, and a Rust node on a real uplink. 20 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops
-  (one per core): 20 pass, 0 fail, 23 s; repeated at f0c6b9082e: 20 pass, 0 fail, 24 s; no relay process left.
+  `--enable-v2-tunnel`, and a Rust node on a real uplink: v2 sessions share one tunnel, a background probe moves dials
+  from v1 to the tunnel, the switch off answers 404 and every dial falls back to v1, a 404 after cached support falls
+  back, a sleep gap or `retire` opens a fresh tunnel, dropped sessions close at the node, the pool keeps 2 live / 1
+  idle and drops idle sessions past 30 s or across a sleep, a retired owner generation gets no session and its idle one
+  is closed by the sweep, the media proxy refuses a wrong token (403, no upstream call) and streams Range 206 bytes.
+- Load: the relay gate 20 runs in a row with `RUST_TEST_THREADS=4` and 16 busy loops (one per core) at 38b3cfa645,
+  f0c6b9082e, 90862e2383 and b5028c1f54: 20/20 pass each time (23-24 s); no relay process left.
 - Mutation checks (each reverted, each turned its relay test red): no 404 fallback; `POOL_MAX_LIVE` 3; no sleep-gap
-  check; no token check; no response header allowlist; sweep keeping idle sessions.
-- `svc_l2b_pool` and `svc_l2b_media_proxy`: 5 runs in a row, all pass.
-- `cargo clippy -p goat2-mobile-transport --all-targets -- -D warnings`, `cargo fmt --check` (svc files and tests): ok.
+  check; no token check; no response header allowlist; sweep keeping idle sessions. Every review regression failed on
+  the code before its fix (stash of the fix, same test).
+- `cargo clippy -p goat2-mobile-transport --all-targets -- -D warnings`: ok. `cargo fmt --all --check`: ok.
+  `git diff --check origin/goat2 HEAD`: ok.
 - `apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh`: ok on aarch64-apple-ios, -ios-sim, -darwin.
-- `python3 scripts/check-layers.py --manifests`: ok, 0 violations. `node scripts/check-ratchets.ts`: pass
-  (rust-file-lines-over-1000 134/134, rust-production-unwrap-expect 1943/1943). `node scripts/check-discipline.ts
-  9c6d9c4d62 HEAD`: 0 findings.
+- `python3 scripts/check-layers.py --manifests`: ok, 0 violations. `node scripts/check-ratchets.ts`: pass.
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
 - NOT RUN: Apple and Android builds of the library (no FFI change; dependency graph checked); iOS/Android device or
   simulator (no app change); Windows; CI (no labels added, per the lane brief).
 
