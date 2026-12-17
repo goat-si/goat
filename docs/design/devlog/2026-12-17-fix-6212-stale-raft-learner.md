@@ -82,3 +82,89 @@ NOT RUN: The ignored `real_hc_launches_the_resumed_cli_with_the_relayed_environm
 NOT RUN: The complete host facade test matrix has 160 integration targets. The selected production-path fixtures cover this change within the per-lane build budget.
 
 NOT RUN: Independent reviewer, live fleet decommission, PR, CI and merge. The implementation assignment excludes dispatch and publication.
+
+## Round two plan and independent review
+
+The coordinator's review of `72a8492472` reported zero P0, six P1 and three P2 findings. Reproduce each against the first implementation before fixing it.
+
+1. Exercise cancellation after commit in `control_plane/handle.rs:445`, lagging retries in `node/membership/auto.rs:289` and manual joint membership in `node/membership.rs:190`. Keep the join task and lifecycle guard alive across RPC cancellation and condition manual removal on the checked membership.
+2. Exercise pruning across leadership, binding failures and abandoned joins in `bot/auto_hub.rs:611`. Use a grace period scoped to the leader and recheck live evidence. Reconnect a format-4 learner after claiming timers offline in `auto_hub/transfer.rs:357`.
+3. Preserve the existing log format. Use the roster CAS in `state/hub/transition.rs:121` to retire a clean replica. Verify roster edits, flush, connector acknowledgment and recovery after restart. Test the explicit refusal of a roster edit over an unprotected dirty revision.
+4. Exercise `control/machine.rs:940` on retry and partial failure. Restrict the timeout in `core/commands/create.rs:113` to an accepted tool send waiting for the Hub. Check delayed scheduled and UI inputs, keeping admission and finish bounds.
+5. Repeat the round-one five-package, integration, workspace and hygiene gates on the final code. Local commits only. The coordinator owns independent re-review.
+
+The coordinator observed one load-sensitive round-one mesh failure in `three_voter_cluster_enforces_switch_takeover_confirmation_and_step_down` at `hub_ops_tests.rs:538` (not_current_home vs hub_not_online). It passed three of three isolated reruns. Leave that test untouched.
+
+## Round two fail-first evidence
+
+The first membership run used `cargo test --locked -p goat2-control -p goat2-host-mesh --lib --no-fail-fast -- manual_6212 retry_6212 cancelled_6212` and exited 101 with three failures. The focused rerun with `refused_join_6212` added passed three control tests and one mesh test. The two timeouts took 20.33 s in parallel and the dropped join rolled back in 20.28 s. The code landed locally in `077011da3036`.
+
+The sender run used `cargo test --locked -p goat2-host-core --lib 6212`. Cargo reported two passes and three failures. The other run used `cargo test --locked "${packages[@]}" --lib --no-fail-fast -- clean_6212 dirty_6212 offline_6212 prune_6212 machine_forget_6212` and exited 101 with seven bot failures and one control-runtime failure. The old binding-only callback observed a broken store as empty. The final callback represents unreadable or detached Pen explicitly. The forget fixture extracts the authorized implementation after the existing validation and write gate and exercises the real command and Pen binding table.
+
+| Test | Failure before the corresponding fix | Final run |
+| --- | --- | --- |
+| `cancelled_6212_join_still_rolls_back` | `cancelled join left committed learner` | Passed |
+| `manual_6212_refuses_joint_learner_removal` | `flattened joint configuration` | Passed |
+| `retry_6212_retains_lagging_established_learner` | `removed established learner` with an empty learner list | Passed |
+| `scheduled_6212_long_turn_records_one_input` | `scheduled turn timed out: Err(Refusal { code: UnknownOutcome` | Passed |
+| `ui_6212_waits_for_actor_acceptance` | `timed out before actor acceptance` | Passed |
+| `receipt_6212_never_arrives` | `timed out before actor acceptance` | Passed |
+| `offline_6212_claims_during_write_and_reseals` | `Hub writes still active` | Passed |
+| `clean_6212_last_replica_allows_roster_and_ack_after_restart` | `clean removal created dirty revision` | Passed |
+| `dirty_6212_last_replica_allows_ack_but_refuses_roster` | `solo channel acknowledgment: "Hub channel connector unavailable"` | Passed |
+| `prune_6212_keeps_delayed_binding` | `evicted without grace` | Passed |
+| `prune_6212_keeps_broken_store` | `evicted without grace` | Passed |
+| `prune_6212_removes_unbound_after_grace` | `evicted without grace` | Passed |
+| `prune_6212_removes_bound_stranded_join` | `stranded learner survived grace` | Passed |
+| `machine_forget_6212_reports_partial_and_retries_after_unbinding` | `missing partial outcome` with `Null` instead of `false` | Passed |
+| `prune_6212_rechecks_binding_under_gate` | `evicted after rebind` before the additional gate check | Passed |
+
+## Round two decisions and limitations
+
+- The handle moves the lifecycle read guard into the join task. Dropping the RPC waiter leaves catch-up and rollback running. Host shutdown still interrupts the task. The 20-second catch-up budget leaves room inside the 30-second RPC window. A retry that has matched even an older entry cannot undo the established learner. Manual removal compares the leadership and applied membership log ID at append and refuses joint configurations.
+- The coordinator remembers separate first observations for a missing binding and a missing Hub admission. Both need a readable cache and explicit unmatched replication. The ten-minute clock restarts on a change of leadership, membership or process. Pen loss clears the evidence. A missing progress sample never establishes a stalled join. The final check reads the binding and replication again. Explicit decommission and forget remain separate from this recovery rule.
+- `crates/goat2-host-bot/src/bot/auto_hub/formation.rs:603` checks the local reservation and membership together. A never-matched desktop has no applied membership and falls through to locate and join with the existing assignment. A previously admitted, unbound desktop offline for the whole grace period of a later leadership may retain a stale local membership until it rejoins.
+- A sole voting owner with a second offline machine takes the normal shared write path, then checks the topology again and requires the absence of a clean or protected revision before advancing the timer watermark. Receipt requirements return on reconnection.
+- `crates/goat2-control/src/state/hub/transition.rs:121` increments the roster revision and clears Clean. Reusing the same mapping preserves every roster entry and tombstone. The owner watcher at `crates/goat2-host-bot/src/bot/auto_hub.rs:580` refreshes the roster permit stamp without revoking unchanged ownership. There is no new Hub command, entry version or apply rule.
+- **Known limitation.** When the last learner leaves during a protected dirty write, the owner must retain an unprotected dirty revision. A lone owner can flush and acknowledge channels under its live fence. Roster edits are unavailable until a desktop receives a copy. Clearing Dirty without a receipt would require a control-format decision. See `crates/goat2-host-mesh/src/control_plane/roster.rs:35` and `crates/goat2-control/src/state/hub/transition.rs:129`.
+- Only a tool input carrying a caller run waits at most 120 seconds for a Hub receipt after actor acceptance. The 30-second admission and 60-second finish bounds remain. Scheduled sends use the original retained receipt, and UI input waits for the actor so drafts cannot settle early. The scheduled regression uses the scheduler's system input shape at the mailbox and counts actual fake-engine turns.
+- An authorized repeat of machine.forget can finish learner cleanup after Pen has removed the binding. Other failures still propagate. A residual learner produces a partial outcome with a retry hint. A voter keeps its vote.
+
+## Round two implementation audit
+
+Local commits `077011da3036`, `518c429910`, `8276ad4409` and `0a24dbb244db` cover membership, sends, forget and Hub recovery. The fixture commit `1ca641e3c211c8a351eada2c2d0348cc08adeef4` moves the connector test helper before the test module after Clippy flagged its location. A first compile exposed four existing direct tick callers. Keeping the grace history in the coordinator task beside the owner history preserved those callers unchanged.
+
+The first focused green run of `cargo test --locked "${packages[@]}" --lib --no-fail-fast -- 6212 peer_forget_and_teardown` passed 4 control, 10 bot, 3 control-runtime, 5 core and 3 mesh tests. This included `unreadable_6212_cache_is_distinct_from_empty` with a real unreadable cache and `prune_6212_never_matched_desktop_rejoins` through the actual formation dispatcher. The delayed-binding fixture injects the prior term into the in-memory evidence and advances paused time through a leadership change.
+
+An additional race test showed a binding could return after the immediate recheck while removal waited for the gate. `cargo test --locked "${packages[@]}" --lib --no-fail-fast -- prune_6212_rechecks scheduled_6212` exited 101 with `prune_6212_rechecks_binding_under_gate` reporting `evicted after rebind`. The strengthened scheduled check passed with exactly one matching InputAccepted event and one engine input. The removal predicate now runs again under the gate before either releasing protection or appending membership.
+
+## Round two verification
+
+The initial gate ran on `1ca641e3c211c8a351eada2c2d0348cc08adeef4`. Tests used isolated homes and the five-package array above. Scheduler and assets were inspected but unchanged.
+
+- `scripts/disk-preflight.sh` exited 0 before the final builds. The initial check reported 565 GB free and kache 2.4.0 ready.
+- `cargo clippy --locked --all-targets "${packages[@]}" -- -D warnings` exited 0 with `Finished dev profile` in 17.27 s.
+- `RUST_TEST_THREADS=4 cargo test --locked "${packages[@]}" --no-fail-fast` exited 0. The named success lines and suite totals both gave 1,490 passed, 0 failed, 2 ignored, 0 filtered. This includes every red case listed above, the additional gate race, cache, rejoin, round-one membership, receipt and access checks. The unchanged three-voter mesh test passed in this run.
+
+| Package | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| goat2-control | 147 unit + 23 failover + 3 hardening + 3 pool + 5 pool_brain | 0 | 0 |
+| goat2-host-bot | 338 | 0 | 0 |
+| goat2-host-control-runtime | 12 | 0 | 0 |
+| goat2-host-core | 643 | 0 | 1 |
+| goat2-host-mesh | 316 | 0 | 1 |
+
+The first selected host integration build and workspace check failed with `queries overflow the depth limit` while computing the dry-run future layout at `crates/goat2-host/tests/pen_links_two_hosts/fleet_decommission.rs:225`. The nested membership future pushed query depth to 130. Commit `e2b92dfcd8663bdaecd2ea795a885bef2d6c69b2` boxes that future inside `forget_control` at `crates/goat2-host-control-runtime/src/control/decommission/stages.rs:420`. No compiler setting or test limit changed.
+
+### Final source verification at e2b92dfcd8
+
+- `cargo fmt --all --check` exited 0. `pnpm check:ratchets` exited 0 with `host-core-src-lines 91486 / 91495`, eight ratchets below their ceilings and no changed ceiling.
+- `node scripts/check-discipline.ts e75a058c83 HEAD` reported `discipline: 0 finding(s)`. `git diff --check e75a058c83..HEAD` exited 0.
+- `RUST_TEST_THREADS=4 cargo test --locked -p goat2-host --test fleet_auto_hub --test pen_links_two_hosts --no-fail-fast -- earlier_founder_joins_richer_desktop fleet_decommission solo_ready_cards` exited 0. Both Hub tests passed with five filtered. All 12 decommission tests passed with 37 filtered. Zero failures and zero ignores.
+- `cargo clippy --locked --all-targets "${packages[@]}" -- -D warnings` exited 0 with `Finished dev profile` in 4.79 s. `cargo check --workspace --all-targets --locked -j 4` exited 0 with `Finished dev profile` in 1 m 07 s.
+- `RUST_TEST_THREADS=4 cargo test --locked "${packages[@]}" --no-fail-fast` exited 0 again. All 1,490 success lines matched the suite totals in the table above. Zero failures, two ignored, none filtered. The three-voter mesh case and the guard race both passed again.
+- `scripts/disk-preflight.sh` passed before each final build with 565–573 GB free. `find target -name '*.dSYM' | wc -l` printed 0. `du -sh target` reported 16 GB, over the lane's 15 GB budget. Trimming belongs to kache under the repository's disk rule.
+
+NOT RUN: The two pre-existing ignored herdr-core and Pen smoke tests named above require external binaries. The host facade run used the requested filters. No live fleet was modified.
+
+NOT RUN: Independent round-two re-review, push, PR, labels, CI and merge. The assignment is local-only and prohibits subagents.
