@@ -66,7 +66,7 @@ pub struct ManualClock {
     base: Instant,
     base_wall: SystemTime,
     state: Mutex<ManualState>,
-    changed: Notify,
+    changed: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -105,7 +105,7 @@ impl ManualClock {
             base: Instant::now(),
             base_wall: wall,
             state: Mutex::new(ManualState::default()),
-            changed: Notify::new(),
+            changed: Arc::new(Notify::new()),
         })
     }
 
@@ -173,6 +173,17 @@ impl ManualClock {
         }
     }
 
+    /// Waits until at most `n` sleeps are waiting (a dropped sleep wakes it).
+    pub async fn wait_for_at_most_sleepers(&self, n: usize) {
+        loop {
+            let changed = self.changed.notified();
+            if self.sleepers() <= n {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Waits until the earliest live sleep is due exactly `left` from now, then fires it.
     pub async fn advance_to_next(&self) -> Duration {
         self.wait_for_sleepers(1).await;
@@ -204,9 +215,20 @@ impl Clock for ManualClock {
             }
         }
         self.changed.notify_waiters();
+        let dropped = DropNotify(self.changed.clone());
         Box::pin(async move {
+            let _dropped = dropped;
             let _ = rx.await;
         })
+    }
+}
+
+/// Wakes the clock's waiters when a sleep ends or is dropped, so a test can wait for timers to go away.
+struct DropNotify(Arc<Notify>);
+
+impl Drop for DropNotify {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
     }
 }
 

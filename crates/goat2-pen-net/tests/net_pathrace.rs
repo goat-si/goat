@@ -25,6 +25,8 @@ enum Path {
     Silent,
     /// Dials and answers message 2, but the key confirmation fails.
     ConfirmFail,
+    /// Dials and answers message 2, and the key confirmation never finishes.
+    ConfirmHang,
     /// Never connects.
     Hang,
     /// Connects and answers once 10 ms passed on the clock.
@@ -109,6 +111,7 @@ impl Script {
                     let tag = match p {
                         Path::Answer => "answer".to_owned(),
                         Path::ConfirmFail => "confirmfail".to_owned(),
+                        Path::ConfirmHang => "confirmhang".to_owned(),
                         Path::Close(c) => format!("close {c}"),
                         Path::Refuse => "refuse".to_owned(),
                         _ => "silent".to_owned(),
@@ -144,6 +147,8 @@ struct Answered {
     conn: BoxConn,
     log: Arc<Mutex<Vec<String>>>,
     fail: bool,
+    /// The confirmation never finishes.
+    hang: Option<Arc<Probe>>,
     /// Cancelled during the confirmation (the caller gives up right after it).
     owner: Option<Cancel>,
 }
@@ -153,8 +158,15 @@ impl Pending for Answered {
 
     fn confirm(self) -> BoxFuture<'static, Result<BoxConn, StartError>> {
         Box::pin(async move {
+            self.log.lock().expect("log").push("confirm".into());
             if let Some(o) = &self.owner {
                 o.cancel();
+            }
+            if let Some(p) = &self.hang {
+                p.confirming
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                p.changed.notify_waiters();
+                std::future::pending::<()>().await;
             }
             if self.fail {
                 return Err(StartError::Other("key confirmation failed".into()));
@@ -183,6 +195,7 @@ fn start(log: Arc<Mutex<Vec<String>>>) -> StartFn<Answered> {
 #[derive(Default)]
 struct Probe {
     silent: std::sync::atomic::AtomicUsize,
+    confirming: std::sync::atomic::AtomicUsize,
     dropped: std::sync::atomic::AtomicUsize,
     changed: tokio::sync::Notify,
 }
@@ -238,12 +251,21 @@ fn start_with(
                     conn: c,
                     log,
                     fail: false,
+                    hang: None,
                     owner,
                 }),
                 "confirmfail" => Ok(Answered {
                     conn: c,
                     log,
                     fail: true,
+                    hang: None,
+                    owner,
+                }),
+                "confirmhang" => Ok(Answered {
+                    conn: c,
+                    log,
+                    fail: false,
+                    hang: probe,
                     owner,
                 }),
                 "refuse" => Err(StartError::Refused("unlisted".into())),
@@ -639,12 +661,12 @@ async fn a_primary_that_answers_first_wins_before_a_later_relay_is_dialed() {
         .await
         .expect("primary");
     assert_eq!(won.url, P);
-    // The later relay's head start ends with the decision: it is never dialed.
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    // The later relay's head start ends with the decision: it is never dialed, and its timer and the race's bound go
+    // away (a dropped timer wakes the clock's waiters).
+    let gone =
+        tokio::time::timeout(Duration::from_secs(10), clock.wait_for_at_most_sleepers(0)).await;
+    assert!(gone.is_ok(), "no timer outlives the race");
     assert_eq!(script.dialed(), [(P.to_owned(), 0)]);
-    assert_eq!(clock.sleepers(), 0, "no timer outlives the race");
 }
 
 #[tokio::test]
@@ -740,8 +762,9 @@ async fn an_owner_that_gives_up_just_before_or_during_confirmation_gets_no_sessi
     let race = Race::new(clock.clone(), winners.clone());
     // During: the confirmation goes out, then the owner is gone. The session is released 1000.
     let owner = Cancel::new();
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let script = Script::new(&clock, &[(D, Path::Hang), (P, Path::Answer)]);
-    let (r, sc, o) = (race.clone(), script.clone(), owner.clone());
+    let (r, sc, o, l) = (race.clone(), script.clone(), owner.clone(), log.clone());
     let task = tokio::spawn(async move {
         r.open(
             sc,
@@ -749,7 +772,7 @@ async fn an_owner_that_gives_up_just_before_or_during_confirmation_gets_no_sessi
             &s(&[P]),
             &[],
             "n",
-            start_with(Arc::default(), Some(o.clone()), None),
+            start_with(l, Some(o.clone()), None),
             &o,
         )
         .await
@@ -766,9 +789,15 @@ async fn an_owner_that_gives_up_just_before_or_during_confirmation_gets_no_sessi
         !winners.relay_won_last("n"),
         "no relay win is recorded for a session the owner gave up"
     );
+    assert_eq!(
+        *log.lock().expect("log"),
+        ["confirm"],
+        "confirmed, then released (no abort)"
+    );
     // Just before: the owner gives up as message 2 arrives; nothing is confirmed.
     let owner = Cancel::new();
-    let inner = start(Arc::default());
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let inner = start(log.clone());
     let o2 = owner.clone();
     let cancelling: StartFn<Answered> = Arc::new(move |c| {
         let (inner, o2) = (inner.clone(), o2.clone());
@@ -793,4 +822,39 @@ async fn an_owner_that_gives_up_just_before_or_during_confirmation_gets_no_sessi
         LinkError::closed(close_code::NORMAL)
     );
     assert!(!winners.relay_won_last("m"));
+    assert_eq!(
+        *log.lock().expect("log"),
+        ["abort 1000"],
+        "aborted, never confirmed"
+    );
+}
+
+#[tokio::test]
+async fn a_race_dropped_during_confirmation_closes_the_winner_1000() {
+    let clock = ManualClock::new();
+    let race = Race::new(clock.clone(), RelayWinnerCache::new());
+    let probe = Arc::new(Probe::default());
+    let script = Script::new(&clock, &[(P, Path::ConfirmHang)]);
+    let (r, sc, pr) = (race.clone(), script.clone(), probe.clone());
+    let task = tokio::spawn(async move {
+        r.open(
+            sc,
+            &[],
+            &s(&[P]),
+            &[],
+            "n",
+            start_with(Arc::default(), None, Some(pr)),
+            &Cancel::new(),
+        )
+        .await
+        .is_ok()
+    });
+    probe.wait(|p| Probe::get(&p.confirming) == 1).await;
+    // The caller gives up mid-confirmation: its future is dropped.
+    task.abort();
+    assert!(task.await.is_err(), "the race was dropped");
+    assert_eq!(
+        script.peer_close(P).await,
+        LinkError::closed(close_code::NORMAL)
+    );
 }

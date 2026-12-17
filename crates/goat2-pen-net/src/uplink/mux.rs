@@ -150,7 +150,7 @@ impl Mux {
                             .await;
                     }
                     if matches!(end, ReadEnd::Close(..)) {
-                        self.writer.flush(&self.env.clock).await;
+                        self.writer.flush(&self.env.clock, &self.life).await;
                     }
                     return UplinkError::Closed(end.code());
                 }

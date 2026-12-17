@@ -109,6 +109,7 @@ pub struct Node {
     pub uplink: Arc<Uplink>,
     pub cancel: Cancel,
     pub states: mpsc::UnboundedReceiver<bool>,
+    pub pongs: mpsc::UnboundedReceiver<Duration>,
     pub ended: Option<tokio::task::JoinHandle<UplinkError>>,
 }
 
@@ -123,6 +124,14 @@ impl Node {
         opts.on_state = Some(Arc::new(move |up| {
             let _ = tx.send(up);
         }));
+        let (ptx, pongs) = mpsc::unbounded_channel();
+        let inner = opts.on_pong.take();
+        opts.on_pong = Some(Arc::new(move |rtt| {
+            if let Some(f) = &inner {
+                f(rtt);
+            }
+            let _ = ptx.send(rtt);
+        }));
         let node_id = id.node_id();
         let uplink = Uplink::new(relay_url, id, env, opts);
         let cancel = Cancel::new();
@@ -133,6 +142,7 @@ impl Node {
             uplink,
             cancel,
             states,
+            pongs,
             ended,
         }
     }
@@ -148,6 +158,16 @@ impl Node {
     /// Waits (bounded) for the uplink's authentication.
     pub async fn wait_up(&mut self) {
         assert!(self.next_state().await, "the uplink authenticated");
+    }
+
+    /// Waits (bounded) until the relay has authenticated the uplink: the state goes up, then the first ping (sent right
+    /// after the answer) is answered, which the relay does only after it read the answer.
+    pub async fn wait_authed(&mut self) {
+        self.wait_up().await;
+        tokio::time::timeout(Duration::from_secs(10), self.pongs.recv())
+            .await
+            .expect("the relay answered the first ping within 10 s")
+            .expect("pongs open");
     }
 
     pub async fn accept(&self) -> BoxConn {

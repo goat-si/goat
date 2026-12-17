@@ -193,6 +193,8 @@ pub(crate) async fn dial_socket(
 
 /// A client socket: one relay session (Go `relay.clientConn`).
 pub struct ClientConn {
+    /// This socket, for closes that must finish even when their caller gives up.
+    this: std::sync::Weak<ClientConn>,
     env: NetEnv,
     label: String,
     writer: Arc<WsWriter>,
@@ -225,7 +227,8 @@ impl ClientConn {
         ping_every: Duration,
     ) -> Arc<Self> {
         let (sink, read) = ws.split();
-        let c = Arc::new(Self {
+        let c = Arc::new_cyclic(|this| Self {
+            this: this.clone(),
             env: env.clone(),
             label,
             writer: WsWriter::new(sink),
@@ -325,7 +328,7 @@ impl ClientConn {
                             .await;
                     }
                     if matches!(end, ReadEnd::Close(..)) {
-                        self.writer.flush(&self.env.clock).await;
+                        self.writer.flush(&self.env.clock, &self.life).await;
                     }
                     self.inbox.fail(LinkError::Closed(relay_refusal(&end)));
                     break;
@@ -459,7 +462,13 @@ impl Link for ClientConn {
     }
 
     fn close(&self, code: u16) -> BoxFuture<'_, ()> {
-        Box::pin(self.close_with(code))
+        // The close runs in its own task: a caller that gives up mid-close (a dropped race) still ends the socket.
+        let me = self.this.upgrade();
+        Box::pin(async move {
+            if let Some(me) = me {
+                let _ = tokio::spawn(async move { me.close_with(code).await }).await;
+            }
+        })
     }
 }
 
@@ -679,7 +688,7 @@ impl Racer {
                 return Ok((c as BoxConn, r.url));
             }
             if let Some(c) = r.conn.take() {
-                c.close_with(close_code::NORMAL).await;
+                c.close(close_code::NORMAL).await;
                 closed.push(r.url.clone());
             }
             errs.push(

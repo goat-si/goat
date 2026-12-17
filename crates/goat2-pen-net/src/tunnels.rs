@@ -319,7 +319,7 @@ impl Tunnels {
                 Some(Setup::Unsupported) | None => return TunnelOpen::Unsupported,
                 Some(Setup::Failed(e)) => return TunnelOpen::Failed(e.clone()),
             }
-            if let Some(c) = s.open_stream().await {
+            if let Some(c) = s.open_stream_owned().await {
                 return TunnelOpen::Conn(c);
             }
             // The tunnel ended or went stale between lookup and open: take or make another.
@@ -494,7 +494,7 @@ impl TunnelSock {
                 Err(end) => {
                     if let Some(w) = self.writer.get() {
                         match end {
-                            ReadEnd::Close(..) => w.flush(&self.env.clock).await,
+                            ReadEnd::Close(..) => w.flush(&self.env.clock, &self.life).await,
                             // coder/websocket answers a message past the read limit with 1009.
                             ReadEnd::TooBig => {
                                 w.close_frame(
@@ -637,8 +637,22 @@ impl TunnelSock {
         }
     }
 
+    /// [`Self::open_stream`] in a task of its own: the OPEN, once started, is written to the end, and when the caller
+    /// gave up meanwhile the stream it opened is closed 1000 (an OPEN the relay saw never lingers at the node).
+    async fn open_stream_owned(self: &Arc<Self>) -> Option<BoxConn> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let me = self.clone();
+        tokio::spawn(async move {
+            let opened = me.open_stream().await;
+            if let Err(Some(st)) = tx.send(opened) {
+                st.close_now(close_code::NORMAL).await;
+            }
+        });
+        rx.await.ok().flatten().map(|st| st as BoxConn)
+    }
+
     /// Admits one session: a fresh client sid and its OPEN frame.
-    async fn open_stream(self: &Arc<Self>) -> Option<BoxConn> {
+    async fn open_stream(self: &Arc<Self>) -> Option<Arc<TunnelStream>> {
         let st = {
             let now = (self.env.clock.now(), self.env.clock.wall());
             let mut g = self.lock();
@@ -701,9 +715,19 @@ impl TunnelSock {
         self.arm_idle_if_empty();
     }
 
-    /// Starts the idle close of a tunnel without sessions (a retired one ends at once).
+    /// Starts the idle close of a tunnel without sessions (a retired one ends at once, and so does one whose pool is
+    /// gone: nothing can open a session on it any more).
     fn arm_idle_if_empty(self: &Arc<Self>) {
-        let Some(t) = self.t.upgrade() else { return };
+        let Some(t) = self.t.upgrade() else {
+            let empty = {
+                let g = self.lock();
+                g.streams.is_empty() && !g.ended
+            };
+            if empty {
+                self.end(close_code::NORMAL, LinkError::LocalClosed);
+            }
+            return;
+        };
         let stop = {
             let mut g = self.lock();
             if !g.streams.is_empty() || g.ended {

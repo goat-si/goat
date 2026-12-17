@@ -180,9 +180,42 @@ impl Race {
     }
 }
 
-struct Outcome<P> {
+/// A pending handshake nobody has taken. Dropped (a result the race never reads, a send that failed), it is aborted
+/// 1000, as Go's drain aborts every pending it did not confirm (pathrace.go:465-473).
+struct Unclaimed<P: Pending>(Option<P>);
+
+impl<P: Pending> Unclaimed<P> {
+    fn take(&mut self) -> Option<P> {
+        self.0.take()
+    }
+}
+
+impl<P: Pending> Drop for Unclaimed<P> {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(p.abort(close_code::NORMAL));
+        }
+    }
+}
+
+/// The winner's link until its session is handed over: a race dropped during the confirmation closes it 1000.
+struct WinnerLink(Option<BoxConn>);
+
+impl Drop for WinnerLink {
+    fn drop(&mut self) {
+        if let Some(c) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move { c.close(close_code::NORMAL).await });
+        }
+    }
+}
+
+struct Outcome<P: Pending> {
     url: String,
-    pending: Option<P>,
+    pending: Unclaimed<P>,
     err: Option<StartError>,
     handshake: bool,
     refusal: bool,
@@ -374,7 +407,7 @@ impl Race {
                 let u = cand.url.clone();
                 let lost = |err: StartError| Outcome {
                     url: u.clone(),
-                    pending: None,
+                    pending: Unclaimed(None),
                     err: Some(err),
                     handshake: false,
                     refusal: false,
@@ -515,7 +548,7 @@ impl Race {
                         let _ = tx
                             .send(Outcome {
                                 url: u.clone(),
-                                pending: None,
+                                pending: Unclaimed(None),
                                 err: Some(err),
                                 handshake: true,
                                 refusal,
@@ -537,7 +570,7 @@ impl Race {
                         let _ = tx
                             .send(Outcome {
                                 url: u.clone(),
-                                pending: Some(p),
+                                pending: Unclaimed(Some(p)),
                                 err: None,
                                 handshake: false,
                                 refusal: false,
@@ -556,8 +589,8 @@ impl Race {
                 tokio::spawn(async move {
                     for _ in 0..left {
                         match rx.recv().await {
-                            Some(r) => {
-                                if let Some(p) = r.pending {
+                            Some(mut r) => {
+                                if let Some(p) = r.pending.take() {
                                     p.abort(close_code::NORMAL).await;
                                 }
                             }
@@ -569,9 +602,11 @@ impl Race {
             };
         let mut tally: FailureTally<StartError> = FailureTally::new();
         for i in 0..total {
-            let Some(r) = rx.recv().await else { break };
+            let Some(mut r) = rx.recv().await else { break };
             let is_direct = kinds.get(&r.url) == Some(&PathKind::Direct);
-            if let Some(p) = r.pending {
+            if let Some(p) = r.pending.take() {
+                // Owned until the session is handed over: a race dropped from here on still closes the winner.
+                let mut winner_link = WinnerLink(shared.lock().conns.get(&r.url).cloned());
                 guard.0 = None;
                 drain(rx, total - i - 1, dctx.clone());
                 shared.tracer.emit("winner", &r.url);
@@ -609,6 +644,7 @@ impl Race {
                 } else {
                     r.url.clone()
                 };
+                winner_link.0 = None;
                 return Ok(RaceWin {
                     secure: sec,
                     label,

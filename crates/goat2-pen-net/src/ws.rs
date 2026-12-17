@@ -242,20 +242,39 @@ pub(crate) async fn dial_ws(
         Ok((ws, _)) => Ok(ws),
         Err(WsError::Http(resp)) => {
             let status = resp.status().as_u16();
-            let mut body = resp.body().clone().unwrap_or_default();
-            let want = resp
-                .headers()
+            let headers = resp.headers();
+            let chunked = headers
+                .get(tokio_tungstenite::tungstenite::http::header::TRANSFER_ENCODING)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+            let length = headers
                 .get(tokio_tungstenite::tungstenite::http::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok()?.trim().parse::<usize>().ok())
-                .map_or(REFUSAL_BODY, |n| n.min(REFUSAL_BODY));
+                .and_then(|v| v.to_str().ok()?.trim().parse::<usize>().ok());
+            let framing = if chunked {
+                Framing::Chunked
+            } else if let Some(n) = length {
+                Framing::Length(n)
+            } else {
+                Framing::UntilClose
+            };
+            // 1xx, 204 and 304 answers and an empty length carry no body: nothing is read for them.
+            let bodyless =
+                (100..200).contains(&status) || status == 204 || status == 304 || length == Some(0);
+            let mut raw = resp.body().clone().unwrap_or_default();
             let returned = slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            if let Some(mut io) = returned {
-                read_refusal_body(&mut io, &mut body, want).await;
+            if !bodyless && let Some(mut io) = returned {
+                // coder/websocket reads the refusal body under its own 3 s bound (dial.go:149-161).
+                let _ = timeout(
+                    &*env.clock,
+                    REFUSAL_BODY_WAIT,
+                    read_refusal_body(&mut io, &mut raw, framing),
+                )
+                .await;
             }
-            if has_not_live_member(&body) {
+            if has_not_live_member(&framing.decode(&raw).0) {
                 return Err(DialError::NotLiveMember { status });
             }
             Err(DialError::Http { status })
@@ -267,6 +286,69 @@ pub(crate) async fn dial_ws(
 /// How much of a refused upgrade's body is read (Go `io.LimitReader(resp.Body, 256)`).
 const REFUSAL_BODY: usize = 256;
 
+/// How long the rest of a refused upgrade's body may take (coder/websocket@v1.8.14 `dial.go:149-161`).
+pub(crate) const REFUSAL_BODY_WAIT: Duration = Duration::from_secs(3);
+
+/// How a refused upgrade's body is framed.
+#[derive(Debug, Clone, Copy)]
+enum Framing {
+    Length(usize),
+    Chunked,
+    UntilClose,
+}
+
+impl Framing {
+    /// The decoded body so far (at most [`REFUSAL_BODY`] bytes) and whether all of what is wanted is in.
+    fn decode(self, raw: &[u8]) -> (Vec<u8>, bool) {
+        match self {
+            Self::Length(n) => {
+                let want = n.min(REFUSAL_BODY);
+                (raw[..raw.len().min(want)].to_vec(), raw.len() >= want)
+            }
+            Self::UntilClose => (
+                raw[..raw.len().min(REFUSAL_BODY)].to_vec(),
+                raw.len() >= REFUSAL_BODY,
+            ),
+            Self::Chunked => dechunk(raw),
+        }
+    }
+}
+
+/// Decodes a chunked body as far as `raw` goes: the data and whether the last chunk (or 256 bytes) is in.
+fn dechunk(raw: &[u8]) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut at = 0;
+    loop {
+        if out.len() >= REFUSAL_BODY {
+            out.truncate(REFUSAL_BODY);
+            return (out, true);
+        }
+        let Some(eol) = raw[at..].windows(2).position(|w| w == b"\r\n") else {
+            return (out, false);
+        };
+        let line = String::from_utf8_lossy(&raw[at..at + eol]);
+        let size_text = line.split(';').next().unwrap_or_default().trim();
+        let Ok(size) = usize::from_str_radix(size_text, 16) else {
+            return (out, true);
+        };
+        if size == 0 {
+            return (out, true);
+        }
+        let start = at + eol + 2;
+        let end = start.saturating_add(size);
+        if raw.len() < end {
+            out.extend_from_slice(&raw[start..]);
+            out.truncate(REFUSAL_BODY);
+            return (out, false);
+        }
+        out.extend_from_slice(&raw[start..end]);
+        at = end + 2;
+        if raw.len() < at {
+            return (out, false);
+        }
+    }
+}
+
 fn has_not_live_member(body: &[u8]) -> bool {
     let head = &body[..body.len().min(REFUSAL_BODY)];
     head.to_ascii_lowercase()
@@ -274,14 +356,19 @@ fn has_not_live_member(body: &[u8]) -> bool {
         .any(|w| w == b"not-live-member")
 }
 
-/// Reads a refused upgrade's body up to `want` bytes, the end of the stream, the marker, or a chunked body's end.
-async fn read_refusal_body(io: &mut BoxIo, body: &mut Vec<u8>, want: usize) {
+/// Reads a refused upgrade's body until its framing says it is in, 256 decoded bytes, the marker, or the end of the
+/// stream; the raw bytes read are capped at 8 KiB of chunk framing.
+async fn read_refusal_body(io: &mut BoxIo, raw: &mut Vec<u8>, framing: Framing) {
     use tokio::io::AsyncReadExt;
-    let mut buf = [0u8; REFUSAL_BODY];
-    while body.len() < want && !has_not_live_member(body) && !body.ends_with(b"0\r\n\r\n") {
-        match io.read(&mut buf[..want - body.len()]).await {
+    let mut buf = [0u8; 1024];
+    loop {
+        let (body, complete) = framing.decode(raw);
+        if complete || has_not_live_member(&body) || raw.len() >= 8 << 10 {
+            return;
+        }
+        match io.read(&mut buf).await {
             Ok(0) | Err(_) => return,
-            Ok(n) => body.extend_from_slice(&buf[..n]),
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
         }
     }
 }
@@ -435,14 +522,18 @@ impl WsWriter {
         .await;
     }
 
-    /// Flushes what the WebSocket layer queued (the answer to a peer's close frame).
-    pub(crate) async fn flush(&self, clock: &SharedClock) {
-        let _ = timeout(&**clock, WS_CLOSE_HANDSHAKE_WAIT, async {
+    /// Flushes what the WebSocket layer queued (the answer to a peer's close frame), until the close handshake wait
+    /// passes or `life` ends: a socket being cut never waits on it.
+    pub(crate) async fn flush(&self, clock: &SharedClock, life: &Cancel) {
+        let flush = timeout(&**clock, WS_CLOSE_HANDSHAKE_WAIT, async {
             if let Some(s) = self.sink.lock().await.as_mut() {
                 let _ = s.flush().await;
             }
-        })
-        .await;
+        });
+        tokio::select! {
+            _ = flush => {}
+            () = life.cancelled() => {}
+        }
     }
 
     /// Drops the write half: with the reader gone too, the connection closes (Go `CloseNow`).
@@ -538,8 +629,9 @@ pub fn can_send_entitlement(ws_url: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A stream that answers with `chunks`, one per read, then ends; it takes every write.
-    struct Scripted(std::collections::VecDeque<Vec<u8>>);
+    /// A stream that answers with `chunks`, one per read, then ends, or with `hold` never answers again; it takes every
+    /// write.
+    struct Scripted(std::collections::VecDeque<Vec<u8>>, bool);
 
     impl AsyncRead for Scripted {
         fn poll_read(
@@ -547,10 +639,14 @@ mod tests {
             _cx: &mut std::task::Context<'_>,
             buf: &mut tokio::io::ReadBuf<'_>,
         ) -> std::task::Poll<std::io::Result<()>> {
-            if let Some(c) = self.0.pop_front() {
-                buf.put_slice(&c);
+            match self.0.pop_front() {
+                Some(c) => {
+                    buf.put_slice(&c);
+                    std::task::Poll::Ready(Ok(()))
+                }
+                None if self.1 => std::task::Poll::Pending,
+                None => std::task::Poll::Ready(Ok(())),
             }
-            std::task::Poll::Ready(Ok(()))
         }
     }
 
@@ -578,21 +674,22 @@ mod tests {
         }
     }
 
-    async fn refuse(chunks: Vec<&'static [u8]>) -> Result<Ws, DialError> {
+    async fn refuse_on(
+        env: NetEnv,
+        chunks: Vec<&'static [u8]>,
+        hold: bool,
+    ) -> Result<Ws, DialError> {
         let chunks: std::collections::VecDeque<Vec<u8>> =
             chunks.into_iter().map(<[u8]>::to_vec).collect();
         let dial: DialFn = Arc::new(move |_| {
-            let io: BoxIo = Box::new(Scripted(chunks.clone()));
+            let io: BoxIo = Box::new(Scripted(chunks.clone(), hold));
             Box::pin(async move { Ok(io) })
         });
-        dial_ws(
-            &NetEnv::system(),
-            "ws://relay.test/v1/node/n",
-            &[],
-            Some(&dial),
-            1024,
-        )
-        .await
+        dial_ws(&env, "ws://relay.test/v1/node/n", &[], Some(&dial), 1024).await
+    }
+
+    async fn refuse(chunks: Vec<&'static [u8]>) -> Result<Ws, DialError> {
+        refuse_on(NetEnv::system(), chunks, false).await
     }
 
     #[tokio::test]
@@ -615,13 +712,46 @@ mod tests {
             refuse(vec![head, b"entitlement bad\n"]).await.err(),
             Some(DialError::Http { status: 403 })
         );
+        // A chunked body is decoded: the marker split over two chunks and two reads is found.
         let chunked: &'static [u8] =
-            b"HTTP/1.1 404 Not Found\r\nTransfer-Encoding: chunked\r\n\r\n";
+            b"HTTP/1.1 403 Forbidden\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert_eq!(
+            refuse(vec![
+                chunked,
+                b"4\r\nnot-\r\n",
+                b"b\r\nlive-member\r\n0\r\n\r\n"
+            ])
+            .await
+            .err(),
+            Some(DialError::NotLiveMember { status: 403 })
+        );
         assert_eq!(
             refuse(vec![chunked, b"5\r\nnope\n\r\n0\r\n\r\n"])
                 .await
                 .err(),
-            Some(DialError::Http { status: 404 })
+            Some(DialError::Http { status: 403 })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bodyless_refusal_reads_nothing_and_a_silent_body_is_bounded_by_3_s() {
+        let clock = crate::clock::ManualClock::new();
+        let env = NetEnv::system().with_clock(clock.clone());
+        // A 204 on a connection that stays open: no read is waited for.
+        let r = refuse_on(env.clone(), vec![b"HTTP/1.1 204 No Content\r\n\r\n"], true).await;
+        assert_eq!(r.err(), Some(DialError::Http { status: 204 }));
+        // A 403 whose body never comes: the read ends after REFUSAL_BODY_WAIT on the clock.
+        let task = tokio::spawn(refuse_on(
+            env,
+            vec![b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\n"],
+            true,
+        ));
+        clock.wait_for_sleepers(1).await;
+        assert_eq!(clock.next_sleep(), Some(REFUSAL_BODY_WAIT));
+        clock.advance(REFUSAL_BODY_WAIT);
+        assert_eq!(
+            task.await.expect("join").err(),
+            Some(DialError::Http { status: 403 })
         );
     }
 

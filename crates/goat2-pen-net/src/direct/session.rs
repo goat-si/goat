@@ -172,7 +172,11 @@ impl DirectConn {
         let s = clock.sleep(DIRECT_FIRST_MESSAGE_TIMEOUT);
         tokio::spawn(async move {
             tokio::select! {
-                () = s => if me.is_pending() { me.close_now(close_code::TIMEOUT) },
+                // A first message already in counts even when its notification and this timer are ready together
+                // (Go stops the timer as the message is read, direct.go:611).
+                () = s => if me.is_pending() && *me.got.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == 0 {
+                    me.close_now(close_code::TIMEOUT)
+                },
                 () = me.first_seen.notified() => {}
                 () = me.timers.cancelled() => {}
             }
@@ -205,7 +209,7 @@ impl DirectConn {
                             .await;
                     }
                     if matches!(end, ReadEnd::Close(..)) {
-                        self.writer.flush(&self.env.clock).await;
+                        self.writer.flush(&self.env.clock, &self.life).await;
                     }
                     // What the client sent before stays readable, then its close code.
                     self.inbox.fail(LinkError::closed(end.code()));

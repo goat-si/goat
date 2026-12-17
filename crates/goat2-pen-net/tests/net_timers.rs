@@ -66,7 +66,15 @@ async fn fake_relay(script: Vec<Script>) -> (String, mpsc::UnboundedReceiver<&'s
                         ws.send(Message::binary(vec![7u8; 32]))
                             .await
                             .expect("challenge");
-                        let _answer = ws.next().await;
+                        // The next message must be the answer (signPub and signature), not a pong to the early ping.
+                        let answer = loop {
+                            match ws.next().await {
+                                Some(Ok(Message::Binary(b))) => break b,
+                                Some(Ok(_)) => continue,
+                                _ => return,
+                            }
+                        };
+                        assert_eq!(answer.len(), 96, "the challenge answer");
                         let _ = tx.send("authed");
                         while let Some(Ok(_)) = ws.next().await {}
                     });

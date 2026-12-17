@@ -62,6 +62,8 @@ impl<L: Link> Metered<L> {
                 return;
             }
             let (tx, rx) = oneshot::channel();
+            // Waiters that gave up are dropped as new ones come, so a long call in flight holds no pile of them.
+            st.idle.retain(|w| !w.is_closed());
             st.idle.push(tx);
             rx
         };
