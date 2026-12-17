@@ -100,7 +100,7 @@ On the branch over `ef62e52a1f`:
   with the runtime tab ref, and the other subscribed client hears `closed: true`. `list_tabs` and the owner
   table drop the tab. A refusal keeps the tab; a detached desktop and a host without a live view answer
   `not_available`.
-- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 10 passed. Covers the takeover
+- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 9 passed. Covers the takeover
   released before Close, a release queued inside the locked close (fail-first: fails without the second drain),
   stale-generation retry, unreachable browser, remote pause, access lost while waiting for the tab, a real
   `TabRelay` whose writer reaches a revoked close at once (the real `WriteGate::admit` refuses it; fail-first:
