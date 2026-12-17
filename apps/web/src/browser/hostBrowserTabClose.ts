@@ -53,7 +53,8 @@ let closeQueue: Promise<void> = Promise.resolve();
 const pendingCloses = new Map<string, { confirmed: boolean }>();
 const pendingKey = (panelRef: ScopedThreadRef, tabId: string) => scopedThreadKey(panelRef) + "\0" + tabId;
 
-/** Puts a Browser tab back in its panel without changing what the panel shows (a close the host refused). */
+/** Puts a Browser tab back in its panel (a close the host refused) without changing what the panel shows. A panel the
+ * close left empty (it closed with its last tab) opens again on the tab, so the person sees it is still open. */
 function restoreBrowserSurface(panelRef: ScopedThreadRef, tabId: string): void {
   const panelKey = scopedThreadKey(panelRef);
   const surfaceId = `browser:${tabId}` as const;
@@ -64,7 +65,12 @@ function restoreBrowserSurface(panelRef: ScopedThreadRef, tabId: string): void {
     return {
       byThreadKey: {
         ...state.byThreadKey,
-        [panelKey]: { ...current, surfaces: [...current.surfaces, surface], activeSurfaceId: current.activeSurfaceId ?? surfaceId },
+        [panelKey]: {
+          ...current,
+          isOpen: current.surfaces.length === 0 ? true : current.isOpen,
+          surfaces: [...current.surfaces, surface],
+          activeSurfaceId: current.activeSurfaceId ?? surfaceId,
+        },
       },
     };
   });

@@ -172,6 +172,8 @@ it("a close the machine refuses puts the tab back and says why", async () => {
   await userEvent.click(closeButtons()[0]!);
   await expect.poll(() => fake.closes.length).toBe(1);
   await expect.poll(surfaceIds).toEqual(["browser:tab-9"]);
+  // Closing the last tab collapsed the panel; the tab comes back in it, shown.
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref)).toMatchObject({ isOpen: true, activeSurfaceId: "browser:tab-9" });
   await expect.poll(() => toasts.mock.calls.length).toBe(1);
   expect(toasts.mock.calls[0]![0]).toMatchObject({ type: "error", title: "Could not close the browser tab", description: message });
 });
