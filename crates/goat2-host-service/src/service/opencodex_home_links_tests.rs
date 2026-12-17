@@ -30,8 +30,8 @@ fn records_are_kept_per_machine_and_pen_node_and_removed_once() {
         ledger.for_machine("vm-1", "node-a").unwrap()[0].generation,
         2
     );
-    assert_eq!(ledger.remove(A), Ok(true));
-    assert_eq!(ledger.remove(A), Ok(false));
+    assert_eq!(ledger.remove_all(&[A.to_owned()]), Ok(1));
+    assert_eq!(ledger.remove_all(&[A.to_owned()]), Ok(0));
     assert!(ledger.for_machine("vm-1", "node-a").unwrap().is_empty());
     assert_eq!(ledger.for_machine("vm-2", "node-c").unwrap().len(), 1);
 }
@@ -45,6 +45,10 @@ fn malformed_entries_are_refused_and_an_unreadable_file_is_never_overwritten() {
         link("vm-1", "node-a", A, 0),
         link("", "node-a", A, 1),
         link("vm-1", "", A, 1),
+        IssuedHomeLink {
+            instance_id: "ocx_data_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            ..link("vm-1", "node-a", A, 1)
+        },
         IssuedHomeLink {
             instance_id: "-bad".to_owned(),
             ..link("vm-1", "node-a", A, 1)
@@ -62,7 +66,10 @@ fn malformed_entries_are_refused_and_an_unreadable_file_is_never_overwritten() {
         ledger.record_issued(link("vm-1", "node-a", A, 1)),
         Err(LedgerError::Unreadable)
     );
-    assert_eq!(ledger.remove(A), Err(LedgerError::Unreadable));
+    assert_eq!(
+        ledger.remove_all(&[A.to_owned()]),
+        Err(LedgerError::Unreadable)
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
 }
 
@@ -73,4 +80,32 @@ fn instance_ids_follow_opencodex() {
     assert!(!is_instance_id(&"a".repeat(65)));
     assert!(!is_instance_id(".x"));
     assert!(!is_instance_id("a b"));
+}
+
+#[test]
+fn the_ledger_stays_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = HomeLinkLedger::new(dir.path());
+    for i in 0..MAX_LINKS {
+        ledger
+            .record_issued(link("vm-1", "node-a", &format!("lnk_{i:016x}"), 1))
+            .unwrap();
+    }
+    assert_eq!(
+        ledger.record_issued(link("vm-1", "node-a", "lnk_ffffffffffffffff", 1)),
+        Err(LedgerError::Full)
+    );
+    // Removing several is one write.
+    let gone: Vec<String> = (0..3).map(|i| format!("lnk_{i:016x}")).collect();
+    assert_eq!(ledger.remove_all(&gone), Ok(3));
+    assert_eq!(
+        ledger.for_machine("vm-1", "node-a").unwrap().len(),
+        MAX_LINKS - 3
+    );
+    // A file larger than any ledger is never read.
+    std::fs::write(dir.path().join(LEDGER_FILE), vec![b' '; 300 * 1024]).unwrap();
+    assert_eq!(
+        ledger.for_machine("vm-1", "node-a"),
+        Err(LedgerError::Unreadable)
+    );
 }

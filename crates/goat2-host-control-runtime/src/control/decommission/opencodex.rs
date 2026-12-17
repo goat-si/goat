@@ -5,18 +5,19 @@
 use super::*;
 use goat2_contracts::opencodex_child_link::{OpenCodexChildLinkRequest, OpenCodexChildLinkStatus};
 use goat2_host_ports::control::decommission_opencodex::{
-    self as oc, ChildLinkAnswer, CleanupEffects, Frozen,
+    self as oc, ChildLinkAnswer, CleanupEffects, Frozen, Previous,
 };
 use goat2_host_service::service::opencodex_home_links::{
     HomeLinkLedger, HomeLinksRead, IssuedHomeLink, LedgerError,
 };
 
 /// One `opencodex_child_link` request to the machine `device_id` over Pen 2. Nothing is sent unless the answering
-/// machine is that device and advertises `opencodex.child_link/1`. Only a status (never peer text) or a known refusal
-/// reason comes back.
+/// machine is that device on the Pen node the decommission pinned (`pen_node_id`) and advertises
+/// `opencodex.child_link/1`. Only a status (never peer text) or a known refusal reason comes back.
 pub async fn child_link_rpc(
     host: &Host,
     device_id: &str,
+    pen_node_id: &str,
     request: OpenCodexChildLinkRequest,
 ) -> ChildLinkAnswer {
     use crate::mcp::remote_dispatch::{open_and_handshake_peer_rpc, rpc_round_trip};
@@ -28,17 +29,18 @@ pub async fn child_link_rpc(
         }
         Err(_) => return ChildLinkAnswer::Unreachable,
     };
-    let same_machine = client.peer_device_id == device_id;
+    let same_machine = client.peer_device_id == device_id && client.peer_node_id == pen_node_id;
     let serves = client
         .capabilities
         .iter()
         .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_LINK);
     let answer = if !same_machine {
-        Err(ChildLinkAnswer::Unreachable)
+        Err(ChildLinkAnswer::IdentityChanged)
     } else if !serves {
         Err(ChildLinkAnswer::Outdated)
     } else {
-        let deadline = client.deadline;
+        // The Child's own detach may take a minute: the cleanup's budget bounds the whole call.
+        let deadline = tokio::time::Instant::now() + oc::CHILD_BUDGET;
         Ok(rpc_round_trip(
             &mut client,
             PeerRpcBody::OpencodexChildLink { request },
@@ -82,21 +84,31 @@ struct HubEffects<'a> {
 #[async_trait]
 impl CleanupEffects for HubEffects<'_> {
     async fn child(&self, request: OpenCodexChildLinkRequest) -> ChildLinkAnswer {
+        // A record without its machine's Pen node pins no identity to ask.
+        let Some(pen) = self.rec.pen_node_id.as_deref() else {
+            return ChildLinkAnswer::IdentityChanged;
+        };
         self.hooks
-            .opencodex_child_link(self.host, &self.rec.node_id, request)
+            .opencodex_child_link(self.host, &self.rec.node_id, pen, request)
             .await
     }
 
-    fn recorded_links(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
-        recorded_for(self.host, self.rec)
+    async fn recorded_links(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
+        let host = self.host.clone();
+        let rec = self.rec.clone();
+        tokio::task::spawn_blocking(move || recorded_for(&host, &rec))
+            .await
+            .unwrap_or(Err(LedgerError::Unreadable))
     }
 
-    fn forget_recorded(&self, link_id: &str) {
-        if let Err(e) = HomeLinkLedger::new(&self.host.options().data_dir).remove(link_id) {
+    async fn forget_recorded(&self, link_ids: &[String]) {
+        let ledger = HomeLinkLedger::new(&self.host.options().data_dir);
+        let link_ids = link_ids.to_vec();
+        let removed = tokio::task::spawn_blocking(move || ledger.remove_all(&link_ids)).await;
+        if let Ok(Err(e)) = removed {
             tracing::warn!(
-                link_id,
                 reason = e.reason(),
-                "decommission: could not forget a recorded OpenCodex link"
+                "decommission: could not forget recorded OpenCodex links"
             );
         }
     }
@@ -130,7 +142,7 @@ impl CleanupEffects for HubEffects<'_> {
 /// Runs the cleanup at the start of `stage` (the record's [plan::opencodex_cleanup_stage]) and answers its summary.
 pub(super) async fn cleanup(host: &Host, rec: &MachineDecommissionRecord, stage: Stage) -> Value {
     let hooks = hooks_for(host);
-    let previous = Frozen::from_stage_data(rec.stage(stage).and_then(|s| s.data.as_ref()));
+    let previous = Previous::from_stage_data(rec.stage(stage).and_then(|s| s.data.as_ref()));
     let (child_budget, home_budget) = hooks.opencodex_budgets();
     let effects = HubEffects {
         host,

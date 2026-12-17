@@ -34,6 +34,8 @@ pub(super) enum ChildMode {
     Vanish,
     /// B never answers.
     Hang,
+    /// B answers (unreachable) only once the test releases it.
+    Gate,
 }
 
 pub(super) struct OcFake {
@@ -43,6 +45,7 @@ pub(super) struct OcFake {
     revoke_ok: AtomicBool,
     child_budget: Mutex<Duration>,
     online: Mutex<Option<Arc<AtomicBool>>>,
+    release: tokio::sync::Notify,
 }
 
 impl Default for OcFake {
@@ -54,6 +57,7 @@ impl Default for OcFake {
             revoke_ok: AtomicBool::new(true),
             child_budget: Mutex::new(CHILD_BUDGET),
             online: Mutex::new(None),
+            release: tokio::sync::Notify::new(),
         }
     }
 }
@@ -71,6 +75,7 @@ impl OcFake {
         &self,
         host: &Host,
         device_id: &str,
+        pen_node_id: &str,
         request: OpenCodexChildLinkRequest,
     ) -> ChildLinkAnswer {
         assert_eq!(device_id, REMOTE_DEVICE_ID);
@@ -89,7 +94,7 @@ impl OcFake {
         match mode {
             ChildMode::Real => {
                 SystemDecommissionHooks
-                    .opencodex_child_link(host, device_id, request)
+                    .opencodex_child_link(host, device_id, pen_node_id, request)
                     .await
             }
             ChildMode::Answer { status, detach } => {
@@ -104,10 +109,14 @@ impl OcFake {
                     online.store(false, Ordering::SeqCst);
                 }
                 SystemDecommissionHooks
-                    .opencodex_child_link(host, device_id, request)
+                    .opencodex_child_link(host, device_id, pen_node_id, request)
                     .await
             }
             ChildMode::Hang => std::future::pending().await,
+            ChildMode::Gate => {
+                self.release.notified().await;
+                ChildLinkAnswer::Unreachable
+            }
         }
     }
 
@@ -553,8 +562,7 @@ async fn the_dry_run_discloses_the_cleanup_and_asks_nothing() {
 async fn an_abort_while_the_cleanup_runs_keeps_its_outcome_and_runs_nothing_after_the_stage() {
     let hooks = FakeHooks::new(false);
     let fx = fixture(&hooks, false).await;
-    *hooks.oc.child_budget.lock().unwrap() = Duration::from_secs(2);
-    set(&hooks, ChildMode::Hang, HomeLinksRead::NoOpenCodex);
+    set(&hooks, ChildMode::Gate, HomeLinksRead::NoOpenCodex);
     let local = fx.local.clone();
     let run = tokio::spawn(async move {
         run_decommission(&local, request(options(), Some(REMOTE_DEVICE_ID))).await
@@ -572,11 +580,13 @@ async fn an_abort_while_the_cleanup_runs_keeps_its_outcome_and_runs_nothing_afte
     abort.abort = true;
     let aborted = ok(run_decommission(&fx.local, abort).await);
     assert_eq!(aborted["startedStage"], "uninstall_wipe", "{aborted}");
+    // The Child answers only now, after the abort was recorded.
+    hooks.oc.release.notify_one();
     let _ = run.await.unwrap();
     let record = wait_for_state(&fx, "aborted").await;
     assert_eq!(
         stage(&record, "uninstall_wipe")["data"]["opencodex"]["child"]["outcome"],
-        "timed_out",
+        "unreachable",
         "{record}"
     );
     assert_eq!(stage(&record, "pen_leave")["status"], "pending", "{record}");
@@ -585,4 +595,35 @@ async fn an_abort_while_the_cleanup_runs_keeps_its_outcome_and_runs_nothing_afte
         "pending",
         "{record}"
     );
+}
+
+#[tokio::test]
+async fn a_device_answering_on_another_pen_node_is_never_asked() {
+    let hooks = FakeHooks::new(false);
+    let fx = fixture(&hooks, true).await;
+    record_issued(&fx, LINK, 1);
+    let mut busy = opts(false, false, true);
+    busy.mode = MachineDecommissionMode::FailIfBusy;
+    let failed =
+        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
+            .clone();
+    assert_eq!(failed["state"], "failed", "{failed}");
+    // The decommission pinned another Pen node than the one now answering for the device.
+    store_for_host(&fx.local)
+        .update(REMOTE_DEVICE_ID, |r| {
+            let mut next = r?.clone();
+            next.pen_node_id = Some("cccccccccccccccccccccccccc".into());
+            Some((next, ()))
+        })
+        .unwrap();
+    finish_remote_run(&fx);
+    let done =
+        ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
+            .clone();
+    assert_eq!(done["state"], "done", "{done}");
+    let oc = &stage(&done, "fleet_forget")["data"]["opencodex"];
+    assert_eq!(oc["child"]["outcome"], "identity_changed", "{done}");
+    // Its recorded link names B's real Pen node, not the pinned one: nothing is revoked.
+    assert_eq!(oc["home"]["outcome"], "none", "{done}");
+    assert_eq!(recorded(&fx), [LINK]);
 }

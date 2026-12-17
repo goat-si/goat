@@ -83,14 +83,16 @@ pub trait DecommissionHooks: Send + Sync {
     fn ack_wait(&self) -> Duration {
         Duration::from_secs(30)
     }
-    /// The machine: one `opencodex_child_link` request over Pen 2 (the OpenCodex cleanup before its teardown).
+    /// The machine (device `device_id` on the pinned Pen node `pen_node_id`): one `opencodex_child_link` request over
+    /// Pen 2 (the OpenCodex cleanup before its teardown).
     async fn opencodex_child_link(
         &self,
         host: &Host,
         device_id: &str,
+        pen_node_id: &str,
         request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
     ) -> goat2_host_ports::control::decommission_opencodex::ChildLinkAnswer {
-        opencodex::child_link_rpc(host, device_id, request).await
+        opencodex::child_link_rpc(host, device_id, pen_node_id, request).await
     }
     /// The hub: its own OpenCodex Home links (`ocx link status --json`).
     async fn opencodex_home_links(

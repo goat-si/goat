@@ -48,6 +48,8 @@ struct Fake {
     home: Mutex<Option<HomeLinksRead>>,
     home_hangs: bool,
     revoke_ok: bool,
+    /// How long each revoke takes.
+    revoke_takes: Duration,
     freeze_ok: bool,
     frozen: Mutex<Vec<Frozen>>,
     calls: Mutex<Vec<String>>,
@@ -88,7 +90,7 @@ impl CleanupEffects for Fake {
         }
         answer.unwrap_or(ChildLinkAnswer::Unreachable)
     }
-    fn recorded_links(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
+    async fn recorded_links(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
         self.log("ledger".into());
         self.ledger
             .lock()
@@ -96,8 +98,8 @@ impl CleanupEffects for Fake {
             .clone()
             .unwrap_or(Ok(Vec::new()))
     }
-    fn forget_recorded(&self, link_id: &str) {
-        self.log(format!("forget {link_id}"));
+    async fn forget_recorded(&self, link_ids: &[String]) {
+        self.log(format!("forget {}", link_ids.join(",")));
     }
     fn freeze(&self, frozen: &Frozen) -> bool {
         self.log("freeze".into());
@@ -117,11 +119,12 @@ impl CleanupEffects for Fake {
     }
     async fn home_revoke(&self, link_id: &str) -> bool {
         self.log(format!("revoke {link_id}"));
+        tokio::time::sleep(self.revoke_takes).await;
         self.revoke_ok
     }
 }
 
-async fn run_with(fake: &Fake, previous: Option<Frozen>) -> Cleanup {
+async fn run_with(fake: &Fake, previous: Previous) -> Cleanup {
     run(fake, previous, CHILD_BUDGET, HOME_BUDGET).await
 }
 
@@ -136,7 +139,7 @@ async fn an_owned_link_is_detached_then_the_recorded_lease_revoked() {
         LINK,
         Some(("vm-1", 2)),
     )])));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(
         fake.calls(),
         [
@@ -153,6 +156,11 @@ async fn an_owned_link_is_detached_then_the_recorded_lease_revoked() {
     assert_eq!(out.child.link_id.as_deref(), Some(LINK));
     assert_eq!(out.home.outcome, "done");
     assert_eq!(out.home.revoked, [LINK]);
+    assert_eq!(
+        fake.frozen.lock().unwrap().len(),
+        1,
+        "the targets are written once"
+    );
     let value = out.to_value();
     assert_eq!(value["frozen"]["childLinkId"], LINK);
     assert!(!value.to_string().contains(KEY), "{value}");
@@ -167,7 +175,7 @@ async fn failed_and_uncertain_owned_links_are_detached_and_only_detached_counts(
         let fake = Fake::new();
         *fake.status.lock().unwrap() = Some(owned(LINK, state));
         *fake.detach.lock().unwrap() = Some(owned(LINK, OpenCodexChildLinkState::Uncertain));
-        let out = run_with(&fake, None).await;
+        let out = run_with(&fake, Previous::None).await;
         assert!(fake.calls().contains(&format!("detach {LINK}")));
         assert_eq!(
             (out.child.outcome, out.child.reason),
@@ -188,12 +196,12 @@ async fn a_hanging_child_times_out_and_the_home_keeps_its_own_budget() {
         Some(("vm-1", 1)),
     )])));
     let started = Instant::now();
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(out.child.outcome, "timed_out");
     assert_eq!(out.home.revoked, [LINK]);
     assert_eq!(started.elapsed(), CHILD_BUDGET);
-    // The Child answered nothing: its link is fixed by a later answer.
-    assert!(!out.frozen.unwrap().child_answered);
+    // The Child answered nothing: no link of it is ever detached by this decommission.
+    assert!(out.frozen.unwrap().get("childLinkId").is_none());
 }
 
 #[tokio::test(start_paused = true)]
@@ -204,7 +212,7 @@ async fn a_hanging_home_times_out_and_changes_nothing() {
     };
     *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1)]));
     let started = Instant::now();
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(out.child.outcome, "unreachable");
     assert_eq!(out.home.outcome, "timed_out");
     assert_eq!(started.elapsed(), HOME_BUDGET);
@@ -221,27 +229,33 @@ async fn no_recorded_link_asks_nothing_of_the_home() {
     let fake = Fake::new();
     *fake.status.lock().unwrap() =
         Some(ChildLinkAnswer::Status(OpenCodexChildLinkStatus::detached()));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(fake.calls(), ["status", "ledger", "freeze"]);
     assert_eq!(out.child.outcome, "not_attached");
     assert_eq!(out.home.outcome, "none");
     // An unreadable ledger is its own outcome and revokes nothing.
     let fake = Fake::new();
     *fake.ledger.lock().unwrap() = Some(Err(LedgerError::Unreadable));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(out.home.outcome, "ledger_unreadable");
     assert!(!fake.calls().contains(&"home status".to_owned()));
 }
 
 #[tokio::test(start_paused = true)]
-async fn another_homes_link_is_left_alone() {
+async fn another_homes_link_and_another_pen_node_are_left_alone() {
     let fake = Fake::new();
     let mut s = OpenCodexChildLinkStatus::detached();
     s.state = OpenCodexChildLinkState::Attached;
     *fake.status.lock().unwrap() = Some(ChildLinkAnswer::Status(s));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(out.child.outcome, "not_owner");
     assert!(!fake.calls().iter().any(|c| c.starts_with("detach")));
+    let fake = Fake::new();
+    *fake.status.lock().unwrap() = Some(ChildLinkAnswer::IdentityChanged);
+    assert_eq!(
+        run_with(&fake, Previous::None).await.child.outcome,
+        "identity_changed"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -253,25 +267,28 @@ async fn only_the_frozen_lease_of_the_same_generation_is_revoked() {
         LINK,
         Some(("vm-1", 3)),
     )])));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(out.home.conflict, [LINK]);
     assert_eq!(out.home.gone, [OTHER]);
     assert_eq!(out.home.outcome, "incomplete");
     assert!(!fake.calls().iter().any(|c| c.starts_with("revoke")));
+    assert!(fake.calls().contains(&format!("forget {OTHER}")));
     // A row that is no longer a lease is not revoked either (a plain revoke of an SSH link may reach it over SSH).
     let fake = Fake::new();
     *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 2)]));
     *fake.home.lock().unwrap() = Some(HomeLinksRead::Links(lease_status(&[(LINK, None)])));
-    assert_eq!(run_with(&fake, None).await.home.conflict, [LINK]);
+    assert_eq!(run_with(&fake, Previous::None).await.home.conflict, [LINK]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_retry_acts_only_on_its_frozen_targets() {
-    // The first attempt saw no attached link and no recorded Home link; meanwhile a new link was issued and attached.
-    let previous = Frozen {
-        child_answered: true,
-        ..Frozen::default()
-    };
+    // The first attempt got no answer from the Child and found no recorded Home link.
+    let first = Fake::new();
+    let out = run_with(&first, Previous::None).await;
+    assert_eq!(out.child.outcome, "unreachable");
+    let frozen = first.frozen.lock().unwrap()[0].clone();
+    assert_eq!(frozen, Frozen::default());
+    // Meanwhile a new link was issued and attached: the retry neither detaches nor revokes it, nor rewrites its targets.
     let fake = Fake::new();
     *fake.status.lock().unwrap() = Some(owned(OTHER, OpenCodexChildLinkState::Attached));
     *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(OTHER, 1)]));
@@ -279,11 +296,11 @@ async fn a_retry_acts_only_on_its_frozen_targets() {
         OTHER,
         Some(("vm-1", 1)),
     )])));
-    let out = run_with(&fake, Some(previous.clone())).await;
+    let out = run_with(&fake, Previous::Frozen(frozen.clone())).await;
     assert_eq!(out.child.outcome, "replaced");
     assert_eq!(out.home.outcome, "none");
-    assert_eq!(fake.calls(), ["status", "freeze"]);
-    assert_eq!(out.frozen, Some(previous));
+    assert_eq!(fake.calls(), ["status"]);
+    assert_eq!(out.frozen, Some(serde_json::to_value(&frozen).unwrap()));
 }
 
 #[tokio::test(start_paused = true)]
@@ -294,12 +311,61 @@ async fn nothing_changes_when_the_targets_cannot_be_kept() {
     };
     *fake.status.lock().unwrap() = Some(owned(LINK, OpenCodexChildLinkState::Attached));
     *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1)]));
-    let out = run_with(&fake, None).await;
+    let out = run_with(&fake, Previous::None).await;
     assert_eq!(fake.calls(), ["status", "ledger", "freeze"]);
     assert_eq!(
         (out.child.outcome, out.home.outcome),
         ("not_run", "not_run")
     );
+    assert_eq!(out.frozen, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_earlier_targets_change_nothing_and_are_kept() {
+    let fake = Fake::new();
+    *fake.status.lock().unwrap() = Some(owned(LINK, OpenCodexChildLinkState::Attached));
+    let raw = json!({"homeLinks": "garbage"});
+    let out = run_with(&fake, Previous::Unreadable(raw.clone())).await;
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+    assert_eq!(
+        (out.child.outcome, out.child.reason),
+        ("not_run", Some("frozen_unreadable"))
+    );
+    assert_eq!(out.to_value()["frozen"], raw);
+}
+
+#[tokio::test(start_paused = true)]
+async fn past_the_home_budget_no_revoke_starts() {
+    let fake = Fake {
+        revoke_takes: HOME_BUDGET + Duration::from_secs(10),
+        ..Fake::new()
+    };
+    *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1), issued(OTHER, 1)]));
+    *fake.home.lock().unwrap() = Some(HomeLinksRead::Links(lease_status(&[
+        (LINK, Some(("vm-1", 1))),
+        (OTHER, Some(("vm-1", 1))),
+    ])));
+    let out = run_with(&fake, Previous::None).await;
+    assert_eq!(out.home.failed, [LINK, OTHER]);
+    let calls = fake.calls();
+    assert_eq!(
+        calls.iter().filter(|c| c.starts_with("revoke")).count(),
+        1,
+        "{calls:?}"
+    );
+    assert!(!calls.iter().any(|c| c.starts_with("forget")), "{calls:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_home_row_without_an_id_is_never_read_as_gone() {
+    let fake = Fake::new();
+    *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1)]));
+    *fake.home.lock().unwrap() = Some(HomeLinksRead::Links(
+        json!({"links": [{"alias": "vm-1"}]}).to_string(),
+    ));
+    let out = run_with(&fake, Previous::None).await;
+    assert_eq!(out.home.outcome, "unreadable");
+    assert!(!fake.calls().iter().any(|c| c.starts_with("forget")));
 }
 
 #[test]
@@ -318,7 +384,6 @@ fn frozen_targets_are_read_back_only_when_well_formed() {
             instance_id: "vm-1".to_owned(),
             generation: 2,
         }],
-        child_answered: true,
         child_link_id: Some(LINK.to_owned()),
         ..Frozen::default()
     };
@@ -327,8 +392,23 @@ fn frozen_targets_are_read_back_only_when_well_formed() {
         json!({"frozen": serde_json::to_value(&frozen).unwrap()}),
     );
     assert_eq!(data["wiped"], json!([]));
-    assert_eq!(Frozen::from_stage_data(Some(&data)), Some(frozen));
-    let bad = json!({"opencodex": {"frozen": {"homeLinks": [{"linkId": KEY, "instanceId": "vm-1", "generation": 1}]}}});
-    assert_eq!(Frozen::from_stage_data(Some(&bad)), None);
-    assert_eq!(Frozen::from_stage_data(None), None);
+    assert_eq!(
+        Previous::from_stage_data(Some(&data)),
+        Previous::Frozen(frozen)
+    );
+    for bad in [
+        json!({"linkId": KEY, "instanceId": "vm-1", "generation": 1}),
+        json!({"linkId": LINK, "instanceId": KEY, "generation": 1}),
+    ] {
+        let data = json!({"opencodex": {"frozen": {"homeLinks": [bad]}}});
+        assert!(matches!(
+            Previous::from_stage_data(Some(&data)),
+            Previous::Unreadable(_)
+        ));
+    }
+    assert_eq!(Previous::from_stage_data(None), Previous::None);
+    assert_eq!(
+        Previous::from_stage_data(Some(&json!({"wiped": []}))),
+        Previous::None
+    );
 }

@@ -119,9 +119,10 @@ impl DecommissionHooks for FakeHooks {
         &self,
         host: &Host,
         device_id: &str,
+        pen_node_id: &str,
         request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
     ) -> goat2_host_ports::control::decommission_opencodex::ChildLinkAnswer {
-        self.oc.child(host, device_id, request).await
+        self.oc.child(host, device_id, pen_node_id, request).await
     }
     async fn opencodex_home_links(
         &self,

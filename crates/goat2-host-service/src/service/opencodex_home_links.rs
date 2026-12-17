@@ -14,13 +14,16 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use goat2_contracts::opencodex_child_link::is_open_codex_link_id;
+use goat2_contracts::opencodex_child_link::{is_open_codex_link_id, is_open_codex_link_key};
 use serde::{Deserialize, Serialize};
 
 /// The ledger's file name in the host's data folder.
 pub const LEDGER_FILE: &str = "opencodex-home-links.json";
 
 const VERSION: u32 = 1;
+/// The most links the ledger keeps, and the largest file it reads: its reads and writes stay small and bounded.
+pub const MAX_LINKS: usize = 512;
+const MAX_BYTES: u64 = 256 * 1024;
 
 /// Every ledger of this process changes under one lock (a read, a change and the write are one step).
 static LOCK: Mutex<()> = Mutex::new(());
@@ -49,6 +52,7 @@ impl IssuedHomeLink {
             && valid_device_id(&self.pen_node_id)
             && is_open_codex_link_id(&self.link_id)
             && is_instance_id(&self.instance_id)
+            && !is_open_codex_link_key(&self.instance_id)
             && self.generation >= 1
     }
 
@@ -110,6 +114,8 @@ pub enum LedgerError {
     Unwritable,
     /// The entry does not have the shape of an issued link.
     Invalid,
+    /// The ledger already holds [MAX_LINKS] links.
+    Full,
 }
 
 impl LedgerError {
@@ -119,6 +125,7 @@ impl LedgerError {
             Self::Unreadable => "ledger_unreadable",
             Self::Unwritable => "ledger_unwritable",
             Self::Invalid => "invalid_link",
+            Self::Full => "ledger_full",
         }
     }
 }
@@ -138,11 +145,20 @@ impl HomeLinkLedger {
     }
 
     fn read(&self) -> Result<Vec<IssuedHomeLink>, LedgerError> {
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.len() > MAX_BYTES => return Err(LedgerError::Unreadable),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(LedgerError::Unreadable),
+        }
         match std::fs::read(&self.path) {
             Ok(bytes) => {
                 let file: File =
                     serde_json::from_slice(&bytes).map_err(|_| LedgerError::Unreadable)?;
-                if file.version != VERSION || !file.links.iter().all(IssuedHomeLink::is_valid) {
+                if file.version != VERSION
+                    || file.links.len() > MAX_LINKS
+                    || !file.links.iter().all(IssuedHomeLink::is_valid)
+                {
                     return Err(LedgerError::Unreadable);
                 }
                 Ok(file.links)
@@ -174,6 +190,9 @@ impl HomeLinkLedger {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut links = self.read()?;
         links.retain(|l| l.link_id != link.link_id);
+        if links.len() >= MAX_LINKS {
+            return Err(LedgerError::Full);
+        }
         links.push(link);
         self.write(links)
     }
@@ -194,19 +213,19 @@ impl HomeLinkLedger {
             .collect())
     }
 
-    /// Forgets the link `link_id` (revoked, or gone from the Home). Ok(false) when it was not recorded.
-    pub fn remove(&self, link_id: &str) -> Result<bool, LedgerError> {
+    /// Forgets the links `link_ids` (revoked, or gone from the Home) in one write: how many were recorded.
+    pub fn remove_all(&self, link_ids: &[String]) -> Result<usize, LedgerError> {
         let _held = LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut links = self.read()?;
         let before = links.len();
-        links.retain(|l| l.link_id != link_id);
-        if links.len() == before {
-            return Ok(false);
+        links.retain(|l| !link_ids.contains(&l.link_id));
+        let removed = before - links.len();
+        if removed > 0 {
+            self.write(links)?;
         }
-        self.write(links)?;
-        Ok(true)
+        Ok(removed)
     }
 }
 
