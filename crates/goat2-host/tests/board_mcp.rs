@@ -1276,13 +1276,33 @@ async fn hub_freeze_refuses_person_ws_post_before_commit() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let rig = Rig::new().await;
-    let (_, board, post) = frozen_board(&rig).await;
+    let (worker, board, post) = frozen_board(&rig).await;
     let before = rig.host.board().store().summary(&board).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
     let app = goat2_host::ws::router(Arc::new(rig.host.clone()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let join_frame = json!({"type":"board_action","reqId":"join-frozen","clientRequestId":"join-frozen",
+        "action":{"action":"join_thread","boardId":board,"threadId":worker.thread_id,"alias":"frozen-alias"}});
+    ws.send(Message::text(join_frame.to_string()))
+        .await
+        .unwrap();
+    let join_reply = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if let Message::Text(text) = msg {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["reqId"] == "join-frozen" {
+                    return value;
+                }
+            }
+        }
+        panic!("connection closed");
+    })
+    .await
+    .unwrap();
+    assert_eq!(join_reply["ok"], false, "{join_reply}");
+    assert_eq!(join_reply["error"]["retryable"], true, "{join_reply}");
     let frame = json!({"type":"board_action","reqId":"post","clientRequestId":"post",
         "action":{"action":"post","input":post}});
     ws.send(Message::text(frame.to_string())).await.unwrap();

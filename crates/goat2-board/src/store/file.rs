@@ -492,6 +492,7 @@ impl BoardStore for FileBoardStore {
             let result = board.post(caller, input, admission, now, at, &self.stats);
             if input.kind == goat2_contracts::BoardEventKind::Done
                 && let Some(thread) = caller.thread_key()
+                && thread != &board.owner
                 && board.state.high_water > before
             {
                 self.graph()?.remove_on_board(thread, &board.board_id);

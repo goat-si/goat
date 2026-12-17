@@ -657,7 +657,8 @@ fn precise_sequences_never_reveal_pre_join_events_and_limit_is_enforced() {
 fn owner_done_never_silences_emergency_or_ask_targets() {
     let f = fixture();
     let owner = f.owner_caller();
-    let (worker, _) = f.child("thr_worker");
+    let (worker, mw) = f.child("thr_worker");
+    let (worker2, mw2) = f.child("thr_worker_2");
     f.post_input(&owner, f.input(BoardEventKind::Done, "owner-done", "done"))
         .unwrap();
     let owner_member = members(&f)
@@ -689,6 +690,39 @@ fn owner_done_never_silences_emergency_or_ask_targets() {
     assert!(matches!(
         f.store.wait(&worker, &w).unwrap(),
         BoardWaitResult::Parked { .. }
+    ));
+    // Owner's own parked untilAnswerTo wait keeps its wait-graph edge across owner done,
+    // so a crossed synchronous wait from worker2 back to owner is still refused.
+    let _ = mw;
+    let mut owner_ask_in = f.input(BoardEventKind::Ask, "owner-ask", "status?");
+    owner_ask_in.to = vec![mw2.member_id.into()];
+    let owner_ask = f.post_input(&owner, owner_ask_in).unwrap().result.event;
+    let mut ow = wait(&f);
+    ow.after_seq = owner_ask.seq;
+    ow.until_answer_to = Some(owner_ask.event_id);
+    assert!(matches!(
+        f.store.wait(&owner, &ow).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+    f.post_input(
+        &owner,
+        f.input(BoardEventKind::Done, "owner-done-2", "done again"),
+    )
+    .unwrap();
+    let worker_ask = f
+        .post_input(
+            &worker2,
+            f.input(BoardEventKind::Ask, "worker-ask-2", "ping"),
+        )
+        .unwrap()
+        .result
+        .event;
+    let mut ww = wait(&f);
+    ww.after_seq = worker_ask.seq;
+    ww.until_answer_to = Some(worker_ask.event_id);
+    assert!(matches!(
+        f.store.wait(&worker2, &ww),
+        Err(BoardError::CrossedDeadlock { .. })
     ));
 }
 
@@ -739,6 +773,12 @@ fn legacy_v1_done_recovers_identically_and_reserved_channel_and_bounds_enforced(
         f.store.channel(&a, &bad_topic),
         Err(BoardError::InvalidInput(_))
     ));
+    bad_topic.op = Subscribe;
+    assert!(matches!(
+        f.store.channel(&a, &bad_topic),
+        Err(BoardError::InvalidInput(_))
+    ));
+    bad_topic.op = Create;
     bad_topic.topic = Some("ok".into());
     f.store.channel(&a, &bad_topic).unwrap();
     let mut bad_outcome = f.input(BoardEventKind::Progress, "bad-out", "hi");
@@ -748,13 +788,16 @@ fn legacy_v1_done_recovers_identically_and_reserved_channel_and_bounds_enforced(
         Err(BoardError::InvalidInput(_))
     ));
     // Simulate a pre-v2 journal line for kind:"done" (no autoMute field) and verify
-    // reopening with vs without a snapshot produces identical unmuted state.
+    // reopening cleanly (without a snapshot) is writable and produces identical unmuted state.
     let done = f
         .post_input(&a, f.input(BoardEventKind::Done, "v2-done", "done"))
         .unwrap();
     assert!(entry(&f, &ma.member_id).muted);
     let dir = f.dir.path().join(f.owner.as_str()).join("board");
     let journal_path = dir.join("board.jsonl");
+    // Drop the live store handle before editing board.jsonl so Drop does not overwrite state.json.
+    let fresh = common::open_store(f.dir.path(), &f.clock);
+    drop(std::mem::replace(&mut f.store, fresh));
     let raw = std::fs::read_to_string(&journal_path).unwrap();
     let v1_raw = raw
         .replace("\"autoMute\":true,", "")
@@ -767,5 +810,15 @@ fn legacy_v1_done_recovers_identically_and_reserved_channel_and_bounds_enforced(
         !entry(&f, &ma.member_id).muted,
         "legacy v1 done in journal tail must match v1 snapshot (not retroactively mute)"
     );
+    // Confirm the reopened board is writable (not read-only).
+    f.post_input(
+        &a,
+        f.input(
+            BoardEventKind::Progress,
+            "after-v1-reopen",
+            "still writable",
+        ),
+    )
+    .unwrap();
     let _ = done;
 }

@@ -718,6 +718,45 @@ async fn channels_precede_events_only_on_v2_watches() {
         let read_outcome = &plan_read["value"]["boardAction"]["result"]["plan"]["outcomes"][0];
         assert_eq!(read_outcome.get("channel").is_some(), v2, "{plan_read}");
         assert_eq!(read_outcome.get("members").is_some(), v2, "{plan_read}");
+        if !v2 {
+            // A legacy client saving stripped outcomes plus a new one must preserve existing v2
+            // outcome channel/members rather than overwriting them with defaults.
+            let updated = ask(
+                &mut ws,
+                &mut seen,
+                json!({
+                    "type": "board_action",
+                    "reqId": "v1-plan-edit",
+                    "clientRequestId": "v1-plan-edit",
+                    "action": {
+                        "action": "plan_update",
+                        "input": {
+                            "boardId": board,
+                            "expectedRevision": 1,
+                            "outcomes": [
+                                {"id": "o1", "text": "ship v1 edit"},
+                                {"id": "o2", "text": "added by v1"}
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(updated["ok"], true, "{updated}");
+            let stored = h
+                .host
+                .board()
+                .store()
+                .plan_read(
+                    &goat2_host_ports::board::BoardCaller::Person,
+                    &goat2_contracts::BoardPlanReadInput {
+                        board_id: board.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(stored.plan.outcomes[0].channel.as_deref(), Some("release"));
+            assert_eq!(stored.plan.outcomes[0].members, vec!["@owner"]);
+        }
         let channel = seen.iter().position(|f| is_update(f, "channels"));
         assert_eq!(channel.is_some(), v2, "{seen:?}");
         if let Some(i) = channel {

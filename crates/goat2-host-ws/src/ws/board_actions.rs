@@ -71,8 +71,36 @@ pub(super) async fn act(
                 result: Box::new(result),
             }
         }
-        BoardWsAction::PlanUpdate { input } => {
+        BoardWsAction::PlanUpdate { mut input } => {
             let board_id = input.board_id.clone();
+            if !v2
+                && let Ok(current) = service
+                    .plan_read(
+                        &person,
+                        goat2_contracts::BoardPlanReadInput {
+                            board_id: board_id.clone(),
+                        },
+                    )
+                    .await
+                && current.plan.revision == input.expected_revision
+            {
+                let prev: std::collections::HashMap<_, _> = current
+                    .plan
+                    .outcomes
+                    .into_iter()
+                    .map(|o| (o.id, (o.channel, o.members)))
+                    .collect();
+                for outcome in &mut input.outcomes {
+                    if let Some((ch, mem)) = prev.get(&outcome.id) {
+                        if outcome.channel.is_none() {
+                            outcome.channel = ch.clone();
+                        }
+                        if outcome.members.is_empty() {
+                            outcome.members = mem.clone();
+                        }
+                    }
+                }
+            }
             let mut result = service.plan_update(&person, input).await?;
             if !v2 {
                 super::strip_plan_v2(&mut result.plan);
@@ -113,6 +141,12 @@ pub(super) async fn act(
             alias,
             thread_id,
         } => {
+            let _write = host.begin_board_write(&board_id).await.map_err(|reason| {
+                BoardServiceError::new(
+                    BoardErrorCode::Busy,
+                    format!("This board's Hub takes no writes now ({reason}); retry"),
+                )
+            })?;
             let result = join_thread(hub.runtime(), host, &board_id, thread_id, alias).await?;
             hub.nudge(&board_id);
             BoardWsActionResult::JoinThread {

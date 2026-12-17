@@ -525,6 +525,12 @@ impl BoardHandle {
         topic: Option<String>,
         created_at: String,
     ) -> BoardResult<()> {
+        if topic
+            .as_deref()
+            .is_some_and(|t| t.chars().count() > 256 || t.chars().any(char::is_control))
+        {
+            return Err(BoardError::InvalidInput("invalid channel topic".into()));
+        }
         self.check_capacity(1)?;
         self.commit(RecordBody::Channel {
             delta: ChannelDelta::Create {
@@ -601,13 +607,6 @@ impl BoardHandle {
             Create => {
                 if current.is_some() {
                     return Err(BoardError::InvalidInput("channel already exists".into()));
-                }
-                if input
-                    .topic
-                    .as_deref()
-                    .is_some_and(|t| t.chars().count() > 256 || t.chars().any(char::is_control))
-                {
-                    return Err(BoardError::InvalidInput("invalid channel topic".into()));
                 }
                 self.create_channel(name.clone(), input.topic.clone(), created_at)?;
             }
