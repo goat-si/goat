@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { act, createElement, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -96,6 +98,17 @@ describe("terminal groups", () => {
     const row = { threadId: "t-open", terminalId: "n1", label: "n1", cwd: "/", live: true, shell: null, hostTitle: "" };
     expect(groupTerminalRows([row], machine, classify(new Set())).idle).toEqual([row]);
     expect(groupTerminalRows([row], machine, classify(new Set(["t-open"]))).hosts[0]?.rows).toEqual([row]);
+  });
+
+  it("styles the Terminals drawer as a concentric 8px recessed tray with no full-width border-top cut line", () => {
+    const muxCss = fs.readFileSync(path.join(import.meta.dirname, "mux.css"), "utf8");
+    const trayBlock = muxCss.match(/\.goat-mux-terminals\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(trayBlock).not.toContain("border-top");
+    expect(trayBlock).toContain("margin: 0 6px 6px;");
+    expect(trayBlock).toContain("border-radius: 8px;");
+    expect(trayBlock).toContain("background-color: var(--surface-code-well);");
+    expect(trayBlock).toContain("overflow: visible;");
+    expect(muxCss).toContain(".goat-mux-terminals-bar:focus-visible");
   });
 });
 

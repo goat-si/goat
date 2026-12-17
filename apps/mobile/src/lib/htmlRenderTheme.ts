@@ -112,7 +112,7 @@ export function mobileHtmlRenderTheme(input: {
           mutedForeground: v["--color-foreground-muted"],
           surface: v["--color-card"],
           surfaceRaised: v["--color-card-alt"],
-          surfaceOverlay: v["--color-card-alt"],
+          surfaceOverlay: v["--color-popover"],
           border: v["--color-border"],
           input: v["--color-input-border"],
           focus: v["--color-focus"],

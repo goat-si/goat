@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 // Unified 4-group · 13-page Settings router with permanent legacy redirects, ?scopeMachine= preservation,
 // first-class Fleet / Machines / Devices pages inside Settings, and universal returnContext wiring (IA-RULE-02/03/04).
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
@@ -12,7 +13,7 @@ import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { buildReturnPatch, resetRailPrefs, type SettingsReturnContext, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { SkillsMcpSettingsScreen, V1Boundary, targetNewThreadMachine } from "../surfaces.ts";
+import { SkillsMcpSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
@@ -315,9 +316,9 @@ export function SettingsRouteContent({
           botId={resolvedSearch.botId ?? null}
           channel={parseSettingsChannel(resolvedSearch.channel)}
           availableBots={rows.map((row) => ({ id: row.botId, name: row.name }))}
-          onSelectBot={(id) =>
+          onSelectBot={(id, machineId) =>
             setUi((s) => ({
-              settingsSearch: withPreservedScope(s.settingsSearch, id ? { botId: id } : {}),
+              settingsSearch: withPreservedScope(s.settingsSearch, id ? { botId: id, ...(machineId ? { scopeMachine: machineId } : {}) } : {}),
             }))
           }
           onOpenChannel={(channel) =>
@@ -447,7 +448,7 @@ export function SettingsRouteContent({
             navigateSettings(SETTINGS_MACHINES_PATH, undefined, extra);
           }}
           onNewThreadMachine={(machine) => {
-            targetNewThreadMachine(machine);
+            beginNewThreadDraft({ intent: "explicit", machine });
             setUi({ mode: "threads", threadId: null });
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}

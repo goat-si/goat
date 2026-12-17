@@ -25,7 +25,7 @@ export function SettingsPageShell({
         // Top-aligned so a page taller than the window keeps its 48 px bottom padding under the last card (#4245: a
         // stretched column clipped its overflow at the window's edge, the bot delete confirmation sat on it).
         alignItems: "flex-start",
-        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas))",
         display: "flex",
         flex: "1 1 0%",
         justifyContent: "center",
@@ -78,8 +78,8 @@ export function SettingsSkeleton({
         gap: compact ? 8 : 10,
         padding: compact ? "8px 0" : "12px 14px",
         borderRadius: compact ? 0 : 10,
-        backgroundColor: compact ? "transparent" : "var(--surface-well, var(--goat2-surface, #FFFFFF))",
-        border: compact ? "none" : "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
+        backgroundColor: compact ? "transparent" : "var(--surface-well, var(--goat2-surface))",
+        border: compact ? "none" : "1px solid var(--border-subtle, var(--goat2-border))",
       }}
     >
       <span style={text(12, MUTED)}>{label}</span>
@@ -179,8 +179,8 @@ export function SettingsSegmentTabs<T extends string>({
         gap: 2,
         padding: 2,
         borderRadius: 8,
-        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track, #F3F3F3))",
-        border: "1px solid var(--border-bevel-outer, var(--goat2-border, #ECECEC))",
+        backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))",
+        border: "1px solid var(--border-bevel-outer, var(--goat2-border))",
       }}
     >
       {visibleTabs.map((tab, index) => {
@@ -242,7 +242,8 @@ export function SettingsDrilldownRow({
     display: "flex",
     gap: 12,
     justifyContent: "space-between",
-    paddingBlock: 11,
+    minHeight: 44,
+    paddingBlock: 10,
     paddingInline: 8,
     width: "100%",
   };

@@ -124,19 +124,19 @@ export function DecisionCardBody({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-[max(12px,0.75rem)] font-medium text-muted-foreground">
             {t("inbox.kind.decision")}
           </span>
           {decision.requiredProfile ? (
             <span
               data-inbox-required-profile={decision.requiredProfile}
-              className="rounded-md border border-border/80 bg-background px-2 py-0.5 text-2xs font-medium text-foreground/80"
+              className="rounded-md border border-border/80 bg-background px-2 py-0.5 text-[max(12px,0.75rem)] font-medium text-foreground/80"
             >
               {t("inbox.requiredProfile", { profile: decision.requiredProfile })}
             </span>
           ) : null}
         </div>
-        <time dateTime={createdAt} className="text-xs text-muted-foreground tabular-nums">
+        <time dateTime={createdAt} className="text-[max(12px,0.75rem)] text-muted-foreground tabular-nums">
           {decisionAge(createdAt, t, nowMs)}
         </time>
       </div>
@@ -154,7 +154,7 @@ export function DecisionCardBody({
             cwd={cwd}
             threadRef={threadRef}
             lineBreaks
-            className="text-sm text-foreground/85"
+            className="text-[max(12px,0.875rem)] text-foreground/85"
           />
         ) : null}
       </div>
@@ -162,7 +162,7 @@ export function DecisionCardBody({
       {decision.truncated ? (
         <div
           data-inbox-truncated=""
-          className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3.5 text-xs text-muted-foreground"
+          className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3.5 text-[max(12px,0.75rem)] text-muted-foreground"
         >
           <p className="m-0">{t("inbox.truncatedNotice")}</p>
           <div>
@@ -203,7 +203,7 @@ export function DecisionCardBody({
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                       <span className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className="text-sm font-medium text-foreground"
+                          className="text-[max(12px,0.875rem)] font-medium text-foreground"
                           dir={textDirection(option.label)}
                         >
                           {option.label}
@@ -211,7 +211,7 @@ export function DecisionCardBody({
                         {option.recommended ? (
                           <span
                             data-inbox-recommended=""
-                            className="rounded-md border border-border bg-muted/60 px-1.5 py-px text-2xs font-medium text-foreground/80"
+                            className="rounded-md border border-border bg-muted/60 px-1.5 py-px text-[max(12px,0.75rem)] font-medium text-foreground/80"
                           >
                             {t("inbox.recommended")}
                           </span>
@@ -219,7 +219,7 @@ export function DecisionCardBody({
                       </span>
                       {option.description ? (
                         <span
-                          className="text-xs leading-relaxed text-muted-foreground"
+                          className="text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground"
                           dir={textDirection(option.description)}
                         >
                           {option.description}

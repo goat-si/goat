@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/shared/themePalettes";
-import { createMobileThemeVariables } from "./mobileTheme";
+import {
+  createMobileThemeVariables,
+  MOBILE_GOAT_DARK_THEME_COLORS,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
+} from "./mobileTheme";
 import { resolveHostThemeVariables, resolveMobileLayoutTokens } from "./hostAppearance";
 
 describe("host appearance", () => {
@@ -18,7 +21,7 @@ describe("host appearance", () => {
     expect(resolveHostThemeVariables(settings, "dark")).toEqual(
       createMobileThemeVariables(
         {
-          ...GOAT_DARK_THEME_COLORS,
+          ...MOBILE_GOAT_DARK_THEME_COLORS,
           canvas: "#010203",
         },
         "dark",
@@ -48,7 +51,7 @@ describe("host appearance", () => {
     expect(resolveHostThemeVariables(value, "light")).toEqual(
       createMobileThemeVariables(
         {
-          ...GOAT_LIGHT_THEME_COLORS,
+          ...MOBILE_GOAT_LIGHT_THEME_COLORS,
           canvas: "#123456",
         },
         "light",

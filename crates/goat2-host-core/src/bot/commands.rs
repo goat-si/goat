@@ -147,7 +147,9 @@ fn unarchive_bot_session_thread(
 }
 
 /// `update_bot` fields (None = unchanged; `instructions: Some("")` clears them).
+#[derive(Default)]
 pub(crate) struct BotChange {
+    pub default_work_machine_id: Option<Option<String>>,
     pub name: Option<String>,
     pub purpose: Option<String>,
     pub face: Option<BotFace>,
@@ -313,19 +315,7 @@ pub async fn set_bot_exclude_shared_memory(
     update_bot_with_memory_isolation(
         host,
         bot_id,
-        BotChange {
-            name: None,
-            purpose: None,
-            face: None,
-            default_model_selection: None,
-            instructions: None,
-            capabilities: None,
-            tools: None,
-            connectors: None,
-            approved_fallbacks: None,
-            runtime_mode: None,
-            final_confirm: None,
-        },
+        BotChange::default(),
         Some(exclude_shared_memory),
     )
     .await
@@ -449,6 +439,9 @@ pub(crate) async fn update_bot_with_memory_isolation(
     // A model sent here is the person's choice, even one equal to the host's own pick.
     let model_selected = applied_selection.is_some();
     let updated = registry::update_bot_selecting(host, bot_id, model_selected, |b| {
+        if let Some(machine) = change.default_work_machine_id {
+            b.default_work_machine_id = machine;
+        }
         if let Some(name) = change.name {
             b.name = name;
         }
@@ -1179,6 +1172,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn default_work_machine_updates_preserve_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let bot = create_member_bot(&host, "create", "Helper").await;
+        assert_eq!(bot.default_work_machine_id, None);
+        for (key, value, want) in [
+            ("set", serde_json::json!("desk-1"), Some("desk-1")),
+            ("other", serde_json::Value::Null, Some("desk-1")),
+            ("clear", serde_json::Value::Null, None),
+        ] {
+            let mut patch = serde_json::json!({"type":"update_bot","reqId":key,"clientRequestId":key,"botId":bot.bot_id});
+            if key == "other" {
+                patch["name"] = serde_json::json!("Renamed");
+            } else {
+                patch["defaultWorkMachineId"] = value;
+            }
+            run_cmd(&host, serde_json::from_value(patch).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                host.bot(&bot.bot_id)
+                    .unwrap()
+                    .default_work_machine_id
+                    .as_deref(),
+                want
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn main_bot_cannot_be_archived_or_deleted_and_unknown_bot_fails_not_found() {
         use crate::api::WsHost;
         let dir = tempfile::tempdir().unwrap();
@@ -1364,6 +1387,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    default_work_machine_id: None,
                     runtime_mode: None,
                     final_confirm: None,
                     machine: None,
@@ -1631,6 +1655,7 @@ mod tests {
             (
                 "update_bot",
                 goat2_contracts::ClientFrame::UpdateBot {
+                    default_work_machine_id: None,
                     runtime_mode: None,
                     final_confirm: None,
                     machine: None,
@@ -2044,6 +2069,7 @@ mod tests {
 
         let reply = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,
@@ -2080,6 +2106,7 @@ mod tests {
             .policy_generation_for(&member.session_thread_id);
         let updated = host
             .command(goat2_contracts::ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,

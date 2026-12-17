@@ -2,7 +2,7 @@ import { BotsRosterPending, RosterWait, RosterRefreshNotice, useRosterDeadline }
 import { goatBotName, goatBotRefusedText, type GoatBotFaceState } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
+import { countBotOwnedAsks } from "./botOwnedAsks";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
@@ -112,31 +112,6 @@ function rosterSessionRef(
     return scopeThreadRef(profile.environmentId, profile.sessionThreadId);
   if (entry.kind === "main" && homeRef) return homeRef;
   return null;
-}
-
-/**
- * How many open asks each bot owns that wait on the person, keyed by its conversation: asked in
- * that conversation, or by work it launched (the server names the launching conversation as
- * `routing.parentRef`). An ask routed to its parent agent first does not need the person yet.
- * Asks from a person's own threads belong to no bot; they stay in Inbox.
- */
-function countBotOwnedAsks(
-  items: ReadonlyArray<Pick<DecisionItem, "ref" | "routing">>,
-  sessionKeys: ReadonlySet<string>,
-): ReadonlyMap<string, number> {
-  const counts = new Map<string, number>();
-  for (const item of items) {
-    if (item.routing.routedTo !== "person") continue;
-    const own = sessionKey(item.ref);
-    const parent = item.routing.parentRef ? sessionKey(item.routing.parentRef) : null;
-    const owner = sessionKeys.has(own)
-      ? own
-      : parent !== null && sessionKeys.has(parent)
-        ? parent
-        : null;
-    if (owner !== null) counts.set(owner, (counts.get(owner) ?? 0) + 1);
-  }
-  return counts;
 }
 
 /**
@@ -670,18 +645,22 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
   // The new bot's chat opens only if, when the create answers, the app is in front, this screen is
   // still mounted on the computer the create went to, that computer may be read, and the focused
   // route reads as at the tap. The server's create refreshes that computer's bot list either way.
-  const openIfStillHere = (sentTo: EnvironmentId) => {
+  const openIfStillHere = (openedOn: EnvironmentId, sentTo: EnvironmentId) => {
     const tapped = whereNow(navigation);
     return (bot: BotProfile) => {
       const now = mount.current;
       if (
         AppState.currentState === "active" &&
         now.mounted &&
-        now.environmentId === sentTo &&
+        now.environmentId === openedOn &&
         isComputerReadable(registry, sentTo) &&
         whereNow(navigation) === tapped
       )
-        selectDetail({ name: "GoatBot", params: { botId: bot.botId } });
+        selectDetail(
+          sentTo === openedOn
+            ? { name: "GoatBot", params: { botId: bot.botId } }
+            : { name: "Thread", params: { environmentId: sentTo, threadId: bot.sessionThreadId } },
+        );
     };
   };
 
@@ -987,12 +966,11 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void; r
         <BotsTabNewBotSheet
           key={newBotOn}
           environmentId={newBotOn}
-          manage={manage}
           mainName={mainName}
           takenNames={roster.displayOnlyRefresh ? [] : roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ? [{ name: entry.profile.name }] : [])}
           // A sheet closes only itself: an older sheet's late answer leaves a newer one open.
           onClose={() => setNewBotOn((current) => (current === newBotOn ? null : current))}
-          openIfStillHere={() => openIfStillHere(newBotOn)}
+          openIfStillHere={(target) => openIfStillHere(newBotOn, target)}
         />
       ) : null}
     </View>

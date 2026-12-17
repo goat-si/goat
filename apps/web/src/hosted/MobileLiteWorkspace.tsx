@@ -30,17 +30,17 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export type MobileLiteTab = "chat" | "approvals" | "fleet";
 
-const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+const FONT = "var(--font-sans)";
+const MONO = "var(--font-mono)";
 const INK = "var(--onb-fg-primary)";
 const MUTED = "var(--onb-fg-muted)";
 const BORDER = "var(--onb-border-subtle)";
 const INPUT_BORDER = "var(--onb-border-bevel)";
 const SURFACE = "var(--onb-well)";
 const SURFACE_SUBTLE = "var(--onb-code-well)";
-const READY = "var(--goat2-status-ready, #1F9D55)";
-const WARN = "var(--goat2-status-warn, #C27A0E)";
-const DANGER = "var(--goat2-danger, #D83A3A)";
+const READY = "var(--signal-success, var(--goat2-status-ready))";
+const WARN = "var(--signal-warning, var(--goat2-status-warn))";
+const DANGER = "var(--signal-danger, var(--goat2-danger))";
 
 const TOUCH_BTN: CSSProperties = {
   display: "inline-flex",
@@ -326,7 +326,7 @@ export function MobileLiteWorkspace({
                   backgroundColor: SURFACE,
                   color: INK,
                   fontFamily: FONT,
-                  fontSize: 14,
+                  fontSize: 16,
                   boxSizing: "border-box",
                 }}
               />
@@ -634,7 +634,7 @@ export function MobileLiteWorkspace({
                       borderRadius: 999,
                       backgroundColor: INK,
                       color: SURFACE,
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: 600,
                       fontVariantNumeric: "tabular-nums",
                       display: "inline-flex",

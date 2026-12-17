@@ -621,3 +621,31 @@ it("keeps No project when switching to a fleet machine with projects", async () 
   await act(async () => { expect(await screen.current.switchToFleetMachine(MAC_STUDIO)).toBe("switched"); });
   expect(screen.current.selectedProject).toMatchObject({ environmentId: MAC_STUDIO, id: "goat2-folder:~" });
 });
+
+it("initializes a fresh draft on the resolved fleet machine once, with that machine's models", async () => {
+  using screen = setup();
+  await screen.render();
+  const suggested = screen.current.selectedProject;
+  await act(async () => {
+    expect(await screen.current.initializeMachine(MAC_STUDIO, suggested, () => true)).toBe(true);
+  });
+  expect(screen.current.selectedEnvironmentId).toBe(MAC_STUDIO);
+  expect(screen.current.selectedProject?.id).toBe("studio-goat");
+  expect(screen.current.environmentServerConfig?.providers).toEqual(remoteProviders);
+  await act(async () => {
+    expect(await screen.current.initializeMachine(HOME, suggested, () => true)).toBe(false);
+  });
+  expect(screen.current.selectedEnvironmentId).toBe(MAC_STUDIO);
+});
+
+it("keeps an explicit choice when an automatic machine load finishes late", async () => {
+  using screen = setup();
+  await screen.render();
+  const suggested = screen.current.selectedProject!;
+  await act(async () => {
+    const opening = screen.current.initializeMachine(MAC_STUDIO, suggested, () => true);
+    screen.current.setProject(suggested);
+    expect(await opening).toBe(false);
+  });
+  expect(screen.current.selectedEnvironmentId).toBe(HOME);
+});

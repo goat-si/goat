@@ -3,6 +3,17 @@ import type { SettingsSearchEntrySpec } from "./settingsSearch.ts";
 // The General page's Composer section in Settings search (settingsSearch.ts defines each entry).
 export const COMPOSER_SETTINGS_SEARCH_SPECS: ReadonlyArray<SettingsSearchEntrySpec> = [
   {
+    id: "general-default-machine",
+    titleKey: "app.executionMachine.title",
+    descriptionKey: "app.executionMachine.description",
+    sectionKey: "app.executionMachine.section",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "default-execution-machine",
+    scope: "host",
+    keywords: ["machine", "default", "hub", "last used", "new work", "terminal", "bot", "thread"],
+  },
+  {
     id: "general-skills-in-slash-menu",
     titleKey: "settings.general.composer.skillsTitle",
     descriptionKey: "settings.search.skillsInSlashMenu.description",

@@ -559,7 +559,9 @@
   transition: background-color 90ms ease-out;
 }
 
-.goat-terminals-launcher-item:hover,
+.goat-terminals-launcher-item:disabled { cursor: default; }
+.goat-terminals-launcher-item:disabled .goat-terminals-launcher-name { color: var(--fg-faint); }
+.goat-terminals-launcher-item:enabled:hover,
 .goat-terminals-launcher-item:focus-visible { background-color: var(--surface-row-hover); transition-duration: 0ms; }
 
 .goat-terminals-launcher-name {
@@ -611,3 +613,11 @@
 .goat-terminals-empty-title { margin: 0; color: var(--fg-primary); font-size: 14px; font-weight: 600; }
 .goat-terminals-empty-body { margin: 0; color: var(--fg-muted); font-size: 13px; }
 .goat-terminals-empty .goat-terminals-launcher { flex: 0 1 auto; padding-top: 16px; }
+
+.goat-terminals-default {
+  margin-inline-start: 0.5em;
+  padding: 0.125em 0.5em;
+  border-radius: 0.375em;
+  background: var(--surface-row-selected);
+  color: var(--fg-muted);
+}

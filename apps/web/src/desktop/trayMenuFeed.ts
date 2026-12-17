@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { isKnownTurnItem } from '@goat2/contracts-rs';
 import type { BotProfile, ThreadCard } from '../host/wire.ts';
 import { isDesktopComputerUseCursor } from '../host/agentCursor.ts';
@@ -298,6 +299,7 @@ export function routeTrayAction(
   if (action.kind === 'inbox') {
     ui.set({ mode: 'inbox' });
   } else if (action.kind === 'new-thread') {
+    beginNewThreadDraft({ intent: 'default' });
     ui.set({ mode: 'threads', threadId: null });
   } else if (action.kind === 'open-thread') {
     ui.set(openThreadPatch(action.threadId, client.getSnapshot().state, poolMainReaderFor(client).snapshot()));

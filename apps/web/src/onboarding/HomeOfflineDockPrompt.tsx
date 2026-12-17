@@ -70,7 +70,7 @@ export function HomeOfflineDockPrompt({
               margin: 0,
               fontSize: 12,
               lineHeight: "16px",
-              fontWeight: 550,
+              fontWeight: 600,
               color: "var(--goat2-ink)",
             }}
           >

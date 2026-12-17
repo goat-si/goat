@@ -1592,6 +1592,7 @@ fn start_main_bot(
     host.command(
         "configure-main",
         &ClientFrame::UpdateBot {
+            default_work_machine_id: None,
             runtime_mode: None,
             machine: None,
             req_id: "configure-main".into(),

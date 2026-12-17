@@ -116,7 +116,7 @@ function PullRequestRowLabels({
         <PullRequestLabelChip key={label.name} label={label} />
       ))}
       {overflow > 0 ? (
-        <span className="shrink-0 rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 font-mono text-2xs leading-none text-muted-foreground tabular-nums">
+        <span className="shrink-0 rounded-full bg-muted/60 px-1.5 py-0.5 font-mono text-[length:max(12px,0.75rem)] leading-none text-muted-foreground tabular-nums">
           +{overflow}
         </span>
       ) : null}
@@ -131,7 +131,7 @@ export function PullRequestListSkeleton() {
       role="status"
       aria-label={webT("pulls.loadingAria")}
       data-pulls-loading=""
-      className="space-y-1.5"
+      className="motion-safe:animate-skeleton space-y-1.5"
     >
       <span className="sr-only">{webT("pulls.loading")}</span>
       {[0, 1, 2, 3, 4, 5].map((index) => (
@@ -140,13 +140,13 @@ export function PullRequestListSkeleton() {
           aria-hidden="true"
           className="flex items-center gap-3 rounded-lg border border-transparent px-3 py-2.5"
         >
-          <span className="size-4 shrink-0 animate-pulse rounded-full bg-muted" />
+          <span className="size-4 shrink-0 rounded-full bg-muted" />
           <div className="min-w-0 flex-1 space-y-1.5">
-            <span className="block h-3.5 w-2/3 animate-pulse rounded bg-muted" />
-            <span className="block h-3 w-4/5 animate-pulse rounded bg-muted/70" />
-            <span className="block h-2.5 w-1/2 animate-pulse rounded bg-muted" />
+            <span className="block h-3.5 w-2/3 rounded bg-muted" />
+            <span className="block h-3 w-4/5 rounded bg-muted/70" />
+            <span className="block h-2.5 w-1/2 rounded bg-muted" />
           </div>
-          <span className="h-3 w-12 shrink-0 animate-pulse rounded bg-muted" />
+          <span className="h-3 w-12 shrink-0 rounded bg-muted" />
         </div>
       ))}
     </div>
@@ -235,8 +235,8 @@ export function V1PullRequestsRow({
             <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
               #{summary.number}
             </span>
-            <span className="min-w-0 truncate text-sm font-medium text-foreground">{summary.title}</span>
-            <span className="flex shrink-0 items-center gap-1 text-2xs">
+            <span className="min-w-0 truncate text-sm font-semibold text-foreground">{summary.title}</span>
+            <span className="flex shrink-0 items-center gap-1 text-[length:max(12px,0.75rem)]">
               {summary.checksState ? (
                 <PullRequestRowChecks entry={entry} checksState={summary.checksState} loadChecks={loadChecks} />
               ) : null}
@@ -280,7 +280,7 @@ export function V1PullRequestsRow({
             <span className="shrink-0 truncate text-muted-foreground/80">{summary.repository}</span>
             <span
               className={cn(
-                "min-w-0 items-center gap-1 font-mono text-2xs text-muted-foreground/80",
+                "min-w-0 items-center gap-1 font-mono text-[length:max(12px,0.75rem)] text-muted-foreground/80",
                 density === "detailed" ? "hidden sm:flex" : "hidden @[620px]/pr-list:flex",
               )}
             >
@@ -292,7 +292,7 @@ export function V1PullRequestsRow({
               <PullRequestRowLabels labels={labels} className="shrink-0 flex-nowrap" />
             ) : null}
             {updated ? (
-              <span className="ml-auto shrink-0 whitespace-nowrap text-2xs tabular-nums">{updated}</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap text-[length:max(12px,0.75rem)] tabular-nums">{updated}</span>
             ) : null}
           </span>
 
@@ -308,7 +308,7 @@ export function V1PullRequestsRow({
           // Opaque pill, no backdrop-filter and no opacity transition: on macOS Chromium, adding and dropping a blur or
           // fade layer on every row hover re-rasterized the scroll tile under it and flashed rows blank white. The
           // toggle is instant. Not `invisible`, which would take the buttons out of keyboard focus.
-          className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border/70 bg-background p-0.5 opacity-0 shadow-xs group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+          className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-xs group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
         >
           <Tooltip>
             <TooltipTrigger

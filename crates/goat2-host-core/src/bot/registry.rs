@@ -480,6 +480,7 @@ fn create_bot_with_id_chosen_by(
     let face = face_for(&role, face);
     let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
+        default_work_machine_id: None,
         runtime_mode,
         tools: None,
         connectors: None,
@@ -1055,6 +1056,7 @@ mod tests {
     #[test]
     fn bot_record_json_is_backward_compatible_with_plain_bot_profile() {
         let profile = BotProfile {
+            default_work_machine_id: None,
             runtime_mode: None,
             tools: None,
             connectors: None,
@@ -1231,6 +1233,7 @@ mod tests {
         };
         host1
             .command(ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,
@@ -1374,6 +1377,7 @@ mod tests {
 
         host1
             .command(ClientFrame::UpdateBot {
+                default_work_machine_id: None,
                 runtime_mode: None,
                 final_confirm: None,
                 machine: None,

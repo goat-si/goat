@@ -117,7 +117,7 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
     <div data-bot-stall-dock="" role="group" aria-label={tr("botHome.stall.label")} style={{ display: "flex", flexDirection: "column", gap: 6, margin: "0 24px 8px", maxWidth: 652, width: "calc(100% - 48px)" }}>
       {stalls.map((s) => (
         <div key={s.key} data-bot-stall={s.stall.threadId} aria-busy={busy === s.key ? "true" : undefined}
-          style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 12, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", padding: "10px 12px" }}>
+          style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))", border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEE))", borderRadius: 16, boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 10, justifyContent: "space-between", padding: "10px 14px" }}>
           <div style={{ display: "flex", flex: "1 1 220px", flexDirection: "column", gap: 2, minWidth: 0 }}>
             <div style={text(13, INK)}>{tr("botHome.stall.line", { title: s.title, time: shortTime(s.stall.lastActivityAt, now()).toLowerCase() })}</div>
             {error?.key === s.key ? <div role="alert" style={text(12, MUTED)}>{error.message}</div> : null}

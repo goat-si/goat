@@ -52,8 +52,8 @@ describe("remaining raw hex CSS tokenization (W7-3c)", () => {
         path: "face/BotFaceV1.tsx",
         tokens: [
           "var(--goat2-bot-face-eyes, #FFFFFF)",
-          "var(--goat2-accent-blue, #0169CC)",
-          "var(--goat2-surface, #FFFFFF)",
+          "var(--signal-needs, var(--goat2-accent-blue, #115EA6))",
+          "var(--face-surface, var(--goat2-surface, #FFFFFF))",
         ],
       },
       { path: "lift-entry.css", tokens: ["var(--goat2-sidebar-muted, #1C1C1C)"] },

@@ -52,6 +52,7 @@ const DISJOINT_LANE_PREFIX = "src/features/goat-bot/";
 const RAW_COLOR_ALLOWLIST = new Set<string>([
   // Theme token definitions, native bridges, and generated syntax palettes
   "src/lib/mobileTheme.ts",
+  "src/lib/mobileThemePaletteColors.ts",
   "src/lib/nativeTheme.ts",
   "src/lib/highlights.generated.ts",
   "src/lib/composerChipPresentation.ts",
@@ -96,10 +97,11 @@ const RAW_COLOR_ALLOWLIST = new Set<string>([
 ]);
 
 const GRADIENT_ALLOWLIST = new Set<string>([
-  // Brand SVG marks & theme preview swatches
+  // Brand SVG marks, theme preview swatches & FE-GRADIENT-02 Live Orb velvet sphere exemption (DESIGN.md §1.2.4)
   "src/components/ProviderIcon.tsx",
   "src/features/projects/SourceControlIcon.tsx",
   "src/features/settings/appearance/sections/ThemeAppearanceSection.tsx",
+  "src/features/voice-input/LivePresenceOrb.tsx",
   // Scroll-edge fade masks on truncated prose / toolbars
   "src/features/files/ThreadFilesRouteScreen.tsx",
   "src/features/pull-requests/PullRequestDescription.tsx",
@@ -123,8 +125,6 @@ const SPARKLES_ALLOWLIST = new Set<string>([
   "src/features/pull-requests/PullRequestControls.tsx",
   "src/features/settings/SettingsGoatBotRouteScreen.tsx",
   "src/features/threads/AssistantMarkdownBlocks.tsx",
-  "src/features/threads/thread-work-log-icons.ts",
-  "src/features/threads/thread-work-log.tsx",
 ]);
 
 // Uniwind registers each theme as a variant and exposes the theme's --color-* variables as

@@ -31,17 +31,9 @@ pub(crate) async fn pool_replica_push_rpc(
                 "the machine's identity changed".to_owned(),
             ));
         }
-        if !client
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_POOL_REPLICA)
-        {
-            return Err(PushError::TooOld);
-        }
+        let body = PeerRpcBody::pool_replica_push(replica, &client.capabilities)
+            .ok_or(PushError::TooOld)?;
         client.deadline = client.deadline.max(tokio::time::Instant::now() + wait);
-        let body = PeerRpcBody::PoolReplicaPush {
-            replica: Box::new(replica.clone()),
-        };
         match send_peer_rpc(client, body).await {
             Ok((response, _, _)) if response.ok => response
                 .value

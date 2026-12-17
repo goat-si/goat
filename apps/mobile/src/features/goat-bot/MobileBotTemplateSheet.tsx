@@ -1,6 +1,7 @@
 import { useSafeGT } from "../../i18n/safeGT";
 import { offerBotTemplateDraft } from "@goat2/client-runtime/goatBot";
-import type { BotProfile, ChannelBotResult, ChannelCreateBotInput } from "@goat2/contracts";
+import { useBotCreationMachine } from "./useBotCreationMachine";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { GOAT_BOT_TEMPLATES } from "@goat2/client/goat-bot-names";
 import { useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -11,12 +12,14 @@ import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 type Template = (typeof GOAT_BOT_TEMPLATES)[number];
 
 export function MobileBotTemplateSheet(props: {
-  createBot: (input: ChannelCreateBotInput) => Promise<ChannelBotResult | string>;
   canCreate: () => boolean;
   close: () => void;
   openBot: (bot: BotProfile) => void;
 }) {
   const gt = useSafeGT();
+  const [sentTo, setSentTo] = useState<EnvironmentId | null>(null);
+  const { environmentId, manage, row } = useBotCreationMachine(sentTo);
+  const allowed = environmentId !== null && manage.canCreate && manage.canUseTemplates;
   const [template, select] = useState<Template>();
   const [name, setName] = useState("");
   const [request, setRequest] = useState<string>();
@@ -32,12 +35,14 @@ export function MobileBotTemplateSheet(props: {
   };
 
   const create = async () => {
-    if (!template || busy || !name.trim() || !props.canCreate()) return;
+    if (!allowed || !template || busy || !name.trim() || !props.canCreate()) return;
     const clientRequestId = request ?? uuidv4();
     setRequest(clientRequestId);
     setBusy(true);
     setError(undefined);
-    const result = await props.createBot({
+    setSentTo(environmentId);
+    // Null inherits the main bot's model on this direct socket (createGoat2Bot).
+    const result = await manage.createTemplate({
       clientRequestId,
       templateId: template.id,
       name: name.trim(),
@@ -77,6 +82,7 @@ export function MobileBotTemplateSheet(props: {
           contentContainerClassName="gap-4 p-5 pt-6"
         >
           <Text className="text-xl font-semibold text-foreground">{gt("From a template")}</Text>
+          {row}
           {template === undefined ? (
             GOAT_BOT_TEMPLATES.map((item) => (
               <Pressable
@@ -124,7 +130,7 @@ export function MobileBotTemplateSheet(props: {
               <Pressable
                 accessibilityRole="button"
                 className="min-h-[48px] justify-center"
-                disabled={busy || !name.trim()}
+                disabled={!allowed || busy || !name.trim()}
                 onPress={() => void create()}
               >
                 <Text className="font-goat-semibold text-primary-text">

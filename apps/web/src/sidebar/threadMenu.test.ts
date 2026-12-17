@@ -12,7 +12,7 @@ import { pinnedReorderAllowed, runThreadMenuPick, startSidebarThreadOnBranch, TH
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { CONTEXT_MENU_ICONS } from "../components/solar/nodes.ts";
-import { __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
+import { applyNewThreadDefault, __resetNewThreadDraftForTests, readNewThreadDraft } from "../newThreadDraft.ts";
 
 const NOW = new Date("2026-11-30T09:00:00Z");
 const card = (over: Partial<Goat2SidebarCard> = {}): Goat2SidebarCard => ({
@@ -387,6 +387,7 @@ describe("New thread on this branch for a thread on another machine (goat2_remot
     runThreadMenuPick("new-thread-on-branch", remote, snoozePresets, NOW, actions);
     expect(branchAsked).toBe("feature/remote");
     startSidebarThreadOnBranch(remote, "feature/remote", null);
+    applyNewThreadDefault(readNewThreadDraft().generation, { kind: "local", source: "last" });
     const draft = readNewThreadDraft();
     expect(draft.machine).toEqual(machine);
     expect(draft.projectId).toBe("proj-r");

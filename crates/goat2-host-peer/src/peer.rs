@@ -318,6 +318,8 @@ pub const MESH_CAP_FLEET_UPDATE_HUB: &str = "fleet.update_hub/1";
 /// receiver's own Pool record (`GOAT2_POOL=1`) before it is kept. Older peers decode `PeerRpcBody`
 /// with `deny_unknown_fields`, so a replica is sent only to a peer that advertises this.
 pub const MESH_CAP_POOL_REPLICA: &str = "pool.replica/1";
+/// The peer accepts defaultWorkMachineId in the otherwise closed replica profile.
+pub const MESH_CAP_POOL_REPLICA_WORK_MACHINE: &str = "pool.replica.work-machine/1";
 
 /// Only advertised on a Hub-negotiated RPC stream after checking the local Pen binding.
 pub const MESH_CAP_FLEET_HUB: &str = "fleet.hub/1";
@@ -495,6 +497,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_FLEET_UPDATE_HUB,
     MESH_CAP_POOL_REPLICA,
+    MESH_CAP_POOL_REPLICA_WORK_MACHINE,
     MESH_CAP_FLEET_UPDATE_APPLY,
     MESH_CAP_FLEET_UPDATE_IDLE_GATE,
     MESH_CAP_REMOTE_ATTACHMENTS,

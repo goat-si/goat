@@ -108,6 +108,6 @@ export function useGoatBotFaceMotion(
   const active = eligible && (alwaysAnimate || owner === label) && state !== undefined;
   return {
     watch,
-    motion: active ? goatBotFaceMotion(state, options?.seed) : null,
+    motion: active ? goatBotFaceMotion(state, options?.seed, { oneShot: true }) : null,
   };
 }

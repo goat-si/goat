@@ -10726,6 +10726,12 @@
           "description": "Sets [crate::HostSettings::cursor_window_border]. Absent leaves it; null is invalid.",
           "type": "boolean"
         },
+        "defaultExecutionMachine": {
+          "description": "Sets [crate::HostSettings::default_execution_machine]: `\"last\"`, `\"hub\"` or a\nmachine node id. Absent leaves it; null or any other value refuses the update.\nA person's setting (#6216).",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "directMode": {
           "$ref": "#/$defs/DirectMode",
           "description": "Sets [crate::HostSettings::direct_mode] (and `lanConnections` with it: true only for lan). Absent leaves\nit; null is invalid. Wins over `lanConnections` in the same frame. A person's setting: this frame is the\nonly way to change it."
@@ -11550,6 +11556,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "defaultWorkMachineId": {
+          "description": "Sets `BotProfile.defaultWorkMachineId` (#6216): a machine node id sets it, null clears\nit, absent leaves it. An invalid id refuses the update. A host that does not advertise\n`host_status.executionMachineDefaults` ignores it, so a client checks the answer.",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "excludeSharedMemory": {

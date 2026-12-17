@@ -82,12 +82,12 @@ import {
   type MainWindowZoomDirection,
 } from "./window/DesktopApplicationMenu.ts";
 import {
-  getInitialWindowBackgroundColor,
   getWindowTitleBarOptions,
   readWindowBackground,
   rememberWindowBackground,
   syncMacosWindowButtons,
 } from "./window/DesktopWindowAppearance.ts";
+import { prepareMainWindowMaterial } from "./window/DesktopWindowMaterialPolicy.ts";
 import {
   MIN_MAIN_WINDOW_HEIGHT,
   MIN_MAIN_WINDOW_WIDTH,
@@ -605,6 +605,17 @@ function createWindow(): BrowserWindow {
   const saved = DesktopAppSettings.readMainWindowState(windowStateFile);
   const initialBounds = resolveInitialMainWindowBounds(saved.mainWindowBounds, displayBounds(log));
   const shouldUseDarkColors = nativeTheme.shouldUseDarkColors;
+  const safeMode = isSafeModeLaunch(process.argv);
+  const material = prepareMainWindowMaterial({
+    platform: process.platform,
+    browserWindowProto: BrowserWindow.prototype,
+    getSystemVersion: typeof process.getSystemVersion === "function" ? () => process.getSystemVersion() : undefined,
+    nativeTheme,
+    systemPreferences,
+    keptBackground: safeMode ? null : readWindowBackground(windowBackgroundFile),
+    safeMode,
+    log,
+  });
   const win = new BrowserWindow({
     ...initialBounds,
     minWidth: Math.min(MIN_MAIN_WINDOW_WIDTH, initialBounds.width),
@@ -614,11 +625,12 @@ function createWindow(): BrowserWindow {
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),
     // Windows/Linux take the window icon from here (macOS uses the bundle's goat2.icns); assets/goat2.
     ...(process.platform !== "darwin" && existsSync(join(HERE, "..", "icon.png")) ? { icon: join(HERE, "..", "icon.png") } : {}),
-    backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors, isSafeModeLaunch(process.argv) ? null : readWindowBackground(windowBackgroundFile)),
+    ...material.constructorOptions,
     title: windowTitle(supervisor.state, { displayName: DISPLAY_NAME, versionLabel }),
     ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),
     webPreferences: mainWindowWebPreferences(join(HERE, "preload.cjs")),
   });
+  const materialController = material.attach(win);
   appWindows.add(win);
   rememberWindowBackground(win.webContents, windowBackgroundFile, () => nativeTheme.shouldUseDarkColors, log);
   // The first window starts the first-paint cap; its ready-to-show opens the gate (SB-01).
@@ -653,7 +665,14 @@ function createWindow(): BrowserWindow {
 
   attachMainWindowNavigation(win, { isAppUrl, openExternalIfSafe, log });
   // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
-  attachAppWindowLifecycle(win, { platform: process.platform, isAppUrl, isQuittingForUpdate, syncButtonsOnLoad: false, onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform) });
+  attachAppWindowLifecycle(win, {
+    platform: process.platform,
+    isAppUrl,
+    isQuittingForUpdate,
+    syncButtonsOnLoad: false,
+    shouldSyncBackgroundColor: () => !materialController.isTranslucentActive(),
+    onZoom: (direction) => zoomAppWindow(direction, win, allAppWindows, process.platform),
+  });
   win.on("focus", () => { if (subsystemsInstalled) desktopUpdaterBackend.checkBundleUnlinked(); });
   const developmentLoad = createDevelopmentLoadController({
     win,

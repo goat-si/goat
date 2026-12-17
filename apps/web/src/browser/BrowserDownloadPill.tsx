@@ -224,7 +224,7 @@ export function BrowserDownloadPill(props: {
       </PopoverTrigger>
       <PopoverPopup align="end" sideOffset={6} padding="none" className="w-72 p-2">
         <div data-browser-downloads-popover="" className="space-y-1">
-          <div className="px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+          <div className="px-1.5 py-0.5 text-[length:max(12px,0.75rem)] font-medium text-muted-foreground">
             {t("browser.downloads.title")}
           </div>
           {visibleRecords.map((record) => {
@@ -241,11 +241,11 @@ export function BrowserDownloadPill(props: {
               <div
                 key={record.id}
                 data-download-row={record.id}
-                className="flex items-center gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-accent/50"
+                className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-[length:max(12px,0.75rem)] hover:bg-accent/50"
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium text-foreground">{record.filename || record.url}</div>
-                  <div className="text-[11px] tabular-nums text-muted-foreground">{statusText}</div>
+                  <div className="text-[length:max(12px,0.75rem)] tabular-nums text-muted-foreground">{statusText}</div>
                 </div>
                 {record.state === "progressing" ? (
                   <button

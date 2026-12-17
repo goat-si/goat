@@ -8,10 +8,10 @@ export interface Point {
 const at = (x: number, y: number): Point => ({ x, y });
 
 /**
- * Flattens each subpath of an SVG path into points, absolute or relative commands alike. Arcs are
- * the half ellipses the head and eyes draw, so each arc's centre is the middle of its ends.
+ * Flattens each subpath of an SVG path into points, absolute or relative commands alike,
+ * using standard SVG endpoint-to-center parameterization for elliptical arcs.
  */
-function flattenPath(path: string, steps = 64): Point[][] {
+export function flattenPath(path: string, steps = 64): Point[][] {
   const tokens = path.match(/[A-Za-z]|-?\d*\.?\d+/g) ?? [];
   const parts: Point[][] = [];
   let index = 0;
@@ -68,15 +68,38 @@ function flattenPath(path: string, steps = 64): Point[][] {
         break;
       }
       case "A": {
-        const radiusX = next();
-        const radiusY = next();
-        index += 3;
+        let radiusX = Math.abs(next());
+        let radiusY = Math.abs(next());
+        const _rotation = next();
+        const largeArc = next() !== 0;
+        const sweep = next() !== 0;
         const to = at(base.x + next(), base.y + next());
-        const centre = at((current.x + to.x) / 2, (current.y + to.y) / 2);
-        const from = Math.atan2((current.y - centre.y) / radiusY, (current.x - centre.x) / radiusX);
+        const dx = (current.x - to.x) / 2;
+        const dy = (current.y - to.y) / 2;
+        const lambda = (dx * dx) / (radiusX * radiusX) + (dy * dy) / (radiusY * radiusY);
+        if (lambda > 1) {
+          const s = Math.sqrt(lambda);
+          radiusX *= s;
+          radiusY *= s;
+        }
+        const rx2 = radiusX * radiusX;
+        const ry2 = radiusY * radiusY;
+        const num = Math.max(0, rx2 * ry2 - rx2 * dy * dy - ry2 * dx * dx);
+        const den = rx2 * dy * dy + ry2 * dx * dx;
+        const factor = (largeArc === sweep ? -1 : 1) * (den === 0 ? 0 : Math.sqrt(num / den));
+        const cxPrime = (factor * radiusX * dy) / radiusY;
+        const cyPrime = (-factor * radiusY * dx) / radiusX;
+        const cx = cxPrime + (current.x + to.x) / 2;
+        const cy = cyPrime + (current.y + to.y) / 2;
+        const startAngle = Math.atan2((dy - cyPrime) / radiusY, (dx - cxPrime) / radiusX);
+        const endAngle = Math.atan2((-dy - cyPrime) / radiusY, (-dx - cxPrime) / radiusX);
+        let delta = endAngle - startAngle;
+        if (sweep && delta < 0) delta += Math.PI * 2;
+        if (!sweep && delta > 0) delta -= Math.PI * 2;
+        if (Math.abs(delta) < 1e-6) delta = sweep ? Math.PI : -Math.PI;
         for (let step = 1; step <= steps; step += 1) {
-          const angle = from + (Math.PI * step) / steps;
-          push(at(centre.x + radiusX * Math.cos(angle), centre.y + radiusY * Math.sin(angle)));
+          const angle = startAngle + (delta * step) / steps;
+          push(at(cx + radiusX * Math.cos(angle), cy + radiusY * Math.sin(angle)));
         }
         current = to;
         break;

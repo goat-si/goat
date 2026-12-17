@@ -1,7 +1,7 @@
 /* Unified UsageSidebar interactive row & focus styling matching PullsSidebar and RoutinesSidebar. */
 
 [data-usage-sidebar] button:focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #0169CC);
+  outline: 2px solid var(--signal-needs, var(--goat2-focus-ring));
   outline-offset: 2px;
 }
 
@@ -12,7 +12,7 @@
   border: 1px solid transparent;
   border-radius: 8px;
   box-sizing: border-box;
-  color: var(--goat2-muted, #595D66);
+  color: var(--fg-muted, var(--goat2-muted));
   cursor: pointer;
   display: flex;
   flex-shrink: 0;
@@ -20,22 +20,24 @@
   height: 29px;
   padding: 0 8px;
   text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out;
   width: 100%;
 }
 
 .us-sb-row:hover {
-  background-color: var(--goat2-surface-muted, #F3F3F4);
-  color: var(--goat2-ink, #111215);
+  background-color: var(--surface-row-hover, var(--goat2-surface-muted));
+  color: var(--fg-primary, var(--goat2-ink));
+  transition-duration: 0ms;
 }
 
 .us-sb-row[data-active="true"] {
-  background-color: var(--goat2-row-selected, #EAEAEA);
-  border-color: var(--border-bevel-inner, var(--goat2-border, #ECECEC));
+  background-color: var(--surface-row-selected, var(--goat2-row-selected));
+  border-color: var(--border-bevel-inner, var(--goat2-border));
   box-shadow:
-    inset 0 1px 0 var(--bevel-highlight, rgba(255, 255, 255, 0.6)),
-    0 1px 2px var(--bevel-contact-shadow, rgba(0, 0, 0, 0.03));
-  color: var(--goat2-ink, #111215);
+    inset 0 1px 0 var(--bevel-highlight),
+    0 1px 2px var(--bevel-contact-shadow);
+  color: var(--fg-primary, var(--goat2-ink));
+  font-weight: 600;
 }
 
 .us-sb-footer-btn {
@@ -45,7 +47,7 @@
   border: 1px solid transparent;
   border-radius: 8px;
   box-sizing: border-box;
-  color: var(--goat2-muted, #595D66);
+  color: var(--fg-muted, var(--goat2-muted));
   cursor: pointer;
   display: flex;
   gap: 6px;
@@ -53,11 +55,24 @@
   justify-content: space-between;
   padding: 0 8px;
   text-align: left;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
   width: 100%;
 }
 
 .us-sb-footer-btn:hover {
-  background-color: var(--goat2-surface-muted, #F3F3F4);
-  color: var(--goat2-ink, #111215);
+  background-color: var(--surface-row-hover, var(--goat2-surface-muted));
+  color: var(--fg-primary, var(--goat2-ink));
+  transition-duration: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .us-sb-row,
+  .us-sb-footer-btn {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .us-sb-row,
+html[data-reduced-motion="true"] .us-sb-footer-btn {
+  transition: none;
 }

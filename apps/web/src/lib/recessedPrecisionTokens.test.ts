@@ -132,9 +132,9 @@ describe("Phase 02 Recessed Precision 6-palette & CSS token contracts", () => {
     }
   });
 
-  it("keeps shared @goat2/client/theme-palettes untouched for apps/mobile (Phase 15 boundary)", () => {
-    expect(SHARED_LIGHT_COLORS.canvas).toBe("#ffffff");
-    expect(SHARED_DARK_COLORS.canvas).toBe("#181818");
+  it("keeps shared @goat2/client/theme-palettes synced to Recessed Precision Stock HEX values (Wave 3A)", () => {
+    expect(SHARED_LIGHT_COLORS.canvas).toBe("#fbfcfd");
+    expect(SHARED_DARK_COLORS.canvas).toBe("#16171a");
   });
 
   it("maps bevel-outer -> surface, bevel-inner/composer -> surfaceRaised, and clears every emitted property", () => {

@@ -175,7 +175,14 @@ vi.mock("react-native-reanimated", () => {
     ReduceMotion: { System: "system" },
   };
 });
-vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("react-native-svg", () => ({
+  default: () => null,
+  Defs: () => null,
+  RadialGradient: () => null,
+  Stop: () => null,
+  Ellipse: () => null,
+  Path: () => null,
+}));
 vi.mock("uniwind", () => ({
   withUniwind: (component: unknown) => component,
   useResolveClassNames: () => ({ backgroundColor: "#f3f3f3" }),

@@ -121,7 +121,7 @@ describe("RailThreadsButton -> Mobile text.alignleft / IconAlignLeft glyph", () 
     const paths = [...(svg?.querySelectorAll("path") ?? [])].map((path) => path.getAttribute("d"));
     expect(paths).toEqual(["M4 6h16", "M4 12h10", "M4 18h14"]);
     expect(paths.join(" ")).not.toContain("M15 21v-8");
-    expect(svg?.querySelector("path")?.getAttribute("stroke")).toBe("var(--goat2-ink, #0D0D0D)");
+    expect(svg?.querySelector("path")?.getAttribute("stroke")).toBe("var(--fg-primary)");
 
     act(() => {
       root?.click();
@@ -142,7 +142,7 @@ describe("RailThreadsButton -> Mobile text.alignleft / IconAlignLeft glyph", () 
       />,
     );
     expect(inactiveView.container.querySelector("[data-rail-threads] path")?.getAttribute("stroke")).toBe(
-      "var(--goat2-muted, #5D5D5D)",
+      "var(--fg-muted)",
     );
     inactiveView.unmount();
   });

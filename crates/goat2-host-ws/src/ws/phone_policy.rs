@@ -599,6 +599,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             enable_computer_screen_capture,
             cua_strict_input_guards,
             final_confirm,
+            default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
             blocked_browser_hosts,
@@ -636,13 +637,14 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             machine,
         } => {
             // A phone may change, on this machine only, what reaches it (notifications), its own
-            // composer's prompt suggestions, and the person's memory and Dreaming choices (#5921:
+            // composer's prompt suggestions, the default execution machine and the person's memory and Dreaming choices (#5921:
             // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
             // receive memory for Dreaming, so consent can be revoked from the phone). The Dreaming
             // model, sync and semantic index, and every other host setting stay on a local UI.
             let has_phone_patch = goat_bot_alerts.is_some()
                 || notifications.is_some()
                 || proactive_bot.is_some()
+                || default_execution_machine.is_some()
                 || prompt_suggestions.is_some()
                 || memory_enabled.is_some()
                 || memory_episodic_retention.is_some()
