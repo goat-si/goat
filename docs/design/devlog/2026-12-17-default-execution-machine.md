@@ -1,6 +1,6 @@
 # Default execution machine and bot default work machine (#6216)
 
-Status: plan (P), awaiting independent audit (A). Base `origin/goat2` a59ce1f4d4.
+Status: built, plan audited and code reviewed (Astra 6.3, PASS), Draft PR. Base `origin/goat2` a59ce1f4d4.
 
 ## Goal
 
@@ -254,3 +254,42 @@ machine is the resolver's result for every setting (the session-only `lastTermin
 rule; per-machine folder memory stays); mobileTerminalSheet.ts:169-177 no longer picks an unrelated online machine
 for a hub/pinned default (blocked with Use this machine / Choose machine, A1); with `last` and an offline last machine
 it opens on this machine. Tests: thread -> terminal, bot -> terminal, app restart, offline last -> this machine.
+
+## Build and verification (2026-12-18)
+
+Commits on the lane branch: e4f68debeb (contracts + bindings), d2cdf0391f (shared resolver in `@goat2/client`),
+b42aa9c81e (implementation: Rust host + bot, shared TS, web/desktop, mobile), c236090a14 (review round 1 fixes),
+1bd8a74c58 (review round 2 fix). Workers: Codex `gpt-6.3-astra`, reasoningEffort high, serviceTier default.
+
+Plan audit (Astra 6.3): FAIL (4 P0 / 6 P1) -> FAIL (5 P1) -> PASS after amendments A1-A15.
+Code review (Astra 6.3): round 1 FAIL 4 P0 / 6 P1 (stale fleet/settings replay, unreadable settings read as
+"last", stale mobile quick-create default, explicit mobile terminal pick reverting; Android settings row,
+blocked terminal folders, NewBot destination default and Media Studio restore, late remote navigation, mobile
+persistence test); round 2 FAIL 0 P0 / 1 P1 (candidate Pen socket taking over the session record); round 3 PASS
+0 P0 / 0 P1 at 1bd8a74c58.
+
+Notes:
+- The settings frame always carries `defaultExecutionMachine` so a client can tell an older host (A11); the wire
+  budget for `config-cold-open` and `config-warm-304` rose 3,200 -> 3,296 decoded bytes (Wire-Budget-Raise in
+  b42aa9c81e).
+- Pool replication sends `defaultWorkMachineId` only to peers advertising `pool.replica.work-machine/1`
+  (`PeerRpcBody::pool_replica_push`); older receivers keep decoding the closed profile.
+- Web fleet/settings freshness lives in `SessionHostClient` (client-runtime) so the web host client ratchet holds.
+- Mobile shows the Default machine row under Settings > Machines on iOS and Android.
+
+Verified on 1bd8a74c58 (fresh runs by the lead): `cargo fmt --all --check`, `cargo check --workspace
+--all-targets`, `cargo clippy` on the 13 changed crates + goat2-host `--all-targets -- -D warnings`,
+`cargo test --no-fail-fast` on the 12 changed library crates (4,228 passed, 2 failed, see below) and 10 goat2-host
+integration targets (197 passed), `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
+`pnpm check:i18n`, `pnpm check:parity`, `node scripts/check-discipline.ts a59ce1f4d4 HEAD` (0 findings),
+`git diff --check`, and the unit suites of packages/contracts, shared, goat2-client, client-runtime, apps/web and
+apps/mobile.
+
+Failures not caused by this change:
+- goat2-host-bot `issue_6215::local_only_routines_never_block_the_bots_other_timers_or_copies` fails identically
+  at pool_6215_tests.rs:176 on base a59ce1f4d4 (run in the review worktree).
+- goat2-host-mcp-dispatch `thread_groups::tests::force_stop_answers_when_the_engine_never_stops` failed once under
+  parallel load and passed 5/5 alone; this change does not touch thread_groups.
+
+NOT RUN: the iOS Release Hermes simulator QA (coordinator's local queue, per brief); CI opt-in jobs (labels are the
+coordinator's, per brief); full browser e2e and packaged desktop; live multi-machine run against real hosts.
