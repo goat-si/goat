@@ -347,6 +347,7 @@ async fn app(
     let resp = match req.uri().path() {
         "/hello" => full(StatusCode::OK, "hello"),
         "/slow" => {
+            // discipline-allow: test-fixed-sleep the node's response delay that keeps a session busy; nothing waits on it
             tokio::time::sleep(Duration::from_millis(400)).await;
             full(StatusCode::OK, "slow")
         }
@@ -421,7 +422,9 @@ async fn get_over(conn: RelayConn, node_id: &str, path: &str) -> (StatusCode, By
 async fn eventually(what: &str, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ok() {
+        // discipline-allow: test-wall-clock bounded poll of a condition (10 s deadline), the pattern the rule asks for
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        // discipline-allow: test-fixed-sleep poll interval of the bounded condition wait above
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -694,6 +697,7 @@ async fn the_pool_over_a_real_relay_keeps_two_live_one_idle_and_drops_old_or_sle
             loop {
                 let live = pool.node_stats(&target, None).live;
                 max_live.fetch_max(live, Ordering::SeqCst);
+                // discipline-allow: test-fixed-sleep sampling interval of a live-count sampler; no result depends on it
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
@@ -759,7 +763,7 @@ async fn the_pool_over_a_real_relay_keeps_two_live_one_idle_and_drops_old_or_sle
         "an idle session past its TTL is not reused"
     );
 
-    // A device sleep (wall clock 5 s ahead of the monotonic clock) also retires the idle session.
+    // A device suspend (wall clock 5 s ahead of the monotonic clock) also retires the idle session.
     eventually("the session to go idle", || {
         pool.node_stats(&target, None).idle == 1
     })
