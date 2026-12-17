@@ -87,3 +87,28 @@ export function orbPoseTarget(state: string, levels: OrbPoseInput, reducedMotion
       return { scale: 0.92, halo: 0, inner: 0.3 };
   }
 }
+
+/**
+ * Four harmonic vertical scale factors (0.24..1.0) for the inner acoustic bars during assistant_speaking,
+ * driven by the damped orb pose and an optional smooth phase (0 under reduced motion).
+ */
+export function orbHarmonicBars(pose: OrbPose, phase = 0, reducedMotion = false): readonly [number, number, number, number] {
+  const energy = clamp01((pose.inner - 0.25) / 0.35 + (pose.scale - 0.92) / 0.22);
+  const base = 0.28 + 0.56 * energy;
+  if (reducedMotion) {
+    return [
+      Number((base * 0.68).toFixed(3)),
+      Number(Math.min(1, base * 1.02).toFixed(3)),
+      Number(Math.min(1, base * 0.92).toFixed(3)),
+      Number((base * 0.64).toFixed(3)),
+    ];
+  }
+  const mod = 0.22 * (0.35 + 0.65 * energy);
+  const clampBar = (v: number) => Number(Math.max(0.22, Math.min(1, v)).toFixed(3));
+  return [
+    clampBar(base * 0.66 + Math.sin(phase * 1.15) * mod),
+    clampBar(base * 0.98 + Math.sin(phase * 1.45 + 1.1) * mod),
+    clampBar(base * 0.94 + Math.sin(phase * 1.3 + 2.3) * mod),
+    clampBar(base * 0.64 + Math.sin(phase * 1.1 + 3.4) * mod),
+  ];
+}

@@ -3,12 +3,17 @@ import { describe, expect, it } from "vite-plus/test";
 import type { GoatBotFaceState } from "./face.ts";
 import { goatBotAvatarSignal } from "./avatar.ts";
 import {
+  GOAT_BOT_HEAD_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH,
+  GOAT_BOT_UNIFIED_CONTOUR,
+  goatBotFaceLabel,
   goatBotHeadArt,
+  goatBotSplitEyeArt,
 } from "./faceHead.ts";
 import {
   closest,
+  flattenPath,
   MOBILE_HEAD_RATIO,
   rightEarAndHorn,
   strokeOutline,
@@ -198,5 +203,62 @@ describe("goatBotHeadArt: the sleep mark stays in the avatar and clear of the he
         expect(
           goatBotHeadArt(state).sleepMark && goatBotAvatarSignal(state, emoji).waitingDot,
         ).toBe(false);
+  });
+});
+
+describe("GOAT_BOT_UNIFIED_CONTOUR & connecting / split-eye art (Phase 13-14)", () => {
+  it("exports a single closed union contour matching GOAT_BOT_HEAD_PATH silhouette and keeping sleep-mark clearance", () => {
+    // Exactly one M command and one Z command (single continuous closed contour, zero internal seams)
+    expect(GOAT_BOT_UNIFIED_CONTOUR.match(/\bM/g)).toHaveLength(1);
+    expect(GOAT_BOT_UNIFIED_CONTOUR.match(/\bZ\b/g)).toHaveLength(1);
+    const unifiedPolys = flattenPath(GOAT_BOT_UNIFIED_CONTOUR);
+    expect(unifiedPolys).toHaveLength(1);
+    const headPolys = flattenPath(GOAT_BOT_HEAD_PATH);
+    expect(headPolys.length).toBeGreaterThan(1);
+
+    const pointInPoly = (px: number, py: number, poly: ReadonlyArray<Point>) => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const a = poly[i]!;
+        const b = poly[j]!;
+        if ((a.y > py) !== (b.y > py) && px < ((b.x - a.x) * (py - a.y)) / (b.y - a.y) + a.x) {
+          inside = !inside;
+        }
+      }
+      return inside;
+    };
+    const inAny = (px: number, py: number, polys: ReadonlyArray<ReadonlyArray<Point>>) =>
+      polys.some((poly) => pointInPoly(px, py, poly));
+
+    // Sample a 60x60 grid across the 2..22 viewBox and assert >= 99% silhouette parity
+    let total = 0;
+    let matched = 0;
+    for (let gx = 0; gx < 60; gx++) {
+      for (let gy = 0; gy < 60; gy++) {
+        const x = 2 + ((gx + 0.5) / 60) * 20;
+        const y = 2 + ((gy + 0.5) / 60) * 20;
+        total++;
+        if (inAny(x, y, unifiedPolys) === inAny(x, y, headPolys)) matched++;
+      }
+    }
+    expect(matched / total).toBeGreaterThanOrEqual(0.99);
+
+    // Sleep mark stays well clear of the unified contour too
+    const mark = strokeOutline(GOAT_BOT_HEAD_SLEEP_MARK_PATH, GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH);
+    expect(closest(mark, unifiedPolys[0]!)).toBeGreaterThan(0.4);
+  });
+
+  it("provides half-lidded connecting eyes at 0.72 opacity and independent left/right split art for every state", () => {
+    const conn = goatBotHeadArt("connecting");
+    expect(goatBotFaceLabel("connecting")).toBe("Connecting");
+    expect(conn.eyesOpacity).toBe(0.72);
+    expect(conn.strokes).toBe("");
+    expect(conn.sleepMark).toBe(false);
+    expect(shapesOf(conn.eyes)).toHaveLength(2);
+    for (const state of [...STATES, "connecting" as const]) {
+      const split = goatBotSplitEyeArt(state);
+      expect(split.left.fill !== "" || split.left.stroke !== "", state).toBe(true);
+      expect(split.right.fill !== "" || split.right.stroke !== "", state).toBe(true);
+    }
   });
 });

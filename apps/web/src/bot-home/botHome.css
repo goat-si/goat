@@ -167,6 +167,7 @@
   min-width: var(--bh-tile-min);
 }
 .bh-tile-main {
+  --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
   align-items: center;
   border: 1px solid transparent;
   border-radius: 12px;
@@ -178,8 +179,12 @@
   padding: 6px 2px 5px;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
-.bh-tile-main:hover { background: var(--goat2-surface-muted, #F3F3F3); }
+.bh-tile-main:hover {
+  --face-surface: var(--goat2-surface-muted, #F3F3F3);
+  background: var(--goat2-surface-muted, #F3F3F3);
+}
 .bh-tile-main[data-selected="true"] {
+  --face-surface: var(--goat2-selected-strong, #EFEFF0);
   background: var(--goat2-selected-strong, #EFEFF0);
   border-color: var(--border-bevel-inner, rgb(0 0 0 / 9.2%));
   border-radius: 12px;
@@ -207,9 +212,19 @@
   width: 8px;
 }
 
-.bh-row { border-radius: 8px; position: relative; }
-.bh-row:hover, .bh-row:focus-within { background: var(--goat2-surface-muted, #F3F3F3); }
-.bh-row[data-selected="true"] { background: var(--goat2-selected-strong, #E8E8E8); }
+.bh-row {
+  --face-surface: var(--goat2-sidebar, var(--surface-sidebar, #F6F6F8));
+  border-radius: 8px;
+  position: relative;
+}
+.bh-row:hover, .bh-row:focus-within {
+  --face-surface: var(--goat2-surface-muted, #F3F3F3);
+  background: var(--goat2-surface-muted, #F3F3F3);
+}
+.bh-row[data-selected="true"] {
+  --face-surface: var(--goat2-selected-strong, #E8E8E8);
+  background: var(--goat2-selected-strong, #E8E8E8);
+}
 .bh-row-main {
   container: bh-row / inline-size;
   align-items: center;
@@ -297,10 +312,18 @@
 @media (hover: none) { .bh-pin-action { opacity: 1; } }
 
 .bh-card {
-  background: var(--goat2-canvas, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 10px;
+  background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
+  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
+  border-radius: 16px;
   box-sizing: border-box;
+}
+/* INV-03: Chips nested inside rounded recessed cards use tonal fill only (zero nested pill border). */
+.bh-card .bh-chip,
+.bh-group-card .bh-chip,
+.bh-memory-card .bh-chip,
+[data-proactive-briefing-card] .bh-chip {
+  background: var(--surface-bevel-outer, var(--goat2-surface-muted, #EFF1F5));
+  border-color: transparent;
 }
 
 /* Connect Hub ------------------------------------------------------------------------------------------------ */
@@ -453,7 +476,7 @@
 }
 .bh-section-count {
   color: var(--goat2-faint, #8F8F8F);
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   line-height: 16px;
@@ -504,9 +527,9 @@
   color: var(--goat2-ink, #0D0D0D);
 }
 .bh-group-card {
-  background: var(--goat2-canvas, #FFFFFF);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 13px;
+  background: var(--surface-code-well, var(--goat2-canvas, #FFFFFF));
+  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
+  border-radius: 16px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -735,9 +758,9 @@ button.bh-group-row:focus-visible,
 
 /* Library ---------------------------------------------------------------------------------------------------- */
 .bh-memory-card {
-  background: var(--goat2-surface-subtle, #FAFAFA);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
+  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
+  border-radius: 16px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -1230,6 +1253,7 @@ button.bh-group-row:focus-visible,
 /* Clickable Inspector Hero Face + Unified BotFacePicker ($dev-design neutral restraint) --------------------- */
 .bh-inspector-hero { position: relative; }
 .bh-inspector-hero-btn {
+  --face-surface: var(--goat2-canvas, var(--surface-well, #FBFCFD));
   align-items: center;
   appearance: none;
   background: transparent;
@@ -1243,6 +1267,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-inspector-hero-btn:hover,
 .bh-inspector-hero-btn[aria-expanded="true"] {
+  --face-surface: var(--goat2-surface-muted, #F3F3F3);
   background: var(--goat2-surface-muted, #F3F3F3);
   border-color: var(--goat2-border, #ECECEC);
 }
@@ -1338,10 +1363,11 @@ button.bh-group-row:focus-visible,
   gap: 10px;
 }
 .bh-face-preview-stage {
+  --face-surface: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
   align-items: center;
-  background: var(--goat2-surface-subtle, #FAFAFA);
-  border: 1px solid var(--goat2-border, #ECECEC);
-  border-radius: 12px;
+  background: var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA));
+  border: 1px solid var(--border-subtle, var(--goat2-border, #ECECEC));
+  border-radius: 16px;
   display: flex;
   gap: 12px;
   padding: 10px 12px;
