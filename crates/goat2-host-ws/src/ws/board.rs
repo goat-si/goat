@@ -201,6 +201,7 @@ struct Sub {
     req_id: String,
     /// The subscribe was answered (by the task, or by [BoardConn::remove] when it ended first).
     answered: Arc<AtomicBool>,
+    v2: bool,
 }
 
 impl Sub {
@@ -215,6 +216,8 @@ impl Sub {
 pub(super) struct BoardConn {
     subs: HashMap<BoardId, Sub>,
     actions: Arc<tokio::sync::Semaphore>,
+    /// True once this connection opted into `board_ws/2` on any subscription or action.
+    v2_conn: bool,
 }
 
 impl Default for BoardConn {
@@ -222,11 +225,25 @@ impl Default for BoardConn {
         Self {
             subs: HashMap::new(),
             actions: Arc::new(tokio::sync::Semaphore::new(BOARD_ACTIONS_IN_FLIGHT)),
+            v2_conn: false,
         }
     }
 }
 
 impl BoardConn {
+    fn v2_for(&self, action: &BoardWsAction) -> bool {
+        let board_id = match action {
+            BoardWsAction::PlanRead { input } => Some(&input.board_id),
+            BoardWsAction::PlanUpdate { input } => Some(&input.board_id),
+            _ => None,
+        };
+        if let Some(id) = board_id
+            && let Some(sub) = self.subs.get(id)
+        {
+            return sub.v2;
+        }
+        self.v2_conn
+    }
     /// Ends the board's subscription; a subscribe it had not answered yet is answered `cancelled`.
     fn remove(&mut self, tx: &Tx, board_id: &BoardId) {
         if let Some(sub) = self.subs.remove(board_id) {
@@ -359,6 +376,9 @@ pub(super) fn serve(
             let tx = tx.tagged();
             let live = tx.live.clone().unwrap_or_default();
             let id = board_id.clone();
+            if v2 {
+                conn.v2_conn = true;
+            }
             let handle = tokio::spawn(async move {
                 watch_board(hub, tx, answer, id, after_seq, epoch, v2).await;
             });
@@ -369,6 +389,7 @@ pub(super) fn serve(
                     live,
                     req_id,
                     answered,
+                    v2,
                 },
             );
         }
@@ -377,6 +398,19 @@ pub(super) fn serve(
             send(tx, HostFrame::command_ok(req_id, CommandValue::default()));
         }
         Taken::Action { req_id, action } => {
+            if matches!(&action, BoardWsAction::Channel { .. })
+                || matches!(
+                    &action,
+                    BoardWsAction::PlanUpdate { input }
+                        if input
+                            .outcomes
+                            .iter()
+                            .any(|o| o.channel.is_some() || !o.members.is_empty())
+                )
+            {
+                conn.v2_conn = true;
+            }
+            let v2 = conn.v2_for(&action);
             let Ok(slot) = conn.actions.clone().try_acquire_owned() else {
                 let error = BoardServiceError::new(
                     BoardErrorCode::Busy,
@@ -389,7 +423,7 @@ pub(super) fn serve(
             };
             let tx = tx.clone();
             tokio::spawn(async move {
-                let frame = match act(&hub, host.as_ref(), action).await {
+                let frame = match act(&hub, host.as_ref(), action, v2).await {
                     Ok(result) => HostFrame::command_ok(
                         req_id,
                         CommandValue {
@@ -777,8 +811,11 @@ async fn catch_up(
             board_id: board_id.clone(),
         };
         match service.plan_read(&BoardCaller::Person, input).await {
-            Ok(read) => {
+            Ok(mut read) => {
                 cursor.plan_revision = Some(read.plan.revision);
+                if !cursor.v2 {
+                    strip_plan_v2(&mut read.plan);
+                }
                 update(tx, board_id, BoardUpdate::Plan { plan: read.plan });
             }
             Err(_) => step = Step::Retry,
@@ -795,6 +832,14 @@ async fn catch_up(
         cursor.summary = Some(after);
     }
     step
+}
+
+/// Strips v2-only fields from `BoardOutcome` (which carries `deny_unknown_fields` on v1 clients).
+pub(super) fn strip_plan_v2(plan: &mut goat2_contracts::BoardPlan) {
+    for outcome in &mut plan.outcomes {
+        outcome.channel = None;
+        outcome.members.clear();
+    }
 }
 
 /// Sends one event, and the membership it changed when it is a join or a leave.

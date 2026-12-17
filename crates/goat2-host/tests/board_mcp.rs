@@ -1243,6 +1243,14 @@ async fn hub_freeze_refuses_worker_mcp_post_before_commit() {
         )
         .await;
     assert_eq!(reason(&create), "board_frozen");
+    let join_frozen = rig
+        .direct(
+            &worker,
+            "board.join",
+            json!({"boardId":board,"alias":"late-joiner","channels":["blocked"]}),
+        )
+        .await;
+    assert_eq!(reason(&join_frozen), "board_frozen");
     assert!(matches!(
         rig.direct(
             &worker,

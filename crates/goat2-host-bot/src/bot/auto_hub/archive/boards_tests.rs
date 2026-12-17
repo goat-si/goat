@@ -83,6 +83,20 @@ pub(crate) async fn busy_board(host: &Host) -> (ThreadId, BoardEpoch, BoardWaite
         panic!("the member parks");
     };
     let me = BoardCaller::thread(owner.clone(), personal);
+    service
+        .channel(
+            &me,
+            goat2_contracts::BoardChannelInput {
+                board_id: board.clone(),
+                op: goat2_contracts::BoardChannelOp::Create,
+                channel: Some("ops".into()),
+                topic: Some(format!("secret {CANARY}")),
+                member_id: None,
+                include_archived: false,
+            },
+        )
+        .await
+        .unwrap();
     let post = BoardPostInput {
         channel: None,
         outcome_id: None,

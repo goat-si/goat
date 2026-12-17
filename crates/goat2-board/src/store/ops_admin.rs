@@ -65,6 +65,7 @@ impl BoardHandle {
             principal_key: "system".into(),
             client_request_id: None,
             payload_hash: None,
+            auto_mute: false,
             event: Box::new(event.clone()),
         })?;
         Ok(event)
@@ -600,6 +601,13 @@ impl BoardHandle {
             Create => {
                 if current.is_some() {
                     return Err(BoardError::InvalidInput("channel already exists".into()));
+                }
+                if input
+                    .topic
+                    .as_deref()
+                    .is_some_and(|t| t.chars().count() > 256 || t.chars().any(char::is_control))
+                {
+                    return Err(BoardError::InvalidInput("invalid channel topic".into()));
                 }
                 self.create_channel(name.clone(), input.topic.clone(), created_at)?;
             }

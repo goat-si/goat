@@ -354,7 +354,8 @@ impl BoardHandle {
             client_request_id: Some(input.client_request_id.clone()),
             system: None,
         };
-        let closed = if event.kind == BoardEventKind::Done {
+        let auto_mute = event.kind == BoardEventKind::Done && !caller.is_owner;
+        let closed = if auto_mute {
             caller
                 .member_id()
                 .and_then(|id| self.state.waiters_by_member.get(id))
@@ -369,6 +370,7 @@ impl BoardHandle {
             principal_key,
             client_request_id: Some(input.client_request_id.clone()),
             payload_hash: Some(hash),
+            auto_mute,
             event: Box::new(event.clone()),
         })?;
         for waiter_id in closed {

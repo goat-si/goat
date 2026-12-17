@@ -423,6 +423,7 @@ impl BoardHandle {
             principal_key,
             client_request_id,
             payload_hash,
+            auto_mute,
             event,
         } = body
         else {
@@ -448,7 +449,10 @@ impl BoardHandle {
         }
         if let Some(id) = &author_member {
             self.state.last_post_seq_by_member.insert(id.clone(), seq);
-            if event.kind == BoardEventKind::Done {
+            if *auto_mute
+                && event.kind == BoardEventKind::Done
+                && Some(id) != self.owner_member.as_ref()
+            {
                 self.state.done_members.insert(id.clone());
                 self.state.muted_members.insert(id.clone());
                 // A crash between the event and its close records must not revive the wait.
@@ -459,7 +463,7 @@ impl BoardHandle {
                         self.woken_waiters.remove(&id);
                     }
                 }
-            } else if event.kind != BoardEventKind::System {
+            } else if event.kind != BoardEventKind::System && event.kind != BoardEventKind::Done {
                 self.state.revive(id);
             }
         }
@@ -469,6 +473,11 @@ impl BoardHandle {
         {
             for id in &event.to {
                 self.state.revive(id);
+            }
+            if event.kind == BoardEventKind::Emergency
+                && let Some(owner) = &self.owner_member
+            {
+                self.state.revive(owner);
             }
         }
         let eligible = |id: &&BoardMemberId| {
@@ -572,7 +581,7 @@ impl BoardHandle {
     pub(super) fn wakes_owner(&self, event: &BoardEvent, owner: &BoardMemberId) -> bool {
         event.system.is_none()
             && !matches!(&event.author, BoardPrincipal::Member { member_id } if member_id == owner)
-            && !self.state.muted_members.contains(owner)
+            && (!self.state.muted_members.contains(owner) || crate::wake::fast_path(event))
             && (event.channel.is_none()
                 || event.to.contains(owner)
                 || crate::wake::fast_path(event)
@@ -812,12 +821,20 @@ impl BoardHandle {
                         ),
                         None => ("system".to_owned(), None, None, 0),
                     };
+                let auto_mute = event.kind == BoardEventKind::Done
+                    && matches!(
+                        &event.author,
+                        BoardPrincipal::Member { member_id }
+                            if Some(member_id) != self.owner_member.as_ref()
+                                && self.state.done_members.contains(member_id)
+                    );
                 kept_bodies.push(RecordBody::Event {
                     seq: event.seq,
                     at_ms,
                     principal_key,
                     client_request_id,
                     payload_hash,
+                    auto_mute,
                     event: Box::new(event),
                 });
             }

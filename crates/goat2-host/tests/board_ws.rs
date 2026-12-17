@@ -665,6 +665,25 @@ async fn channels_precede_events_only_on_v2_watches() {
     let mut seen = Vec::new();
     let reply = ask(&mut ws, &mut seen, json!({"type":"board_action","reqId":"ch","clientRequestId":"ch","action":{"action":"channel","input":{"boardId":board,"op":"create","channel":"release"}}})).await;
     assert_eq!(reply["ok"], true, "{reply}");
+    let plan = ask(
+        &mut ws,
+        &mut seen,
+        json!({
+            "type": "board_action",
+            "reqId": "plan",
+            "clientRequestId": "plan",
+            "action": {
+                "action": "plan_update",
+                "input": {
+                    "boardId": board,
+                    "expectedRevision": 0,
+                    "outcomes": [{"id": "o1", "text": "ship", "channel": "release", "members": ["@owner"]}]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(plan["ok"], true, "{plan}");
     let epoch = h
         .host
         .board()
@@ -683,6 +702,22 @@ async fn channels_precede_events_only_on_v2_watches() {
             is_update(f, "summary") && f["update"]["summary"]["highWater"] == seq
         })
         .await;
+        let plan_update = seen
+            .iter()
+            .find(|f| is_update(f, "plan"))
+            .expect("plan update sent during catch-up");
+        let plan_outcome = &plan_update["update"]["plan"]["outcomes"][0];
+        assert_eq!(plan_outcome.get("channel").is_some(), v2, "{plan_update}");
+        assert_eq!(plan_outcome.get("members").is_some(), v2, "{plan_update}");
+        let plan_read = ask(
+            &mut ws,
+            &mut seen,
+            json!({"type":"board_action","reqId":"pr","clientRequestId":"pr","action":{"action":"plan_read","input":{"boardId":board}}}),
+        )
+        .await;
+        let read_outcome = &plan_read["value"]["boardAction"]["result"]["plan"]["outcomes"][0];
+        assert_eq!(read_outcome.get("channel").is_some(), v2, "{plan_read}");
+        assert_eq!(read_outcome.get("members").is_some(), v2, "{plan_read}");
         let channel = seen.iter().position(|f| is_update(f, "channels"));
         assert_eq!(channel.is_some(), v2, "{seen:?}");
         if let Some(i) = channel {

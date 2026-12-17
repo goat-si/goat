@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 const VERSION: u32 = 1;
 /// The fields of a journal line that hold a person's or an agent's words.
-const FREE_TEXT: [&str; 3] = ["text", "title", "line"];
+const FREE_TEXT: [&str; 4] = ["text", "title", "line", "topic"];
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

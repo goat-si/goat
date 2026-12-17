@@ -17,6 +17,7 @@ pub(super) async fn act(
     hub: &BoardHub,
     host: &dyn WsHost,
     action: BoardWsAction,
+    v2: bool,
 ) -> BoardServiceResult<BoardWsActionResult> {
     let service = hub.runtime().service_dyn();
     let person = BoardCaller::Person;
@@ -72,7 +73,10 @@ pub(super) async fn act(
         }
         BoardWsAction::PlanUpdate { input } => {
             let board_id = input.board_id.clone();
-            let result = service.plan_update(&person, input).await?;
+            let mut result = service.plan_update(&person, input).await?;
+            if !v2 {
+                super::strip_plan_v2(&mut result.plan);
+            }
             hub.nudge(&board_id);
             BoardWsActionResult::PlanUpdate {
                 result: Box::new(result),
@@ -88,9 +92,15 @@ pub(super) async fn act(
                 result: Box::new(result),
             }
         }
-        BoardWsAction::PlanRead { input } => BoardWsActionResult::PlanRead {
-            result: Box::new(service.plan_read(&person, input).await?),
-        },
+        BoardWsAction::PlanRead { input } => {
+            let mut result = service.plan_read(&person, input).await?;
+            if !v2 {
+                super::strip_plan_v2(&mut result.plan);
+            }
+            BoardWsActionResult::PlanRead {
+                result: Box::new(result),
+            }
+        }
         BoardWsAction::Summary { board_id } => BoardWsActionResult::Summary {
             summary: service.summary(&person, &board_id).await?.map(Box::new),
             board_id,

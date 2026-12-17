@@ -60,7 +60,9 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
     };
     // Admission covers lazy creation and enrolment as well as the post itself. A worker
     // posting to a bot's board needs the same guard as a remote child on that board.
-    let write = if tool == BoardTool::Post || (tool == BoardTool::Channel && args["op"] != "list") {
+    let write = if matches!(tool, BoardTool::Post | BoardTool::Join)
+        || (tool == BoardTool::Channel && args["op"] != "list")
+    {
         match host.begin_board_write(&board_id).await {
             Ok(guard) => guard,
             Err(reason) => {

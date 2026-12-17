@@ -53,6 +53,10 @@ pub enum RecordBody {
         client_request_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         payload_hash: Option<String>,
+        /// True when v2 committed a non-owner `done` event that latches auto-mute; absent in v1
+        /// journals so legacy snapshots and legacy journal tails recover to identical mute state.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_mute: bool,
         event: Box<BoardEvent>,
     },
     /// A delivery moved forward.

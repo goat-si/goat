@@ -652,3 +652,120 @@ fn precise_sequences_never_reveal_pre_join_events_and_limit_is_enforced() {
         Err(BoardError::InvalidInput(_))
     ));
 }
+
+#[test]
+fn owner_done_never_silences_emergency_or_ask_targets() {
+    let f = fixture();
+    let owner = f.owner_caller();
+    let (worker, _) = f.child("thr_worker");
+    f.post_input(&owner, f.input(BoardEventKind::Done, "owner-done", "done"))
+        .unwrap();
+    let owner_member = members(&f)
+        .members
+        .into_iter()
+        .find(|m| m.origin == goat2_contracts::BoardMembershipOrigin::Owner)
+        .unwrap();
+    assert!(!owner_member.muted);
+    let mut emergency = f.input(BoardEventKind::Emergency, "sos", "urgent help");
+    emergency.to.clear();
+    let out = f.post_input(&worker, emergency).unwrap();
+    assert!(out.wake_owner);
+    assert!(
+        out.deliveries
+            .iter()
+            .any(|d| d.member_id == owner_member.member_id)
+    );
+    let ask = f
+        .post_input(
+            &worker,
+            f.input(BoardEventKind::Ask, "ask-1", "need signoff"),
+        )
+        .unwrap()
+        .result
+        .event;
+    let mut w = wait(&f);
+    w.after_seq = ask.seq;
+    w.until_answer_to = Some(ask.event_id.clone());
+    assert!(matches!(
+        f.store.wait(&worker, &w).unwrap(),
+        BoardWaitResult::Parked { .. }
+    ));
+}
+
+#[test]
+fn until_answer_to_matches_reply_before_kind_and_channel_filters() {
+    let f = fixture();
+    let (a, _) = f.child("thr_a");
+    let (b, _) = f.child("thr_b");
+    channel(&f, &a, Create, "other", None).unwrap();
+    let ask = f
+        .post_input(&a, f.input(BoardEventKind::Ask, "ask-1", "question"))
+        .unwrap()
+        .result
+        .event;
+    let mut w = wait(&f);
+    w.after_seq = ask.seq;
+    w.until_answer_to = Some(ask.event_id.clone());
+    w.filter.kinds = vec![BoardEventKind::Progress];
+    w.filter.channels = vec!["other".into()];
+    let parked = park(&f, &a, &w);
+    let mut ans = f.input(BoardEventKind::Answer, "ans-1", "reply");
+    ans.reply_to = Some(ask.event_id);
+    let out = f.post_input(&b, ans).unwrap();
+    assert!(
+        out.woken
+            .iter()
+            .any(|(id, _)| id.waiter_id == parked.waiter_id)
+    );
+}
+
+#[test]
+fn legacy_v1_done_recovers_identically_and_reserved_channel_and_bounds_enforced() {
+    let mut f = fixture();
+    let (a, ma) = f.child("thr_a");
+    assert!(matches!(
+        channel(&f, &a, Create, "all", None),
+        Err(BoardError::InvalidInput(_))
+    ));
+    let mut bad_topic = BoardChannelInput {
+        board_id: f.board.clone(),
+        op: Create,
+        channel: Some("longtopic".into()),
+        topic: Some("x".repeat(257)),
+        member_id: None,
+        include_archived: false,
+    };
+    assert!(matches!(
+        f.store.channel(&a, &bad_topic),
+        Err(BoardError::InvalidInput(_))
+    ));
+    bad_topic.topic = Some("ok".into());
+    f.store.channel(&a, &bad_topic).unwrap();
+    let mut bad_outcome = f.input(BoardEventKind::Progress, "bad-out", "hi");
+    bad_outcome.outcome_id = Some("o".repeat(65));
+    assert!(matches!(
+        f.post_input(&a, bad_outcome),
+        Err(BoardError::InvalidInput(_))
+    ));
+    // Simulate a pre-v2 journal line for kind:"done" (no autoMute field) and verify
+    // reopening with vs without a snapshot produces identical unmuted state.
+    let done = f
+        .post_input(&a, f.input(BoardEventKind::Done, "v2-done", "done"))
+        .unwrap();
+    assert!(entry(&f, &ma.member_id).muted);
+    let dir = f.dir.path().join(f.owner.as_str()).join("board");
+    let journal_path = dir.join("board.jsonl");
+    let raw = std::fs::read_to_string(&journal_path).unwrap();
+    let v1_raw = raw
+        .replace("\"autoMute\":true,", "")
+        .replace(",\"autoMute\":true", "");
+    assert_ne!(raw, v1_raw, "v2 done must persist autoMute:true");
+    std::fs::write(&journal_path, v1_raw).unwrap();
+    let _ = std::fs::remove_file(dir.join("state.json"));
+    f.reopen();
+    assert!(
+        !entry(&f, &ma.member_id).muted,
+        "legacy v1 done in journal tail must match v1 snapshot (not retroactively mute)"
+    );
+    let _ = done;
+}

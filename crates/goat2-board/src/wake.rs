@@ -107,20 +107,9 @@ pub(crate) fn matches_waiter(
         return false;
     }
     let f = &waiter.filter;
-    if (!f.kinds.is_empty() && !f.kinds.contains(&event.kind)) || (f.urgent_only && !event.urgent) {
-        return false;
-    }
     let direct = event.to.contains(member);
-    let emergency = event.kind == BoardEventKind::Emergency;
     let authority = event.author == BoardPrincipal::Person
         || matches!(&event.author, BoardPrincipal::Member {member_id} if Some(member_id) == owner);
-    let channel = event.channel.as_deref().unwrap_or(BOARD_DEFAULT_CHANNEL);
-    let main = channel == BOARD_DEFAULT_CHANNEL;
-    let subscribed =
-        f.channels.iter().any(|s| s == "*" || s == channel) || (main && f.channels.is_empty());
-    if !(subscribed || direct || emergency) {
-        return false;
-    }
     let scope = f.scope.unwrap_or(if f.addressed_to_me {
         BoardWaitScope::Mentions
     } else {
@@ -130,6 +119,17 @@ pub(crate) fn matches_waiter(
         return event.kind == BoardEventKind::Answer
             && event.reply_to.as_ref() == Some(ask)
             && (scope != BoardWaitScope::Authority || (direct && authority));
+    }
+    if (!f.kinds.is_empty() && !f.kinds.contains(&event.kind)) || (f.urgent_only && !event.urgent) {
+        return false;
+    }
+    let emergency = event.kind == BoardEventKind::Emergency;
+    let channel = event.channel.as_deref().unwrap_or(BOARD_DEFAULT_CHANNEL);
+    let main = channel == BOARD_DEFAULT_CHANNEL;
+    let subscribed =
+        f.channels.iter().any(|s| s == "*" || s == channel) || (main && f.channels.is_empty());
+    if !(subscribed || direct || emergency) {
+        return false;
     }
     let mentions = direct || event.broadcast || (!main && subscribed) || fast_path(event);
     match scope {
