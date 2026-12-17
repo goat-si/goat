@@ -768,16 +768,20 @@ impl LiveViewControlQueue {
         let remote = self.remote_viewer.is_some();
         tokio::spawn(async move {
             let _permit = permit;
-            // A phone's pairing, scope or live control access can end while the close waits for its
-            // tab: the hub checks them again after every wait, before it sends anything, and while
-            // the browser has not answered.
-            let still_allowed = || {
-                grant.as_ref().is_none_or(|grant| grant())
-                    && super::live_access::ticket_refusal(ticket.as_ref()).is_none()
+            // A phone's pairing, scope or live control access can end while the close waits: the hub
+            // reads them again after every wait and before it sends, and the tab's browser reads them
+            // at the moment it would write or start the close.
+            let ticket = Arc::new(ticket);
+            let still_allowed: Arc<dyn Fn() -> bool + Send + Sync> = {
+                let ticket = ticket.clone();
+                Arc::new(move || {
+                    grant.as_ref().is_none_or(|grant| grant())
+                        && super::live_access::ticket_refusal(ticket.as_ref().as_ref()).is_none()
+                })
             };
             let closed =
-                close_live_view_tab(&*host, &thread_id, &tab_id, remote, &still_allowed).await;
-            let closed = match super::live_access::ticket_refusal(ticket.as_ref()) {
+                close_live_view_tab(&*host, &thread_id, &tab_id, remote, still_allowed).await;
+            let closed = match super::live_access::ticket_refusal(ticket.as_ref().as_ref()) {
                 Some(denied) if closed.is_err() => Err(super::live_access::denied_error(denied)),
                 _ => closed,
             };
@@ -813,7 +817,7 @@ pub(crate) async fn close_live_view_tab(
     thread_id: &ThreadId,
     tab_id: &goat2_contracts::screen_relay::ScreenRelayTabId,
     remote: bool,
-    still_allowed: &(dyn Fn() -> bool + Send + Sync),
+    still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<(), goat2_contracts::CommandError> {
     let Some(hub) = host.browser_preview_frames() else {
         return Err(live_view_control_err(
@@ -843,12 +847,17 @@ pub(crate) async fn close_live_view_tab_for_peer(
     thread_id: &ThreadId,
     tab_id: &goat2_contracts::screen_relay::ScreenRelayTabId,
     ticket: Option<goat2_host_kit::live_access::LiveAccessTicket>,
-    peer_allowed: &(dyn Fn() -> bool + Send + Sync),
+    peer_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<(), goat2_contracts::CommandError> {
-    let still_allowed =
-        || peer_allowed() && super::live_access::ticket_refusal(ticket.as_ref()).is_none();
-    let closed = close_live_view_tab(host, thread_id, tab_id, true, &still_allowed).await;
-    match super::live_access::ticket_refusal(ticket.as_ref()) {
+    let ticket = Arc::new(ticket);
+    let still_allowed: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let ticket = ticket.clone();
+        Arc::new(move || {
+            peer_allowed() && super::live_access::ticket_refusal(ticket.as_ref().as_ref()).is_none()
+        })
+    };
+    let closed = close_live_view_tab(host, thread_id, tab_id, true, still_allowed).await;
+    match super::live_access::ticket_refusal(ticket.as_ref().as_ref()) {
         Some(denied) if closed.is_err() => Err(super::live_access::denied_error(denied)),
         _ => closed,
     }

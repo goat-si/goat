@@ -69,6 +69,13 @@ Baseline: `origin/goat2` at `ef62e52a1f` (2026-12-17).
     restored; viewers match a desktop tab by its runtime or bare id.
 - Round 3 is a verification round beyond the repository's two-round rule: the owner's brief for this lane requires
   0 P0 / 0 P1 before the push, and the owner's instruction wins.
+- Review round 3 (1 P0, 1 P1; both round-2 P1s resolved), fixed:
+  - P0: the grant now reaches the backend's own admission point. A close's send runs in an
+    `screen::admission` scope: the relay records the grant on the pending request and `WriteGate::admit`
+    refuses (`not_authorized`) under the relay lock once it ended; the headless browser checks it after the
+    tab's op lock, right before `close_tab_checked`.
+  - P1: no cancellation after admission any more (the 20 ms poll is gone): a close a browser admitted always
+    finishes, its headless context cleanup included.
 
 ## Active Branches/SHAs
 
@@ -86,13 +93,21 @@ On the branch over `ef62e52a1f`:
   with the runtime tab ref, and the other subscribed client hears `closed: true`. `list_tabs` and the owner
   table drop the tab. A refusal keeps the tab; a detached desktop and a host without a live view answer
   `not_available`.
-- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 7 passed. Covers the takeover
+- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 9 passed. Covers the takeover
   released before Close, a release queued inside the locked close (fail-first: fails without the second drain),
-  stale-generation retry, unreachable browser, remote pause, access lost while waiting for the tab, and access lost
-  while the browser has not answered (the send is dropped).
+  stale-generation retry, unreachable browser, remote pause, access lost while waiting for the tab, a real
+  `TabRelay` whose writer reaches a revoked close at once (the real `WriteGate::admit` refuses it; fail-first:
+  fails without the grant on the pending request), and a close the desktop admitted that finishes after the
+  grant ends.
+- `GOAT2_BROWSER_HELPER_SANDBOX=0 cargo test -p goat2-host-screen` (this Ubuntu host restricts unprivileged user
+  namespaces, so Chromium needs the documented sandbox opt-out): the whole suite passes against real headless
+  Chromium, including `a_close_whose_live_grant_ended_never_starts_and_the_tab_stays_open` (fail-first: fails
+  without the admission check after the tab lock). Without the opt-out the 55 real-Chrome tests fail here on the
+  base commit as well.
 - `cargo test -p goat2-host --lib phone_` -> 10 passed. The phone sends the close and hears the closed owner record;
-  a phone that loses `orchestration:operate` while its Close waits unwritten at the desktop hears `not_allowed`,
-  and the relay never writes the Close (fail-first: without the phone grant the test fails).
+  a phone that loses `orchestration:operate` while its Close waits unwritten at the desktop is refused at the
+  desktop writer the moment it runs, then hears `not_allowed` (fail-first: without the phone grant the test
+  fails).
 - `vitest --project browser src/browser/HostBrowserTabClose.browser.test.tsx` -> 4 passed. The real x and Cmd+W
   send `{threadId, machine, tabId}`; a refusal restores the tab with the reason; three quick closes go one at a
   time.

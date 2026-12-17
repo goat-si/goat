@@ -408,7 +408,8 @@
     }
 
     /// A phone loses orchestration:operate while its close waits unwritten at the desktop relay: the
-    /// close is dropped (the phone hears not_allowed), the desktop never gets it and the tab stays open.
+    /// desktop's writer, reaching it right then, is refused at write admission, the phone hears
+    /// not_allowed and the tab stays open.
     #[tokio::test]
     async fn a_phone_whose_grant_ends_while_its_close_waits_never_closes_the_tab() {
         use goat2_contracts::screen_relay::{
@@ -488,6 +489,13 @@
                 .filter(|scope| scope != "orchestration:operate")
                 .collect(),
         );
+        // The desktop's writer reaches the Close right away: the relay no longer lets it out.
+        release.notify_one();
+        let written = tokio::time::timeout(Duration::from_secs(5), written_rx.recv())
+            .await
+            .expect("the desktop writer ran")
+            .unwrap();
+        assert!(!written, "a close whose caller lost its grant is never written to the desktop");
         let answer = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let message = futures_util::StreamExt::next(&mut ws).await.unwrap().unwrap();
@@ -502,13 +510,6 @@
         .expect("the phone hears the close end");
         assert_eq!(answer["ok"], false, "{answer}");
         assert_eq!(answer["error"]["reason"], "not_allowed", "{answer}");
-        // The desktop's writer reaches the Close only now: the relay no longer lets it out.
-        release.notify_one();
-        let written = tokio::time::timeout(Duration::from_secs(5), written_rx.recv())
-            .await
-            .expect("the desktop writer ran")
-            .unwrap();
-        assert!(!written, "a dropped close is never written to the desktop");
         let (live, _) = relay.watch_owners(&h.thread_id);
         assert_eq!(live.len(), 1, "the tab stays open");
         assert!(!live[0].closed);

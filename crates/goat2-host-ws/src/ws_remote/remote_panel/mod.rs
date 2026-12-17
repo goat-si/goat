@@ -260,14 +260,8 @@ pub(crate) async fn execute_peer_panel_frame(
                     "Peer is not permitted to control live views on this machine",
                 ));
             }
-            crate::ws::close_live_view_tab_for_peer(
-                host,
-                &thread_id,
-                tab_id,
-                ticket,
-                &*peer_allowed,
-            )
-            .await?;
+            crate::ws::close_live_view_tab_for_peer(host, &thread_id, tab_id, ticket, peer_allowed)
+                .await?;
             Ok(serde_json::json!({}))
         }
         _ => Err(command_error(

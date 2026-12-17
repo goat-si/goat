@@ -8,9 +8,11 @@
 //! lands in the middle of a takeover, an input or a navigation of that tab. Live-view takeovers of the
 //! tab end first (their holders hear it and the browser gets `HumanReleaseControl`), because a tab a
 //! takeover holds refuses Close; a person at the desktop itself still keeps it (`user_in_control`).
-//! The caller's access is checked again after every wait and before every send, and while the
-//! browser has not answered a send, the send is dropped as soon as that access ends: a relay
-//! request not yet written is never written, and a browser op still waiting never starts. A tab that is
+//! The caller's access is checked again after every wait and before every send, and the send runs
+//! in the caller's [crate::screen::admission] scope: the browser reads the grant again at the moment
+//! the close would leave this host (the relay's socket writer, the headless browser after its tab
+//! lock), so a close whose caller lost it while queued is never written or started, while a close a
+//! browser already admitted is never cut off (it finishes, cleanup included). A tab that is
 //! already gone answers [LiveTabClose::AlreadyGone]; a tab this host knows but cannot reach, or a
 //! refusal from its browser, is an error and the tab stays open.
 
@@ -25,13 +27,12 @@ use super::{
     CONTROL_OP_DEADLINE, ControlLease, LiveControlTable, LiveViewControlError,
     PruneTabOpLocksOnDrop,
 };
+use crate::screen::admission::Admission;
 use crate::screen::live_frames::BrowserLiveFramesHub;
 use crate::screen::relay::TabSend;
 
 /// How long the tab's browser has to answer the close.
 const CLOSE_OP_DEADLINE: Duration = Duration::from_secs(10);
-/// How often a send in flight looks at the caller's access again.
-const ACCESS_POLL: Duration = Duration::from_millis(20);
 
 /// What a live-view close did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,8 +50,9 @@ pub struct LiveCloseTabRequest<'a> {
     pub tab_id: &'a str,
     /// A phone or another machine closes: held to the remote pause gate.
     pub remote: bool,
-    /// The caller's access right now (a phone's or peer's live control ticket); false refuses.
-    pub still_allowed: &'a (dyn Fn() -> bool + Send + Sync),
+    /// The caller's grant right now (a phone's pairing, scope and live control ticket, a peer's
+    /// grant and ticket); false refuses, at the hub and at the browser's write admission.
+    pub still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 fn close_refusal_error(reason: &ScreenTabRefusalReason) -> LiveViewControlError {
@@ -147,22 +149,28 @@ impl LiveControlTable {
             if let Some(err) = refused() {
                 return Err(err);
             }
-            let Some(sent) = send_while_allowed(
-                hub,
-                thread_id,
-                ScreenTabRequest::Close {
-                    tab_ref: tab_ref.clone(),
-                },
-                Instant::now() + CLOSE_OP_DEADLINE,
-                still_allowed,
-            )
-            .await
-            else {
-                return Err(LiveViewControlError::new(
-                    "not_allowed",
-                    "Live control of this machine's browser ended while the tab was closing; it may still be open.",
-                ));
-            };
+            let sent = Admission::new(still_allowed.clone())
+                .scope(hub.port().send_live_frame(
+                    thread_id,
+                    ScreenTabRequest::Close {
+                        tab_ref: tab_ref.clone(),
+                    },
+                    Instant::now() + CLOSE_OP_DEADLINE,
+                ))
+                .await;
+            // The browser refused it at write admission because the caller's grant ended.
+            if !still_allowed()
+                && matches!(
+                    sent,
+                    TabSend::NotSent
+                        | TabSend::Answered(ScreenTabOutcome::Refused {
+                            reason: ScreenTabRefusalReason::NotAuthorized,
+                            ..
+                        })
+                )
+            {
+                return Err(access_ended());
+            }
             let outcome = match sent {
                 TabSend::Answered(ScreenTabOutcome::Ok { .. }) => LiveTabClose::Closed,
                 TabSend::Answered(ScreenTabOutcome::Refused {
@@ -233,29 +241,5 @@ impl LiveControlTable {
                 .await;
         }
         self.drain_pending_releases_locked(hub, key).await;
-    }
-}
-
-/// Sends `request` and waits for the answer while `still_allowed` holds; None (the send dropped)
-/// once it does not. Dropping a relay send before its frame is written takes it off the
-/// attachment, so the desktop never gets it; a backend op still waiting for its turn never starts.
-async fn send_while_allowed(
-    hub: &Arc<BrowserLiveFramesHub>,
-    thread_id: &ThreadId,
-    request: ScreenTabRequest,
-    deadline: Instant,
-    still_allowed: &(dyn Fn() -> bool + Send + Sync),
-) -> Option<TabSend> {
-    let send = hub.port().send_live_frame(thread_id, request, deadline);
-    tokio::pin!(send);
-    loop {
-        tokio::select! {
-            sent = &mut send => return Some(sent),
-            () = tokio::time::sleep(ACCESS_POLL) => {
-                if !still_allowed() {
-                    return None;
-                }
-            }
-        }
     }
 }

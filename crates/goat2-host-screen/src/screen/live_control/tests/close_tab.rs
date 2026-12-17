@@ -1,6 +1,7 @@
 //! A person closes a browser tab from a live view (`live_view_close_tab`, close.rs).
 
 use super::*;
+use goat2_contracts::subscribe::HostFrame;
 use std::collections::HashMap as Map;
 
 /// A browser holding open tabs of thread "t-1" (by id, with their generation). Like the desktop and
@@ -17,22 +18,10 @@ struct ClosingPort {
     /// Run once at the given lookup of a tab (counting from 1), as if another path acted right then.
     on_lookup: Mutex<Option<(usize, LookupHook)>>,
     lookups: std::sync::atomic::AtomicUsize,
-    /// Leave every Close unanswered, as a relay request not yet written or a backend op waiting
-    /// its turn; `close_started` wakes when one arrives and `close_dropped` records it was dropped.
-    hold_close: AtomicBool,
-    close_started: tokio::sync::Notify,
-    close_dropped: Arc<AtomicBool>,
 }
 
 /// What a test runs at one lookup of a tab.
 type LookupHook = Box<dyn FnOnce() + Send>;
-
-struct DropFlag(Arc<AtomicBool>);
-impl Drop for DropFlag {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
-    }
-}
 
 impl ClosingPort {
     fn new(tabs: &[&str]) -> Arc<Self> {
@@ -44,9 +33,6 @@ impl ClosingPort {
             sent: Mutex::new(Vec::new()),
             on_lookup: Mutex::new(None),
             lookups: std::sync::atomic::AtomicUsize::new(0),
-            hold_close: AtomicBool::new(false),
-            close_started: tokio::sync::Notify::new(),
-            close_dropped: Arc::new(AtomicBool::new(false)),
         })
     }
     fn closes(&self) -> Vec<ScreenTabRef> {
@@ -145,11 +131,6 @@ impl BrowserLiveFramePort for ClosingPort {
                     .unwrap()
                     .retain(|t| t != tab_ref.tab_id.as_str());
             }
-            ScreenTabRequest::Close { .. } if self.hold_close.load(Ordering::SeqCst) => {
-                let _dropped = DropFlag(self.close_dropped.clone());
-                self.close_started.notify_one();
-                std::future::pending::<()>().await;
-            }
             ScreenTabRequest::Close { tab_ref } => {
                 if self
                     .held
@@ -183,7 +164,9 @@ impl BrowserLiveFramePort for ClosingPort {
     }
 }
 
-const ALLOWED: &(dyn Fn() -> bool + Send + Sync) = &|| true;
+fn allowed() -> Arc<dyn Fn() -> bool + Send + Sync> {
+    Arc::new(|| true)
+}
 
 async fn close(
     hub: &Arc<BrowserLiveFramesHub>,
@@ -194,7 +177,7 @@ async fn close(
         thread_id: &ThreadId::new("t-1"),
         tab_id,
         remote,
-        still_allowed: ALLOWED,
+        still_allowed: allowed(),
     })
     .await
 }
@@ -293,13 +276,12 @@ async fn access_that_ends_while_the_close_waits_for_its_tab_sends_nothing() {
     let allowed = Arc::new(AtomicBool::new(true));
     let (closing_hub, flag) = (hub.clone(), allowed.clone());
     let closing = tokio::spawn(async move {
-        let still_allowed = move || flag.load(Ordering::SeqCst);
         closing_hub
             .close_tab_as(LiveCloseTabRequest {
                 thread_id: &ThreadId::new("t-1"),
                 tab_id: "tab-1",
                 remote: true,
-                still_allowed: &still_allowed,
+                still_allowed: Arc::new(move || flag.load(Ordering::SeqCst)),
             })
             .await
     });
@@ -353,40 +335,149 @@ async fn a_release_queued_while_the_close_holds_the_tab_goes_out_before_the_clos
     assert_eq!(port.ops(), ["take", "release", "close"]);
 }
 
-#[tokio::test]
-async fn access_that_ends_while_the_browser_has_not_answered_drops_the_close() {
-    let port = ClosingPort::new(&["tab-1"]);
-    port.hold_close.store(true, Ordering::SeqCst);
-    let hub = BrowserLiveFramesHub::new(port.clone());
-    let allowed = Arc::new(AtomicBool::new(true));
-    let (closing_hub, flag) = (hub.clone(), allowed.clone());
-    let closing = tokio::spawn(async move {
-        let still_allowed = move || flag.load(Ordering::SeqCst);
-        closing_hub
-            .close_tab_as(LiveCloseTabRequest {
-                thread_id: &ThreadId::new("t-1"),
-                tab_id: "tab-1",
-                remote: true,
-                still_allowed: &still_allowed,
-            })
-            .await
+/// A desktop attached to a real [crate::screen::relay::TabRelay] whose socket writer has not reached
+/// the Close yet: each Close frame and its write gate wait here for the test.
+struct HeldDesktop {
+    relay: Arc<crate::screen::relay::TabRelay>,
+    seq: u64,
+    queued: Arc<Mutex<Vec<(HostFrame, crate::screen::relay::WriteGate)>>>,
+    arrived: Arc<tokio::sync::Notify>,
+}
+
+fn held_desktop() -> (HeldDesktop, Arc<BrowserLiveFramesHub>) {
+    use goat2_contracts::screen_relay::{
+        ScreenRelayEpoch, ScreenRelayThreadKey, ScreenTabController, ScreenTabEventKind,
+    };
+    let relay = Arc::new(crate::screen::relay::TabRelay::with_credential(
+        crate::screen::relay::new_credential(),
+    ));
+    relay.set_environment("env".into());
+    let queued: Arc<Mutex<Vec<(HostFrame, crate::screen::relay::WriteGate)>>> = Arc::default();
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let (q, a) = (queued.clone(), arrived.clone());
+    let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate| {
+        if matches!(
+            &frame,
+            HostFrame::ScreenTabRequest {
+                request: ScreenTabRequest::Close { .. },
+                ..
+            }
+        ) {
+            q.lock().unwrap().push((frame, gate));
+            a.notify_one();
+        }
+        true
     });
-    tokio::time::timeout(Duration::from_secs(10), port.close_started.notified())
+    let seq = relay.attach(
+        ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(),
+        sink,
+    );
+    assert!(relay.event_with_controller(
+        seq,
+        &ScreenRelayThreadKey::new("env:t-1").unwrap(),
+        &tab("tab-1", 1),
+        &ScreenTabEventKind::State,
+        None,
+        Some(&ScreenTabController::Agent),
+    ));
+    let port = Arc::new(crate::screen::headless_browser::FallbackTabPort::new(
+        relay.clone(),
+        None,
+    ));
+    let hub = BrowserLiveFramesHub::from_tabs(port);
+    (
+        HeldDesktop {
+            relay,
+            seq,
+            queued,
+            arrived,
+        },
+        hub,
+    )
+}
+
+fn spawn_close(
+    hub: &Arc<BrowserLiveFramesHub>,
+    allowed: &Arc<AtomicBool>,
+) -> tokio::task::JoinHandle<Result<LiveTabClose, LiveViewControlError>> {
+    let (hub, flag) = (hub.clone(), allowed.clone());
+    tokio::spawn(async move {
+        hub.close_tab_as(LiveCloseTabRequest {
+            thread_id: &ThreadId::new("t-1"),
+            tab_id: "tab-1",
+            remote: true,
+            still_allowed: Arc::new(move || flag.load(Ordering::SeqCst)),
+        })
         .await
-        .expect("the close reaches the browser");
+    })
+}
+
+#[tokio::test]
+async fn a_close_whose_grant_ends_while_queued_is_never_written_to_the_desktop() {
+    let (desktop, hub) = held_desktop();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let closing = spawn_close(&hub, &allowed);
+    tokio::time::timeout(Duration::from_secs(10), desktop.arrived.notified())
+        .await
+        .expect("the Close reaches the desktop's queue");
+    // The grant ends, and the desktop's writer reaches the Close right away.
     allowed.store(false, Ordering::SeqCst);
+    let (mut frame, gate) = desktop.queued.lock().unwrap().pop().unwrap();
+    assert!(
+        gate.admit(&mut frame).is_none(),
+        "the relay never lets it out"
+    );
     let err = tokio::time::timeout(Duration::from_secs(10), closing)
         .await
-        .expect("the close stops once access ends")
+        .expect("the close ends")
         .unwrap()
         .unwrap_err();
     assert_eq!(err.code, "not_allowed");
-    assert!(
-        port.close_dropped.load(Ordering::SeqCst),
-        "the waiting close was dropped"
+    let (live, _) = desktop.relay.watch_owners(&ThreadId::new("t-1"));
+    assert_eq!(live.len(), 1, "the tab stays open");
+}
+
+#[tokio::test]
+async fn a_close_the_desktop_admitted_finishes_even_if_the_grant_ends() {
+    use goat2_contracts::screen_relay::{ScreenRelayThreadKey, ScreenTabEventKind, ScreenTabReset};
+    let (desktop, hub) = held_desktop();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let closing = spawn_close(&hub, &allowed);
+    tokio::time::timeout(Duration::from_secs(10), desktop.arrived.notified())
+        .await
+        .expect("the Close reaches the desktop's queue");
+    let (mut frame, gate) = desktop.queued.lock().unwrap().pop().unwrap();
+    assert!(gate.admit(&mut frame).is_some(), "written while allowed");
+    // The grant ends after the write: the desktop's close is not cut off, and the hub waits for it.
+    allowed.store(false, Ordering::SeqCst);
+    let HostFrame::ScreenTabRequest { id, request, .. } = frame else {
+        unreachable!()
+    };
+    let ScreenTabRequest::Close { tab_ref } = request else {
+        unreachable!()
+    };
+    assert!(desktop.relay.event_with_controller(
+        desktop.seq,
+        &ScreenRelayThreadKey::new("env:t-1").unwrap(),
+        &tab_ref,
+        &ScreenTabEventKind::State,
+        Some(&ScreenTabReset::Closed),
+        None,
+    ));
+    desktop.relay.reply(
+        desktop.seq,
+        &id,
+        ScreenTabOutcome::Ok {
+            tab_ref: None,
+            value: ScreenRelayValue::new(json!({})),
+            receipt: None,
+            truncated: false,
+        },
     );
-    assert!(
-        port.open.lock().unwrap().contains_key("tab-1"),
-        "the tab stays open"
-    );
+    let closed = tokio::time::timeout(Duration::from_secs(10), closing)
+        .await
+        .expect("the close ends")
+        .unwrap()
+        .expect("an admitted close reports its result");
+    assert_eq!(closed, LiveTabClose::Closed);
 }
