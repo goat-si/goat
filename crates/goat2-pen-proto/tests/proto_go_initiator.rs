@@ -69,8 +69,24 @@ enum Frame {
     Eof,
 }
 
+/// Kills and reaps the child on every exit path, a panic included, unless it already exited and was reaped.
+struct ChildGuard(Arc<Mutex<Child>>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let mut child = match self.0.lock() {
+            Ok(c) => c,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 struct Peer {
-    child: Arc<Mutex<Child>>,
+    child: ChildGuard,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr: Receiver<String>,
@@ -91,6 +107,8 @@ impl Peer {
         let stdin = child.stdin.take().expect("stdin");
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         let stderr = child.stderr.take().expect("stderr");
+        // From here on the guard kills and reaps the child, also when the ready wait below fails.
+        let child = ChildGuard(Arc::new(Mutex::new(child)));
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -107,9 +125,8 @@ impl Peer {
             .strip_prefix("initiator-ready ")
             .unwrap_or_else(|| panic!("ready line: {ready}"));
         let noise_pub = decode_key_32(key).expect("initiator key");
-        let child = Arc::new(Mutex::new(child));
         let (done, done_rx) = mpsc::channel::<()>();
-        let watched = Arc::clone(&child);
+        let watched = Arc::clone(&child.0);
         std::thread::spawn(move || {
             if done_rx.recv_timeout(CASE_DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let _ = watched.lock().map(|mut c| c.kill());
@@ -180,6 +197,7 @@ impl Peer {
         // kill a child that hangs, then reap it.
         while stderr.recv_timeout(CASE_DEADLINE).is_ok() {}
         let status = child
+            .0
             .lock()
             .expect("child")
             .wait()

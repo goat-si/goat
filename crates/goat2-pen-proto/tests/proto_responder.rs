@@ -34,14 +34,27 @@ const RUST_REFUSES: &[&str] = &[
 /// Payloads Go refuses (4400) and Rust takes to admission with their exact-name members: a case-variant member Go reads
 /// last (`V`, `Port`), or an `assertion` / `tempWebGrant` Go fails to decode, which the facade drops. Each grants
 /// nothing a canonical payload with the same exact-name members would not.
-/// The corpus also holds `{"stream":"mesh","Stream":"tcp",...}` and `{"stream":"mesh","STREAM":"nope"}`: both answer
-/// under its scripted `accept`, but Go routes the stream it reads last (`tcp`, `nope`) where Rust routes `mesh`.
 const RUST_ANSWERS: &[&str] = &[
     r#"raw 20 {"v":1,"stream":"mesh","V":2}"#,
     r#"raw 23 {"v":1,"stream":"mesh","assertion":5}"#,
     r#"raw 24 {"v":1,"stream":"mesh","assertion":{"body":"!","sig":"!"}}"#,
     r#"raw 25 {"v":1,"stream":"mesh","tempWebGrant":"x"}"#,
     r#"raw 26 {"v":1,"stream":"mesh","Port":"22"}"#,
+];
+
+/// Payloads both sides admit but route on a different stream: Go reads the case-variant `stream` member last, Rust only
+/// the exact-name one. `(case, Go's stream, Rust's stream)`.
+const ROUTES_DIFFERENTLY: &[(&str, &str, &str)] = &[
+    (
+        r#"raw 21 {"v":1,"stream":"mesh","Stream":"tcp","port":22}"#,
+        "tcp",
+        "mesh",
+    ),
+    (
+        r#"raw 22 {"v":1,"stream":"mesh","STREAM":"nope"}"#,
+        "nope",
+        "mesh",
+    ),
 ];
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -61,7 +74,13 @@ fn mode(s: &str) -> PqMode {
 }
 
 /// What a responder did: its close code (0 when it answered and waited) and the length of the message 2 it sent.
-fn rust_outcome(node: &PenIdentity, case: &Value, psk: &[u8]) -> (u64, Option<usize>) {
+/// What a responder did: its close code (0 when it answered and waited), the length of the message 2 it sent, and the
+/// stream it decided admission on (None when it never reached admission).
+fn rust_outcome(
+    node: &PenIdentity,
+    case: &Value,
+    psk: &[u8],
+) -> ((u64, Option<usize>), Option<String>) {
     let policy = ResponderPolicy {
         channel: ChannelTag::Release,
         node_id: node.node_id(),
@@ -69,8 +88,14 @@ fn rust_outcome(node: &PenIdentity, case: &Value, psk: &[u8]) -> (u64, Option<us
     };
     let m1 = match read_message1(&policy, node, &unhex(case["message1"].as_str().unwrap())) {
         Ok(m1) => m1,
-        Err(close) => return (u64::from(close.code), close.message2.map(|m| m.len())),
+        Err(close) => {
+            return (
+                (u64::from(close.code), close.message2.map(|m| m.len())),
+                None,
+            );
+        }
     };
+    let stream = Some(m1.payload().stream.clone());
     let decision = match case["admit"].as_str().unwrap() {
         "accept" => Admit::Accept { psk: None },
         "psk" => Admit::accept_with_psk(psk),
@@ -83,10 +108,11 @@ fn rust_outcome(node: &PenIdentity, case: &Value, psk: &[u8]) -> (u64, Option<us
             reason: other.strip_prefix("explain:").expect("decision").into(),
         },
     };
-    match m1.answer(node, decision) {
+    let outcome = match m1.answer(node, decision) {
         Ok(answer) => (0, Some(answer.message2.len())),
         Err(close) => (u64::from(close.code), close.message2.map(|m| m.len())),
-    }
+    };
+    (outcome, stream)
 }
 
 #[test]
@@ -106,6 +132,7 @@ fn rust_responder_answers_go_message_1_as_go_does() {
     let cases = v["cases"].as_array().unwrap();
     assert!(cases.len() >= 150, "{} cases", cases.len());
     let (mut refuses, mut answers, mut other) = (Vec::new(), Vec::new(), Vec::new());
+    let mut routes = Vec::new();
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let go = (
@@ -115,7 +142,16 @@ fn rust_responder_answers_go_message_1_as_go_does() {
                 .unwrap()
                 .then(|| case["message2Len"].as_u64().unwrap() as usize),
         );
-        let rust = rust_outcome(&node, case, &psk);
+        let (rust, rust_stream) = rust_outcome(&node, case, &psk);
+        let go_stream = case["admitted"]
+            .as_bool()
+            .unwrap()
+            .then(|| case["admitStream"].as_str().unwrap_or_default().to_owned());
+        if let (Some(g), Some(r)) = (&go_stream, &rust_stream)
+            && g != r
+        {
+            routes.push((name, g.clone(), r.clone()));
+        }
         if rust == go {
             continue;
         }
@@ -129,6 +165,14 @@ fn rust_responder_answers_go_message_1_as_go_does() {
         }
     }
     assert!(other.is_empty(), "unexplained differences: {other:#?}");
+    let want_routes: Vec<_> = ROUTES_DIFFERENTLY
+        .iter()
+        .map(|(n, g, r)| (*n, (*g).to_owned(), (*r).to_owned()))
+        .collect();
+    assert_eq!(
+        routes, want_routes,
+        "payloads both admit on different streams"
+    );
     assert_eq!(
         refuses, RUST_REFUSES,
         "payloads Rust refuses and Go decodes"

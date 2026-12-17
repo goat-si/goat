@@ -3,6 +3,7 @@
 
 use super::godecode::{GoDecode, GoSlice, decode_pointer, decode_struct, go_struct};
 use super::gojson::{self, Error, Value};
+use super::secret::Secret;
 use super::strict;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -117,19 +118,19 @@ go_struct! {
     /// One control request line (pen/internal/daemon/control.go:22-97). Field order and omitempty follow Go, so
     /// [super::goencode::marshal] writes what json.Marshal writes; continue is the Rust-only member of the switch
     /// contract and comes last.
-    #[derive(Clone, Default, Eq, PartialEq, Serialize)]
+    #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
     pub struct Request {
         /// The op.
         op: String => "op",
         #[serde(skip_serializing_if = "String::is_empty")]
         /// join.code's address.
         address: String => "address",
-        /// join.code's rendezvous.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        rendezvous: String => "rendezvous",
-        /// join.code.relay's label.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        label: String => "label",
+        /// join.code's rendezvous label; it seeds the rendezvous uplink's signing key (codejoin_relay.go:61-66).
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        rendezvous: Secret => "rendezvous",
+        /// join.code.relay's rendezvous label; it seeds the rendezvous uplink's signing key (codejoin_relay.go:61-66).
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        label: Secret => "label",
         /// An id (join.code.answer, approve, phone.account.answer).
         #[serde(skip_serializing_if = "String::is_empty")]
         id: String => "id",
@@ -149,8 +150,8 @@ go_struct! {
         #[serde(skip_serializing_if = "is_false")]
         compromised: bool => "compromised",
         /// A token (join, entitlement.set).
-        #[serde(skip_serializing_if = "String::is_empty")]
-        token: String => "token",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        token: Secret => "token",
         /// A name.
         #[serde(skip_serializing_if = "String::is_empty")]
         name: String => "name",
@@ -176,8 +177,8 @@ go_struct! {
         #[serde(skip_serializing_if = "is_zero_i64")]
         port: i64 => "port",
         /// service.register's key.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        key: String => "key",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        key: Secret => "key",
         /// Login provider.
         #[serde(skip_serializing_if = "String::is_empty")]
         provider: String => "provider",
@@ -185,14 +186,14 @@ go_struct! {
         #[serde(skip_serializing_if = "String::is_empty")]
         login_url: String => "loginUrl",
         /// A code.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        code: String => "code",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        code: Secret => "code",
         /// Device code.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        device_code: String => "deviceCode",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        device_code: Secret => "deviceCode",
         /// User code.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        user_code: String => "userCode",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        user_code: Secret => "userCode",
         /// Verification URI.
         #[serde(skip_serializing_if = "String::is_empty")]
         verification_uri: String => "verificationUri",
@@ -242,14 +243,14 @@ go_struct! {
         #[serde(skip_serializing_if = "String::is_empty")]
         request_id: String => "requestId",
         /// QR approval join challenge.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        join_challenge: String => "joinChallenge",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        join_challenge: Secret => "joinChallenge",
         /// QR approval device key hash.
         #[serde(skip_serializing_if = "String::is_empty")]
         new_device_pub_key_hash: String => "newDevicePubKeyHash",
         /// QR approval verify code.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        verify_code: String => "verifyCode",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        verify_code: Secret => "verifyCode",
         /// QR approval phone id.
         #[serde(skip_serializing_if = "String::is_empty")]
         approver_phone_id: String => "approverPhoneId",
@@ -257,8 +258,8 @@ go_struct! {
         #[serde(skip_serializing_if = "is_zero_u64")]
         approved_at_ms: u64 => "approvedAtMs",
         /// QR approval signature.
-        #[serde(skip_serializing_if = "String::is_empty")]
-        signature: String => "signature",
+        #[serde(skip_serializing_if = "Secret::is_empty")]
+        signature: Secret => "signature",
         /// temp_web.revoke's session id.
         #[serde(skip_serializing_if = "String::is_empty")]
         session_id: String => "sessionId",
@@ -274,25 +275,6 @@ go_struct! {
         /// Rust-only: after the status answer, read one more request on this connection (switch contract).
         #[serde(skip_serializing_if = "is_false")]
         continue_: bool => "continue",
-    }
-}
-
-/// The members whose values are credentials: Debug prints them as "<redacted>".
-pub const SECRET_MEMBERS: &[&str] = &[
-    "token",
-    "key",
-    "code",
-    "deviceCode",
-    "userCode",
-    "verifyCode",
-    "joinChallenge",
-    "signature",
-];
-
-/// Debug prints the members json.Marshal writes, with every credential ([SECRET_MEMBERS]) redacted.
-impl std::fmt::Debug for Request {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        super::debug_redacted(f, "Request", self, SECRET_MEMBERS)
     }
 }
 

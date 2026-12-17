@@ -5,6 +5,7 @@
 //! mesh.Member does (pen/internal/mesh/view.go:13-30).
 
 use super::request::Account;
+use super::secret::Secret;
 use serde::{Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -320,37 +321,26 @@ pub struct CompactStatus {
 }
 
 /// InviteReply (control.go:700-712). Debug redacts the token and the commands that carry it.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct InviteReply {
     /// Invite token.
-    pub token: String,
+    pub token: Secret,
     /// First relay.
     pub relay: String,
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
     /// Install command.
-    pub command: String,
+    pub command: Secret,
     /// PowerShell install command.
     #[serde(rename = "windowsCommand")]
-    pub windows_command: String,
+    pub windows_command: Secret,
     /// A bound invite's id.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub id: String,
     /// A bound invite's mint id.
     #[serde(rename = "mintId", skip_serializing_if = "String::is_empty")]
     pub mint_id: String,
-}
-
-impl std::fmt::Debug for InviteReply {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        super::debug_redacted(
-            f,
-            "InviteReply",
-            self,
-            &["token", "command", "windowsCommand"],
-        )
-    }
 }
 
 /// What became of a waited invite (control.go:781-790, 795-812, 826-829).
@@ -509,14 +499,14 @@ pub fn code_line(code: &str, node: &str, path: &str) -> Vec<u8> {
 }
 
 /// codeJoinRequest as join.code.watch lists it (codejoin.go:40-46). Debug redacts the pairing code.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct CodeJoinRequest {
     /// Request id.
     pub id: String,
     /// Joiner's name.
     pub name: String,
     /// Pairing code.
-    pub code: String,
+    pub code: Secret,
     /// Joiner's fingerprint.
     pub fingerprint: String,
     /// Expiry, Unix ms.
@@ -524,12 +514,6 @@ pub struct CodeJoinRequest {
     pub expires_at: i64,
     /// Confirmed by the joiner.
     pub confirmed: bool,
-}
-
-impl std::fmt::Debug for CodeJoinRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        super::debug_redacted(f, "CodeJoinRequest", self, &["code"])
-    }
 }
 
 /// One join.code.watch line {"t":"code-joins","requests":[...]} (codejoin.go:104-119); sorts the requests by

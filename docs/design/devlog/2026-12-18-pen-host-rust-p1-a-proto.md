@@ -154,6 +154,25 @@ Verification (gate of the brief, run on the PR head):
   holding it while waiting; holder decoding no longer recurses or clones; the scanner's UTF-8 work is linear; the renewal
   parser requires the `auth:` prefix.
 
+### Code review round 2 (same reviewer, on `0f755629ea`): 0 P0, 2 P1, both accepted
+
+The reviewer accepted the round-1 P1 on payload decoding for this lane ("Accepted for this unwired protocol lane ... This
+acceptance does not extend to node integration") and confirmed every other round-1 fix.
+
+- P1: the early-access control reply type carried the entitlement JWT, which Go's daemon clears before replying
+  (`pen/internal/daemon/account.go:1497-1498`). Fixed: the member is gone from the reply type, the Go oracle builds the
+  sanitized daemon reply, and a test checks that neither the encoded reply nor `Debug` holds the credential.
+- P1: credentials still lived in plain `String`s and `debug_redacted` built plaintext JSON copies. Fixed with
+  `control::Secret` (wiped on drop and on replacement by a repeated member, Go decoding rules, encoded as a plain string,
+  `Debug` prints `<redacted>`) for every credential member of requests, answers and replies (including the code-join
+  `rendezvous` and `label`, which carry key material, `codejoin_relay.go:61-66`); `debug_redacted` is deleted;
+  `node_identity` decodes keys straight into wiped buffers.
+- P2 fixed: `proto-responder.json` records whether Go reached admission and the stream it routed on, and the Rust test
+  checks the stream for every case both admit (the two case-variant `stream` payloads are pinned in
+  `ROUTES_DIFFERENTLY`); the T4 harness kills and reaps its child on every exit path through a guard.
+- A third, confirmation-only round goes past the two-round default in AGENTS.md because the brief requires the reviewer to
+  confirm 0 P0 / 0 P1 before the PR, and round 2 still had P1s.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
@@ -164,7 +183,7 @@ Verification (gate of the brief, run on the PR head):
 
 On head `e33d463b6e` (base `62b313f8f6`), macOS arm64, Go 1.27.4, rustc 1.95:
 
-- After code review round 1 (head recorded under Active Branches): `cargo test --locked -p goat2-pen-proto` -> 72 passed,
+- After code review round 2: `cargo test --locked -p goat2-pen-proto` -> 75 passed, 0 failed. After round 1: 72 passed,
   0 failed; T4 load proof on an idle Mac Studio (load about 2 on 16 cores, then 4 busy loops = cores/4, `RUST_TEST_THREADS=4`):
   `proto_go_initiator` 50 runs in a row -> `load-proof: 50 passed, 0 failed of 50` (the binary was rebuilt by the
   concurrent control and tokens fixes during the series; the T4 test itself did not change after run 1).

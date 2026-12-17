@@ -143,7 +143,8 @@ fn read_members(
 }
 
 /// `base64.RawURLEncoding.DecodeString` (non-strict): CR and LF are ignored anywhere, padding is refused, and non-zero
-/// trailing bits are accepted.
+/// trailing bits are accepted. The output goes straight into wiped storage sized for the input, so neither a full nor a
+/// partial decode leaves a plain copy.
 fn go_raw_url_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     const ENGINE: GeneralPurpose = GeneralPurpose::new(
         &URL_SAFE,
@@ -151,12 +152,14 @@ fn go_raw_url_decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
             .with_decode_padding_mode(DecodePaddingMode::RequireNone)
             .with_decode_allow_trailing_bits(true),
     );
-    let cleaned: Zeroizing<Vec<u8>> = Zeroizing::new(
-        text.bytes()
-            .filter(|b| *b != b'\r' && *b != b'\n')
-            .collect(),
-    );
-    ENGINE.decode(cleaned.as_slice()).ok().map(Zeroizing::new)
+    let mut cleaned: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(text.len()));
+    cleaned.extend(text.bytes().filter(|b| *b != b'\r' && *b != b'\n'));
+    let mut out = Zeroizing::new(vec![0u8; cleaned.len() / 4 * 3 + 3]);
+    let n = ENGINE
+        .decode_slice(cleaned.as_slice(), out.as_mut_slice())
+        .ok()?;
+    out.truncate(n);
+    Some(out)
 }
 
 #[cfg(test)]

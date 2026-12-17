@@ -8,8 +8,8 @@
 //! are mesh values (mesh.Member, mesh.Card) are P1-B's types, so those answers are generic over them. Debug prints
 //! every credential member as "<redacted>".
 
-use super::debug_redacted;
 use super::reply::Status;
+use super::secret::Secret;
 use serde::{Serialize, Serializer};
 
 fn is_false(b: &bool) -> bool {
@@ -159,7 +159,7 @@ pub struct ApproveResult<M> {
 
 /// Pending (pen/internal/daemon/pending.go:41-70), a join request waiting for approval, as op pending lists it and
 /// op deny answers it; C serializes as *mesh.Card does (None is a nil card: null).
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct Pending<C> {
     /// First 8 characters of the fingerprint.
     pub id: String,
@@ -187,7 +187,7 @@ pub struct Pending<C> {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub issuer: String,
     /// The login assertion (a credential).
-    pub assertion: String,
+    pub assertion: Secret,
     /// Arrival, Unix ms.
     pub at: i64,
     /// The signed card.
@@ -196,8 +196,8 @@ pub struct Pending<C> {
     #[serde(rename = "requestId", skip_serializing_if = "String::is_empty")]
     pub request_id: String,
     /// QR approval challenge (a credential).
-    #[serde(rename = "qrChallenge", skip_serializing_if = "String::is_empty")]
-    pub qr_challenge: String,
+    #[serde(rename = "qrChallenge", skip_serializing_if = "Secret::is_empty")]
+    pub qr_challenge: Secret,
     /// QR expiry, Unix ms.
     #[serde(rename = "qrExpiresAt", skip_serializing_if = "is_zero_i64")]
     pub qr_expires_at: i64,
@@ -205,8 +205,8 @@ pub struct Pending<C> {
     #[serde(rename = "qrUsed", skip_serializing_if = "is_false")]
     pub qr_used: bool,
     /// QR verify code (a credential).
-    #[serde(rename = "verifyCode", skip_serializing_if = "String::is_empty")]
-    pub verify_code: String,
+    #[serde(rename = "verifyCode", skip_serializing_if = "Secret::is_empty")]
+    pub verify_code: Secret,
     /// Device OS.
     #[serde(rename = "deviceOs", skip_serializing_if = "String::is_empty")]
     pub device_os: String,
@@ -230,26 +230,11 @@ pub struct Pending<C> {
     pub acct_gen: u64,
 }
 
-impl<C: Serialize> std::fmt::Debug for Pending<C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "Pending", self, PENDING_SECRETS)
-    }
-}
-
-/// The members Debug redacts in a [Pending].
-const PENDING_SECRETS: &[&str] = &["assertion", "qrChallenge", "verifyCode"];
-
 /// {"pending":[...]}, the answer of op pending (control.go:473-474); a nil list encodes as null.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct PendingReply<C> {
     /// The requests.
     pub pending: Option<Vec<Pending<C>>>,
-}
-
-impl<C: Serialize> std::fmt::Debug for PendingReply<C> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "PendingReply", self, PENDING_SECRETS)
-    }
 }
 
 /// PendingView (pending.go:78-86), the sanitized pending request.
@@ -275,7 +260,7 @@ pub struct PendingView {
 }
 
 /// PhoneAccountAdmitView (pen/internal/daemon/phone_account_admit.go:35-44).
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct PhoneAccountAdmitView {
     /// Request id.
     pub id: String,
@@ -288,7 +273,7 @@ pub struct PhoneAccountAdmitView {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
     /// Pairing code (a credential).
-    pub code: String,
+    pub code: Secret,
     /// Fingerprint.
     pub fingerprint: String,
     /// Arrival, Unix ms.
@@ -296,12 +281,6 @@ pub struct PhoneAccountAdmitView {
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
-}
-
-impl std::fmt::Debug for PhoneAccountAdmitView {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "PhoneAccountAdmitView", self, &["code"])
-    }
 }
 
 /// {"requests":[...]}, the answer of account.pending (PendingView) and phone.account.pending
@@ -377,7 +356,7 @@ pub struct PhoneAccountAdmitAnswer {
 
 /// AccountMeshJoinStatus (pen/internal/daemon/account_join.go:30-51), also the answer of account.join.qr.refresh
 /// (a pointer there: None encodes as null).
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountMeshJoinStatus {
     /// State.
     pub state: String,
@@ -421,8 +400,8 @@ pub struct AccountMeshJoinStatus {
     #[serde(rename = "qrRequestId", skip_serializing_if = "String::is_empty")]
     pub qr_request_id: String,
     /// QR challenge (redacted in Debug).
-    #[serde(rename = "qrChallenge", skip_serializing_if = "String::is_empty")]
-    pub qr_challenge: String,
+    #[serde(rename = "qrChallenge", skip_serializing_if = "Secret::is_empty")]
+    pub qr_challenge: Secret,
     /// QR expiry, Unix ms.
     #[serde(rename = "qrExpiresAt", skip_serializing_if = "is_zero_i64")]
     pub qr_expires_at: i64,
@@ -433,17 +412,8 @@ pub struct AccountMeshJoinStatus {
     #[serde(rename = "qrPubKeyHash", skip_serializing_if = "String::is_empty")]
     pub qr_pub_key_hash: String,
     /// QR verify code (redacted in Debug).
-    #[serde(rename = "qrVerifyCode", skip_serializing_if = "String::is_empty")]
-    pub qr_verify_code: String,
-}
-
-/// The QR members Debug redacts wherever a join status appears.
-const JOIN_SECRETS: &[&str] = &["qrChallenge", "qrVerifyCode"];
-
-impl std::fmt::Debug for AccountMeshJoinStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "AccountMeshJoinStatus", self, JOIN_SECRETS)
-    }
+    #[serde(rename = "qrVerifyCode", skip_serializing_if = "Secret::is_empty")]
+    pub qr_verify_code: Secret,
 }
 
 /// AccountIdentity (pen/internal/login/client.go:74-81).
@@ -512,7 +482,7 @@ pub struct MeshVouchStatus {
 }
 
 /// AccountStatus (account.go:1205-1221), the answer of account.status, entitlement.set and account.join.cancel.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountStatus {
     /// Bound to an account.
     pub bound: bool,
@@ -558,14 +528,8 @@ pub struct AccountStatus {
     pub mesh_vouch: Option<MeshVouchStatus>,
 }
 
-impl std::fmt::Debug for AccountStatus {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "AccountStatus", self, JOIN_SECRETS)
-    }
-}
-
 /// AccountLoginResult (account.go:1418-1432), the answer of account.login and account.login.complete.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountLoginResult {
     /// Provider.
     pub provider: String,
@@ -576,11 +540,11 @@ pub struct AccountLoginResult {
     #[serde(rename = "verificationUri", skip_serializing_if = "String::is_empty")]
     pub verification_uri: String,
     /// User code (redacted in Debug).
-    #[serde(rename = "userCode", skip_serializing_if = "String::is_empty")]
-    pub user_code: String,
+    #[serde(rename = "userCode", skip_serializing_if = "Secret::is_empty")]
+    pub user_code: Secret,
     /// Device code (a credential).
-    #[serde(rename = "deviceCode", skip_serializing_if = "String::is_empty")]
-    pub device_code: String,
+    #[serde(rename = "deviceCode", skip_serializing_if = "Secret::is_empty")]
+    pub device_code: Secret,
     /// Poll interval (Go int).
     #[serde(skip_serializing_if = "is_zero_i64")]
     pub interval: i64,
@@ -606,17 +570,6 @@ pub struct AccountLoginResult {
     pub mesh_join: Option<AccountMeshJoinStatus>,
 }
 
-impl std::fmt::Debug for AccountLoginResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(
-            f,
-            "AccountLoginResult",
-            self,
-            &["userCode", "deviceCode", "qrChallenge", "qrVerifyCode"],
-        )
-    }
-}
-
 /// AccountLogoutResult (account.go:1781-1788), the answer of account.logout.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountLogoutResult {
@@ -638,6 +591,11 @@ pub struct AccountLogoutResult {
 
 /// EarlyAccessStatus (pen/internal/login/client.go:717-734), the answer of account.early_access.redeem; the Option
 /// counts are Go pointers.
+///
+/// Go's struct also has Entitlement (client.go:733), the relay entitlement JWT the login service mints. It is a bearer
+/// credential: the daemon installs it and clears it before replying ("Never return raw secret JWT bytes back over the
+/// control reply.", pen/internal/daemon/account.go:1497-1498), so omitempty drops it from every control reply. This
+/// reply type has no such member, so it can never carry the credential.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct EarlyAccessStatus {
     /// Redeemed.
@@ -685,9 +643,6 @@ pub struct EarlyAccessStatus {
     /// Redemption time, Unix ms.
     #[serde(rename = "redeemedAt", skip_serializing_if = "is_zero_i64")]
     pub redeemed_at: i64,
-    /// Entitlement name.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub entitlement: String,
 }
 
 /// DeleteAccountStep (account.go:1925-1929).
@@ -835,7 +790,7 @@ pub struct TempWebRevokeResult {
 }
 
 /// AccountRoomKeyResult (pen/internal/daemon/account_room_key.go:58-64), the answer of account.room.key.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct AccountRoomKeyResult {
     /// Account id.
     #[serde(rename = "accountId")]
@@ -847,16 +802,10 @@ pub struct AccountRoomKeyResult {
     pub epoch: u64,
     /// The room key (a secret).
     #[serde(rename = "roomKey")]
-    pub room_key: String,
+    pub room_key: Secret,
     /// Relay URL.
     #[serde(rename = "relayUrl", skip_serializing_if = "String::is_empty")]
     pub relay_url: String,
-}
-
-impl std::fmt::Debug for AccountRoomKeyResult {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "AccountRoomKeyResult", self, &["roomKey"])
-    }
 }
 
 /// AccountRoomRotateResult (account_room_key.go:68-71), the answer of account.room.rotate.
@@ -870,21 +819,15 @@ pub struct AccountRoomRotateResult {
 }
 
 /// DashboardReply (pen/internal/daemon/dashboard.go:66-71), the answer of dashboard.
-#[derive(Clone, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
 pub struct DashboardReply {
     /// The URL; its fragment carries the one-time token.
-    pub url: String,
+    pub url: Secret,
     /// The dashboard file.
     pub file: String,
     /// Expiry, Unix ms.
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
-}
-
-impl std::fmt::Debug for DashboardReply {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        debug_redacted(f, "DashboardReply", self, &["url"])
-    }
 }
 
 /// {"stopped":...}, the answer of dashboard-stop (control.go:523).

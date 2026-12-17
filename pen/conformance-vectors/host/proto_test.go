@@ -144,6 +144,10 @@ type protoRespCase struct {
 	// hybrid answers apart).
 	Message2    bool `json:"message2"`
 	Message2Len int  `json:"message2Len"`
+	// Admitted is whether the responder reached the admission decision, and AdmitStream the stream it decoded there
+	// (what the node routes on).
+	Admitted    bool   `json:"admitted"`
+	AdmitStream string `json:"admitStream,omitempty"`
 }
 
 func protoRespAdmit(decision string, psk []byte) session.AdmitFunc {
@@ -169,8 +173,14 @@ func protoRespAdmit(decision string, psk []byte) session.AdmitFunc {
 func protoRespRun(t *testing.T, node *ident.Identity, name string, canonical bool, m1 []byte, pq, decision string, psk []byte) protoRespCase {
 	session.SetPQMode(protoRespModes[pq])
 	c := &protoCoreConn{in: [][]byte{m1}}
-	_, _ = session.Respond(context.Background(), c, node, node.NodeID(), protoRespAdmit(decision, psk))
-	out := protoRespCase{Name: name, Canonical: canonical, Message1: protoCoreHex(m1), PQ: pq, Admit: decision, Close: c.closed}
+	admit := protoRespAdmit(decision, psk)
+	admitted, stream := false, ""
+	_, _ = session.Respond(context.Background(), c, node, node.NodeID(), func(kind byte, remote []byte, p session.Payload) ([]byte, error) {
+		admitted, stream = true, p.Stream
+		return admit(kind, remote, p)
+	})
+	out := protoRespCase{Name: name, Canonical: canonical, Message1: protoCoreHex(m1), PQ: pq, Admit: decision, Close: c.closed,
+		Admitted: admitted, AdmitStream: stream}
 	if len(c.sent) > 0 {
 		out.Message2, out.Message2Len = true, len(c.sent[0])
 	}
@@ -554,6 +564,9 @@ var protoCtlStrictB64 = base64.RawURLEncoding.Strict()
 var protoCtlJsonInteger = regexp.MustCompile(`^(0|[1-9][0-9]{0,15})$`)
 
 const protoCtlMaxSafeInteger = 1<<53 - 1
+
+// protoCtlEntitlement stands for the relay entitlement JWT a redeem returns; no control reply may carry it.
+const protoCtlEntitlement = "entitlement-jwt-secret"
 
 type protoCtlBoundInviteRequest struct {
 	Op      string        `json:"op"`
@@ -1402,8 +1415,13 @@ func protoCtlReplies(t *testing.T) (out []protoCtlReplyCase) {
 	add("account_login_min", daemon.AccountLoginResult{})
 	add("account_logout", daemon.AccountLogoutResult{SignedOut: true, HadAccount: true, MeshBound: true, RelayMode: "account", Account: daemon.AccountStatus{Uplink: "down"}})
 	add("account_logout_min", daemon.AccountLogoutResult{})
-	add("early_access", login.EarlyAccessStatus{Redeemed: true, AccountID: "a", Status: "active", RelayAllowed: true, Tier: "t", CapGibPerMonth: &zero, CapBytes: 1,
-		Unmetered: true, MaxHosts: &two, MaxPhones: &two, AllowProxy: true, MaxRateMibS: 3, ActiveHosts: &zero, ActivePhones: &two, RedeemedAt: 9, Entitlement: "e"})
+	redeemed := login.EarlyAccessStatus{Redeemed: true, AccountID: "a", Status: "active", RelayAllowed: true, Tier: "t", CapGibPerMonth: &zero, CapBytes: 1,
+		Unmetered: true, MaxHosts: &two, MaxPhones: &two, AllowProxy: true, MaxRateMibS: 3, ActiveHosts: &zero, ActivePhones: &two, RedeemedAt: 9,
+		Entitlement: protoCtlEntitlement}
+	// The daemon's sanitization before it answers account.early_access.redeem (pen/internal/daemon/account.go:1497-1498):
+	// "Never return raw secret JWT bytes back over the control reply."
+	redeemed.Entitlement = ""
+	add("early_access", redeemed)
 	add("early_access_min", login.EarlyAccessStatus{})
 	add("delete", daemon.DeleteAccountResult{AccountID: "a", Completed: true, Deleted: true, NeedsApproval: true, Status: "s", Message: "m", Error: "e<",
 		Steps: []daemon.DeleteAccountStep{{Step: "relay", Status: "ok"}, {Step: "push", Status: "failed", Detail: "x&y"}}})

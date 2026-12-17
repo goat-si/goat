@@ -895,7 +895,7 @@ fn psk_bytes(op: &holder::HolderOp) -> Vec<u8> {
 }
 
 /// *mesh.Card as Go encodes it (pen/internal/mesh/record.go:86-88).
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 struct Card {
     body: String,
     sig: String,
@@ -1290,7 +1290,6 @@ fn answer_replies() -> Vec<(&'static str, Vec<u8>)> {
                 active_hosts: Some(0),
                 active_phones: Some(2),
                 redeemed_at: 9,
-                entitlement: "e".into(),
             }),
         ),
         ("early_access_min", line(&EarlyAccessStatus::default())),
@@ -1542,13 +1541,67 @@ fn rust_only_markers() {
     );
 }
 
+/// The relay entitlement JWT a redeem returns (the Go corpus's protoCtlEntitlement).
+const ENTITLEMENT: &str = "entitlement-jwt-secret";
+
+/// account.early_access.redeem never answers with the entitlement JWT: Go's daemon clears it before replying
+/// (pen/internal/daemon/account.go:1497-1498), and the Rust reply type has no member for it.
+#[test]
+fn early_access_reply_never_carries_the_entitlement() {
+    let corpus = corpus();
+    let go = corpus
+        .replies
+        .iter()
+        .find(|case| case.name == "early_access")
+        .expect("early_access reply vector");
+    assert!(
+        !go.line.contains("entitlement") && !go.line.contains(ENTITLEMENT),
+        "{}",
+        go.line
+    );
+    let replies = answer_replies();
+    let (_, rust) = replies
+        .iter()
+        .find(|(name, _)| *name == "early_access")
+        .expect("early_access Rust reply");
+    assert_eq!(rust.as_slice(), go.line.as_bytes());
+    let status = answers::EarlyAccessStatus {
+        redeemed: true,
+        relay_allowed: true,
+        ..Default::default()
+    };
+    let encoded = String::from_utf8(line(&status)).unwrap();
+    let shown = format!("{status:?}");
+    for text in [encoded, shown] {
+        assert!(
+            !text.contains("entitlement") && !text.contains(ENTITLEMENT),
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn debug_never_prints_credentials() {
-    let line = br#"{"op":"join","token":"tok-secret","key":"key-secret","code":"code-secret","deviceCode":"dc-secret","userCode":"uc-secret","verifyCode":"vc-secret","joinChallenge":"jc-secret","signature":"sig-secret","name":"visible"}"#;
+    let line = br#"{"op":"join","rendezvous":"rv-secret","label":"label-secret","token":"tok-secret","key":"key-secret","code":"code-secret","deviceCode":"dc-secret","userCode":"uc-secret","verifyCode":"vc-secret","joinChallenge":"jc-secret","signature":"sig-secret","name":"visible"}"#;
     let request = Request::decode(line).unwrap();
     let shown = format!("{request:?} {:?}", control::classify(line));
     assert!(
         shown.contains("visible") && shown.contains("<redacted>"),
+        "{shown}"
+    );
+    assert!(!shown.contains("-secret"), "{shown}");
+    assert_eq!(request.token, "tok-secret");
+    assert_eq!(&*request.signature, "sig-secret");
+    // A later duplicate member replaces (and wipes) the earlier credential, as Go's last-wins decoding does.
+    let request = Request::decode(
+        br#"{"op":"join","token":"first-secret","TOKEN":"second-secret","key":null}"#,
+    )
+    .unwrap();
+    assert_eq!(request.token, "second-secret");
+    assert!(request.key.is_empty());
+    let shown = format!("{request:?}");
+    assert!(
+        shown.contains("token: <redacted>") && shown.contains(r#"key: """#),
         "{shown}"
     );
     assert!(!shown.contains("-secret"), "{shown}");

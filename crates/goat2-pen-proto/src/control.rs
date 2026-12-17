@@ -29,6 +29,8 @@ pub mod holder;
 pub mod reply;
 /// The control Request.
 pub mod request;
+/// Credential strings.
+pub mod secret;
 /// watch.snapshot frames.
 pub mod snapshot;
 /// strictjson over the Go scanner.
@@ -39,40 +41,7 @@ pub mod traffic;
 pub use bound::{is_bound_op, present_members};
 pub use goquote::go_quote;
 pub use request::{Account, DeleteAccountOptions, Line, LoginKey, Request, classify};
-
-/// Debug of a reply or request: its JSON members (as json.Marshal writes them), with every member named in secrets,
-/// at any depth, printed as "<redacted>".
-pub(crate) fn debug_redacted<T: serde::Serialize>(
-    f: &mut std::fmt::Formatter<'_>,
-    name: &str,
-    value: &T,
-    secrets: &[&str],
-) -> std::fmt::Result {
-    fn redact(value: &mut serde_json::Value, secrets: &[&str]) {
-        match value {
-            serde_json::Value::Object(members) => {
-                for (key, member) in members.iter_mut() {
-                    if secrets.contains(&key.as_str()) && !member.is_null() {
-                        *member = serde_json::Value::String("<redacted>".to_owned());
-                    } else {
-                        redact(member, secrets);
-                    }
-                }
-            }
-            serde_json::Value::Array(items) => {
-                items.iter_mut().for_each(|item| redact(item, secrets))
-            }
-            _ => {}
-        }
-    }
-    match serde_json::to_value(value) {
-        Ok(mut json) => {
-            redact(&mut json, secrets);
-            write!(f, "{name} {json}")
-        }
-        Err(_) => write!(f, "{name} {{ <unprintable> }}"),
-    }
-}
+pub use secret::Secret;
 
 /// The largest request line, LF included (control.go:268).
 pub const REQUEST_LINE_CAP: usize = 64 << 10;

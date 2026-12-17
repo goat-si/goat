@@ -8,7 +8,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp prefer/require",
@@ -18,7 +20,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp prefer/off",
@@ -28,7 +32,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp require/prefer",
@@ -38,7 +44,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp require/require",
@@ -48,7 +56,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp require/off",
@@ -58,7 +68,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp off/prefer",
@@ -68,7 +80,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp off/require",
@@ -78,7 +92,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "tcp off/off",
@@ -88,7 +103,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "mesh prefer/prefer",
@@ -98,7 +115,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh prefer/require",
@@ -108,7 +127,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh prefer/off",
@@ -118,7 +139,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh require/prefer",
@@ -128,7 +151,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh require/require",
@@ -138,7 +163,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh require/off",
@@ -148,7 +175,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh off/prefer",
@@ -158,7 +187,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh off/require",
@@ -168,7 +199,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mesh off/off",
@@ -178,7 +210,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "service-asking prefer/prefer",
@@ -188,7 +222,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking prefer/require",
@@ -198,7 +234,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking prefer/off",
@@ -208,7 +246,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking require/prefer",
@@ -218,7 +258,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking require/require",
@@ -228,7 +270,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking require/off",
@@ -238,7 +282,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking off/prefer",
@@ -248,7 +294,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking off/require",
@@ -258,7 +306,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "service-asking off/off",
@@ -268,7 +317,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "addrs prefer/prefer",
@@ -278,7 +329,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs prefer/require",
@@ -288,7 +341,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs prefer/off",
@@ -298,7 +353,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs require/prefer",
@@ -308,7 +365,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs require/require",
@@ -318,7 +377,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs require/off",
@@ -328,7 +389,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs off/prefer",
@@ -338,7 +401,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs off/require",
@@ -348,7 +413,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "addrs off/off",
@@ -358,7 +424,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "join-code prefer/prefer",
@@ -368,7 +436,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code prefer/require",
@@ -378,7 +448,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code prefer/off",
@@ -388,7 +460,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code require/prefer",
@@ -398,7 +472,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code require/require",
@@ -408,7 +484,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code require/off",
@@ -418,7 +496,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code off/prefer",
@@ -428,7 +508,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code off/require",
@@ -438,7 +520,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "join-code off/off",
@@ -448,7 +531,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "long-name prefer/prefer",
@@ -458,7 +543,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1643
+      "message2Len": 1643,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name prefer/require",
@@ -468,7 +555,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1643
+      "message2Len": 1643,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name prefer/off",
@@ -478,7 +567,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name require/prefer",
@@ -488,7 +579,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1643
+      "message2Len": 1643,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name require/require",
@@ -498,7 +591,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1643
+      "message2Len": 1643,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name require/off",
@@ -508,7 +603,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name off/prefer",
@@ -518,7 +615,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name off/require",
@@ -528,7 +627,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "long-name off/off",
@@ -538,7 +638,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "join prefer/prefer",
@@ -548,7 +650,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join prefer/require",
@@ -558,7 +662,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join prefer/off",
@@ -568,7 +674,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join require/prefer",
@@ -578,7 +686,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join require/require",
@@ -588,7 +698,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join require/off",
@@ -598,7 +710,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join off/prefer",
@@ -608,7 +722,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join off/require",
@@ -618,7 +734,8 @@
       "admit": "psk",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "join off/off",
@@ -628,7 +745,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "service-pair prefer/prefer",
@@ -638,7 +757,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair prefer/require",
@@ -648,7 +769,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair prefer/off",
@@ -658,7 +781,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair require/prefer",
@@ -668,7 +793,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair require/require",
@@ -678,7 +805,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair require/off",
@@ -688,7 +817,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair off/prefer",
@@ -698,7 +829,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair off/require",
@@ -708,7 +841,8 @@
       "admit": "psk",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "service-pair off/off",
@@ -718,7 +852,9 @@
       "admit": "psk",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "account prefer/prefer",
@@ -728,7 +864,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account prefer/require",
@@ -738,7 +876,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account prefer/off",
@@ -748,7 +888,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account require/prefer",
@@ -758,7 +900,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account require/require",
@@ -768,7 +912,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account require/off",
@@ -778,7 +924,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account off/prefer",
@@ -788,7 +936,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account off/require",
@@ -798,7 +948,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "account off/off",
@@ -808,7 +959,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account-phone prefer/prefer",
@@ -818,7 +971,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone prefer/require",
@@ -828,7 +983,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone prefer/off",
@@ -838,7 +995,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone require/prefer",
@@ -848,7 +1007,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone require/require",
@@ -858,7 +1019,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 1657
+      "message2Len": 1657,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone require/off",
@@ -868,7 +1031,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone off/prefer",
@@ -878,7 +1043,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone off/require",
@@ -888,7 +1055,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "account-phone off/off",
@@ -898,7 +1066,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 70
+      "message2Len": 70,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "tcp refuse",
@@ -908,7 +1078,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp caps",
@@ -918,7 +1090,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp explain:unlisted",
@@ -928,7 +1102,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "tcp explain:unregistered",
@@ -938,7 +1114,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "mesh refuse",
@@ -948,7 +1126,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh caps",
@@ -958,7 +1138,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh explain:unlisted",
@@ -968,7 +1150,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "mesh explain:unregistered",
@@ -978,7 +1162,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "service-asking refuse",
@@ -988,7 +1174,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking caps",
@@ -998,7 +1186,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking explain:unlisted",
@@ -1008,7 +1198,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": true,
-      "message2Len": 77
+      "message2Len": 77,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "service-asking explain:unregistered",
@@ -1018,7 +1210,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": true,
-      "message2Len": 81
+      "message2Len": 81,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "addrs refuse",
@@ -1028,7 +1222,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs caps",
@@ -1038,7 +1234,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs explain:unlisted",
@@ -1048,7 +1246,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "addrs explain:unregistered",
@@ -1058,7 +1258,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "addrs"
     },
     {
       "name": "join-code refuse",
@@ -1068,7 +1270,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code caps",
@@ -1078,7 +1282,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code explain:unlisted",
@@ -1088,7 +1294,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "join-code explain:unregistered",
@@ -1098,7 +1306,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join-code"
     },
     {
       "name": "long-name refuse",
@@ -1108,7 +1318,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name caps",
@@ -1118,7 +1330,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name explain:unlisted",
@@ -1128,7 +1342,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "long-name explain:unregistered",
@@ -1138,7 +1354,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "join refuse",
@@ -1148,7 +1366,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join caps",
@@ -1158,7 +1378,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join explain:unlisted",
@@ -1168,7 +1390,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join explain:unregistered",
@@ -1178,7 +1402,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join shortpsk",
@@ -1188,7 +1414,9 @@
       "admit": "shortpsk",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "join accept",
@@ -1198,7 +1426,9 @@
       "admit": "accept",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "join"
     },
     {
       "name": "service-pair refuse",
@@ -1208,7 +1438,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair caps",
@@ -1218,7 +1450,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair explain:unlisted",
@@ -1228,7 +1462,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair explain:unregistered",
@@ -1238,7 +1474,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair shortpsk",
@@ -1248,7 +1486,9 @@
       "admit": "shortpsk",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "service-pair accept",
@@ -1258,7 +1498,9 @@
       "admit": "accept",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "service-pair"
     },
     {
       "name": "account refuse",
@@ -1268,7 +1510,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account caps",
@@ -1278,7 +1522,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account explain:unlisted",
@@ -1288,7 +1534,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account explain:unregistered",
@@ -1298,7 +1546,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account"
     },
     {
       "name": "account-phone refuse",
@@ -1308,7 +1558,9 @@
       "admit": "refuse",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone caps",
@@ -1318,7 +1570,9 @@
       "admit": "caps",
       "close": 4429,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone explain:unlisted",
@@ -1328,7 +1582,9 @@
       "admit": "explain:unlisted",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "account-phone explain:unregistered",
@@ -1338,7 +1594,9 @@
       "admit": "explain:unregistered",
       "close": 4401,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": true,
+      "admitStream": "account-phone"
     },
     {
       "name": "raw 0 {\"v\":1,\"Stream\":\"tcp\",\"port\":22}",
@@ -1348,7 +1606,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "raw 1 {\"v\":1,\"stream\":\"tcp\",\"port\":22,\"stream\":\"mesh\"}",
@@ -1358,7 +1618,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "raw 2 {\"v\":1,\"stream\":\"tcp\",\"port\":70000}",
@@ -1368,7 +1630,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "raw 3 {\"v\":1,\"stream\":\"tcp\",\"port\":-1}",
@@ -1378,7 +1642,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "raw 4 {\"v\":1,\"stream\":\"tcp\",\"port\":\"22\"}",
@@ -1388,7 +1654,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 5 {\"v\":1,\"port\":22}",
@@ -1398,7 +1665,8 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true
     },
     {
       "name": "raw 6 {\"v\":1,\"stream\":null}",
@@ -1408,7 +1676,8 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true
     },
     {
       "name": "raw 7 {\"v\":1,\"stream\":\"mesh\",\"x\":{\"y\":[1,2]}}",
@@ -1418,7 +1687,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "raw 8 {\"v\":2,\"stream\":\"mesh\"}",
@@ -1428,7 +1699,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 9 {\"v\":\"1\",\"stream\":\"mesh\"}",
@@ -1438,7 +1710,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 10 {\"v\":1.0,\"stream\":\"mesh\"}",
@@ -1448,7 +1721,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 11 {\"v\":1,\"stream\":\"mesh\",\"rekey\":1024}",
@@ -1458,7 +1732,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 12 {\"v\":1,\"stream\":\"mesh\",\"rekey\":\"65536\"}",
@@ -1468,7 +1743,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 13 {\"v\":1,\"stream\":\"mesh\",\"rekey\":65536.0}",
@@ -1478,7 +1754,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 14 {\"v\":1,\"stream\":\"mesh\",\"pq\":\"x25519\"}",
@@ -1488,7 +1765,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "raw 15 {\"v\":1,\"stream\":\"mesh\",\"refusal\":2}",
@@ -1498,7 +1777,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "raw 16 {\"v\":1,\"stream\":\"service\",\"name\":\"goat2\",\"refusal\":1,\"name\":null}",
@@ -1508,7 +1789,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "service"
     },
     {
       "name": "raw 17 [1]",
@@ -1518,7 +1801,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 18 \"mesh\"",
@@ -1528,7 +1812,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 19 {\"v\":1,\"stream\":\"mesh\"} ",
@@ -1538,7 +1823,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "mesh"
     },
     {
       "name": "raw 20 {\"v\":1,\"stream\":\"mesh\",\"V\":2}",
@@ -1548,7 +1835,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 21 {\"v\":1,\"stream\":\"mesh\",\"Stream\":\"tcp\",\"port\":22}",
@@ -1558,7 +1846,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "tcp"
     },
     {
       "name": "raw 22 {\"v\":1,\"stream\":\"mesh\",\"STREAM\":\"nope\"}",
@@ -1568,7 +1858,9 @@
       "admit": "accept",
       "close": 0,
       "message2": true,
-      "message2Len": 56
+      "message2Len": 56,
+      "admitted": true,
+      "admitStream": "nope"
     },
     {
       "name": "raw 23 {\"v\":1,\"stream\":\"mesh\",\"assertion\":5}",
@@ -1578,7 +1870,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 24 {\"v\":1,\"stream\":\"mesh\",\"assertion\":{\"body\":\"!\",\"sig\":\"!\"}}",
@@ -1588,7 +1881,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 25 {\"v\":1,\"stream\":\"mesh\",\"tempWebGrant\":\"x\"}",
@@ -1598,7 +1892,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "raw 26 {\"v\":1,\"stream\":\"mesh\",\"Port\":\"22\"}",
@@ -1608,7 +1903,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation empty",
@@ -1618,7 +1914,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation kind only",
@@ -1628,7 +1925,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation 33 bytes",
@@ -1638,7 +1936,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation 96 bytes",
@@ -1648,7 +1947,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation last byte cut",
@@ -1658,7 +1958,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation 4097 bytes",
@@ -1668,7 +1969,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation kind 0x00",
@@ -1678,7 +1980,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation kind 0x02",
@@ -1688,7 +1991,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation kind 0x05",
@@ -1698,7 +2002,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation kind 0xff",
@@ -1708,7 +2013,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation zero ephemeral",
@@ -1718,7 +2024,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 1",
@@ -1728,7 +2035,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 40",
@@ -1738,7 +2046,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 80",
@@ -1748,7 +2057,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 81",
@@ -1758,7 +2068,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 90",
@@ -1768,7 +2079,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     },
     {
       "name": "mutation bit flip at 159",
@@ -1778,7 +2090,8 @@
       "admit": "accept",
       "close": 4400,
       "message2": false,
-      "message2Len": 0
+      "message2Len": 0,
+      "admitted": false
     }
   ],
   "description": "Lane P1-A responder vectors: message 1 from Go's initiator (session.InitiateHandshake, policy in the name) and Go's responder (session.Respond) answer under pq and admit. Written by go test ./conformance-vectors/host -update-host-vectors.",
