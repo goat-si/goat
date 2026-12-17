@@ -176,8 +176,8 @@ use self::input_reply::{
 use self::readiness_wedge::{
     DriverWedgeKind, driver_envelope_wedge_kind, evaluate_non_macos_readiness,
     is_pre_dispatch_step_refusal_code, is_run_steps_rewritten_press_key,
-    is_valid_batch_scope_identity, is_valid_driver_executable, linux_session_not_ready,
-    obj_has_possible_commit_signal,
+    is_valid_batch_scope_identity, is_valid_driver_executable, obj_has_possible_commit_signal,
+    platform_preflight_not_ready,
 };
 
 /// Maximum wall-clock RPC budget for a single input driver call before returning a bounded

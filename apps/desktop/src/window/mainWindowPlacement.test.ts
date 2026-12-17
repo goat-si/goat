@@ -81,3 +81,14 @@ describe("main window placement", () => {
     );
   });
 });
+
+it("fits first launch and recovery into scaled work areas, even below the usual minimum", () => {
+  for (const [width, height] of [[1280, 680], [1366, 728], [1024, 536], [800, 432]] as const) {
+    const area = { x: -width, y: 40, width, height };
+    const size = { width: Math.min(1100, width), height };
+    const first = DesktopWindow.resolveInitialMainWindowBounds(null, [area]);
+    assert.deepEqual(first, { ...size, x: area.x + Math.floor((width - size.width) / 2), y: area.y });
+    const saved = { x: -width, y: 0, width: 1100, height: 780 };
+    assert.deepEqual(DesktopWindow.resolveInitialMainWindowBounds(saved, [area]), { ...area, ...size });
+  }
+});

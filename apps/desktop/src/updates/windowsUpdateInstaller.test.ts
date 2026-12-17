@@ -469,6 +469,22 @@ describe("startWindowsUpdateInstall", () => {
     }
   });
 
+  it("keeps the app open if a file occupies either swap path", async () => {
+    const root = await updatesDir();
+    for (const suffix of [".update-old", ".update-new"]) {
+      const file = join(root, "app" + suffix);
+      await writeFile(file, "keep");
+      const helper = {
+        ...fakeHelper("ready"),
+        inspectUpdateFolder: async (path: string) =>
+          path.endsWith(suffix) ? inspectWindowsUpdateFolder(file) : "missing" as const,
+      };
+      await assert.rejects(startWindowsUpdateInstall(await request(), helper), UpdateDiagnostic);
+      assert.equal(helper.spawns.length, 0);
+      assert.equal(await readFile(file, "utf8"), "keep");
+    }
+  });
+
   it("hands over when the folders beside the install are missing or the installer's own (it removes those itself)", async () => {
     for (const state of ["missing", "owned"] as const) {
       const helper = { ...fakeHelper("ready"), inspectUpdateFolder: async () => state };
@@ -491,7 +507,7 @@ describe("inspectWindowsUpdateFolder", () => {
     };
     assert.equal(await inspectWindowsUpdateFolder(join(root, "absent")), "missing");
     await writeFile(join(root, "a-file"), "x");
-    assert.equal(await inspectWindowsUpdateFolder(join(root, "a-file")), "missing");
+    assert.equal(await inspectWindowsUpdateFolder(join(root, "a-file")), "foreign");
     assert.equal(await inspectWindowsUpdateFolder(await folder("ours", WINDOWS_UPDATE_FOLDER_MARKER_TEXT)), "owned");
     assert.equal(await inspectWindowsUpdateFolder(await folder("ours-empty", "")), "owned");
     assert.equal(await inspectWindowsUpdateFolder(await folder("unmarked")), "foreign");

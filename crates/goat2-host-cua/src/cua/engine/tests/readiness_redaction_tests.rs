@@ -909,12 +909,51 @@ fn linux_preflight_blocks_answer_with_their_typed_code() {
             next_step: super::super::permissions::linux_preflight_next_step("no_display"),
         }
     );
-    assert_eq!(linux_session_not_ready(None), None);
+    assert_eq!(platform_preflight_not_ready(None), None);
     assert!(matches!(
-        linux_session_not_ready(Some("dbus_session_unavailable")),
+        platform_preflight_not_ready(Some("dbus_session_unavailable")),
         Some(AppReadiness::NotReady {
             code: "dbus_session_unavailable",
             ..
         })
     ));
+}
+
+#[test]
+fn windows_preflight_preserves_the_first_actionable_block_in_app_readiness() {
+    use super::super::permissions::{WindowsPreflightSnapshot, evaluate_windows_preflight};
+    let exe = std::env::current_exe().unwrap();
+    let mut snapshot = WindowsPreflightSnapshot {
+        uipi_elevation_mismatch: true,
+        ..Default::default()
+    };
+    let evaluate = |snapshot: &WindowsPreflightSnapshot, expected| {
+        let diag = evaluate_windows_preflight(snapshot);
+        assert_eq!(diag.blocking_code, expected);
+        let ready = evaluate_non_macos_readiness(Some(&exe), &diag, DriverMissingCause::Unknown);
+        if diag.has_blocking() {
+            let AppReadiness::NotReady { next_step, .. } = ready else {
+                panic!("blocking preflight accepted")
+            };
+            // The live status path passes only the first block through to the engine.
+            assert_eq!(platform_preflight_not_ready(diag.blocking_code), Some(ready.clone()));
+            assert_eq!(Some(next_step), diag.next_step.as_deref());
+        }
+        ready
+    };
+    assert_eq!(evaluate(&snapshot, None), AppReadiness::Ready);
+    snapshot.uia_helper_present = Some(false);
+    assert!(matches!(evaluate(&snapshot, Some("windows_uia_helper_missing")), AppReadiness::NotReady { code: "computer_use_driver_missing", .. }));
+    snapshot.uia_available = Some(false);
+    evaluate(&snapshot, Some("windows_uia_unavailable"));
+    snapshot.input_desktop = Some("Winlogon".into());
+    evaluate(&snapshot, Some("windows_secure_desktop"));
+    snapshot.connect_state = Some("disconnected".into());
+    evaluate(&snapshot, Some("windows_disconnected"));
+    snapshot.driver_windows_reported = true;
+    evaluate(&snapshot, Some("windows_elevation_unknown"));
+    snapshot.elevated = Some(true);
+    evaluate(&snapshot, Some("windows_elevated"));
+    snapshot.interactive_session = Some(false);
+    evaluate(&snapshot, Some("windows_non_interactive"));
 }

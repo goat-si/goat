@@ -34,6 +34,7 @@ import { MediaVideoPlayer } from "../media/MediaVideoPlayer.tsx";
 import { OpenMediaLink } from "../media/OpenMediaLink.tsx";
 import { cn } from "../../lib/utils";
 import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls.ts";
+import { formatWorkspaceFileReadError } from "../../files/fileReadError.ts";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import { MediaRevealFrame } from "../../motion/index.ts";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation.ts";
@@ -109,6 +110,7 @@ const LOADING_FRAME_CLASS = cn(
 function ChatMarkdownImageSlot(props: {
   readonly src: string | null;
   readonly sourceFailed: boolean;
+  readonly fileFailure?: string | undefined;
   readonly alt: string;
   readonly displayName: string;
   readonly copyMarkdown?: string | undefined;
@@ -194,6 +196,7 @@ function ChatMarkdownImageSlot(props: {
     return (
       <ChatMarkdownImageFallback
         alt={props.alt || props.displayName}
+        detail={props.fileFailure ? formatWorkspaceFileReadError(props.fileFailure) : undefined}
         copyMarkdown={props.copyMarkdown}
         kind="image"
         standalone={props.standalone}
@@ -451,6 +454,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       key={identity}
       src={safeSrc}
       sourceFailed={sourceFailed}
+      fileFailure={assetState._tag === "Failure" ? assetState.fileFailure : undefined}
       alt={props.alt}
       displayName={displayName}
       copyMarkdown={props.copyMarkdown}

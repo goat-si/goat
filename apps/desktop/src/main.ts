@@ -607,8 +607,8 @@ function createWindow(): BrowserWindow {
   const shouldUseDarkColors = nativeTheme.shouldUseDarkColors;
   const win = new BrowserWindow({
     ...initialBounds,
-    minWidth: MIN_MAIN_WINDOW_WIDTH,
-    minHeight: MIN_MAIN_WINDOW_HEIGHT,
+    minWidth: Math.min(MIN_MAIN_WINDOW_WIDTH, initialBounds.width),
+    minHeight: Math.min(MIN_MAIN_WINDOW_HEIGHT, initialBounds.height),
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === "darwin" ? { disableAutoHideCursor: true } : {}),

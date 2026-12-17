@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS, WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsHelperScript.ts";
@@ -107,8 +107,12 @@ export type WindowsUpdateFolderState = "missing" | "owned" | "foreign";
  * the marker of the first swap installer) and stops with exit 6 at any other folder.
  */
 export async function inspectWindowsUpdateFolder(folder: string): Promise<WindowsUpdateFolderState> {
-  const info = await stat(folder).catch(() => null);
-  if (info === null || !info.isDirectory()) return "missing";
+  // A file or link also occupies the rename destination. Only absence makes it free.
+  try {
+    if (!(await lstat(folder)).isDirectory()) return "foreign";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "foreign";
+  }
   const marker = await readFile(join(folder, WINDOWS_UPDATE_FOLDER_MARKER), "utf8").catch(() => null);
   return marker === "" || marker === WINDOWS_UPDATE_FOLDER_MARKER_TEXT ? "owned" : "foreign";
 }

@@ -22,8 +22,18 @@ pub(super) fn is_valid_driver_executable(path: &std::path::Path) -> bool {
 /// Readiness for a typed platform preflight block ([crate::cua::permissions::linux_session_gate]
 /// or [crate::cua::permissions::PlatformPreflightDiagnostics::blocking_code]): the code itself,
 /// with its own next step.
-pub(super) fn linux_session_not_ready(code: Option<&'static str>) -> Option<AppReadiness> {
+pub(super) fn platform_preflight_not_ready(code: Option<&'static str>) -> Option<AppReadiness> {
     let code = code?;
+    if let Some(next_step) = crate::cua::permissions::windows_preflight_next_step(code) {
+        return Some(AppReadiness::NotReady {
+            code: if code == "windows_uia_helper_missing" {
+                crate::cua::driver_setup::DRIVER_MISSING_CODE
+            } else {
+                "computer_use_unavailable"
+            },
+            next_step,
+        });
+    }
     Some(AppReadiness::NotReady {
         code,
         next_step: crate::cua::permissions::linux_preflight_next_step(code),
@@ -46,7 +56,7 @@ pub(super) fn evaluate_non_macos_readiness(
         };
     }
     if preflight.has_blocking() {
-        if let Some(ready) = linux_session_not_ready(preflight.blocking_code) {
+        if let Some(ready) = platform_preflight_not_ready(preflight.blocking_code) {
             return ready;
         }
         let missing_uia = preflight

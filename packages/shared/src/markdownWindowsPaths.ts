@@ -8,14 +8,33 @@ interface DestinationCompileContext {
   sliceSerialize(token: unknown): string;
 }
 
+const ROOT_OR_SCHEME = /^(?:[\\/]|[a-z][a-z0-9+.-]*:)/i;
+
 function keepWindowsPathDestination(this: DestinationCompileContext, token: unknown) {
   const decoded = this.resume();
   const authored = this.sliceSerialize(token);
   const node = this.stack.at(-1);
-  if (node)
-    node.url = isWindowsAbsolutePath(authored)
-      ? decodeString(authored.replaceAll("\\", "\\\\"))
-      : decoded;
+  if (!node) return;
+  if (isWindowsAbsolutePath(authored)) {
+    node.url = decodeString(authored.replaceAll("\\", "\\\\"));
+    return;
+  }
+  node.url = decoded;
+  if (node.type !== "image" && node.type !== "definition") return;
+  const path = authored.split(/[?#]/, 1)[0] ?? "";
+  if (!path.includes("\\")) return;
+  const fileDrive = /^file:(?:\/{1,3}|\/\/localhost\/)[a-z]:[\\/]/i.test(path);
+  // A lone punctuation escape in a filename (logo\_dark.png) is ordinary Markdown.
+  const relative =
+    !ROOT_OR_SCHEME.test(path) &&
+    (path.lastIndexOf("/") > path.indexOf("\\") || /\\[\p{L}\p{N}]/u.test(path) || path.startsWith(".\\"));
+  if (!fileDrive && !relative) return;
+  // Check before URL parsing or workspace joining can collapse a parent segment.
+  const normalized = decodeString(path.replaceAll("\\", "/"));
+  if (relative && ROOT_OR_SCHEME.test(normalized)) return;
+  node.url = /(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i.test(normalized)
+    ? ""
+    : normalized + decodeString(authored.slice(path.length));
 }
 
 // A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.

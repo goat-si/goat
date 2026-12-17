@@ -209,6 +209,29 @@ pub async fn read_for_settings(
     read_waiting(launch, enabled, diagnostic_reason, ProbeWait::Soft).await
 }
 
+fn completed_preflight(
+    os: &str,
+    result: Result<
+        Option<super::permissions::PlatformPreflightDiagnostics>,
+        tokio::task::JoinError,
+    >,
+) -> Option<super::permissions::PlatformPreflightDiagnostics> {
+    match result {
+        Ok(diag) => diag,
+        // A failed task leaves the Windows session and elevation checks unverified.
+        Err(_) if os == "windows" => {
+            let code = "windows_preflight_failed";
+            Some(super::permissions::PlatformPreflightDiagnostics {
+                blocking_issues: vec!["Windows desktop preflight did not finish.".into()],
+                blocking_code: Some(code),
+                next_step: super::permissions::windows_preflight_next_step(code).map(str::to_owned),
+                ..Default::default()
+            })
+        }
+        Err(_) => None,
+    }
+}
+
 /// The check for `launch`, waited on as `wait` says.
 pub async fn read_waiting(
     launch: Option<DriverLaunch>,
@@ -295,9 +318,8 @@ pub async fn read_waiting(
         };
         (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
     })
-    .await
-    .ok()
-    .flatten();
+    .await;
+    let platform_preflight = completed_preflight(std::env::consts::OS, platform_preflight);
     let secure_desktop = platform_preflight
         .as_ref()
         .is_some_and(|diag| diag.secure_desktop);

@@ -1057,3 +1057,30 @@ it.each([
   ]);
 });
 
+it.each([
+  ["default", CHAT_MARKDOWN_REMARK_PLUGINS],
+  ["with breaks", CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS],
+] as const)(
+  "normalizes local image separators before punctuation escapes (%s)",
+  (_, plugins) => {
+    const processor = unified().use(remarkParse).use(plugins);
+    const check = (source: string, url: string) => {
+      expect(processor.parse(`![shot](${source})`)).toMatchObject({
+        children: [{ children: [{ type: "image", url }] }],
+      });
+    };
+    check(String.raw`images\_assets\shot.png`, "images/_assets/shot.png");
+    check(String.raw`.\_assets\shot.png`, "./_assets/shot.png");
+    check(String.raw`file:///C:\work\_images\shot.png`, "file:///C:/work/_images/shot.png");
+    check(String.raw`file://D:\work\_images\shot.png`, "file://D:/work/_images/shot.png");
+    check(String.raw`images\..\shot.png`, "");
+    check(String.raw`file:///C:\work\%2e%2e\shot.png`, "");
+    check(String.raw`images\_assets/shot.png`, "images/_assets/shot.png");
+    check(String.raw`https://example.test/a\_b.png`, "https://example.test/a_b.png");
+    check(String.raw`logo\_dark.png`, "logo_dark.png");
+    check(String.raw`images/logo\_dark.png`, "images/logo_dark.png");
+    check(String.raw`file://localhost/C:\work\_assets\shot.png`, "file://localhost/C:/work/_assets/shot.png");
+    check(String.raw`images\_assets\one%5Ctwo.png`, "images/_assets/one%5Ctwo.png");
+    check(String.raw`images\_assets\shot.png#top`, "images/_assets/shot.png#top");
+  },
+);

@@ -34,6 +34,30 @@ pub struct WindowsPreflightSnapshot {
     pub connect_state: Option<String>,
 }
 
+pub(crate) fn windows_preflight_next_step(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "windows_preflight_failed" => "Run the Windows desktop preflight again.",
+        "windows_non_interactive" => {
+            "Launch GOAT 2 from an interactive Windows desktop session (not as a background Session 0 service), then check again."
+        }
+        "windows_elevated" => "Restart GOAT 2 without Run as administrator, then check again.",
+        "windows_elevation_unknown" => {
+            "Restart GOAT 2 from a standard (non-Administrator) Windows session, then check again."
+        }
+        "windows_disconnected" => "Reconnect to your Windows desktop session, then check again.",
+        "windows_secure_desktop" => {
+            "Unlock the Windows screen or dismiss the Windows security prompt, then check again."
+        }
+        "windows_uia_unavailable" => {
+            "Ensure your Windows desktop session is active and retry computer use."
+        }
+        "windows_uia_helper_missing" => {
+            "Reinstall a complete GOAT 2 Windows build (or re-provision the pinned cua-driver archive) so cua-driver-uia.exe sits beside cua-driver.exe, then check again."
+        }
+        _ => return None,
+    })
+}
+
 /// Pure evaluator for Windows computer-use preflight diagnostics (`WL-105`).
 pub fn evaluate_windows_preflight(
     snapshot: &WindowsPreflightSnapshot,
@@ -46,31 +70,20 @@ pub fn evaluate_windows_preflight(
     if snapshot.interactive_session == Some(false) || non_interactive_by_name {
         let msg = "Windows session is non-interactive (Session 0 / service session); desktop input and screen capture require an interactive user desktop session.".to_owned();
         out.blocking_issues.push(msg);
-        out.next_step = Some(
-            "Launch GOAT 2 from an interactive Windows desktop session (not as a background Session 0 service), then check again."
-                .to_owned(),
-        );
+        out.blocking_code.get_or_insert("windows_non_interactive");
     }
     if snapshot.elevated == Some(true) {
         out.blocking_issues.push(
             "GOAT 2 is running as Administrator; computer use never runs elevated (ADR-0023)."
                 .to_owned(),
         );
-        if out.next_step.is_none() {
-            out.next_step =
-                Some("Restart GOAT 2 without Run as administrator, then check again.".to_owned());
-        }
+        out.blocking_code.get_or_insert("windows_elevated");
     } else if snapshot.driver_windows_reported && snapshot.elevated.is_none() {
         out.blocking_issues.push(
             "Could not confirm whether the Windows computer use driver is running unelevated (ADR-0023 fail-closed)."
                 .to_owned(),
         );
-        if out.next_step.is_none() {
-            out.next_step = Some(
-                "Restart GOAT 2 from a standard (non-Administrator) Windows session, then check again."
-                    .to_owned(),
-            );
-        }
+        out.blocking_code.get_or_insert("windows_elevation_unknown");
     }
     if snapshot
         .connect_state
@@ -81,10 +94,7 @@ pub fn evaluate_windows_preflight(
             "This Windows session is disconnected, so there is no active desktop to capture or control."
                 .to_owned(),
         );
-        if out.next_step.is_none() {
-            out.next_step =
-                Some("Reconnect to your Windows desktop session, then check again.".to_owned());
-        }
+        out.blocking_code.get_or_insert("windows_disconnected");
     }
     if let Some(desktop) = snapshot
         .input_desktop
@@ -97,21 +107,12 @@ pub fn evaluate_windows_preflight(
         out.blocking_issues.push(format!(
             "Windows input desktop is '{desktop}' (lock screen or UAC secure desktop); computer use is paused until the normal Default desktop returns."
         ));
-        if out.next_step.is_none() {
-            out.next_step = Some(
-                "Unlock the Windows screen or dismiss the Windows security prompt, then check again."
-                    .to_owned(),
-            );
-        }
+        out.blocking_code.get_or_insert("windows_secure_desktop");
     }
     if snapshot.uia_available == Some(false) {
         out.blocking_issues
             .push("Windows UI Automation did not answer on this desktop.".to_owned());
-        if out.next_step.is_none() {
-            out.next_step = Some(
-                "Ensure your Windows desktop session is active and retry computer use.".to_owned(),
-            );
-        }
+        out.blocking_code.get_or_insert("windows_uia_unavailable");
     }
     if snapshot.uia_helper_present == Some(false) {
         let location = snapshot
@@ -122,13 +123,13 @@ pub fn evaluate_windows_preflight(
         let msg =
             format!("Missing sibling Windows UI Automation helper cua-driver-uia.exe{location}.");
         out.blocking_issues.push(msg);
-        if out.next_step.is_none() {
-            out.next_step = Some(
-                "Reinstall a complete GOAT 2 Windows build (or re-provision the pinned cua-driver archive) so cua-driver-uia.exe sits beside cua-driver.exe, then check again."
-                    .to_owned(),
-            );
-        }
+        out.blocking_code
+            .get_or_insert("windows_uia_helper_missing");
     }
+    out.next_step = out
+        .blocking_code
+        .and_then(windows_preflight_next_step)
+        .map(str::to_owned);
     if snapshot.uipi_elevation_mismatch {
         out.advisory_notes.push(
             "Windows UIPI elevation mismatch detected: an unelevated host cannot send input to Administrator windows. Run target apps unelevated or match privilege levels."

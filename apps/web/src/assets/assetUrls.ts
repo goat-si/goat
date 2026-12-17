@@ -21,7 +21,7 @@ import { useTimelineThreadId, useTimelineWorkspaceRoot } from "../timeline/threa
 
 export type AssetUrlState = (
   | { readonly _tag: "Loading" }
-  | { readonly _tag: "Failure"; readonly reason?: "missing-file-access" }
+  | { readonly _tag: "Failure"; readonly reason?: "missing-file-access"; readonly fileFailure?: string }
   | {
       readonly _tag: "Success";
       readonly url: string;
@@ -44,7 +44,7 @@ const MAX_CACHED = 256;
 
 type CacheEntry =
   | { readonly kind: "ok"; readonly value: MintedAssetUrl }
-  | { readonly kind: "failed" };
+  | { readonly kind: "failed"; readonly fileFailure?: string };
 
 const assetUrlCache = new Map<string, CacheEntry>();
 const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
@@ -214,8 +214,34 @@ export function withLocalMinimumLife(minted: MintedAssetUrl, now: number = Date.
   return minted.expiresAt - now > MIN_LIFE_MS ? minted : { ...minted, expiresAt: now + MIN_LIFE_MS + SKEW_GRACE_MS };
 }
 
-function writeFailed(key: string, expectedEpoch: number): boolean {
-  return writeCachedEntry(key, { kind: "failed" }, expectedEpoch);
+function writeFailed(key: string, expectedEpoch: number, fileFailure?: string): boolean {
+  return writeCachedEntry(key, { kind: "failed", ...(fileFailure ? { fileFailure } : {}) }, expectedEpoch);
+}
+
+// Keep a known file failure tag for the renderer, never host messages or paths.
+const FILE_FAILURES = new Set([
+  "deleted_on_disk",
+  "not_found",
+  "permission_denied",
+  "workspace_path_outside_root",
+  "resolved_path_outside_root",
+  "sensitive_path_blocked",
+  "path_not_file",
+]);
+
+async function mintForCache(
+  client: Parameters<typeof mintAssetResourceUrl>[0],
+  resource: AssetResource,
+  context: Parameters<typeof mintAssetResourceUrl>[2],
+) {
+  let fileFailure: string | undefined;
+  const minted = await mintAssetResourceUrl(client, resource, {
+    ...context,
+    onFileFailure(reason) {
+      if (FILE_FAILURES.has(reason)) fileFailure = reason;
+    },
+  }).catch(() => null);
+  return { minted, fileFailure };
 }
 
 export function useAssetUrlState(
@@ -274,9 +300,8 @@ export function useAssetUrlState(
     const epoch = currentCacheEpoch();
     let pending = inFlightMints.get(key);
     if (!pending) {
-      pending = mintAssetResourceUrl(client, resource, { threadId, cwd, revision: revision ?? null })
-        .catch(() => null)
-        .then((minted) => {
+      pending = mintForCache(client, resource, { threadId, cwd, revision: revision ?? null })
+        .then(({ minted, fileFailure }) => {
           inFlightMints.delete(key);
           if (epoch !== currentCacheEpoch()) {
             return null;
@@ -284,7 +309,7 @@ export function useAssetUrlState(
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else if (!isWaitingForDesktopHostHttpBase()) {
-            writeFailed(key, epoch);
+            writeFailed(key, epoch, fileFailure);
           }
           return minted;
         });
@@ -305,7 +330,9 @@ export function useAssetUrlState(
       ...(entry.value.fileRevision ? { fileRevision: entry.value.fileRevision } : {}),
     };
   }
-  if (entry?.kind === "failed") return UNAVAILABLE;
+  if (entry?.kind === "failed") {
+    return entry.fileFailure ? { _tag: "Failure", fileFailure: entry.fileFailure } : UNAVAILABLE;
+  }
   return LOADING;
 }
 
@@ -364,19 +391,18 @@ export function useAssetUrls(
 
     const epoch = currentCacheEpoch();
     for (const { key, resource } of missing) {
-      const promise: Promise<MintedAssetUrl | null> = mintAssetResourceUrl(client, resource, {
+      const promise: Promise<MintedAssetUrl | null> = mintForCache(client, resource, {
         threadId: resolveResourceThreadId(resource, timelineThreadId, environmentId),
         cwd: resolveResourceCwd(resource, null, timelineCwd),
       })
-        .catch(() => null)
-        .then((minted) => {
+        .then(({ minted, fileFailure }) => {
           if (epoch !== currentCacheEpoch()) {
             return null;
           }
           if (minted !== null) {
             writeCached(key, minted, epoch);
           } else if (!isWaitingForDesktopHostHttpBase()) {
-            writeFailed(key, epoch);
+            writeFailed(key, epoch, fileFailure);
           }
           return minted;
         })
@@ -419,7 +445,9 @@ export function useAssetUrlRefresh(
     const cwd = resolveResourceCwd(resource, workspaceRootOverride, timelineCwd);
     const key = resourceCacheKey(environmentId, resource, threadId, cwd, revision);
     const epoch = currentCacheEpoch();
-    const minted = await mintAssetResourceUrl(client, resource, { threadId, cwd, forceRefresh: true, revision: revision ?? null }).catch(() => null);
+    const { minted, fileFailure } = await mintForCache(client, resource, {
+      threadId, cwd, forceRefresh: true, revision: revision ?? null,
+    });
     if (epoch !== currentCacheEpoch() || client.getSnapshot().connection !== "open") {
       return null;
     }
@@ -427,7 +455,7 @@ export function useAssetUrlRefresh(
       writeCached(key, minted, epoch);
       return minted.url;
     }
-    writeFailed(key, epoch);
+    writeFailed(key, epoch, fileFailure);
     return null;
   }, [environmentId, resource, client, timelineThreadId, timelineCwd, workspaceRootOverride, revision]);
 }

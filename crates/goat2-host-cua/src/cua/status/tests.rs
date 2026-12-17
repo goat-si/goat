@@ -1846,3 +1846,24 @@ fn packaged_nightly_hello_requires_two_real_distinct_processes() {
         assert_eq!(answer.state, expected, "driver pid {pid}");
     }
 }
+
+#[tokio::test]
+async fn windows_failed_preflight_task_cannot_report_ready_grants() {
+    let task = tokio::spawn(std::future::pending());
+    task.abort();
+    let result = completed_preflight("windows", task.await);
+    let answer = answer_with_meta_for_os(
+        &Probe::Answered(status(true, true, 500)),
+        &HostTcc::NotApplicable,
+        100,
+        &StatusMeta {
+            enabled: Some(true),
+            platform_preflight: result,
+            ..Default::default()
+        },
+        "windows",
+    );
+    assert_eq!(answer.state, ComputerUseReadiness::DriverUnavailable);
+    assert!(answer.next_step.as_deref().unwrap().contains("preflight"));
+    assert!(completed_preflight("windows", Ok(None)).is_none());
+}

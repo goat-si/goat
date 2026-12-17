@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 interface LoadedAttachMainWindow {
+  readonly displayBounds: typeof import("./attachMainWindow.ts").displayBounds;
   readonly attachPreviewWebviews: (
     win: unknown,
     deps: {
@@ -27,7 +28,7 @@ interface LoadedAttachMainWindow {
   ) => void;
 }
 
-function loadAttachMainWindow(): LoadedAttachMainWindow {
+function loadAttachMainWindow(displays: Electron.Display[] = [], platform = process.platform): LoadedAttachMainWindow {
   const path = new URL("./attachMainWindow.ts", import.meta.url);
   const source = readFileSync(path, "utf8");
   const js = ts.transpileModule(source, {
@@ -37,11 +38,11 @@ function loadAttachMainWindow(): LoadedAttachMainWindow {
   const require = createRequire(import.meta.url);
   runInNewContext(js, {
     exports,
-    process,
+    process: { platform },
     setTimeout,
     clearTimeout,
     require: (id: string) =>
-      id === "electron" ? { screen: { getAllDisplays: () => [] } } : require(id),
+      id === "electron" ? { screen: { getAllDisplays: () => displays, getPrimaryDisplay: () => displays.at(-1) } } : require(id),
   });
   return exports as unknown as LoadedAttachMainWindow;
 }
@@ -191,4 +192,13 @@ describe("attachPreviewWebviews", () => {
       "main.ts must pass previewManager directly to attachPreviewWebviews so setMainWindow(win) runs",
     );
   });
+});
+
+it("uses the primary Windows work area first and excludes reserved taskbar space", () => {
+  const bounds = { x: 0, y: 0, width: 1280, height: 720 };
+  const workArea = { ...bounds, y: 40, height: 680 };
+  const other = { ...bounds, x: -1280 };
+  const displays = [{ id: 1, bounds: other, workArea: other }, { id: 2, bounds, workArea }] as Electron.Display[];
+  const { displayBounds } = loadAttachMainWindow(displays, "win32");
+  assert.deepEqual([...displayBounds(assert.fail)], [workArea, other]);
 });

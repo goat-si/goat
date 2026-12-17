@@ -43,7 +43,7 @@ function getDisplayDistanceSquared(
 }
 
 function clampDimension(value: number, minimum: number, available: number): number {
-  const maximum = Math.max(minimum, Math.floor(available));
+  const maximum = Math.floor(available);
   return Math.min(Math.max(Math.round(value), minimum), maximum);
 }
 
@@ -136,8 +136,15 @@ export function resolveInitialMainWindowBounds(
 ): DesktopAppSettings.DesktopWindowBounds | typeof DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE {
   const validDisplays = displays.filter((display) => display.width > 0 && display.height > 0);
   const [first, ...rest] = validDisplays;
-  if (persistedBounds === null || first === undefined) {
-    return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
+  if (first === undefined) return DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
+  if (persistedBounds === null) {
+    const size = DesktopAppSettings.DEFAULT_MAIN_WINDOW_SIZE;
+    if (size.width <= first.width && size.height <= first.height) return size;
+    return clampWindowBoundsToDisplay({
+      ...size,
+      x: first.x + Math.floor((first.width - size.width) / 2),
+      y: first.y + Math.floor((first.height - size.height) / 2),
+    }, first);
   }
   if (DesktopWindowBounds.fitsWithinDisplays(persistedBounds, validDisplays)) {
     return persistedBounds;

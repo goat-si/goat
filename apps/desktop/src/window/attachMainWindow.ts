@@ -13,7 +13,12 @@ type Subsystems = typeof import("../mainSubsystems.ts");
 
 export function displayBounds(log: (line: string) => void): Electron.Rectangle[] {
   try {
-    return screen.getAllDisplays().map((display) => display.bounds);
+    const displays = screen.getAllDisplays();
+    if (process.platform !== "win32") return displays.map((display) => display.bounds);
+    const primary = screen.getPrimaryDisplay();
+    return [primary, ...displays.filter((display) => display.id !== primary.id)].map(
+      ({ workArea, bounds }) => workArea.width > 0 && workArea.height > 0 ? workArea : bounds,
+    );
   } catch (error) {
     log(`failed to read connected displays; using defaults: ${String(error)}`);
     return [];

@@ -1,5 +1,6 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 import { syncDocumentPlatformAttribute } from "../lib/platform.ts";
+import { workspaceRelativeFilePath } from "../workspaceRelativePath.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):
 // - onDeepLink: validates and navigates to goat-thread://v1/<threadId> (bot thread in Bot mode, user thread in Threads mode)
@@ -202,15 +203,9 @@ export function resolveOpenFileTarget(
     const normalizedCwd = normalizeContainedAbsolutePath(rawCwd);
     if (normalizedCwd === null) continue;
 
-    let relativePath: string | null = null;
-    if (normalizedTarget === normalizedCwd) {
-      relativePath = null;
-    } else {
-      const prefix = normalizedCwd.endsWith("/") ? normalizedCwd : `${normalizedCwd}/`;
-      if (!normalizedTarget.startsWith(prefix)) continue;
-      relativePath = normalizedTarget.slice(prefix.length);
-      if (relativePath.length === 0) relativePath = null;
-    }
+    const relative = workspaceRelativeFilePath(normalizedTarget, normalizedCwd);
+    if (relative === null) continue;
+    const relativePath = relative === "." ? null : relative;
 
     const isActive = card.id === activeThreadId;
     const candidate = {

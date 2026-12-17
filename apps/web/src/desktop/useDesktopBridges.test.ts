@@ -666,3 +666,17 @@ describe("useDesktopBridges", () => {
     expect(watchers.size).toBe(0);
   });
 });
+
+it("matches drive paths without folding the opened filename or POSIX workspaces", () => {
+  const cwd = "C:\\Users\\Work";
+  const card = makeCard({ id: "local" });
+  const cards = { local: { ...card, engine: { ...card.engine, cwd } } };
+  expect(resolveOpenFileTarget("c:/users/WORK\\Logs/Mixed.TXT", cards, null)).toEqual({
+    threadId: "local", cwd, relativePath: "Logs/Mixed.TXT",
+  });
+  expect(resolveOpenFileTarget("c:/USERS/work", cards, null)?.relativePath).toBeNull();
+  for (const path of ["C:/users/worker/a", "C:/users/work/../a", "D:/users/work/a"]) {
+    expect(resolveOpenFileTarget(path, cards, null)).toBeNull();
+  }
+  expect(resolveOpenFileTarget("/Repo/app/a", { local: card }, null)).toBeNull();
+});

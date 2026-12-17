@@ -819,3 +819,40 @@ describe("native-app-icon asset URL resolution", () => {
     }
   });
 });
+
+it("shows a safe local image failure reason and replaces it on retry", async () => {
+  const snapshot = { connection: "open", state: emptyState() };
+  const workspaceAssetUrl = vi.fn()
+    .mockResolvedValueOnce({ ok: false, error: { reason: "deleted_on_disk", message: "private detail" } })
+    .mockResolvedValueOnce({ ok: false, error: { reason: "workspace_path_outside_root", message: "private detail" } })
+    .mockResolvedValueOnce({ ok: false, error: { reason: "private detail", message: "private detail" } })
+    .mockResolvedValueOnce({ ok: true, value: { assetUrl: { relativeUrl: "/api/assets/image", expiresAt: Number.MAX_SAFE_INTEGER } } });
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    setDocumentHidden: () => {},
+    workspaceAssetUrl,
+  } as unknown as HostClient;
+  const host = render(createElement(
+    HostProvider,
+    { value: { client, now: () => new Date(0), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
+    createElement(ChatMarkdownAssetImage, {
+      environmentId: EnvironmentId.make("goat2-local"),
+      resource: { _tag: "media-file", threadId: ThreadId.make("local"), path: "C:/work/_images/photo.png" },
+      alt: "Photo",
+      workspaceRoot: "C:/work",
+    }),
+  ));
+  await act(async () => {});
+  for (const reason of ["deleted_on_disk", "workspace_path_outside_root"]) {
+    expect(host.textContent).toContain(formatWorkspaceFileReadError(reason));
+    expect(host.textContent).not.toContain("private detail");
+    await act(async () => host.querySelector("button")!.click());
+  }
+  expect(host.textContent).toContain("Image unavailable: Photo");
+  expect(host.textContent).not.toContain("private detail");
+  expect(host.textContent).not.toContain(formatWorkspaceFileReadError("workspace_path_outside_root"));
+  await act(async () => host.querySelector("button")!.click());
+  expect(host.querySelector("img")?.getAttribute("src")).toContain("/api/assets/image");
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});

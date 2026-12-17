@@ -511,10 +511,9 @@ impl CuaAppEngine {
                 code: "computer_use_identity_unverified",
                 next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
             },
-            // A blocking platform preflight (Linux GNOME 50+ Wayland, Wayland backend off, ...)
-            // answers with its own code and next step.
+            // Keep the first platform blocker and its recovery step from the live probe.
             R::DriverUnavailable if preflight_block.is_some() => {
-                linux_session_not_ready(preflight_block).unwrap_or(AppReadiness::NotReady {
+                platform_preflight_not_ready(preflight_block).unwrap_or(AppReadiness::NotReady {
                     code: "computer_use_unavailable",
                     next_step: "Quit and reopen GOAT 2, then make a new request.",
                 })

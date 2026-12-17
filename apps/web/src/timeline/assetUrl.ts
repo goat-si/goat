@@ -208,11 +208,15 @@ export async function mintWorkspaceAssetUrl(
   cwd: string,
   rawPath: string,
   scope?: WorkspaceFileScope,
+  onFileFailure?: (reason: string) => void,
 ): Promise<MintedAssetUrl | null> {
   const relativePath = resolveSafeWorkspaceRelativePath(rawPath, cwd);
   if (!relativePath) return null;
   const result = await client.workspaceAssetUrl(cwd, relativePath, scope);
-  if (!result.ok) return null;
+  if (!result.ok) {
+    if (result.error?.reason) onFileFailure?.(result.error.reason);
+    return null;
+  }
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
   const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
@@ -287,6 +291,7 @@ export async function mintAssetResourceUrl(
     readonly threadId?: string | null;
     readonly cwd?: string | null;
     readonly forceRefresh?: boolean;
+    readonly onFileFailure?: (reason: string) => void;
     readonly revision?: string | null;
   },
 ): Promise<MintedAssetUrl | null> {
@@ -314,7 +319,7 @@ export async function mintAssetResourceUrl(
       ...(card?.machine ? { machine: card.machine } : {}),
     };
     if (resource._tag === "workspace-file" || resolveSafeWorkspaceRelativePath(resource.path, cwd)) {
-      return mintWorkspaceAssetUrl(client, cwd, resource.path, scope);
+      return mintWorkspaceAssetUrl(client, cwd, resource.path, scope, ctx.onFileFailure);
     }
     if (resource.hostOnly || !scope.threadId?.trim()) return null;
     const absPath = resolveSafeAbsoluteMediaPath(resource.path);
@@ -338,6 +343,7 @@ export async function mintAssetResourceUrl(
     }
     const result = await client.workspaceAssetUrl(cwd, absPath, scope);
     if (!result.ok) {
+      if (result.error?.reason) ctx.onFileFailure?.(result.error.reason);
       if (card?.machine && result.error) throw new Error(formatWorkspaceFileReadError(result.error));
       return null;
     }
