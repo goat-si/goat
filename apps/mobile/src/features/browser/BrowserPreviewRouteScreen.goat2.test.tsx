@@ -922,6 +922,77 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
     act(() => root.unmount());
   });
 
+  it("settles a local stop against the host state known when Stop was pressed, whatever lands while it is pending", async () => {
+    const route = {
+      key: "r-browser-pending-stop",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+    const preStop = { emergencyStopped: false };
+    const deferredAck = () => {
+      let ack: (value: AsyncResult.AsyncResult<unknown, unknown>) => void = () => {};
+      mocks.stopComputerUse.mockImplementationOnce(
+        () => new Promise<AsyncResult.AsyncResult<unknown, unknown>>((resolve) => { ack = resolve; }),
+      );
+      return () => ack(AsyncResult.success({ stopped: true }));
+    };
+    const stoppedStatus = (c: HTMLElement) => c.querySelector('[data-testid="goat2-live-view-stopped-status"]');
+    const stopButton = (c: HTMLElement) => c.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+
+    // The host stops and is resumed on desktop before the stop's reply arrives: Stop comes back.
+    mocks.hostComputerUseState = preStop;
+    let resolveAck = deferredAck();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      stopButton(container)?.click();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      resolveAck();
+      await Promise.resolve();
+    });
+    expect(stoppedStatus(container)).toBeNull();
+    expect(stopButton(container)).not.toBeNull();
+    act(() => root.unmount());
+
+    // Backgrounded while pending: the paused stream drops to null, then replays the cached pre-stop
+    // state on return. That replay is no resume, so the stop holds until the host really resumes.
+    mocks.hostComputerUseState = preStop;
+    resolveAck = deferredAck();
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      stopButton(c2)?.click();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = null;
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      resolveAck();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = preStop;
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).not.toBeNull();
+    expect(stopButton(c2)).toBeNull();
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).not.toBeNull();
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).toBeNull();
+    expect(stopButton(c2)).not.toBeNull();
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    act(() => r2.unmount());
+  });
+
   it("follows this host's emergency stop state for a local browser and hides Stop on a host without computer_use_stop", () => {
     const route = {
       key: "r-browser-host-state",

@@ -216,8 +216,12 @@ function Goat2LiveViewScreen({
     readonly scopeKey: string;
     readonly sawHostStopped: boolean;
     readonly ackedAtMs: number;
-    /** This host's state as last seen when the stop was acknowledged: any later state is newer. */
-    readonly hostStateAtAck: HostComputerUseControlState | null;
+    /**
+     * This host's last known state when Stop was pressed. Any other state seen afterwards came
+     * from the host after the press (a stream that pauses while backgrounded replays this same
+     * cached object, which is no news).
+     */
+    readonly hostStateBeforeStop: HostComputerUseControlState | null;
   } | null>(null);
   const [stopErrorState, setStopErrorState] = useState<{
     readonly scopeKey: string;
@@ -227,6 +231,8 @@ function Goat2LiveViewScreen({
   const mountedRef = useRef(true);
   const hostComputerUseStateRef = useRef(hostComputerUseState);
   hostComputerUseStateRef.current = hostComputerUseState;
+  const lastHostComputerUseStateRef = useRef(hostComputerUseState);
+  if (hostComputerUseState !== null) lastHostComputerUseStateRef.current = hostComputerUseState;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -264,12 +270,13 @@ function Goat2LiveViewScreen({
     canControl: canTakeControl && !stopping && !effectiveDesktopStopped,
   });
 
-  // Track authoritative stop/resume broadcasts. A local thread recovers ONLY on a host state newer
-  // than the one seen at stop acknowledgement that is no longer stopped (never on the pre-stop
-  // state still shown when Stop acks), so a resume missed before the ack or while backgrounded
-  // still clears it. Remote desktop recovers ONLY after observing host "stopped" or a frame
-  // captured strictly after stop acknowledgement. Browser frames keep flowing while stopped, so a
-  // remote browser stays stopped until the person takes control or leaves.
+  // Track authoritative stop/resume broadcasts. A local thread recovers ONLY on a host state that
+  // is not stopped and is not the state known when Stop was pressed (never on that pre-stop state,
+  // even when a paused stream replays it), so a resume that lands while the stop is pending, before
+  // its stopped broadcast is seen, or while backgrounded still clears it. Remote desktop recovers
+  // ONLY after observing host "stopped" or a frame captured strictly after stop acknowledgement.
+  // Browser frames keep flowing while stopped, so a remote browser stays stopped until the person
+  // takes control or leaves.
   useEffect(() => {
     if (activeStoppedState === null) return;
     if (!isRemoteThread) {
@@ -281,7 +288,7 @@ function Goat2LiveViewScreen({
       if (
         !hostComputerUseState.emergencyStopped &&
         (activeStoppedState.sawHostStopped ||
-          hostComputerUseState !== activeStoppedState.hostStateAtAck)
+          hostComputerUseState !== activeStoppedState.hostStateBeforeStop)
       ) {
         setStoppedState(null);
       }
@@ -410,6 +417,7 @@ function Goat2LiveViewScreen({
   const handleStop = () => {
     if (stopInFlightRef.current || stopping || !canStop) return;
     const targetScopeKey = stopScopeKey;
+    const hostStateBeforeStop = lastHostComputerUseStateRef.current;
     stopInFlightRef.current = true;
     setStopping(true);
     setStopErrorState(null);
@@ -454,7 +462,7 @@ function Goat2LiveViewScreen({
           scopeKey: targetScopeKey,
           sawHostStopped: hostComputerUseStateRef.current?.emergencyStopped === true,
           ackedAtMs: Date.now(),
-          hostStateAtAck: hostComputerUseStateRef.current,
+          hostStateBeforeStop,
         });
         void releasePromise.then((releaseOutcome) => {
           if (!mountedRef.current || releaseOutcome.ok) return;
