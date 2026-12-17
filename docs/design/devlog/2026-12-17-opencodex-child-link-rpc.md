@@ -290,3 +290,16 @@ host-mesh (same logic, covered by the host-ports test).
 - Host-core line ratchet against the newer base (`origin/goat2` `111e7b530e`, itself at 91495 / 91495): the fleet
   member reader's inline Pen membership scan moved to `PenLinks::bound_member_relayed` (host-mesh, same logic; the
   two-host `fleet` tests, 22, pass), so the merged tree stays within the ratchet.
+## Code review r3 (REVISE at `d698a44119`: r2 detach re-checks, monitor cancellation and `bound_member_relayed` resolved; 2 P1, 1 P2) and dispositions
+
+1. P1 the parked forward was taken before the post-attach `connect status`. It now stays parked through that check and
+   is taken back only inside the locked publication (or a failure handoff), where shutdown also takes it. Test:
+   `shutdown_while_the_attach_is_verified_still_stops_the_forward` (the fake blocks that second status; PID and port are
+   gone as soon as shutdown returns). Mutation taking it early: FAILED.
+2. P1 lock identity under different `$HOME` values and symlinks. The lock is keyed by the resource: a file next to each
+   home `ocx-child` changes (`<parent>/.<name>.goat2-child-link.lock`, homes as `ocx-child` resolves them). Every host
+   that reaches the same home opens the same inode, whatever its `$HOME`, variables or symlinked spelling; nothing is
+   hashed or canonicalized, so creating the home later changes nothing. Test: two spellings through a symlinked folder
+   block each other.
+3. P2 a failed final record write no longer starts the monitor: the forward stops and the attach answers
+   `record_unwritable` with the record left `attaching` (uncertain).
