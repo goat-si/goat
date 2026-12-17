@@ -67,20 +67,20 @@ pub fn is_goat_mcp_gateway_url(url: &str) -> bool {
             .is_some_and(crate::is_valid_mcp_server_name)
 }
 
-/// Whether `uri` is a host's own loopback sign-in callback, exactly
-/// `http://127.0.0.1:<port>`[MCP_OAUTH_CALLBACK_PATH] (RFC 8252 section 7.3): the only redirect a
-/// relayed sign-in may name, so a sign-in answer can only ever return to a GOAT host's own port.
+/// A relayed sign-in must return to [MCP_OAUTH_CALLBACK_PATH] over HTTP on an explicit
+/// port of `127.0.0.1` or `[::1]` (RFC 8252 section 7.3).
 pub fn is_loopback_callback_uri(uri: &str) -> bool {
-    let Some(rest) = uri.strip_prefix("http://127.0.0.1:") else {
-        return false;
-    };
-    let Some((port, path)) = rest.split_once('/') else {
+    // Match the raw spelling before URL normalization can erase userinfo or an explicit :80.
+    let Some(port) = uri
+        .strip_prefix("http://127.0.0.1:")
+        .or_else(|| uri.strip_prefix("http://[::1]:"))
+        .and_then(|rest| rest.strip_suffix(MCP_OAUTH_CALLBACK_PATH))
+    else {
         return false;
     };
     port.len() <= 5
         && port.bytes().all(|b| b.is_ascii_digit())
         && port.parse::<u16>().is_ok_and(|p| p != 0)
-        && format!("/{path}") == MCP_OAUTH_CALLBACK_PATH
 }
 
 /// RFC 6749 section 3.3 scope token characters: %x21 / %x23-5B / %x5D-7E (no space, quote or
@@ -504,11 +504,37 @@ mod tests {
     }
 
     #[test]
+    fn peer_login_accepts_literal_loopback_with_an_explicit_port() {
+        for host in ["127.0.0.1", "[::1]"] {
+            for port in [1, 80, 4100, 65535] {
+                let req: McpOAuthPeerLoginRequest = serde_json::from_value(json!({
+                    "login": {"server": "local"},
+                    "redirectUri": format!("http://{host}:{port}/api/mcp/oauth/callback")
+                }))
+                .unwrap();
+                assert_eq!(req.validate(), Ok(()), "{host}:{port}");
+            }
+        }
+    }
+
+    #[test]
     fn a_relayed_sign_in_may_only_return_to_a_loopback_callback() {
         assert!(is_loopback_callback_uri(
             "http://127.0.0.1:4100/api/mcp/oauth/callback"
         ));
         for uri in [
+            "http://[::1]/api/mcp/oauth/callback",
+            "http://[::1]:/api/mcp/oauth/callback",
+            "http://[::1]:0/api/mcp/oauth/callback",
+            "http://[::1]:+80/api/mcp/oauth/callback",
+            "http://[::1]:65536/api/mcp/oauth/callback",
+            "http://[::1]:4100/api/mcp/oauth/callback#fragment",
+            "http://[::1]:4100@evil.example/api/mcp/oauth/callback",
+            "http://user:pass@[::1]:4100/api/mcp/oauth/callback",
+            "http://@[::1]:4100/api/mcp/oauth/callback",
+            "http://[::2]:4100/api/mcp/oauth/callback",
+            "http://[::ffff:127.0.0.1]:4100/api/mcp/oauth/callback",
+            "http://::1:4100/api/mcp/oauth/callback",
             "https://127.0.0.1:4100/api/mcp/oauth/callback",
             "http://localhost:4100/api/mcp/oauth/callback",
             "http://127.0.0.1/api/mcp/oauth/callback",

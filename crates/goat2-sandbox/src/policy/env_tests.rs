@@ -34,8 +34,15 @@ fn runtime_and_loader_keys_are_forbidden_even_in_passthrough() {
         "Ld_Debug",
         "LD_FUTURE",
         "dYlD_FUTURE",
+        "OPENSSL_CONF",
+        "OpenSSL_Modules",
+        "OPENSSL_ENGINES",
         "NODE_OPTIONS",
+        "NODE_PATH",
         "BASH_ENV",
+        "BASHOPTS",
+        "ShellOpts",
+        "FPATH",
         "ENV",
         "IFS",
         "PYTHONSTARTUP",
@@ -43,12 +50,18 @@ fn runtime_and_loader_keys_are_forbidden_even_in_passthrough() {
         "RUBYOPT",
     ] {
         assert!(is_dangerous_env_key(key), "{key}");
+        assert!(is_dangerous_windows_env_key(key), "{key}");
         let mut policy = SandboxPolicy::default();
         policy.env.scrub_all = false;
+        let inherited = [(key.into(), "value".into())];
         assert!(
-            policy
-                .scrub_environment(&[(key.into(), "value".into())])
+            policy.scrub_environment(&inherited).unwrap().is_empty(),
+            "{key}"
+        );
+        assert!(
+            scrub_windows_environment(&policy, &inherited)
                 .unwrap()
+                .effective_env
                 .is_empty(),
             "{key}"
         );
@@ -68,6 +81,18 @@ fn runtime_and_loader_keys_are_forbidden_even_in_passthrough() {
             "{key}"
         );
     }
+}
+
+#[test]
+fn extra_ca_certificates_can_still_be_inherited() {
+    let mut policy = SandboxPolicy::default();
+    let key = "NODE_EXTRA_CA_CERTS";
+    policy.env.allow_keys.push(key.into());
+    let inherited = [(key.into(), "company-ca.pem".into())];
+    assert_eq!(
+        policy.scrub_environment(&inherited).unwrap()[key],
+        "company-ca.pem"
+    );
 }
 
 #[test]
