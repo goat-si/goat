@@ -118,4 +118,3 @@ NOT RUN: everything (plan stage).
 
 ## Open Gaps
 1. Battery lane invariants (coalescing window, probe concurrency, move spacing, failed-probe backoff) requested on the board; numbers above are the draft.
-
