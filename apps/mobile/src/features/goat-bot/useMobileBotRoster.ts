@@ -1,6 +1,6 @@
 import { expectedOwner, logicalBot, poolProfiles, sameRoster } from "./mobilePoolOwner";
 import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
-import type { BotProfile } from "@goat2/contracts";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { environmentCatalog } from "../../connection/catalog";
@@ -84,7 +84,9 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     [environmentId, enabled, supportsMembers, owner],
   );
   const profiles = useEnvironmentQuery(list);
-  useOwnerQualifiedRead(owner ? list : null);
+  const ownerIds = useMemo(() => (owner && environmentId !== null && poolRoute ? [environmentId, poolRoute.sourceId] : NO_IDS),
+    [owner, environmentId, poolRoute]);
+  useOwnerQualifiedRead(owner ? list : null, ownerIds, profiles.isPending);
   // A secondary forwards cards, but the Hub roster comes from a one-shot list_bots read.
   // Only reread the mounted owner key, never the secondary's ordinary roster or disk cache.
   const active = useAppActive();
@@ -151,7 +153,7 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     setAccepted({ ...accepted, session: null });
   }
   const warm = useKeptPoolRoster(poolRoute, selection, settled && !incomplete ? mapped : undefined,
-    settled ? result.timestamp : undefined, isHomeCurrent);
+    settled ? result.timestamp : undefined, isHomeCurrent, owner ? list : null);
   const retainedChat = refreshing && !remote && !incomplete ? mapped : undefined;
   const retained = retainedChat ?? (!queryDenied(profiles.cause) && !refreshing &&
     (profiles.error !== null || profiles.isPending || incomplete || staleResult) ? warm : undefined);
@@ -468,6 +470,7 @@ export function useMobileBotRoster(options?: {
 }
 
 const noSubscription = () => () => {};
+const NO_IDS: readonly EnvironmentId[] = [];
 const noPreview = () => null;
 const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
 

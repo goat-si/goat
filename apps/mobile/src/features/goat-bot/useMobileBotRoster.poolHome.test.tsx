@@ -202,6 +202,16 @@ async function phone(disk: Map<string, string>) {
   let root = createRoot(document.createElement("div"));
   await act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
   await flush();
+  // Another screen reading the same roster, such as bot management.
+  const reader = async () => {
+    function Management() {
+      useMobileBotRoster({ includeSlack: false });
+      return null;
+    }
+    const other = createRoot(document.createElement("div"));
+    await act(async () => other.render(<RegistryContext value={registry}><Management /></RegistryContext>));
+    return () => act(async () => other.unmount());
+  };
   const mount = async () => {
     root = createRoot(document.createElement("div"));
     await act(async () => root.render(<RegistryContext value={registry}><Home /></RegistryContext>));
@@ -257,7 +267,7 @@ async function phone(disk: Map<string, string>) {
     uninstall();
     registry.dispose();
   };
-  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link, ownerQuery });
+  return Object.assign(seen, { registry, accountAtom, pairing, proof, connect, drop, answer, fail, revise, mount, unmount, close, link, ownerQuery, reader });
 }
 
 const homeRecords = (disk: Map<string, string>) => [...disk.keys()].filter((name) => name.startsWith("home"));
@@ -441,22 +451,51 @@ it("drops the roster when the Home leaves the Pool while Bot Home is not on scre
     await app.close();
   }
 });
-it.each([
-  ["the prepared pairing is replaced", (app: Awaited<ReturnType<typeof phone>>) => app.registry.set(app.pairing, "z")],
-  ["the account switches", (app: Awaited<ReturnType<typeof phone>>) => app.registry.set(app.accountAtom, "other")],
-])("restarts the Pool read and keeps no earlier reply when %s while it is in flight", async (_name, change) => {
+it("restarts the shared Pool read on an identity change after another reader of it closes", async () => {
   const app = await phone(new Map());
   try {
     await app.connect();
+    const closeReader = await app.reader();
+    await closeReader();
     const refresh = vi.spyOn(app.registry, "refresh");
     const query = app.ownerQuery();
-    await act(async () => change(app));
+    await act(async () => app.registry.set(app.accountAtom, "other"));
     await flush();
     expect(refresh.mock.calls.some(([atom]) => atom === query)).toBe(true);
-    // A reply for the earlier identity cannot become the Home's kept rows.
-    await app.answer(full);
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps no reply requested before an account switch while Bot Home was closed", async () => {
+  const app = await phone(new Map());
+  try {
+    await app.connect();
+    await app.unmount();
+    // The read is idle with no reader: the switch cannot restart it, and its reply lands later.
+    await act(async () => app.registry.set(app.accountAtom, "other"));
+    await flush();
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    await act(async () => app.registry.set(app.ownerQuery(), AsyncResult.success(full)));
+    await flush();
+    await app.mount();
     await app.drop();
     expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps a fresh answer requested right after a pairing change, in the same millisecond", async () => {
+  const app = await phone(new Map());
+  try {
+    await app.connect();
+    await app.answer(full);
+    await act(async () => app.registry.set(app.pairing, "z"));
+    await flush();
+    await app.answer(full);
+    await app.drop();
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
   } finally {
     await app.close();
   }

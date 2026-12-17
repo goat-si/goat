@@ -43,50 +43,76 @@ interface Held extends PoolHomeRows {
 // The rows live for this process only, per registry, so a remount, a tab switch, a dropped or
 // waiting route and a resumed session repaint in the same frame. Nothing is written to disk.
 const held = new WeakMap<Registry, Map<EnvironmentId, Held>>();
-// Each settled answer stays bound to the pairings that first accepted it. A purge or a replaced
-// pairing ends it: only a newer answer is accepted after that.
+// The last answer accepted per Home under one identity, so an older one cannot replace it and the
+// same one is not applied twice. Retiring a Home forgets it; the identity gate does the rest.
 interface Settlement {
   readonly readAt: number;
-  readonly routes: string;
+  readonly identity: string;
   /** The rows the answer showed, so an answer at the same instant with other rows still counts. */
   readonly bots: string;
-  readonly ended: boolean;
 }
 const accepted = new WeakMap<Registry, Map<EnvironmentId, Settlement>>();
-// When each computer's identity last changed: a purge (null: every computer, as on sign-out or an
-// account switch) or a prepared pairing replaced by another. An answer settled at or before that
-// moment proves nothing for the new identity, in either in-memory cache.
-const changed = new WeakMap<Registry, { all: number; ids: Map<EnvironmentId, number> }>();
+// Each computer's identity generation moves on a purge (null: every computer, as on sign-out or an
+// account switch) or when a prepared pairing is replaced by another. A cache admits an answer only
+// when a mounted reader saw its request start under the current generations of both computers,
+// so a reply requested for an earlier identity never becomes kept rows, mounted or idle.
+const generations = new WeakMap<Registry, { all: number; ids: Map<EnvironmentId, number> }>();
+const identityOf = (registry: Registry, ids: readonly EnvironmentId[]) => {
+  const marks = generations.get(registry);
+  return JSON.stringify([marks?.all ?? 0, ...ids.map((id) => marks?.ids.get(id) ?? 0)]);
+};
+// Mounted owner-qualified roster reads, counted per reader, with the computers each one answers for.
+const ownerReads = new WeakMap<Registry, Map<Atom.Atom<unknown>, { count: number; ids: readonly EnvironmentId[] }>>();
+// The identity each read was last seen starting under; kept while the read idles without readers.
+const started = new WeakMap<Registry, WeakMap<Atom.Atom<unknown>, string>>();
 function identityChanged(registry: Registry, id: EnvironmentId | null) {
-  let marks = changed.get(registry);
-  if (!marks) changed.set(registry, (marks = { all: -1, ids: new Map() }));
-  if (id === null) marks.all = Date.now();
-  else marks.ids.set(id, Date.now());
+  let marks = generations.get(registry);
+  if (!marks) generations.set(registry, (marks = { all: 0, ids: new Map() }));
+  if (id === null) marks.all += 1;
+  else marks.ids.set(id, (marks.ids.get(id) ?? 0) + 1);
+  // Restart the affected reads so a reply still in flight is cancelled; a settled refusal keeps its failure.
+  for (const [read, { ids }] of ownerReads.get(registry) ?? []) {
+    if (id !== null && !ids.includes(id)) continue;
+    const value = registry.get(read) as { readonly _tag: string; readonly waiting: boolean };
+    if (value._tag !== "Failure" || value.waiting) registry.refresh(read);
+  }
+  notify();
 }
-/** Whether an answer settled at `readAt` predates the current identity of any of these computers. */
-export function settledBeforeIdentity(registry: Registry, ids: readonly EnvironmentId[], readAt: number) {
-  const marks = changed.get(registry);
-  return readAt <= Math.max(marks?.all ?? -1, ...ids.map((id) => marks?.ids.get(id) ?? -1));
+/**
+ * Whether this read's answer belongs to the current identity: a mounted reader saw its request start
+ * under it, or no request was seen and neither computer's identity has changed in this registry.
+ */
+export function requestedUnderCurrentIdentity(registry: Registry, read: Atom.Atom<unknown>, ids: readonly EnvironmentId[]) {
+  const noted = started.get(registry)?.get(read);
+  const identity = identityOf(registry, ids);
+  return noted === undefined ? identity === JSON.stringify([0, ...ids.map(() => 0)]) : noted === identity;
 }
-// Mounted owner-qualified roster reads. An identity change refreshes them, so a reply still in
-// flight for the earlier identity never lands and only a fresh read can answer.
-const ownerReads = new WeakMap<Registry, Set<Atom.Atom<unknown>>>();
-function refreshOwnerReads(registry: Registry) {
-  for (const read of ownerReads.get(registry) ?? []) registry.refresh(read);
-}
-/** Register the mounted owner-qualified roster read so an identity change can restart it. */
-export function useOwnerQualifiedRead(read: Atom.Atom<unknown> | null) {
+/** Register a mounted owner-qualified roster read and note the identity its requests start under. */
+export function useOwnerQualifiedRead(read: Atom.Atom<unknown> | null, ids: readonly EnvironmentId[], pending: boolean) {
   const registry = useContext(RegistryContext);
-  // oxlint-disable-next-line goat/react-effect-budget -- Track the mounted owner-qualified read for identity changes; removed on unmount.
+  const key = JSON.stringify(ids);
+  const identity = useSyncExternalStore(subscribe, () => (read ? identityOf(registry, ids) : ""));
+  // oxlint-disable-next-line goat/react-effect-budget -- Count this reader of the owner-qualified read; the last reader to unmount removes it.
   useEffect(() => {
     if (!read) return;
     let reads = ownerReads.get(registry);
-    if (!reads) ownerReads.set(registry, (reads = new Set()));
-    reads.add(read);
+    if (!reads) ownerReads.set(registry, (reads = new Map()));
+    const entry = reads.get(read) ?? { count: 0, ids: JSON.parse(key) as EnvironmentId[] };
+    reads.set(read, { ...entry, count: entry.count + 1 });
     return () => {
-      reads.delete(read);
+      const current = reads.get(read);
+      if (!current) return;
+      if (current.count <= 1) reads.delete(read);
+      else reads.set(read, { ...current, count: current.count - 1 });
     };
-  }, [registry, read]);
+  }, [registry, read, key]);
+  // oxlint-disable-next-line goat/react-effect-budget -- Note the identity a pending request runs under; identity changes restart it first.
+  useEffect(() => {
+    if (!read || !pending) return;
+    let map = started.get(registry);
+    if (!map) started.set(registry, (map = new WeakMap()));
+    map.set(read, identity);
+  }, [registry, read, pending, identity]);
 }
 
 const listeners = new Set<() => void>();
@@ -100,15 +126,13 @@ const notify = () => {
   for (const listener of listeners) listener();
 };
 
-/** Drop the rows held for these Homes and end their settlements. */
+/** Drop the rows held for these Homes and forget their settlements. */
 function retireHeld(registry: Registry, homes: Iterable<EnvironmentId>) {
   const map = held.get(registry);
-  const settlements = accepted.get(registry);
   let changed = false;
   for (const home of homes) {
     changed = (map?.delete(home) ?? false) || changed;
-    const settlement = settlements?.get(home);
-    if (settlement) settlements!.set(home, { ...settlement, ended: true });
+    accepted.get(registry)?.delete(home);
   }
   if (changed) notify();
 }
@@ -147,10 +171,7 @@ onKeptSummaryInstall((registry, persistence) => {
     if (prepared === null) return;
     const last = lastPrepared.get(id);
     lastPrepared.set(id, prepared);
-    if (last !== undefined && last !== prepared) {
-      identityChanged(registry, id);
-      refreshOwnerReads(registry);
-    }
+    if (last !== undefined && last !== prepared) identityChanged(registry, id);
     retireIf((home, entry) => (home === id && mismatched(entry.sourceRoute, prepared)) ||
       (entry.destination === id && entry.destination !== home && mismatched(entry.targetRoute, prepared)));
   };
@@ -179,14 +200,9 @@ onKeptSummaryInstall((registry, persistence) => {
 // A purge of either computer drops every Home naming it and ends its settlement.
 onKeptSummaryPurge((registry, purged) => {
   identityChanged(registry, purged);
-  refreshOwnerReads(registry);
   retireHeld(registry, [...(held.get(registry) ?? [])]
     .filter(([id, entry]) => purged === null || id === purged || entry.destination === purged)
     .map(([id]) => id));
-  const settlements = accepted.get(registry);
-  for (const [id, settlement] of settlements ?? []) {
-    if (purged === null || id === purged) settlements!.set(id, { ...settlement, ended: true });
-  }
 });
 
 interface Fence {
@@ -221,6 +237,7 @@ export function rememberPoolHome(
   route: MobilePoolRoute,
   profiles: ReadonlyArray<BotProfile>,
   readAt: number,
+  read: Atom.Atom<unknown>,
 ): void {
   const persistence = getKeptSummaryPersistence(registry);
   if (!persistence) return;
@@ -235,22 +252,24 @@ export function rememberPoolHome(
   const sourceRoute = sourcePairing ? registry.get(sourcePairing) : null;
   const targetRoute = targetPairing ? registry.get(targetPairing) : sourceRoute;
   if ((sourcePairing && !sourceRoute) || (targetPairing && !targetRoute)) return;
-  if (settledBeforeIdentity(registry, direct ? [sourceId] : [sourceId, destination], readAt)) return;
+  const ids = [destination, sourceId];
+  const clusterId = route.owner.clusterId;
+  if (!requestedUnderCurrentIdentity(registry, read, ids) || incompatible(confirmed, sourceId, { destination, clusterId })) return;
   let settlements = accepted.get(registry);
   if (!settlements) accepted.set(registry, (settlements = new Map()));
-  const routes = JSON.stringify([sourceRoute, targetRoute, destination]);
+  const identity = identityOf(registry, ids) + JSON.stringify([sourceRoute, targetRoute]);
   const rows = summarize.bots({ bots: profiles });
   const bots = JSON.stringify(rows);
   const first = settlements.get(sourceId);
-  if (first && (first.readAt > readAt || (first.readAt === readAt && (first.ended || first.routes !== routes)))) return;
-  if (first && first.readAt === readAt && first.bots === bots && held.get(registry)?.has(sourceId)) return;
-  settlements.set(sourceId, { readAt, routes, bots, ended: false });
+  if (first?.identity === identity && (first.readAt > readAt ||
+    (first.readAt === readAt && first.bots === bots && held.get(registry)?.has(sourceId)))) return;
+  settlements.set(sourceId, { readAt, identity, bots });
   const sourceLease = persistence.store.lease(sourceId);
   const targetLease = direct ? sourceLease : persistence.store.lease(destination);
   let map = held.get(registry);
   if (!map) held.set(registry, (map = new Map()));
   map.set(sourceId, {
-    rows, readAt, destination, clusterId: route.owner.clusterId,
+    rows, readAt, destination, clusterId,
     account: registry.get(persistence.accountAtom), source, target, sourceRoute, targetRoute,
     current: () => persistence.store.isCurrent(sourceLease) && persistence.store.isCurrent(targetLease),
   });
