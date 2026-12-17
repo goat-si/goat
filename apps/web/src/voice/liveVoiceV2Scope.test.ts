@@ -3,7 +3,7 @@
 // host's acknowledged revision before any other control goes out.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
-import { resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
+import { liveV2Usable, resetLiveVoiceCapabilitiesForTest } from "./liveVoiceCapabilities.ts";
 import { DEFAULT_LIVE_VOICE_PREFERENCES, LIVE_V2_SWITCH_STORAGE_KEY, writeLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import {
   followLiveVoiceThread,
@@ -15,6 +15,7 @@ import {
 } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
 import { LiveV2Channel, liveV2TargetRef, parseLiveV2Capabilities, pickLiveV2Transport, type LiveV2Effect } from "./liveVoiceV2.ts";
+import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
 
 const descriptor = { transports: ["openai_webrtc", "local_stt"], providers: ["openai", "local"], canType: false, canSaveSummary: false, workScopes: [], playbackFeedback: false, observations: [] };
 const frame = (seq: number, payload: object, extra: object = {}) => JSON.stringify({ v: 2, sessionId: "s1", epoch: "e1", seq, scopeRevision: 1, payload, ...extra });
@@ -22,6 +23,20 @@ const caption = (rev: number, op: string, text: string) => ({ kind: "caption", t
 
 describe("Live v2 targets", () => {
   const threeRoutes = { ...descriptor, transports: ["openai_webrtc", "gemini_pcm", "local_stt"], providers: ["openai", "gemini", "local"] };
+  it("counts a host as offering Live on v2 only through a route this browser may use", () => {
+    const codexOnly = parseLiveV2Capabilities({ ...descriptor, transports: ["codex_webrtc"], providers: ["codex"] });
+    try {
+      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+      // Held on v1 by default: no Live controls or composer action come from this descriptor alone.
+      expect(liveV2Usable(codexOnly)).toBe(false);
+      expect(liveV2Usable(parseLiveV2Capabilities({ ...descriptor, transports: ["gemini_pcm"], providers: ["gemini"] }))).toBe(true);
+      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+      expect(liveV2Usable(codexOnly)).toBe(true);
+    } finally {
+      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    }
+  });
+
   it("keeps an explicit preference on its own provider and never switches provider by itself", () => {
     // A browser that opted every route into v2 ("1"); the default holds OpenAI on v1 (liveVoiceV2Scope.test.ts).
     localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
@@ -78,7 +93,7 @@ describe("Live v2 targets", () => {
 
 describe("Live v2 scope change (select_scope)", () => {
   type Sent = { kind: string; scopeRevision: number; args: Record<string, unknown> };
-  function moving(workScopes: string[] = ["thread"], socket = { open: true }) {
+  function moving(workScopes: string[] = ["thread"], socket = { open: true }, afterMove: () => void = () => {}) {
     const settledMoves: number[] = [];
     let timeline: LiveTimeline = createLiveTimeline({ sessionId: "s1", epoch: "e1", scopeRevision: 1 });
     const sent: Sent[] = [];
@@ -97,7 +112,10 @@ describe("Live v2 scope change (select_scope)", () => {
         getTimeline: () => timeline,
         now: () => 0,
         onEffect: (effect) => effects.push(effect),
-        onScopeSettled: () => settledMoves.push(sent.length),
+        onScopeSettled: () => {
+          settledMoves.push(sent.length);
+          afterMove();
+        },
       },
     );
     return { ch, sent, effects, settledMoves };
@@ -204,6 +222,29 @@ describe("Live v2 scope change (select_scope)", () => {
     expect(c.sent.map((f) => f.kind)).toEqual(["select_scope"]);
   });
 
+  it.each(["acknowledged", "torn down"] as const)("settles each of 65 provider events of a move exactly once when it is %s, in order", (end) => {
+    // 64 wait in the channel; the 65th, over the channel's bound, waits in the provider queue (liveVoiceSession.ts
+    // flushes it when the move settles and clears it with the channel's hold on teardown).
+    const queue = new LiveV2ProviderQueue();
+    const c = moving(["thread"], { open: true }, () => queue.flush(c.ch));
+    const settled = new Map<string, boolean[]>();
+    c.ch.selectScope("thread:b");
+    for (let i = 0; i < 65; i += 1) {
+      const id = "u" + i;
+      expect(queue.send(c.ch, { type: "speech_start", itemId: id }, (delivered) => settled.set(id, [...(settled.get(id) ?? []), delivered]))).toBe(true);
+    }
+    expect(c.sent.map((f) => f.kind)).toEqual(["select_scope"]);
+    if (end === "acknowledged") {
+      c.ch.receive(acknowledged(1, 2));
+      expect(c.sent.slice(1).map((f) => [f.scopeRevision, f.args["itemId"]])).toEqual(Array.from({ length: 65 }, (_, i) => [2, "u" + i]));
+    } else {
+      c.ch.abandonScopeSwitch();
+      queue.clear();
+      expect(c.sent).toHaveLength(1);
+    }
+    expect([...settled.values()]).toEqual(Array.from({ length: 65 }, () => [end === "acknowledged"]));
+  });
+
   it("proposes work only for the bound target of a session that may propose there", () => {
     const owner = moving();
     expect(owner.ch.canPropose("thread:a")).toBe(true);
@@ -230,6 +271,15 @@ const capabilitiesWith = (transport: string) => ({
 });
 
 describe("a running v2 call on a moving target (v2 host)", () => {
+  // The workspace this page sees: local user threads, a bot's chat and a thread held by a peer machine.
+  const cards = {
+    "thr-1": { id: "thr-1", kind: "user" },
+    "thr-2": { id: "thr-2", kind: "user" },
+    "thr-3": { id: "thr-3", kind: "user" },
+    "bot-chat": { id: "bot-chat", kind: "bot", botId: "main" },
+    "peer-thr": { id: "peer-thr", kind: "user", machine: { nodeId: "node-7", name: "studio" } },
+  };
+  let unregister: () => void = () => {};
   beforeEach(() => {
     // The v2 wire is on by default: nothing in storage, as in a fresh browser.
     localStorage.clear();
@@ -237,9 +287,20 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     (window as { goat2Host?: unknown }).goat2Host = { wsUrl: "ws://127.0.0.1:47123/ws", token: "ui-token" };
     FakeSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeSocket);
+    unregister = registerLiveVoiceWorkspaceBridge({
+      getContextSource: (input) => ({
+        mode: input.mode,
+        activeThreadId: input.threadId,
+        activeBotId: input.botId,
+        activeBotName: null,
+        client: { getSnapshot: () => ({ state: { cards, threads: {}, bots: {} } }) } as never,
+      }),
+      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true as const })),
+    });
   });
   afterEach(async () => {
     await stopLiveVoiceSession();
+    unregister();
     vi.unstubAllGlobals();
     delete (window as { goat2Host?: unknown }).goat2Host;
     localStorage.clear();
@@ -252,17 +313,18 @@ describe("a running v2 call on a moving target (v2 host)", () => {
   const hostFrame = (seq: number, payload: object, extra: object = {}) => ({ v: 2, sessionId: "v2-1", epoch: "e1", seq, scopeRevision: 1, payload, ...extra });
 
   /** A v2 thread call on the on-device route, with the host's answers recorded. */
-  async function startMovableCall() {
-    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+  async function startMovableCall(preference: "composable_pipeline" | "gemini_live" = "composable_pipeline", transport = "local_stt") {
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: preference });
+    const media = transport === "gemini_pcm" ? { kind: "gemini_pcm", format: "pcm16", sampleRateHz: 24_000 } : started.media;
     const starts: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        if (url.endsWith("/api/speech/live/v2/capabilities")) return json(liveV2);
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json({ ...liveV2, transports: [transport], providers: [transport === "gemini_pcm" ? "gemini" : "local"] });
         if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
         if (url.endsWith("/api/speech/live/v2/sessions")) {
           starts.push((JSON.parse(String(init?.body)) as { targetRef: string }).targetRef);
-          return json({ ...started, sessionId: "v2-" + starts.length }, 201);
+          return json({ ...started, media, sessionId: "v2-" + starts.length }, 201);
         }
         if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "v1-1", mode: "thread_live", transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
         if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
@@ -275,29 +337,72 @@ describe("a running v2 call on a moving target (v2 host)", () => {
   }
   const kinds = (socket: FakeSocket) => socket.controls().map((control) => (control as unknown as { kind: string; scopeRevision: number }).kind);
 
-  it("restarts on the v1 wire when the person follows into a bot's chat, which the host never binds as a thread", async () => {
-    const unregister = registerLiveVoiceWorkspaceBridge({
-      getContextSource: (input) => ({
-        mode: input.mode,
-        activeThreadId: input.threadId,
-        activeBotId: null,
-        activeBotName: null,
-        client: { getSnapshot: () => ({ state: { cards: { "thr-1": { id: "thr-1", kind: "user" }, "bot-chat": { id: "bot-chat", kind: "bot", botId: "main" } }, threads: {}, bots: {} } }) } as never,
+  it.each([
+    ["an on-device call", "composable_pipeline", "local_stt"],
+    ["a Gemini call (Gemini has no v1 route)", "gemini_live", "gemini_pcm"],
+  ])("restarts %s on v2 under the bot's target when the person follows into a bot's chat", async (_case, preference, transport) => {
+    const { starts, socket } = await startMovableCall(preference as "composable_pipeline" | "gemini_live", transport);
+    expect(followLiveVoiceThread("bot-chat", "GOAT")).toBe(true);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    // Before the fix: select_scope "thread:bot-chat", which the host resolves only as a bot target and ends the call
+    // (revoked); and a Gemini restart on v1, which has no Gemini route. The kind changes, so the session restarts.
+    expect(kinds(socket)).not.toContain("select_scope");
+    expect(starts).toEqual(["thread:thr-1", "bot:main:thread:bot-chat"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, state: "listening", activeThreadId: "bot-chat", errorCause: null });
+  });
+
+  it("restarts instead of moving to a thread a peer machine holds, whose scope the host would not keep", async () => {
+    const { starts, socket } = await startMovableCall();
+    expect(followLiveVoiceThread("peer-thr", "On the studio")).toBe(true);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    expect(kinds(socket)).not.toContain("select_scope");
+    expect(starts).toEqual(["thread:thr-1", "thread:peer-thr"]);
+  });
+
+  it("activates nothing once the opt-in is withdrawn while the start answer is read", async () => {
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "byok_realtime" });
+    const setRemoteDescription = vi.fn(async () => {});
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        ontrack: unknown = null;
+        createDataChannel() {
+          return { readyState: "connecting", close: vi.fn(), send: vi.fn(), onopen: null, onmessage: null };
+        }
+        addTrack = vi.fn();
+        createOffer = vi.fn(async () => ({ type: "offer", sdp: "v=0\r\na=offer\r\n" }));
+        setLocalDescription = vi.fn(async () => {});
+        setRemoteDescription = setRemoteDescription;
+        close = vi.fn();
+      },
+    );
+    const track = { stop: vi.fn(), enabled: true };
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track], getTracks: () => [track] })) } });
+    const openaiStarted = { ...started, acceptedFeatures: { ...started.acceptedFeatures }, media: { kind: "openai_webrtc", answer: "v=0\r\na=answer\r\n" } };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/api/speech/live/v2/capabilities")) return json({ ...liveV2, transports: ["openai_webrtc"], providers: ["openai"] });
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("byok_realtime"));
+        if (url.endsWith("/api/speech/live/v2/sessions")) {
+          const answer = json(openaiStarted, 201);
+          // The person withdraws the opt-in while the host's answer is still being read.
+          return Object.assign(answer, { json: async () => (localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY), openaiStarted) });
+        }
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
       }),
-      dispatchConfirmedMessage: vi.fn(async () => ({ ok: true as const })),
-    });
+    );
     try {
-      const { starts, socket } = await startMovableCall();
-      const v1Starts = () => (fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([url]) => String(url).endsWith("/api/speech/live/sessions")).length;
-      expect(followLiveVoiceThread("bot-chat", "GOAT")).toBe(true);
+      await startLiveVoiceSession({ scopeKey: "thr-1", mode: "thread_live", threadId: "thr-1" });
       for (let i = 0; i < 6; i += 1) await flushPromises();
-      // Before the fix the call sent select_scope "thread:bot-chat", which the host answers by ending it (revoked).
-      expect(kinds(socket)).not.toContain("select_scope");
-      expect(starts).toEqual(["thread:thr-1"]);
-      expect(v1Starts()).toBe(1);
-      expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 1, activeThreadId: "bot-chat" });
+      expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "transport_unavailable" });
+      expect(setRemoteDescription).not.toHaveBeenCalled();
+      // The host's session is let go through its socket (attached and closed at once), never used.
+      expect(FakeSocket.instances.every((socket) => socket.sent.length === 0 && socket.readyState === 3)).toBe(true);
     } finally {
-      unregister();
+      delete (navigator as { mediaDevices?: unknown }).mediaDevices;
     }
   });
 

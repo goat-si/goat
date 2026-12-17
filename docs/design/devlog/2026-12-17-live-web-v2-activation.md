@@ -28,8 +28,11 @@ on for web. Every change is in `apps/web/src/voice/`; no crate, mobile or shared
 - Canonical targets. `liveV2TargetRef` emits `thread:<id>`, `bot:<id>` for the bot's default chat and
   `bot:<id>:thread:<id>` for a chat tab, as `crates/goat2-host-mcp-dispatch/src/live_actions/scope.rs` resolves them.
   A machine-scoped chat id cannot be named on this host's wire and stays on v1 (before, a remote bot's call named
-  the local `bot:<id>`). Thread Live names `thread:<id>` only for a user or worker thread; a follow into a bot's chat
-  restarts the call (on v1) instead of a `select_scope` the host answers by ending the call (`revoked`).
+  the local `bot:<id>`). Thread Live names a user or worker thread `thread:<id>` and a bot's chat by its bot
+  (`bot:<id>[:thread:<id>]`), as the host resolves them.
+- Move or restart. The host keeps a session through `select_scope` only when the new scope grants the same features
+  (`v2.rs` `complete`, otherwise `revoked`): a follow moves the session only between two known local user or worker
+  threads (`liveV2MoveTarget`); into a bot's chat, a peer's thread or an unknown thread the call restarts, on v2.
 - Bot Live proposals. On v2 the host takes a proposal only for the bound target (`v2.rs` `Request::check`): the
   bot's own chat in Bot Live. `liveV2ProposalTarget` maps a `delegate_to_thread` for that chat to the bound target
   and answers anything else, and every write on a session whose `acceptedFeatures.workScopes` lacks the scope
@@ -83,6 +86,20 @@ All fixed, each with a test that fails on 177e989828:
 - P2: the Codex opt-in was read only when the wire was chosen; it is read at every step, and an idle call ends
   within 2 s of the kill switch.
 - P2: requests over the host's limits were acknowledged as waiting for approval; they are refused at once.
+
+## Review of b9290168bc
+
+Second round, same reviewer and settings: FAIL, 1 P1, 2 P2, 1 P3. Fixed, with tests that fail on b9290168bc:
+
+- P1: a follow into a bot's chat restarted a Gemini call on v1, which has no Gemini route. A bot's chat is now named
+  by its bot target and the call restarts on v2. The same check found that a move across scope kinds or hosts is
+  revoked by the host, so such follows restart instead of moving.
+- P2: the opt-in was not read again after the start answer, the SDP answer or the socket ticket; it is, before the
+  peer gets the answer and before the socket.
+- P2: a host whose only v2 routes are held showed Live controls and the composer action; availability counts only
+  routes this browser may use (`liveV2Usable`).
+- P3: a 65-event move (one event over the channel's hold) is tested end to end, with each event settled exactly once
+  on acknowledgement and on teardown.
 
 History (#6170) on the same host: a v2 start for the thread seeded three items, each wrapped in
 `UNTRUSTED_WORKSPACE_CONTEXT`: `Active thread: Release checklist`, the user turn, the assistant turn.

@@ -23,6 +23,7 @@ import {
 import {
   getLiveVoiceCapabilitiesSnapshot,
   liveV2DescriptorOf,
+  liveV2Usable,
   refreshLiveVoiceCapabilities,
   resetLiveVoiceCapabilitiesForTest,
   useLiveVoiceCapabilities,
@@ -325,8 +326,7 @@ export function VoiceSettingsMain({ embedded = false }: { readonly embedded?: bo
   const geminiLiveOffered = pickLiveV2Transport("gemini_live", liveV2) === "gemini_pcm";
   const hasLiveTransportAvailable =
     liveCaps !== null &&
-    (liveCaps.transports.some((entry) => entry.available) ||
-      (liveV2 !== null && liveV2.unavailableReason === undefined && liveV2.transports.length > 0));
+    (liveCaps.transports.some((entry) => entry.available) || liveV2Usable(liveV2));
   const canCopyDictation = canCopyDictationHiddenFromHistory();
   const availableVoices =
     liveCaps?.transports.find((entry) => entry.voices.length > 0)?.voices ?? LIVE_VOICE_CHOICES;

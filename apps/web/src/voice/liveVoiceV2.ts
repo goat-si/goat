@@ -760,19 +760,23 @@ export async function openLiveV2Session(deps: LiveV2SessionDeps): Promise<LiveV2
   // Once its socket is attached a session ends when that socket closes. Before that it has to be released.
   let attached = false;
   try {
+    // The switch is read again after every wait, before the answer can activate the peer and before the socket.
+    if (!allowed()) throw switchedOff();
     if (started.media.kind === "codex_webrtc" || started.media.kind === "openai_webrtc") {
       await deps.applyAnswer(started.media.answer);
     }
     const authQuery = deps.isCurrent() ? await deps.wsAuthQuery() : null;
     if (!deps.isCurrent()) return null;
+    if (!allowed()) throw switchedOff();
     if (!authQuery) throw new LiveVoiceStartError("not_allowed", "Live voice could not authenticate its event socket.");
     deps.onStarted(started);
     // Connected means the event socket is open: a socket that never opens is a failed attempt.
     const socket = await openLiveVoiceSocket(deps.base, liveV2SocketPath(started.sessionId), authQuery);
     attached = true;
-    if (!deps.isCurrent()) {
+    if (!deps.isCurrent() || !allowed()) {
       socket.close();
-      return null;
+      if (!deps.isCurrent()) return null;
+      throw switchedOff();
     }
     // With the switch off nothing travels on this wire in either direction, and the call is ended.
     const live = () => {

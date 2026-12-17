@@ -100,7 +100,7 @@ import {
   type LiveV2Effect,
 } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
-import { createLiveV2ScopeSwitchWatch, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
+import { createLiveV2ScopeSwitchWatch, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
   // Endpoint changed: tear down any active/connecting Live Voice call immediately.
@@ -174,9 +174,9 @@ export function followLiveVoiceThread(threadId: string, label: string | null): b
   if (snap.activeThreadId === threadId) return false;
   approvals.declineAll();
   bindingSerial += 1;
-  const targetRef = liveV2TargetOf({ scopeKey: threadId, mode: "thread_live", threadId });
-  // The screen never names a target the host is not bound to: a connecting session, a target v2 cannot name and Gemini
-  // (ended by the host on a move) restart. On v2 the channel holds every control until the host acknowledges the move.
+  const targetRef = activeV2 ? liveV2MoveTarget(activeV2, threadId) : null;
+  // The screen never names a target the host is not bound to: a connecting session, a move the host would not keep
+  // (liveV2MoveTarget) and Gemini (ended on a move) restart. On v2 the channel holds controls until the host acknowledges.
   const movable = snap.state !== "connecting" && snap.v2Transport !== "gemini_pcm";
   const told = movable && (snap.protocol === 1 || (activeV2 !== null && targetRef !== null && activeV2.selectScope(targetRef)));
   if (!told) {

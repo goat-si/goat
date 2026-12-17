@@ -7,7 +7,7 @@ import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { LiveVoiceStartError } from "./liveVoiceRecovery.ts";
 import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
-import { parseLiveV2Capabilities } from "./liveVoiceV2.ts";
+import { isLiveV2TransportAllowed, parseLiveV2Capabilities } from "./liveVoiceV2.ts";
 
 export type LiveVoiceCapabilitiesStoreState =
   | { readonly phase: "idle" }
@@ -60,8 +60,9 @@ function isLiveCapabilitiesPayload(value: unknown): value is LiveVoiceCapabiliti
   );
 }
 
-function liveV2Usable(descriptor: LiveV2Capabilities | null): boolean {
-  return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.length > 0;
+/** The descriptor offers a route this browser may use on v2 (the Codex and OpenAI routes only when opted in). */
+export function liveV2Usable(descriptor: LiveV2Capabilities | null): boolean {
+  return descriptor !== null && descriptor.unavailableReason === undefined && descriptor.transports.some(isLiveV2TransportAllowed);
 }
 
 export function getLiveVoiceCapabilitiesSnapshot(): LiveVoiceCapabilitiesStoreState {
