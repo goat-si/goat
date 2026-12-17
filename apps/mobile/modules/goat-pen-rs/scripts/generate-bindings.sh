@@ -97,6 +97,20 @@ if [ "$board_exports" -eq 0 ]; then
 fi
 echo "check: staticlib exports $board_exports board projector methods"
 
+batcher_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_framebatcherhandle_' || true)"
+if [ "$batcher_exports" -eq 0 ]; then
+  echo "the staticlib exports no FrameBatcherHandle methods" >&2
+  exit 1
+fi
+echo "check: staticlib exports $batcher_exports frame batcher methods"
+
+fleet_exports="$(nm -g "target/debug/libgoat2_client_ffi.a" 2>/dev/null | grep -c 'uniffi_goat2_client_ffi_fn_method_fleetprojectorhandle_' || true)"
+if [ "$fleet_exports" -eq 0 ]; then
+  echo "the staticlib exports no FleetProjectorHandle methods" >&2
+  exit 1
+fi
+echo "check: staticlib exports $fleet_exports fleet projector methods"
+
 if [ "$(uname -s)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
   echo "NOT RUN: Swift smoke test (needs macOS with swiftc)"
   exit 0
@@ -111,8 +125,10 @@ swiftc -swift-version 6 -parse-as-library \
   "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift" \
   "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift" \
   "$module_dir/ios/GoatFeedReducerBridge.swift" "$module_dir/ios/GoatBoardBridge.swift" \
+  "$module_dir/ios/GoatPenFramePipeline.swift" \
   "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift" \
   "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift" "$module_dir/ios/tests/BoardSmoke.swift" \
+  "$module_dir/ios/tests/Wave2Smoke.swift" \
   -o "$scratch/smoke"
 DYLD_LIBRARY_PATH="$repo_root/target/debug" "$scratch/smoke"
 echo "check: Swift 6 smoke test passed"

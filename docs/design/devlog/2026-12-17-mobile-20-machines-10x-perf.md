@@ -68,3 +68,33 @@ Connecting 20–30+ machines (including headless remote Cloud Compute VMs over r
 - Verified fresh on final local head: `cargo test --locked -p goat2-client-core -p goat2-mobile-transport`, `cargo test --locked -p goat2-client-ffi --test raw_ingress --test pen_transport_ffi`, `(cd pen && go test ./mobile/...)`, `@goat2/client` (`src/fleet.test.ts`), `@goat2/client-runtime` targeted suite, `apps/mobile` targeted + `mobile-20-machines-bench.test.ts` + `fleet-perf.test.tsx` + `mobileNotificationDismissRuntime.test.ts` + `hermesRuntimeSafety.test.ts` + `reactCompilerCoverage.test.ts` (2,118/2,118), `typecheck` across `@goat2/client`, `@goat2/client-runtime`, `@goat/mobile`, `oxlint` (0 warnings / 0 errors), `pnpm check:ratchets`, `scripts/check-discipline.ts`.
 - Independent review: Dual independent review passed with **0 P0 / 0 P1** across both reviewers (`8d6092e85d5` and `a01ce8bc2b3` after fixing all Round 1/2 P1s and P2s: synchronous `authoritativeDirty` invalidation across reconciliation/WS/silent-push sweeps, `statusAtom` tuple memoization, durable v1 32-node rollback cap with 256-node RAM cap, `defaultHotShellKvStore.flushBatchSync` forwarding + byte/epoch/monotonic-version L0 cache fencing, `LiveActivity` `lastSubmittedUrgentKey` consistency, presence `A->B->A` / reconnect resync, and `fitsLegacy` over-cap latch clear).
 - `NOT RUN:` physical iOS/Android device energy/MetricKit profiling, Android cross-compile (`OnceLock` `rustls::ClientConfig` path), iOS/Android Release Hermes simulator boot/screenshot (local commit only; not pushed or opened as a PR; required before any `apps/mobile` PR opens), full 1,100-file mobile test suite, and Wave 2 UniFFI/native bridge activation (sequenced with Go→Rust Phase 1 consolidation).
+
+---
+
+## Wave 2: Sync UniFFI Batching, Fleet Filtering & Native Pipeline Wiring (`goat2_mobile_perf_wave2`)
+
+- **Stacked Base:** Wave 1 Draft PR `#6232` (`c27f8077976` on `origin/goat2` `55386c18590`).
+- **Conflict Isolation:** Zero edits to `pen_transport_ffi.rs`, `pen_direct_hints_ffi.rs`, or `GoatPenTransportBridge.ensureManager()` to stay cleanly composable with concurrent Go→Rust Phase 1 (`#6227`).
+
+### Wave 2 Changes
+- **Rust Core (`crates/goat2-client-core`):**
+  - Added zero-allocation `extract_frame_type`, idle-first 0 ms fast path (`CoalescedFrameBatcher::with_idle_fast_path`), `push_raw` (unknown/malformed JSON fail-safe as barriers), `next_deadline_ms`, `finish_socket`, and `flush_all` (`batcher.rs`).
+  - Added `metadata_hash` canonical digest support, `FleetProjectorStats`, `apply_delta_frame`, `machine_count`, and `reset` (`fleet_projector.rs`).
+- **Sync UniFFI 0.33 (`crates/goat2-client-ffi`):**
+  - Added `batcher_ffi.rs` (`FrameBatcherHandle`, `default_frame_batcher_config`, `FfiFrameBatch`, `FfiBatcherConfig`, `FfiBatcherStats` — 8 methods / 32 exported staticlib symbols, strictly synchronous).
+  - Added `fleet_ffi.rs` (`FleetProjectorHandle`, `FfiFleetApplyOutcome`, `FfiFleetProjectorStats` — 3 methods / 12 exported staticlib symbols, strictly synchronous, canonical non-mutating FNV-1a digest over all fields except `lastSeenAt`/`readings`, bounded at `MAX_TRACKED_FLEET_MACHINES = 1024`, resetting local state on oversized/malformed bypass so later restores are never suppressed).
+  - Added `tests/wave2_perf_ffi.rs` (13 FFI tests covering 1,000-frame burst batching, barrier FIFO, oversized/malformed bypass reset, escaped `"type"`, and 1,024-machine fail-open bound).
+- **Native iOS & Android (`apps/mobile/modules/goat-pen-rs`):**
+  - Added `GoatPenFramePipeline.swift` / `.kt` (per-`(socketId, generation)` `FleetProjectorHandle` + Rust `FrameBatcherHandle` + single coalesced deadline timer with Kotlin token fencing + iOS `NativeSuspension` background flush that never re-arms timers while backgrounded and stays quiescent).
+  - Wired `GoatPenTransportBridge.swift` / `.kt` to emit batched `"onPenSocketMessages"` events, flush buffered text via `flushSocket` before `"onPenSocketBinary"` and via `finishSocket` strictly before `"onPenSocketClose"`, shut down `PenTransportManager` BEFORE `pipeline.destroy()` so terminal close callbacks run safely, and report batcher/fleet counters inside existing `penTransportStats` (zero unwired Expo methods).
+  - Extended `scripts/generate-bindings.sh --check` with staticlib export assertions and Swift 6 `ios/tests/Wave2Smoke.swift` executed against compiled `libgoat2_client_ffi.dylib`.
+- **Mobile TypeScript (`apps/mobile/src/connection/`):**
+  - Wired `"onPenSocketMessages"` batch delivery in `penTransportBridge.ts` (preserving backwards-compatible `"onPenSocketMessage"`, generation fencing, FIFO order, and mid-batch early-buffer overflow handling) + 8/8 tests in `penTransportBridge.test.ts`.
+
+### Wave 2 Verified Measurements (Synthetic Stress Proofs on Compiled Rust + Swift 6 Smoke + TS Bridge)
+- **Synthetic 1,000-frame same-window burst (native→JS bridge crossings):** 1,000 `onPenSocketMessage` events → **16–17 `onPenSocketMessages` batches** (**58×–62.5× fewer bridge events**, with **0 ms** idle fast-path latency on single frames spaced ≥ 8 ms apart).
+- **Synthetic 25-machine redundant `fleet_delta` chatter (50 `lastSeenAt`-only deltas; defense-in-depth for older hosts/replays — current `goat2-host-ws` `summary_eq_for_delta` already omits `lastSeenAt`):** 50 deliveries → **0** (**50/50 suppressed in Rust before crossing bridge**).
+- **Synthetic 25-machine partial `fleet_delta` (2 dirty / 23 unchanged):** 25 entries → **2 entries** in `filtered_json` (**12.5× smaller JSON payload**).
+- **Background suspension quiesce (`NativeSuspension`):** `didEnterBackground` drains pending batches, cancels the deadline timer, refuses timer re-arming while backgrounded, and reports `isQuiescent == true` (no file handles or locks).
+- **Verification:** `cargo test --locked -p goat2-client-core` (112/0), `cargo test --locked -p goat2-client-ffi --test wave2_perf_ffi --test raw_ingress --test pen_transport_ffi` (44/0), `generate-bindings.sh --check` (deterministic bindings, 3× Apple dep checks, staticlib exports 32 batcher + 12 fleet symbols, Swift 6 `Wave2Smoke.swift` PASS, zero `async`/`suspend fun`), mobile `typecheck`, `penTransportBridge.test.ts` (8/8), `mobile-20-machines-bench.test.ts`, `fleet-perf.test.tsx`, `hermesRuntimeSafety.test.ts`, `oxlint` (0/0), `pnpm check:ratchets`, `check-discipline.ts` (0 findings).
+- **`NOT RUN:`** Kotlin/Gradle Android compile (no `kotlinc`/Android SDK in this local pass — Kotlin verified against generated `goat_client_core.kt`, must compile on CI `ci:mobile` before Ready), Xcode iOS app build / Release Hermes simulator screenshot (handled by dedicated Sim QA queue), physical device energy profiling.

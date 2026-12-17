@@ -50,6 +50,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
   private let ingress: NativeFrameIngress
   private let emit: EventHandler
   private let config: PenTransportConfig
+  private let pipeline: GoatPenFramePipeline
   private var manager: PenTransportManager?
   private var destroyed = false
 
@@ -61,6 +62,13 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     self.config = config
     self.ingress = ingress
     self.emit = emit
+    self.pipeline = GoatPenFramePipeline(emitBatch: { socketId, generation, frames in
+      emit("onPenSocketMessages", [
+        "socketId": socketId,
+        "generation": Double(generation),
+        "frames": frames,
+      ])
+    })
   }
 
   private func ensureManager() throws -> PenTransportManager {
@@ -153,6 +161,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
 
   public func stats() -> [String: Any]? {
     guard let stats = existingManager()?.stats() else { return nil }
+    let batcher = pipeline.stats()
     return [
       "activeSockets": Double(stats.activeSockets),
       "pendingOpens": Double(stats.pendingOpens),
@@ -167,10 +176,14 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       "hintStoreUnowned": !stats.directHintCache,
       "runtimeStarted": stats.runtimeStarted,
       "shutdown": stats.shutdown,
+      "batcherFramesIn": batcher["framesIn"] ?? 0,
+      "batcherBatchesOut": batcher["batchesOut"] ?? 0,
+      "fleetFramesSuppressed": batcher["fleetFramesSuppressed"] ?? 0,
     ]
   }
 
-  /// Releases the manager outside `lock` so terminal `onClose` callbacks never deadlock.
+  /// Releases the manager outside `lock` so terminal `onClose` callbacks finish against the live
+  /// pipeline before `pipeline.destroy()` tears down timers and handles.
   public func destroy() {
     lock.lock()
     destroyed = true
@@ -178,6 +191,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     manager = nil
     lock.unlock()
     mgr?.shutdown()
+    pipeline.destroy()
   }
 
   // MARK: Listener dispatch (called from Rust `"goat-pen-rs"` runtime with zero Rust locks held)
@@ -201,15 +215,12 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       }
     }
     if decision.deliverToJS {
-      emit("onPenSocketMessage", [
-        "socketId": socketId,
-        "generation": Double(generation),
-        "data": text,
-      ])
+      pipeline.enqueueText(socketId: socketId, generation: generation, text: text)
     }
   }
 
   private func handleBinaryFrame(socketId: String, generation: UInt64, data: Data) {
+    pipeline.flushSocket(socketId: socketId, generation: generation)
     emit("onPenSocketBinary", [
       "socketId": socketId,
       "generation": Double(generation),
@@ -232,7 +243,9 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     if let error = event.error {
       body["error"] = error
     }
-    emit("onPenSocketClose", body)
+    pipeline.finishSocket(socketId: event.socketId, generation: event.generation) {
+      emit("onPenSocketClose", body)
+    }
   }
 
   private static func pathString(_ path: PenPathKind) -> String {

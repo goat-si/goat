@@ -35,6 +35,12 @@ export interface RustPenMessageEvent {
   readonly data: string;
 }
 
+export interface RustPenMessagesEvent {
+  readonly socketId: string;
+  readonly generation: number;
+  readonly frames: readonly string[];
+}
+
 export interface RustPenBinaryEvent {
   readonly socketId: string;
   readonly generation: number;
@@ -91,6 +97,7 @@ export interface RustPenNativeModule {
     eventName:
       | "onPenSocketOpen"
       | "onPenSocketMessage"
+      | "onPenSocketMessages"
       | "onPenSocketBinary"
       | "onPenSocketClose"
       | "onTransportActivity",
@@ -377,15 +384,13 @@ export function createRustPenAdapter(
     resolve?.(slot.socketId);
   });
 
-  const subMessage = native.addListener("onPenSocketMessage", (raw) => {
-    const ev = raw as RustPenMessageEvent;
-    const slot = slotsBySocketId.get(ev.socketId);
-    if (slot === undefined || slot.closed || !slot.opened || slot.generation !== ev.generation) return;
+  function deliverTextFrame(slot: SocketSlot, data: string): boolean {
+    if (slot.closed || !slot.opened) return false;
     if (slot.messageListener !== undefined) {
-      slot.messageListener({ socketId: slot.socketId, text: ev.data });
-      return;
+      slot.messageListener({ socketId: slot.socketId, text: data });
+      return !slot.closed;
     }
-    const bytes = utf8BytesApprox(ev.data);
+    const bytes = utf8BytesApprox(data);
     if (slot.earlyBytes + bytes > MAX_EARLY_BUFFER_BYTES) {
       try {
         native.penCloseSocket(slot.socketId, 1008, "early buffer overflow");
@@ -398,10 +403,35 @@ export function createRustPenAdapter(
         clean: false,
         error: "early buffer overflow",
       });
-      return;
+      return false;
     }
     slot.earlyBytes += bytes;
-    slot.earlyMessages.push(ev.data);
+    slot.earlyMessages.push(data);
+    return true;
+  }
+
+  const subMessage = native.addListener("onPenSocketMessage", (raw) => {
+    const ev = raw as RustPenMessageEvent;
+    const slot = slotsBySocketId.get(ev.socketId);
+    if (slot === undefined || slot.closed || !slot.opened || slot.generation !== ev.generation) return;
+    deliverTextFrame(slot, ev.data);
+  });
+
+  const subMessages = native.addListener("onPenSocketMessages", (raw) => {
+    const ev = raw as RustPenMessagesEvent;
+    const slot = slotsBySocketId.get(ev.socketId);
+    if (
+      slot === undefined ||
+      slot.closed ||
+      !slot.opened ||
+      slot.generation !== ev.generation ||
+      !Array.isArray(ev.frames)
+    ) {
+      return;
+    }
+    for (const frame of ev.frames) {
+      if (!deliverTextFrame(slot, frame)) break;
+    }
   });
 
   const subClose = native.addListener("onPenSocketClose", (raw) => {
@@ -634,6 +664,7 @@ export function createRustPenAdapter(
     disposeForTests() {
       subOpen.remove();
       subMessage.remove();
+      subMessages.remove();
       subClose.remove();
       subActivity.remove();
       for (const slot of slotsBySocketId.values()) {

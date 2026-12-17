@@ -152,6 +152,7 @@ struct SmokeMain {
     try boardSmoke()
     try feedReducerConformance()
     compiledRelays()
+    try wave2BatcherAndFleetSmoke()
     print("smoke: ok")
   }
 

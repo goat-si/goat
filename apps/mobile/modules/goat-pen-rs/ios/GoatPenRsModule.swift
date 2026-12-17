@@ -118,6 +118,7 @@ public final class GoatPenRsModule: Module {
       "onCoreError",
       "onPenSocketOpen",
       "onPenSocketMessage",
+      "onPenSocketMessages",
       "onPenSocketBinary",
       "onPenSocketClose"
     )
