@@ -1004,9 +1004,10 @@ async fn dial_session_inner(
             })
             .collect()
     };
-    let primary = effective_relays.first().cloned();
     let relay_urls: Vec<String> = ws_for(&effective_relays);
     let fallback_urls: Vec<String> = ws_for(&effective_fallbacks);
+    // The primary is the first relay the race can dial (a relay whose URL does not build is dropped from it).
+    let primary = relay_urls.first().and_then(|u| relay_of.get(u).cloned());
 
     let candidates = plan_candidates(&direct_urls, &relay_urls, &fallback_urls);
     if candidates.is_empty() {

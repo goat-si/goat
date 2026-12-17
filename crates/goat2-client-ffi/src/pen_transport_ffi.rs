@@ -385,6 +385,9 @@ struct SocketSlot {
     relay: Mutex<Option<String>>,
     /// Set once a failback move took this socket (its terminal close is 4000); retained notify.
     redial: Notify,
+    /// The socket's terminal cause once something claimed it ahead of its close (a failback move). First wins:
+    /// every finish path reports it (finish_socket_once), whichever path finishes the socket.
+    terminal: Mutex<Option<(u16, String)>>,
 }
 
 struct ManagerState {
@@ -665,6 +668,7 @@ impl PenTransportManager {
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
                 relay: Mutex::new(None),
                 redial: Notify::new(),
+                terminal: Mutex::new(None),
             });
 
             {
@@ -1203,6 +1207,17 @@ fn finish_socket_once(
     if slot.closed.swap(true, Ordering::AcqRel) {
         return;
     }
+    // A cause claimed before this finish (under the same lock the claim checked closed with) wins over the
+    // caller's: a cancel, an app close, a shutdown or the reader racing a failback move still report 4000.
+    let claimed = slot
+        .terminal
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let (code, reason, clean, refusal_reason, error) = match claimed {
+        Some((code, reason)) => (code, reason, false, None, None),
+        None => (code, reason, clean, refusal_reason, error),
+    };
     slot.canceled_flag.store(true, Ordering::Release);
     slot.cancel.notify_waiters();
     slot.outbound.close_now();
@@ -1752,18 +1767,25 @@ fn redial_on_move(slot: &Arc<SocketSlot>) -> MoveFn {
         let Some(slot) = weak.upgrade() else {
             return false;
         };
-        if slot.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        if slot
-            .outbound
-            .try_push(OutboundWsFrame::Close {
-                code: REDIAL_CLOSE_CODE,
-                reason: REDIAL_REASON.into(),
-            })
-            .is_err()
         {
-            return false;
+            // Claim under the terminal lock: a finish that already swapped closed wins (no move); a finish that
+            // swaps it after this check reads the claim and reports 4000. A Close already queued (an app close)
+            // makes the push fail, so an earlier close wins too.
+            let mut terminal = slot.terminal.lock().unwrap_or_else(|e| e.into_inner());
+            if terminal.is_some() || slot.closed.load(Ordering::Acquire) {
+                return false;
+            }
+            if slot
+                .outbound
+                .try_push(OutboundWsFrame::Close {
+                    code: REDIAL_CLOSE_CODE,
+                    reason: REDIAL_REASON.into(),
+                })
+                .is_err()
+            {
+                return false;
+            }
+            *terminal = Some((REDIAL_CLOSE_CODE, REDIAL_REASON.into()));
         }
         slot.redial.notify_one();
         true
@@ -1823,5 +1845,115 @@ mod tests {
         ));
         manager.shutdown();
         assert!(manager.stats().shutdown);
+    }
+
+    /// Records the close events of one slot.
+    struct Closes(Mutex<Vec<(u16, String)>>);
+
+    impl PenSocketListener for Closes {
+        fn on_open(&self, _: String, _: u64, _: PenPathKind) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_text_frame(&self, _: String, _: u64, _: String) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_binary_frame(&self, _: String, _: u64, _: Vec<u8>) -> Result<(), PenListenerError> {
+            Ok(())
+        }
+        fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError> {
+            self.0.lock().unwrap().push((event.code, event.reason));
+            Ok(())
+        }
+    }
+
+    fn active_slot(inner: &Arc<ManagerInner>, id: &str) -> (Arc<SocketSlot>, Arc<Closes>) {
+        let closes = Arc::new(Closes(Mutex::new(Vec::new())));
+        let slot = Arc::new(SocketSlot {
+            socket_id: id.into(),
+            generation: 1,
+            is_speech: false,
+            listener: Arc::clone(&closes) as Arc<dyn PenSocketListener>,
+            phase: Mutex::new(SlotPhase::Active),
+            path_kind: Mutex::new(PenPathKind::Relay),
+            callback_gate: Mutex::new(CallbackOrderGate::default()),
+            closed: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            canceled_flag: Arc::new(AtomicBool::new(false)),
+            outbound: Arc::new(BoundedOutboundQueue::new()),
+            negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            relay: Mutex::new(None),
+            redial: Notify::new(),
+            terminal: Mutex::new(None),
+        });
+        let mut st = inner.state.lock().unwrap();
+        st.slots.insert(id.into(), Arc::clone(&slot));
+        st.active_sockets += 1;
+        (slot, closes)
+    }
+
+    fn inner() -> Arc<ManagerInner> {
+        Arc::new(ManagerInner::build(
+            PenTransportConfig::default(),
+            None,
+            None,
+        ))
+    }
+
+    #[test]
+    fn a_failback_move_wins_over_every_later_finish() {
+        let inner = inner();
+        for (code, reason) in [
+            (1000u16, "app close"),
+            (1001, "transport shutdown"),
+            (1006, "reader saw EOF"),
+        ] {
+            let (slot, closes) = active_slot(&inner, "m");
+            assert!(redial_on_move(&slot)(), "the move takes a live socket");
+            finish_socket_once(&inner, &slot, code, reason.into(), true, None, None);
+            assert_eq!(
+                *closes.0.lock().unwrap(),
+                vec![(REDIAL_CLOSE_CODE, REDIAL_REASON.to_owned())],
+                "a {reason} after the move reports the move"
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_end_or_close_wins_over_a_failback_move() {
+        let inner = inner();
+        // The socket already finished.
+        let (slot, closes) = active_slot(&inner, "a");
+        finish_socket_once(&inner, &slot, 1000, "app close".into(), true, None, None);
+        assert!(
+            !redial_on_move(&slot)(),
+            "a finished socket refuses the move"
+        );
+        assert_eq!(
+            *closes.0.lock().unwrap(),
+            vec![(1000, "app close".to_owned())]
+        );
+        // The app's close is queued, the writer has not sent it yet.
+        let (slot, closes) = active_slot(&inner, "b");
+        slot.outbound
+            .try_push(OutboundWsFrame::Close {
+                code: 1000,
+                reason: "bye".into(),
+            })
+            .unwrap();
+        assert!(
+            !redial_on_move(&slot)(),
+            "a closing socket refuses the move"
+        );
+        finish_socket_once(&inner, &slot, 1000, "bye".into(), true, None, None);
+        assert_eq!(*closes.0.lock().unwrap(), vec![(1000, "bye".to_owned())]);
+        // A socket id reused by a new socket is never touched by the old socket's move.
+        let (old, _) = active_slot(&inner, "c");
+        let mv = redial_on_move(&old);
+        finish_socket_once(&inner, &old, 1000, String::new(), true, None, None);
+        drop(old);
+        let (fresh, fresh_closes) = active_slot(&inner, "c");
+        assert!(!mv(), "the old socket's move found no socket");
+        assert!(fresh.terminal.lock().unwrap().is_none());
+        assert!(fresh_closes.0.lock().unwrap().is_empty());
     }
 }

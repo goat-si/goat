@@ -89,6 +89,8 @@ fn a_reply_must_be_queued_with_an_id_and_the_same_code() {
 enum Answer {
     RightCode,
     WrongCode,
+    /// Reads the request and never replies (the socket stays open).
+    Silent,
 }
 
 /// A node speaking just enough of a kind 0x04 session: one raw request record in, one raw reply out.
@@ -132,9 +134,24 @@ async fn account_node(
             .recv
             .decrypt_record(&next(ws.next().await))
             .expect("request");
+        if matches!(answer, Answer::Silent) {
+            tokio::spawn(async move {
+                while let Some(Ok(m)) = ws.next().await {
+                    if matches!(m, Message::Close(_)) {
+                        break;
+                    }
+                }
+            });
+            return serde_json::from_slice(&request).expect("request json");
+        }
         let code = match answer {
-            Answer::RightCode => pair_code(&pair_sas(&session.handshake_hash)),
-            Answer::WrongCode => "000000".to_owned(),
+            Answer::RightCode | Answer::Silent => pair_code(&pair_sas(&session.handshake_hash)),
+            // The right code with its last digit changed: never equal to it.
+            Answer::WrongCode => {
+                let mut code = pair_code(&pair_sas(&session.handshake_hash)).into_bytes();
+                code[5] = if code[5] == b'9' { b'0' } else { code[5] + 1 };
+                String::from_utf8(code).unwrap()
+            }
         };
         let reply = format!(r#"{{"t":"queued","id":"req-1","code":"{code}","machineName":"Mac"}}"#);
         let ct = session.send.encrypt_record(reply.as_bytes()).unwrap();
@@ -223,4 +240,49 @@ async fn a_code_that_does_not_match_the_session_is_refused() {
         "{res:?}"
     );
     task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_ends_an_admission_waiting_for_its_reply() {
+    let (relay, node, task) = account_node(Answer::Silent).await;
+    let phone = PenIdentity::generate().unwrap();
+    let cancel = Notify::new();
+    let flag = AtomicBool::new(false);
+    // A zero timeout means the default bound, never "time out now".
+    let opts = PenDialOptions {
+        timeout: Duration::ZERO,
+        ..opts_for(relay, &node)
+    };
+    let winners = RelayWinnerCache::new();
+    let hints = CachedHints::default();
+    let req = request();
+    let admit = account_phone_admit(&opts, &phone, &winners, &hints, &cancel, &flag, &req);
+    tokio::pin!(admit);
+    let sent = tokio::select! {
+        r = &mut admit => panic!("ended before the reply: {r:?}"),
+        sent = task => sent.expect("node task"),
+    };
+    assert_eq!(sent["t"], "phone-admit");
+    cancel.notify_waiters();
+    let res = tokio::time::timeout(Duration::from_secs(5), admit)
+        .await
+        .expect("cancel is prompt");
+    assert!(matches!(res, Err(AccountAdmitError::Canceled)), "{res:?}");
+}
+
+#[tokio::test]
+async fn a_canceled_flag_refuses_before_any_dial() {
+    let phone = PenIdentity::generate().unwrap();
+    let node = PenIdentity::generate().unwrap();
+    let res = account_phone_admit(
+        &opts_for("http://127.0.0.1:9".into(), &node),
+        &phone,
+        &RelayWinnerCache::new(),
+        &CachedHints::default(),
+        &Notify::new(),
+        &AtomicBool::new(true),
+        &request(),
+    )
+    .await;
+    assert!(matches!(res, Err(AccountAdmitError::Canceled)), "{res:?}");
 }

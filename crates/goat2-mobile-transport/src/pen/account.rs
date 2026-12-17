@@ -80,6 +80,8 @@ pub enum AccountAdmitError {
     SasMismatch,
     #[error("account admit: timed out")]
     Timeout,
+    #[error("account admit: canceled")]
+    Canceled,
 }
 
 /// The device label Go sends: trimmed, at most 64 bytes (cut on a character boundary, where Go cuts bytes and
@@ -195,9 +197,14 @@ pub async fn account_phone_admit(
     let session = PenSession::Account {
         device_label: label,
     };
+    // The dial gets the same bound as the whole admission (a zero timeout would end it at once).
+    let dial_opts = PenDialOptions {
+        timeout,
+        ..opts.clone()
+    };
     let run = async {
         let mut dialed = dial_session(
-            opts,
+            &dial_opts,
             &session,
             identity,
             winners,
@@ -206,7 +213,10 @@ pub async fn account_phone_admit(
             canceled_flag,
         )
         .await
-        .map_err(AccountAdmitError::Dial)?;
+        .map_err(|e| match e {
+            PenClientError::Canceled => AccountAdmitError::Canceled,
+            e => AccountAdmitError::Dial(e),
+        })?;
         let local_code = Zeroizing::new(dialed.pair_code());
         let exchange = async {
             let ct = dialed
@@ -237,9 +247,18 @@ pub async fn account_phone_admit(
         dialed.link.close(close_code::NORMAL).await;
         exchange
     };
-    tokio::time::timeout(timeout, run)
-        .await
-        .map_err(|_| AccountAdmitError::Timeout)?
+    // A cancel ends the admission at any step, the request and reply exchange included.
+    let canceled = cancel.notified();
+    tokio::pin!(canceled);
+    canceled.as_mut().enable();
+    if canceled_flag.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(AccountAdmitError::Canceled);
+    }
+    tokio::select! {
+        biased;
+        () = &mut canceled => Err(AccountAdmitError::Canceled),
+        r = tokio::time::timeout(timeout, run) => r.map_err(|_| AccountAdmitError::Timeout)?,
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

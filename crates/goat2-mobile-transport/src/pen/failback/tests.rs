@@ -605,3 +605,115 @@ fn a_watch_needs_no_runtime_to_be_dropped() {
     assert_eq!(f.scheduler.watched_nodes(), 0);
     assert!(!flag.load(Ordering::Acquire));
 }
+
+#[tokio::test]
+async fn a_move_decided_before_a_pause_needs_two_fresh_answers_after_it() {
+    let f = fixture();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let handle = Handle::current();
+    let (a, b) = (node(10), node(11));
+    f.prober.answer(&a, &[true]);
+    f.prober.answer(&b, &[true]);
+    let _wa = f
+        .scheduler
+        .watch(
+            &handle,
+            &a,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &a, true),
+        )
+        .expect("watch a");
+    let _wb = f
+        .scheduler
+        .watch(
+            &handle,
+            &b,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, &b, true),
+        )
+        .expect("watch b");
+    armed(&f).await;
+    step(&f).await;
+    step(&f).await;
+    // One node moved; the other waits out the move spacing, ready.
+    assert_eq!(log.lock().unwrap().len(), 1);
+    let waiting = if log.lock().unwrap()[0].0 == a {
+        b.clone()
+    } else {
+        a.clone()
+    };
+    let probes_before = f.prober.count_for(&waiting);
+    f.scheduler.set_paused(true);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.scheduler.driver_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("paused");
+    f.clock.advance(Duration::from_secs(600));
+    f.scheduler.set_paused(false);
+    let before = f.clock.armed_total();
+    settle(&f, before).await;
+    assert_eq!(
+        f.prober.count_for(&waiting),
+        probes_before + 1,
+        "a fresh probe after the pause"
+    );
+    assert_eq!(
+        log.lock().unwrap().len(),
+        1,
+        "moved on an answer from before the pause"
+    );
+    step(&f).await;
+    assert_eq!(f.prober.count_for(&waiting), probes_before + 2);
+    assert_eq!(log.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_node_keeps_one_schedule_whatever_primary_its_later_sockets_name() {
+    let f = fixture();
+    let n = node(12);
+    f.prober.answer(&n, &[false]);
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let handle = Handle::current();
+    let _a = f
+        .scheduler
+        .watch(
+            &handle,
+            &n,
+            PRIMARY,
+            FALLBACK,
+            recorder(&f.clock, &log, "a", true),
+        )
+        .expect("watch a");
+    // A later socket whose dial named another primary joins the schedule (the prober refuses any relay but
+    // PRIMARY); one already on the schedule's primary needs no watch.
+    let _b = f
+        .scheduler
+        .watch(
+            &handle,
+            &n,
+            "https://second.example",
+            FALLBACK,
+            recorder(&f.clock, &log, "b", true),
+        )
+        .expect("watch b");
+    assert!(
+        f.scheduler
+            .watch(
+                &handle,
+                &n,
+                "https://second.example",
+                PRIMARY,
+                recorder(&f.clock, &log, "c", true)
+            )
+            .is_none()
+    );
+    assert_eq!(f.scheduler.watched_nodes(), 1);
+    armed(&f).await;
+    step(&f).await;
+    assert_eq!(f.prober.count_for(&n), 1);
+}

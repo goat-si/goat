@@ -163,7 +163,7 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    entries: HashMap<(String, String), Entry>,
+    entries: HashMap<String, Entry>,
     book: HashMap<String, BookRecord>,
     next_id: u64,
     next_move_at: Option<Duration>,
@@ -201,7 +201,7 @@ struct Entry {
 /// that node's schedule.
 pub struct FailbackWatch {
     shared: Weak<Shared>,
-    key: (String, String),
+    key: String,
     generation: u64,
     socket: u64,
 }
@@ -291,9 +291,16 @@ impl FailbackScheduler {
         if primary.trim().is_empty() || relay_key(primary) == relay_key(used) {
             return None;
         }
-        let key = (node_id.to_owned(), relay_key(primary));
+        // One schedule per node: a later socket of the node joins it (its probes ask the schedule's primary), unless
+        // it already runs on that relay.
+        let key = node_id.to_owned();
         let now = self.shared.clock.now();
         let mut st = lock(&self.shared.state);
+        if let Some(entry) = st.entries.get(&key)
+            && relay_key(&entry.primary) == relay_key(used)
+        {
+            return None;
+        }
         st.next_id += 1;
         let socket = st.next_id;
         if !st.entries.contains_key(&key) {
@@ -347,10 +354,17 @@ impl FailbackScheduler {
         }
         st.paused = paused;
         if paused {
+            let now = self.shared.clock.now();
             for entry in st.entries.values_mut() {
                 entry.good = 0;
-                if entry.phase == Phase::Probing {
-                    entry.phase = Phase::Waiting;
+                match entry.phase {
+                    Phase::Probing => entry.phase = Phase::Waiting,
+                    // A move decided before the background needs two fresh answers after it.
+                    Phase::Ready(_) => {
+                        entry.phase = Phase::Waiting;
+                        entry.due = now;
+                    }
+                    Phase::Waiting => {}
                 }
             }
             drop(st);
@@ -384,7 +398,7 @@ impl FailbackScheduler {
 }
 
 struct ProbeJob {
-    key: (String, String),
+    key: String,
     generation: u64,
     node_id: String,
     primary: String,
@@ -462,6 +476,10 @@ async fn drive(shared: Arc<Shared>) {
             }
             continue;
         }
+        // Arm the abort before the batch is claimed, so a pause or the last unwatch in between still aborts it.
+        let aborted = shared.abort.notified();
+        tokio::pin!(aborted);
+        aborted.as_mut().enable();
         let batch = take_probes(&shared, now);
         if batch.is_empty() {
             continue;
@@ -480,7 +498,7 @@ async fn drive(shared: Arc<Shared>) {
             .collect::<Vec<_>>();
         let results = tokio::select! {
             r = probes => r,
-            () = shared.abort.notified() => {
+            () = &mut aborted => {
                 let mut st = lock(&shared.state);
                 for entry in st.entries.values_mut() {
                     if entry.phase == Phase::Probing {
