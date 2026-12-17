@@ -31,7 +31,9 @@ use goat2_engine_acp::agents::antigravity_auth::{
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::GrokAuth;
-use goat2_engine_acp::agents::grok_slots::{GrokAuthSlot, GrokSlotConfig, GrokSlotResolver};
+#[cfg(test)]
+use goat2_engine_acp::agents::grok_slots::GrokAuthSlot;
+use goat2_engine_acp::agents::grok_slots::{GrokSlotConfig, GrokSlotResolver};
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::minimax::{

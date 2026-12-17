@@ -6,7 +6,7 @@
 use crate::pen::wire::{close_code, is_allowed_qr_direct_ip, relay_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_DIRECT_HEAD_START_MS: u64 = 100;
@@ -190,9 +190,9 @@ pub fn compute_schedule(
 
 /// Process-lifetime bounded cache of nodes whose last race with direct candidates was won by a relay
 /// (`pen/internal/pathrace/pathrace.go:122-176`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RelayWinnerCache {
-    inner: Mutex<RelayWinnerInner>,
+    inner: Arc<Mutex<RelayWinnerInner>>,
 }
 
 #[derive(Debug, Default)]
@@ -248,6 +248,18 @@ impl RelayWinnerCache {
         guard.set.clear();
         guard.order.clear();
     }
+
+    /// Returns a detached read-only snapshot so background refresh races reuse relay-winner
+    /// history without ever mutating the live cache after a concurrent roaming/unpair `forget`.
+    pub fn snapshot(&self) -> Self {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self {
+            inner: Arc::new(Mutex::new(RelayWinnerInner {
+                set: guard.set.clone(),
+                order: guard.order.clone(),
+            })),
+        }
+    }
 }
 
 /// Identity- and epoch-bound direct-address cache (`pen/mobile/direct_addrs.go:403-515`).
@@ -275,7 +287,7 @@ struct AddressEntry {
     relays: Vec<String>,
 }
 
-const CACHE_NODES: usize = 32;
+const CACHE_NODES: usize = 256;
 const ASK_GAP: Duration = Duration::from_secs(30);
 const REFRESH_AGE: Duration = Duration::from_secs(86400);
 const CACHE_TTL: Duration = Duration::from_secs(7 * 86400);
@@ -438,6 +450,42 @@ impl DirectAddrCache {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+    #[test]
+    fn direct_cache_retains_256_nodes_and_evicts_one_at_capacity() {
+        let cache = DirectAddrCache::new();
+        let key = [42; 32];
+        let count = || {
+            (0..257)
+                .filter(|n| !cache.hints(&n.to_string(), key).0.is_empty())
+                .count()
+        };
+        for i in 0..=256 {
+            let id = i.to_string();
+            assert!(cache.store_if_current(
+                &id,
+                key,
+                cache.current_epoch(&id),
+                vec!["10.0.0.2:42".into()],
+                vec![]
+            ));
+            if i == 255 {
+                assert_eq!(count(), 256);
+            }
+        }
+        assert_eq!(count(), 256);
+        assert_eq!(cache.hints("256", key).0, ["10.0.0.2:42"]);
+    }
+
+    #[test]
+    fn refresh_shares_winner_history_and_forgets() {
+        let dial = RelayWinnerCache::new();
+        let refresh = dial.clone();
+        dial.note_winner("node", true);
+        assert!(refresh.relay_won_last("node"));
+        dial.forget_node("node");
+        assert!(!refresh.relay_won_last("node"));
+    }
+
     #[test]
     fn a_late_relay_win_keeps_newer_unraced_addresses() {
         let cache = DirectAddrCache::new();

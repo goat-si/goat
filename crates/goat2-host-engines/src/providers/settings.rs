@@ -37,15 +37,19 @@ pub const READ_MINIMAX_CODE_QUOTA: &str = "readMiniMaxCodeQuota";
 pub const CODE_MODE: &str = "codeMode";
 // Grok Build × Cursor dual-slot auth & Private Inference settings (Q1=A-1, Q2-Q6=A).
 /// Toggle Slot B (`"true"` = `grok-legacy-sub`, `"false"`/absent = `grok-unified`).
-pub const GROK_LEGACY_SUB: &str = "grokLegacySub";
+pub const GROK_LEGACY_SUB: &str = goat2_engine_acp::agents::grok_slots::GROK_LEGACY_SUB_CONFIG_KEY;
 /// Optional binary pin override for Slot B (e.g. `grok 1.0.96 [stable]`).
-pub const GROK_LEGACY_BINARY_PATH: &str = "grokLegacyBinaryPath";
+pub const GROK_LEGACY_BINARY_PATH: &str =
+    goat2_engine_acp::agents::grok_slots::GROK_LEGACY_BINARY_PATH_CONFIG_KEY;
 /// Toggle Private Inference / AWS Bedrock mode (`"true"` enforces fail-closed MCP guard).
-pub const GROK_PRIVATE_INFERENCE: &str = "grokPrivateInference";
+pub const GROK_PRIVATE_INFERENCE: &str =
+    goat2_engine_acp::agents::grok_slots::GROK_PRIVATE_INFERENCE_CONFIG_KEY;
 /// Optional Private Inference / AWS Bedrock base URL.
-pub const GROK_PRIVATE_ENDPOINT: &str = "grokPrivateEndpoint";
+pub const GROK_PRIVATE_ENDPOINT: &str =
+    goat2_engine_acp::agents::grok_slots::GROK_PRIVATE_ENDPOINT_CONFIG_KEY;
 /// Optional read-only OpenCodex (`ocx`) loopback passthrough opt-in (`"true"` | `"false"`).
-pub const GROK_OCX_PASSTHROUGH: &str = "grokOcxPassthrough";
+pub const GROK_OCX_PASSTHROUGH: &str =
+    goat2_engine_acp::agents::grok_slots::GROK_OCX_PASSTHROUGH_CONFIG_KEY;
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";

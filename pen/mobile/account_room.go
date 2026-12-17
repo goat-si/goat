@@ -34,7 +34,7 @@ const (
 	accountRoomMinBackoff      = 250 * time.Millisecond
 	accountRoomMaxBackoff      = 15 * time.Second
 	accountRoomAuthTimeout     = 10 * time.Second
-	accountRoomMaxEarlyFrames  = 64
+	accountRoomMaxEarlyFrames  = 256
 	accountRoomMaxEarlyBytes   = 512 << 10
 	accountRoomMaxPresence     = 512
 )
@@ -181,15 +181,23 @@ func DecryptAccountRoomPayload(accountID string, roomKey, envelope []byte) ([]by
 	return openAccountRoomWithKey(accountID, encKey, envelope)
 }
 
-func sealAccountRoomWithKey(accountID string, encKey, plaintext []byte) ([]byte, error) {
+func accountRoomAEAD(encKey []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(encKey)
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCM(block)
+	return cipher.NewGCM(block)
+}
+
+func sealAccountRoomWithKey(accountID string, encKey, plaintext []byte) ([]byte, error) {
+	gcm, err := accountRoomAEAD(encKey)
 	if err != nil {
 		return nil, err
 	}
+	return sealAccountRoom(accountID, gcm, plaintext)
+}
+
+func sealAccountRoom(accountID string, gcm cipher.AEAD, plaintext []byte) ([]byte, error) {
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -203,14 +211,14 @@ func sealAccountRoomWithKey(accountID string, encKey, plaintext []byte) ([]byte,
 }
 
 func openAccountRoomWithKey(accountID string, encKey, envelope []byte) ([]byte, error) {
-	block, err := aes.NewCipher(encKey)
+	gcm, err := accountRoomAEAD(encKey)
 	if err != nil {
 		return nil, err
 	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
+	return openAccountRoom(accountID, gcm, envelope)
+}
+
+func openAccountRoom(accountID string, gcm cipher.AEAD, envelope []byte) ([]byte, error) {
 	minLen := 1 + gcm.NonceSize() + gcm.Overhead()
 	if len(envelope) < minLen || envelope[0] != 1 {
 		return nil, errors.New("mobile: malformed account room envelope")
@@ -258,6 +266,7 @@ type AccountRoomSub struct {
 	activeDrop context.CancelFunc
 	presence   map[string]NodePresence
 	sleepQueue *SleepIngressQueue
+	aead       cipher.AEAD // Immutable for this subscription; released on Stop.
 
 	// Sensitive key material owned by this subscription; explicitly zeroed by Stop().
 	roomKey  []byte
@@ -403,6 +412,18 @@ func (s *AccountRoomSub) snapshotJSONLocked() string {
 	return string(b)
 }
 
+// Caller holds mu. The subscription key is immutable, including across reconnects.
+func (s *AccountRoomSub) aeadLocked() (cipher.AEAD, error) {
+	if s.aead == nil {
+		aead, err := accountRoomAEAD(s.encKey)
+		if err != nil {
+			return nil, err
+		}
+		s.aead = aead
+	}
+	return s.aead, nil
+}
+
 // PublishPresence encrypts a presence update with roomKey and sends it over the active room socket.
 func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay string) error {
 	if !ident.ValidNodeID(nodeID) {
@@ -418,9 +439,11 @@ func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay
 		s.mu.Unlock()
 		return errors.New("mobile: account room not connected")
 	}
-	encKey := append([]byte(nil), s.encKey...)
+	aead, err := s.aeadLocked()
 	s.mu.Unlock()
-	defer zeroBytes(encKey)
+	if err != nil {
+		return err
+	}
 
 	msg := presenceWireMsg{
 		Type: "delta",
@@ -436,7 +459,7 @@ func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay
 	if err != nil {
 		return err
 	}
-	env, err := sealAccountRoomWithKey(s.accountID, encKey, plain)
+	env, err := sealAccountRoom(s.accountID, aead, plain)
 	if err != nil {
 		return err
 	}
@@ -446,7 +469,7 @@ func (s *AccountRoomSub) PublishPresence(nodeID, name string, online bool, relay
 }
 
 // Stop cancels all background goroutines, closes active connections, stops any attached sleep
-// ingress queue, and explicitly zeroes all sensitive key material held by this subscription.
+// ingress queue, zeroes owned key bytes and releases the cached cipher.
 // Safe to call concurrently or directly from inside an AccountRoomListener callback.
 func (s *AccountRoomSub) Stop() {
 	s.mu.Lock()
@@ -474,6 +497,7 @@ func (s *AccountRoomSub) Stop() {
 	s.mu.Lock()
 	zeroBytes(s.roomKey)
 	zeroBytes(s.encKey)
+	s.aead = nil
 	zeroBytes(s.roomTag)
 	zeroBytes(s.signPriv)
 	zeroBytes(s.signPub)
@@ -706,10 +730,16 @@ func (s *AccountRoomSub) runOnce() error {
 	s.activeWS = ws
 	s.mu.Unlock()
 	s.emitState("connected")
+	replayed := false
 	for _, frame := range earlyFrames {
-		if err := s.handleEncryptedFrame(frame); err != nil {
+		if err := s.applyEncryptedFrame(frame); err != nil {
 			s.emitError(err)
+		} else {
+			replayed = true
 		}
+	}
+	if replayed {
+		s.emitSnapshot()
 	}
 
 	// Keepalive pinger with pong liveness deadline so half-open dead sockets fail closed.
@@ -812,16 +842,37 @@ func insertBoundedPresence(dst map[string]NodePresence, n NodePresence, limit in
 }
 
 func (s *AccountRoomSub) handleEncryptedFrame(data []byte) error {
+	if err := s.applyEncryptedFrame(data); err != nil {
+		return err
+	}
+	s.emitSnapshot()
+	return nil
+}
+
+func (s *AccountRoomSub) emitSnapshot() {
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
+	snap := s.snapshotJSONLocked()
+	s.mu.Unlock()
+	s.emitPresence(snap)
+}
+
+func (s *AccountRoomSub) applyEncryptedFrame(data []byte) error {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
 		return nil
 	}
-	encKey := append([]byte(nil), s.encKey...)
+	aead, err := s.aeadLocked()
 	s.mu.Unlock()
-	defer zeroBytes(encKey)
+	if err != nil {
+		return err
+	}
 
-	plain, err := openAccountRoomWithKey(s.accountID, encKey, data)
+	plain, err := openAccountRoom(s.accountID, aead, data)
 	if err != nil {
 		return err
 	}
@@ -857,9 +908,6 @@ func (s *AccountRoomSub) handleEncryptedFrame(data []byte) error {
 		s.mu.Unlock()
 		return fmt.Errorf("mobile: unknown presence message type %q", msg.Type)
 	}
-	snap := s.snapshotJSONLocked()
 	s.mu.Unlock()
-
-	s.emitPresence(snap)
 	return nil
 }

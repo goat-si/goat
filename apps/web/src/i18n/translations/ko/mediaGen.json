@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "키 저장됨",
   "mediaGen.providers.manage": "프로바이더 설정",
   "mediaGen.providers.noneActive": "활성 모델 없음",
+  "mediaGen.providers.notInstalled": "설치되지 않음",
   "mediaGen.providers.notSignedIn": "로그인 안 됨",
   "mediaGen.providers.replaceKeyPlaceholder": "저장된 키 교체",
   "mediaGen.providers.routeLocalCli": "로컬 구독",

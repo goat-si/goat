@@ -1,3 +1,4 @@
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -42,7 +43,12 @@ export function MobileBoardHost({
   const openSheet = useCallback(() => setOpen(true), []);
   const state = controller.state;
   const patch = state.status === "ready" ? state.patch : null;
-  const available = patch !== null || (state.status === "error" && state.boardKnown);
+  const nodeId = decodeRemoteMachineThreadId(threadId)?.nodeId;
+  const remoteFailure = nodeId && state.status === "error"
+    ? state.code === "remote_outdated" ? gt("Update GOAT on {machine}", { machine: nodeId })
+      : state.code === "not_available" ? gt("{machine} is unavailable", { machine: nodeId }) : null
+    : null;
+  const available = patch !== null || (state.status === "error" && (state.boardKnown || remoteFailure !== null));
   // An open sheet rides out a reload (retry, resync) with a spinner; it closes only when the board is gone.
   if (open && !available && state.status !== "loading") setOpen(false);
   const needsYou = patch?.summary.attentionCount ?? 0;
@@ -50,7 +56,10 @@ export function MobileBoardHost({
   const key = scopedThreadKey(environmentId, threadId);
   const boardId = controller.boardId;
   // Recreating a board can reuse both its thread id and member ids.
-  const steerKey = JSON.stringify([environmentId, boardId, patch?.summary.epoch]);
+  const steerKey = JSON.stringify([key, boardId, patch?.summary.epoch]);
+  const members = nodeId ? patch?.members.map(member => ({
+    ...member, threadKey: encodeRemoteMachineThreadId(nodeId, member.threadKey),
+  })) : patch?.members;
   // oxlint-disable-next-line goat/react-effect-budget -- The header menu, the composer and the feed read this entry outside the board subtree.
   useEffect(
     () => (available ? publishBoardEntry(key, { boardId, needsYou, active, open: openSheet }) : undefined),
@@ -76,6 +85,7 @@ export function MobileBoardHost({
         </View>
       ) : patch === null ? (
         <View className="flex-1 items-center justify-center px-4">
+          {remoteFailure ? <Text className="text-foreground">{remoteFailure}</Text> : null}
           <Pressable
             accessibilityRole="button"
             onPress={controller.retry}
@@ -111,7 +121,7 @@ export function MobileBoardHost({
                       .filter((shell) => shell.environmentId === environmentId)
                       .map((shell) => [shell.id, shell.title]),
                   )}
-                  members={patch.members}
+                  members={members ?? []}
                   controller={controller}
                   disabled={boardReadOnly(patch.summary) || !canOperateThread}
                   state={steer[steerKey] ?? EMPTY_BOARD_STEER}
@@ -123,7 +133,7 @@ export function MobileBoardHost({
                   }
                 />
                 {canOperateThread ? (
-                  <MobileBoardRescue environmentId={environmentId} members={patch.members} onClose={close} />
+                  <MobileBoardRescue environmentId={environmentId} members={members ?? []} onClose={close} />
                 ) : null}
               </>
             }

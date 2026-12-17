@@ -82,11 +82,13 @@ export function makeRemoteMachineScope(
   byKey: ReadonlyMap<string, ThreadCard>,
   inbox: ReadonlyArray<DecisionItem>,
   local: LocalLauncherIds = {},
+  /** An index already kept current over `byKey` (the live shell's): reused, where a new one walks every card. */
+  launchers: LauncherOwnerIndex = makeLauncherOwnerIndex(byKey.values(), local),
 ): RemoteMachineScope {
   let cardsByNode: Map<string, Map<string, ThreadCard>> | undefined;
   let inboxByNode: Map<string, Array<DecisionItem>> | undefined;
   return {
-    launchers: makeLauncherOwnerIndex(byKey.values(), local),
+    launchers,
     cards: (nodeId) => {
       if (cardsByNode === undefined) {
         cardsByNode = new Map();

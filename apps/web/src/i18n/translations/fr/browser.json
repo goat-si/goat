@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "Contrôlé par un autre observateur",
   "browser.remote.back": "Précédent",
   "browser.remote.captureFailed": "Impossible de capturer l’onglet sur {machine}",
+  "browser.remote.closeFailed": "Impossible de fermer l’onglet du navigateur",
   "browser.remote.closed": "Cet onglet a été fermé sur {machine}",
   "browser.remote.connecting": "Connexion à la vue du navigateur en direct sur {machine}…",
   "browser.remote.controllingBanner": "Contrôle de {machine}",

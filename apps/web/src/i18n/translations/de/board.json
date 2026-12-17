@@ -49,6 +49,8 @@
   "board.outcomeText": "Ergebnis",
   "board.outcomes": "Ergebnisse",
   "board.ownerRole": "Leitung",
+  "board.peerOutdated": "Aktualisiere GOAT auf dem anderen Rechner, um dieses Board zu öffnen.",
+  "board.peerUnavailable": "Der Rechner mit diesem Board ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
   "board.person": "Du",
   "board.placeholder": "Was soll sich ändern?",
   "board.readOnly": "Dieses Board ist schreibgeschützt.",

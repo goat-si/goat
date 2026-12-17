@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BoardEvent, BoardMembership, BoardUpdate, BoardWsAction } from "@goat2/contracts-rs";
 import type { BoardSource } from "./boardSource.ts";
-import { BoardStore } from "./boardState.ts";
+import { boardStoreFor, BoardStore } from "./boardState.ts";
 const boardId = "brd_owner", epoch = "ep";
 const summary = { boardId, ownerThreadId: "owner", epoch, highWater: 20, retainedFromSeq: 2, activeMemberCount: 1, planRevision: 1, tombstoned: false, readOnly: false };
 const member: BoardMembership = { memberId: "m", threadKey: "t", origin: "explicit_join", membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal" };
@@ -81,4 +81,22 @@ describe("BoardStore", () => {
     f.reads.push(ok("read", page([event(6)]))); expect(await store.lookupSeq(5)).toEqual({ state: "unavailable" }); expect(f.calls.at(-1)).toEqual({ action: "read", input: { boardId, afterSeq: 4, epoch, limit: 1 } });
     f.update({ type: "summary", summary: { ...summary, tombstoned: true } }); const count = f.calls.length; expect(await store.lookupSeq(7)).toEqual({ state: "unavailable" }); expect(f.calls).toHaveLength(count); stop();
   });
+});
+
+it("resumes a retained remote board only when the reconnected host advertises forwarding", async () => {
+  const f = fake();
+  let status!: (value: { boardWs: boolean; remoteBoard?: boolean } | null) => void;
+  const ready = { boardWs: true, remoteBoard: true };
+  const store = boardStoreFor({
+    ...f.source, watchHostStatus: cb => { status = cb; cb(ready); return () => {}; },
+  }, { boardId, machine: { nodeId: "peer", name: "Studio" } }, { releaseGraceMs: 0 });
+  const stop = store.subscribe(() => {});
+  await flush();
+  expect(f.watches).toHaveLength(1);
+  status(null);
+  status({ boardWs: true });
+  expect(f.watches).toHaveLength(1);
+  status(ready);
+  expect(f.watches[1]).toEqual({ afterSeq: 2, epoch });
+  stop();
 });

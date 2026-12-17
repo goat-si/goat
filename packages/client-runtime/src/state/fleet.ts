@@ -528,10 +528,16 @@ export function buildFleet(input: {
   const environmentBySshAlias = new Map<string, EnvironmentId>();
   const owners = fleetMachineOwners(input.environments, input.primaryEnvironmentId);
   const aliasesOf = new Map<EnvironmentId, string[]>();
+  // The first environment of each id, as a scan of the list found it: one lookup per environment instead of a scan.
+  const environmentById = new Map<EnvironmentId, FleetEnvironment>();
+  for (const environment of input.environments) {
+    if (!environmentById.has(environment.environmentId)) {
+      environmentById.set(environment.environmentId, environment);
+    }
+  }
   for (const environment of input.environments) {
     const owner = owners.get(environment.environmentId) ?? environment.environmentId;
-    const ownerEnvironment =
-      input.environments.find((env) => env.environmentId === owner) ?? environment;
+    const ownerEnvironment = environmentById.get(owner) ?? environment;
     const existing = machines.get(machineId(owner));
     if (existing === undefined) {
       machines.set(machineId(owner), {

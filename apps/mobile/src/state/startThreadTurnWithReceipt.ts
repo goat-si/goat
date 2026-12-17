@@ -1,8 +1,12 @@
+import { BOT_CHAT_UNAVAILABLE } from "@goat2/client-runtime/goatBot";
+import * as Cause from "effect/Cause";
 import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
 import type { StartThreadTurnInput } from "@goat2/client-runtime/operations";
 import type { CommandId, EnvironmentId } from "@goat2/contracts";
 import { observePenInput } from "../connection/penSocket";
 import { appAtomRegistry } from "./atom-registry";
+import { scopedThreadKey } from "../lib/scopedEntities";
+import { mergeComposerDraftContent } from "./use-composer-drafts";
 import { threadEnvironment } from "./threads";
 
 /**
@@ -34,7 +38,17 @@ export async function startThreadTurnWithReceipt(
       environmentId,
       input,
     });
-    if (result._tag === "Failure") throw new Error("Thread refused turn");
+    if (result._tag === "Failure") {
+      const error = Cause.squash(result.cause);
+      // A refused utterance has no outbox entry. Never replay a lost acknowledgement.
+      if (!signal.aborted && error instanceof Error && error.message === BOT_CHAT_UNAVAILABLE) {
+        await mergeComposerDraftContent(scopedThreadKey(environmentId, input.threadId), {
+          text: input.message.text,
+          attachments: [],
+        });
+      }
+      throw new Error("Thread refused turn");
+    }
     const id = await echo;
     if (!id) throw new Error("Input not confirmed");
     return id;

@@ -63,6 +63,7 @@ import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { usePreviewSessionStack } from "../preview-sessions/previewSessionStackStore";
 import { closeWithoutReopenRecord, rememberClosedBrowserTabs } from "../rightPanel/reopenClosedTab";
+import { closeHostServedSurfaceOfClosedTab } from "./hostBrowserTabClose";
 import { useClosedViewStore } from "../closedViewStore";
 import { getResolvedKeybindings, resolveCommandForKeyboardEvent, subscribeResolvedKeybindings } from "../keybindingsStore";
 import { forwardedPreviewShortcuts } from "./forwardedShortcuts";
@@ -374,6 +375,8 @@ function useBrowserHostLifetime(): void {
         if (!previous || event.sequence > previous.sequence) {
           useAgentBrowserSessions.getState().close(event.tabId, event.threadId);
         }
+        // Closed on its host (by another window, a phone or the agent): a host-served Browser tab leaves this panel too.
+        closeHostServedSurfaceOfClosedTab(client, event.threadId, event.tabId);
       }
       noteBrowserOwner(event);
     });

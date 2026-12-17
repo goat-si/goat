@@ -347,6 +347,9 @@
       "client:list_worktrees": {
         "mobile": "tracked:baseline"
       },
+      "client:live_view_close_tab": {
+        "mobile": "na: a phone's GOAT 2 live view (Goat2LiveViewScreen, LiveViewAddressBar in apps/mobile/src/features/browser/) has no Browser tab strip to close a host tab from; when a desktop or hosted web window closes one, the host's browser_tab_owner closed record (folded in packages/goat2-client/src/appState/browserOwners.ts) already drops it from the phone's tab count and floating card"
+      },
       "client:locate_thread": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): project clones and locating a thread across linked peers run at this computer"
       },

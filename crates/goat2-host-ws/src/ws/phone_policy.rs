@@ -50,7 +50,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::UnsubscribeBoard { .. }
         | ClientFrame::SetPush { .. }
         | ClientFrame::SetClientPresence { .. } => PhoneFramePolicy::SessionControl,
-        // Thread boards on this host (ws/board.rs, board_ws/1): a phone watches and reads them with the
+        // Local and remote thread boards (board_ws/1): a phone watches and reads them with the
         // scope it reads threads with, and posts, edits the plan or enrols a thread with operate scope.
         // The phone acts as the person, never as a thread.
         ClientFrame::SubscribeBoard { .. } => PhoneFramePolicy::Scope("orchestration:read"),
@@ -363,7 +363,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::LiveViewTakeControl { .. }
         | ClientFrame::LiveViewReleaseControl { .. }
         | ClientFrame::LiveViewInput { .. }
-        | ClientFrame::LiveViewNavigate { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
+        | ClientFrame::LiveViewNavigate { .. }
+        // Closing a browser tab from the phone's live view (dispatch admits live control first)
+        | ClientFrame::LiveViewCloseTab { .. } => PhoneFramePolicy::Scope("orchestration:operate"),
         // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
         ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
 

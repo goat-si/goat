@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "キー保存済み",
   "mediaGen.providers.manage": "プロバイダーを設定",
   "mediaGen.providers.noneActive": "有効なモデルがありません",
+  "mediaGen.providers.notInstalled": "未インストール",
   "mediaGen.providers.notSignedIn": "未サインイン",
   "mediaGen.providers.replaceKeyPlaceholder": "保存済みキーを置換",
   "mediaGen.providers.routeLocalCli": "ローカルサブスクリプション",

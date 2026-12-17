@@ -75,3 +75,54 @@ describe("board wire methods", () => {
     expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "epoch_mismatch" } });
   });
 });
+
+it("isolates a paired machine's updates and unsubscribe from the local board", async () => {
+  const machine = { nodeId: "peer", name: "Studio" };
+  const boardId = "brd_t";
+  const local: unknown[] = [];
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const host = makeHostDouble({ onSend(frame, { push }) {
+      if (frame.type === "subscribe_board") {
+        push({ type: "board_update", machine, boardId, update: { type: "resync", boardId, error: { code: "gap", message: "refresh" } } });
+        push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardSubscription: { boardId, afterSeq: 0 } } });
+      }
+      if (frame.type === "unsubscribe_board") push({ type: "command_result", reqId: frame.reqId, ok: true });
+      if (frame.type === "board_action") push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardAction: { action: "summary", boardId } } });
+    } });
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    host.push({ type: "host_status", subId: "status", remoteBoard: true } as never);
+    const remove = wire.onBoardUpdate(boardId, event => local.push(event), () => {});
+    const methods = registerGoat2BoardMethods();
+    const events = yield* methods["goat2.subscribeBoard"](wire, { boardId, machine }).pipe(Stream.runCollect);
+    yield* methods["goat2.boardAction"](wire, { machine, action: { action: "summary", boardId } });
+    remove();
+    return { events: Array.from(events), sent: host.sent };
+  })));
+  expect(local).toEqual([]);
+  expect(result.events.map(e => e.type)).toEqual(["subscribed", "update"]);
+  expect(result.sent).toContainEqual(expect.objectContaining({ type: "unsubscribe_board", boardId, machine }));
+  expect(result.sent).toContainEqual(expect.objectContaining({ type: "board_action", machine, action: { action: "summary", boardId } }));
+});
+
+it("publishes forwarding changes on the existing status feed and rejects stale remote writes", async () => {
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const host = makeHostDouble();
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    const methods = registerGoat2BoardMethods();
+    const observed: boolean[] = [];
+    yield* methods["goat2.remoteBoard"](wire).pipe(Stream.take(3), Stream.runForEach(on => Effect.sync(() => {
+      observed.push(on);
+      if (observed.length === 1) host.push({ type: "host_status", subId: "status", remoteBoard: true } as never);
+      if (observed.length === 2) host.push({ type: "host_status", subId: "status" } as never);
+    })));
+    const answer = yield* Effect.result(methods["goat2.boardAction"](wire, {
+      machine: { nodeId: "peer", name: "Studio" }, action: { action: "summary", boardId: "brd_t" },
+    }));
+    return { observed, answer, sent: host.sent };
+  })));
+  expect(result.observed).toEqual([false, true, false]);
+  expect(result.answer).toMatchObject({ _tag: "Failure", failure: { reason: "remote_outdated" } });
+  expect(result.sent.some(frame => frame.type === "board_action" || frame.type === "subscribe_host_status")).toBe(false);
+});

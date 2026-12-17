@@ -128,6 +128,17 @@ pub trait BrowserLiveFramePort: Send + Sync {
     fn thread_key(&self, thread_id: &ThreadId) -> Option<String>;
     fn resolve_live_tab(&self, thread_id: &ThreadId, tab_id: Option<&str>) -> Option<ScreenTabRef>;
     fn forget_live_tab(&self, thread_id: &ThreadId, tab_id: &str);
+    /// True when this port knows `tab_id` of `thread_id` but cannot reach the browser holding it
+    /// now (its desktop detached, its headless browser stopped): a close cannot reach the tab, so
+    /// it must not be reported as already gone.
+    fn holds_unreachable_tab(&self, _thread_id: &ThreadId, _tab_id: &str) -> bool {
+        false
+    }
+    /// The open tab of `thread_id` a person's close names: `tab_id` as the relay names it, or as
+    /// the panel and the agent's cells do (a desktop tab's bare id inside its runtime id).
+    fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        self.resolve_live_tab(thread_id, Some(tab_id))
+    }
     async fn send_live_frame(
         &self,
         thread_id: &ThreadId,
@@ -156,6 +167,14 @@ impl BrowserLiveFramePort for FallbackTabPort {
 
     fn forget_live_tab(&self, thread_id: &ThreadId, tab_id: &str) {
         FallbackTabPort::forget_live_tab(self, thread_id, tab_id);
+    }
+
+    fn holds_unreachable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> bool {
+        FallbackTabPort::holds_unreachable_tab(self, thread_id, tab_id)
+    }
+
+    fn resolve_closable_tab(&self, thread_id: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        FallbackTabPort::resolve_closable_tab(self, thread_id, tab_id)
     }
 
     async fn send_live_frame(
@@ -463,6 +482,70 @@ impl BrowserLiveFramesHub {
             .await
     }
 
+    /// Closes one browser tab of `thread_id` because a person closed it in a live view (desktop
+    /// remote browser panel, hosted web, a paired phone or another machine when `remote`). The
+    /// tab's browser closes it, control leases on it end and its viewers see it gone; the desktop
+    /// relay then publishes the closed owner record to every subscribed client. Remote callers are
+    /// refused with `live_view_paused` while the person here has paused remote control.
+    pub async fn close_tab_as(
+        self: &Arc<Self>,
+        req: super::live_control::LiveCloseTabRequest<'_>,
+    ) -> Result<super::live_control::LiveTabClose, LiveViewControlError> {
+        self.control.close_tab(self, req).await
+    }
+
+    /// A tab closed: ends control leases on it and tells its viewers it is gone (the
+    /// [TabOwner] closed record of the desktop relay, or a close this hub made itself).
+    pub(crate) fn tab_closed(self: &Arc<Self>, tab_ref: &ScreenTabRef) {
+        self.control
+            .revoke_by_tab_ref(Arc::clone(self), tab_ref, false);
+        let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
+        let matching_ids = self.viewers_of_tab(&viewers, tab_ref);
+        if matching_ids.is_empty() {
+            return;
+        }
+        let gate_gen = self.signal.bump();
+        for (id, thread_id) in matching_ids {
+            self.port
+                .forget_live_tab(&thread_id, tab_ref.tab_id.as_str());
+            if let Some(entry) = viewers.get_mut(&id) {
+                entry.last_unavailable = Some(PreviewFrameNoPicture::WindowGone);
+                entry
+                    .queue
+                    .push_unavailable(PreviewFrameNoPicture::WindowGone, gate_gen);
+            }
+        }
+        drop(viewers);
+        self.wake.notify_one();
+    }
+
+    /// The viewers watching `tab_ref` (its thread, and that tab or the thread's newest tab), with
+    /// the thread each one watches.
+    fn viewers_of_tab(
+        &self,
+        viewers: &HashMap<u64, ViewerEntry>,
+        tab_ref: &ScreenTabRef,
+    ) -> Vec<(u64, ThreadId)> {
+        viewers
+            .iter()
+            .filter_map(|(&id, entry)| {
+                let tk = self.port.thread_key(&entry.watch.thread_id)?;
+                if tk != tab_ref.thread_id.as_str() {
+                    return None;
+                }
+                // A watch names a desktop tab by its runtime id or by the bare id inside it.
+                if let Some(wanted) = entry.watch.tab_id.as_deref()
+                    && wanted != tab_ref.tab_id.as_str()
+                    && super::supervisor::clean_tab_id(Some(tab_ref.tab_id.as_str())).as_deref()
+                        != Some(wanted)
+                {
+                    return None;
+                }
+                Some((id, entry.watch.thread_id.clone()))
+            })
+            .collect()
+    }
+
     /// Releases a paired-person takeover lease ("Give back"), restoring agent access.
     pub async fn release_control(
         self: &Arc<Self>,
@@ -608,54 +691,24 @@ impl BrowserLiveFramesHub {
     }
 
     fn handle_desktop_owner_event(self: &Arc<Self>, owner: TabOwner) {
-        let is_closed = owner.closed;
-        let is_indeterminate = !is_closed && owner.owner == BrowserTabOwner::Indeterminate;
-        let is_local_human = !is_closed && owner.owner == BrowserTabOwner::Person;
-        if is_closed {
-            self.control
-                .revoke_by_tab_ref(Arc::clone(self), &owner.tab_ref, false);
-        } else if is_indeterminate {
+        if owner.closed {
+            self.tab_closed(&owner.tab_ref);
+            return;
+        }
+        let is_indeterminate = owner.owner == BrowserTabOwner::Indeterminate;
+        let is_local_human = owner.owner == BrowserTabOwner::Person;
+        if is_indeterminate {
             self.control
                 .revoke_by_tab_ref(Arc::clone(self), &owner.tab_ref, true);
         } else {
             self.control.revoke_stale_generation(self, &owner.tab_ref);
         }
-        if !is_closed && !is_indeterminate && !is_local_human {
+        if !is_indeterminate && !is_local_human {
             return;
         }
         let mut viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
-        let matching_ids: Vec<(u64, ThreadId)> = viewers
-            .iter()
-            .filter_map(|(&id, entry)| {
-                let tk = self.port.thread_key(&entry.watch.thread_id)?;
-                if tk != owner.tab_ref.thread_id.as_str() {
-                    return None;
-                }
-                if let Some(wanted) = entry.watch.tab_id.as_deref()
-                    && wanted != owner.tab_ref.tab_id.as_str()
-                {
-                    return None;
-                }
-                Some((id, entry.watch.thread_id.clone()))
-            })
-            .collect();
+        let matching_ids = self.viewers_of_tab(&viewers, &owner.tab_ref);
         if matching_ids.is_empty() {
-            return;
-        }
-        if is_closed {
-            let gate_gen = self.signal.bump();
-            for (id, thread_id) in matching_ids {
-                self.port
-                    .forget_live_tab(&thread_id, owner.tab_ref.tab_id.as_str());
-                if let Some(entry) = viewers.get_mut(&id) {
-                    entry.last_unavailable = Some(PreviewFrameNoPicture::WindowGone);
-                    entry
-                        .queue
-                        .push_unavailable(PreviewFrameNoPicture::WindowGone, gate_gen);
-                }
-            }
-            drop(viewers);
-            self.wake.notify_one();
             return;
         }
         if is_indeterminate {

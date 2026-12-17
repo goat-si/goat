@@ -534,6 +534,16 @@ export function subscribeGoat2Shell(
         let launcherIndex: LauncherOwnerIndex | null = null;
         const launcherOwners = () =>
           (launcherIndex ??= makeLauncherOwnerIndex(cards.values(), { hostNodeId: wire.hostNodeId, environmentId: envId }));
+        // The per-flush index of remote machines, over the launcher index above instead of one built for each flush.
+        const machineScopeNow = () =>
+          makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId }, launcherOwners());
+        // The copies last saved to the cursor store, each reused until its source changes: the host sends caught_up
+        // ~50 ms after every change, and copying every card for each save cost O(cards) per frame. `cardsRevision`
+        // counts every change of `cards`; `realProjects` and `inbox` are replaced whole, never changed in place.
+        let cardsRevision = 0;
+        let savedCards: { readonly revision: number; readonly copy: Map<string, ThreadCard> } | null = null;
+        let savedProjects: { readonly source: unknown; readonly copy: Map<string, OrchestrationProjectShell> } | null = null;
+        let savedInbox: { readonly source: unknown; readonly copy: Array<DecisionItem> } | null = null;
         // Cards that arrive or leave can move remote cards to another launcher row (their launcher's machine may come
         // from where its thread is held: a host names it by its Pen 2 id; a machine back after a reset): those cards
         // and every row they were or are now under project again (launcherOwner.ts launcherChange).
@@ -604,11 +614,18 @@ export function subscribeGoat2Shell(
             flushPendingCards();
             return;
           }
+          if (savedCards === null || savedCards.revision !== cardsRevision) {
+            savedCards = { revision: cardsRevision, copy: new Map(cards) };
+          }
+          if (savedProjects === null || savedProjects.source !== realProjects) {
+            savedProjects = { source: realProjects, copy: new Map(realProjects) };
+          }
+          if (savedInbox === null || savedInbox.source !== inbox) savedInbox = { source: inbox, copy: [...inbox] };
           cursorStore.set(envId, {
             cursor: resumableCursor(),
-            cards: new Map(cards),
-            realProjects: new Map(realProjects),
-            inbox: [...inbox],
+            cards: savedCards.copy,
+            realProjects: savedProjects.copy,
+            inbox: savedInbox.copy,
             lastSequence: sequence,
           });
           persistCursorIfChanged();
@@ -708,7 +725,7 @@ export function subscribeGoat2Shell(
           folders.clear();
           cardFolder.clear();
           folderShells.clear();
-          const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+          const machineScope = machineScopeNow();
           const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers, envId);
           for (const [key, card] of cards) {
             const shell = projectCard(card, cards, inbox, envId, wire.hostNodeId, localActiveChildren, machineScope, realProjects.values());
@@ -727,7 +744,7 @@ export function subscribeGoat2Shell(
           shouldEmit: boolean,
         ) => {
           if (ids.size === 0) return;
-          const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+          const machineScope = machineScopeNow();
           const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers, envId);
           const touchedFolders = new Set<string>();
           const computedShells = new Map<string, OrchestrationV2ThreadShell | null>();
@@ -846,6 +863,10 @@ export function subscribeGoat2Shell(
         const takeCards = (batch: ReadonlyArray<ThreadCard>, fromPage = false) => {
           const accepted: Array<ThreadCard> = [];
           let botTaskChanged = false;
+          // One set for the whole batch: nothing in the loop changes which one applies.
+          const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+          // The cards this batch added, as now held (a later version in the same batch replaces the earlier one).
+          const added = new Map<string, ThreadCard>();
           for (const card of batch) {
             if (!includeRemote && card.machine) continue;
             const key = cardStoreKey(card.id, card.machine);
@@ -853,6 +874,7 @@ export function subscribeGoat2Shell(
             if (isStaleCardUpdate(previous, card) || (fromPage && previous?.cardSeq === card.cardSeq)) continue;
             if (!fromPage) pages.changed(card.id, card.machine?.nodeId);
             cards.set(key, card);
+            cardsRevision += 1;
             rememberRemoteMachine(wire, card.machine);
             accepted.push(card);
             if (!card.machine) {
@@ -867,13 +889,18 @@ export function subscribeGoat2Shell(
               });
               if (card.botId !== null) botTaskChanged = true;
             }
-            if (previous === undefined) launcherIndex?.add(card);
-            const dirty = live ? dirtyCardIds : exactResume && !wasReset ? catchupDirtyCards : null;
+            if (previous === undefined) {
+              launcherIndex?.add(card);
+              added.set(key, card);
+            } else if (added.has(key)) {
+              added.set(key, card);
+            }
             if (dirty === null) continue;
             dirty.add(key);
             for (const pk of parentStoreKeysFor(card, launcherOwners())) dirty.add(pk);
-            if (previous === undefined) dirtyLauncherChange([card], dirty);
           }
+          // launcherChange walks every held card: once for the batch, where each added card used to walk them all.
+          if (dirty !== null && added.size > 0) dirtyLauncherChange([...added.values()], dirty);
           if (accepted.length > 0) recordGoat2ThreadCards(wire, accepted);
           if (botTaskChanged) notifyGoat2BotTaskChange(wire);
         };
@@ -942,15 +969,23 @@ export function subscribeGoat2Shell(
               readyInbox = true;
               // A malformed list counts as a refused feed: the shell keeps the list it has.
               if (step.kind === "complete") {
-                if (live) flushPendingCards();
-                inbox = [...step.items];
-                const nextDocks = dockOf(inbox, includeRemote);
+                const nextInbox = [...step.items];
+                const nextDocks = dockOf(nextInbox, includeRemote);
                 const touched = new Set<string>();
                 for (const [key, request] of nextDocks) if (docks.get(key) !== request) touched.add(key);
                 for (const key of docks.keys()) if (!nextDocks.has(key)) touched.add(key);
+                // No card's request changed (most lists: another machine's item, a status that docks nothing): no
+                // card projects again, so the pending batch keeps its timer and no per-flush index is built.
+                if (live && touched.size > 0) flushPendingCards();
+                inbox = nextInbox;
                 docks = nextDocks;
                 if (live) {
-                  const machineScope = makeRemoteMachineScope(cards, inbox, { hostNodeId: wire.hostNodeId, environmentId: envId });
+                  if (touched.size === 0) {
+                    // A pending batch saves the entry with this list when it flushes; saving now would flush it early.
+                    if (dirtyCardIds.size === 0) saveCursorStore();
+                    return;
+                  }
+                  const machineScope = machineScopeNow();
                   const localActiveChildren = indexActiveBackgroundChildren(cards.values(), wire.hostNodeId, machineScope.launchers);
                   for (const key of touched) {
                     if (cards.has(key)) reproject(key, out, true, undefined, localActiveChildren, machineScope);
@@ -1003,6 +1038,7 @@ export function subscribeGoat2Shell(
                   for (const existing of removedCards) {
                     const key = cardStoreKey(existing.id, existing.machine);
                     cards.delete(key);
+                    cardsRevision += 1;
                     removeGoat2ThreadCard(wire, existing.id, existing.machine);
                     launcherIndex?.remove(existing);
                   }
@@ -1019,6 +1055,7 @@ export function subscribeGoat2Shell(
                 cancelCardFlush();
                 catchupDirtyCards.clear();
                 cards.clear();
+                cardsRevision += 1;
                 launcherIndex = null;
                 shells.clear();
                 folders.clear();
@@ -1075,6 +1112,7 @@ export function subscribeGoat2Shell(
                 const previous = cards.get(key);
                 if (!previous) return;
                 cards.delete(key);
+                cardsRevision += 1;
                 launcherIndex?.remove(previous);
                 removeGoat2ThreadCard(wire, f.threadId, f.machine);
                 if (!f.machine) removeGoat2ThreadMeta(wire, f.threadId);

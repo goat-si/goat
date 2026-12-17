@@ -45,7 +45,7 @@ impl ControlRuntimePort for ControlRuntimeDispatch {
             .await
     }
 
-    fn handle_peer_forget(&self, host: &Host, device_id: &str) -> SurfaceResult {
-        control::decommission::handle_peer_forget(host, device_id)
+    async fn handle_peer_forget(&self, host: &Host, device_id: &str) -> SurfaceResult {
+        control::decommission::handle_peer_forget(host, device_id).await
     }
 }

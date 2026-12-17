@@ -682,6 +682,30 @@ macro_rules! client_frame_machines {
                 #[schemars(with = "bool")]
                 open_new_tab: Option<bool>,
             },
+            /// Close one browser tab of a thread from an interactive live-view surface: the person
+            /// closed its Browser tab in the right panel (desktop remote browser panel or hosted web)
+            /// or on a paired phone; never exposed to MCP/agents. The host closes the real tab (the
+            /// desktop relay or its own headless browser), ends any live-view control of it and tells
+            /// every subscribed client through `browser_tab_owner` (`closed: true`). A tab already gone
+            /// answers ok; a refusal answers an error and the tab stays open.
+            LiveViewCloseTab {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                thread_id: ThreadId,
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+                tab_id: crate::screen_relay::ScreenRelayTabId,
+            },
             /// The person at this machine reads, pauses, resumes or cuts remote viewers' live-view
             /// control here (the "Remote viewer active" indicator). This machine's own UI only:
             /// phones and peers are refused `not_allowed`. Answer: `command_result` with

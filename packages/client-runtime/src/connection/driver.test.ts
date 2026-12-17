@@ -6,6 +6,7 @@ import {
 } from "@goat2/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -19,6 +20,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { unansweredRequestCheckInterval } from "./connectedLease.ts";
 import * as Driver from "./driver.ts";
 import * as Resolver from "./resolver.ts";
 import { hubProxyRefusal } from "./hubProxyHttp.ts";
@@ -64,8 +66,11 @@ const bearerOnly = Layer.succeed(ClientCapabilities.PrimaryEnvironmentAuth, {
   bearerToken: Effect.succeedNone,
 });
 
-function driverWith(prepare: Resolver.ConnectionResolver["Service"]["prepare"]) {
-  return Driver.make.pipe(
+function driverWith(
+  prepare: Resolver.ConnectionResolver["Service"]["prepare"],
+  options?: RpcSession.RpcSessionOptions,
+) {
+  return (options === undefined ? Driver.make : Driver.makeWithOptions(options)).pipe(
     Effect.provide(
       Layer.mergeAll(
         Layer.mock(RemoteEnvironmentAuthorization)({
@@ -181,6 +186,29 @@ describe("GOAT 2 Pen route", () => {
         expect((yield* lease.session.initialConfig).environment.environmentId).toBe("machine");
         expect(host.sent).toEqual([]);
       }));
+    }),
+  );
+
+  it.effect("a Pen session carries the platform's pingInterval, so its lease scales the unanswered-request check to it", () =>
+    Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+      const pingIntervalOf = (options?: RpcSession.RpcSessionOptions) =>
+        Effect.gen(function* () {
+          const host = makeHostDouble();
+          const driver = yield* driverWith(() => Effect.die("v1 resolver must not run"), options).pipe(Effect.provide(Layer.succeed(ClientCapabilities.Goat2PenSocket, { open: () => host.socket })));
+          return yield* Effect.scoped(Effect.gen(function* () {
+            const lease = yield* driver.connect({ target, profile: Option.none(), enabled: true }, () => Effect.void);
+            yield* lease.session.initialConfig;
+            return { pingInterval: lease.session.pingInterval, has: "pingInterval" in lease.session };
+          }));
+        });
+      const mobile = yield* pingIntervalOf({ pingInterval: "45 seconds" });
+      expect(mobile.pingInterval).toBe("45 seconds");
+      // 45 s keepalive: one check every 31.5 s, where the session without it was checked every 3.5 s.
+      expect(Duration.toMillis(unansweredRequestCheckInterval(mobile.pingInterval))).toBe(31_500);
+      const desktop = yield* pingIntervalOf();
+      expect(desktop).toEqual({ pingInterval: undefined, has: false });
+      expect(Duration.toMillis(unansweredRequestCheckInterval(desktop.pingInterval))).toBe(3_500);
     }),
   );
 

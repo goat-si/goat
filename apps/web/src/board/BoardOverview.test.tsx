@@ -132,3 +132,48 @@ it("can reload the competing plan after a resync read fails without losing the d
   expect(store.getSnapshot().plan.draft?.goal.title).toBe("Keep this draft");
   expect(host.querySelector<HTMLButtonElement>("[data-board-plan-save]")?.disabled).toBe(true);
 });
+
+it.each([
+  ["not_available", "The board’s machine is unavailable."],
+  ["remote_outdated", "Update GOAT on the other machine"],
+] as const)("shows a localized, retryable board refusal for %s", async (reason, copy) => {
+  const { client } = fake();
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  dispose = () => act(() => root.unmount());
+  const machine = { nodeId: "studio", name: "Studio" };
+  const subscribeBoard: BoardHostClient["subscribeBoard"] = () => ({
+    answer: Promise.resolve({ type: "command_result", reqId: "sub", ok: false,
+      error: { code: "unavailable", reason, message: "raw error", retryable: false } }),
+    close: vi.fn(),
+  });
+  await act(async () => root.render(<BoardOverview client={{ ...client, subscribeBoard }} machine={machine}
+    threadId="owner" visible onOpenThread={vi.fn()} />));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(copy);
+  expect(host.querySelector('[role="alert"] button')).toBeTruthy();
+  expect(host.querySelector('[aria-busy="true"]')).toBeNull();
+});
+
+it("uses only the owning machine's member card, navigation key and read position", async () => {
+  const { threadKey } = await import("../host/threadIdentity.ts");
+  const machine = { nodeId: "studio", name: "Studio" };
+  const key = threadKey("child", machine);
+  const cards = {
+    child: { id: "child", title: "Local twin" },
+    [key]: { id: "child", title: "Studio child", machine },
+  } as unknown as Record<string, import("@goat2/contracts-rs").ThreadCard>;
+  const client = { ...fake().client, getSnapshot: () => ({ state: { cards } }) };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const open = vi.fn();
+  dispose = () => act(() => root.unmount());
+  await act(async () => root.render(<BoardOverview client={client} machine={machine} threadId="owner" visible onOpenThread={open} />));
+  expect(host.textContent).toContain("Studio child");
+  expect(host.textContent).not.toContain("Local twin");
+  act(() => host.querySelector<HTMLButtonElement>("[data-board-rescue]")!.click());
+  act(() => host.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  expect(open).toHaveBeenCalledWith(key);
+  dispose();
+  dispose = undefined;
+  expect(localStorage.getItem("goat2.board.seen.brd_owner")).toBeNull();
+});

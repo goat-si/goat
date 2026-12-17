@@ -291,46 +291,37 @@ pub async fn handle_peer_rpc_body(
             }
             crate::control::machine::apply_peer_drain_action(host, action, if_fence.as_deref())
         }
+        // Both teardown and forgetting change the fleet. Check full-peer
+        // access again here for callers without the stream gate.
+        PeerRpcBody::MachineDecommission { .. } | PeerRpcBody::MachineForget { .. }
+            if !access
+                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) =>
+        {
+            return PeerRpcResponse::from_surface(
+                req_id,
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "not_allowed",
+                    "Only a full peer may decommission this machine or change its fleet",
+                    false,
+                ),
+            );
+        }
         PeerRpcBody::MachineDecommission {
             step,
             confirm_device_id,
             request,
-        } => {
-            // The hub retiring this machine plans or runs its teardown (#4437): full peers only (checked again here
-            // for callers without the stream gate).
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
-                return PeerRpcResponse::from_surface(
-                    req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Only a full peer may decommission this machine or change its fleet",
-                        false,
-                    ),
-                );
+        } => match &host.options().control_runtime {
+            Some(rt) => {
+                rt.handle_peer_decommission(host, step, &confirm_device_id, request)
+                    .await
             }
-            crate::control::decommission::handle_peer_decommission(
-                host,
-                step,
-                &confirm_device_id,
-                request,
-            )
-            .await
-        }
-        PeerRpcBody::MachineForget { device_id } => {
-            if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
-                return PeerRpcResponse::from_surface(
-                    req_id,
-                    SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "not_allowed",
-                        "Only a full peer may decommission this machine or change its fleet",
-                        false,
-                    ),
-                );
-            }
-            crate::control::decommission::handle_peer_forget(host, &device_id)
-        }
+            None => crate::control::runtime_unavailable(),
+        },
+        PeerRpcBody::MachineForget { device_id } => match &host.options().control_runtime {
+            Some(rt) => rt.handle_peer_forget(host, &device_id).await,
+            None => crate::control::runtime_unavailable(),
+        },
         PeerRpcBody::FleetUpdateApply {
             server_ids,
             runtime_ids,

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS, sha256HexUtf8 } from "@goat2/client";
-import type { EnvironmentId } from "@goat2/contracts";
+import type { BotProfile, EnvironmentId } from "@goat2/contracts";
+import { threadBotChat } from "./mobilePoolOwner";
 import { attachTestSocket } from "./proactiveSocket.test-support";
 import type * as Socket from "effect/socket/Socket";
 
@@ -285,6 +286,18 @@ it("a secondary resolves only a live paired owner with the same applied roster",
     expect(pick()).toBeUndefined();
     target.status({ type: "host_status", poolOwner: owner });
     expect(pick()).toBe(id);
+    const threadId = "goat2-remote:paired-hub:home";
+    const chat = () => threadBotChat(entries, ENV_ID, threadId, owner);
+    const bots = [{ environmentId: ENV_ID, role: "main", state: "active",
+      botId: "goat-b", sessionThreadId: threadId } as BotProfile];
+    expect(chat()).toBeNull();
+    source.status({ ...remote, remoteBots: true });
+    const fence = chat();
+    expect(fence?.accepts(bots)).toBe(true);
+    target.status({ type: "host_status", poolOwner: { ...owner, rosterRevision: "3" } });
+    expect(fence?.accepts(bots)).toBe(false);
+    expect(chat()).toBeNull();
+    target.status({ type: "host_status", poolOwner: owner });
     entries[1]!.connected = false;
     expect(pick()).toBeUndefined();
     entries[1]!.connected = true;

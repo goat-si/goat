@@ -339,6 +339,14 @@ pub trait BotRuntime: Send + Sync + 'static {
     }
 }
 
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) enum Stall {
+    Admission,
+    Finish,
+    Receipt,
+}
+
 mod admission;
 pub use admission::{ASSIGNMENT, Admission};
 

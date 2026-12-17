@@ -40,6 +40,10 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    pub fn readable(&self) -> bool {
+        !matches!(self.store, Store::Broken)
+    }
+
     /// Reads `<data dir>/mesh/cache.json`. A missing file starts empty. A file that does not parse is moved aside
     /// first (`cache.json.unreadable-<unix seconds>`, warned once); one that cannot be read or moved aside is never
     /// overwritten, and no new binding is made until a restart finds it readable.

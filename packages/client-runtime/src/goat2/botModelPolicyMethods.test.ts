@@ -7,11 +7,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   GOAT2_BOT_MODEL_POLICY_METHODS,
   getGoat2BotModelPolicyFacts,
+  goat2ReplyOverrideAttempt,
   recordGoat2BotModelPolicyLines,
   registerGoat2BotModelPolicyMethods,
+  resendGoat2HeldInput,
   sendGoat2ReplyOverride,
   writeGoat2BotBackups,
 } from "./botModelPolicyMethods.ts";
+import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "../goatBot/availability.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
@@ -52,6 +55,106 @@ describe("goat2 bot model policy methods (S5c-C2)", () => {
     expect(sent[1]).toMatchObject({ threadId: "t1", requestId: "rq-1", outcome: "dropped" });
     expect((sent[1] as { clientRequestId: string }).clientRequestId).not.toBe("ov-r1");
     expect(h.sent.some((f) => f.type === "update_bot" || f.type === "change_thread")).toBe(false);
+  });
+
+  it.each([true, false])("retires the attempt and first reading only on confirmed resolution (%s)", async resolved => {
+    const h = host(true, frame => frame.type === "resolve_request" && !resolved
+      ? { type: "command_result", ok: false, error: {
+          code: "unavailable", reason: "not_available", message: "held", retryable: false,
+        } }
+      : { type: "command_result", ok: true });
+    const clientRequestId = "ov-resolution-" + resolved;
+    const threadId = "machine";
+    const next = { clusterId: "cluster", nodeId: "hub", generation: "2", rosterRevision: "3" };
+    await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const result = yield* sendGoat2ReplyOverride(wire, {
+        threadId, text: "again", selection: SEL, threadProvider: "codex", requestId: "hold", clientRequestId,
+      });
+      expect(result.ok).toBe(resolved);
+      expect(pinReplyOverrideOwner(threadId, clientRequestId, () => next)).toEqual(resolved ? next : undefined);
+      expect(goat2ReplyOverrideAttempt(wire, clientRequestId)).toEqual(resolved ? null : SEL);
+    }));
+  });
+
+  it("fences a relayed override and never changes its owner on retry", async () => {
+    const h = host(true, frame => frame.type === "list_bots"
+      ? { type: "command_result", ok: true, value: { bots: [{
+          botId: "mapped", role: "main", name: "Hub", purpose: "", sessionThreadId: "home",
+          face: { shape: "circle", color: "gray", goat: true }, defaultModelSelection: SEL,
+        }] } }
+      : { type: "command_result", ok: true });
+    const expectedPoolOwner = { clusterId: "cluster", nodeId: "hub", generation: "1", rosterRevision: "3" };
+    await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const input = { threadId: "goat2-remote:hub:home", text: "again", selection: SEL, threadProvider: "codex",
+        clientRequestId: "ov-hub", requestId: "hold" };
+      const send = (generation: string) => sendGoat2ReplyOverride(wire, {
+        ...input, botChat: { expectedPoolOwner: { ...expectedPoolOwner, generation },
+          accepts: bots => bots.some(bot => bot.sessionThreadId === input.threadId) },
+      });
+      expect((yield* send("1")).ok).toBe(true);
+      expect((yield* send("2")).ok).toBe(false);
+    }));
+    expect(h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request")).toMatchObject([
+      { type: "send_input", threadId: "home", machine: { nodeId: "hub" }, expectedPoolOwner },
+      { type: "resolve_request", threadId: "home", machine: { nodeId: "hub" }, outcome: "dropped" },
+    ]);
+  });
+
+  it("keeps an empty first reading and scopes the same request ID to its logical thread", () => {
+    const owner = { clusterId: "cluster", nodeId: "hub", generation: "1", rosterRevision: "3" };
+    const request = "ov-environment";
+    expect(pinReplyOverrideOwner("one", request, () => undefined)).toBeUndefined();
+    expect(pinReplyOverrideOwner("two", request, () => owner)).toEqual(owner);
+    expect(pinReplyOverrideOwner("one", request, () => owner)).toBeUndefined();
+    expect(pinReplyOverrideOwner("two", request, () => null)).toEqual(owner);
+    expect(pinReplyOverrideOwner("goat2-remote:hub:two", request, () => null)).toEqual(owner);
+  });
+
+  it("pins a refused override across replacement wires and permits only the original owner", async () => {
+    const input = { threadId: "goat2-remote:hub:home", text: "again", selection: SEL, threadProvider: "codex",
+      clientRequestId: "ov-reconnect", requestId: "hold" };
+    const attempt = async (generation: string) => {
+      const h = host(true, frame => frame.type === "list_bots"
+        ? { type: "command_result", ok: true, value: { bots: [{
+            botId: "mapped", role: "main", name: "Hub", purpose: "", sessionThreadId: "home",
+            face: { shape: "circle", color: "gray", goat: true }, defaultModelSelection: SEL,
+          }] } }
+        : { type: "command_result", ok: false, error: {
+            code: "unavailable", reason: "not_available", message: "held", retryable: false,
+          } });
+      const result = await run(Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(h.socket);
+        yield* wire.hello;
+        return yield* sendGoat2ReplyOverride(wire, { ...input, botChat: {
+          expectedPoolOwner: { clusterId: "cluster", nodeId: "hub", generation, rosterRevision: "3" },
+          accepts: bots => bots.some(bot => bot.sessionThreadId === input.threadId),
+        } });
+      }));
+      return { result, frames: h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request") };
+    };
+    const first = await attempt("1");
+    expect(first.frames).toMatchObject([{ type: "send_input", clientRequestId: input.clientRequestId }]);
+    expect(await attempt("2")).toEqual({
+      result: { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null }, frames: [],
+    });
+    expect((await attempt("1")).frames).toMatchObject([{ type: "send_input", clientRequestId: input.clientRequestId }]);
+  });
+
+  it("keeps a held reply when the Hub route is unavailable", async () => {
+    const h = host(true);
+    const result = await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const input = { threadId: "chat", text: "again", selection: SEL, threadProvider: "codex",
+        clientRequestId: "ov-hub", requestId: "hold", botChat: null };
+      return yield* sendGoat2ReplyOverride(wire, input);
+    }));
+    expect(result.ok).toBe(false);
+    expect(h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request")).toEqual([]);
   });
 
   it("keeps the host's ModelUnavailable when the override itself is refused", async () => {
@@ -123,6 +226,33 @@ describe("goat2 bot model policy methods (S5c-C2)", () => {
     }));
     expect(saved.ok).toBe(true);
     expect(on.sent.find((f) => f.type === "update_bot")).toMatchObject({ botId: "main", approvedFallbacks: [] });
+  });
+
+  it.each(["resend", "projection"])("retires a held pin after confirmation by %s", async path => {
+    const h = host(true);
+    const threadId = "home";
+    const runId = "resolved-" + path;
+    const clientRequestId = "bot-model-override:" + runId;
+    await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const lines = [
+        { type: "run.started", runId, inputIds: [] },
+        { type: "request.opened", requestId: "hold", runId, kind: "resend" },
+        { type: "run.finished", runId, modelUnavailable: { reason: "offline", selection: SEL } },
+      ];
+      recordGoat2BotModelPolicyLines(wire, threadId, lines);
+      const pin = () => pinReplyOverrideOwner(threadId, clientRequestId, () => undefined);
+      expect(pinReplyOverrideOwner(threadId, clientRequestId, () => null)).toBeNull();
+      recordGoat2BotModelPolicyLines(wire, threadId, [...lines, { type: "request.resolved", requestId: "other" }]);
+      expect(pin()).toBeNull();
+      if (path === "resend") {
+        expect((yield* resendGoat2HeldInput(wire, { threadId, requestId: "hold" })).ok).toBe(true);
+      } else {
+        recordGoat2BotModelPolicyLines(wire, threadId, [...lines, { type: "request.resolved", requestId: "hold" }]);
+      }
+      expect(pin()).toBeUndefined();
+    }));
   });
 
   it("watches a thread's refusal and tells listeners only when it changes", async () => {

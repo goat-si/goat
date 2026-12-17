@@ -98,6 +98,7 @@
   "composer.holdOther": "En attente d’un autre tour Codex",
   "composer.holdOtherNamed": "Codex travaille sur le tour {turn}, non lancé par un message ici, par exemple une reprise d’objectif. Ce message commencera à sa fin.",
   "composer.holdOtherUnnamed": "Codex travaille sur un tour non lancé par un message ici, par exemple une reprise d’objectif. Ce message commencera à sa fin.",
+  "composer.hubBotUnavailable": "Le Hub ou sa liste de bots a changé ou est indisponible. Rouvrez la discussion avant d’envoyer.",
   "composer.inline": "En ligne",
   "composer.insertSkill": "Insérer une compétence",
   "composer.localMachine": "Machine locale",

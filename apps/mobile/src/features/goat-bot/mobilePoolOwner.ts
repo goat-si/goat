@@ -1,11 +1,15 @@
-import type { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
-import { decodeRemoteMachineThreadId, readyPoolOwner, type HostStatus, type OutboxTarget } from "@goat2/client";
+import type { BotChatFence } from "@goat2/client-runtime/operations";
+import { decodeRemoteMachineThreadId, readyPoolOwner, type HostStatus } from "@goat2/client";
 import type { GoatBotEnvironmentInput } from "@goat2/client-runtime/goatBot";
 import type { BotProfile, ChannelBotRef, EnvironmentId } from "@goat2/contracts";
 
-export type ExpectedPoolOwner = NonNullable<OutboxTarget["expectedPoolOwner"]>;
-type ReadyOwner = NonNullable<HostStatus["poolOwner"]>;
-type BotPreview = Parameters<NonNullable<EnvironmentSupervisor.PenSessionObserver["botPreview"]>>[0];
+import {
+  expectedOwner, poolOwnerSnapshot, publishPoolReading,
+  type BotPreview, type ExpectedPoolOwner, type PoolStatus as Status, type ReadyOwner,
+} from "../../state/mobilePoolReadings";
+export { captureThreadPoolOwner, expectedOwner, poolOwnerSnapshot, subscribePoolOwners, type ExpectedPoolOwner } from "../../state/mobilePoolReadings";
+
+type Readings = ReturnType<typeof poolOwnerSnapshot>;
 export interface MobilePoolRoute {
   readonly preview?: BotPreview;
   readonly environmentId: EnvironmentId;
@@ -13,17 +17,6 @@ export interface MobilePoolRoute {
   readonly owner: ReadyOwner;
   readonly mainId?: string;
 }
-type Status = { readonly owner: ReadyOwner; readonly mainId?: string; readonly remoteBots?: boolean } | null | undefined;
-
-export function expectedOwner({
-  clusterId,
-  generation,
-  rosterRevision,
-  nodeId,
-}: ExpectedPoolOwner) {
-  return { clusterId, generation, rosterRevision, nodeId };
-}
-
 export function sameOwner(a?: ExpectedPoolOwner, b?: ExpectedPoolOwner) {
   return (
     a === b ||
@@ -57,17 +50,6 @@ function status(environmentId: string, frame: HostStatus): Status {
   return main ? { owner, mainId: main.botId, remoteBots: frame.remoteBots === true } : null;
 }
 
-type Readings = ReadonlyMap<string, { readonly session: symbol; readonly value: Status; readonly preview?: BotPreview }>;
-let readings: Readings = new Map();
-const listeners = new Set<() => void>();
-export function subscribePoolOwners(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-export const poolOwnerSnapshot = () => readings;
-
 // Each applied reading is immutable and replaced on any change of session, grant or
 // mapping. Compare only this route's two ends so an unrelated peer cannot retire it.
 export function poolReadingsCurrent(
@@ -75,12 +57,8 @@ export function poolReadingsCurrent(
   source: string,
   target: string | null,
 ) {
-  return readings.get(source) === snapshot.get(source) &&
-    (target === null || readings.get(target) === snapshot.get(target));
-}
-
-function changed() {
-  for (const notify of listeners) notify();
+  return poolOwnerSnapshot().get(source) === snapshot.get(source) &&
+    (target === null || poolOwnerSnapshot().get(target) === snapshot.get(target));
 }
 
 // A candidate can receive several readings before its path is accepted. Stage
@@ -96,10 +74,9 @@ export function mobilePoolObserver(expectedId?: string | null) {
 
   function publish() {
     if (!environmentId || !applied || retired) return;
-    const prior = readings.get(environmentId);
+    const prior = poolOwnerSnapshot().get(environmentId);
     if (prior?.session === session && sameStatus(prior.value, value)) return;
-    readings = new Map(readings).set(environmentId, { session, value, ...(value && preview ? { preview } : {}) });
-    changed();
+    publishPoolReading(environmentId, { session, value, ...(value && preview ? { preview } : {}) });
   }
 
   return {
@@ -114,7 +91,7 @@ export function mobilePoolObserver(expectedId?: string | null) {
       publish();
     },
     status(frame: HostStatus | null) {
-      if (!environmentId || retired || (applied && readings.get(environmentId)?.session !== session)) return;
+      if (!environmentId || retired || (applied && poolOwnerSnapshot().get(environmentId)?.session !== session)) return;
       if (frame) {
         // Once this session has shown Pool membership a partial reply cannot
         // authorize standalone writes. A new session can advertise opt-out.
@@ -128,7 +105,7 @@ export function mobilePoolObserver(expectedId?: string | null) {
     },
     close() {
       // Offline summaries remain available on a known standalone connection.
-      if (environmentId && readings.get(environmentId)?.session === session && value !== undefined) {
+      if (environmentId && poolOwnerSnapshot().get(environmentId)?.session === session && value !== undefined) {
         value = null;
         publish();
       }
@@ -141,7 +118,7 @@ export function mobilePoolObserver(expectedId?: string | null) {
 export function mobilePoolRoute(
   entries: readonly GoatBotEnvironmentInput[],
   source: GoatBotEnvironmentInput | null,
-  snapshot: Readings = readings,
+  snapshot: Readings = poolOwnerSnapshot(),
 ): MobilePoolRoute | null | undefined {
   if (!source) return undefined;
   const status = snapshot.get(source.environmentId)?.value;
@@ -162,13 +139,37 @@ export function mobilePoolRoute(
     ...(preview ? { preview } : {}) };
 }
 
+/** Resolve from the open thread's computer, independently of the selected Bot Home. */
+export function threadBotChat(
+  entries: readonly GoatBotEnvironmentInput[],
+  environmentId: EnvironmentId,
+  threadId: string,
+  captured: ExpectedPoolOwner | null | undefined,
+): BotChatFence | null | undefined {
+  if (captured === undefined && routeStillLive(undefined, environmentId)) return undefined;
+  const source = entries.find(entry => entry.environmentId === environmentId);
+  const route = mobilePoolRoute(entries, source ?? null);
+  if (!captured || !route || !sameOwner(captured, route.owner)) return null;
+  // Bot Home prefers a paired Hub. An open remote thread stays on its authorized
+  // secondary, with both the direct pairing and the secondary checked again at dispatch.
+  const scoped = route.environmentId === environmentId ? route : { ...route, environmentId };
+  if (!routeStillLive(scoped, environmentId)) return null;
+  return {
+    expectedPoolOwner: captured,
+    accepts: bots => routeStillLive(route, route.environmentId) &&
+      (scoped === route || routeStillLive(scoped, environmentId)) &&
+      poolProfiles(scoped, bots).some(bot =>
+        bot.sessionThreadId === threadId || bot.chatTabs?.some(tab => tab.threadId === threadId)),
+  };
+}
+
 export function logicalBot(owner: ReadyOwner, physicalId: string) {
   return Object.keys(owner.roster).find((key) => owner.roster[key] === physicalId);
 }
 
 /** Bot commands without a machine field can only run on a direct connection. */
 export function localBotCommandsAllowed(environmentId: string) {
-  const status = readings.get(environmentId)?.value;
+  const status = poolOwnerSnapshot().get(environmentId)?.value;
   return status === undefined || status?.owner.nodeId === environmentId;
 }
 
@@ -197,9 +198,9 @@ export function poolProfiles(route: MobilePoolRoute, bots: readonly BotProfile[]
 
 /** Dispatch checks both ends again after outbox persistence and attachment uploads. */
 export function routeStillLive(route: MobilePoolRoute | undefined, destination: string) {
-  const local = readings.get(destination);
+  const local = poolOwnerSnapshot().get(destination);
   if (!route) return local?.value === undefined;
-  const source = readings.get(route.sourceId);
+  const source = poolOwnerSnapshot().get(route.sourceId);
   return (
     local?.value != null &&
     source?.value != null &&

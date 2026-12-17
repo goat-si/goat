@@ -8,6 +8,10 @@ const MARKER: &str = "hub-writes.frozen";
 
 #[derive(Default)]
 pub struct Admission {
+    #[cfg(test)]
+    pub(crate) stall: std::sync::OnceLock<super::Stall>,
+    #[cfg(test)]
+    pub(crate) stalled: tokio::sync::Notify,
     // None until first use, including hosts started with auto formation disabled.
     closed: Mutex<Option<bool>>,
     tickets: Arc<()>,

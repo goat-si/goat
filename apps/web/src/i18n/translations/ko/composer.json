@@ -98,6 +98,7 @@
   "composer.holdOther": "다른 Codex 턴을 기다리는 중",
   "composer.holdOtherNamed": "Codex가 목표 이어가기처럼 여기의 메시지에서 시작하지 않은 턴 {turn}을 처리하고 있어요. 끝나면 이 메시지가 시작돼요.",
   "composer.holdOtherUnnamed": "Codex가 목표 이어가기처럼 여기의 메시지에서 시작하지 않은 턴을 처리하고 있어요. 끝나면 이 메시지가 시작돼요.",
+  "composer.hubBotUnavailable": "허브 또는 봇 목록이 바뀌었거나 사용할 수 없습니다. 보내기 전에 대화를 다시 여세요.",
   "composer.inline": "본문에 넣기",
   "composer.insertSkill": "스킬 삽입",
   "composer.localMachine": "로컬 기기",

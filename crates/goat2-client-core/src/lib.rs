@@ -22,15 +22,19 @@
 //! [projection] turns both, plus the caller's structural row list, into revisioned row batches for the native thread
 //! feed (`apps/mobile/modules/goat-thread-feed`): [RowProjector], one per scope.
 
+pub mod batcher;
 pub mod changes;
 pub mod cursor;
+pub mod fleet_projector;
 pub mod indexes;
 pub mod projection;
 pub mod scope;
 pub mod stream;
 
+pub use batcher::{BatcherStats, CoalescedBatch, CoalescedFrameBatcher};
 pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
 pub use cursor::{ThreadCursor, Utf16Text, utf16_len};
+pub use fleet_projector::{FleetChange, FleetCounts, FleetDeltaProjector, FleetMachineEntry};
 pub use indexes::{
     CardIndexes, CardKey, ChildCard, FollowedThread, FollowedThreadKey, HeldCard,
     IndexNotifications, IndexSizes, LaunchedBy, NodeCardCount, select_child_cards,

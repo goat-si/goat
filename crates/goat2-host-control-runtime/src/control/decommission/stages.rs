@@ -333,7 +333,16 @@ pub(super) async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRec
         hubs.push(json!({"deviceId": hub, "outcome": outcome}));
     }
     let local = forget_locally(host, &rec.node_id);
-    let data = json!({"hubs": hubs, "local": local});
+    let record = forget_control(host, &rec.node_id, true).await;
+    let data = json!({"hubs": hubs, "local": local, "controlRecord": record});
+    if record == "error" {
+        let mut outcome = Outcome::failed(
+            "raft_member_remaining",
+            "Could not confirm learner removal. Retry when the control leader is available.",
+        );
+        outcome.update.data = Some(data);
+        return outcome;
+    }
     if unreached > 0 {
         return Outcome {
             update: StageUpdate::detail(format!(
@@ -355,7 +364,12 @@ pub(super) async fn stage_fleet_forget(host: &Host, rec: &MachineDecommissionRec
             .with_data(data),
         );
     }
-    Outcome::done(StageUpdate::detail("Every hub of the fleet forgot the machine.").with_data(data))
+    let detail = if record == "voter_kept" {
+        "Every hub forgot the machine. Its control record vote requires a separate membership change."
+    } else {
+        "Every hub of the fleet forgot the machine."
+    };
+    Outcome::done(StageUpdate::detail(detail).with_data(data))
 }
 
 /// Asks the bound machine `hub` to forget `device_id` (`PeerRpcBody::MachineForget`, #4437): its answer, or
@@ -383,6 +397,49 @@ pub(super) async fn peer_forget(host: &Host, hub: &str, device_id: &str) -> Mach
         },
     )
     .await
+}
+
+// A follower may hear about the removal only after its peer-forget
+// response lets the leader continue. Only the initiating hub waits for it.
+pub(in crate::control) async fn forget_control(
+    host: &Host,
+    machine: &str,
+    wait: bool,
+) -> &'static str {
+    use crate::control_plane::{ControlPlaneState, LearnerRemoval};
+    let cp = host.control_plane();
+    if cp.state() == ControlPlaneState::Disabled {
+        return "not_member";
+    }
+    let mut changes = cp.watch_membership();
+    let attempt = async {
+        // Keep Raft's membership future out of the already deep layout of
+        // the decommission driver and its callers.
+        match Box::pin(cp.remove_learner(machine)).await {
+            Ok(LearnerRemoval::Removed) => return "removed",
+            Ok(LearnerRemoval::NotMember) => return "not_member",
+            Ok(LearnerRemoval::Voter) => return "voter_kept",
+            Err(error) => tracing::debug!(%error, "learner removal not confirmed locally"),
+        }
+        loop {
+            let Some(node) = cp.node() else {
+                return "error";
+            };
+            let view = node.metrics_view();
+            if view.voters.iter().any(|v| v == machine) {
+                return "voter_kept";
+            }
+            if !view.learners.iter().any(|l| l == machine) {
+                return "not_member";
+            }
+            if !wait || changes.changed().await.is_err() {
+                return "error";
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), attempt)
+        .await
+        .unwrap_or("error")
 }
 
 /// Forgets `device_id` on this host: its binding (and hidden flag) and this host's own drain entry for it.
@@ -491,4 +548,233 @@ pub(super) async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord)
             }
         }
     }
+}
+
+#[cfg(test)]
+async fn granted_learner() -> (Host, tempfile::TempDir) {
+    use goat2_host_mesh::control_plane::{
+        ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode,
+    };
+    let (host, dir) = goat2_host_core::core::test_hosts::make_host().await;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig {
+        mode: ControlPlaneMode::Auto,
+        ..ControlPlaneConfig::standalone(dir.path().to_owned(), "local-dev".into())
+    })
+    .await
+    .unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    cp.wait_for_leader(Duration::from_secs(10)).await.unwrap();
+    let node = cp.node().unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&node.lineage().id, "second");
+    // Recreate a restart with an applied learner and no surviving join task.
+    let wait = node.raft().wait(Some(Duration::from_secs(5)));
+    tokio::select! {
+        result = node.add_learner(id, "second") => panic!("unexpected join: {result:?}"),
+        result = wait.metrics(
+            |m| m.committed_membership_config.membership().get_node(&id).is_some(),
+            "committed learner",
+        ) => { result.unwrap(); }
+    }
+    // Forget must report a residual learner when the Hub still needs it.
+    use goat2_control::state::{Command, HubCommand, HubGrant, LineageId, Response};
+    node.record_entry_format().await.unwrap();
+    for command in [
+        Command::SetHome {
+            machine: "local-dev".into(),
+        },
+        Command::PoolMainClaim {
+            machine: "local-dev".into(),
+            node: node.id(),
+            bot_id: "goat".into(),
+        },
+        HubCommand::Initialize {
+            owner: "local-dev".into(),
+            node: node.id(),
+            roster: [("local-dev/goat".into(), "goat".into())].into(),
+        }
+        .into(),
+        HubCommand::Assign {
+            generation: 1,
+            digest: "a".repeat(64),
+        }
+        .into(),
+        HubCommand::Grant {
+            grant: HubGrant {
+                generation: 1,
+                operation: "adopt".into(),
+                source: LineageId {
+                    n: 1,
+                    id: "other".into(),
+                },
+                destination: node.lineage().clone(),
+                machine: "second".into(),
+                node: id,
+                digest: "b".repeat(64),
+            },
+        }
+        .into(),
+    ] {
+        let reply = node.propose(command).await.unwrap().1;
+        assert!(
+            matches!(
+                reply,
+                Response::HomeSet
+                    | Response::PoolMain { won: true, .. }
+                    | Response::HubApplied { .. }
+            ),
+            "{reply:?}"
+        );
+    }
+    (host, dir)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn machine_forget_6212_reports_partial_and_retries_after_unbinding() {
+    use crate::api::SurfaceResult;
+    use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
+    use std::sync::Arc;
+    struct Offline;
+    impl PeerTransport for Offline {
+        fn open(&self, _: goat2_mesh::pen::ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+    let (host, _dir) = granted_learner().await;
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind(
+            "second",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2026-12-17T00:00:00Z",
+        )
+        .unwrap();
+    *host.pen_links_slot().lock().unwrap() = Some(PenLinks::with_transport(
+        Arc::new(Offline),
+        "here".into(),
+        goat2_host_mesh::remote_links::RemoteLinks::new(),
+        bindings.clone(),
+        Arc::new(IdentityAlerts::default()),
+        None,
+    ));
+    let forget =
+        |key: &str| crate::control::machine::forget_authorized(&host, "second", key.to_owned());
+    let SurfaceResult::Ok { value: partial, .. } = forget("first").await else {
+        panic!("binding not forgotten")
+    };
+    assert!(bindings.node_of("second").is_none());
+    assert_eq!(partial["controlRecord"], "error");
+    assert_eq!(
+        partial["controlRecordRemoved"], false,
+        "missing partial outcome"
+    );
+    assert!(
+        partial["retryHint"]
+            .as_str()
+            .unwrap()
+            .contains("machine.forget")
+    );
+    let cp = host.control_plane();
+    let node = cp.node().unwrap();
+    node.propose(
+        goat2_control::state::HubCommand::Abort {
+            generation: 1,
+            operation: "adopt".into(),
+        }
+        .into(),
+    )
+    .await
+    .unwrap();
+    let SurfaceResult::Ok {
+        value: complete, ..
+    } = forget("retry").await
+    else {
+        panic!("unbound retry refused")
+    };
+    assert_eq!(complete["controlRecordRemoved"], true);
+    assert_eq!(complete["controlRecord"], "removed");
+    assert!(node.metrics_view().learners.is_empty());
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
+    use goat2_control::state::{HubCommand, Response};
+    let (host, _dir) = granted_learner().await;
+    let cp = host.control_plane();
+    let node = cp.node().unwrap();
+    let record = |name: &str| {
+        plan::new_record(
+            name,
+            None,
+            None,
+            serde_json::from_value(json!({})).unwrap(),
+            false,
+            0,
+        )
+    };
+    let blocked = stage_fleet_forget(&host, &record("second")).await;
+    assert_eq!(blocked.status, Status::Failed);
+    assert_eq!(
+        blocked.update.reason.as_deref(),
+        Some("raft_member_remaining")
+    );
+    assert_eq!(blocked.update.data.unwrap()["controlRecord"], "error");
+    assert_eq!(node.metrics_view().learners, ["second"]);
+    let abort = HubCommand::Abort {
+        generation: 1,
+        operation: "adopt".into(),
+    };
+    assert!(matches!(
+        node.propose(abort.into()).await.unwrap().1,
+        Response::HubApplied { .. }
+    ));
+    for (name, expected) in [
+        ("second", "removed"),
+        ("second", "not_member"),
+        ("local-dev", "voter_kept"),
+    ] {
+        let outcome = stage_fleet_forget(&host, &record(name)).await;
+        assert_eq!(outcome.status, Status::Done);
+        assert!(
+            node.metrics_view().learners.is_empty(),
+            "forgotten learner still present"
+        );
+        assert_eq!(outcome.update.data.unwrap()["controlRecord"], expected);
+    }
+    host.shutdown().await;
+    cp.shutdown().await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn peer_forget_and_teardown_require_settings_access() {
+    let (host, _dir) = goat2_host_core::core::test_hosts::make_host().await;
+    let peer = goat2_host_peer::peer::Peer {
+        node_id: "other".into(),
+        name: "other".into(),
+    };
+    for body in [
+        PeerRpcBody::MachineForget {
+            device_id: "second".into(),
+        },
+        PeerRpcBody::MachineDecommission {
+            step: MachineDecommissionStep::Plan,
+            confirm_device_id: "second".into(),
+            request: Default::default(),
+        },
+    ] {
+        let response = crate::mcp::remote_dispatch::handle_peer_rpc_body(
+            &host,
+            &peer,
+            "denied".into(),
+            body,
+            None,
+        )
+        .await;
+        assert_eq!(response.error.unwrap().code, ErrorCode::PermissionDenied);
+    }
+    host.shutdown().await;
 }

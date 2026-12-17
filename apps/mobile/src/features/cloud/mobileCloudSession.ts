@@ -121,26 +121,36 @@ const META_SLOTS = [0, 1] as const;
 type MetaSlot = (typeof META_SLOTS)[number];
 const metaPartKey = (slot: MetaSlot, index: number) => `${MOBILE_CLOUD_META_KEY}.s${slot}.part${index}`;
 
+const utf8CpBytes = (cp: number) => (cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4);
+
 function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).length;
+  let bytes = 0;
+  for (let i = 0; i < value.length; ) {
+    const cp = value.codePointAt(i) ?? 0;
+    bytes += utf8CpBytes(cp);
+    i += cp > 0xffff ? 2 : 1;
+  }
+  return bytes;
 }
 
 /** Splits on code point boundaries so every part stays valid UTF-8 within `maxBytes`. */
 function splitUtf8(value: string, maxBytes: number): string[] {
   const parts: string[] = [];
-  let current: string[] = [];
+  let start = 0;
   let currentBytes = 0;
-  for (const ch of value) {
-    const chBytes = utf8Bytes(ch);
-    if (currentBytes + chBytes > maxBytes) {
-      parts.push(current.join(""));
-      current = [];
+  for (let i = 0; i < value.length; ) {
+    const cp = value.codePointAt(i) ?? 0;
+    const step = cp > 0xffff ? 2 : 1;
+    const chBytes = utf8CpBytes(cp);
+    if (currentBytes + chBytes > maxBytes && i > start) {
+      parts.push(value.slice(start, i));
+      start = i;
       currentBytes = 0;
     }
-    current.push(ch);
     currentBytes += chBytes;
+    i += step;
   }
-  if (current.length > 0) parts.push(current.join(""));
+  if (start < value.length) parts.push(value.slice(start));
   return parts;
 }
 
@@ -194,6 +204,18 @@ export function mergePresenceIntoMachines(
     }
   }
   return [...byId.values()];
+}
+
+function sameVisiblePresenceMachines(prev: readonly MobileCloudMachineEntry[], next: readonly MobileCloudMachineEntry[]): boolean {
+  if (prev.length !== next.length) return false;
+  return prev.every((a, i) => {
+    const b = next[i];
+    const sameSeen = (a.lastSeenMs === undefined && b?.lastSeenMs === undefined) ||
+      (a.lastSeenMs !== undefined && b?.lastSeenMs !== undefined && Math.abs(b.lastSeenMs - a.lastSeenMs) < 60_000);
+    return b !== undefined && a.nodeId === b.nodeId && a.name === b.name && a.online === b.online &&
+      a.noisePub === b.noisePub && a.relays.length === b.relays.length &&
+      a.relays.every((r, j) => r === b.relays[j]) && sameSeen;
+  });
 }
 
 export function createMobileCloudSessionController(deps?: {
@@ -556,6 +578,7 @@ export function createMobileCloudSessionController(deps?: {
         }
         if (!parsed?.nodes) return;
         const merged = mergePresenceIntoMachines(snapshot.account.machines, parsed.nodes);
+        if (sameVisiblePresenceMachines(snapshot.account.machines, merged)) return;
         emit({
           ...snapshot,
           account: { ...snapshot.account, machines: merged },
@@ -586,6 +609,9 @@ export function createMobileCloudSessionController(deps?: {
     if (typeof AppState?.addEventListener === "function") {
       appStateSub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
         if (myGen !== sessionGen || !activeRoomId) return;
+        // Ignore transient "inactive" (Control Center / Face ID / app switcher) so the
+        // native Account Room WebSocket is not torn down and re-replayed on brief peeks.
+        if (nextState !== "active" && nextState !== "background") return;
         const netState: AccountRoomNetworkState = nextState === "active" ? "foreground" : "background";
         void bridge.updateAccountRoomNetworkState(activeRoomId, netState).catch(() => undefined);
       });

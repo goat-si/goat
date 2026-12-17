@@ -43,6 +43,41 @@ const nonconnectedPhases: ReadonlyArray<EnvironmentConnectionPhase | null> = [
 ];
 
 describe("decision inbox", () => {
+  it("does not walk the threads again when a presentation changes without connecting or disconnecting anything", () => {
+    const h = harness();
+    let environmentReads = 0;
+    const counted = <T extends object>(value: T): T =>
+      new Proxy(value, {
+        get(target, key, receiver) {
+          if (key === "environmentId") environmentReads += 1;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    h.registry.set(h.shells, [counted(shell(ref(a))), counted(shell(ref(b))), counted(shell(ref(b, "second")))]);
+    const stop = h.registry.mount(h.inbox.summaryAtom);
+    try {
+      const before = h.registry.get(h.inbox.summaryAtom);
+      expect(before.refs).toEqual([ref(a), ref(b, "second"), ref(b)]);
+      const walked = environmentReads;
+      expect(walked).toBeGreaterThan(0);
+      // Still connected: only a detail of the connection changed.
+      const connected = h.registry.get(h.presentations(b))!;
+      h.registry.set(h.presentations(b), { ...connected, connection: { ...connected.connection, traceId: "trace-2" } });
+      expect(h.registry.get(h.inbox.summaryAtom)).toBe(before);
+      expect(environmentReads).toBe(walked);
+      // A disconnect still reaches the summary: b's threads leave it.
+      h.registry.set(h.presentations(b), { ...connected, connection: { ...connected.connection, phase: "reconnecting" } });
+      expect(h.registry.get(h.inbox.summaryAtom).refs).toEqual([ref(a)]);
+      expect(environmentReads).toBeGreaterThan(walked);
+      expect(h.registry.get(h.inbox.feedAwayAtom(b))).toBe(true);
+      expect(h.registry.get(h.inbox.feedAwayAtom(a))).toBe(true);
+      h.registry.set(h.feeds(a), { items: [] });
+      expect(h.registry.get(h.inbox.feedAwayAtom(a))).toBe(false);
+    } finally {
+      stop();
+      h.registry.dispose();
+    }
+  });
   it("loads the oldest 200 Pen threads and leaves overflow available by its scoped ref", () => {
     const h = harness();
     const remote = Array.from({ length: 201 }, (_, index) => ref(a, "goat2-remote:peer:thread-" + index));

@@ -5,7 +5,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
-import { environmentPresentations } from "../../state/presentation";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { resolveMobileBotAttentionLink } from "./goatBotAttentionLink";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
@@ -82,6 +82,11 @@ export function useAgentNotificationNavigation(
     setAndroidThreadOnScreen(threadOnScreenWith(thread));
   }, [pathname, navigationState]);
 
+  const lastSentPresenceRef = useRef<Map<EnvironmentId, string>>(new Map());
+  const inFlightPresenceRef = useRef<Map<EnvironmentId, string>>(new Map());
+  const presenceAttemptGenRef = useRef<Map<EnvironmentId, number>>(new Map());
+  const emitPresenceRef = useRef<((appActive: boolean) => void) | null>(null);
+
   useEffect(() => {
     const emitPresence = (appActive: boolean) => {
       const onInboxScreen =
@@ -89,23 +94,74 @@ export function useAgentNotificationNavigation(
         (routeKindRef.current === "home" && isHomeInboxTabActive());
       const catalog = registry.get(environmentCatalog.catalogValueAtom);
       if (!catalog.isReady) return;
+      const live = currentLiveCall();
+      const liveEnvironmentId =
+        live?.confirmed && !live.muted ? live.target.environmentId : undefined;
+      const currentThread = threadOnScreenWith(deepLinkOnScreen.current);
+      const lastSent = lastSentPresenceRef.current;
+      const inFlight = inFlightPresenceRef.current;
+      const attemptGen = presenceAttemptGenRef.current;
+      for (const environmentId of lastSent.keys()) {
+        if (!catalog.entries.has(environmentId)) {
+          lastSent.delete(environmentId);
+          inFlight.delete(environmentId);
+          attemptGen.delete(environmentId);
+        }
+      }
       for (const environmentId of catalog.entries.keys()) {
         const phase = registry.get(
           environmentPresentations.presentationAtom(environmentId),
         )?.connection.phase;
-        if (phase !== "connected") continue;
-        const live = currentLiveCall();
+        if (phase !== "connected") {
+          lastSent.delete(environmentId);
+          inFlight.delete(environmentId);
+          attemptGen.set(environmentId, (attemptGen.get(environmentId) ?? 0) + 1);
+          continue;
+        }
         const payload = buildMobilePresencePayload({
-          liveEnvironmentId: live?.confirmed && !live.muted ? live.target.environmentId : undefined,
+          liveEnvironmentId,
           environmentId,
           appActive,
-          threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
+          threadOnScreen: currentThread,
           onInboxScreen,
         });
-        void sendPresence({ environmentId, input: payload });
+        const key = `${payload.focused ? "1" : "0"}\0${payload.activeThreadIds.join(",")}\0${payload.viewingInbox ? "1" : "0"}\0${payload.voiceActive ? "1" : "0"}`;
+        if (lastSent.get(environmentId) === key || inFlight.get(environmentId) === key) continue;
+        // Clear lastSent immediately before sending a new key so an A -> B (in-flight) -> A
+        // transition does not suppress the return to A.
+        lastSent.delete(environmentId);
+        const gen = (attemptGen.get(environmentId) ?? 0) + 1;
+        attemptGen.set(environmentId, gen);
+        inFlight.set(environmentId, key);
+        void sendPresence({ environmentId, input: payload }).then((result) => {
+          if (attemptGen.get(environmentId) !== gen) return;
+          if (inFlight.get(environmentId) === key) inFlight.delete(environmentId);
+          if (AsyncResult.isSuccess(result) && result.value !== null) {
+            lastSent.set(environmentId, key);
+          }
+        });
       }
     };
+    emitPresenceRef.current = emitPresence;
     emitPresence(AppState.currentState === "active");
+    const unsubscribeConnected = registry.subscribe(
+      connectedEnvironmentIdsAtom,
+      (connectedIds) => {
+        const connectedSet = new Set(connectedIds);
+        const lastSent = lastSentPresenceRef.current;
+        const inFlight = inFlightPresenceRef.current;
+        const attemptGen = presenceAttemptGenRef.current;
+        for (const environmentId of [...lastSent.keys(), ...inFlight.keys()]) {
+          if (!connectedSet.has(environmentId)) {
+            lastSent.delete(environmentId);
+            inFlight.delete(environmentId);
+            attemptGen.set(environmentId, (attemptGen.get(environmentId) ?? 0) + 1);
+          }
+        }
+        emitPresence(AppState.currentState === "active");
+      },
+      { immediate: false },
+    );
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       emitPresence(nextState === "active");
     });
@@ -131,12 +187,18 @@ export function useAgentNotificationNavigation(
       },
     });
     return () => {
+      emitPresenceRef.current = null;
+      unsubscribeConnected();
       appStateSub.remove();
       stopVoice();
       stopBotChat();
       Notifications.setNotificationHandler(null);
     };
-  }, [registry, sendPresence, pathname, navigationState]);
+  }, [registry, sendPresence]);
+
+  useEffect(() => {
+    emitPresenceRef.current?.(AppState.currentState === "active");
+  }, [pathname, navigationState]);
 
   useEffect(() => {
     const channels = ensureGoatPushChannels(Platform.OS, locale, Notifications).then((ok) => {
@@ -152,12 +214,17 @@ export function useAgentNotificationNavigation(
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one cross-device dismissal, silent push, and badge sync coordinator mounted for the app session.
   useEffect(
     () =>
-      startMobileNotificationDismissSync(registry, () => ({
-        threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
-        onInboxScreen:
-          routeKindRef.current === "decisions" ||
-          (routeKindRef.current === "home" && isHomeInboxTabActive()),
-      })),
+      startMobileNotificationDismissSync(registry, () => {
+        const live = currentLiveCall();
+        return {
+          threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
+          onInboxScreen:
+            routeKindRef.current === "decisions" ||
+            (routeKindRef.current === "home" && isHomeInboxTabActive()),
+          liveEnvironmentId:
+            live?.confirmed && !live.muted ? live.target.environmentId : undefined,
+        };
+      }),
     [registry],
   );
 

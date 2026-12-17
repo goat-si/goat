@@ -49,6 +49,8 @@
   "board.outcomeText": "Resultado",
   "board.outcomes": "Resultados",
   "board.ownerRole": "Líder",
+  "board.peerOutdated": "Atualize o GOAT no outro computador para abrir este quadro.",
+  "board.peerUnavailable": "O computador do quadro está indisponível. Verifique a conexão e tente novamente.",
   "board.person": "Você",
   "board.placeholder": "O que deve mudar?",
   "board.readOnly": "Este quadro é somente leitura.",

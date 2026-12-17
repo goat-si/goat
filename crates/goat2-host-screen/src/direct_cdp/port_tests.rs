@@ -309,3 +309,41 @@ async fn shutdown_leaves_no_browser_processes() {
         TabSend::Unavailable
     ));
 }
+
+#[tokio::test]
+async fn a_close_whose_live_grant_ended_never_starts_and_the_tab_stays_open() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|_: &str| {
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            "<html><head><title>One</title></head><body>one</body></html>".to_owned(),
+        )
+    }))
+    .await;
+    let (tab_ref, _) = ok_parts(send(&port, json!({"op": "open", "url": server.url("/")})).await);
+    let tab_ref = tab_ref.unwrap();
+    // A person's live-view close whose caller lost its grant while it waited for the tab.
+    let revoked = crate::screen::admission::Admission::new(Arc::new(|| false));
+    let refused = revoked
+        .scope(send(&port, json!({"op": "close", "tabRef": tab_ref})))
+        .await;
+    assert_eq!(refusal(refused), "not_authorized");
+    let (_, tabs) = ok_parts(send(&port, json!({"op": "list_tabs"})).await);
+    assert_eq!(
+        tabs.unwrap()["tabs"].as_array().unwrap().len(),
+        1,
+        "the tab stays open"
+    );
+    // With the grant still held the close runs (and the tab is gone).
+    let allowed = crate::screen::admission::Admission::new(Arc::new(|| true));
+    let closed = allowed
+        .scope(send(&port, json!({"op": "close", "tabRef": tab_ref})))
+        .await;
+    assert!(matches!(closed, ScreenTabOutcome::Ok { .. }), "{closed:?}");
+    assert_eq!(
+        refusal(send(&port, json!({"op": "status", "tabRef": tab_ref})).await),
+        "tab_closed"
+    );
+    port.shutdown().await;
+}

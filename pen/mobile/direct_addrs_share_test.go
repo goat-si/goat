@@ -309,3 +309,73 @@ func TestARefusalWithNoEntryLeavesAnotherKeysRefresh(t *testing.T) {
 		t.Fatal("a retired key's refusal with no entry cancelled the new pairing's refresh")
 	}
 }
+
+func TestRelayEmptyAnswerCooldown(t *testing.T) {
+	now := time.Now()
+	c := NewDirectAddrCache("")
+	c.now = func() time.Time { return now }
+	n, pub := cacheNode(t)
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := 0
+	c.fetch = func(*Identity, *Node, int) ([]string, error) { asks++; return nil, nil }
+	observe := func() {
+		c.Observe(phone, n, "https://relay.example", 0)
+		c.wait()
+	}
+	shared := func() string {
+		return c.ObserveShared(c.DialToken(n.nodeID), n.nodeID, pub, phone.NoisePub(), SharedWinnerRelay, "", false)
+	}
+	observe()
+	now = now.Add(directRefreshGap)
+	observe()
+	if asks != 1 || shared() != "" {
+		t.Fatal("empty answer did not suppress relay refreshes")
+	}
+	now = now.Add(directEmptyCooldown - directRefreshGap)
+	res := shared()
+	if res == "" {
+		t.Fatal("cooldown did not expire")
+	}
+	c.CompleteShared(res, c.DialToken(n.nodeID), n.nodeID, pub, phone.NoisePub(), true, "", "")
+	now = now.Add(directRefreshGap)
+	observe()
+	if asks != 1 {
+		t.Fatal("Go repeated the shared empty answer")
+	}
+	c.Clear()
+	observe()
+	if asks != 2 {
+		t.Fatal("clear retained the negative hint")
+	}
+	now = now.Add(directRefreshGap)
+	c.Forget(n.nodeID)
+	if shared() == "" {
+		t.Fatal("forget retained the negative hint")
+	}
+}
+
+func TestRelayEmptyAnswerBoundToPairing(t *testing.T) {
+	now := time.Now()
+	c := NewDirectAddrCache("")
+	c.now = func() time.Time { return now }
+	n, pub := cacheNode(t)
+	learnShared(t, c, n.nodeID, pub, "")
+	now = now.Add(directRefreshGap)
+	phone, err := NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := c.DialToken(n.nodeID)
+	res := c.ObserveShared(tok, n.nodeID, pub, phone.NoisePub(), SharedWinnerRelay, "", false)
+	if res == "" {
+		t.Fatal("old phone suppressed new pairing")
+	}
+	c.CompleteShared(res, tok, n.nodeID, pub, phone.NoisePub(), false, "", "")
+	now = now.Add(directRefreshGap)
+	if c.ObserveShared(tok, n.nodeID, pub, phone.NoisePub(), SharedWinnerRelay, "", false) == "" {
+		t.Fatal("failed refresh started empty cooldown")
+	}
+}

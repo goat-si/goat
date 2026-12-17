@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 import { openLiveCall, changeLiveCall, endLiveCall, viewLiveThread } from "../../state/liveCall";
@@ -43,6 +44,7 @@ const mock = vi.hoisted(() => {
     messages,
     runs,
     send: vi.fn(),
+    restore: vi.fn(),
     open: vi.fn(),
     uuid: vi.fn(),
     permitted: true,
@@ -89,6 +91,7 @@ vi.mock("../../lib/audioSession", () => ({
 }));
 vi.mock("./voiceEnvironment", () => ({ voiceRequestContextsAtom: "connection" }));
 vi.mock("./voiceGrant", () => ({ voiceGrantAtom: "grant" }));
+vi.mock("../../state/use-composer-drafts", () => ({ mergeComposerDraftContent: mock.restore }));
 vi.mock("../../state/channels", () => ({ channelEnvironment: { ingest: "bot" } }));
 vi.mock("../../state/threads", () => ({
   environmentThreadDetails: { threadAtom: () => "thread" },
@@ -295,6 +298,20 @@ it.each([false, true])(
     h.dispose();
   },
 );
+
+it("keeps an utterance as a draft when the Hub refuses its thread turn", async () => {
+  const h = connect();
+  await h.first.promise;
+  mock.send.mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error(
+    "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.",
+  )) });
+  h.event("final", "Spoken");
+  await vi.waitFor(() => expect(mock.restore).toHaveBeenCalledWith("paired:thread", {
+    text: "Spoken", attachments: [],
+  }));
+  expect(mock.send).toHaveBeenCalledOnce();
+  h.dispose();
+});
 
 it.each(["scope", "switch", "end"])("discards late speech after %s", async (reason) => {
   const h = connect();

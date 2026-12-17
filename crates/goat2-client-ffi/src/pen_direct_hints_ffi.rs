@@ -7,7 +7,7 @@ use goat2_mobile_transport::pen::client::{
 };
 use goat2_mobile_transport::pen::direct_hints::{DirectHintStore, DirectHintStoreConfig};
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
-use goat2_mobile_transport::pen::pathrace::DirectAddrCache;
+use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, RelayWinnerCache};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -259,6 +259,7 @@ impl CachedDial {
         id: PenIdentity,
         path: WinningPathKind,
         raced: Vec<String>,
+        winners: RelayWinnerCache,
     ) {
         let winner = match path {
             WinningPathKind::Direct => "direct",
@@ -280,7 +281,7 @@ impl CachedDial {
         if reservation.is_empty() || !self.current(&admission) {
             return;
         }
-        let answer = fetch_direct_answer(&opts, &id, &self.hints).await;
+        let answer = fetch_direct_answer(&opts, &id, &self.hints, &winners).await;
         let answered = answer.is_some();
         let (direct, relays) = answer.unwrap_or_default();
         let (direct, relays) = (direct.join("\n"), relays.join("\n"));

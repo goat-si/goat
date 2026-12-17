@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "Controlado por otro visor",
   "browser.remote.back": "Atrás",
   "browser.remote.captureFailed": "No se pudo capturar la pestaña en {machine}",
+  "browser.remote.closeFailed": "No se pudo cerrar la pestaña del navegador",
   "browser.remote.closed": "Esta pestaña se cerró en {machine}",
   "browser.remote.connecting": "Conectando con la vista del navegador en directo de {machine}…",
   "browser.remote.controllingBanner": "Controlando {machine}",

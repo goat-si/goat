@@ -12,6 +12,7 @@ import * as Cause from "effect/Cause";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
+  hasThreadShell: true,
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
   refused: false,
@@ -42,6 +43,7 @@ const state = vi.hoisted(() => ({
     multiSelect: false,
   },
   thread: {
+    source: { botSession: false, botId: "mapped" },
     id: "thread",
     environmentId: "secondary",
     projectId: "project",
@@ -101,6 +103,7 @@ vi.mock("./session", () => ({
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
+    hasThreadShell: state.hasThreadShell,
     selectedThread: state.thread,
     selectedThreadCreation: null,
     selectedEnvironmentRuntime: {
@@ -190,6 +193,7 @@ vi.mock("./thread-composer-error", () => ({
   setThreadComposerError: state.composerError,
 }));
 
+import { mobilePoolObserver } from "../features/goat-bot/mobilePoolOwner";
 import { useThreadComposerState } from "./use-thread-composer-state";
 import { applyThreadEvent, emptyThreadState, projectGoat2Thread } from "../../../../packages/client-runtime/src/goat2/threadProjection.ts";
 
@@ -223,6 +227,75 @@ beforeEach(() => {
   state.feedback.mockResolvedValue(AsyncResult.success({ feedbackId: "feedback" }));
   state.setRuntimeMode.mockResolvedValue(AsyncResult.success(undefined));
   state.grantedEnvironments.add("secondary");
+});
+
+function composerPool() {
+  const session = mobilePoolObserver("secondary");
+  session.hello("secondary");
+  const owner = { clusterId: "cluster", nodeId: "secondary", generation: "1", rosterRevision: "2" };
+  const poolOwner = { ...owner, v: 1 as const, phase: "ready" as const, roster: { "origin/goat": "mapped" } };
+  const since = "2026-12-17T00:00:00.000Z";
+  const status = {
+    type: "host_status" as const, subId: "status", poolOwner,
+    pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+    disk: { level: "ok", since, availableBytes: 100, totalBytes: 200 },
+    admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
+  };
+  return { session, status, owner };
+}
+
+it.each(["1", undefined])("pins the detail-only composer reading %s before async work", async generation => {
+  const { session, status, owner } = composerPool();
+  const { poolOwner, ...standalone } = status;
+  session.status(generation ? status : standalone);
+  session.apply();
+  state.hasThreadShell = false;
+  try {
+    state.sideChat.mockImplementationOnce(async () => {
+      session.status({ ...status, poolOwner: { ...poolOwner, generation: "2" } });
+      return false;
+    });
+    await useThreadComposerState().onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      poolOwnerAtEnqueue: generation ? owner : undefined,
+      classificationUnknown: true,
+    }));
+    expect(state.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ botSession: true }));
+  } finally {
+    state.hasThreadShell = true;
+    session.close();
+  }
+});
+
+it("pins a Hub chat before async composer work and keeps the draft when the Hub is unavailable", async () => {
+  const { session, status, owner } = composerPool();
+  const { poolOwner } = status;
+  session.status(status);
+  session.apply();
+  state.thread.source.botSession = true;
+  state.pendingRequests = { approvals: [], userInputs: [] };
+  try {
+    state.sideChat.mockImplementationOnce(async () => {
+      session.status({ ...status, poolOwner: { ...poolOwner, generation: "2" } });
+      return false;
+    });
+    await useThreadComposerState().onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({ botSession: true, poolOwnerAtEnqueue: owner }));
+    session.status(null);
+    vi.clearAllMocks();
+    await useThreadComposerState().onSendMessage();
+    expect(state.composerError).toHaveBeenCalledWith(expect.any(String),
+      "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.");
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    state.thread.source.botSession = false;
+    await useThreadComposerState().onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledOnce();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({ botSession: false }));
+  } finally {
+    state.thread.source.botSession = false;
+    session.close();
+  }
 });
 
 describe("GOAT 2 running composer", () => {

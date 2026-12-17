@@ -95,7 +95,8 @@ pub fn require_local_thread_for_command(
         | Command::LinkThreadPullRequest { thread_id, .. }
         | Command::UnlinkThreadPullRequest { thread_id, .. }
         | Command::WatchThreadPullRequest { thread_id, .. }
-        | Command::LiveViewNavigate { thread_id, .. } => Some(thread_id),
+        | Command::LiveViewNavigate { thread_id, .. }
+        | Command::LiveViewCloseTab { thread_id, .. } => Some(thread_id),
         _ => None,
     };
     if thread_id.is_some_and(|id| host.store().card(id).is_none())
@@ -287,6 +288,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::LiveViewReleaseControl { .. }
         | Command::LiveViewInput { .. }
         | Command::LiveViewNavigate { .. }
+        | Command::LiveViewCloseTab { .. }
         | Command::LiveViewRemoteGuard { .. }
         | Command::QueryUsage { .. }
         | Command::ClientSettingsGet { .. }

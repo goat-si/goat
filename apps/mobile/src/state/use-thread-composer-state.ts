@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import { BOT_CHAT_UNAVAILABLE } from "@goat2/client-runtime/goatBot";
 import { compactBeforeSendTokens } from "@goat2/client-runtime/state/context-window";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@goat2/shared/composerContextReferences";
 import {
@@ -208,6 +209,7 @@ import {
   dispatchingQueuedMessageIdsAtom,
   selectedDispatchingMessage,
 } from "./threadOutboxDispatching";
+import { captureThreadPoolOwner } from "./mobilePoolReadings";
 import { threadEnvironment } from "./threads";
 import { useAtomCommand } from "./use-atom-command";
 import { useSideChatCommand } from "../features/threads/useSideChatCommand";
@@ -226,6 +228,7 @@ export function useThreadComposerState() {
   const saveModeBeforeRedirect = useSaveRuntimeModeBeforeRedirect();
   const {
     selectedThread: selectedThreadShell,
+    hasThreadShell,
     selectedThreadCreation,
     selectedThreadDetailRef,
     selectedEnvironmentRuntime,
@@ -688,6 +691,13 @@ export function useThreadComposerState() {
     if (text.length === 0 && attachments.length === 0) {
       return null;
     }
+    // A detail-only view can gain its bot card while side chat or approvals are pending.
+    const poolOwnerAtEnqueue = captureThreadPoolOwner(thread.environmentId);
+    const botSession = thread.source?.botSession === true;
+    if (botSession && poolOwnerAtEnqueue === null) {
+      setThreadComposerError(threadKey, BOT_CHAT_UNAVAILABLE);
+      return null;
+    }
     if (
       await sideChatCommand({
         thread,
@@ -837,6 +847,8 @@ export function useThreadComposerState() {
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
+      poolOwnerAtEnqueue,
+      ...(hasThreadShell || botSession ? { botSession } : { classificationUnknown: true }),
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,

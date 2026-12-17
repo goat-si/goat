@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "Schlüssel gespeichert",
   "mediaGen.providers.manage": "Anbieter einrichten",
   "mediaGen.providers.noneActive": "Keine aktiven Modelle",
+  "mediaGen.providers.notInstalled": "Nicht installiert",
   "mediaGen.providers.notSignedIn": "Nicht angemeldet",
   "mediaGen.providers.replaceKeyPlaceholder": "Gespeicherten Schlüssel ersetzen",
   "mediaGen.providers.routeLocalCli": "Lokales Abo",

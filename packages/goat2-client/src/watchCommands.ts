@@ -120,6 +120,13 @@ export interface LiveViewNavigateInput {
   readonly openNewTab?: boolean;
 }
 
+/** live_view_close_tab: the person closed a host-served Browser tab (the live view of the thread's machine). */
+export interface LiveViewCloseTabInput {
+  readonly threadId: ThreadId;
+  readonly machine?: MachineRef | null;
+  readonly tabId: ScreenRelayTabId;
+}
+
 const scopeFields = (scope: PanelScope): PanelScope => ({
   ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
   ...(scope.machine !== undefined ? { machine: scope.machine } : {}),
@@ -302,6 +309,18 @@ export function liveViewNavigateBody(
     ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
     url: input.url,
     ...(input.openNewTab !== undefined ? { openNewTab: input.openNewTab } : {}),
+  };
+}
+/** live_view_close_tab on the resolved thread: the host closes the real tab and tells every client it closed. */
+export function liveViewCloseTabBody(
+  target: ThreadTarget,
+  input: LiveViewCloseTabInput,
+): BodyOf<"live_view_close_tab"> {
+  return {
+    type: "live_view_close_tab",
+    threadId: target.threadId,
+    ...(target.machine ? { machine: target.machine } : {}),
+    tabId: input.tabId,
   };
 }
 /** live_view_input: one mouse/wheel/key/text/history/reload event (acknowledged by reqId, no clientRequestId). */

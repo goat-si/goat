@@ -738,6 +738,7 @@ export type * from "./McpThreadStatus.ts";
 export type * from "./McpThreadStatusKnown.ts";
 export type * from "./McpUnavailableHost.ts";
 export type * from "./MediaCapabilitiesResponse.ts";
+export type * from "./MediaCliAuthState.ts";
 export type * from "./MediaEditImageArgs.ts";
 export type * from "./MediaGenerateImageArgs.ts";
 export type * from "./MediaGenerateVideoArgs.ts";

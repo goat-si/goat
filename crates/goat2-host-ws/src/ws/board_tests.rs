@@ -93,6 +93,7 @@ fn a_lost_cursor_maps_to_expired_with_the_board_body_as_details() {
 #[test]
 fn only_board_frames_are_taken() {
     let frame = ClientFrame::BoardAction {
+        machine: None,
         req_id: "r".into(),
         client_request_id: "c".into(),
         action: BoardWsAction::ListForThread {

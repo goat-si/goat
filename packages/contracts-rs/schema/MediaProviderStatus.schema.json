@@ -1,5 +1,20 @@
 {
   "$defs": {
+    "MediaCliAuthState": {
+      "anyOf": [
+        {
+          "enum": [
+            "not_installed",
+            "not_signed_in",
+            "signed_in"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "MediaProviderCircuitState": {
       "description": "Runtime circuit breaker state for a BYOK media provider.",
       "enum": [
@@ -77,6 +92,17 @@
         }
       ],
       "description": "Live circuit breaker state for BYOK providers when unhealthy, cooling down, or probing."
+    },
+    "cliAuth": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MediaCliAuthState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Install and sign-in state for subscription CLI providers (absent for BYOK providers and\nfrom hosts older than this field, where `detected` alone tells signed in or not)."
     },
     "detected": {
       "description": "True when the CLI is signed in or the API key is configured.",

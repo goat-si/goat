@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "Управляется другим зрителем",
   "browser.remote.back": "Назад",
   "browser.remote.captureFailed": "Не удалось захватить вкладку на {machine}",
+  "browser.remote.closeFailed": "Не удалось закрыть вкладку браузера",
   "browser.remote.closed": "Эта вкладка закрыта на {machine}",
   "browser.remote.connecting": "Подключение к прямому просмотру браузера на {machine}…",
   "browser.remote.controllingBanner": "Управление {machine}",

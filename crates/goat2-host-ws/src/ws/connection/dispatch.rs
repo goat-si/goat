@@ -584,6 +584,45 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 },
             );
         }
+        ClientFrame::LiveViewCloseTab {
+            req_id,
+            client_request_id: _,
+            thread_id,
+            machine: _,
+            tab_id,
+        } => {
+            // A phone closes a browser tab only with live control access, as it navigates one.
+            let ticket = if phone.is_some() {
+                match live_access::admit(
+                    &*app.host,
+                    goat2_contracts::PreviewFrameSurface::Browser,
+                    goat2_contracts::LiveAccessMode::Control,
+                ) {
+                    Ok(ticket) => ticket,
+                    Err(denied) => {
+                        send(
+                            &tx,
+                            HostFrame::command_err(req_id, live_access::denied_error(denied)),
+                        );
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            // A phone's own grant (paired, admitted, orchestration:operate) is read again while the close runs.
+            let grant = phone.as_ref().map(|session| {
+                Arc::new(session.scope_check("orchestration:operate"))
+                    as Arc<dyn Fn() -> bool + Send + Sync>
+            });
+            live_view_queue.spawn_close_tab(live_view_control::SpawnCloseTabRequest {
+                req_id,
+                ticket,
+                grant,
+                thread_id,
+                tab_id,
+            });
+        }
         ClientFrame::LiveViewRemoteGuard {
             req_id,
             client_request_id: _,

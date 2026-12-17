@@ -2,13 +2,13 @@
 // Command bodies, subscription lifecycles and frames live in @goat2/client (watchCommands.ts); this layer plugs this client in.
 import { type HostCapabilityField } from "../computerUsePermissions.ts";
 import { remoteThreadOp, type BoardEpoch, type BoardId, type BoardUpdate, type BoardWsAction, type KeybindingEntry, type LiveViewControlState, type LiveViewInputEvent, type LiveViewRemoteGuardAction, type LiveViewRemoteState, type MachineRef, type PreviewFrameEvent, type PullRequestDetail, type PullRequestRef, type SignInChangeKind } from "@goat2/contracts-rs";
-import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
+import { LIVE_VIEW_DISCONNECTED_ERROR, LIVE_VIEW_INPUT_TIMEOUT_ERROR, attachWatch, createPreviewFrameWatch, createPullRequestWatch, createVcsBranchWatch, createVcsStatusWatch, keybindingsSaveBody, listDesktopAppsBody, liveViewCloseTabBody, liveViewControlBody, liveViewControlOf, liveViewInputFrame, liveViewNavigateBody, liveViewRemoteGuardBody, liveViewRemoteOf, notifyListeners, openWatchSubscription, previewFramesSubscribeFrame, pullRequestSubscribeFrame, stopComputerUseBody, subscribePanelWatch, vcsBranchSubscribeFrame, vcsStatusSubscribeFrame, type PanelGate, type WatchError, type WatchLifecyclePort } from "../watchCommands.ts";
 import { awaitHostAnswer, type PendingAnswerPort } from "../settingsCommands.ts";
 import { type CommandResult } from "../wire.ts";
 import type { ThreadId } from "@goat2/contracts-rs";
 import { newId } from "../clientSharedTypes.ts";
 import { threadKey } from "../threadIdentity.ts";
-import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
+import { type PullRequestWatch, type VcsStatusUpdateEvent, type VcsBranchUpdateEvent, type VcsStatusWatch, type VcsBranchWatch, type PreviewFrameSubscribeInput, type LiveViewCloseTabInput, type LiveViewNavigateInput, type LiveViewTargetInput, type PreviewFrameWatch } from "../watchCommands.ts";
 import { HostClientFeeds } from "./feeds.ts";
 import type { NotificationDismissedFrame } from "./state.ts";
 import { type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
@@ -166,27 +166,36 @@ export abstract class HostClientWatches extends HostClientFeeds {
   protected notifyLiveViewRemoteListeners(state: LiveViewRemoteState): void {
     notifyListeners(this.liveViewRemoteListeners, state, (error) => this.platform.error("live_view_remote_changed listener threw:", error));
   }
+  private boardUnavailable(): Promise<CommandResult> {
+    return Promise.resolve({ type: "command_result", reqId: newId(), ok: false,
+      error: { code: "unavailable", reason: "remote_outdated", message: "This host cannot forward boards.", retryable: false } });
+  }
   /** Watch a thread board (capability board_ws/1): `answer` is the subscribe's command_result
    * (`value.boardSubscription`, no summary when the owner has no board yet), then `onUpdate` hears each
    * `board_update` committed after its `afterSeq`. Pass the last `seq` and epoch shown to resume after a reconnect;
    * a `resync` update ends the watch. One watch per board on this client: a new one replaces the old. */
-  subscribeBoard(boardId: BoardId, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }): { readonly answer: Promise<CommandResult>; readonly close: () => void } {
-    this.boardListeners.set(boardId, onUpdate);
+  subscribeBoard(boardId: BoardId, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }, machine?: MachineRef): { readonly answer: Promise<CommandResult>; readonly close: () => void } {
+    // An older host may ignore machine and operate on its own board with the same id.
+    if (machine && !this.hostFlags.remoteBoard) return { answer: this.boardUnavailable(), close: () => {} };
+    const key = threadKey(boardId, machine);
+    this.boardListeners.set(key, onUpdate);
     const answer = awaitHostAnswer(this.answerPort, {
-      frame: (reqId) => ({ type: "subscribe_board", reqId, boardId, ...(cursor ?? {}) }),
+      frame: (reqId) => ({ type: "subscribe_board", reqId, boardId, ...(cursor ?? {}), ...(machine && { machine }) }),
       timeoutMs: this.commandTimeoutMs,
     });
     const close = () => {
-      if (this.boardListeners.get(boardId) !== onUpdate) return;
-      this.boardListeners.delete(boardId);
-      void awaitHostAnswer(this.answerPort, { frame: (reqId) => ({ type: "unsubscribe_board", reqId, boardId }), timeoutMs: this.commandTimeoutMs });
+      if (this.boardListeners.get(key) !== onUpdate) return;
+      this.boardListeners.delete(key);
+      if (machine && !this.hostFlags.remoteBoard) return;
+      void awaitHostAnswer(this.answerPort, { frame: (reqId) => ({ type: "unsubscribe_board", reqId, boardId, ...(machine && { machine }) }), timeoutMs: this.commandTimeoutMs });
     };
     return { answer, close };
   }
   /** One board action as the person (post, plan_update, read, members, summary, list_for_thread, join_thread, ...);
    * the answer's `value.boardAction` is the result, a refusal's `error.reason` the board error code. */
-  boardAction(action: BoardWsAction): Promise<CommandResult> {
-    return this.command({ type: "board_action", action });
+  boardAction(action: BoardWsAction, machine?: MachineRef): Promise<CommandResult> {
+    if (machine && !this.hostFlags.remoteBoard) return this.boardUnavailable();
+    return this.command({ type: "board_action", action, ...(machine && { machine }) });
   }
   /** Subscribe to real-time `temporary_web_session_alert` notifications pushed by the host. */
   subscribeTemporaryWebSessionAlert(cb: (alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void): () => void {
@@ -242,6 +251,13 @@ export abstract class HostClientWatches extends HostClientFeeds {
       }
     }
     return result;
+  }
+  /** Close a host-served Browser tab the person closed: the thread's machine closes the real tab (its desktop relay or
+   * headless browser) and every subscribed client hears `browser_tab_owner` closed. Ok also when it was already gone;
+   * an error means the tab is still open. */
+  liveViewCloseTab(input: LiveViewCloseTabInput): Promise<CommandResult> {
+    const target = this.resolveThreadTarget(input.threadId, input.machine ?? undefined);
+    return this.command(liveViewCloseTabBody(target, input), undefined, { timeoutMs: 25_000 });
   }
   /** Dispatch one interactive mouse/wheel/key/text/history/reload event while holding live-view control. */
   liveViewInput(input: LiveViewTargetInput & { readonly event: LiveViewInputEvent }): Promise<CommandResult> {

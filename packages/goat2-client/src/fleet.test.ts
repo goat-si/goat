@@ -246,6 +246,81 @@ describe("fleet helpers", () => {
     expect(sameFleetMembers(promoted!.machines, demoted!.machines)).toBe(false);
     expect(visibleIds(demoted!.machines)).toEqual(visibleIds(first!.machines));
   });
+
+  it("keeps every machine a fleet_delta does not name as the same object: 100 deltas over 25 machines make at most 100 new ones", () => {
+    const state = createFleetSummaryState();
+    const node = (n: number) => `m${String(n).padStart(2, "0")}`;
+    const fleet = Array.from({ length: 25 }, (_, n) => summary(node(n), n < 15 ? "online" : "offline", { running: 0, waiting: 0 }));
+    let previous = applyFleetSummaryFrame(state, { type: "fleet_summary", machines: fleet })!.machines;
+    let fresh = 0;
+    let kept = 0;
+    for (let tick = 0; tick < 100; tick++) {
+      const target = tick % 15;
+      const update = summary(node(target), "online", { running: (tick % 3) + 1, waiting: 0 });
+      const next = applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [update] })!;
+      expect(next.answered).toBe(false);
+      expect(next.machines).not.toBe(previous);
+      expect(next.machines).toHaveLength(25);
+      for (let i = 0; i < next.machines.length; i++) {
+        if (next.machines[i] === previous[i]) kept += 1;
+        else fresh += 1;
+        // Only the named machine is a new object, and it is the projection of the delta's summary.
+        expect(next.machines[i] === previous[i]).toBe(i !== target);
+      }
+      expect(next.machines[target]).toEqual(fleetMachineOfSummary(update));
+      expect(state.byNode.get(node(target))).toBe(update);
+      previous = next.machines;
+    }
+    expect(fresh + kept).toBe(2_500);
+    expect(fresh).toBeLessThanOrEqual(100);
+    expect(kept).toBe(2_400);
+    // The cached list is what a full projection of the summaries gives.
+    const sorted = [...state.byNode.values()].sort((a, b) => (a.machine.nodeId < b.machine.nodeId ? -1 : 1));
+    expect(previous).toEqual(sorted.map(fleetMachineOfSummary));
+  });
+
+  it("keeps untouched machines across added, removed and empty deltas, and sorts an added machine into place", () => {
+    const state = createFleetSummaryState();
+    const first = applyFleetSummaryFrame(state, { type: "fleet_summary", machines: [summary("d"), summary("b"), summary("f")] })!.machines;
+    const [b, d, f] = first;
+    expect(first.map((m) => m.status.machine.nodeId)).toEqual(["b", "d", "f"]);
+
+    // Nothing named: a new list (the delta still publishes) of the same three objects.
+    const empty = applyFleetSummaryFrame(state, { type: "fleet_delta" })!.machines;
+    expect(empty).not.toBe(first);
+    expect(empty.every((m, i) => m === first[i])).toBe(true);
+
+    // A new machine sorts between the others (code-unit order, so "B" comes first); the others keep their objects.
+    const added = applyFleetSummaryFrame(state, { type: "fleet_delta", updated: [summary("e"), summary("B")] })!.machines;
+    expect(added.map((m) => m.status.machine.nodeId)).toEqual(["B", "b", "d", "e", "f"]);
+    expect([added[1], added[2], added[4]]).toEqual([b, d, f]);
+    expect(added[1]).toBe(b);
+    expect(added[2]).toBe(d);
+    expect(added[4]).toBe(f);
+
+    // A removal drops only that machine; an unknown id changes nothing.
+    const removed = applyFleetSummaryFrame(state, { type: "fleet_delta", removed: ["d", "never-seen"] })!.machines;
+    expect(removed.map((m) => m.status.machine.nodeId)).toEqual(["B", "b", "e", "f"]);
+    expect(removed.every((m) => added.includes(m))).toBe(true);
+    expect([...state.byNode.keys()].sort()).toEqual(["B", "b", "e", "f"]);
+
+    // Update and removal in one delta: updated runs first, removed wins, and the update of a kept machine lands.
+    const mixed = applyFleetSummaryFrame(state, {
+      type: "fleet_delta",
+      updated: [summary("e", "offline"), summary("b", "offline"), summary("z")],
+      removed: ["e", "z"],
+    })!.machines;
+    expect(mixed.map((m) => [m.status.machine.nodeId, m.status.state])).toEqual([["B", "online"], ["b", "offline"], ["f", "online"]]);
+    expect(mixed[0]).toBe(removed[0]);
+    expect(mixed[1]).not.toBe(b);
+    expect(mixed[2]).toBe(f);
+
+    // A summary frame starts over: a removed machine that comes back is listed once, in order.
+    const reset = applyFleetSummaryFrame(state, { type: "fleet_summary", machines: [summary("f"), summary("d"), summary("d", "offline")] })!;
+    expect(reset.answered).toBe(true);
+    expect(reset.machines.map((m) => [m.status.machine.nodeId, m.status.state])).toEqual([["d", "offline"], ["f", "online"]]);
+    expect(applyFleetSummaryFrame(state, { type: "fleet_delta" })!.machines.every((m, i) => m === reset.machines[i])).toBe(true);
+  });
 });
 
 // FLEET-WIRE-3 (#4502): the summary's live heads ride along to every client, and a heads-only change republishes.

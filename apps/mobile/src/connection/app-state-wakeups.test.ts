@@ -97,10 +97,10 @@ describe("selectActiveSocketsToProbe", () => {
 });
 
 describe("detectForegroundClockJump", () => {
-  it("detects >= 10s foreground jumps and ignores normal 2s ticks or backwards clocks", () => {
-    expect(FOREGROUND_WAKE_WATCH_INTERVAL_MS).toBe(2_000);
+  it("detects >= 10s foreground jumps and ignores normal 5s ticks or backwards clocks", () => {
+    expect(FOREGROUND_WAKE_WATCH_INTERVAL_MS).toBe(5_000);
     expect(FOREGROUND_CLOCK_JUMP_THRESHOLD_MS).toBe(10_000);
-    expect(detectForegroundClockJump(1_000, 3_000)).toBe(false);
+    expect(detectForegroundClockJump(1_000, 6_000)).toBe(false);
     expect(detectForegroundClockJump(1_000, 10_999)).toBe(false);
     expect(detectForegroundClockJump(10_000, 5_000)).toBe(false);
     expect(detectForegroundClockJump(1_000, 11_000)).toBe(true);

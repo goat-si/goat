@@ -27,7 +27,7 @@ export function useThreadBoardShown(threadId: string | null): boolean {
   });
 }
 
-/** The launcher's surfaces plus Board when the host serves boards and the thread is on this machine. */
+/** The launcher's surfaces plus Board when the host serves boards for this thread. */
 export function withBoardSurface(
   offered: ReadonlySet<RightPanelLauncherSurface>,
   boardEnabled: boolean,

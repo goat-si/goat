@@ -364,7 +364,11 @@ export const makeWithOptions = (options: RpcSession.RpcSessionOptions = {}) => E
                     openOptions?: ClientCapabilities.Goat2PenSocketOpenOptions,
                   ) => {
                     const socket = openOptions === undefined ? gateway.open(target) : gateway.open(target, openOptions);
-                    const session = makeGoat2RpcSession(connection, socket, { recordIdentity }).pipe(
+                    const session = makeGoat2RpcSession(connection, socket, {
+                      recordIdentity,
+                      // Without it a Pen lease checked for an unanswered request every 3.5 s whatever the platform's cadence.
+                      ...(options.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
+                    }).pipe(
                       Effect.tap((opened) =>
                         Effect.sync(() => {
                           // Called on the socket: a platform's penPath may be a class method that reads the socket's

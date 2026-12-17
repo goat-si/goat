@@ -378,7 +378,7 @@ func TestAnOldNodeWithoutTheAddrsStreamLeavesThePhoneOnTheRelay(t *testing.T) {
 		if cache.Len() != 0 || cache.Hints(nid, pub) != "" {
 			t.Fatalf("connection %d cached %q", i, cache.Hints(nid, pub))
 		}
-		cache.lastAsk = map[string]time.Time{} // ask again on the next connection
+		cache.lastAsk = map[string]askHistory{} // ask again on the next connection
 	}
 	n, _ := NodeFromHints(nid, pub, "", rs.URL)
 	if _, err := FetchDirectAddrs(phone, n, 5000); RelayCloseCode(err) != CloseCodeNotAdmitted {
@@ -444,7 +444,7 @@ func TestAStaleCachedAddressFallsBackToTheRelayAndIsDropped(t *testing.T) {
 
 	// The next connection (on the relay: nothing cached) asks the node and caches its current candidates.
 	cache.fetch = ask
-	cache.lastAsk = map[string]time.Time{}
+	cache.lastAsk = map[string]askHistory{}
 	s, _ = dialWithCache(t, cache, phone, mac.nodeID, mac.noisePub, "", rs.URL)
 	s.Close()
 	cache.wait()
@@ -468,14 +468,14 @@ func cacheNode(t *testing.T, direct ...string) (*Node, string) {
 	return n, pub
 }
 
-// (4) The cache holds at most 32 nodes, forgets entries after 7 days, forgets a node that refused the phone (4401),
+// (4) The cache holds at most 256 nodes, forgets entries after 7 days, forgets a node that refused the phone (4401),
 // drops a node on Forget (unpair) and everything on Clear (removing its file), never stores an ask that was in flight
 // across a Forget, and asks one node at most once per 30 s.
 func TestTheCacheIsBoundedExpiresAndIsClearedOnUnpair(t *testing.T) {
 	allowLoopbackDirect.Store(true)
 	defer allowLoopbackDirect.Store(false)
 	path := filepath.Join(t.TempDir(), "direct.json")
-	now := time.Now()
+	now := time.Now().Add(-10 * time.Minute)
 	c := NewDirectAddrCache(path)
 	c.now = func() time.Time { return now }
 	asks := 0
@@ -597,7 +597,7 @@ func TestTheCacheLoadsOnlyWellFormedEntries(t *testing.T) {
 	good, goodPub := cacheNode(t)
 	bad, badPub := cacheNode(t)
 	future, futurePub := cacheNode(t)
-	now := time.Now().UnixMilli()
+	now := time.Now().Add(-10 * time.Minute).UnixMilli()
 	f := directFile{V: 1, Nodes: []directEntry{
 		{Node: good.nodeID, Key: goodPub, Addrs: []string{"ws://192.168.1.20:47021"}, At: now},
 		{Node: bad.nodeID, Key: badPub, Addrs: []string{"ws://8.8.8.8:47021"}, At: now},
@@ -712,7 +712,7 @@ func TestADialThatEndsAfterForgetOrClearDoesNotRefillTheCache(t *testing.T) {
 
 // When lastAsk reaches its bound, only asks older than the gap leave: a node asked a moment ago keeps its 30 s gap.
 func TestAskTimesWithinTheGapSurviveChurnPastTheBound(t *testing.T) {
-	now := time.Now()
+	now := time.Now().Add(-10 * time.Minute)
 	c := NewDirectAddrCache("")
 	c.now = func() time.Time { return now }
 	asked := map[string]int{}
@@ -777,4 +777,96 @@ func TestDirectAddrCacheReadsDoNotWaitForAFileWrite(t *testing.T) {
 	}
 	close(release)
 	<-cleared
+}
+
+// Durable v1 files keep at most directCachePersistMaxNodes (32) newest entries while RAM holds up to
+// directCacheMaxNodes (256), so a rollback to a 32-cap reader followed by Forget and upgrade within TTL
+// can never resurrect a forgotten node.
+func TestDirectAddrCachePersistsAtMost32NewestForRollbackSafety(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "direct.json")
+	c := NewDirectAddrCache(path)
+	now := time.Now().Add(-10 * time.Minute)
+	c.now = func() time.Time { return now }
+	c.fetch = func(_ *Identity, _ *Node, _ int) ([]string, error) {
+		return []string{"ws://10.0.0.9:47021"}, nil
+	}
+	phone, _ := NewIdentity()
+
+	const total = directCachePersistMaxNodes + 12
+	nodes := make([]*Node, 0, total)
+	for range total {
+		n, _ := cacheNode(t)
+		nodes = append(nodes, n)
+		c.Observe(phone, n, "https://relay.example", 0)
+		c.wait()
+		now = now.Add(time.Second)
+	}
+	c.persists.Wait()
+
+	if c.Len() != total {
+		t.Fatalf("RAM Len() = %d, want %d", c.Len(), total)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read cache file: %v", err)
+	}
+	var f directFile
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatalf("unmarshal cache file: %v", err)
+	}
+	if len(f.Nodes) != directCachePersistMaxNodes {
+		t.Fatalf("persisted nodes = %d, want %d", len(f.Nodes), directCachePersistMaxNodes)
+	}
+	// Oldest node was evicted from the durable file, so a reload after forgetting it never resurrects it.
+	oldest := nodes[0]
+	oldestPub := ident.B64.EncodeToString(oldest.noisePub)
+	reloaded := NewDirectAddrCache(path)
+	reloaded.now = func() time.Time { return now }
+	if reloaded.Hints(oldest.nodeID, oldestPub) != "" {
+		t.Fatal("oldest node beyond durable v1 cap survived into reloaded cache")
+	}
+	newest := nodes[len(nodes)-1]
+	newestPub := ident.B64.EncodeToString(newest.noisePub)
+	if reloaded.Hints(newest.nodeID, newestPub) != "ws://10.0.0.9:47021" {
+		t.Fatal("newest node missing from reloaded durable v1 cache")
+	}
+}
+
+// A relay win that raced stale cached addresses must still drop those stale hints even while empty-answer
+// refresh cooldown suppresses scheduling another background fetch.
+func TestObserveSharedDropsRacedAddrsEvenWhileCooling(t *testing.T) {
+	c := NewDirectAddrCache("")
+	now := time.Now().Add(-10 * time.Minute)
+	c.now = func() time.Time { return now }
+	node, _ := cacheNode(t)
+	phone, _ := NewIdentity()
+	pub := ident.B64.EncodeToString(node.noisePub)
+	phonePub := phone.NoisePub()
+
+	// Record an empty answer so this node enters empty-answer cooldown.
+	tok0 := c.DialToken(node.nodeID)
+	res0 := c.ObserveShared(tok0, node.nodeID, pub, phonePub, SharedWinnerRelay, "", false)
+	if res0 == "" {
+		t.Fatal("expected initial refresh reservation")
+	}
+	c.CompleteShared(res0, tok0, node.nodeID, pub, phonePub, true, "", "")
+
+	// Seed a stale direct entry as if discovered earlier, then report a relay win that raced it.
+	c.mu.Lock()
+	c.entries[node.nodeID] = directEntry{
+		Node:  node.nodeID,
+		Key:   pub,
+		Addrs: []string{"ws://10.0.0.8:47021"},
+		At:    now.UnixMilli(),
+	}
+	c.mu.Unlock()
+	now = now.Add(time.Second)
+	tok1 := c.DialToken(node.nodeID)
+	res1 := c.ObserveShared(tok1, node.nodeID, pub, phonePub, SharedWinnerRelay, "ws://10.0.0.8:47021", false)
+	if res1 != "" {
+		t.Fatalf("expected cooldown to suppress refresh reservation, got %q", res1)
+	}
+	if got := c.Hints(node.nodeID, pub); got != "" {
+		t.Fatalf("stale raced hint survived while cooling: %q", got)
+	}
 }

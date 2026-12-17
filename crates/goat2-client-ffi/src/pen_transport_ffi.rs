@@ -1398,13 +1398,22 @@ async fn run_socket_lifecycle(
 
     let dial_opts_node_id = dial_opts.node_id.clone();
     let cache = Arc::clone(&inner.direct_cache);
+    let winners = inner.winners.clone();
     match shared.take() {
         Some(dial) => {
-            tokio::spawn(dial.report_session(cache, dial_opts, identity, winning_path, raced));
+            tokio::spawn(dial.report_session(
+                cache,
+                dial_opts,
+                identity,
+                winning_path,
+                raced,
+                winners,
+            ));
         }
         None => {
             tokio::spawn(async move {
-                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
+                refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path, &winners)
+                    .await;
             });
         }
     }

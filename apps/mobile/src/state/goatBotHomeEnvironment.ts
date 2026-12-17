@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
 
 import {
+  threadBotChat,
   expectedPoolOwner,
   loadedMobileGoatBotSelection,
   pickMobileGoatBotHomeEnvironment,
@@ -17,6 +18,7 @@ import { mobilePreferencesAtom } from "./preferences";
 import { environmentPresentations } from "./presentation";
 
 export {
+  threadBotChat,
   expectedPoolOwner,
   loadedMobileGoatBotSelection,
   mobilePreferencesAtom,

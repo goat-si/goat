@@ -98,6 +98,7 @@
   "composer.holdOther": "別の Codex ターンを待機中",
   "composer.holdOtherNamed": "Codex は、目標の継続など、ここでメッセージが開始していないターン {turn} に取り組んでいます。終了後にこのメッセージが開始されます。",
   "composer.holdOtherUnnamed": "Codex は、目標の継続など、ここでメッセージが開始していないターンに取り組んでいます。終了後にこのメッセージが開始されます。",
+  "composer.hubBotUnavailable": "ハブまたはそのボット一覧が変更されたか、利用できません。送信する前にチャットを開き直してください。",
   "composer.inline": "列をなして",
   "composer.insertSkill": "スキルを挿入",
   "composer.localMachine": "ローカルマシン",

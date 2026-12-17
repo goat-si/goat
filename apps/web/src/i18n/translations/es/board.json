@@ -49,6 +49,8 @@
   "board.outcomeText": "Resultado",
   "board.outcomes": "Resultados",
   "board.ownerRole": "Líder",
+  "board.peerOutdated": "Actualiza GOAT en el otro equipo para abrir este tablero.",
+  "board.peerUnavailable": "El equipo del tablero no está disponible. Comprueba la conexión e inténtalo de nuevo.",
   "board.person": "Tú",
   "board.placeholder": "¿Qué debería cambiar?",
   "board.readOnly": "Este tablero es de solo lectura.",

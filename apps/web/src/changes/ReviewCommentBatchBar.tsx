@@ -3,7 +3,10 @@
 // confirmation, animated smoothly via compositor-friendly DisclosureFold (0fr <-> 1fr).
 import { useState } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { useClientActions } from "../host/HostProvider.tsx";
+import { useClient, useClientActions } from "../host/HostProvider.tsx";
+import type { ThreadCard } from "../host/wire.ts";
+import { poolMainReaderFor, threadSendTarget } from "../bot-home/poolMainBot.ts";
+import { toastManager } from "../components/ui/toast.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { SendIcon } from "../components/solar";
 import { DisclosureFold } from "../motion/index.ts";
@@ -18,6 +21,8 @@ export interface ReviewCommentBatchBarProps {
   readonly sendThreadId: string;
   readonly machine?: MachineRef | null;
   readonly fenced?: boolean;
+  /** The thread's card: a Hub bot conversation's comments go out under its Hub's fence (#6208). */
+  readonly card?: Pick<ThreadCard, "id" | "kind" | "botId" | "machine"> | null;
 }
 
 export function ReviewCommentBatchBar({
@@ -25,8 +30,10 @@ export function ReviewCommentBatchBar({
   sendThreadId,
   machine = null,
   fenced = false,
+  card = null,
 }: ReviewCommentBatchBarProps) {
   const actions = useClientActions();
+  const client = useClient();
   const t = useWebT();
   const comments = useThreadReviewComments(threadId);
   const [confirmState, setConfirmState] = useState<{
@@ -64,11 +71,14 @@ export function ReviewCommentBatchBar({
           const snapshot = [...comments];
           const payload = messageWithReviewComments("", snapshot);
           if (!payload.trim()) return;
-          actions.sendMessage(
-            { threadId: sendThreadId, ...(machine ? { machine } : {}) },
-            payload,
-            "followup",
-          );
+          const target = card ? threadSendTarget(client, card) : { threadId: sendThreadId, ...(machine ? { machine } : {}) };
+          if (!target) {
+            // The comments stay for a send once the Hub's roster holds this bot conversation again.
+            toastManager.add({ type: "error", title: t("composer.hubBotUnavailable") });
+            poolMainReaderFor(client).refresh();
+            return;
+          }
+          actions.sendMessage(target, payload, "followup");
           removeReviewComments(
             threadId,
             snapshot.map((comment) => comment.id),
