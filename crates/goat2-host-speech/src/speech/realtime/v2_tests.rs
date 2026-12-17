@@ -806,7 +806,16 @@ async fn binary_playout_discards_queued_cut_audio_and_precedes_new_audio_with_ph
     server.abort();
 }
 
-struct EarlyCodex(Mutex<Option<mpsc::Sender<goat2_engine_codex::realtime::RealtimeNotification>>>);
+use super::RealtimeNotification as Notification;
+
+fn sideband_warning() -> Notification {
+    Notification::Error {
+        thread_id: "ephemeral".into(),
+        message: "sideband handshake failed".into(),
+    }
+}
+
+struct EarlyCodex(Mutex<Option<mpsc::Sender<Notification>>>);
 #[async_trait]
 impl super::super::CodexRealtimeStarter for EarlyCodex {
     fn is_available(&self) -> bool {
@@ -818,15 +827,14 @@ impl super::super::CodexRealtimeStarter for EarlyCodex {
     ) -> Result<super::super::StartedCodexSession, goat2_engine_codex::realtime::CodexRealtimeError>
     {
         let (tx, rx) = mpsc::channel(2);
-        tx.try_send(
-            goat2_engine_codex::realtime::RealtimeNotification::ItemTranscript {
-                thread_id: "ephemeral".into(),
-                role: "user".into(),
-                item_id: "initial".into(),
-                text: "first".into(),
-                done: true,
-            },
-        )
+        tx.try_send(sideband_warning()).unwrap();
+        tx.try_send(Notification::ItemTranscript {
+            thread_id: "ephemeral".into(),
+            role: "user".into(),
+            item_id: "initial".into(),
+            text: "first".into(),
+            done: true,
+        })
         .unwrap();
         *self.0.lock().unwrap() = Some(tx);
         Ok(super::super::StartedCodexSession {
@@ -854,7 +862,7 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
         .await
         .unwrap();
     let tx = starter.0.lock().unwrap().take().unwrap();
-    // Both slots are available only after the actor has consumed the early event.
+    // Both slots are available only after the actor has consumed both events.
     drop(
         timeout(Duration::from_secs(3), tx.reserve_many(2))
             .await
@@ -870,6 +878,11 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
         s.recent_finals[0].caption.text.as_ref().unwrap().as_str(),
         "first"
     );
+    tx.try_send(sideband_warning()).unwrap();
+    assert!(matches!(
+        next(&mut ws).await.payload,
+        LiveV2Payload::Error(s) if s.code == LiveV2Code::ProviderError && s.recoverable
+    ));
     send(
         &mut ws,
         &started,
@@ -881,8 +894,34 @@ async fn codex_before_attach_is_in_the_first_snapshot() {
     assert!(
         matches!(next(&mut ws).await.payload,LiveV2Payload::Error(s) if s.code==LiveV2Code::NotAllowed)
     );
+    tx.try_send(Notification::Closed {
+        thread_id: "ephemeral".into(),
+        reason: None,
+    })
+    .unwrap();
+    assert!(matches!(
+        next(&mut ws).await.payload,
+        LiveV2Payload::Closed(s) if s.code == LiveV2Code::Disconnected && !s.recoverable
+    ));
     service.shutdown().await;
     server.abort();
+}
+
+#[tokio::test]
+async fn provider_stream_loss_after_warning_ends_the_call() {
+    let mut call = test_call(LiveV2Transport::CodexWebrtc, Arc::new(TestPort::default())).await;
+    let (tx, rx) = mpsc::channel(1);
+    call.media.codex = Some(rx);
+    tx.try_send(sideband_warning()).unwrap();
+    drop(tx);
+    let (_attach, rx) = tokio::sync::oneshot::channel();
+    let reason = timeout(
+        Duration::from_secs(3),
+        call.drive(rx, Duration::from_secs(30), None, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reason, LiveV2Code::Disconnected);
 }
 
 #[tokio::test]

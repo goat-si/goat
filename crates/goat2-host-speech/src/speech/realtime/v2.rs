@@ -538,7 +538,13 @@ impl Call {
                 if done { Op::Final } else { Op::Append },
                 text,
             ),
-            Some(N::Error { .. }) => return Err(Code::ProviderError),
+            // After SDP negotiation a sideband failure can leave media flowing.
+            // Record it even before attachment. Closed or stream loss ends the call.
+            Some(N::Error { .. }) => {
+                tracing::warn!("Live v2 received a realtime provider warning");
+                lock(&self.recorder).error(Code::ProviderError);
+                return Ok(());
+            }
             None | Some(N::Closed { .. }) => return Err(Code::Disconnected),
             Some(N::Started { .. } | N::Sdp { .. } | N::OutputAudioDelta { .. }) => return Ok(()),
         };
