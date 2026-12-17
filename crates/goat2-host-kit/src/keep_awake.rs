@@ -1,11 +1,21 @@
 //! Sleep inhibition, ported from GOAT 1 `apps/server/src/background/KeepAwake.ts:20-144,238-273`
 //! and `KeepAwake.test.ts:25-115,246-285` at 916b5ccc1b2. Activity integration is GOAT 2-specific.
-use std::{process::Stdio, time::Duration};
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::{io, process::ExitStatus, time::Duration};
+#[cfg(not(windows))]
+use tokio::process::{Child, Command};
 use tokio::{
-    process::{Child, Command},
     sync::watch,
     time::{Instant, sleep_until},
 };
+
+#[cfg(any(windows, test))]
+mod power;
+#[cfg(windows)]
+use power::acquire;
+#[cfg(windows)]
+type Inhibitor = power::Request<std::os::windows::io::OwnedHandle>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
@@ -13,10 +23,12 @@ pub enum Level {
     Display,
 }
 
+/// Static platform support. A rejected Linux request degrades only the current hold.
 pub fn supports_keep_awake(platform: &str) -> bool {
     matches!(platform, "macos" | "linux" | "windows")
 }
 
+#[cfg(any(not(windows), test))]
 fn inhibitor(platform: &str, pid: u32, level: Level) -> Option<(String, Vec<String>)> {
     let pid = pid.to_string();
     let args = match platform {
@@ -43,33 +55,21 @@ fn inhibitor(platform: &str, pid: u32, level: Level) -> Option<(String, Vec<Stri
             "-f".into(),
             "/dev/null".into(),
         ],
-        "windows" => {
-            let flags = if level == Level::Display {
-                2147483651u32
-            } else {
-                2147483649u32
-            };
-            return Some((
-                "powershell.exe".into(),
-                vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    format!(
-                        "$t = Add-Type -Name Power -Namespace GOAT -PassThru -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);'; [void]$t::SetThreadExecutionState([uint32]{flags}); Wait-Process -Id {pid}"
-                    ),
-                ],
-            ));
-        }
         _ => return None,
     };
     Some(("systemd-inhibit".into(), args))
 }
 
+#[cfg(not(windows))]
+fn acquire(level: Level) -> io::Result<Inhibitor> {
+    let (program, args) = inhibitor(std::env::consts::OS, std::process::id(), level)
+        .ok_or(io::ErrorKind::Unsupported)?;
+    spawn(&program, &args)
+}
+
+#[cfg(not(windows))]
 struct Inhibitor {
     child: Child,
-    #[cfg(windows)]
-    job: std::os::windows::io::OwnedHandle,
 }
 
 #[cfg(unix)]
@@ -84,8 +84,10 @@ impl Drop for Inhibitor {
     }
 }
 
+#[cfg(not(windows))]
 fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
     let mut cmd = Command::new(program);
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -93,31 +95,24 @@ fn spawn(program: &str, args: &[String]) -> std::io::Result<Inhibitor> {
         .kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    cmd.no_console_window_with(0x00000200); // CREATE_NEW_PROCESS_GROUP
-    // Spawned under the host's spawn lock (goat2_engine_api::spawn_guard).
     let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())?;
-    #[cfg(windows)]
-    let job = goat2_engine_api::windows_job::own(&child)?;
-    Ok(Inhibitor {
-        child,
-        #[cfg(windows)]
-        job,
-    })
+    Ok(Inhibitor { child })
 }
 
-async fn stop(inhibitor: &mut Inhibitor) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        // SAFETY: the job handle is live and belongs exclusively to this inhibitor.
-        unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(
-                inhibitor.job.as_raw_handle(),
-                1,
-            );
-        }
+#[cfg(windows)]
+async fn stop(inhibitor: Inhibitor) {
+    drop(inhibitor);
+}
+
+#[cfg(not(windows))]
+async fn stop(mut inhibitor: Inhibitor) {
+    if reap(&mut inhibitor).await.is_err() {
+        tracing::warn!("keep-awake could not reap inhibitor");
     }
+}
+
+#[cfg(not(windows))]
+async fn reap(inhibitor: &mut Inhibitor) -> io::Result<ExitStatus> {
     let child = &mut inhibitor.child;
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -128,13 +123,18 @@ async fn stop(inhibitor: &mut Inhibitor) {
     }
     #[cfg(not(unix))]
     let _ = child.start_kill();
-    if let Err(err) = child.wait().await {
-        tracing::warn!(%err, "keep-awake could not reap inhibitor");
-    }
+    child.wait().await
+}
+
+#[cfg(windows)]
+async fn exited(_: &mut Inhibitor) -> io::Result<ExitStatus> {
+    // A native request remains owned until the hold is dropped.
+    std::future::pending().await
 }
 
 #[cfg(unix)]
-async fn exited(child: &mut Child) -> std::io::Result<()> {
+async fn exited(inhibitor: &mut Inhibitor) -> io::Result<ExitStatus> {
+    let child = &mut inhibitor.child;
     let pid = child
         .id()
         .ok_or_else(|| std::io::Error::other("missing child pid"))?;
@@ -156,15 +156,40 @@ async fn exited(child: &mut Child) -> std::io::Result<()> {
             unsafe { info.si_pid() != 0 }
         };
         if ready {
-            return Ok(());
+            return reap(inhibitor).await;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-#[cfg(not(unix))]
-async fn exited(child: &mut Child) -> std::io::Result<()> {
-    child.wait().await.map(|_| ())
+#[cfg(not(any(unix, windows)))]
+async fn exited(inhibitor: &mut Inhibitor) -> io::Result<ExitStatus> {
+    inhibitor.child.wait().await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Degraded {
+    Missing,
+    Denied,
+    Rejected,
+}
+
+fn unavailable(error: &io::Error) -> Option<Degraded> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    match error.kind() {
+        io::ErrorKind::NotFound => Some(Degraded::Missing),
+        io::ErrorKind::PermissionDenied => Some(Degraded::Denied),
+        _ => None,
+    }
+}
+
+fn rejected(status: ExitStatus) -> Option<Degraded> {
+    // The helper reports bus and policy failures via a nonzero exit. Avoid parsing
+    // localized stderr or claiming a specific cause. Signals still get backoff.
+    (cfg!(target_os = "linux") && status.code().is_some_and(|code| code != 0))
+        .then_some(Degraded::Rejected)
 }
 
 /// Watches enabled and local activity until shutdown or a sender closes. False activity has v1's
@@ -193,9 +218,7 @@ pub async fn run_with_display(
         &mut active,
         &mut display,
         &mut shutdown,
-        |level| {
-            inhibitor(std::env::consts::OS, std::process::id(), level).expect("supported platform")
-        },
+        acquire,
         Duration::from_secs(60),
         Duration::from_secs(5),
     )
@@ -207,22 +230,22 @@ async fn run_with<F>(
     active: &mut watch::Receiver<bool>,
     display: &mut watch::Receiver<bool>,
     shutdown: &mut watch::Receiver<bool>,
-    command: F,
+    acquire: F,
     grace: Duration,
     initial_backoff: Duration,
 ) where
-    F: Fn(Level) -> (String, Vec<String>),
+    F: Fn(Level) -> io::Result<Inhibitor>,
 {
-    let mut child: Option<Inhibitor> = None;
+    let mut held: Option<Inhibitor> = None;
     let mut grace_until: Option<Instant> = None;
     let mut retry_at: Option<Instant> = None;
     let mut backoff = initial_backoff;
     let mut level: Option<Level> = None;
+    let mut degraded = None;
     loop {
         if *shutdown.borrow() {
             break;
         }
-        let on = *enabled.borrow();
         let wanted = if *display.borrow() {
             Some(Level::Display)
         } else if *active.borrow() {
@@ -230,38 +253,46 @@ async fn run_with<F>(
         } else {
             None
         };
-        if !on {
-            grace_until = None;
-            retry_at = None;
-            level = None;
-            backoff = initial_backoff;
-            if let Some(mut c) = child.take() {
-                stop(&mut c).await;
-            }
+        let next = if !*enabled.borrow() {
+            None
+        } else if wanted.is_none() && level.is_some() {
+            let deadline = grace_until.get_or_insert_with(|| Instant::now() + grace);
+            level.filter(|_| Instant::now() < *deadline)
         } else {
-            if let Some(wanted) = wanted {
-                grace_until = None;
-                if level != Some(wanted) {
-                    if let Some(mut c) = child.take() {
-                        stop(&mut c).await;
-                    }
-                    retry_at = None;
-                    backoff = initial_backoff;
-                    level = Some(wanted);
-                }
-            } else if (child.is_some() || retry_at.is_some()) && grace_until.is_none() {
-                grace_until = Some(Instant::now() + grace);
+            wanted
+        };
+        if wanted.is_some() || next.is_none() {
+            grace_until = None;
+        }
+        if next != level {
+            if let Some(hold) = held.take() {
+                stop(hold).await;
             }
-            if (wanted.is_some() || grace_until.is_some()) && child.is_none() && retry_at.is_none()
-            {
-                let command = command(level.expect("held level"));
-                match spawn(&command.0, &command.1) {
-                    Ok(c) => {
-                        tracing::info!(pid = ?c.child.id(), "keep-awake holding sleep inhibitor");
-                        child = Some(c);
-                    }
-                    Err(err) => {
-                        tracing::warn!(%err, "keep-awake inhibitor spawn failed");
+            retry_at = None;
+            backoff = initial_backoff;
+            level = next;
+            // A level change or brief idle gap belongs to the same hold.
+            // Only a release permits another probe of a degraded capability.
+            if level.is_none() {
+                degraded = None;
+            }
+        }
+        if let Some(level) = level
+            && held.is_none()
+            && retry_at.is_none()
+            && degraded.is_none()
+        {
+            match acquire(level) {
+                Ok(hold) => {
+                    tracing::debug!(?level, "keep-awake inhibitor started");
+                    held = Some(hold);
+                }
+                Err(err) => {
+                    degraded = unavailable(&err);
+                    if let Some(reason) = degraded {
+                        report_degraded(reason, level);
+                    } else {
+                        tracing::warn!(kind = ?err.kind(), "keep-awake acquisition failed");
                         retry_at = Some(Instant::now() + backoff);
                         backoff = (backoff * 2).min(Duration::from_secs(600));
                     }
@@ -273,22 +304,40 @@ async fn run_with<F>(
             changed = active.changed() => if changed.is_err() { break; },
             changed = display.changed() => if changed.is_err() { break; },
             changed = shutdown.changed() => if changed.is_err() { break; },
-            _ = async { sleep_until(grace_until.unwrap()).await }, if grace_until.is_some() => {
-                grace_until = None; retry_at = None; level = None; backoff = initial_backoff;
-                if let Some(mut c) = child.take() { stop(&mut c).await; }
-            },
+            _ = async { sleep_until(grace_until.unwrap()).await }, if grace_until.is_some() => {},
             _ = async { sleep_until(retry_at.unwrap()).await }, if retry_at.is_some() => { retry_at = None; },
-            result = async { exited(&mut child.as_mut().unwrap().child).await }, if child.is_some() => {
-                tracing::warn!(?result, "keep-awake inhibitor stopped");
-                if let Some(mut c) = child.take() { stop(&mut c).await; }
-                retry_at = Some(Instant::now() + backoff);
-                backoff = (backoff * 2).min(Duration::from_secs(600));
+            result = async { exited(held.as_mut().unwrap()).await }, if held.is_some() => {
+                let hold = held.take().expect("observed inhibitor");
+                degraded = match result {
+                    Ok(status) => rejected(status),
+                    Err(_) => {
+                        stop(hold).await;
+                        None
+                    }
+                };
+                if let Some(reason) = degraded {
+                    report_degraded(reason, level.expect("active hold"));
+                } else {
+                    tracing::warn!("keep-awake inhibitor stopped");
+                    retry_at = Some(Instant::now() + backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(600));
+                }
             }
         }
     }
-    if let Some(mut c) = child {
-        stop(&mut c).await;
+    if let Some(hold) = held {
+        stop(hold).await;
     }
+}
+
+fn report_degraded(reason: Degraded, level: Level) {
+    tracing::info!(
+        capability = "keep_awake",
+        status = "degraded",
+        ?reason,
+        ?level,
+        "continuing without sleep inhibition"
+    );
 }
 
 // v1 KeepAwake.ts:189-199: settings changes take effect during a run.
@@ -331,7 +380,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platform_commands_match_v1() {
+    fn only_unix_platforms_use_helper_commands() {
         assert!(!supports_keep_awake("other"));
         assert_eq!(
             inhibitor("macos", 123, Level::Idle).unwrap().1,
@@ -345,8 +394,78 @@ mod tests {
             inhibitor("linux", 123, Level::Display).unwrap().1[0],
             "--what=idle:sleep"
         );
-        assert!(inhibitor("windows", 123, Level::Idle).unwrap().1[3].contains("2147483649"));
-        assert!(inhibitor("windows", 123, Level::Display).unwrap().1[3].contains("2147483651"));
+        for level in [Level::Idle, Level::Display] {
+            assert!(inhibitor("windows", 123, level).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn helper_rejection_degrades_but_unexpected_termination_retries() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut helper = spawn("false", &[]).unwrap();
+        let status = exited(&mut helper).await.unwrap();
+        assert_eq!(rejected(status), Some(Degraded::Rejected));
+        assert!(helper.child.id().is_none());
+        assert_eq!(rejected(ExitStatus::from_raw(libc::SIGKILL)), None);
+        assert_eq!(rejected(ExitStatus::from_raw(0)), None);
+        assert_eq!(
+            unavailable(&io::ErrorKind::PermissionDenied.into()),
+            Some(Degraded::Denied)
+        );
+        assert_eq!(unavailable(&io::ErrorKind::WouldBlock.into()), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_helper_is_attempted_once_per_hold() {
+        let (enabled_tx, mut enabled) = watch::channel(true);
+        let (active_tx, mut active) = watch::channel(true);
+        let (display_tx, mut display) = watch::channel(false);
+        let (shutdown_tx, mut shutdown) = watch::channel(false);
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing-inhibitor");
+        let attempts = std::cell::Cell::new(0);
+        let grace = Duration::from_secs(60);
+        let runner = run_with(
+            &mut enabled,
+            &mut active,
+            &mut display,
+            &mut shutdown,
+            |_| {
+                attempts.set(attempts.get() + 1);
+                spawn(missing.to_str().unwrap(), &[])
+            },
+            grace,
+            Duration::from_secs(5),
+        );
+        tokio::pin!(runner);
+        let tick = Duration::from_secs(10);
+        for display in [false, true, false] {
+            display_tx.send_replace(display);
+            tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+            assert_eq!(attempts.get(), 1);
+        }
+        active_tx.send_replace(false);
+        tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+        active_tx.send_replace(true);
+        tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+        assert_eq!(attempts.get(), 1);
+        active_tx.send_replace(false);
+        tokio::time::timeout(grace + tick, &mut runner)
+            .await
+            .unwrap_err();
+        active_tx.send_replace(true);
+        tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+        assert_eq!(attempts.get(), 2);
+        enabled_tx.send_replace(false);
+        tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+        enabled_tx.send_replace(true);
+        tokio::time::timeout(tick, &mut runner).await.unwrap_err();
+        assert_eq!(attempts.get(), 3);
+        shutdown_tx.send_replace(true);
+        runner.await;
     }
 
     #[cfg(unix)]
@@ -411,9 +530,9 @@ mod tests {
                 &mut shutdown,
                 |_| {
                     task_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    (
-                        "sh".into(),
-                        vec![
+                    spawn(
+                        "sh",
+                        &[
                             "-c".into(),
                             "echo $$ > \"$1\"; exec sleep 300".into(),
                             "test".into(),
@@ -467,9 +586,9 @@ mod tests {
                 &mut display,
                 &mut shutdown,
                 |_| {
-                    (
-                        "sh".into(),
-                        vec![
+                    spawn(
+                        "sh",
+                        &[
                             "-c".into(),
                             "trap '' TERM; echo $$ > \"$1\"; exec sleep 300".into(),
                             "inhibitor-test".into(),
