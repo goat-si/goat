@@ -1,5 +1,8 @@
 //! Portable timers bound to transferred chats. Webhook credentials, shell gates,
 //! launch directories and projects cannot follow a chat onto another computer.
+//! A routine with a gate script or a webhook trigger is local-only: it stays on the
+//! computer that holds it and runs there while that computer is the Hub. Every copy
+//! and move leaves it out, so it can never hold back the bot's other routines (#6215).
 use super::*;
 use crate::scheduled_tasks::{
     LastRunRecord, LastRunStatus, StoredNotificationPolicy, StoredSchedule, StoredTiming,
@@ -28,6 +31,11 @@ pub(super) struct Routine {
     updated: i64,
 }
 
+/// A gate script runs local code and a webhook holds local credentials.
+fn local_only(task: &TaskRecord) -> bool {
+    task.gate_script.is_some() || task.schedule.is_webhook()
+}
+
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {
     let store = host
         .scheduled_tasks()
@@ -40,11 +48,11 @@ pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec
             .list_tasks_by_bound_thread(thread.as_str())
             .map_err(|_| "cannot read bound tasks")?
         {
-            if t.gate_script.is_some()
-                || t.schedule.is_webhook()
-                || t.last_run_status == LastRunStatus::Running
-            {
-                return Err("bound routine requires local settlement".into());
+            if local_only(&t) {
+                continue;
+            }
+            if t.last_run_status == LastRunStatus::Running {
+                return Err("bound routine is still running".into());
             }
             if tasks.len() >= 4096 {
                 return Err("too many bound tasks".into());

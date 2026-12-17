@@ -299,6 +299,28 @@ pub(crate) async fn clean(owner: &Host) -> goat2_control::state::HubReceipt {
     .unwrap_or_else(|_| panic!("compatible learner did not certify the snapshot: {last_error:?}"))
 }
 
+/// The routine ids in the owner's next verified copy, read back from the receiver (#6215).
+pub(crate) async fn copied_routines(owner: &Host, receiver: &Host) -> BTreeSet<String> {
+    let receipt = clean(owner).await;
+    let body = transfer::replica_bytes(receiver, &receipt).await;
+    let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    manifest["routines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|routine| routine["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Stop or resume the receiver's acceptance of Hub copies.
+pub(crate) fn refuse_copies(receiver: &Host, refuse: bool) {
+    receiver
+        .bot_services()
+        .auto_hub
+        .refuse_copies
+        .store(refuse, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) async fn legacy_learner(
     hosts: &BTreeMap<String, Host>,
     send: impl AsyncFn(&'static str),
@@ -745,7 +767,7 @@ pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
     let mut count = 0;
     owner
         .bot_runtime()
-        .claim_bot_timers(owner, &mut || count += 1)
+        .claim_bot_timers(owner, &mut || count += 1, &mut |_: &str| ())
         .await
         .unwrap();
     assert_eq!(count, 1);

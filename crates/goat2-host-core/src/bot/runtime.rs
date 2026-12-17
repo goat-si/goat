@@ -320,10 +320,14 @@ pub trait BotRuntime: Send + Sync + 'static {
         BotWrite::admit(host).is_err()
     }
 
+    /// `claim` advances the due bot timers. When the claim cannot be sealed afterwards,
+    /// `release` runs with the reason while the claim's admission is still held, so the
+    /// occurrences that did not fire become due again (#6215).
     async fn claim_bot_timers(
         &self,
         host: &Host,
         claim: &mut (dyn FnMut() + Send),
+        _release: &mut (dyn for<'r> FnMut(&'r str) + Send),
     ) -> Result<(), String> {
         let _ticket = BotWrite::admit(host)?;
         claim();

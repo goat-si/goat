@@ -1111,6 +1111,9 @@ mod view;
 #[path = "pool_6135_tests.rs"]
 mod issue_6135;
 
+#[path = "pool_6215_tests.rs"]
+mod issue_6215;
+
 #[tokio::test]
 async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main() {
     use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};

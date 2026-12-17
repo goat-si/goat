@@ -281,7 +281,7 @@ async fn solo_timer_can_claim_once_during_a_turn_without_a_replica() {
     let turn = host.bot_runtime().begin_bot_write(&host).await.unwrap();
     let mut claims = 0;
     host.bot_runtime()
-        .claim_bot_timers(&host, &mut || claims += 1)
+        .claim_bot_timers(&host, &mut || claims += 1, &mut |_: &str| ())
         .await
         .unwrap();
     assert_eq!(claims, 1);
