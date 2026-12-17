@@ -336,3 +336,17 @@ host-mesh (same logic, covered by the host-ports test).
   `AlreadyExists` nothing is changed; the home is only checked again (folder, not a link). Test:
   `an_existing_folder_reached_through_a_missing_alias_keeps_its_permissions` (`shared` 0750 reached as
   `shared/sub/..`); with the old helper it FAILED (0750 became 0700).
+## Code review r7: APPROVE at `686f828d73` (0 P0 / 0 P1)
+
+- r6 P1 resolved: parents created separately, the home created exclusively (Unix 0700, Windows `Pinned::create`), and
+  `AlreadyExists` only re-validated.
+- Open P3 (fix forward, not done here): `home_lock.rs` `windows_tests` uses a temp folder without setting an explicitly
+  permissive parent ACL, so it proves the exact descriptor on the new home but not the inherited-entries case by
+  construction.
+- Final verification on `686f828d73` (macOS arm64): `cargo test -p goat2-host-service --lib -- opencodex_child_link
+  opencodex_child_sync fleet_updater` 133 passed (18 link tests); loaded run 50/50 (`RUST_TEST_THREADS=4`, 15 busy
+  cores); clippy `-D warnings` on contracts, host-peer, host-service, host-mesh, host-ports, host-ws, host-core: clean;
+  `cargo fmt --all --check`, `node scripts/check-ratchets.ts`, `node scripts/check-discipline.ts origin/goat2 HEAD`
+  (0 findings), `git diff --check`: pass.
+- NOT RUN: Windows (cross `cargo check` stops in `ring`'s C build without the Windows SDK), Linux, a live two-machine
+  attach against a real OpenCodex Home, CI.
