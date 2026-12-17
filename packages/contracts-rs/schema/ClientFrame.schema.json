@@ -2582,7 +2582,8 @@
             "cursor",
             "muse",
             "pi",
-            "omo"
+            "omo",
+            "mhc"
           ],
           "type": "string"
         },

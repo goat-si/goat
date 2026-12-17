@@ -115,7 +115,7 @@ pub(super) fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> b
 
 pub(in crate::pi) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
     let mut launch = Launch::new(binary).without_host_identity();
-    if profile == PiProfile::Omo {
+    if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
         launch.env_set.extend([
             ("SENPI_RPC_HOST_IDLE_EXIT_MS".into(), "1".into()),
             ("SENPI_RPC_HOST_EMPTY_EXIT_MS".into(), "1".into()),
@@ -148,6 +148,14 @@ impl EngineFactory for PiFactory {
             self.profile.name(),
         )
         .map_err(EngineError::StartFailed)?;
+        let (args, mhc_excluded_tools) = if self.profile == PiProfile::Mhc {
+            crate::pi::mhc::reject_reserved_launch_args(&args).map_err(EngineError::StartFailed)?;
+            let (args, excluded) =
+                crate::pi::mhc::merge_exclude_tools(args, spec.native_subagent_limit);
+            (args, Some(excluded))
+        } else {
+            (args, None)
+        };
         let binary = spec
             .launch()
             .and_then(|l| l.binary.clone())
@@ -159,7 +167,7 @@ impl EngineFactory for PiFactory {
                 .env_set
                 .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
         }
-        if self.profile == PiProfile::Omo {
+        if matches!(self.profile, PiProfile::Omo | PiProfile::Mhc) {
             launch.env_set.retain(|(name, _)| {
                 name != "SENPI_RPC_HOST_IDLE_EXIT_MS" && name != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
             });
@@ -185,14 +193,38 @@ impl EngineFactory for PiFactory {
             })?)
             .join(".goat2/cache/pi"),
         };
-        let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
-            .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
-        let subagent_gate =
-            extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
-                .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
-        let external_mcp_config =
-            extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
-                .map_err(|e| EngineError::StartFailed(format!("Pi external MCP config: {e}")))?;
+        // mhc gets GOAT's MCP server and the external ones in its own `--mcp-config` file and
+        // enforces GOAT's modes with its permission flags; Pi and OmO load GOAT's extension.
+        let mut goat_args: Vec<std::ffi::OsString> = Vec::new();
+        let (ext, subagent_gate, mcp_config_file) = if let Some(excluded) = mhc_excluded_tools {
+            let config = crate::pi::mhc::mcp_config(&spec.mcp, &spec.external_mcp_servers);
+            let file = extension::ExternalMcpConfigFile::create_mhc(&cache_dir, &config)
+                .map_err(|e| EngineError::StartFailed(format!("mhc MCP config: {e}")))?;
+            goat_args.extend(["--mcp-config".into(), file.path().as_os_str().to_owned()]);
+            goat_args.extend(
+                crate::pi::mhc::permission_args(
+                    &spec.engine.runtime_mode,
+                    is_plan_engine_config(&spec.engine),
+                )
+                .into_iter()
+                .map(Into::into),
+            );
+            goat_args.extend(["--exclude-tools".into(), excluded.into()]);
+            (None, None, Some(file))
+        } else {
+            let ext = extension::materialize_pi_goat_mcp_extension(&cache_dir)
+                .map_err(|e| EngineError::StartFailed(format!("Pi extension: {e}")))?;
+            let subagent_gate =
+                extension::SubagentGate::create(&cache_dir, spec.native_subagent_limit != Some(0))
+                    .map_err(|e| EngineError::StartFailed(format!("Pi subagent gate: {e}")))?;
+            let external_mcp_config =
+                extension::ExternalMcpConfigFile::create(&cache_dir, &spec.external_mcp_servers)
+                    .map_err(|e| {
+                        EngineError::StartFailed(format!("Pi external MCP config: {e}"))
+                    })?;
+            goat_args.extend(["--extension".into(), ext.as_os_str().into()]);
+            (Some(ext), Some(subagent_gate), external_mcp_config)
+        };
         let redaction_secrets = collect_pi_redaction_secrets(&spec);
         launch
             .env_remove
@@ -213,64 +245,67 @@ impl EngineFactory for PiFactory {
             .await?;
         let skill_args = collect_pi_skill_args(&spec.skills, &args);
         launch.args.extend(args.into_iter().map(Into::into));
-        let has_host_instructions = spec
+        let host_instructions = spec
             .instructions
             .as_ref()
             .and_then(|i| i.append_system_prompt.as_deref())
-            .is_some_and(|p| !p.is_empty());
-        if let Some(prompt) = spec
-            .instructions
-            .as_ref()
-            .and_then(|i| i.append_system_prompt.as_ref())
-            .filter(|p| !p.is_empty())
-        {
+            .filter(|p| !p.is_empty());
+        let has_host_instructions = host_instructions.is_some();
+        // GOAT's instructions name its tools as GOAT serves them and mhc lists them prefixed, so
+        // every mhc session gets the note naming them, alone when the host sent no instructions.
+        let append_prompt = if self.profile == PiProfile::Mhc {
+            Some(crate::pi::mhc::append_system_prompt(host_instructions))
+        } else {
+            host_instructions.map(str::to_owned)
+        };
+        if let Some(prompt) = append_prompt {
             launch
                 .args
                 .extend(["--append-system-prompt".into(), prompt.into()]);
         }
-        launch
-            .args
-            .extend(["--extension".into(), ext.as_os_str().into()]);
+        launch.args.extend(goat_args);
         launch.args.extend(skill_args);
-        let mode = match spec.engine.runtime_mode {
-            RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
-                "approval-required"
-            }
-            RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
-            RuntimeMode::FullAccess => "full-access",
-        };
         launch.env_set.extend(
             spec.skills
                 .safe_env()
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into())),
         );
-        if has_host_instructions {
-            launch
-                .env_set
-                .push(("GOAT_PI_HOST_INSTRUCTIONS".into(), "1".into()));
-        }
-        launch.env_set.extend([
-            ("GOAT_MCP_URL".into(), spec.mcp.url.into()),
-            ("GOAT_MCP_BEARER_TOKEN".into(), spec.mcp.bearer_token.into()),
-            ("GOAT_PI_PROFILE".into(), self.profile.binary().into()),
-            ("GOAT_PI_RUNTIME_MODE".into(), mode.into()),
-            ("GOAT_PI_MCP_EXTENSION_PATH".into(), ext.into_os_string()),
-            (
-                "GOAT_SUBAGENT_GATE".into(),
-                subagent_gate.path().as_os_str().to_owned(),
-            ),
-        ]);
-        if is_plan_engine_config(&spec.engine) {
-            launch
-                .env_set
-                .push(("GOAT_PI_INTERACTION_MODE".into(), "plan".into()));
-        }
-        if let Some(ref external_mcp) = external_mcp_config {
-            launch.env_set.push((
-                "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
-                external_mcp.path().as_os_str().to_owned(),
-            ));
+        if let (Some(ext), Some(subagent_gate)) = (ext, subagent_gate.as_ref()) {
+            let mode = match spec.engine.runtime_mode {
+                RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
+                    "approval-required"
+                }
+                RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
+                RuntimeMode::FullAccess => "full-access",
+            };
+            if has_host_instructions {
+                launch
+                    .env_set
+                    .push(("GOAT_PI_HOST_INSTRUCTIONS".into(), "1".into()));
+            }
+            launch.env_set.extend([
+                ("GOAT_MCP_URL".into(), spec.mcp.url.into()),
+                ("GOAT_MCP_BEARER_TOKEN".into(), spec.mcp.bearer_token.into()),
+                ("GOAT_PI_PROFILE".into(), self.profile.binary().into()),
+                ("GOAT_PI_RUNTIME_MODE".into(), mode.into()),
+                ("GOAT_PI_MCP_EXTENSION_PATH".into(), ext.into_os_string()),
+                (
+                    "GOAT_SUBAGENT_GATE".into(),
+                    subagent_gate.path().as_os_str().to_owned(),
+                ),
+            ]);
+            if is_plan_engine_config(&spec.engine) {
+                launch
+                    .env_set
+                    .push(("GOAT_PI_INTERACTION_MODE".into(), "plan".into()));
+            }
+            if let Some(ref external_mcp) = mcp_config_file {
+                launch.env_set.push((
+                    "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
+                    external_mcp.path().as_os_str().to_owned(),
+                ));
+            }
         }
         let permit = match &gate {
             Some(gate) => Some(gate.acquire().await.map_err(|SendRefused| {
@@ -412,8 +447,8 @@ impl EngineFactory for PiFactory {
                     .join(&spec.engine.cwd)
             },
             attachments: self.attachments.clone(),
-            _subagent_gate: Some(subagent_gate),
-            _external_mcp_config: external_mcp_config,
+            _subagent_gate: subagent_gate,
+            _external_mcp_config: mcp_config_file,
         };
         Ok(EngineHandle {
             session: Box::new(session),

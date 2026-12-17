@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 pub const PI_GOAT_MCP_EXTENSION_FILENAME: &str = "pi-goat-mcp-extension.ts";
 pub const PI_GOAT_MCP_EXTENSION_SOURCE: &str = include_str!("pi-goat-mcp-extension.ts");
@@ -103,9 +105,19 @@ impl Drop for SubagentGate {
     }
 }
 
-/// Per-session private (`0600`) JSON file carrying host-resolved external MCP servers to Pi's
-/// injected extension (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), keeping secrets out of argv and env.
-/// Removed automatically when the session drops.
+const MHC_MCP_CONFIG_PREFIX: &str = "mhc-mcp";
+
+/// How long an `mhc-mcp-*` file whose host process looks gone is kept before the sweep removes it.
+/// The pid in the name can belong to a live host in another PID namespace (a container sharing this
+/// home), which this host sees as gone. That host's mhc reads the file when its session attaches
+/// MCP (maho-ext-mcp `session_mcp_config`), first right after the launch writes it, so a file this
+/// young is never removed; a later re-attach of an older session there can still miss it.
+const ORPHANED_MHC_CONFIG_MIN_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// Per-session private (`0600`) JSON file carrying MCP servers to the engine, keeping secrets out
+/// of argv and env: host-resolved external servers for Pi's injected extension
+/// (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), or mhc's `--mcp-config` file. Removed automatically when
+/// the session drops.
 pub(crate) struct ExternalMcpConfigFile(PathBuf);
 
 impl ExternalMcpConfigFile {
@@ -137,13 +149,29 @@ impl ExternalMcpConfigFile {
         if payload.is_empty() {
             return Ok(None);
         }
+        Self::write(cache_dir, "external-mcp", &payload).map(Some)
+    }
+
+    /// mhc's `--mcp-config` file holding `config` (`mhc::mcp_config`). The first one this
+    /// process writes also removes `mhc-mcp-*` files whose host process is gone and that are older
+    /// than [ORPHANED_MHC_CONFIG_MIN_AGE]: a host that crashed never dropped them, and each holds a
+    /// bearer token.
+    pub(crate) fn create_mhc(cache_dir: &Path, config: &Value) -> io::Result<Self> {
+        static SWEPT: Once = Once::new();
+        SWEPT.call_once(|| remove_orphaned_mhc_configs(&cache_dir.join("gates")));
+        Self::write(cache_dir, MHC_MCP_CONFIG_PREFIX, config)
+    }
+
+    /// Create `<cache_dir>/gates/<prefix>-<pid>-<serial>.json` with mode `0600` from the start
+    /// (never widened then narrowed) and write `payload` to it.
+    fn write(cache_dir: &Path, prefix: &str, payload: &impl serde::Serialize) -> io::Result<Self> {
         let dir = cache_dir.join("gates");
         fs::create_dir_all(&dir)?;
-        let bytes = serde_json::to_vec(&payload)
+        let bytes = serde_json::to_vec(payload)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         loop {
             let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("external-mcp-{}-{serial}.json", std::process::id()));
+            let path = dir.join(format!("{prefix}-{}-{serial}.json", std::process::id()));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -152,7 +180,7 @@ impl ExternalMcpConfigFile {
                 Ok(mut file) => {
                     let config = Self(path);
                     file.write_all(&bytes)?;
-                    return Ok(Some(config));
+                    return Ok(config);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -168,6 +196,41 @@ impl ExternalMcpConfigFile {
 impl Drop for ExternalMcpConfigFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Remove `mhc-mcp-<pid>-*` files in `dir` whose owning host process no longer exists and that are
+/// older than [ORPHANED_MHC_CONFIG_MIN_AGE]. Files of this process, of any live host (another GOAT
+/// host can share the cache) and younger files stay. Off Unix [crate::process::process_exists]
+/// cannot tell and answers true, so nothing is removed there.
+fn remove_orphaned_mhc_configs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(owner) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(MHC_MCP_CONFIG_PREFIX)?.strip_prefix('-'))
+            .and_then(|rest| rest.split('-').next()?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if owner == std::process::id() || crate::process::process_exists(owner) {
+            continue;
+        }
+        // A file modified in the future (the clock moved back) counts as young.
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| {
+                modified
+                    .elapsed()
+                    .is_ok_and(|age| age >= ORPHANED_MHC_CONFIG_MIN_AGE)
+            });
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -273,5 +336,54 @@ mod tests {
                 "write target must never be in GOAT_CALL_READ_TARGETS: {target}"
             );
         }
+    }
+
+    /// A gone host's file goes only once it is old: the pid in its name can belong to a live host
+    /// in another PID namespace, whose fresh file must stay. A file dated in the future (the clock
+    /// moved back) counts as fresh.
+    #[cfg(unix)]
+    #[test]
+    fn orphaned_mhc_config_sweep_removes_only_old_files_of_gone_hosts() {
+        /// Removes the folder when the test ends, a failed assertion included.
+        struct RemoveDir(PathBuf);
+        impl Drop for RemoveDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        // Above every pid_max (Linux 2^22, macOS 99998), so no process has it.
+        const GONE: u32 = 2_147_483_647;
+        let dir = std::env::temp_dir().join(format!("goat2-mhc-sweep-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let _remove_dir = RemoveDir(dir.clone());
+        let place = |owner: u32, serial: u32, modified: Option<std::time::SystemTime>| {
+            let path = dir.join(format!("{MHC_MCP_CONFIG_PREFIX}-{owner}-{serial}.json"));
+            let file = fs::File::create(&path).unwrap();
+            if let Some(modified) = modified {
+                file.set_modified(modified).unwrap();
+            }
+            path
+        };
+        // Long before the safety window, set without reading the clock.
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+        // A day ahead of now, as after the clock moved back.
+        let tomorrow = std::time::SystemTime::now() + Duration::from_secs(86_400);
+        let fresh_gone = place(GONE, 0, None);
+        let old_gone = place(GONE, 1, Some(long_ago));
+        let future_gone = place(GONE, 2, Some(tomorrow));
+        let old_live = place(std::os::unix::process::parent_id(), 3, Some(long_ago));
+
+        remove_orphaned_mhc_configs(&dir);
+
+        assert!(
+            fresh_gone.exists(),
+            "a fresh file of a gone pid was removed"
+        );
+        assert!(!old_gone.exists(), "an old file of a gone pid was kept");
+        assert!(
+            future_gone.exists(),
+            "a future-dated file of a gone pid was removed"
+        );
+        assert!(old_live.exists(), "an old file of a live host was removed");
     }
 }

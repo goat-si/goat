@@ -20,13 +20,18 @@ import { useWebT } from "~/timeline/webI18n";
 import { useAssetHostConnectionOpen, useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { observeResize } from "~/lib/observeResize";
 
+import { deferredOverlay } from "../../deferredDialog.ts";
 import { getSharedWidgetViewportLru } from "../../timeline/widgetViewportLru";
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { HtmlRenderDialog } from "./HtmlRenderDialog";
+
+const HtmlRenderDialog = deferredOverlay(
+  () => import("./HtmlRenderDialog").then((m) => m.HtmlRenderDialog),
+  (props) => props.onClose(),
+);
 
 const MIN_URL_LIFE_MS = 5 * 60_000;
 

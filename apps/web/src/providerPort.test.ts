@@ -83,10 +83,11 @@ describe("provider seam: fake host data through v1 schemas", () => {
   it("drivers the host does not report show switched off with the reason; host entries win", () => {
     const codexOnly = demoProviderEntries(AT).filter((e) => e.instanceId === "codex") as unknown as Goat2ProviderEntry[];
     const placeholders = unservedPlaceholders(codexOnly, AT);
-    expect(placeholders.map((p) => p.driver).sort()).toEqual(["antigravity", "claudeAgent", "claudeCloud", "cursor", "cursorCloud", "devinCloud", "fx", "grok", "muse", "omo", "opencode", "pi"]);
+    expect(placeholders.map((p) => p.driver).sort()).toEqual(["antigravity", "claudeAgent", "claudeCloud", "cursor", "cursorCloud", "devinCloud", "fx", "grok", "mhc", "muse", "omo", "opencode", "pi"]);
     const claude = toServerProvider(placeholders.find((p) => p.driver === "claudeAgent")!);
     expect(claude).toMatchObject({ enabled: false, installed: false, status: "disabled", message: "This GOAT build does not include the Claude driver yet." });
-    expect(unservedPlaceholders(demoProviderEntries(AT) as unknown as Goat2ProviderEntry[], AT).map((p) => p.driver)).toEqual(["claudeCloud", "cursorCloud", "devinCloud"]);
+    // The demo fakes no mhc entry (a default-off driver), so demo mode lists it like an unserved one.
+    expect(unservedPlaceholders(demoProviderEntries(AT) as unknown as Goat2ProviderEntry[], AT).map((p) => p.driver)).toEqual(["mhc", "claudeCloud", "cursorCloud", "devinCloud"]);
   });
 
   it("drops blank optional fields with one console.warn naming instanceId and field, and skips unrecoverable entries per item", async () => {

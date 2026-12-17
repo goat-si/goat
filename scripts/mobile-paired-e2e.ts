@@ -59,7 +59,7 @@ const HOST_SIBLINGS = ["goat2", "goat2-acp-mcp-bridge"];
 /** macOS sun_path is 104 bytes with its NUL; Pen's control socket lives at <dataDir>/pen/control.sock. */
 const MAX_SOCKET_PATH = 103;
 /** Built-in drivers saved off before the host starts, so none is probed or listed on the scratch host. */
-const BUILT_IN_INSTANCES = ["codex", "claudeAgent", "grok", "fx", "antigravity", "pi", "omo", "cursor", "opencode", "muse"];
+const BUILT_IN_INSTANCES = ["codex", "claudeAgent", "grok", "fx", "antigravity", "pi", "omo", "mhc", "cursor", "opencode", "muse"];
 
 export type Target =
   | { readonly kind: "thread"; readonly key: string }

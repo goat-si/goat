@@ -220,6 +220,10 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
   `svc/mod.rs`: its module stays as it is; this slice adds its four modules there and keeps its shared pieces in
   `svc/common.rs`. `Cargo.lock` taken from `goat2` plus this slice's four dependencies.
 
+- 2026-12-18 lead (origin request): merged `goat2` 6a53288886 (L2-A-core #6251, web first-frame bundle fix #6256) with a
+  plain merge. `svc/mod.rs` keeps every lane's modules and docs (L2-A pairing/login/room/push, L2-B, L2-CD); hyper takes
+  the union of features (`client`, `server`, `http1`); `Cargo.lock` from `goat2` plus `subtle`.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|

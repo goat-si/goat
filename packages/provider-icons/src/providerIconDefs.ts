@@ -123,6 +123,12 @@ export const omoIcon: ProviderIcon = {
     },
   ],
 };
+// mhc: a neutral lowercase "m" mark (no vendor icon exists).
+export const mhcIcon: ProviderIcon = {
+  viewBox: "0 0 24 24",
+  fill: { light: "#0F0F0F", dark: "#F5F5F5" },
+  paths: [{ d: "M3 20V9.5a4.5 4.5 0 0 1 9 0V20h-2V9.5a2.5 2.5 0 0 0-5 0V20Zm9 0V9.5a4.5 4.5 0 0 1 9 0V20h-2V9.5a2.5 2.5 0 0 0-5 0V20Z" }],
+};
 export const devinCloudIcon: ProviderIcon = {
   viewBox: "0 0 24 24",
   fill: { light: "#0294DE", dark: "#0294DE" },

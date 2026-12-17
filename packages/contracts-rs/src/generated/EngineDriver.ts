@@ -8,4 +8,4 @@
  *
  * Wire: `"codex"`, `"claudeAgent"`, `"grok"`, ..., `{"acpRegistry": {"agentId": "kimi"}}`.
  */
-export type EngineDriver = "codex" | "claudeAgent" | "grok" | "fx" | "antigravity" | "opencode" | "cursor" | "muse" | "pi" | "omo" | { "acpRegistry": { agentId: string, } };
+export type EngineDriver = "codex" | "claudeAgent" | "grok" | "fx" | "antigravity" | "opencode" | "cursor" | "muse" | "pi" | "omo" | "mhc" | { "acpRegistry": { agentId: string, } };

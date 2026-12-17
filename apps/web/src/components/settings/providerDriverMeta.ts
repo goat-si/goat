@@ -15,6 +15,7 @@ import { museClient } from "~/lib/providers/muse/client.ts";
 import { openCodeClient } from "~/lib/providers/opencode/client.ts";
 import { piClient } from "~/lib/providers/pi/client.ts";
 import { omoClient } from "~/lib/providers/pi/omoClient.ts";
+import { mhcClient } from "~/lib/providers/pi/mhcClient.ts";
 
 export const providerClients = makeProviderClientRegistry([
   {
@@ -44,6 +45,7 @@ export const providerClients = makeProviderClientRegistry([
   museClient,
   piClient,
   omoClient,
+  mhcClient,
   acpRegistryClient,
   devinCloudClient,
 ]);
