@@ -122,6 +122,12 @@ interface LiveViewInputRequest extends LiveViewControlRequest {
   readonly event: Goat2LiveViewInputEvent;
 }
 
+interface LiveViewNavigateRequest {
+  readonly threadId: string;
+  readonly tabId?: string;
+  readonly url: string;
+}
+
 interface ActiveLease {
   readonly epoch: number;
   readonly queueKey: string;
@@ -219,6 +225,25 @@ export function executeGoat2LiveViewInput(
   });
 }
 
+/** Opens `url` in the live browser tab; the host takes the tab's lease for this phone. */
+export function executeGoat2LiveViewNavigate(
+  client: DynamicClient,
+  input: LiveViewNavigateRequest,
+): Effect.Effect<Goat2LiveViewControlState | null, unknown> {
+  return Effect.gen(function* () {
+    const capabilities = yield* readClientCapabilities(client);
+    if (capabilities !== null && !capabilities.includes(requiredLiveControlCapability("browser"))) {
+      return yield* Effect.fail(new Error("Live control is not enabled on this host."));
+    }
+    const method = client["goat2.liveViewNavigate"];
+    if (typeof method !== "function") {
+      return yield* Effect.fail(new Error("Opening an address is unavailable on this host."));
+    }
+    const value = yield* method(input);
+    return asControlState(value);
+  });
+}
+
 export function createGoat2PreviewFramesStream(
   client: unknown,
   input: {
@@ -310,6 +335,21 @@ export const goat2LiveViewInputCommand = createEnvironmentCommand(connectionAtom
       return yield* Effect.fail(new Error("Machine is not connected."));
     }
     return yield* executeGoat2LiveViewInput(
+      session.value.client as unknown as DynamicClient,
+      input,
+    );
+  }),
+});
+
+export const goat2LiveViewNavigateCommand = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "open address in live view",
+  execute: Effect.fn("MobileLiveView.navigate")(function* (input: LiveViewNavigateRequest) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const session = yield* SubscriptionRef.get(supervisor.session);
+    if (Option.isNone(session)) {
+      return yield* Effect.fail(new Error("Machine is not connected."));
+    }
+    return yield* executeGoat2LiveViewNavigate(
       session.value.client as unknown as DynamicClient,
       input,
     );
@@ -412,6 +452,11 @@ export interface UseGoat2LiveViewResult {
    */
   readonly cancelAndReleaseControl: () => Promise<Goat2LiveViewActionResult>;
   readonly sendInput: (event: Goat2LiveViewInputEvent) => Promise<void>;
+  /**
+   * Opens an already normalized http(s) URL in the browser tab. The host grants this phone the
+   * tab's lease on success, so it is tracked and given back like a lease from takeControl.
+   */
+  readonly navigate: (url: string) => Promise<Goat2LiveViewActionResult>;
 }
 
 export function useGoat2LiveView(params: {
@@ -438,6 +483,7 @@ export function useGoat2LiveView(params: {
   const takeCmd = useAtomCommand(goat2LiveViewTakeControlCommand, { reportFailure: false });
   const releaseCmd = useAtomCommand(goat2LiveViewReleaseControlCommand, { reportFailure: false });
   const inputCmd = useAtomCommand(goat2LiveViewInputCommand, { reportFailure: false });
+  const navigateCmd = useAtomCommand(goat2LiveViewNavigateCommand, { reportFailure: false });
 
   const framesAtom = useMemo(
     () =>
@@ -683,7 +729,19 @@ export function useGoat2LiveView(params: {
     });
   }, [canControl, controlKey]);
 
-  const takeControl = (): Promise<Goat2LiveViewActionResult> => {
+  type ControlTarget = {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly surface: Goat2LiveViewSurface;
+    readonly tabId: string | null;
+  };
+
+  // Take control and open-an-address both acquire the tab's lease, so they share one queue slot,
+  // the stale-grant release and the lease bookkeeping.
+  const acquireControl = (
+    request: (target: ControlTarget) => ReturnType<typeof takeCmd>,
+    failureMessage: string,
+  ): Promise<Goat2LiveViewActionResult> => {
     if (!enabled || controlKey === null) {
       return Promise.resolve({ ok: false, errorMessage: "Live view is not active." });
     }
@@ -738,14 +796,7 @@ export function useGoat2LiveView(params: {
           return { ok: false };
         }
       }
-      const result = await takeCmd({
-        environmentId: target.environmentId,
-        input: {
-          threadId: target.threadId,
-          surface: target.surface,
-          ...(target.tabId !== null ? { tabId: target.tabId } : {}),
-        },
-      });
+      const result = await request(target);
       const stale =
         targetEpochRef.current !== targetEpoch || controlEpochRef.current !== controlEpoch;
       if (AsyncResult.isSuccess(result)) {
@@ -811,7 +862,7 @@ export function useGoat2LiveView(params: {
         return { ok: true };
       }
       if (AsyncResult.isFailure(result)) {
-        const message = formatLiveViewActionError(result.cause, "Could not take control.");
+        const message = formatLiveViewActionError(result.cause, failureMessage);
         if (!stale) {
           setErrorState({ key: controlKey, message });
         }
@@ -825,7 +876,7 @@ export function useGoat2LiveView(params: {
         const message =
           error instanceof Error && error.message.trim().length > 0
             ? error.message.trim()
-            : "Could not take control.";
+            : failureMessage;
         resolveCleanup({ ok: false, errorMessage: message });
         return { ok: false, errorMessage: message };
       })
@@ -841,6 +892,38 @@ export function useGoat2LiveView(params: {
 
     pendingTakeRef.current = { controlEpoch, cleanupPromise };
     return promise;
+  };
+
+  const takeControl = (): Promise<Goat2LiveViewActionResult> =>
+    acquireControl(
+      (target) =>
+        takeCmd({
+          environmentId: target.environmentId,
+          input: {
+            threadId: target.threadId,
+            surface: target.surface,
+            ...(target.tabId !== null ? { tabId: target.tabId } : {}),
+          },
+        }),
+      "Could not take control.",
+    );
+
+  const navigate = (url: string): Promise<Goat2LiveViewActionResult> => {
+    if (surface !== "browser") {
+      return Promise.resolve({ ok: false, errorMessage: "Only a browser can open an address." });
+    }
+    return acquireControl(
+      (target) =>
+        navigateCmd({
+          environmentId: target.environmentId,
+          input: {
+            threadId: target.threadId,
+            ...(target.tabId !== null ? { tabId: target.tabId } : {}),
+            url,
+          },
+        }),
+      "Could not open this address.",
+    );
   };
 
   const releaseControl = (): Promise<Goat2LiveViewActionResult> => {
@@ -989,5 +1072,6 @@ export function useGoat2LiveView(params: {
     releaseControl,
     cancelAndReleaseControl,
     sendInput,
+    navigate,
   };
 }

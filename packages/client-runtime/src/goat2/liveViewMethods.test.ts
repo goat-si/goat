@@ -4,10 +4,12 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import {
   GOAT2_LIVE_VIEW_INPUT_METHOD,
+  GOAT2_LIVE_VIEW_NAVIGATE_METHOD,
   GOAT2_LIVE_VIEW_RELEASE_CONTROL_METHOD,
   GOAT2_LIVE_VIEW_TAKE_CONTROL_METHOD,
   GOAT2_SUBSCRIBE_LIVE_VIEW_CONTROL_METHOD,
   GOAT2_SUBSCRIBE_PREVIEW_FRAMES_METHOD,
+  navigateGoat2LiveView,
   releaseGoat2LiveViewControl,
   sendGoat2LiveViewInput,
   subscribeGoat2LiveViewControl,
@@ -30,6 +32,46 @@ describe("liveViewMethods and remote CUA stop/resume forwarding (X-P0-2 & C-P0-1
     expect(typeof goat2Methods[GOAT2_LIVE_VIEW_RELEASE_CONTROL_METHOD]).toBe("function");
     expect(typeof goat2Methods[GOAT2_LIVE_VIEW_INPUT_METHOD]).toBe("function");
     expect(typeof goat2Methods[GOAT2_SUBSCRIBE_LIVE_VIEW_CONTROL_METHOD]).toBe("function");
+  });
+
+  it("sends live_view_navigate for a browser tab and returns the lease the host granted", async () => {
+    const host = makeHostDouble({
+      command: (frame) =>
+        frame.type === "live_view_navigate"
+          ? {
+              type: "command_result",
+              ok: true,
+              value: {
+                liveViewControl: {
+                  threadId: frame.threadId,
+                  surface: "browser",
+                  tabId: frame.tabId ?? "tab-new",
+                  controller: "you",
+                  canOperate: true,
+                  generation: 4,
+                },
+              },
+            }
+          : undefined,
+    });
+    expect(typeof goat2Methods[GOAT2_LIVE_VIEW_NAVIGATE_METHOD]).toBe("function");
+    const control = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          return yield* navigateGoat2LiveView(wire, {
+            threadId: "t-1",
+            tabId: "tab-9",
+            url: "https://example.com/",
+          });
+        }),
+      ),
+    );
+    expect(control).toMatchObject({ controller: "you", tabId: "tab-9", generation: 4 });
+    const sent = host.sent.find((f) => f.type === "live_view_navigate");
+    expect(sent).toMatchObject({ threadId: "t-1", tabId: "tab-9", url: "https://example.com/" });
+    expect(sent).not.toHaveProperty("openNewTab");
+    expect(typeof sent?.clientRequestId).toBe("string");
   });
 
   it("streams subscribe_preview_frames (surface=browser & tabId), take/release control, live_view_input, and unsolicited live_view_control_changed", async () => {

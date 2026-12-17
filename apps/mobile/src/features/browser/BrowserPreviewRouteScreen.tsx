@@ -41,6 +41,7 @@ import { useAppearancePreferences } from "../settings/appearance/AppearancePrefe
 import { stopHostComputerUseCommand } from "../threads/MobileComputerUseEmergencyStop";
 import { BrowserTabMenu } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
+import { LiveViewAddressBar } from "./LiveViewAddressBar";
 import {
   PreviewStreamWebView,
   type PreviewPictureInPictureState,
@@ -319,6 +320,9 @@ function Goat2LiveViewScreen({
 
   const takeControlDisabled =
     liveView.busy || stopping || anotherViewerInControl || !canTakeControl || controlBlockedByReason;
+  // Opening an address takes the tab's lease on the host, so it follows Take control's rules.
+  const showAddressBar = surface === "browser" && canTakeControl;
+  const addressBarEnabled = !takeControlDisabled && !effectiveDesktopStopped;
 
   const canStop =
     surface === "browser"
@@ -629,6 +633,16 @@ function Goat2LiveViewScreen({
       </View>
 
       <View className="gap-2 border-t border-border bg-card px-3 py-2.5">
+        {showAddressBar ? (
+          <LiveViewAddressBar
+            enabled={addressBarEnabled}
+            onOpen={(url) => {
+              setStoppedState(null);
+              setStopErrorState(null);
+              return liveView.navigate(url);
+            }}
+          />
+        ) : null}
         {combinedErrorMessage !== null ? (
           <Text
             testID="goat2-live-view-error"

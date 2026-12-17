@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
     releaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
     cancelAndReleaseControl: vi.fn(async () => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
     sendInput: vi.fn(async () => {}),
+    navigate: vi.fn(async (_url: string) => ({ ok: true }) as { readonly ok: boolean; readonly errorMessage?: string }),
   },
 }));
 
@@ -82,13 +83,21 @@ vi.mock("react-native", () => ({
     testID?: string;
     value?: string;
     placeholder?: string;
+    accessibilityLabel?: string;
+    editable?: boolean;
     onChangeText?: (value: string) => void;
+    onSubmitEditing?: () => void;
   }) => (
     <input
       data-testid={props.testID}
       value={props.value ?? ""}
       placeholder={props.placeholder}
+      aria-label={props.accessibilityLabel}
+      disabled={props.editable === false}
       onChange={(e) => props.onChangeText?.(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") props.onSubmitEditing?.();
+      }}
     />
   ),
 }));
@@ -230,6 +239,31 @@ import { liveViewCursorPosition, mapLiveViewTouchToPoint } from "./liveViewCoord
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+function typeInto(input: HTMLInputElement, value: string) {
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setValue?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function renderLiveView(surface: "browser" | "desktop" = "browser") {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const route = {
+    key: `r-address-${surface}`,
+    name: "ThreadBrowserPreview",
+    params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface },
+  } as never;
+  act(() => {
+    root.render(<BrowserPreviewRouteScreen route={route} />);
+  });
+  const address = () =>
+    container.querySelector('[data-testid="goat2-live-view-address"]') as HTMLInputElement | null;
+  const go = () =>
+    container.querySelector('[data-testid="goat2-live-view-address-go"]') as HTMLButtonElement | null;
+  const error = () => container.querySelector('[data-testid="goat2-live-view-address-error"]');
+  return { container, root, address, go, error };
+}
+
 describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
   beforeEach(() => {
     mocks.isGoat2 = true;
@@ -290,7 +324,108 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       releaseControl: vi.fn(async () => ({ ok: true })),
       cancelAndReleaseControl: vi.fn(async () => ({ ok: true })),
       sendInput: vi.fn(async () => {}),
+      navigate: vi.fn(async (_url: string) => ({ ok: true })),
     };
+  });
+
+  it("opens a typed address in the live browser through navigate, adding https:// to a bare host", async () => {
+    const view = renderLiveView();
+    const address = view.address();
+    expect(address).not.toBeNull();
+    expect(address?.disabled).toBe(false);
+    expect(address?.value).toBe("");
+    expect(address?.placeholder).toBe("Enter a URL");
+    expect(view.go()?.disabled).toBe(true);
+
+    act(() => typeInto(address!, "  example.com/docs?q=1 "));
+    expect(view.go()?.disabled).toBe(false);
+    await act(async () => {
+      view.go()?.click();
+    });
+    expect(mocks.liveView.navigate).toHaveBeenCalledTimes(1);
+    expect(mocks.liveView.navigate).toHaveBeenCalledWith("https://example.com/docs?q=1");
+    expect(view.address()?.value).toBe("https://example.com/docs?q=1");
+    expect(view.error()).toBeNull();
+
+    // The keyboard's Go key submits too, and an explicit http:// is kept.
+    act(() => typeInto(view.address()!, "http://192.168.1.20:8080"));
+    await act(async () => {
+      view.address()?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(mocks.liveView.navigate).toHaveBeenLastCalledWith("http://192.168.1.20:8080/");
+    act(() => view.root.unmount());
+  });
+
+  it("refuses javascript:, file: and other non-web addresses before anything reaches the host", async () => {
+    const view = renderLiveView();
+    for (const unsafe of [
+      "javascript:alert(document.cookie)",
+      "JavaScript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/html,<script>alert(1)</script>",
+      "about:blank",
+      "chrome://settings",
+    ]) {
+      act(() => typeInto(view.address()!, unsafe));
+      await act(async () => {
+        view.go()?.click();
+      });
+      expect(view.error()?.textContent).toBe("Enter an http or https URL.");
+      expect(view.address()?.value).toBe(unsafe);
+    }
+    expect(mocks.liveView.navigate).not.toHaveBeenCalled();
+
+    // Editing clears the refusal; a safe address then goes through.
+    act(() => typeInto(view.address()!, "goat.example"));
+    expect(view.error()).toBeNull();
+    await act(async () => {
+      view.go()?.click();
+    });
+    expect(mocks.liveView.navigate).toHaveBeenCalledWith("https://goat.example/");
+    act(() => view.root.unmount());
+  });
+
+  it("offers the address bar only to a phone that may steer this browser", () => {
+    // Desktop live view has no address.
+    let view = renderLiveView("desktop");
+    expect(view.address()).toBeNull();
+    act(() => view.root.unmount());
+
+    // No operate scope: view only, no bar.
+    mocks.canOperate = false;
+    view = renderLiveView();
+    expect(view.address()).toBeNull();
+    act(() => view.root.unmount());
+    mocks.canOperate = true;
+
+    // Host without live control: no bar.
+    mocks.phoneCaps = { loaded: true, capabilities: ["preview_frames", "browser_preview_frames"] };
+    view = renderLiveView();
+    expect(view.address()).toBeNull();
+    act(() => view.root.unmount());
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["preview_frames", "browser_preview_frames", "live_view_control"],
+    };
+
+    // Another viewer holds the tab: shown, but locked.
+    mocks.liveView = {
+      ...mocks.liveView,
+      control: {
+        threadId: "t-1",
+        surface: "browser",
+        tabId: "tab-1",
+        controller: "anotherViewer",
+        canOperate: false,
+        generation: 2,
+      },
+    };
+    view = renderLiveView();
+    expect(view.address()?.disabled).toBe(true);
+    act(() => typeInto(view.address()!, "example.com"));
+    expect(view.go()?.disabled).toBe(true);
+    act(() => view.root.unmount());
+    expect(mocks.liveView.navigate).not.toHaveBeenCalled();
   });
 
   it("maps touch offsets to clamped viewport coordinates including contain letterboxing (R3B-P2-1)", () => {

@@ -17,6 +17,7 @@ export const GOAT2_SUBSCRIBE_PREVIEW_FRAMES_METHOD = "goat2.subscribePreviewFram
 export const GOAT2_LIVE_VIEW_TAKE_CONTROL_METHOD = "goat2.liveViewTakeControl" as const;
 export const GOAT2_LIVE_VIEW_RELEASE_CONTROL_METHOD = "goat2.liveViewReleaseControl" as const;
 export const GOAT2_LIVE_VIEW_INPUT_METHOD = "goat2.liveViewInput" as const;
+export const GOAT2_LIVE_VIEW_NAVIGATE_METHOD = "goat2.liveViewNavigate" as const;
 export const GOAT2_SUBSCRIBE_LIVE_VIEW_CONTROL_METHOD = "goat2.subscribeLiveViewControl" as const;
 
 export interface SubscribeGoat2PreviewFramesInput {
@@ -41,6 +42,15 @@ export interface Goat2LiveViewInputRequest {
   readonly surface: PreviewFrameSurface;
   readonly tabId?: string;
   readonly event: LiveViewInputEvent;
+}
+
+/** Opens `url` in a browser tab of a live view; the host takes the tab's lease for this viewer. */
+export interface Goat2LiveViewNavigateInput {
+  readonly threadId: string;
+  readonly tabId?: string;
+  readonly url: string;
+  readonly openNewTab?: boolean;
+  readonly clientRequestId?: string;
 }
 
 export interface SubscribeGoat2LiveViewControlInput {
@@ -119,6 +129,24 @@ export function sendGoat2LiveViewInput(
   });
 }
 
+export function navigateGoat2LiveView(
+  wire: Wire,
+  input: Goat2LiveViewNavigateInput,
+): Effect.Effect<LiveViewControlState | null, unknown> {
+  return wire
+    .command(
+      {
+        type: "live_view_navigate",
+        threadId: input.threadId,
+        ...(input.tabId !== undefined ? { tabId: input.tabId } : {}),
+        url: input.url,
+        ...(input.openNewTab !== undefined ? { openNewTab: input.openNewTab } : {}),
+      },
+      input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
+    )
+    .pipe(Effect.map((value) => value?.liveViewControl ?? null));
+}
+
 export function subscribeGoat2LiveViewControl(
   wire: Wire,
   input: SubscribeGoat2LiveViewControlInput = {},
@@ -147,6 +175,8 @@ export const registerGoat2LiveViewMethods = () => ({
     releaseGoat2LiveViewControl(wire, input as Goat2LiveViewControlInput),
   [GOAT2_LIVE_VIEW_INPUT_METHOD]: (wire: Wire, input: unknown) =>
     sendGoat2LiveViewInput(wire, input as Goat2LiveViewInputRequest),
+  [GOAT2_LIVE_VIEW_NAVIGATE_METHOD]: (wire: Wire, input: unknown) =>
+    navigateGoat2LiveView(wire, input as Goat2LiveViewNavigateInput),
   [GOAT2_SUBSCRIBE_LIVE_VIEW_CONTROL_METHOD]: (wire: Wire, input: unknown) =>
     subscribeGoat2LiveViewControl(wire, (input ?? {}) as SubscribeGoat2LiveViewControlInput),
 });
