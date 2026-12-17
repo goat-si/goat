@@ -327,3 +327,12 @@ host-mesh (same logic, covered by the host-ports test).
   `ocx-child`'s `reject_symlink`.
 - Test harness: `free_port` never hands one port to two tests of the binary (one run saw a slow fake forward lose its
   port to a parallel test).
+## Code review r6 (REVISE at `569d696e3b`: r5 fixes confirmed; 1 P1) and disposition
+
+- P1 `create_private_dir_all` also tightened folders it did not create (a recursive create accepts an existing folder,
+  then `restrict_dir` changes it by path; on Windows `AlreadyExists` falls through to it too). A missing home is now
+  created leaf-only: missing parents first (existing ones untouched), then the home with an exclusive create (Unix
+  `mkdir` 0700; Windows `owner_acl::Pinned::create(Dir)`, the descriptor set by the creating handle). On
+  `AlreadyExists` nothing is changed; the home is only checked again (folder, not a link). Test:
+  `an_existing_folder_reached_through_a_missing_alias_keeps_its_permissions` (`shared` 0750 reached as
+  `shared/sub/..`); with the old helper it FAILED (0750 became 0700).

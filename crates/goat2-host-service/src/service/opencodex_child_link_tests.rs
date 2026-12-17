@@ -1003,3 +1003,25 @@ async fn shutdown_while_the_attach_is_verified_still_stops_the_forward() {
             .contains("\"phase\": \"attaching\"")
     );
 }
+
+#[tokio::test]
+async fn an_existing_folder_reached_through_a_missing_alias_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o750)).unwrap();
+    // `shared/sub/..` is `shared` once `sub` exists: creating the missing `sub` must not tighten `shared`.
+    let alias = shared.join("sub").join("..");
+    drop(home_lock(std::slice::from_ref(&alias)).await.unwrap());
+    assert_eq!(
+        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    // An existing home keeps its own permissions too.
+    drop(home_lock(std::slice::from_ref(&shared)).await.unwrap());
+    assert_eq!(
+        std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+}

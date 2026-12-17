@@ -26,8 +26,7 @@ pub(super) struct HomeLock {
 pub(super) const HOME_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Opens a home for its lock as `ocx-child` would use it: a symlinked home is refused (`ocx-child` refuses it too), a
-/// missing one is created this user's alone (Unix 0700; Windows the owner-only descriptor
-/// `ocx-child` gives a home it creates), and an existing one keeps its permissions. The lock file itself is opened
+/// missing one is created this user's alone ([create_private_leaf]), and an existing one keeps its permissions. The lock file itself is opened
 /// without following a link, and anything but a regular file is refused.
 fn open_home_lock(home: &Path) -> Result<std::fs::File, Refusal> {
     let is_folder = |meta: &std::fs::Metadata| meta.is_dir() && !is_link(meta);
@@ -35,8 +34,7 @@ fn open_home_lock(home: &Path) -> Result<std::fs::File, Refusal> {
         Ok(meta) if !is_folder(&meta) => return Err(Refusal::HomeUnusable),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            goat2_engine_api::private_fs::create_private_dir_all(home)
-                .map_err(|_| Refusal::HomeUnusable)?;
+            create_private_leaf(home)?;
             match std::fs::symlink_metadata(home) {
                 Ok(meta) if is_folder(&meta) => {}
                 _ => return Err(Refusal::HomeUnusable),
@@ -60,6 +58,37 @@ fn open_home_lock(home: &Path) -> Result<std::fs::File, Refusal> {
     match file.metadata() {
         Ok(meta) if meta.is_file() && !is_link(&meta) => Ok(file),
         _ => Err(Refusal::HomeUnusable),
+    }
+}
+
+/// Creates the missing home itself, and only it, this user's alone: missing parents are created first (existing ones,
+/// and their permissions, are left as they are), then the home with an exclusive create (Unix `mkdir` 0700; Windows the
+/// owner-only descriptor set by the creating handle, `owner_acl::Pinned::create`). When something got there first
+/// (`AlreadyExists`) nothing is changed: the caller only checks it again.
+fn create_private_leaf(home: &Path) -> Result<(), Refusal> {
+    if let Some(parent) = home.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let mut parents = std::fs::DirBuilder::new();
+        parents.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut parents, 0o700);
+        parents.create(parent).map_err(|_| Refusal::HomeUnusable)?;
+    }
+    #[cfg(unix)]
+    let created = {
+        let mut leaf = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut leaf, 0o700);
+        leaf.create(home)
+    };
+    #[cfg(windows)]
+    let created =
+        goat2_engine_api::owner_acl::Pinned::create(home, goat2_engine_api::owner_acl::Kind::Dir)
+            .map(|_pinned| ());
+    #[cfg(not(any(unix, windows)))]
+    let created: std::io::Result<()> = Err(std::io::Error::other("unsupported platform"));
+    match created {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(_) => Err(Refusal::HomeUnusable),
     }
 }
 
