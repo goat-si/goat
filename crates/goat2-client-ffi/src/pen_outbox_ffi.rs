@@ -1,22 +1,22 @@
-//! Phase 2 L2-D-wire: the phone's offline approval outbox v3 (\`goat2_mobile_transport::svc::outbox\`, L2-CD-core) for
-//! Swift and Kotlin, replacing the Go bridge \`apps/mobile/modules/goat-pen/go/offline_outbox.go\` one to one.
+//! Phase 2 L2-D-wire: the phone's offline approval outbox v3 (`goat2_mobile_transport::svc::outbox`, L2-CD-core) for
+//! Swift and Kotlin, replacing the Go bridge `apps/mobile/modules/goat-pen/go/offline_outbox.go` one to one.
 //!
-//! [PenOutboxRegistry] owns the open outboxes of one native module instance (\`GoatPenRs.Outbox\`): handles are positive
+//! [PenOutboxRegistry] owns the open outboxes of one native module instance (`GoatPenRs.Outbox`): handles are positive
 //! integers below 2^53 that are never reused, at most [MAX_OPEN_OUTBOXES] are open, and dropping the registry (the
 //! module is released, for example on a JS reload) drops every outbox, whose keys the core zeroizes. Swift and Kotlin
 //! hold no other state; they pass strings and JS numbers through and turn [PenOutboxError] into a coded JS error.
 //!
-//! Boundary rules (the JS caller is \`apps/mobile/src/state/penOfflineOutbox.ts\`):
-//! - Every call is synchronous and runs under \`catch_unwind\`; a panic is \`ERR_OFFLINE_INTERNAL\`, and an outbox whose
-//!   lock a panic poisoned answers \`ERR_OFFLINE_INTERNAL\` from then on.
+//! Boundary rules (the JS caller is `apps/mobile/src/state/penOfflineOutbox.ts`):
+//! - Every call is synchronous and runs under `catch_unwind`; a panic is `ERR_OFFLINE_INTERNAL`, and an outbox whose
+//!   lock a panic poisoned answers `ERR_OFFLINE_INTERNAL` from then on.
 //! - Binary values are unpadded base64url (keys, envelopes, payloads, the sealed state), the data key is 64 hex digits.
-//!   Lengths are checked before decoding. Numbers arrive as JS numbers (\`f64\`) and must be integers within
+//!   Lengths are checked before decoding. Numbers arrive as JS numbers (`f64`) and must be integers within
 //!   +/-(2^53-1); every sequence handed back to JS is within that range, so JS never rounds one.
-//! - Error codes are the Go bridge's (\`ERR_OFFLINE_*\`, \`ERR_SEALED_KEY_LOST\`) plus \`ERR_OFFLINE_HANDLE\`,
-//!   \`ERR_OFFLINE_HANDLES_FULL\`, \`ERR_OFFLINE_ENTROPY\` and \`ERR_OFFLINE_INTERNAL\`. Reasons are fixed texts and never
+//! - Error codes are the Go bridge's (`ERR_OFFLINE_*`, `ERR_SEALED_KEY_LOST`) plus `ERR_OFFLINE_HANDLE`,
+//!   `ERR_OFFLINE_HANDLES_FULL`, `ERR_OFFLINE_ENTROPY` and `ERR_OFFLINE_INTERNAL`. Reasons are fixed texts and never
 //!   carry an input.
-//! - \`restore\` checks the identity and the sealed length first (\`ERR_OFFLINE_INVALID\`: the app must not wipe), and
-//!   only then reports a key that does not open the state as \`ERR_SEALED_KEY_LOST\` (the app wipes and fails closed).
+//! - `restore` checks the identity and the sealed length first (`ERR_OFFLINE_INVALID`: the app must not wipe), and
+//!   only then reports a key that does not open the state as `ERR_SEALED_KEY_LOST` (the app wipes and fails closed).
 //! - Decoded secrets (identity keys, the recipient scalar, the data key, payloads, downlink plaintexts) are zeroized on
 //!   drop. The strings that cross UniFFI are immutable managed strings on the Swift, Kotlin and JS side and cannot be
 //!   wiped there, as with the Go bridge.
@@ -36,7 +36,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Most outboxes one registry keeps open (one per paired machine).
 pub const MAX_OPEN_OUTBOXES: usize = 64;
-/// \`Number.MAX_SAFE_INTEGER\`: the largest integer a JS number holds exactly.
+/// `Number.MAX_SAFE_INTEGER`: the largest integer a JS number holds exactly.
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 /// The largest uplink envelope: header with three 128-byte ids (420), signer, salt, nonce, 64 KiB payload, tag,
 /// signature.
@@ -45,8 +45,8 @@ pub const MAX_UPLINK_ENVELOPE_BYTES: usize = 420 + 32 + 32 + 12 + MAX_PAYLOAD + 
 /// 1 KiB of fields, and 4 MiB cover the replay and answer records.
 pub const MAX_STATE_JSON_BYTES: usize =
     MAX_QUEUE_ENTRIES * (MAX_UPLINK_ENVELOPE_BYTES.div_ceil(3) * 4 + 1024) + 4 * 1024 * 1024;
-/// The longest sealed state (nonce, JSON, tag) as unpadded base64url. Equal to \`MAX_SEALED_STATE_CHARS\` in
-/// \`apps/mobile/src/persistence/encrypted-offline-store.ts\`.
+/// The longest sealed state (nonce, JSON, tag) as unpadded base64url. Equal to `MAX_SEALED_STATE_CHARS` in
+/// `apps/mobile/src/persistence/encrypted-offline-store.ts`.
 pub const MAX_SEALED_STATE_CHARS: usize = ((MAX_STATE_JSON_BYTES + 12 + 16) * 4).div_ceil(3);
 
 const MAX_JSON_INPUT_BYTES: usize = 4096;
@@ -58,7 +58,7 @@ const MAX_ACK_CSV_BYTES: usize = MAX_ACK_SEQUENCES * 17;
 const MAX_REASON_BYTES: usize = 1024;
 const RECIPIENT_KEY_ATTEMPTS: usize = 8;
 
-/// The one error of this surface: \`code\` is what JS matches (\`error.code\`).
+/// The one error of this surface: `code` is what JS matches (`error.code`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum PenOutboxError {
     #[error("{code}: {reason}")]
@@ -82,7 +82,7 @@ fn key_lost(reason: &str) -> PenOutboxError {
     failed("ERR_SEALED_KEY_LOST", reason)
 }
 
-/// The Go bridge's code for each core error (\`offline_outbox.go\` \`offlineErrorCodes\`).
+/// The Go bridge's code for each core error (`offline_outbox.go` `offlineErrorCodes`).
 pub fn outbox_error_code(error: &OutboxError) -> &'static str {
     match error {
         OutboxError::Invalid(_) => "ERR_OFFLINE_INVALID",
@@ -153,7 +153,7 @@ fn key_32(b64: &str) -> Option<Zeroizing<[u8; 32]>> {
     Some(out)
 }
 
-/// The phone's Pen identity as JS holds it (\`penTransportBridge.ts\` \`localNoiseKey\` / \`localSignKey\`).
+/// The phone's Pen identity as JS holds it (`penTransportBridge.ts` `localNoiseKey` / `localSignKey`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct IdentityInput {
@@ -173,7 +173,7 @@ impl Drop for IdentityInput {
 
 impl IdentityInput {
     /// Without a sign key the signing seed derives from the noise key, as Go's phone identity
-    /// (\`pen/mobile/mobile.go\`) and \`pen_transport_ffi\` do.
+    /// (`pen/mobile/mobile.go`) and `pen_transport_ffi` do.
     fn identity(&self) -> Result<Arc<PenIdentity>> {
         let noise = key_32(&self.noise_key).ok_or_else(|| invalid("identity"))?;
         let id = match self.sign_key.as_deref().filter(|k| !k.is_empty()) {
@@ -217,7 +217,7 @@ fn limit(value: Option<f64>, what: &str) -> Result<i64> {
     }
 }
 
-/// \`{kind, requestId, sequence, payload?}\` as the Go bridge's \`OpenDownlinkJSON\`.
+/// `{kind, requestId, sequence, payload?}` as the Go bridge's `OpenDownlinkJSON`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DownlinkOutput<'a> {
@@ -236,7 +236,7 @@ struct LeaseItemOutput<'a> {
     envelope: String,
 }
 
-/// \`{token, items: [{sequence, requestId, envelope}]}\` as the Go bridge's \`LeaseJSON\`.
+/// `{token, items: [{sequence, requestId, envelope}]}` as the Go bridge's `LeaseJSON`.
 #[derive(Serialize)]
 struct LeaseOutput<'a> {
     token: &'a str,
@@ -272,7 +272,7 @@ struct Table {
     open: HashMap<u64, Arc<Mutex<OfflineOutbox>>>,
 }
 
-/// The open outboxes of one \`GoatPenRs\` module instance.
+/// The open outboxes of one `GoatPenRs` module instance.
 #[derive(uniffi::Object, Default)]
 pub struct PenOutboxRegistry {
     table: Mutex<Table>,
@@ -392,8 +392,8 @@ impl PenOutboxRegistry {
         Arc::new(Self::default())
     }
 
-    /// Creates the outbox for one paired machine from JSON \`{identity: {noiseKey, signKey?}, deviceId, hostNodeId,
-    /// hostSignPub, recipientKey?, maxDepth?, maxPayload?}\` (keys unpadded base64url; without \`recipientKey\` Rust
+    /// Creates the outbox for one paired machine from JSON `{identity: {noiseKey, signKey?}, deviceId, hostNodeId,
+    /// hostSignPub, recipientKey?, maxDepth?, maxPayload?}` (keys unpadded base64url; without `recipientKey` Rust
     /// generates the P-256 scalar). Returns the handle.
     pub fn create(&self, options_json: String) -> Result<u64> {
         let mut options_json = options_json;
@@ -406,7 +406,7 @@ impl PenOutboxRegistry {
     }
 
     /// Opens a sealed state (unpadded base64url) with the 64-hex-digit data key. A bad identity or an over-long state is
-    /// \`ERR_OFFLINE_INVALID\` (keep the state); a key that does not open it is \`ERR_SEALED_KEY_LOST\` (wipe).
+    /// `ERR_OFFLINE_INVALID` (keep the state); a key that does not open it is `ERR_SEALED_KEY_LOST` (wipe).
     pub fn restore(&self, sealed: String, dek_hex: String, identity_json: String) -> Result<u64> {
         let (mut dek_hex, mut identity_json) = (dek_hex, identity_json);
         let out = guard(|| {
@@ -461,7 +461,7 @@ impl PenOutboxRegistry {
         self.with(handle, |o| Ok(o.tombstone().unwrap_or_default().to_owned()))
     }
 
-    /// Opens a host envelope (unpadded base64url): \`{kind, requestId, sequence, payload?}\` (payload base64url, absent
+    /// Opens a host envelope (unpadded base64url): `{kind, requestId, sequence, payload?}` (payload base64url, absent
     /// for a key grant, which is applied at once). Commit a message with [Self::commit_downlink] once it is applied.
     pub fn open_downlink_json(&self, handle: f64, envelope: String, now_ms: f64) -> Result<String> {
         self.with(handle, |o| {
@@ -491,7 +491,7 @@ impl PenOutboxRegistry {
         })
     }
 
-    /// Records a message as applied; its redelivery is then \`ERR_OFFLINE_REPLAY\`.
+    /// Records a message as applied; its redelivery is then `ERR_OFFLINE_REPLAY`.
     pub fn commit_downlink(&self, handle: f64, seq: f64) -> Result<()> {
         self.with(handle, |o| Ok(o.commit_downlink(js_int(seq, "sequence")?)?))
     }
@@ -519,7 +519,7 @@ impl PenOutboxRegistry {
         payload.zeroize();
         match out {
             // the next sequence would be 2^53: drop the in-memory change with the outbox, the saved state stays
-            Ok(seq) if seq > MAX_SAFE_INTEGER => {
+            Ok(seq) if seq >= MAX_SAFE_INTEGER => {
                 self.remove(handle);
                 Err(invalid("sequence space exhausted"))
             }
@@ -528,7 +528,7 @@ impl PenOutboxRegistry {
         }
     }
 
-    /// Leases up to \`max\` queued approvals: \`{token, items: [{sequence, requestId, envelope}]}\`.
+    /// Leases up to `max` queued approvals: `{token, items: [{sequence, requestId, envelope}]}`.
     pub fn lease_json(&self, handle: f64, max: f64, lease_ms: f64, now_ms: f64) -> Result<String> {
         self.with(handle, |o| {
             let max = js_count(max, MAX_QUEUE_ENTRIES, "max")?;
