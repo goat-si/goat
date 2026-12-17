@@ -140,16 +140,17 @@ function deferred<T>(): Deferred<T> {
 function fakeRust(version = 1) {
   let started = false;
   const calls: Array<{ readonly name: string; readonly arg: unknown }> = [];
-  const pending: Record<string, Array<(json: Record<string, unknown>) => Promise<string>>> = {
+  type Handler = (json: Record<string, unknown>) => Promise<string>;
+  const pending: { fetchToSink: Handler[]; upload: Handler[]; registerMediaProxyRoute: Handler[] } = {
     fetchToSink: [],
     upload: [],
     registerMediaProxyRoute: [],
   };
-  const request = (name: string, fallback: (o: Record<string, unknown>) => unknown) => async (json: string) => {
+  const request = (name: keyof typeof pending, fallback: (o: Record<string, unknown>) => unknown) => async (json: string) => {
     started = true;
     const options = JSON.parse(json) as Record<string, unknown>;
     calls.push({ name, arg: options });
-    const next = pending[name]!.shift();
+    const next = pending[name].shift();
     return next ? next(options) : JSON.stringify(fallback(options));
   };
   const native = {
