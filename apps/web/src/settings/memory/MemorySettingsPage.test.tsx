@@ -403,11 +403,14 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     const drawer = container.querySelector("[data-memory-prompt-drawer]");
     expect(drawer).not.toBeNull();
     expect(drawer?.textContent).toContain("Effective Prompt Preview");
-    expect(drawer?.textContent).toContain("TAXONOMY.md");
+    expect(drawer?.textContent).toContain("Taxonomy");
     expect(drawer?.textContent).toContain("Excluded");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
+    expect(drawer?.textContent).not.toContain("TAXONOMY.md");
+    const metaToggle = drawer?.querySelector<HTMLButtonElement>("[data-memory-prompt-meta-toggle]");
+    expect(metaToggle).not.toBeNull();
+    await act(async () => { metaToggle?.click(); });
+    expect(drawer?.textContent).toContain("TAXONOMY.md");
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(container.querySelector("[data-memory-prompt-drawer]")).toBeNull();
 
     // Per-file Revisions toggle sends memory_read_file with includeHistory: true
