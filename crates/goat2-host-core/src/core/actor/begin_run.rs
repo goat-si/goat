@@ -1,6 +1,7 @@
 //! Actor methods: Beginning a run: building and sending the turn.
 
 use super::*;
+use crate::{checkpoint::PreviousRun, core::settle};
 
 #[path = "begin_run_helpers.rs"]
 mod helpers;
@@ -104,6 +105,15 @@ impl Actor {
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         let is_background_wake = self.classify_background_wake_batch(&batch).await;
+        // Read before run.started so the checkpoint and tool note refer to the same prior run.
+        let (previous_run, warn_tools) = match settle::previous_run(&self.host, &self.id).await {
+            Ok(Some((previous, warn))) => (PreviousRun::Run(previous), warn),
+            Ok(None) => (PreviousRun::None, false),
+            Err(err) => {
+                tracing::warn!(thread = %self.id, %err, "could not read the previous run for checkpoint and tool recovery");
+                (PreviousRun::Unreadable, false)
+            }
+        };
         if self.host.new_run_pressure_held() {
             self.requeue_overflow(permit);
             return;
@@ -126,16 +136,6 @@ impl Actor {
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });
-        // The run before this one by the durable log, read before this run's run.started: only its
-        // own checkpoint may be this run's start (lane P3-D, final review r5).
-        let previous_run = match self.host.inner.store.latest_run_started(&self.id) {
-            Ok(Some(previous)) => crate::checkpoint::PreviousRun::Run(previous),
-            Ok(None) => crate::checkpoint::PreviousRun::None,
-            Err(err) => {
-                tracing::warn!(thread = %self.id, %err, "could not read the previous run for its checkpoint");
-                crate::checkpoint::PreviousRun::Unreadable
-            }
-        };
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).
         let mut start_events = self.withdraw_usage_limit_events("a new run started");
@@ -309,17 +309,14 @@ impl Actor {
         {
             crate::core::handoff::prepend_handoff_context(prompt_context, &mut inputs);
         }
-        // Dynamic mid-thread capability delta injection: if capabilities (e.g. Computer Use,
-        // browser relay, code-mode) expanded since the session started or the last accepted turn,
-        // materialize any missing built-in SKILL.md files and prepend a compact
-        // `<goat_capability_update>` block to `inputs[0].text` (never mutating persisted
-        // `InputAccepted.text`). Only committed to `session.injected_caps` on `Accepted`.
-        let pending_caps_update = if continuation.is_none()
-            && portable.is_ok()
+        if warn_tools
             && !native_compact
-            && !crate::core::handoff::is_deferred_slash_command(&batch)
-            && !inputs.is_empty()
+            && let Some(first) = inputs.first_mut()
         {
+            first.prepend_context("[System note] An interrupted tool call in the previous turn may have taken effect. Verify the workspace and any affected external state before retrying.\n\n");
+        }
+        // Commit capability changes only after the engine accepts the turn.
+        let pending_caps_update = if handoff_eligible && !inputs.is_empty() {
             self.live_capability_update(&mut inputs).await
         } else {
             None
@@ -650,6 +647,9 @@ impl Actor {
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
         if !matches!(result, TurnStartResult::Accepted { .. }) {
             self.host.refuse_start_gate(&self.id, &run_id);
+            if let Some((engine_ref, _)) = brief.take() {
+                self.brief_due = Some(engine_ref);
+            }
         }
         match result {
             TurnStartResult::Accepted { turn_id } => {
@@ -733,9 +733,6 @@ impl Actor {
             TurnStartResult::Declined { .. } | TurnStartResult::RefusedUnowned { .. }
                 if let Some(stop) = start_stop =>
             {
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 let run_id_for_report = run_id.clone();
                 let reason = stop.unstarted_reason();
                 let mut events = delivered(DeliveryOutcome::Declined);
@@ -761,9 +758,6 @@ impl Actor {
             }
             TurnStartResult::RefusedUnowned { reason } => {
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 // A start onto a native turn GOAT never owned fails closed: the inputs leave the
                 // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172). `end_unstarted_run`
                 // clears live running items so no live `Pending` handoff dangles, while `pending_handoff`
@@ -800,9 +794,6 @@ impl Actor {
                 // front of the queue (declined in their send window) and run on a fresh session
                 // started without that memory, never on this one, with no resend request.
                 crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
@@ -820,9 +811,6 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 // The engine no longer holds the continuation: dropped, never sent as a fresh
                 // prompt, and the queue goes on (nothing to retry).
                 let run_id_for_report = run_id.clone();
@@ -860,9 +848,6 @@ impl Actor {
             TurnStartResult::Declined { reason } => {
                 // Held behind a resend request the person answers: no guard line for them.
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 // Declined before anything ran: the inputs wait behind a resend request (resend or
                 // drop), so they are not retried in a loop; nothing reached the engine.
                 // Written like a start that failed (no input.delivered declined): a declined
@@ -905,9 +890,6 @@ impl Actor {
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
-                if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
-                }
                 let wait = self.new_wait(&run_id);
                 self.phase = Phase::Running(ActiveRun {
                     wait,
@@ -947,6 +929,8 @@ impl Actor {
             }
         }
     }
-
-    // ------------------------------------------------------------------ provider wait
 }
+
+#[cfg(test)]
+#[path = "resume_warning_tests.rs"]
+mod resume_warning_tests;
