@@ -851,7 +851,13 @@ if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; th
   BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
 fi
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
-GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell
+# Scope size optimization to the macOS host package (goat2-host and goat2).
+# Keep strip explicit here. With just the opt-level override, Cargo 1.95
+# left the full symbol table in both executables on the release Mac.
+GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
+  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell \
+  --config 'profile.release.package.goat2-host.opt-level="s"' \
+  --config 'profile.release.package.goat2-host.strip="symbols"'
 HOST_BIN="$REPO/target/release/goat2-host"
 # Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).
 CLI_BIN="$REPO/target/release/goat2"

@@ -277,6 +277,16 @@ describe("release-types", () => {
 });
 
 describe("packageMacRelease", () => {
+  it("keeps symbol stripping on the macOS host package when optimizing for size", async () => {
+    const script = await readFile(new URL("../build-dev-app.sh", import.meta.url), "utf8");
+    const build = script.replaceAll("\\\n", " ").split("\n").find((line) =>
+      line.includes("cargo build --release") && line.includes("-p goat2-host"),
+    );
+    assert.ok(build);
+    assert.ok(build.includes('profile.release.package.goat2-host.opt-level="s"'));
+    assert.ok(build.includes('profile.release.package.goat2-host.strip="symbols"'));
+  });
+
   it("notarizes, staples, builds signed DMG/ZIP/CLI archive, and cleans up temp dirs", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-pkg-test-"));
     try {
