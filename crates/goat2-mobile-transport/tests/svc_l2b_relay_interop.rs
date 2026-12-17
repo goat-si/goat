@@ -20,7 +20,9 @@ use goat2_mobile_transport::svc::http_pool::{
 };
 use goat2_mobile_transport::svc::media_proxy::{MediaProxy, MediaProxyConfig, PoolUpstream};
 use goat2_mobile_transport::svc::owner_gen::OwnerRegistry;
-use goat2_mobile_transport::svc::tunnel_v2::{ProbeOutcome, RelayConn, Tunnels, relay_io};
+use goat2_mobile_transport::svc::tunnel_v2::{
+    ProbeOutcome, RelayConn, TunnelConfig, Tunnels, relay_io,
+};
 use goat2_mobile_transport::svc::{BoxFuture, Cancel, ClockReading, SvcClock, SystemSvcClock};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
@@ -947,4 +949,60 @@ async fn the_media_proxy_streams_ranges_over_a_real_relay_and_refuses_bad_secret
     assert_eq!(status, StatusCode::GONE);
     assert_eq!(node.opens(), opens);
     proxy.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tunnel_across_a_device_sleep_or_retire_takes_no_new_session() {
+    let relay = Relay::spawn(true);
+    let node = TestNode::start(&relay).await;
+    let url = relay.url();
+    let clock = ShiftClock::new();
+    let tunnels = Tunnels::new(TunnelConfig::default(), clock.clone());
+    assert_eq!(
+        tunnels.probe(&url, &node.node_id, false).await,
+        ProbeOutcome::Supported
+    );
+    let held = tunnels
+        .dial(&url, &node.node_id, false, &Cancel::new())
+        .await
+        .expect("dial");
+    assert!(held.is_tunnel());
+    assert_eq!(tunnels.stats().tunnel_upgrades, 1);
+
+    // The wall clock jumps 5 s past the monotonic clock: the phone slept. The old tunnel takes no new session; a fresh
+    // tunnel is upgraded, and the session already open on the old one keeps working.
+    clock.advance(Duration::ZERO, Duration::from_secs(5));
+    let fresh = tunnels
+        .dial(&url, &node.node_id, false, &Cancel::new())
+        .await
+        .expect("dial after sleep");
+    assert!(fresh.is_tunnel());
+    assert_eq!(
+        tunnels.stats().tunnel_upgrades,
+        2,
+        "a fresh tunnel after the sleep"
+    );
+    let (status, _) = get_over(fresh, &node.node_id, "/hello").await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = get_over(held, &node.node_id, "/hello").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the session open across the sleep still works"
+    );
+
+    // Retire (network change, return from background): the next dial upgrades another tunnel.
+    tunnels.retire();
+    let after = tunnels
+        .dial(&url, &node.node_id, false, &Cancel::new())
+        .await
+        .expect("dial after retire");
+    assert!(after.is_tunnel());
+    assert_eq!(
+        tunnels.stats().tunnel_upgrades,
+        3,
+        "retire sends the next session to a new tunnel"
+    );
+    let (status, _) = get_over(after, &node.node_id, "/hello").await;
+    assert_eq!(status, StatusCode::OK);
 }
