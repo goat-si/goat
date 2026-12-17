@@ -258,6 +258,15 @@ pub const MESH_CAP_UI_REMOTE_MEMORY: &str = "ui_remote_settings.memory/1";
 /// edit, archive, restore, delete) and its Slack channel (`slack_channel`), as `PeerRpcBody::UiSettings`
 /// with `ManageSettings` and thread-control trust. A host sends them only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_BOTS: &str = "ui_remote_settings.bots_channels/1";
+/// Peer applies a paired phone's model-only `update_bot` for one of its Pool-mapped bots when a
+/// secondary relays it (request id [PHONE_BOT_MODEL_REQUEST_PREFIX] plus a digest bound to the
+/// relaying device's grant, the Pool owner, the bot and the model): it checks the bound device, its own
+/// applied owner, the roster mapping and that nothing but the model changes, then answers with a
+/// receipt. An older peer would apply the frame as a plain Bots & Channels write and answer without the
+/// receipt, so a host relays a phone's change only to a peer that advertises this.
+pub const MESH_CAP_UI_PHONE_BOT_MODEL: &str = "ui_remote_settings.phone_bot_model/1";
+/// Request id prefix of a relayed phone Hub bot model change ([MESH_CAP_UI_PHONE_BOT_MODEL]).
+pub const PHONE_BOT_MODEL_REQUEST_PREFIX: &str = "phone-hub-bot-model-v1:";
 /// Peer serves Settings > Security & System > Secrets for a person on another machine: its vault's
 /// metadata, and create, rotate and revoke there (`list_secrets`, `create_secret`, `rotate_secret`,
 /// `revoke_secret` in `PeerRpcBody::UiSettings`, `ManageSettings` and thread-control trust). A typed value
@@ -459,6 +468,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_FLEET_ROUTING,
     MESH_CAP_UI_REMOTE_MEMORY,
     MESH_CAP_UI_REMOTE_BOTS,
+    MESH_CAP_UI_PHONE_BOT_MODEL,
     MESH_CAP_UI_REMOTE_SECRETS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,

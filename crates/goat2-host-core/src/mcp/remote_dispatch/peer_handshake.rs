@@ -263,31 +263,13 @@ pub(super) async fn open_scoped_peer_rpc(
             goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE,
         ),
         supports_ui_remote_devices: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
-        supports_ui_remote_phone_relay: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
-        supports_ui_remote_fleet_routing: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING),
-        supports_ui_remote_memory: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY),
-        supports_ui_remote_bots: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS),
-        supports_ui_remote_secrets: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS),
+        supports_ui_remote_phone_relay: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PHONE_RELAY),
+        supports_ui_remote_fleet_routing: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_FLEET_ROUTING,
+        ),
+        supports_ui_remote_memory: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MEMORY),
+        supports_ui_remote_bots: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS),
+        supports_ui_remote_secrets: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS),
         supports_ui_mark_read,
         supports_ui_attachments,
         supports_ui_thread_commands,

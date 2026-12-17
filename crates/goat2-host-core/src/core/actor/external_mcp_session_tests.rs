@@ -93,6 +93,7 @@ async fn revoke_vault(host: &Host, bot: &goat2_contracts::BotProfile) {
         tools: None,
         connectors: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .unwrap();

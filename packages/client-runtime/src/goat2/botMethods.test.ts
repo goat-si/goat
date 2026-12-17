@@ -752,3 +752,66 @@ it("round trips a main profile edit, preserves its photo on rename and restores 
     expect(updated?.avatarCrop).toBeUndefined();
   })));
 });
+
+describe("updateGoat2Bot through a secondary (a phone paired to a machine that is not the Hub)", () => {
+  const owner = { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" };
+  const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-mini" };
+
+  it("sends only the model, naming the Hub and the owner the phone saw, and keeps the answer out of this host's bots", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const saved: Goat2BotProfile = { ...MAIN_BOT, defaultModelSelection: { instanceId: "codex", model: "gpt-5-mini" } };
+      const host = makeHostDouble({
+        command: (frame) =>
+          frame.type === "update_bot" ? { type: "command_result", ok: true, value: { bot: saved } } : undefined,
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const reply = yield* updateGoat2Bot(wire, {
+        botId: BotId.make("main"),
+        defaultModelSelection: model,
+        expectedPoolOwner: { ...owner },
+      });
+      const sent = host.sent.filter((frame) => frame.type === "update_bot");
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        botId: "main",
+        defaultModelSelection: { instanceId: "codex", model: "gpt-5-mini" },
+        machine: { nodeId: "hub-node", name: "hub-node" },
+        expectedPoolOwner: owner,
+      });
+      expect(Object.keys(sent[0]!).sort()).toEqual(
+        ["botId", "clientRequestId", "defaultModelSelection", "expectedPoolOwner", "machine", "reqId", "type"],
+      );
+      expect(reply.bot.defaultModelSelection).toMatchObject({ model: "gpt-5-mini" });
+      expect(getGoat2CachedBots(wire)).toEqual([]);
+
+      // Anything beyond the model is refused before a frame leaves.
+      for (const extra of [{ name: "Renamed" }, { instructions: "Other" }, { finalConfirm: true }]) {
+        const refused = yield* Effect.flip(
+          updateGoat2Bot(wire, { botId: BotId.make("main"), defaultModelSelection: model, expectedPoolOwner: owner, ...extra }),
+        );
+        expect(refused).toMatchObject({ reason: "invalid_input" });
+      }
+      const noModel = yield* Effect.flip(updateGoat2Bot(wire, { botId: BotId.make("main"), expectedPoolOwner: owner }));
+      expect(noModel).toMatchObject({ reason: "invalid_input" });
+      expect(host.sent.filter((frame) => frame.type === "update_bot")).toHaveLength(1);
+    })));
+  });
+
+  it("keeps the plain local update when the owner is the paired host itself", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: (frame) =>
+          frame.type === "update_bot" ? { type: "command_result", ok: true, value: { bot: MAIN_BOT } } : undefined,
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      yield* updateGoat2Bot(wire, {
+        botId: BotId.make("main"),
+        defaultModelSelection: model,
+        expectedPoolOwner: { ...owner, nodeId: "machine" },
+      });
+      const sent = host.sent.find((frame) => frame.type === "update_bot");
+      expect(sent).not.toHaveProperty("machine");
+      expect(sent).not.toHaveProperty("expectedPoolOwner");
+    })));
+  });
+});

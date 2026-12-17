@@ -350,6 +350,18 @@ pub(super) async fn connection(
                             p.list_hub_bots(&app.host, &tx, &conn_alive, &roster_slots, req_id, machine.as_ref());
                             continue;
                         }
+                        if let Some(ref p) = phone
+                            && matches!(&frame, ClientFrame::UpdateBot { machine: Some(_), .. })
+                        {
+                            p.update_hub_bot_model(&app.host, &tx, &conn_alive, &roster_slots, frame);
+                            continue;
+                        }
+                        if let ClientFrame::UpdateBot { req_id, .. } = &frame
+                            && let Some(error) = phone::roster::stray_expected_owner(&frame)
+                        {
+                            send(&tx, HostFrame::command_err(req_id.clone(), error));
+                            continue;
+                        }
                         // Remote-thread Files, terminal and Git/Version Control frames route to the
                         // thread's owning machine over authenticated Pen 2 links before local guards run.
                         // A phone's panel and settings writes run in tasks of their own: they carry the phone's live

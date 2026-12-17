@@ -409,6 +409,8 @@ pub async fn ui_remote_settings(
         RemoteMachineSurface::FleetRouting
     } else if goat2_host_peer::remote_settings::is_memory_frame(&frame) {
         RemoteMachineSurface::Memory
+    } else if goat2_host_peer::remote_settings::is_phone_bot_model_frame(&frame) {
+        RemoteMachineSurface::PhoneBotModel
     } else if goat2_host_peer::remote_settings::is_bots_frame(&frame) {
         RemoteMachineSurface::BotsChannels
     } else if goat2_host_peer::remote_settings::is_secrets_frame(&frame) {
@@ -687,6 +689,8 @@ pub(super) enum RemoteMachineSurface {
     Memory,
     /// Settings > Bots & Channels (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_BOTS]).
     BotsChannels,
+    /// A phone's Hub bot model change ([goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL]).
+    PhoneBotModel,
     /// Settings > Security & System > Secrets (`UiSettings`, [goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SECRETS]).
     Secrets,
     ProviderFlows,
@@ -722,7 +726,7 @@ impl RemoteMachineSurface {
             Self::Memory => format!(
                 "{label} runs an older GOAT 2; update it to open its memory from this machine"
             ),
-            Self::BotsChannels => format!(
+            Self::BotsChannels | Self::PhoneBotModel => format!(
                 "{label} runs an older GOAT 2; update it to set up its bots and channels from this machine"
             ),
             Self::Secrets => format!(
@@ -772,6 +776,9 @@ impl RemoteMachineSurface {
             Self::Memory => client.supports_ui_remote_settings && client.supports_ui_remote_memory,
             Self::BotsChannels => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_bots
+            }
+            Self::PhoneBotModel => {
+                client.supports(goat2_host_peer::peer::MESH_CAP_UI_PHONE_BOT_MODEL)
             }
             Self::Secrets => {
                 client.supports_ui_remote_settings && client.supports_ui_remote_secrets

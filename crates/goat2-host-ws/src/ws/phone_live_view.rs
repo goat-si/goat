@@ -149,6 +149,8 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         "usage_ledger".to_owned(),
         // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
         "bot_chat_tabs".to_owned(),
+        // An owner phone's model change of a Pool-mapped bot on the Hub, relayed by this host.
+        PHONE_CAP_HUB_BOT_MODEL.to_owned(),
         crate::ws::peer::MESH_CAP_EFFECTIVE_CWD.to_owned(),
     ];
     if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
@@ -177,6 +179,11 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
 /// (memory on/off, retention, L1 approval, automatic Dreaming, Dreaming provider consent) from a
 /// paired phone holding `settings:write`. An older host refuses them, so the phone shows them read-only.
 pub const PHONE_CAP_MEMORY_SETTINGS: &str = "host_memory_settings";
+
+/// The phone capability of a host that relays a paired owner phone's model change of a
+/// Pool-mapped bot to the Hub (`update_bot` with `machine` and `expectedPoolOwner`,
+/// phone_roster.rs). An older host refuses it, so the phone keeps the Hub bot's model read-only.
+pub const PHONE_CAP_HUB_BOT_MODEL: &str = "hub_bot_model";
 
 /// The phone capability of a host that serves the `slack_channel` command's phone-safe ops
 /// ([slack_channel_policy]).

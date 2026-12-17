@@ -1380,6 +1380,7 @@ mod tests {
                     exclude_shared_memory: None,
                     capabilities: None,
                     approved_fallbacks: None,
+                    expected_pool_owner: None,
                 },
             ),
             (
@@ -1646,6 +1647,7 @@ mod tests {
                     exclude_shared_memory: None,
                     capabilities: None,
                     approved_fallbacks: None,
+                    expected_pool_owner: None,
                 },
             ),
             (
@@ -2058,6 +2060,7 @@ mod tests {
                 exclude_shared_memory: Some(true),
                 capabilities: None,
                 approved_fallbacks: None,
+                expected_pool_owner: None,
             })
             .await
             .expect("update_bot excludeSharedMemory");
@@ -2093,6 +2096,7 @@ mod tests {
                 exclude_shared_memory: None,
                 capabilities: Some(caps),
                 approved_fallbacks: None,
+                expected_pool_owner: None,
             })
             .await
             .unwrap()

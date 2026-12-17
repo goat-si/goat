@@ -834,6 +834,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .unwrap();

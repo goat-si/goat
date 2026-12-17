@@ -746,6 +746,19 @@ export function currentRefreshedRoster(wire: Goat2Wire, owner: ExpectedPoolOwner
   return rows && rows.every(bot => bots.get(bot.botId) === bot) ? rows : null;
 }
 
+/** A Hub's profile with the runtime's machine-scoped thread ids for history, live streams and input. */
+function remoteBotProfile(nodeId: string, bot: Goat2BotProfile): Goat2BotProfile {
+  return {
+    ...bot,
+    sessionThreadId: encodeRemoteMachineThreadId(nodeId, bot.sessionThreadId),
+    ...(bot.chatTabs ? {
+      chatTabs: bot.chatTabs.map((tab) => ({
+        ...tab, threadId: encodeRemoteMachineThreadId(nodeId, tab.threadId),
+      })),
+    } : {}),
+  };
+}
+
 /** Remote profiles belong to this read only. Never merge them into the paired host's bot map. */
 export function readGoat2BotRoster(
   wire: Goat2Wire,
@@ -779,15 +792,7 @@ export function readGoat2BotRoster(
       return yield* Effect.fail(new BotRosterError("unavailable"));
     }
     // Use the runtime's existing machine-scoped identity for history, live streams and input.
-    return value.bots.map((bot): Goat2BotProfile => ({
-      ...bot,
-      sessionThreadId: encodeRemoteMachineThreadId(nodeId, bot.sessionThreadId),
-      ...(bot.chatTabs ? {
-        chatTabs: bot.chatTabs.map((tab) => ({
-          ...tab, threadId: encodeRemoteMachineThreadId(nodeId, tab.threadId),
-        })),
-      } : {}),
-    }));
+    return value.bots.map((bot) => remoteBotProfile(nodeId, bot));
   });
 }
 
@@ -1075,6 +1080,31 @@ export function updateGoat2Bot(
       input.defaultModelSelection !== undefined
         ? toGoat2ModelSelection(input.defaultModelSelection)
         : undefined;
+    const owner = input.expectedPoolOwner;
+    // A Hub reached through the paired host: only the model travels, and the Hub's answer never
+    // enters the paired host's own bot map.
+    if (owner && owner.nodeId !== hello.environmentId) {
+      const otherChanges = Object.entries(input).filter(
+        ([key, value]) =>
+          value !== undefined && key !== "botId" && key !== "defaultModelSelection" && key !== "expectedPoolOwner",
+      );
+      if (defaultModelSelection === undefined || otherChanges.length > 0) {
+        return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
+      }
+      const { clusterId, nodeId, generation, rosterRevision } = owner;
+      const value = yield* wire.command({
+        type: "update_bot",
+        botId: input.botId,
+        defaultModelSelection,
+        machine: { nodeId, name: nodeId },
+        expectedPoolOwner: { clusterId, nodeId, generation, rosterRevision },
+      });
+      const bot = value?.bot;
+      if (!bot) {
+        return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
+      }
+      return { bot: toV1BotProfile(remoteBotProfile(nodeId, bot), hello.environmentId) };
+    }
     const value = yield* wire.command({
       type: "update_bot",
       botId: input.botId,

@@ -163,7 +163,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::MemorySemanticAction { machine: Some(_), .. }
         | ClientFrame::MemoryEffectivePrompt { machine: Some(_), .. } => PhoneFramePolicy::LocalUiOnly,
         // Generic Bots & Channels settings remain desktop-only. The paired reader's
-        // Hub roster is handled separately in phone_roster.rs with live authority.
+        // Hub roster, and an owner phone's model-only change of a Pool-mapped Hub bot, are
+        // admitted separately (PhoneSession::frame_allowed) and served in phone_roster.rs
+        // with live authority.
         ClientFrame::ListBots { .. }
         | ClientFrame::CreateBot {
             machine: Some(_), ..

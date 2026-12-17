@@ -284,6 +284,7 @@ async fn execute_create(
             exclude_shared_memory: None,
             capabilities: None,
             approved_fallbacks: None,
+            expected_pool_owner: None,
         };
         match client
             .send_command(&update_req_id, &update_frame, COMMAND_TIMEOUT)
@@ -486,6 +487,7 @@ async fn execute_update(
         exclude_shared_memory: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     };
 
     let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;

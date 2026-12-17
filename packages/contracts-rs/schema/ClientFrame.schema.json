@@ -11389,6 +11389,10 @@
             "null"
           ]
         },
+        "expectedPoolOwner": {
+          "$ref": "#/$defs/ExpectedPoolOwner",
+          "description": "The Pool owner a paired phone saw when it changed a Hub bot's model through a\nsecondary (`machine` names the Hub). That secondary refuses the change unless its\napplied owner still matches; it never forwards this field, and the Hub checks its own."
+        },
         "face": {
           "anyOf": [
             {

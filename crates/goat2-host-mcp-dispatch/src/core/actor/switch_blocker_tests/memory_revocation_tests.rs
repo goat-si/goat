@@ -310,6 +310,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
                 tools: None,
                 connectors: None,
                 approved_fallbacks: None,
+                expected_pool_owner: None,
             })
             .await
     });

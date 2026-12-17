@@ -233,6 +233,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
             approved_fallbacks: None,
             runtime_mode: None,
             final_confirm: None,
+            expected_pool_owner: None,
         };
         match WsHost::command(host, patch)
             .await
@@ -451,6 +452,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
         approved_fallbacks: None,
         runtime_mode: args.runtime_mode,
         final_confirm: None,
+        expected_pool_owner: None,
     };
 
     let updated = match WsHost::command(host, frame).await {

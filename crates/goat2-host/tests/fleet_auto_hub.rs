@@ -27,6 +27,8 @@ use tokio::time::{interval, timeout};
 
 #[path = "fleet_auto_hub/pen.rs"]
 mod pen;
+#[path = "fleet_auto_hub/phone_bot_model.rs"]
+mod phone_bot_model;
 #[path = "fleet_auto_hub/ready.rs"]
 mod ready;
 

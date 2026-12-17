@@ -456,6 +456,12 @@ export const ChannelUpdateBotInput = Schema.Struct({
   excludeSharedMemory: Schema.optionalKey(Schema.Boolean),
   /** Pause once before externally visible actions; default false (follow through). */
   finalConfirm: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The Pool owner the client saw. When it names another machine than the paired host (a phone
+   * paired to a secondary), only `defaultModelSelection` may change and the paired host relays it
+   * to that Hub, refusing it once the owner has changed.
+   */
+  expectedPoolOwner: Schema.optionalKey(ChannelPoolOwner),
 });
 export const ChannelUpdateBotResult = Schema.Struct({ bot: BotProfile });
 

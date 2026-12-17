@@ -350,6 +350,7 @@ async fn stalled_bot_update_does_not_block_another_bot_send() {
                 approved_fallbacks: None,
                 runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
                 final_confirm: None,
+                expected_pool_owner: None,
             })
             .await
     });

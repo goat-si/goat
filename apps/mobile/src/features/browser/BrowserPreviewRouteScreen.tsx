@@ -5,8 +5,8 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId, ThreadId, type PreviewSessionSnapshot } from "@goat2/contracts";
-import { normalizePreviewUrl, previewPdfAssetUrl } from "@goat2/shared/preview";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, EnvironmentId, ThreadId } from "@goat2/contracts";
+import { previewPdfAssetUrl } from "@goat2/shared/preview";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -18,7 +18,6 @@ import { ControlPill } from "../../components/ui/ControlPill";
 import { useAppForeground } from "../../lib/appState";
 import { AppBar } from "../../components/ui/AppBar";
 
-import { useEnvironmentServerConfig } from "../../state/entities";
 import {
   GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
   hasGoat2PhoneCapability,
@@ -39,8 +38,8 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { stopHostComputerUseCommand } from "../threads/MobileComputerUseEmergencyStop";
-import { BrowserTabMenu } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
+import { BrowserAddressBar } from "./BrowserAddressBar";
 import { LiveViewAddressBar } from "./LiveViewAddressBar";
 import {
   PreviewStreamWebView,
@@ -929,85 +928,6 @@ function BrowserPreviewScreen({
           ) : null}
         </View>
       )}
-    </View>
-  );
-}
-
-function BrowserAddressBar({
-  environmentId,
-  tab,
-  ready,
-  streaming,
-  onCommand,
-  onPaste,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly tab: PreviewSessionSnapshot;
-  readonly ready: boolean;
-  readonly streaming: boolean;
-  readonly onCommand: PreviewStreamRef["command"];
-  readonly onPaste: () => void;
-}) {
-  const gt = useSafeGT();
-  const url = browserTabUrl(tab);
-  const [draft, setDraft] = useState<string | null>(null);
-  const serverConfig = useEnvironmentServerConfig(environmentId);
-  // Stop reaches the page only on servers that say so; older ones ignore it.
-  const stoppable =
-    tab.navStatus._tag === "Loading" &&
-    serverConfig?.environment.capabilities.serverBrowserStopLoading === true;
-  const submit = () => {
-    const value = draft ?? url;
-    setDraft(null);
-    try {
-      onCommand({ type: "navigate", url: normalizePreviewUrl(value) });
-    } catch {
-      Dialog.alert(gt("Could not open this address"), gt("Enter an http or https URL."));
-    }
-  };
-  return (
-    <View className="flex-row items-center gap-1 px-2 pb-2">
-      <ControlPill
-        icon="chevron.left"
-        accessibilityLabel={gt("Back")}
-        disabled={!ready || !tab.canGoBack}
-        onPress={() => onCommand({ type: "history", delta: -1 })}
-      />
-      <ControlPill
-        icon="chevron.right"
-        accessibilityLabel={gt("Forward")}
-        disabled={!ready || !tab.canGoForward}
-        onPress={() => onCommand({ type: "history", delta: 1 })}
-      />
-      <TextInput
-        accessibilityLabel={gt("Address")}
-        editable={ready}
-        value={draft ?? url}
-        onChangeText={setDraft}
-        onBlur={() => setDraft(null)}
-        onSubmitEditing={submit}
-        placeholder={gt("Enter a URL")}
-        placeholderTextColorClassName="accent-placeholder"
-        autoCapitalize="none"
-        autoCorrect={false}
-        keyboardType="url"
-        returnKeyType="go"
-        selectTextOnFocus
-        lineBreakModeIOS="tail"
-        className="min-h-[44px] min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 font-sans text-sm text-foreground"
-      />
-      <ControlPill
-        icon={stoppable ? "xmark" : "arrow.clockwise"}
-        accessibilityLabel={stoppable ? gt("Stop loading") : gt("Reload page")}
-        disabled={!ready}
-        onPress={() => onCommand(stoppable ? { type: "stopLoading" } : { type: "reload" })}
-      />
-      <BrowserTabMenu
-        environmentId={environmentId}
-        tab={tab}
-        streaming={streaming}
-        onPaste={ready ? onPaste : undefined}
-      />
     </View>
   );
 }

@@ -52,6 +52,7 @@ mod live_voice;
 mod policy;
 #[path = "phone_roster.rs"]
 pub(crate) mod roster;
+pub use roster::{ModelChange as HubBotModelChange, relay_hub_bot_model};
 #[path = "phone_voice.rs"]
 mod voice;
 use live_view::phone_hello_for_live_view;
@@ -845,6 +846,16 @@ impl PhoneSession {
                 } = frame
                 {
                     return !c.account_verified && roster::reader(trust_level, &scopes);
+                }
+                // Only admission to the dedicated Hub model change (phone_roster.rs), which binds it
+                // to the live Pool owner; every other update_bot naming a machine stays closed.
+                if let ClientFrame::UpdateBot {
+                    machine: Some(_), ..
+                } = frame
+                {
+                    return !c.account_verified
+                        && roster::model_writer(trust_level, &scopes)
+                        && roster::phone_model_change(frame);
                 }
                 if !self.mobile_live_view.admits(frame) {
                     return false;

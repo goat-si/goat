@@ -487,6 +487,14 @@ pub fn is_secrets_frame(frame: &ClientFrame) -> bool {
     )
 }
 
+/// True for a paired phone's Hub bot model change relayed by a secondary (request id
+/// [crate::peer::PHONE_BOT_MODEL_REQUEST_PREFIX]): only a peer advertising
+/// [crate::peer::MESH_CAP_UI_PHONE_BOT_MODEL] verifies it, an older one would apply it as a plain write.
+pub fn is_phone_bot_model_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::UpdateBot { req_id, .. }
+        if req_id.starts_with(crate::peer::PHONE_BOT_MODEL_REQUEST_PREFIX))
+}
+
 /// True for the Settings > Memory frames that only a peer advertising
 /// [crate::peer::MESH_CAP_UI_REMOTE_MEMORY] accepts (older peers decode the allowlist closed).
 /// The target's memory is the person's own notes and history: thread-control trust there.

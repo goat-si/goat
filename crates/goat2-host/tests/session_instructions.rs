@@ -568,6 +568,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .unwrap();

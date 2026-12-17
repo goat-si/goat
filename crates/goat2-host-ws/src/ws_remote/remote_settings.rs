@@ -960,8 +960,24 @@ pub(crate) async fn execute_peer_settings_frame(
             // channel as the person's own commands. Slack tokens typed at home are stored here only
             // (write-only: the settings reply carries no token); every string of a reply is filtered.
             own @ ClientFrame::UpdateBot { .. } => {
-                refuse_hidden_bot_overwrite(host, &filter, &own).map_err(|e| *e)?;
-                run_filtered(host, &filter, own).await
+                use crate::ws::phone::roster;
+                let relayed = match &own {
+                    ClientFrame::UpdateBot { req_id, .. } => req_id
+                        .strip_prefix(goat2_host_peer::peer::PHONE_BOT_MODEL_REQUEST_PREFIX)
+                        .map(str::to_owned),
+                    _ => None,
+                };
+                if let Some(proof) = relayed {
+                    roster::serve_model(host, peer_node_id, &proof, own, |frame| {
+                        run_filtered(host, &filter, frame)
+                    })
+                    .await
+                } else if let Some(error) = roster::stray_expected_owner(&own) {
+                    Err(error)
+                } else {
+                    refuse_hidden_bot_overwrite(host, &filter, &own).map_err(|e| *e)?;
+                    run_filtered(host, &filter, own).await
+                }
             }
             own @ ClientFrame::ListBots { .. } => {
                 use crate::ws::phone::roster;

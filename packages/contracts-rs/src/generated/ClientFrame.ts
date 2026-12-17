@@ -678,7 +678,13 @@ finalConfirm?: boolean,
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.
  */
-machine?: MachineRef, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
+machine?: MachineRef,
+/**
+ * The Pool owner a paired phone saw when it changed a Hub bot's model through a
+ * secondary (`machine` names the Hub). That secondary refuses the change unless its
+ * applied owner still matches; it never forwards this field, and the Hub checks its own.
+ */
+expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

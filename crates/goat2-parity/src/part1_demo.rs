@@ -1612,6 +1612,7 @@ fn start_main_bot(
             approved_fallbacks: None,
             tools: None,
             connectors: None,
+            expected_pool_owner: None,
         },
     )?;
     host.subscribe(&parent)?;

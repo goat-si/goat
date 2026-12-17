@@ -404,6 +404,17 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// The Pool owner a paired phone saw when it changed a Hub bot's model through a
+                /// secondary (`machine` names the Hub). That secondary refuses the change unless its
+                /// applied owner still matches; it never forwards this field, and the Hub checks its own.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
+                #[schemars(with = "crate::ExpectedPoolOwner")]
+                expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
             },
             /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
             /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.

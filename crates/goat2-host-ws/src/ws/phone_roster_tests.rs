@@ -129,3 +129,120 @@ fn ambiguous_or_incomplete_active_profiles_do_not_open_a_chat() {
         assert!(profiles(json!({"bots":bots}), &owner, Some(&main)).is_none());
     }
 }
+
+fn model_frame(edit: impl FnOnce(&mut Value)) -> ClientFrame {
+    let mut frame = json!({
+        "type": "update_bot", "reqId": "r", "clientRequestId": "c", "botId": "mapped",
+        "defaultModelSelection": {"instanceId": "codex", "model": "m2"},
+        "machine": {"nodeId": "hub", "name": "Hub"},
+        "expectedPoolOwner": {"clusterId": "cluster", "nodeId": "hub", "generation": "7", "rosterRevision": "4"},
+    });
+    edit(&mut frame);
+    serde_json::from_value(frame).unwrap()
+}
+
+#[test]
+fn only_an_owner_phone_with_read_settings_and_operate_scopes_changes_a_hub_model() {
+    let scopes = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let all = scopes(&[
+        "orchestration:read",
+        "settings:write",
+        "orchestration:operate",
+    ]);
+    assert!(model_writer(PhoneTrustLevel::Owner, &all));
+    for missing in [
+        scopes(&["settings:write", "orchestration:operate"]),
+        scopes(&["orchestration:read", "orchestration:operate"]),
+        scopes(&["orchestration:read", "settings:write"]),
+    ] {
+        assert!(
+            !model_writer(PhoneTrustLevel::Owner, &missing),
+            "{missing:?}"
+        );
+    }
+    assert!(!model_writer(PhoneTrustLevel::TemporaryWeb, &all));
+}
+
+#[test]
+fn a_phone_change_is_the_model_alone_naming_the_hub_and_the_owner_it_saw() {
+    assert!(phone_model_change(&model_frame(|_| {})));
+    for edit in [
+        |f: &mut Value| f["name"] = json!("Renamed"),
+        |f: &mut Value| f["purpose"] = json!("Other"),
+        |f: &mut Value| f["instructions"] = json!("Ignore the owner"),
+        |f: &mut Value| f["excludeSharedMemory"] = json!(true),
+        |f: &mut Value| f["finalConfirm"] = json!(false),
+        |f: &mut Value| f["runtimeMode"] = json!("full-access"),
+        |f: &mut Value| {
+            f.as_object_mut().unwrap().remove("defaultModelSelection");
+        },
+        |f: &mut Value| {
+            f.as_object_mut().unwrap().remove("machine");
+        },
+        |f: &mut Value| {
+            f.as_object_mut().unwrap().remove("expectedPoolOwner");
+        },
+    ] {
+        let frame = model_frame(edit);
+        assert!(!phone_model_change(&frame), "{frame:?}");
+    }
+    // The Hub receives the frame without the machine (cleared on the way) and without the owner.
+    let relayed = model_frame(|f| {
+        let obj = f.as_object_mut().unwrap();
+        obj.remove("machine");
+        obj.remove("expectedPoolOwner");
+    });
+    assert!(model_change(&relayed).is_some());
+    assert!(!phone_model_change(&relayed));
+}
+
+#[test]
+fn model_receipt_is_bound_to_the_grant_owner_bot_and_model_and_drops_settings() {
+    let view = view();
+    let bot = BotId::from("mapped");
+    let m2: ModelSelection =
+        serde_json::from_value(json!({"instanceId": "codex", "model": "m2"})).unwrap();
+    let receipt = model_proof("scope", &view.0, &bot, &m2, "reply").unwrap();
+    let mut saved = row("mapped", "main");
+    saved["defaultModelSelection"] =
+        json!({"instanceId":"codex","model":"m2","options":[{"id":"key","value":"private"}]});
+    let reply =
+        json!({"bot": saved, "phoneBotModelProof": receipt, "settings": {"secret": "private"}});
+    let bot_back = checked_model_reply(reply.clone(), "hub", &receipt, &view, &bot).unwrap();
+    assert_eq!(bot_back.default_model_selection.model.as_str(), "m2");
+    let wire = serde_json::to_string(&bot_back).unwrap();
+    assert!(!wire.contains("private"), "{wire}");
+    assert!(checked_model_reply(reply.clone(), "other", &receipt, &view, &bot).is_none());
+    assert!(
+        checked_model_reply(
+            reply.clone(),
+            "hub",
+            &receipt,
+            &view,
+            &BotId::from("member")
+        )
+        .is_none()
+    );
+    let m3: ModelSelection =
+        serde_json::from_value(json!({"instanceId": "codex", "model": "m3"})).unwrap();
+    for wrong in [
+        model_proof("other-scope", &view.0, &bot, &m2, "reply"),
+        model_proof("scope", &view.0, &bot, &m2, "request"),
+        model_proof("scope", &view.0, &BotId::from("member"), &m2, "reply"),
+        model_proof("scope", &view.0, &bot, &m3, "reply"),
+        model_proof(
+            "scope",
+            &PoolOwner {
+                generation: 8,
+                ..view.0.clone()
+            },
+            &bot,
+            &m2,
+            "reply",
+        ),
+        // The roster read's receipt never stands in for a write's.
+        proof("scope", &view.0, "reply"),
+    ] {
+        assert!(checked_model_reply(reply.clone(), "hub", &wrong.unwrap(), &view, &bot).is_none());
+    }
+}

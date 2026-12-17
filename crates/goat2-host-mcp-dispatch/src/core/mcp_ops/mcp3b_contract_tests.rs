@@ -2716,6 +2716,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         tools: None,
         connectors: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .unwrap();
@@ -2805,6 +2806,7 @@ async fn vault_access_serializes_with_capability_revocation() {
         tools: None,
         connectors: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .unwrap();

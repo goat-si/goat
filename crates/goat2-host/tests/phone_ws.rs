@@ -303,6 +303,8 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
         "host_memory_settings",
         "usage_ledger",
         "bot_chat_tabs",
+        // An owner phone's model change of a Pool-mapped Hub bot, relayed by this host.
+        "hub_bot_model",
         "effective_cwd/1",
         "http_tunnel",
         "attachments"
@@ -2501,4 +2503,139 @@ async fn phone_branch_operations_require_source_control_write() {
         .await;
         assert_eq!(reply["error"]["reason"], "not_authorized", "{reply}");
     }
+}
+
+fn hub_model_change(req_id: &str, extra: Value) -> String {
+    let mut frame = json!({
+        "type": "update_bot", "reqId": req_id, "clientRequestId": format!("cid-{req_id}"),
+        "botId": "goat", "defaultModelSelection": {"instanceId": "codex", "model": "test-model-2"},
+        "machine": {"nodeId": "hub-node", "name": "Hub"},
+        "expectedPoolOwner": {"clusterId": "cluster", "nodeId": "hub-node", "generation": "7", "rosterRevision": "4"},
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        if value.is_null() {
+            frame.as_object_mut().unwrap().remove(key);
+        } else {
+            frame[key] = value.clone();
+        }
+    }
+    frame.to_string()
+}
+
+async fn command_reply(ws: &mut WebSocketStream<TcpStream>, req_id: &str) -> Value {
+    let (res, _) = until(ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == req_id
+    })
+    .await;
+    res
+}
+
+#[tokio::test]
+async fn owner_phone_hub_bot_model_change_is_admitted_model_only_and_bound_to_the_live_pool() {
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
+
+    // A model-only change naming the Hub is admitted for an owner phone, then bound to this
+    // host's applied Pool owner: with no Ready Hub here it is refused as stale, never as a local write.
+    ws.send(Message::text(hub_model_change("req-model", json!({}))))
+        .await
+        .unwrap();
+    let res = command_reply(&mut ws, "req-model").await;
+    assert_eq!(res["ok"], false, "{res}");
+    assert_ne!(res["error"]["reason"], "not_authorized", "{res}");
+    assert!(
+        res["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed or is unavailable"),
+        "{res}"
+    );
+
+    // Anything beyond the model, or without the owner the phone saw, stays closed.
+    for (req_id, extra) in [
+        ("req-rename", json!({"name": "Renamed"})),
+        (
+            "req-instructions",
+            json!({"instructions": "Do something else"}),
+        ),
+        ("req-no-owner", json!({"expectedPoolOwner": null})),
+        (
+            "req-no-model",
+            json!({"defaultModelSelection": null, "purpose": "Other"}),
+        ),
+    ] {
+        ws.send(Message::text(hub_model_change(req_id, extra)))
+            .await
+            .unwrap();
+        let res = command_reply(&mut ws, req_id).await;
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["reason"], "not_authorized", "{req_id}: {res}");
+    }
+}
+
+#[tokio::test]
+async fn hub_bot_model_change_needs_settings_and_operate_scopes_and_fails_closed_on_revoke() {
+    for scopes in [
+        vec!["orchestration:read", "orchestration:operate"],
+        vec!["orchestration:read", "settings:write"],
+    ] {
+        let h = setup_harness_with_phones(
+            &[StoredPhone {
+                id: PHONE_ID.into(),
+                noise_pub: PHONE_KEY.into(),
+                sign_pub: None,
+                name: "Narrowed Phone".into(),
+                platform: "ios".into(),
+                paired_at: "2026-12-01T00:00:00Z".into(),
+                last_seen_at: None,
+                trust_level: goat2_contracts::PhoneTrustLevel::Owner.into(),
+                scopes: scopes.iter().map(|s| s.to_string()).collect(),
+                newer_fields: Default::default(),
+            }],
+            FakeScript::default(),
+        )
+        .await;
+        let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+            .await
+            .unwrap();
+        assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+        ws.send(Message::text(hub_model_change("req-narrow", json!({}))))
+            .await
+            .unwrap();
+        let res = command_reply(&mut ws, "req-narrow").await;
+        assert_eq!(
+            res["error"]["reason"], "not_authorized",
+            "{scopes:?}: {res}"
+        );
+    }
+
+    // A revoked phone's socket closes; nothing it sent afterwards runs.
+    let h = setup_harness().await;
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    h.phones.remove(&[PHONE_ID.into()]).await.unwrap();
+    let _ = ws
+        .send(Message::text(hub_model_change("req-revoked", json!({}))))
+        .await;
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match next_json(&mut ws).await {
+                None => return true,
+                Some(f) if f["reqId"] == "req-revoked" => return false,
+                Some(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("revoked phone stream closed in time");
+    assert!(closed, "a revoked phone got an answer");
 }

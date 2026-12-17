@@ -540,6 +540,7 @@ async fn post_bot_scope(
         final_confirm: None,
         tools: None,
         connectors: Some(merged_bindings),
+        expected_pool_owner: None,
     };
     match s.host.command(frame).await {
         Ok(val) => finish(

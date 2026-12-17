@@ -1247,6 +1247,7 @@ mod tests {
                 exclude_shared_memory: None,
                 capabilities: None,
                 approved_fallbacks: None,
+                expected_pool_owner: None,
             })
             .await
             .unwrap();
@@ -1393,6 +1394,7 @@ mod tests {
                 exclude_shared_memory: None,
                 capabilities: None,
                 approved_fallbacks: None,
+                expected_pool_owner: None,
             })
             .await
             .unwrap();

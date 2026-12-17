@@ -5154,6 +5154,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             tools: None,
             connectors: None,
             approved_fallbacks: None,
+            expected_pool_owner: None,
         })
         .await
         .unwrap();

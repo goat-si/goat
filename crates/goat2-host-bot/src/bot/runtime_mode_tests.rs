@@ -50,6 +50,7 @@ fn update(bot: &BotProfile, key: &str, mode: Option<RuntimeMode>) -> ClientFrame
         exclude_shared_memory: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     }
 }
 

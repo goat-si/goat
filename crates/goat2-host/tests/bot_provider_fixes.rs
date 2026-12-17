@@ -461,6 +461,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .expect("update_bot with held_inputs must defer, not fail with InvalidRequest");
@@ -573,6 +574,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
         final_confirm: None,
         capabilities: None,
         approved_fallbacks: None,
+        expected_pool_owner: None,
     })
     .await
     .expect("update_bot with open Resend must defer, not fail with InvalidRequest");
