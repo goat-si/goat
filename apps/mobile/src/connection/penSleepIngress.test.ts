@@ -450,16 +450,67 @@ describe("penSleepIngress routing", () => {
     }
   });
 
-  it("a drain whose commit fails returns its items, counts a fault and retires the handle", async () => {
+  it("a drain whose commit fails returns its items and retires only that handle, without a new ticket or a latch", async () => {
     rustHarness();
     const { handleId } = await sleepApi.createSleepIngress();
+    const other = await sleepApi.createSleepIngress();
     await sleepApi.enqueueSleepIngressEnvelope(handleId, "a");
     const realSettle = rust!.settleDrain;
     rust!.settleDrain = (h: string, token: number, commit: boolean) =>
       commit ? Promise.reject(Object.assign(new Error("panic"), { code: "ERR_PEN_SLEEP_FATAL" })) : realSettle(h, token, commit);
+    const eligible = penServicesCounters().sleep.eligible;
     expect((await sleepApi.drainSleepIngress(handleId)).items).toEqual(["a"]);
-    expect(penServicesCounters().sleep.fatal).toBe(1);
-    expect(await rejection(sleepApi.openSleepIngressEnvelope(handleId, "env"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE });
+    expect(penServicesCounters().sleep).toMatchObject({ fatal: 0, eligible: eligible + 1 });
+    expect(await rejection(sleepApi.openSleepIngressEnvelope(handleId, "env"))).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "uncertain" });
+    expect(await sleepApi.openSleepIngressEnvelope(other.handleId, "env")).toBe("payload");
+  });
+
+  it("pull and ACK use the handle the caller named when they were called, even if the options object changes", async () => {
+    rustHarness();
+    const a = await sleepApi.createSleepIngress();
+    const b = await sleepApi.createSleepIngress();
+    const options = { handleId: a.handleId, ...RELAY };
+    const pulling = sleepApi.pullSleepIngressFromRelay(options);
+    options.handleId = b.handleId;
+    expect((await pulling).items[0]?.handleId).toBe(a.handleId);
+    expect(rust!.calls.find(([n]) => n === "pull")![1][0]).toMatchObject({ handleId: a.handleId });
+    const ackOptions = { handleId: a.handleId, ...RELAY, ackIds: ["d"] };
+    const acking = sleepApi.ackSleepIngressRelay(ackOptions);
+    ackOptions.handleId = b.handleId;
+    ackOptions.ackIds = ["other"];
+    await acking;
+    expect(rust!.calls.find(([n]) => n === "ack")![1][0]).toMatchObject({ handleId: a.handleId, ackIdsCsv: "d" });
+  });
+
+  it("a stale enqueue whose withdraw fails retires the handle before a waiting drain can deliver it", async () => {
+    const h = rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    const sentinel = await sleepApi.createSleepIngress();
+    const gate = deferred<void>();
+    rust!.afterGates.set("enqueue", gate);
+    rust!.failures.set("withdraw", Object.assign(new Error("busy"), { code: "ERR_PEN_SLEEP_REFUSED" }));
+    const enqueuing = sleepApi.enqueueSleepIngressEnvelope(handleId, "stale");
+    await vi.waitFor(() => expect(rust!.names()).toContain("enqueue"));
+    h.foreground = false;
+    h.appState!("background");
+    h.foreground = true;
+    h.appState!("active");
+    const draining = sleepApi.drainSleepIngress(handleId);
+    await sleepApi.exportSleepIngressState(sentinel.handleId);
+    gate.resolve();
+    expect(await rejection(enqueuing)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
+    expect(await rejection(draining)).toMatchObject({ code: sleepApi.PEN_SLEEP_RUST_UNAVAILABLE, reason: "uncertain" });
+    expect(rust!.names()).not.toContain("drain");
+  });
+
+  it("a stop that failed natively is retried by the next stop", async () => {
+    rustHarness();
+    const { handleId } = await sleepApi.createSleepIngress();
+    rust!.failures.set("stop", Object.assign(new Error("busy"), { code: "ERR_PEN_SLEEP_REFUSED" }));
+    await rejection(sleepApi.stopSleepIngress(handleId));
+    await sleepApi.stopSleepIngress(handleId);
+    await sleepApi.stopSleepIngress(handleId);
+    expect(rust!.names().filter((n) => n === "stop")).toHaveLength(2);
   });
 
   it("a stopped Rust handle never falls through to Go", async () => {

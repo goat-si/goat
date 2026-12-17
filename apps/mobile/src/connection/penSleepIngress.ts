@@ -107,10 +107,12 @@ interface RustHandle {
    * state a stale result is about to undo (a withdrawn envelope, a retired trust change).
    */
   fence: Promise<void> | null;
+  /** Native stop succeeded; a later stop has nothing left to do. */
+  stopped: boolean;
 }
 
 function newHandle(): RustHandle {
-  return { retired: null, fence: null };
+  return { retired: null, fence: null, stopped: false };
 }
 
 // One handle table per JS runtime, kept across module re-evaluation like the switch's own state.
@@ -157,6 +159,7 @@ async function settled<T>(
   undo: (result: T) => Promise<unknown> | undefined,
   handle: RustHandle | null = null,
   onProcessed: (result: T) => void = () => undefined,
+  onUndoFailed: () => void = () => undefined,
 ): Promise<T> {
   let result: T;
   try {
@@ -177,15 +180,18 @@ async function settled<T>(
     await undoQuietly(undo, result);
     throw unavailable(handle?.retired ?? "stopped");
   }
-  if (settlement === "stale") await undoQuietly(undo, result);
+  // An undo that fails leaves the handle in an unknown state: it retires before a waiting call can run on it.
+  if (settlement === "stale" && !(await undoQuietly(undo, result))) onUndoFailed();
   throw stale();
 }
 
-async function undoQuietly<T>(undo: (result: T) => Promise<unknown> | undefined, result: T): Promise<void> {
+async function undoQuietly<T>(undo: (result: T) => Promise<unknown> | undefined, result: T): Promise<boolean> {
   try {
     await undo(result);
+    return true;
   } catch {
     // The undo is cleanup of a retired result; the caller gets its rejection either way.
+    return false;
   }
 }
 
@@ -202,13 +208,13 @@ async function onRustHandle<T>(
 ): Promise<T> {
   while (handle.fence !== null) await handle.fence;
   if (handle.retired !== null) throw unavailable(handle.retired);
-  if (!fences) return dispatchOnHandle(handle, run, undo);
+  if (!fences) return dispatchOnHandle(handleId, handle, run, undo);
   let release: () => void = () => undefined;
   handle.fence = new Promise<void>((resolve) => {
     release = resolve;
   });
   try {
-    return await dispatchOnHandle(handle, run, undo);
+    return await dispatchOnHandle(handleId, handle, run, undo);
   } finally {
     handle.fence = null;
     release();
@@ -216,6 +222,7 @@ async function onRustHandle<T>(
 }
 
 async function dispatchOnHandle<T>(
+  handleId: string,
   handle: RustHandle,
   run: (sleep: PenSleepRustNative) => Promise<T>,
   undo: (sleep: PenSleepRustNative, result: T) => Promise<unknown> | undefined,
@@ -223,7 +230,15 @@ async function dispatchOnHandle<T>(
   const sleep = await rustNative();
   const ticket = beginPenServiceOperation("sleep");
   if (ticket.backend === "rust" && sleep !== null) {
-    return settled(ticket, sleep, () => run(sleep), (result) => undo(sleep, result), handle);
+    return settled(
+      ticket,
+      sleep,
+      () => run(sleep),
+      (result) => undo(sleep, result),
+      handle,
+      () => undefined,
+      () => retireUncertain(sleep, handleId, handle),
+    );
   }
   // A Rust ticket without the native class (it vanished after the launch check) is a fault that latches the group.
   const missing = ticket.backend === "rust";
@@ -260,11 +275,14 @@ function register(created: { handleId: string }): void {
   rustHandles().set(created.handleId, newHandle());
 }
 
-/** Reports a Rust fault seen outside a call's own settlement (a failed drain commit): latches the group. */
-function reportFault(sleep: PenSleepRustNative | null): void {
-  const ticket = beginPenServiceOperation("sleep");
-  settlePenServiceOperation(ticket, ticket.backend === "rust" ? "fatal" : "ok");
-  retireRustHandles(sleep, "latched");
+/**
+ * Retires one handle whose state is in doubt (a failed undo or drain commit) and stops it. Only a Rust fault in a call's
+ * own settlement latches the group; a failure after settlement has no activation of its own to report against.
+ */
+function retireUncertain(sleep: PenSleepRustNative | null, handleId: string, handle: RustHandle): void {
+  if (handle.retired !== null) return;
+  handle.retired = "uncertain";
+  void sleep?.stop(handleId).catch(() => false);
 }
 
 /** Retires a handle whose trust may have changed under a stale result (fail closed). */
@@ -383,30 +401,26 @@ export async function drainSleepIngress(handleId: string): Promise<SleepDrainRes
     (sleep, reserved) => sleep.settleDrain(handleId, reserved.token, false),
   );
   // Processed: the items are delivered, so their reservation is committed before they are returned. A commit that fails
-  // leaves the queue in doubt: a fault latches the group, a refusal retires the handle; the items still go out.
+  // leaves this handle's queue in doubt, so the handle retires; the items still go out.
   const sleep = native as PenSleepRustNative | null;
-  const committed = await sleep?.settleDrain(handleId, drained.token, true).then(
-    (ok) => (ok ? null : "refused"),
-    (error: unknown) => (outcomeOf(error) === "fatal" ? "fatal" : "refused"),
-  );
-  if (committed === "fatal") reportFault(sleep);
-  else if (committed === "refused" && handle.retired === null) {
-    handle.retired = "uncertain";
-    void sleep?.stop(handleId).catch(() => false);
-  }
+  const committed = await (sleep?.settleDrain(handleId, drained.token, true).catch(() => false) ?? false);
+  if (!committed) retireUncertain(sleep, handleId, handle);
   return JSON.parse(drained.json) as SleepDrainResult;
 }
 
-export async function pullSleepIngressFromRelay(options: PullSleepIngressOptions): Promise<SleepRelayPullResult> {
-  const handle = rustHandle(options.handleId);
+export async function pullSleepIngressFromRelay(input: PullSleepIngressOptions): Promise<SleepRelayPullResult> {
+  // One snapshot: the caller may reuse its options object while this call waits.
+  const options = { ...input };
+  const handleId = options.handleId;
+  const handle = rustHandle(handleId);
   if (handle === null) return (await loadPenNative()).pullSleepIngressFromRelay(options);
   const autoAck = options.autoAck ?? false;
   const pulled = await onRustHandle(
-    options.handleId,
+    handleId,
     handle,
     (sleep) =>
       sleep.pull({
-        handleId: options.handleId,
+        handleId,
         noiseKey: options.noiseKey,
         baseUrl: options.baseUrl.trim(),
         accountId: options.accountId,
@@ -417,14 +431,15 @@ export async function pullSleepIngressFromRelay(options: PullSleepIngressOptions
         timeoutMs: options.timeoutMs ?? 15_000,
       }),
     // Leases the pull still holds come back at once; items an auto-ACK consumed have no lease left to release.
-    (sleep, result) => sleep.releaseDelivery(options.handleId, result.delivery),
+    (sleep, result) => sleep.releaseDelivery(handleId, result.delivery),
   );
   const result = JSON.parse(pulled.json) as SleepRelayPullResult;
-  return { ...result, items: result.items.map((item) => ({ ...item, handleId: options.handleId })) };
+  return { ...result, items: result.items.map((item) => ({ ...item, handleId })) };
 }
 
 /** With a handle, `ackIds` are envelope digests and the ACK is bound to that queue (v2). */
-export async function ackSleepIngressRelay(options: AckSleepIngressOptions): Promise<void> {
+export async function ackSleepIngressRelay(input: AckSleepIngressOptions): Promise<void> {
+  const options = { ...input, ackIds: [...input.ackIds] };
   const handleId = options.handleId;
   const handle = handleId === undefined ? null : rustHandle(handleId);
   if (handle === null || handleId === undefined) return (await loadPenNative()).ackSleepIngressRelay(options);
@@ -441,7 +456,8 @@ export async function ackSleepIngressRelay(options: AckSleepIngressOptions): Pro
   );
 }
 
-export async function postSealedSleepEnvelope(options: PostSealedSleepEnvelopeOptions): Promise<SleepPostResult> {
+export async function postSealedSleepEnvelope(input: PostSealedSleepEnvelopeOptions): Promise<SleepPostResult> {
+  const options = { ...input };
   return routed(
     async (sleep) =>
       JSON.parse(
@@ -476,8 +492,10 @@ export async function sealSleepEnvelopeSigned(recipientPub: string, noiseKey: st
 export async function stopSleepIngress(handleId: string): Promise<void> {
   const handle = rustHandle(handleId);
   if (handle === null) return (await loadPenNative()).stopSleepIngress(handleId);
-  // The record stays (retired) so the id never falls through to Go; a second stop is a no-op.
-  if (handle.retired === "stopped") return;
+  // The record stays (retired) so the id never falls through to Go. Once native stop succeeded, a later stop is a no-op;
+  // after a failed one, the next stop tries again.
+  if (handle.stopped) return;
   handle.retired = "stopped";
   await (await rustNative())?.stop(handleId);
+  handle.stopped = true;
 }

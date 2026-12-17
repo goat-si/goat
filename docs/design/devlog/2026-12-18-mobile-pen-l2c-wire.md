@@ -306,3 +306,11 @@ NOT RUN: CI (no labels, per the lane brief).
   stale auto-ACK pull releases its delivery too; a stopped Rust handle keeps a retired record and never falls through to
   Go; a failed owner open makes later calls reject `ERR_PEN_SLEEP_FATAL` instead of `STOPPED`. Mutation proof: no fence ->
   both fence tests red; registration two microtasks later -> the concurrent fatal test red.
+- 2026-12-18 Astra 6.3 code review round 2 at `ef6ab590bd`: FAIL with 2 P1 and 2 P2 (the five round-1 P1s confirmed closed).
+  Fixed, each with a test that fails on `ef6ab590bd` (4 of 20) and passes after: (1) a failed drain commit took a new ticket,
+  which in the background or after a reload stopped unrelated handles or latched a newer activation: it now retires only
+  that handle (`uncertain`), takes no ticket and latches nothing; only a Rust fault in a call's own settlement latches;
+  (2) pull, ACK and post read the caller's mutable options across awaits: they snapshot them first and use the captured
+  handle id for dispatch, result and undo. P2: an undo that fails (a refused withdraw) retires the handle before a waiting
+  call can run on it; a stop whose native call failed is retried by the next stop. The task asks for a code review with
+  0 P0 / 0 P1, so a focused round 3 verifies these fixes (one round beyond the repo's two-round default, by the lane brief).
