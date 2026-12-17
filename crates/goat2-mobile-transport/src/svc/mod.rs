@@ -239,12 +239,56 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
     }
 }
 
-/// A JSON array of objects (`null` or absent: empty), each decoded as `T`.
-pub(crate) fn object_list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+/// A JSON array of at most `max` objects (`null`: empty), each decoded as `T`. The bound is
+/// enforced while decoding, so a large body of small items is refused before it is materialized.
+fn bounded_objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    max: usize,
+) -> Result<Vec<T>, D::Error> {
+    struct Items<T> {
+        max: usize,
+        _item: PhantomData<T>,
+    }
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "an array of at most {} objects or null", self.max)
+        }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+        fn visit_some<D2: Deserializer<'de>>(self, d: D2) -> Result<Vec<T>, D2::Error> {
+            d.deserialize_seq(self)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut out = Vec::new();
+            while let Some(MapOnly(item)) = seq.next_element::<MapOnly<T>>()? {
+                if out.len() == self.max {
+                    return Err(serde::de::Error::custom("too many items"));
+                }
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_option(Items {
+        max,
+        _item: PhantomData,
+    })
+}
+
+/// [bounded_objects] with the relay batch and queue bound (256).
+pub(crate) fn objects_max_256<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    let items: Option<Vec<MapOnly<T>>> = Option::deserialize(d)?;
-    Ok(items.unwrap_or_default().into_iter().map(|m| m.0).collect())
+    bounded_objects(d, 256)
+}
+
+/// [bounded_objects] with the replay record bound (4096).
+pub(crate) fn objects_max_4096<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    bounded_objects(d, 4096)
 }
 
 /// Deserializes an optional string straight into a zeroizing buffer.

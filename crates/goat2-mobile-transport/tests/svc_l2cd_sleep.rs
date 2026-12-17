@@ -531,9 +531,18 @@ fn pull_responses_are_parsed_strictly() {
 
 #[test]
 fn positional_arrays_are_refused_and_a_missing_item_field_rejects_only_that_item() {
+    // the same values as an object parse; as positional arrays they are refused (Go refuses them too)
+    let object = br#"{"envelopes":[{"id":"ok","envelope":"AQ","receivedAtMs":0}],"nextCursor":"","hasMore":false}"#;
+    assert_eq!(
+        parse_pull_response(object, 4)
+            .expect("object")
+            .envelopes
+            .len(),
+        1
+    );
     for bad in [
-        &br#"[[{"id":"a","envelope":"AQ"}],"",false]"#[..],
-        br#"{"envelopes":[["a","AQ",0]]}"#,
+        &br#"[[{"id":"ok","envelope":"AQ","receivedAtMs":0}],"",false]"#[..],
+        br#"{"envelopes":[["ok","AQ",0]],"nextCursor":"","hasMore":false}"#,
     ] {
         assert!(
             parse_pull_response(bad, 4).is_err(),
@@ -541,6 +550,10 @@ fn positional_arrays_are_refused_and_a_missing_item_field_rejects_only_that_item
             String::from_utf8_lossy(bad)
         );
     }
+    // a body of many tiny items is refused while decoding, past the hard batch bound
+    let many = format!(r#"{{"envelopes":[{}]}}"#, vec!["{}"; 257].join(","));
+    assert!(parse_pull_response(many.as_bytes(), usize::MAX).is_err());
+
     let b = binding("me");
     let (q, sender, _wires, _digests) = delivered(0, 1000, &b, NOW);
     let good = URL_SAFE_NO_PAD.encode(v2(&q, &sender, "good"));
@@ -556,9 +569,15 @@ fn positional_arrays_are_refused_and_a_missing_item_field_rejects_only_that_item
 
     let key =
         base64::engine::general_purpose::STANDARD.encode(q.private_key().expect("key").as_ref());
+    let d = URL_SAFE_NO_PAD.encode([1u8; 32]);
+    let at = NOW - 1;
+    let object = format!(
+        r#"{{"version":2,"privateKey":"{key}","consumed":[{{"digest":"{d}","at":{at}}}]}}"#
+    );
+    assert!(SleepIngressQueue::from_state(object.as_bytes(), 0, 0, NOW).is_ok());
     for bad in [
-        format!(r#"[2,"{key}",[]]"#),
-        format!(r#"{{"version":2,"privateKey":"{key}","consumed":[["AQ",5]]}}"#),
+        format!(r#"[2,"{key}",[{{"digest":"{d}","at":{at}}}]]"#),
+        format!(r#"{{"version":2,"privateKey":"{key}","consumed":[["{d}",{at}]]}}"#),
     ] {
         assert!(
             SleepIngressQueue::from_state(bad.as_bytes(), 0, 0, NOW).is_err(),

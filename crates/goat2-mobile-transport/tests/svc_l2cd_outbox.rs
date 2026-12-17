@@ -534,8 +534,14 @@ fn hostile_times_and_an_empty_token_neither_panic_nor_remove_anything() {
         OutboxError::UnknownLease
     );
     assert_eq!(o.pending_count(), 1);
-    let lease = o.lease(1, HOUR, i64::MAX - 10).expect("lease saturates");
-    assert_eq!(lease.entries.len(), 0, "the approval expired long before");
+    // a live entry leased for the longest possible time: the lease end saturates
+    let lease = o.lease(1, i64::MAX, T0).expect("lease");
+    assert_eq!(lease.entries.len(), 1);
+    assert_eq!(
+        o.lease(1, 1, T0 + 2).expect("still leased").entries.len(),
+        0
+    );
+    assert_eq!(o.ack(&lease.token, &a.to_string(), T0 + 1).expect("ack"), 1);
 }
 
 #[test]
@@ -559,16 +565,44 @@ fn revoke_drops_the_signing_identity_and_restore_wants_objects() {
         "the outbox no longer holds the phone key"
     );
 
-    let sealed = granted()
-        .export_sealed_state_with_entropy(&DEK, &mut SeededEntropy::new("y"))
-        .expect("export");
-    let plain = String::from_utf8(open_state(&sealed, &DEK)).expect("utf8");
-    let with_entries = plain.replacen(
-        r#""maxDepth""#,
-        r#""entries":[[1,1,"r","",5]],"maxDepth""#,
-        1,
+    let mut o = granted();
+    o.enqueue_approval("a", b"1", HOUR, T0).expect("a");
+    let plain = String::from_utf8(open_state(
+        &o.export_sealed_state(&DEK).expect("export"),
+        &DEK,
+    ))
+    .expect("utf8");
+    assert!(
+        OfflineOutbox::restore(&seal_state(&plain), &DEK, identity(7)).is_ok(),
+        "the object form restores"
     );
-    for bad in ["[1]".to_owned(), with_entries] {
+    // the same values with the entry, then the whole state, written as positional arrays
+    // field order of the Go structs (serde_json's map here is sorted, so name the order)
+    let positional = |v: &serde_json::Value, order: &[&str]| {
+        serde_json::Value::Array(order.iter().map(|k| v[*k].clone()).collect())
+    };
+    let entry_order = ["seq", "epoch", "requestId", "envelope", "expiresMs"];
+    let state_order = [
+        "v",
+        "deviceId",
+        "hostNodeId",
+        "recipientPriv",
+        "hostSignPub",
+        "uplinkEpoch",
+        "uplinkKey",
+        "nextSeq",
+        "seenDown",
+        "downFloor",
+        "answered",
+        "entries",
+        "maxDepth",
+        "maxPayload",
+    ];
+    let original: serde_json::Value = serde_json::from_str(&plain).expect("json");
+    let mut state = original.clone();
+    state["entries"][0] = positional(&original["entries"][0], &entry_order);
+    let whole = positional(&original, &state_order);
+    for bad in [state.to_string(), whole.to_string()] {
         assert!(
             matches!(
                 OfflineOutbox::restore(&seal_state(&bad), &DEK, identity(7)),

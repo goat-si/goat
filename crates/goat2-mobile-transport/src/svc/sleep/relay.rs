@@ -31,7 +31,7 @@ pub struct RelayEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PullResponse {
-    #[serde(default, deserialize_with = "super::super::object_list")]
+    #[serde(default, deserialize_with = "super::super::objects_max_256")]
     pub envelopes: Vec<RelayEnvelope>,
     #[serde(rename = "nextCursor", default)]
     pub next_cursor: String,

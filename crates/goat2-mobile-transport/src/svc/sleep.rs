@@ -377,7 +377,7 @@ struct StateIn {
         deserialize_with = "super::secret_string"
     )]
     private_key: Option<Zeroizing<String>>,
-    #[serde(default, deserialize_with = "super::object_list")]
+    #[serde(default, deserialize_with = "super::objects_max_4096")]
     consumed: Vec<ConsumedIn>,
 }
 

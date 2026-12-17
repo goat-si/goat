@@ -29,7 +29,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{
     Entropy, GCM_NONCE_LEN, GCM_TAG_LEN, MapOnly, OsEntropy, P256_UNCOMPRESSED_LEN, gcm_open,
-    gcm_seal, go_bytes, hkdf_sha256_32, object_list, p256_ecdh, p256_public, p256_secret,
+    gcm_seal, go_bytes, hkdf_sha256_32, objects_max_256, p256_ecdh, p256_public, p256_secret,
     p256_uncompressed, to_go_json,
 };
 use crate::pen::identity::{PenIdentity, verify_ed25519};
@@ -386,7 +386,7 @@ struct State {
     answered: BTreeMap<String, i64>,
     #[serde(
         default,
-        deserialize_with = "object_list",
+        deserialize_with = "objects_max_256",
         skip_serializing_if = "Vec::is_empty"
     )]
     entries: Vec<Entry>,
