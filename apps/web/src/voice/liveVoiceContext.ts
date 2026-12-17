@@ -31,7 +31,7 @@ export function redactVoiceContextText(input: string): string {
   return out;
 }
 
-function truncateText(input: string, maxChars: number): string {
+export function truncateText(input: string, maxChars: number): string {
   const clean = redactVoiceContextText(input).replace(/\s+/g, " ").trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
@@ -52,6 +52,14 @@ export interface LiveVoiceWorkspaceContextSource {
   readonly mode: LiveVoiceMode;
 }
 
+/**
+ * The id the model and the screen use for a thread: the key this page stores it by, so a thread another machine holds
+ * keeps its machine and can never be taken for a same-id thread of this host (host/threadIdentity.ts threadKey).
+ */
+function keyOf(card: ThreadCard): string {
+  return threadKey(card.id, card.machine);
+}
+
 function sortedWorkspaceCards(client: HostClient): ThreadCard[] {
   const snap = client.getSnapshot();
   const cards = Object.values(snap.state.cards).filter((c) => !c.archivedAt);
@@ -62,7 +70,7 @@ function sortedWorkspaceCards(client: HostClient): ThreadCard[] {
 function formatSiblingSummary(cards: readonly ThreadCard[], activeThreadId: string | null): string {
   const lines: string[] = [];
   for (const card of cards.slice(0, MAX_SIBLING_THREADS)) {
-    const marker = card.id === activeThreadId ? "[ACTIVE]" : "";
+    const marker = keyOf(card) === activeThreadId ? "[ACTIVE]" : "";
     const machineRaw = card.machine ? card.machine.name || card.machine.nodeId : "";
     const machine = machineRaw ? ` @${truncateText(machineRaw, 48)}` : "";
     const branch = card.workspace?.branch ? ` (${truncateText(card.workspace.branch, 64)})` : "";
@@ -71,7 +79,7 @@ function formatSiblingSummary(cards: readonly ThreadCard[], activeThreadId: stri
       ? ` — ${truncateText(card.latestAnswerExcerpt, MAX_EXCERPT_CHARS)}`
       : "";
     lines.push(
-      `- ${marker} id=${truncateText(card.id, 64)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} title="${truncateText(card.title || card.id, 64)}"${excerpt}`.trim(),
+      `- ${marker} id=${truncateText(keyOf(card), 160)} kind=${card.kind} status=${card.status}${needs}${machine}${branch} title="${truncateText(card.title || card.id, 64)}"${excerpt}`.trim(),
     );
   }
   return lines.join("\n");
@@ -114,7 +122,7 @@ export function buildLiveVoiceInitialItems(
       ? `Active Bot: ${truncateText(source.activeBotName, 64)} (${truncateText(source.activeBotId ?? "", 48)})`
       : null,
     activeCard
-      ? `Active Thread: id=${truncateText(activeCard.id, 64)} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}${activeCard.workspace?.branch ? ` branch=${truncateText(activeCard.workspace.branch, 64)}` : ""}${activeCard.effectiveCwd ? ` cwd=${truncateText(activeCard.effectiveCwd, 80)}` : ""}`
+      ? `Active Thread: id=${truncateText(keyOf(activeCard), 160)} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}${activeCard.workspace?.branch ? ` branch=${truncateText(activeCard.workspace.branch, 64)}` : ""}${activeCard.effectiveCwd ? ` cwd=${truncateText(activeCard.effectiveCwd, 80)}` : ""}`
       : "Active Thread: none selected (new chat)",
     allCards.length > 0 ? `Visible Workspace Threads (${allCards.length} total, top ${Math.min(allCards.length, MAX_SIBLING_THREADS)}):` : "Visible Workspace Threads: none",
     allCards.length > 0 ? formatSiblingSummary(allCards, source.activeThreadId) : null,
@@ -146,7 +154,7 @@ export function buildLiveVoiceContextDelta(
   const lines = [
     `[Workspace Context Update: ${reason}]`,
     activeCard
-      ? `Focused Thread: id=${activeCard.id} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}`
+      ? `Focused Thread: id=${truncateText(keyOf(activeCard), 160)} title="${truncateText(activeCard.title || activeCard.id, 80)}" status=${activeCard.status}`
       : "Focused Thread: none",
     recent.length > 0
       ? `Recent messages:\n${recent.map((m) => `${m.role}: ${m.text}`).join("\n")}`
@@ -341,7 +349,7 @@ export function evaluateLiveVoiceToolCall(
         state: "done",
         title: { key: "liveVoiceOrb.cardThreadsChecked", params: { n: cards.length } },
         rows: cards.slice(0, MAX_CARD_ROWS).map((card) => ({
-          threadId: card.id,
+          threadId: keyOf(card),
           label: truncateText(card.title || card.id, 64),
           status: card.status,
         })),
@@ -364,7 +372,7 @@ export function evaluateLiveVoiceToolCall(
     }
     const recent = extractRecentTurns(source.client, targetId);
     const body = [
-      `Thread: id=${truncateText(card.id, 64)} title="${truncateText(card.title || card.id, 80)}" status=${card.status}`,
+      `Thread: id=${truncateText(keyOf(card), 160)} title="${truncateText(card.title || card.id, 80)}" status=${card.status}`,
       card.latestAnswerExcerpt ? `Latest excerpt: ${truncateText(card.latestAnswerExcerpt, 240)}` : null,
       recent.length > 0 ? `Recent turns:\n${recent.map((t) => `${t.role}: ${t.text}`).join("\n")}` : "Recent turns: (not loaded in view)",
     ]
@@ -430,39 +438,6 @@ export function evaluateLiveVoiceToolCall(
   }
 
   return { kind: "output", output: JSON.stringify({ error: `Unsupported tool: ${toolName}` }), card: failedCard("tool", "invalid") };
-}
-
-/** What the thread preview shows: bounded, redacted workspace data, rendered as text only. */
-export interface LiveVoiceThreadPreviewData {
-  readonly threadId: string;
-  readonly title: string;
-  readonly status: string;
-  readonly machineName: string | null;
-  readonly branch: string | null;
-  readonly excerpt: string | null;
-}
-
-export function readLiveVoiceThreadPreview(client: HostClient, threadId: string): LiveVoiceThreadPreviewData | null {
-  const card = client.getSnapshot().state.cards[threadId];
-  if (!card) return null;
-  return {
-    threadId: card.id,
-    title: truncateText(card.title || card.id, 80),
-    status: card.status,
-    machineName: card.machine ? truncateText(card.machine.name || card.machine.nodeId, 48) : null,
-    branch: card.workspace?.branch ? truncateText(card.workspace.branch, 64) : null,
-    excerpt: card.latestAnswerExcerpt ? truncateText(card.latestAnswerExcerpt, 240) : null,
-  };
-}
-
-/**
- * The five most recent threads for the target menu, each under the key this page stores it by: a thread another
- * machine holds keeps its machine (threadKey), so picking it never lands on a same-id thread of this host.
- */
-export function recentLiveVoiceTargets(client: HostClient, limit = 5): readonly { readonly threadId: string; readonly title: string }[] {
-  return sortedWorkspaceCards(client)
-    .slice(0, limit)
-    .map((card) => ({ threadId: threadKey(card.id, card.machine), title: truncateText(card.title || card.id, 64) }));
 }
 
 // ---------------------------------------------------------------------------

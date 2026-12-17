@@ -120,18 +120,35 @@ Each finding has a test that fails on f326572e2d7 and passes after:
 - P2 (optional, done): while an orb draws no frames (rest, reduced motion) it reads the meter every 200 ms, so the
   latched "hearing you" state lets go.
 
+## Coordinator second exact-head review of a67fe227225 (Astra, 1 P0 / 2 P1)
+
+Each finding has a test that fails on a67fe227225 and passes after:
+
+- P0 the correction boundary still leaned on what is visible: a late final at the same millisecond as the marker, or a
+  marker pushed off the 200-row screen, left an old target's line correctable. `liveVoiceTimeline.ts` now keeps a
+  scope generation that grows on every target change (marker), reducer scope revision, session rollover, end and reset;
+  each row keeps the generation it first appeared in (a late-filled reservation keeps the one it started in). The
+  pencil (`LiveTranscript.tsx` `ItemRow`) and the submit (`sendLiveVoiceCorrection` with the row id) both require the
+  current generation; the marker and timestamp checks are gone.
+- P1 the thread preview returned the card's raw id, so Open thread (and Follow after it) went to a same-id local thread.
+  The preview and the recent threads menu moved to `liveVoicePanelData.ts` (panel chunk); the preview returns the key it
+  was opened with.
+- P1 `list_active_threads`, the context lines (Active Thread, Focused Thread, siblings), the thread read output and the
+  search card rows gave the model and the screen raw ids, so a delegate_to_thread with one proposed the local thread.
+  They now use the store key (`keyOf` = `threadKey(card.id, card.machine)`), and the active marker compares keys.
+
 ## Verification (lead)
 
 - `@goat2/client` vitest `src/liveTranscript`: 49 passed, including the phantom, repetition, digit, provenance and withdrawal cases.
-- `apps/web` vitest unit + unit-compiled `src/voice`: 163 passed after the coordinator review fixes; `orbMotion.test.ts` 13, meter timing 4 new.
+- `apps/web` vitest unit + unit-compiled `src/voice`: 165 passed after the second coordinator review fixes; `orbMotion.test.ts` 13, meter timing 4 new.
   `liveVoiceV2Scope.test.ts` 3 new tests failed on the base binding and session (v1 start posted for a remote thread and
   the Hub bot) and pass now; round 1 replaced the v2 peer naming tests with ones that expect `remote_machine`, and added
   the v2 correction text test (red on the earlier session) and `correctableFrom`.
-- Chromium (`--project browser src/voice`): 17 passed after the coordinator review fixes, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
+- Chromium (`--project browser src/voice`): 17 passed after the second coordinator review fixes, including `LiveVoiceOrb.browser.test.tsx` (states by pixel: halo
   only for the person's voice, barge-in contraction, ring per state; motion: no frame carries more than a third of a
   level step; reduced motion ring; tentative tail, a hidden phantom line, a loop shown once and the correction form in light and dark).
 - `pnpm typecheck` in `apps/web`, `pnpm check:ratchets`, `pnpm lint:oxlint` on the touched folders, `check:entry-bundle`
-  (session 20,944 / 21,000 B, panel 21,719 / 24,000 B gzip): pass.
+  (session 20,971 / 21,000 B, panel 21,815 / 24,000 B gzip): pass.
 
 NOT RUN: a real microphone in a real room and a listening test with the trained on-device model; motion was checked with
 synthetic levels in Chromium. NOT RUN: mobile UI (no mobile file changed; the shared transcript change reaches mobile

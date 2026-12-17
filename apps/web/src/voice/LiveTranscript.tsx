@@ -7,7 +7,7 @@ import { LiveIcon } from "./liveVoiceIcons.tsx";
 import { LiveActivityCard, LiveActivityGroup } from "./LiveActivityCard.tsx";
 import { LiveUtteranceBlock } from "./LiveUtteranceBlock.tsx";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas.tsx";
-import { correctableFrom } from "./liveVoiceCorrection.ts";
+import { rowIsInCurrentScope } from "./liveVoiceCorrection.ts";
 import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine.ts";
 import { sendLiveVoiceTypedInput } from "./liveVoiceSession.ts";
 import { liveTimelineNow, useLiveTimelineItem, useLiveTimelineRows, type LiveTimelineSummary } from "./liveVoiceTimeline.ts";
@@ -35,20 +35,18 @@ function ItemRow({
   assistantName,
   spin,
   canCorrect,
-  correctAfterMs,
   onPreviewThread,
 }: {
   readonly id: string;
   readonly assistantName: string | null;
   readonly spin: boolean;
   readonly canCorrect: boolean;
-  /** A line offers a fix only if it started at or after this time (the last scope change). */
-  readonly correctAfterMs: number;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
 }) {
   const item = useLiveTimelineItem(id);
   if (!item) return null;
-  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect && item.startedAtMs >= correctAfterMs} />;
+  // A fix goes to the call's current target, so only a line said to it (its scope generation) offers one.
+  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect && rowIsInCurrentScope(item.id)} />;
   if (item.kind === "marker") return <MarkerRow marker={item} />;
   return <LiveActivityCard id={id} spin={spin} onPreviewThread={onPreviewThread} />;
 }
@@ -70,9 +68,6 @@ export interface LiveTranscriptProps {
 export function LiveTranscript({ visualState, muted, assistantName, canType, protocol, active, summary, onPreviewThread }: LiveTranscriptProps) {
   const t = useWebT();
   const rows = useLiveTimelineRows();
-  const correctFrom = correctableFrom(rows);
-  const boundary = useLiveTimelineItem(correctFrom.markerId ?? "");
-  const correctAfterMs = boundary?.kind === "marker" ? boundary.atMs : Number.NEGATIVE_INFINITY;
   const canCorrect = canType && active && protocol !== 2;
   const stickRef = useRef<StickToBottom | null>(null);
   const [scroll, setScroll] = useState({ following: true, missed: false });
@@ -131,11 +126,11 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, pro
               </ul>
             </div>
           ) : null}
-          {rows.map((row, index) =>
+          {rows.map((row) =>
             row.kind === "group" ? (
               <LiveActivityGroup key={row.id} memberIds={row.memberIds} onPreviewThread={onPreviewThread} />
             ) : (
-              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canCorrect && index >= correctFrom.index} correctAfterMs={correctAfterMs} onPreviewThread={onPreviewThread} />
+              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canCorrect} onPreviewThread={onPreviewThread} />
             ),
           )}
         </div>

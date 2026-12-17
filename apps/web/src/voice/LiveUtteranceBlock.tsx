@@ -38,7 +38,7 @@ function tentativeTail(text: string, held: string, source: string): string {
   return text && (/\s$/u.test(before) || /^\s/u.test(held)) ? " " + tail : tail;
 }
 
-function CorrectionForm({ initial, onDone }: { readonly initial: string; readonly onDone: (sent: boolean) => void }) {
+function CorrectionForm({ rowId, initial, onDone }: { readonly rowId: string; readonly initial: string; readonly onDone: (sent: boolean) => void }) {
   const t = useWebT();
   const [value, setValue] = useState(initial);
   // The call's binding when the editor opened: if the call moves on while the person types, the fix is not sent.
@@ -59,7 +59,7 @@ function CorrectionForm({ initial, onDone }: { readonly initial: string; readonl
       data-slot="live-correct-popup"
       onSubmit={(event) => {
         event.preventDefault();
-        if (changed && sendLiveVoiceCorrection(value, binding)) onDone(true);
+        if (changed && sendLiveVoiceCorrection(value, binding, rowId)) onDone(true);
       }}
     >
       <input
@@ -120,6 +120,7 @@ export const LiveUtteranceBlock = memo(function LiveUtteranceBlock({
     return (
       <div className="goat2-live-utterance" data-live-utterance="" data-role="user" data-state="correcting" lang={item.lang === "und" ? undefined : item.lang}>
         <CorrectionForm
+          rowId={item.id}
           initial={text}
           onDone={(sent) => {
             setCorrecting(false);

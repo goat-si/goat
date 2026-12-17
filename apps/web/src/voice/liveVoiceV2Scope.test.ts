@@ -14,8 +14,10 @@ import {
   triggerLiveVoiceBargeIn,
 } from "./liveVoiceSession.ts";
 import { FakeSocket } from "./voiceTestFakes.ts";
-import { correctableFrom, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
-import { evaluateLiveVoiceToolCall, recentLiveVoiceTargets } from "./liveVoiceContext.ts";
+import { rowIsInCurrentScope, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
+import { addLiveMarker, dispatchLiveTimeline, getLiveTimelineItems, liveTimelineNow, resetLiveTimeline, rolloverLiveTimeline } from "./liveVoiceTimeline.ts";
+import { evaluateLiveVoiceToolCall } from "./liveVoiceContext.ts";
+import { readLiveVoiceThreadPreview, recentLiveVoiceTargets } from "./liveVoicePanelData.ts";
 import { liveBotSwitchTarget } from "./liveVoiceHeaderTarget.ts";
 import { liveTargetIsRemote } from "./liveVoiceV2Binding.ts";
 import { LiveV2Channel, liveV2TargetRef, parseLiveV2Capabilities, pickLiveV2Transport, type LiveV2Effect } from "./liveVoiceV2.ts";
@@ -551,12 +553,25 @@ describe("a running v2 call on a moving target (v2 host)", () => {
 });
 
 describe("which transcript rows a correction may come from", () => {
-  it("only rows after the last scope change or earlier session, and only lines that started after the change", () => {
-    expect(correctableFrom([{ id: "a" }, { id: "b" }])).toEqual({ index: 0, markerId: null });
-    expect(correctableFrom([{ id: "h1:a" }, { id: "h1:b" }, { id: "c" }])).toEqual({ index: 2, markerId: null });
-    expect(correctableFrom([{ id: "a" }, { id: "marker-3" }, { id: "b" }])).toEqual({ index: 2, markerId: "marker-3" });
-    expect(correctableFrom([{ id: "a" }, { id: "scope-2" }, { id: "b" }, { id: "c" }])).toEqual({ index: 2, markerId: "scope-2" });
-    expect(correctableFrom([{ id: "a" }, { id: "marker-1" }, { id: "h2:x" }])).toEqual({ index: 3, markerId: null });
+  afterEach(() => resetLiveTimeline());
+
+  it("only rows that first appeared in the current scope generation, however they are placed or timed", () => {
+    resetLiveTimeline();
+    const at = liveTimelineNow();
+    dispatchLiveTimeline({ kind: "speech_start", role: "user", itemId: "early", atMs: at });
+    addLiveMarker("target_changed", "B");
+    // Enough later rows to push the marker off the 200-row screen, then the early line settles at the same instant.
+    for (let i = 0; i < 205; i += 1) dispatchLiveTimeline({ kind: "transcript", role: "assistant", itemId: "a" + i, mode: "final", text: "줄 " + i, atMs: at });
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "early", mode: "final", text: "A에서 한 말", sourceKind: "audio", atMs: at });
+    dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "late", mode: "final", text: "B에서 한 말", sourceKind: "audio", atMs: at });
+    const early = getLiveTimelineItems().find((item) => item.kind === "utterance" && item.text === "A에서 한 말");
+    const late = getLiveTimelineItems().find((item) => item.kind === "utterance" && item.text === "B에서 한 말");
+    expect(getLiveTimelineItems().some((item) => item.kind === "marker")).toBe(false);
+    expect(early && rowIsInCurrentScope(early.id)).toBe(false);
+    expect(late && rowIsInCurrentScope(late.id)).toBe(true);
+    // A new session archives every row under a new id: none of them is the current target's.
+    rolloverLiveTimeline();
+    expect(getLiveTimelineItems().filter((item) => rowIsInCurrentScope(item.id))).toEqual([]);
   });
 });
 
@@ -597,5 +612,31 @@ describe("a proposal for a thread another machine holds", () => {
     const outcome = evaluateLiveVoiceToolCall("call-1", "steer_current_thread", JSON.stringify({ text: "PR 올려줘" }), { client, mode: "thread_live", activeThreadId: remote, activeBotId: null, activeBotName: null });
     // Before: pending.threadId was the raw "x", which the dispatcher resolves to the local thread.
     expect(outcome).toMatchObject({ kind: "confirm", pending: { threadId: remote, machineName: "Studio" }, card: { target: { threadId: remote } } });
+  });
+});
+
+describe("thread ids the model and the cards see", () => {
+  const remote = ':remote:["node-a","x"]';
+  const cards = {
+    x: { id: "x", kind: "user", title: "Local x", status: "idle", lastActivityAt: "2026-12-17T01:00:00Z" },
+    [remote]: { id: "x", kind: "user", title: "Studio x", status: "running", machine: { nodeId: "node-a", name: "Studio" }, lastActivityAt: "2026-12-17T02:00:00Z" },
+  };
+  const client = { getSnapshot: () => ({ state: { cards, threads: {}, bots: {} } }) } as never;
+
+  it("list threads under keys that tell a peer machine's thread from a same-id local one", () => {
+    const outcome = evaluateLiveVoiceToolCall("call-2", "list_active_threads", "{}", { client, mode: "thread_live", activeThreadId: remote, activeBotId: null, activeBotName: null });
+    expect(outcome.kind).toBe("output");
+    const output = outcome.kind === "output" ? outcome.output : "";
+    // Before: both lines said id=x, so a delegate_to_thread with that id proposed the local thread.
+    expect(output).toContain("id=" + remote);
+    expect(output).toMatch(/\[ACTIVE\] id=:remote:/u);
+    expect(outcome.card?.rows?.map((row) => row.threadId)).toEqual([remote, "x"]);
+    const delegated = evaluateLiveVoiceToolCall("call-3", "delegate_to_thread", JSON.stringify({ threadId: remote, text: "테스트 돌려줘" }), { client, mode: "bot_live", activeThreadId: null, activeBotId: "goat", activeBotName: "GOAT" });
+    expect(delegated).toMatchObject({ kind: "confirm", pending: { threadId: remote, machineName: "Studio" } });
+  });
+
+  it("opens a preview's thread under the key it was opened with", () => {
+    // Before: the preview returned the raw id, so Open thread (and Follow after it) went to the local x.
+    expect(readLiveVoiceThreadPreview(client, remote)).toMatchObject({ threadId: remote, title: "Studio x", machineName: "Studio" });
   });
 });

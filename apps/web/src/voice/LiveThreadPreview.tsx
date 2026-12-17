@@ -5,7 +5,7 @@ import { useWebT } from "../i18n/index.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { liveThreadStatusLabel } from "./LiveActivityCard.tsx";
-import { readLiveVoiceThreadPreview } from "./liveVoiceContext.ts";
+import { readLiveVoiceThreadPreview } from "./liveVoicePanelData.ts";
 
 export interface LiveThreadPreviewTarget {
   readonly threadId: string;

@@ -236,10 +236,14 @@ for (const theme of ["light", "dark"] as const) {
 it("a line that started before the call moved, but settled after it, offers no fix; a line said after does", async () => {
   await page.viewport(520, 420);
   resetLiveTimeline();
-  const start = liveTimelineNow() - 50;
+  const start = liveTimelineNow();
+  // The early line's reservation and the target change land on the same instant.
+  const clock = performance.now;
+  performance.now = () => start;
   act(() => {
     dispatchLiveTimeline({ kind: "speech_start", role: "user", itemId: "early", atMs: start });
     addLiveMarker("target_changed", "B");
+    performance.now = clock;
     // The empty reservation expires on screen, then its final arrives late and lands after the marker.
     dispatchLiveTimeline({ kind: "tick", nowMs: start + 9_000 });
     dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "early", mode: "final", text: "A에서 한 말", sourceKind: "audio", atMs: start + 9_100 });

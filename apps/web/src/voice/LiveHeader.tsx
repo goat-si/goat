@@ -17,7 +17,7 @@ import {
   MenuTrigger,
 } from "../components/ui/menu.tsx";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { recentLiveVoiceTargets } from "./liveVoiceContext.ts";
+import { recentLiveVoiceTargets } from "./liveVoicePanelData.ts";
 import { LiveTip } from "./LiveDock.tsx";
 import { LiveIcon } from "./liveVoiceIcons.tsx";
 import { LiveVoiceOrbCanvas } from "./LiveVoiceOrbCanvas.tsx";
