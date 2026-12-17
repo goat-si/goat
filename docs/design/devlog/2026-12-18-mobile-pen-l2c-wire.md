@@ -293,3 +293,16 @@ NOT RUN: CI (no labels, per the lane brief).
   `crates/goat2-mobile-transport/tests/svc_l2c_sleep_reserve.rs`; mutation proof: push-front rollback fails
   `overlapping_drains_rolled_back_out_of_order_keep_the_enqueue_order`, a delivery-blind release fails
   `releasing_a_stale_delivery_leaves_a_newer_lease_of_the_same_digest_alone`.
+- 2026-12-18 Astra 6.3 code review round 1 at `996a2650c5`: FAIL with 5 P1 and 4 P2. All fixed, each with a test that fails
+  without the fix: (1) generated Kotlin declared `val message` next to `override val message`: the Rust error field is now
+  `detail` and `pen_sleep_ffi` asserts the generated Kotlin error class has no `message` field; (2) the Swift exception's
+  stored `message` shadowed `Exception.message` (`24a3d2be87`; checked by typechecking the group file against a stub of the
+  Expo APIs it uses and the real generated bindings, which rejects the old file); (3) a call dispatched while a stale
+  `requireAuth(false)` was unsettled could deliver: enqueues and trust changes now fence later calls on the handle until
+  they settle and undo, and a processed result is delivered only while its handle still serves calls; (4) a create settling
+  next to another call's fatal registered too late to be stopped: Rust handles register synchronously in the settlement;
+  (5) `withdraw` missed an envelope held by a drain reservation: it now removes it there too (core test covers commit and
+  rollback). P2: a failed drain commit reports a fault (fatal) or retires the handle (refusal) and still returns the items; a
+  stale auto-ACK pull releases its delivery too; a stopped Rust handle keeps a retired record and never falls through to
+  Go; a failed owner open makes later calls reject `ERR_PEN_SLEEP_FATAL` instead of `STOPPED`. Mutation proof: no fence ->
+  both fence tests red; registration two microtasks later -> the concurrent fatal test red.

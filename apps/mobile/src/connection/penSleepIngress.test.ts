@@ -387,6 +387,7 @@ describe("penSleepIngress routing", () => {
   it("fences calls behind an unsettled trust change, so a stale requireAuth(false) never lets an open through", async () => {
     const h = rustHarness();
     const { handleId } = await sleepApi.createSleepIngress();
+    const sentinel = await sleepApi.createSleepIngress();
     const gate = deferred<void>();
     rust!.afterGates.set("setRequireAuth", gate);
     const relaxing = sleepApi.setSleepIngressRequireAuth(handleId, false);
@@ -397,8 +398,9 @@ describe("penSleepIngress routing", () => {
     h.appState!("active");
     // Dispatched in the new activation while the relaxation (already applied natively) is unsettled.
     const opening = sleepApi.openSleepIngressEnvelope(handleId, "unsigned");
-    // Give an unfenced open time to reach native before the relaxation settles.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // A call on another handle started after the open takes the same steps in order: once it reaches native, an
+    // unfenced open would have too.
+    await sleepApi.exportSleepIngressState(sentinel.handleId);
     gate.resolve();
     expect(await rejection(relaxing)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
     expect(await rejection(opening)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE, reason: "stale-trust" });
@@ -408,6 +410,7 @@ describe("penSleepIngress routing", () => {
   it("fences a drain behind an unsettled enqueue, so a stale enqueue is withdrawn before it can be delivered", async () => {
     const h = rustHarness();
     const { handleId } = await sleepApi.createSleepIngress();
+    const sentinel = await sleepApi.createSleepIngress();
     const gate = deferred<void>();
     rust!.afterGates.set("enqueue", gate);
     const enqueuing = sleepApi.enqueueSleepIngressEnvelope(handleId, "stale");
@@ -417,7 +420,7 @@ describe("penSleepIngress routing", () => {
     h.foreground = true;
     h.appState!("active");
     const draining = sleepApi.drainSleepIngress(handleId);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await sleepApi.exportSleepIngressState(sentinel.handleId);
     gate.resolve();
     expect(await rejection(enqueuing)).toMatchObject({ code: sleepApi.PEN_SLEEP_STALE });
     expect((await draining).items).toEqual([]);
