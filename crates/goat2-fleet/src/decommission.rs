@@ -86,6 +86,31 @@ pub fn stage_enabled(o: &MachineDecommissionOptions, stage: MachineDecommissionS
     }
 }
 
+/// Whether the plan retires the machine: it stops its host, leaves the mesh or is forgotten by the fleet. Only such a
+/// plan detaches the machine's OpenCodex Child link and revokes its recorded Home links (a caches-only or
+/// power-off-only plan keeps them).
+#[must_use]
+pub fn retires_machine(o: &MachineDecommissionOptions) -> bool {
+    o.uninstall || o.leave_mesh || o.forget_across_fleet
+}
+
+/// The stage whose start runs the OpenCodex cleanup: the first enabled one of `uninstall_wipe`, `pen_leave` and
+/// `fleet_forget`, which is before the machine is asked to tear itself down or leave, or is forgotten. None for a record
+/// written before the cleanup existed or a plan that does not retire the machine.
+#[must_use]
+pub fn opencodex_cleanup_stage(r: &MachineDecommissionRecord) -> Option<MachineDecommissionStage> {
+    if r.opencodex_cleanup != Some(true) {
+        return None;
+    }
+    [
+        MachineDecommissionStage::UninstallWipe,
+        MachineDecommissionStage::PenLeave,
+        MachineDecommissionStage::FleetForget,
+    ]
+    .into_iter()
+    .find(|&stage| stage_enabled(&r.options, stage))
+}
+
 /// A new record: every asked-for stage pending, the others skipped.
 #[must_use]
 pub fn new_record(
@@ -125,6 +150,7 @@ pub fn new_record(
         },
         stages,
         dry_run,
+        opencodex_cleanup: Some(retires_machine(&options)),
         active_runs: None,
         wait_deadline_ms: None,
         created_at_ms: now_ms,

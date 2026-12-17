@@ -438,6 +438,18 @@ impl ChildLinkSupervisor {
             .map_or_else(OpenCodexChildLinkStatus::detached, |s| s.status(caller))
     }
 
+    /// [Self::status] after the one-time restore ([Self::restore_once], as attach and detach do), so a restarted host
+    /// answers with the link its record names instead of `detached` (a decommission asks before it detaches).
+    pub async fn restored_status(
+        &self,
+        caller: &LinkOwner,
+        programs: &ChildLinkPrograms,
+        check: Arc<dyn OwnerCheck>,
+    ) -> OpenCodexChildLinkStatus {
+        self.restore_once(programs, check).await;
+        self.status(caller)
+    }
+
     fn admit(&self) -> Result<Admitted<'_>, Refusal> {
         let ops = self.ops.try_lock().map_err(|_| Refusal::Busy)?;
         let flight = Arc::clone(&self.child_flight)

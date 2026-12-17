@@ -493,6 +493,8 @@ impl LiveFleetBackend {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
             let mut cmd = Command::new("sh");
             cmd.no_console_window();
+            // A runtime probe or script never inherits the host's identity, ports or tokens.
+            goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
             cmd.args(["-c", script]);
             if let Some(home) = &self.runtime_home {
                 cmd.env("HOME", home);

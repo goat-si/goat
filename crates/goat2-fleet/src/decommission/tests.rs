@@ -61,6 +61,54 @@ fn a_new_record_skips_what_was_not_asked_for_and_runs_in_order() {
 }
 
 #[test]
+fn the_opencodex_cleanup_runs_before_the_first_retiring_stage_and_never_for_old_records() {
+    let at = |uninstall: bool, wipe_caches: bool, leave: bool, forget: bool| {
+        let mut o = opts();
+        o.uninstall = uninstall;
+        o.wipe.caches = wipe_caches;
+        o.leave_mesh = leave;
+        o.forget_across_fleet = forget;
+        opencodex_cleanup_stage(&new_record("cc-11", None, None, o, false, 10))
+    };
+    assert_eq!(
+        at(true, false, true, true),
+        Some(MachineDecommissionStage::UninstallWipe)
+    );
+    // A caches-only wipe does not retire the machine, but it runs before a later leave.
+    assert_eq!(
+        at(false, true, true, true),
+        Some(MachineDecommissionStage::UninstallWipe)
+    );
+    assert_eq!(
+        at(false, false, true, true),
+        Some(MachineDecommissionStage::PenLeave)
+    );
+    assert_eq!(
+        at(false, false, false, true),
+        Some(MachineDecommissionStage::FleetForget)
+    );
+    // Caches only, or power-off only: the machine stays in the fleet and keeps its link.
+    assert_eq!(at(false, true, false, false), None);
+    let mut power_off_only = opts();
+    power_off_only.uninstall = false;
+    power_off_only.leave_mesh = false;
+    power_off_only.forget_across_fleet = false;
+    power_off_only.power_off = goat2_contracts::MachineDecommissionPowerOff::ProviderHook;
+    let r = new_record("cc-11", None, None, power_off_only, false, 10);
+    assert_eq!(r.opencodex_cleanup, Some(false));
+    assert_eq!(opencodex_cleanup_stage(&r), None);
+    // A record written before the cleanup existed has no flag and never runs it.
+    let mut old = new_record("cc-11", None, None, opts(), false, 10);
+    old.opencodex_cleanup = None;
+    assert_eq!(opencodex_cleanup_stage(&old), None);
+    // The dry run shows it.
+    assert_eq!(
+        new_record("cc-11", None, None, opts(), true, 10).opencodex_cleanup,
+        Some(true)
+    );
+}
+
+#[test]
 fn stages_advance_wait_fail_and_resume_from_the_failed_stage() {
     let mut r = new_record("cc-11", None, None, opts(), false, 1);
     set_stage(

@@ -10,6 +10,7 @@
 //! and an agent's call needs a person's approval of that exact plan (control gate).
 
 mod machine_side;
+mod opencodex;
 mod stages;
 
 use std::collections::{BTreeSet, HashMap};
@@ -81,6 +82,33 @@ pub trait DecommissionHooks: Send + Sync {
     /// How long the machine waits for the hub to read its hand-off receipt before it leaves the mesh anyway.
     fn ack_wait(&self) -> Duration {
         Duration::from_secs(30)
+    }
+    /// The machine: one `opencodex_child_link` request over Pen 2 (the OpenCodex cleanup before its teardown).
+    async fn opencodex_child_link(
+        &self,
+        host: &Host,
+        device_id: &str,
+        request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest,
+    ) -> goat2_host_ports::control::decommission_opencodex::ChildLinkAnswer {
+        opencodex::child_link_rpc(host, device_id, request).await
+    }
+    /// The hub: its own OpenCodex Home links (`ocx link status --json`).
+    async fn opencodex_home_links(
+        &self,
+        host: &Host,
+    ) -> goat2_host_service::service::opencodex_home_links::HomeLinksRead {
+        host.fleet_updater().local_home_links().await
+    }
+    /// The hub: a plain `ocx link revoke` of one of its own OpenCodex Home links.
+    async fn opencodex_home_revoke(&self, host: &Host, link_id: &str) -> bool {
+        host.fleet_updater().local_home_link_revoke(link_id).await
+    }
+    /// The OpenCodex cleanup's budgets: the machine (status and detach together), then this hub's own OpenCodex.
+    fn opencodex_budgets(&self) -> (Duration, Duration) {
+        (
+            goat2_host_ports::control::decommission_opencodex::CHILD_BUDGET,
+            goat2_host_ports::control::decommission_opencodex::HOME_BUDGET,
+        )
     }
 }
 

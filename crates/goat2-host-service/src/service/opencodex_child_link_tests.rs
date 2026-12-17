@@ -588,6 +588,31 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
     next.shutdown().await;
 }
 
+/// Decommission: a restarted Child answers its owner's status with the link its record names (the hub detaches by that
+/// id), not `detached` before the record was picked up.
+#[tokio::test]
+async fn a_restarted_childs_status_names_its_recorded_link() {
+    let fake = Fake::new();
+    let sup = fake.supervisor("host");
+    let port = free_port();
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
+    sup.shutdown().await;
+    fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
+    let next = fake.supervisor("host");
+    let status = next
+        .restored_status(&owner(), &fake.programs, allow())
+        .await;
+    assert_eq!(status.state, OpenCodexChildLinkState::Uncertain);
+    assert!(status.owned_by_caller);
+    assert_eq!(status.link_id.as_deref(), Some(LINK));
+    next.detach(&owner(), LINK, &fake.programs, allow())
+        .await
+        .unwrap();
+    assert!(!fake.record("host").exists());
+}
+
 #[tokio::test]
 async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up_on_a_failing_forward()
  {
