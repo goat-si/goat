@@ -119,6 +119,7 @@ pub fn capability(configured: bool) -> MediaModelCapability {
 
 /// Execute video generation (text-to-video, image-to-video, first+last frame, keyframes, or
 /// reference-to-video) via sandboxed `grok -p` (`GenerateVideo` built-in tool).
+#[allow(clippy::too_many_arguments)]
 pub async fn run_video(
     req: &ValidatedVideoRequest,
     first_frame: Option<&AdmittedMediaInput>,

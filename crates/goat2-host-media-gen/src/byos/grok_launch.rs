@@ -22,6 +22,10 @@ use goat2_engine_acp::agents::grok_slots::{
     GrokAuthSlot, GrokSlotStore, SCRUBBED_ENV_NAMES, persisted_slot_config, scrub_and_pin_env_map,
 };
 use goat2_engine_acp::probe::grok::parse_grok_models_cli_output;
+use goat2_engine_api::process::{
+    is_host_identity_env_key, is_mcp_auth_env_key, is_provider_auth_env_key,
+    unrelated_provider_auth_env_keys,
+};
 
 use crate::byos::grok_cli::{GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS};
 use crate::byos::{ByosCliRunner, CliCommandSpec};
@@ -33,6 +37,8 @@ const GROK_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A recheck is only worth starting with at least this much of the budget left.
 const GROK_RECHECK_MIN: Duration = Duration::from_millis(250);
 const GROK_DISABLE_AUTOUPDATER_ENV: &str = "GROK_DISABLE_AUTOUPDATER";
+/// The provider credentials a `grok` child may inherit (as the Grok provider's own launch).
+const GROK_ALLOWED_AUTH_ENV: &[&str] = &["XAI_API_KEY", "GROK_API_KEY"];
 
 /// Where the `grok` CLI keeps the account Media Studio runs with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,9 +70,17 @@ impl GrokCliLaunch {
     /// `~/.grok`).
     pub fn resolve(data_dir: &Path, cli_home: Option<&Path>) -> Self {
         let config = persisted_slot_config(data_dir, GROK_MEDIA_INSTANCE_ID).unwrap_or_default();
-        let status = GrokSlotStore::under_data_dir(data_dir)
-            .slot_status(config.active_slot, GROK_MEDIA_INSTANCE_ID);
-        if status.signed_in {
+        let store = GrokSlotStore::under_data_dir(data_dir);
+        let status = store.slot_status(config.active_slot, GROK_MEDIA_INSTANCE_ID);
+        // The slot is handed to the CLI only as the provider would use it: a real, owner-only
+        // home (`ensure_slot_home`) whose `auth.json`, if any, is no symlink.
+        let slot_usable = status.signed_in
+            && !std::fs::symlink_metadata(&status.auth_path)
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            && store
+                .ensure_slot_home(config.active_slot, GROK_MEDIA_INSTANCE_ID)
+                .is_ok();
+        if slot_usable {
             let mut env_set = BTreeMap::new();
             scrub_and_pin_env_map(&mut env_set, &status.grok_home, &config);
             let mut env_remove: Vec<String> =
@@ -116,7 +130,8 @@ impl GrokCliLaunch {
     }
 
     /// A bounded, non-interactive `grok` invocation with this launch's program and environment
-    /// over the provider-wide proxy scrubbing.
+    /// over the provider-wide proxy scrubbing. Like the Grok provider's launch, the child keeps no
+    /// inherited host identity, MCP credentials or other providers' keys (only xAI / Grok keys).
     pub(crate) fn command(
         &self,
         args: Vec<String>,
@@ -130,6 +145,26 @@ impl GrokCliLaunch {
         for name in &self.env_remove {
             if !env_remove.contains(name) {
                 env_remove.push(name.clone());
+            }
+        }
+        let mut scrub = |name: &str| {
+            if !env_remove.iter().any(|n| n == name) {
+                env_remove.push(name.to_owned());
+            }
+        };
+        for key in unrelated_provider_auth_env_keys(GROK_ALLOWED_AUTH_ENV) {
+            scrub(key);
+        }
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if is_host_identity_env_key(&name)
+                || is_mcp_auth_env_key(&name)
+                || (is_provider_auth_env_key(&name)
+                    && !GROK_ALLOWED_AUTH_ENV
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(&name)))
+            {
+                scrub(&name);
             }
         }
         CliCommandSpec {

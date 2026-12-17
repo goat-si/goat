@@ -316,3 +316,56 @@ async fn no_answer_falls_back_to_the_sign_in_on_disk() {
         MediaCliAuthState::SignedIn
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_signed_in_record_beside_a_symlinked_auth_json_never_pins_the_slot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let store = GrokSlotStore::under_data_dir(&data_dir);
+    store
+        .save_slot_record(GrokAuthSlot::Unified, GROK_MEDIA_INSTANCE_ID, None, None)
+        .unwrap();
+    let elsewhere = tmp.path().join("elsewhere-auth.json");
+    std::fs::write(&elsewhere, br#"{"access_token":"not-goat"}"#).unwrap();
+    std::os::unix::fs::symlink(
+        &elsewhere,
+        store.slot_auth_path(GrokAuthSlot::Unified, GROK_MEDIA_INSTANCE_ID),
+    )
+    .unwrap();
+    assert!(
+        store
+            .slot_status(GrokAuthSlot::Unified, GROK_MEDIA_INSTANCE_ID)
+            .signed_in,
+        "the record alone reads signed in"
+    );
+    let launch = GrokCliLaunch::resolve(&data_dir, None);
+    assert_eq!(launch.home_source, GrokHomeSource::CliDefault);
+    assert_eq!(launch.grok_home, None);
+}
+
+#[test]
+fn every_grok_call_drops_other_providers_keys_and_keeps_xai_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    signed_in_slot(&data_dir, GrokAuthSlot::Unified);
+    for launch in [
+        GrokCliLaunch::resolve(&data_dir, None),
+        GrokCliLaunch::resolve(&tmp.path().join("other"), None),
+    ] {
+        let spec = launch.command(Vec::new(), None, Duration::from_secs(1));
+        for foreign in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+        ] {
+            assert!(
+                spec.env_remove.iter().any(|n| n == foreign),
+                "{foreign} must not reach grok"
+            );
+        }
+        for own in ["XAI_API_KEY", "GROK_API_KEY"] {
+            assert!(!spec.env_remove.iter().any(|n| n == own), "{own} stays");
+        }
+    }
+}
