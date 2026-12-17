@@ -49,6 +49,8 @@
   "board.outcomeText": "Résultat",
   "board.outcomes": "Résultats",
   "board.ownerRole": "Responsable",
+  "board.peerOutdated": "Mettez à jour GOAT sur l’autre machine pour ouvrir ce tableau.",
+  "board.peerUnavailable": "La machine qui héberge le tableau est indisponible. Vérifiez la connexion et réessayez.",
   "board.person": "Vous",
   "board.placeholder": "Que faut-il changer ?",
   "board.readOnly": "Ce tableau est en lecture seule.",

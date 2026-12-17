@@ -121,20 +121,22 @@ impl ByosCliRunner for MockCliRunner {
                 }
             });
         }
-        if spec.program == "grok" && spec.args.first().map(String::as_str) == Some("whoami") {
+        // `grok whoami` is no `grok` subcommand: the CLI runs it as a prompt (#6207).
+        assert!(
+            !(spec.program == "grok" && spec.args.iter().any(|a| a == "whoami")),
+            "Media Studio must never run `grok whoami`"
+        );
+        if spec.program == "grok" && spec.args.first().map(String::as_str) == Some("models") {
             self.probe_calls.fetch_add(1, Ordering::SeqCst);
-            return Ok(if st.grok_logged_in {
-                CliCommandOutput {
-                    exit_code: Some(0),
-                    stdout: "✓ Logged in as private@example.com\n".into(),
-                    stderr: String::new(),
-                }
-            } else {
-                CliCommandOutput {
-                    exit_code: Some(1),
-                    stdout: String::new(),
-                    stderr: "Not logged in".into(),
-                }
+            // `grok models` exits 0 either way; only its text tells the login state.
+            return Ok(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: if st.grok_logged_in {
+                    "You are logged in as private@example.com\nAvailable models:\n  * grok-build (default)\n".into()
+                } else {
+                    "You are not logged in. Run `grok login`.\n".into()
+                },
+                stderr: String::new(),
             });
         }
         self.exec_calls.fetch_add(1, Ordering::SeqCst);
@@ -282,6 +284,7 @@ async fn codex_cli_runs_read_only_sandbox_verifies_alpha_and_rejects_unsafe_path
         cli_runner: runner.clone(),
         codex_home: Some(codex_home.clone()),
         agy_brain_dir: Some(data_dir.join("agy_brain")),
+        grok_home: None,
         enable_live_probes: true,
     };
     let svc = MediaGenService::with_byos_runtime(
@@ -383,6 +386,7 @@ async fn antigravity_cli_strips_acp_env_uses_non_plan_accept_edits_sandbox_and_n
         cli_runner: runner.clone(),
         codex_home: Some(data_dir.join("codex_home")),
         agy_brain_dir: Some(brain_dir),
+        grok_home: None,
         enable_live_probes: true,
     };
     let svc = MediaGenService::with_byos_runtime(
@@ -560,6 +564,7 @@ async fn grok_cli_enforces_sandbox_scrubs_ocx_env_reads_confined_output_and_bloc
             cli_runner: runner.clone(),
             codex_home: None,
             agy_brain_dir: None,
+            grok_home: None,
             enable_live_probes: true,
         },
     );
@@ -820,6 +825,7 @@ async fn plan_mode_phone_guards_provider_toggles_and_inline_vault_key_crud_work(
             cli_runner: runner.clone(),
             codex_home: Some(data_dir.join("codex_home")),
             agy_brain_dir: None,
+            grok_home: None,
             enable_live_probes: true,
         },
     );
@@ -1109,6 +1115,7 @@ async fn antigravity_cli_surfaces_and_retries_transient_503_once() {
             cli_runner: runner.clone(),
             codex_home: None,
             agy_brain_dir: Some(brain_dir),
+            grok_home: None,
             enable_live_probes: true,
         },
     );
@@ -1322,6 +1329,7 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
             cli_runner: runner.clone(),
             codex_home: None,
             agy_brain_dir: None,
+            grok_home: None,
             enable_live_probes: true,
         },
     );
@@ -1408,4 +1416,163 @@ async fn grok_cli_never_misclassifies_stream_json_429_timestamps_uuids_or_user_p
         .await
         .unwrap_err();
     assert_eq!(http429_err.code(), "quota_exceeded");
+}
+
+/// #6207: Media Studio's Grok row follows GOAT's signed-in Grok provider slot. The probe runs
+/// `grok models` (never `grok whoami`, which `grok` runs as an agent turn) in the slot's
+/// `GROK_HOME`, generation runs in that same home, and a missing CLI reads "not installed".
+#[tokio::test]
+async fn grok_media_status_follows_the_signed_in_provider_slot_and_tells_three_states() {
+    use goat2_contracts::MediaCliAuthState;
+    use goat2_engine_acp::agents::grok_slots::{GrokAuthSlot, GrokSlotStore};
+
+    let grok_row = |caps: &goat2_contracts::MediaCapabilitiesResponse| {
+        caps.providers
+            .iter()
+            .find(|p| p.provider == "grok_cli")
+            .cloned()
+            .expect("grok_cli provider row")
+    };
+    let service = |assets, data_dir: PathBuf, runner: Arc<MockCliRunner>| {
+        MediaGenService::with_byos_runtime(
+            assets,
+            data_dir.clone(),
+            ProviderEndpoints::default(),
+            false,
+            ByosRuntime {
+                cli_runner: runner,
+                codex_home: None,
+                agy_brain_dir: None,
+                grok_home: Some(data_dir.join("terminal-grok-home")),
+                enable_live_probes: true,
+            },
+        )
+    };
+
+    // Signed in through GOAT's Grok provider (Slot A) and installed: signed in, in the slot home.
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let store = GrokSlotStore::under_data_dir(&data_dir);
+    store
+        .save_slot_auth_file(
+            GrokAuthSlot::Unified,
+            "grok",
+            br#"{"access_token":"slot-a"}"#,
+        )
+        .unwrap();
+    let slot_home = store.slot_home(GrokAuthSlot::Unified, "grok");
+    let mut installed = HashMap::new();
+    installed.insert("grok".to_owned(), PathBuf::from("/usr/local/bin/grok"));
+    let stream_ok = format!(
+        "{}\n",
+        json!({
+            "type": "tool_call",
+            "tool_call": {"function": {"name": "image_gen", "result": {"success": {"path": "output.png"}}}}
+        })
+    );
+    let runner = MockCliRunner::new(MockCliState {
+        installed,
+        grok_logged_in: true,
+        grok_write_rel_file: Some(("output.png".to_owned(), sample_png(false))),
+        grok_exec_output: Some(CliCommandOutput {
+            exit_code: Some(0),
+            stdout: stream_ok,
+            stderr: String::new(),
+        }),
+        ..Default::default()
+    });
+    let svc = service(assets, data_dir.clone(), runner.clone());
+    let caps = svc.capabilities_live().await;
+    let row = grok_row(&caps);
+    assert!(
+        row.detected && row.ready,
+        "signed-in Grok must be ready: {row:?}"
+    );
+    assert_eq!(row.cli_auth, Some(MediaCliAuthState::SignedIn));
+    let codex = caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "codex_cli")
+        .unwrap();
+    assert_eq!(codex.cli_auth, Some(MediaCliAuthState::NotInstalled));
+    let openai = caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .unwrap();
+    assert_eq!(openai.cli_auth, None, "BYOK rows carry no CLI state");
+
+    let slot_home_text = slot_home.to_string_lossy().into_owned();
+    {
+        let st = runner.state.lock().await;
+        let probe = st
+            .specs
+            .iter()
+            .find(|s| s.program == "grok" && s.args == ["models"])
+            .expect("grok models probe recorded");
+        assert_eq!(probe.env_set.get("GROK_HOME"), Some(&slot_home_text));
+    }
+
+    svc.generate_image(
+        &thread_ctx(&data_dir, false, false),
+        &MediaGenerateImageArgs {
+            prompt: "A matte ceramic mug".into(),
+            provider: Some(MediaProviderChoice::GrokCli),
+            model: None,
+            reference_images: Vec::new(),
+            aspect_ratio: None,
+            resolution: None,
+            output_format: None,
+            transparent_background: None,
+            output_path: None,
+            client_request_id: Some("grok-slot-home".into()),
+        },
+    )
+    .await
+    .expect("grok_cli generation in the slot home succeeds");
+    {
+        let st = runner.state.lock().await;
+        let run = st
+            .specs
+            .iter()
+            .find(|s| s.program == "grok" && s.args.iter().any(|a| a == "-p"))
+            .expect("grok -p spec recorded");
+        assert_eq!(run.env_set.get("GROK_HOME"), Some(&slot_home_text));
+        assert!(run.env_remove.iter().any(|n| n == "GROK_AUTH_PATH"));
+    }
+
+    // Installed, nobody signed in: not signed in.
+    let (_tmp2, assets2, data_dir2) = make_assets_and_dir();
+    let mut installed = HashMap::new();
+    installed.insert("grok".to_owned(), PathBuf::from("/usr/local/bin/grok"));
+    let runner = MockCliRunner::new(MockCliState {
+        installed,
+        grok_logged_in: false,
+        ..Default::default()
+    });
+    let row = grok_row(
+        &service(assets2, data_dir2, runner)
+            .capabilities_live()
+            .await,
+    );
+    assert!(!row.detected && !row.ready);
+    assert_eq!(row.cli_auth, Some(MediaCliAuthState::NotSignedIn));
+
+    // Not installed, even with a GOAT slot sign-in: not installed, and nothing is run.
+    let (_tmp3, assets3, data_dir3) = make_assets_and_dir();
+    GrokSlotStore::under_data_dir(&data_dir3)
+        .save_slot_auth_file(
+            GrokAuthSlot::Unified,
+            "grok",
+            br#"{"access_token":"slot-a"}"#,
+        )
+        .unwrap();
+    let runner = MockCliRunner::new(MockCliState::default());
+    let row = grok_row(
+        &service(assets3, data_dir3, runner.clone())
+            .capabilities_live()
+            .await,
+    );
+    assert!(!row.detected);
+    assert_eq!(row.cli_auth, Some(MediaCliAuthState::NotInstalled));
+    assert!(runner.state.lock().await.specs.is_empty());
 }

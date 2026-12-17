@@ -15,12 +15,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use goat2_contracts::{MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind};
+use goat2_contracts::{
+    MediaCliAuthState, MediaKind, MediaModelCapability, MediaOperation, MediaRouteKind,
+};
 use serde_json::Value;
 
 use crate::byos::{
     ByosCliRunner, CliCommandSpec, find_and_read_generated_image, is_safe_single_segment,
-    stage_reference_images, user_home_dir,
+    signed_in_state, stage_reference_images, user_home_dir,
 };
 use crate::error::MediaGenError;
 use crate::imaging;
@@ -70,9 +72,9 @@ pub fn capability(configured: bool) -> MediaModelCapability {
 }
 
 /// Probe whether `codex` is installed and signed in (`codex login status` -> exit 0 + "Logged in").
-pub async fn probe(runner: &dyn ByosCliRunner) -> bool {
+pub async fn probe(runner: &dyn ByosCliRunner) -> MediaCliAuthState {
     if runner.which("codex").is_none() {
-        return false;
+        return MediaCliAuthState::NotInstalled;
     }
     let spec = CliCommandSpec {
         program: "codex".to_owned(),
@@ -83,16 +85,14 @@ pub async fn probe(runner: &dyn ByosCliRunner) -> bool {
         env_set: BTreeMap::new(),
         timeout: CODEX_PROBE_TIMEOUT,
     };
-    match runner.run(spec).await {
+    let signed_in = match runner.run(spec).await {
         Ok(out) => {
-            if !out.success() {
-                return false;
-            }
             let combined = format!("{}\n{}", out.stdout, out.stderr).to_ascii_lowercase();
-            combined.contains("logged in")
+            out.success() && combined.contains("logged in")
         }
         Err(_) => false,
-    }
+    };
+    signed_in_state(signed_in)
 }
 
 /// Resolve `$CODEX_HOME` (default `$HOME/.codex`) for reading generated images.

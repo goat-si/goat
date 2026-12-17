@@ -8,6 +8,7 @@ import {
   formatMediaDuration,
   formatMediaProviderLabel,
   isMediaGenToolName,
+  mediaProviderCliAuth,
   validateMediaImageRequest,
   validateMediaVideoRequest,
 } from "./mediaGen.ts";
@@ -163,5 +164,16 @@ describe("mediaGen pure helpers", () => {
     expect(formatMediaDuration(8_000)).toBe("8s");
     expect(formatMediaDimensions(1920, 1080)).toBe("1920x1080");
     expect(formatMediaProviderLabel("xai", "grok-imagine-video-1.5")).toBe("xai · grok-imagine-video-1.5");
+  });
+});
+
+describe("mediaProviderCliAuth", () => {
+  it("reads the host's cliAuth and falls back to detected for older hosts or unknown states", () => {
+    expect(mediaProviderCliAuth({ cliAuth: "not_installed", detected: false })).toBe("not_installed");
+    expect(mediaProviderCliAuth({ cliAuth: "not_signed_in", detected: false })).toBe("not_signed_in");
+    expect(mediaProviderCliAuth({ cliAuth: "signed_in", detected: true })).toBe("signed_in");
+    expect(mediaProviderCliAuth({ detected: true })).toBe("signed_in");
+    expect(mediaProviderCliAuth({ detected: false })).toBe("not_signed_in");
+    expect(mediaProviderCliAuth({ cliAuth: "needs_update", detected: false })).toBe("not_signed_in");
   });
 });

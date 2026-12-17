@@ -243,6 +243,24 @@ impl WriteGate {
             return None;
         }
         let current = state.current.as_mut()?;
+        // A request whose caller lost its grant while it waited in the queue is refused here,
+        // before anything is written (a person's live-view close, [super::admission]).
+        let revoked = current
+            .pending
+            .get(&id)
+            .and_then(|pending| pending.grant.as_ref())
+            .is_some_and(|grant| !grant.allows());
+        if revoked {
+            if let Some(pending) = current.pending.remove(&id) {
+                let _ = pending
+                    .answer
+                    .send(Answer::Outcome(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::NotAuthorized,
+                        receipt: None,
+                    }));
+            }
+            return None;
+        }
         // A tab that went stale or closed while this request waited in the queue is refused
         // here, before anything is written.
         if let Some(reason) = tab.as_ref().and_then(|t| tab_refusal(&state.tabs, t)) {
@@ -305,6 +323,9 @@ struct Pending {
     /// The request id a receipt in the answer must name: this request's own id, or for a
     /// receipt lookup the id it asks about.
     receipt_for: String,
+    /// The caller's grant when it sent the request in an [super::admission] scope: read again at
+    /// write admission, so a request whose caller lost it while queued is never written.
+    grant: Option<super::admission::Admission>,
 }
 
 struct Attachment {

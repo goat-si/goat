@@ -100,6 +100,7 @@ pub(super) async fn connection(
     let mut files_conn = crate::files::ws::Conn::default();
     // Boards this connection watches (ws/board.rs); dropping it at the end ends their tasks.
     let mut board_conn = board::BoardConn::default();
+    let (mut remote_boards, mut board_events) = remote_board::RemoteBoardConn::new();
     // Remote-thread Files, terminal and Git panel streams (lane N9).
     let mut remote_panel_conn = Box::new(remote_panel::RemotePanelConn::default());
     // Machine-scoped remote settings and providers streams/RPCs.
@@ -272,6 +273,7 @@ pub(super) async fn connection(
         }
         tokio::select! {
             _ = locate_tasks.join_next(), if !locate_tasks.is_empty() => {}
+            Some(event) = board_events.recv() => remote_boards.receive(&tx, event),
             incoming = stream.next() => {
                 let Some(Ok(msg)) = incoming else { break }; last_seen = Instant::now();
                 if phone.as_ref().is_some_and(|session| !session.is_still_active()) {
@@ -458,6 +460,7 @@ pub(super) async fn connection(
                                 | ClientFrame::PullRequestDiffFileContents { .. }
                                 | ClientFrame::PullRequestLinkedThreads { .. }
                                 | ClientFrame::LiveViewNavigate { .. }
+                                | ClientFrame::LiveViewCloseTab { .. }
                         )
                             && let Err(refusal) = crate::core::commands::require_local_thread_for_command(&*app.host, &frame) {
                             if matches!(frame, ClientFrame::WorkspaceReadFile { .. } | ClientFrame::WorkspaceAssetUrl { .. } | ClientFrame::WorkspaceGitStatus { .. } | ClientFrame::WorkspaceSearchEntries { .. } | ClientFrame::WorkspaceSearchContents { .. }) {
@@ -588,14 +591,15 @@ pub(super) async fn connection(
                             Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
-                        // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
-                        // outside the command lock (remote-addressed frames were already forwarded above).
-                        // Thread boards (board_ws/1): subscriptions and the person's board actions, served by
-                        // ws/board.rs outside the command lock.
+                        // Thread boards run outside the command lock. Scope new peer links to the phone.
+                        let mut taken = Some(frame);
+                        let Some(frame) = with_authority(&mut || remote_boards.route(taken.take()?, &app.host, &tx, &mut board_conn)) else { continue };
                         let frame = match board::take_frame(frame) {
-                            Ok(taken) => { board::serve(app.board.as_ref(), app.host.clone(), &tx, &mut board_conn, taken); continue; }
+                            Ok(taken) => { board::serve(app.board.as_ref(), app.host.clone(), &tx, &mut board_conn, taken, remote_boards.count()); continue; }
                             Err(frame) => frame,
                         };
+                        // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
+                        // outside the command lock (remote-addressed frames were already forwarded above).
                         let frame = match codex_hooks::take_frame(frame) {
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
@@ -756,6 +760,8 @@ pub(super) async fn connection(
         cancel.store(true, Ordering::Relaxed);
     }
     // Every subscription's task stops with the connection ([Sub]).
+    drop(remote_boards);
+    drop(board_conn);
     drop(subs);
     if let (Some(seq), Some(relay)) = (relay_seq, app.host.screen_relay()) {
         relay.detach(seq);

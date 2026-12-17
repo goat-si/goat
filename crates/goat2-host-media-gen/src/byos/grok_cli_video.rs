@@ -2,7 +2,8 @@
 //! `image_to_video` / `reference_to_video`).
 //!
 //! Security & isolation invariants (empirically verified against `grok 2.0.15`):
-//! - Reuses `grok_cli::probe` (`grok whoami`), never reading `~/.grok/auth.json` or Keychain tokens.
+//! - Shares Media Studio's Grok sign-in probe (`grok_launch::probe`, `grok models`) and runs with
+//!   the program, `GROK_HOME` and environment [GrokCliLaunch] resolves from GOAT's Grok slot.
 //! - Scrubs `OCX_*`, `OPENCODEX_*`, and proxy base-URL override environment variables before
 //!   spawning and passes `-m auto` so native Grok Build `GenerateVideo` stays reachable even when
 //!   `~/.grok/config.toml` sets a custom default model.
@@ -19,7 +20,6 @@
 //! - Classifies errors strictly from structured error channels (never raw `stream-json` timestamps,
 //!   UUIDs, or echoed user prompts) using token-bounded `contains_http_status_code`.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -30,12 +30,11 @@ use goat2_contracts::{
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
-use crate::byos::grok_cli::{
-    GROK_CLI_PROVIDER, GROK_STRIPPED_ENV_PREFIXES, GROK_STRIPPED_ENV_VARS,
-};
+use crate::byos::grok_cli::GROK_CLI_PROVIDER;
+use crate::byos::grok_launch::GrokCliLaunch;
 use crate::byos::{
-    ByosCliRunner, CliCommandSpec, contains_http_status_code, find_and_read_generated_video,
-    stage_named_image, stage_reference_images,
+    ByosCliRunner, contains_http_status_code, find_and_read_generated_video, stage_named_image,
+    stage_reference_images,
 };
 use crate::capabilities::{MediaKindSpec, ModelProfile};
 use crate::download::{DownloadPolicy, download_media_url};
@@ -120,6 +119,7 @@ pub fn capability(configured: bool) -> MediaModelCapability {
 
 /// Execute video generation (text-to-video, image-to-video, first+last frame, keyframes, or
 /// reference-to-video) via sandboxed `grok -p` (`GenerateVideo` built-in tool).
+#[allow(clippy::too_many_arguments)] // reason: the video inputs, runner, launch and download policy
 pub async fn run_video(
     req: &ValidatedVideoRequest,
     first_frame: Option<&AdmittedMediaInput>,
@@ -127,6 +127,7 @@ pub async fn run_video(
     keyframes: &[(f64, AdmittedMediaInput)],
     references: &[AdmittedMediaInput],
     runner: &dyn ByosCliRunner,
+    launch: &GrokCliLaunch,
     download_policy: DownloadPolicy,
 ) -> Result<ProviderMediaOutput, MediaGenError> {
     if req.source_video_path.is_some() {
@@ -189,9 +190,8 @@ pub async fn run_video(
         &staged_refs,
     );
 
-    let spec = CliCommandSpec {
-        program: "grok".to_owned(),
-        args: vec![
+    let spec = launch.command(
+        vec![
             "--cwd".to_owned(),
             workdir.path().display().to_string(),
             "-m".to_owned(),
@@ -215,18 +215,9 @@ pub async fn run_video(
             "-p".to_owned(),
             prompt,
         ],
-        cwd: Some(workdir.path().to_path_buf()),
-        env_remove: GROK_STRIPPED_ENV_VARS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_remove_prefixes: GROK_STRIPPED_ENV_PREFIXES
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        env_set: BTreeMap::new(),
-        timeout: GROK_VIDEO_EXEC_TIMEOUT,
-    };
+        Some(workdir.path().to_path_buf()),
+        GROK_VIDEO_EXEC_TIMEOUT,
+    );
 
     let output = runner.run(spec).await?;
     let parsed = parse_grok_video_stream(&output.stdout);

@@ -56,5 +56,11 @@ it("serves the fixture board, cursors, subscriptions and actions", async () => {
   const before = frames.length;
   await act("post3", { action: "post", input: { ...input, clientRequestId: "other" } });
   expect(frames.slice(before).filter((f) => f.type === "board_update")).toHaveLength(0);
+  const machine = { nodeId: "peer", name: "Studio" };
+  await send({ type: "subscribe_board", reqId: "remote", boardId, machine });
+  expect(result("remote")).toMatchObject({ value: { boardSubscription: { summary: { highWater: 14 } } } });
+  await send({ type: "board_action", reqId: "remotePost", clientRequestId: "remotePost", machine, action: { action: "post", input } });
+  expect(frames).toContainEqual(expect.objectContaining({ type: "board_update", machine, boardId,
+    update: expect.objectContaining({ type: "event", event: expect.objectContaining({ seq: 15 }) }) }));
   host.close();
 });

@@ -608,6 +608,98 @@ async fn refresh_owner(
     Ok(())
 }
 
+const LEARNER_GRACE: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum PruneReason {
+    Unbound,
+    Stranded,
+}
+
+// A new leadership, admission or reason starts its own full grace period.
+// OpenRaft's matched log ID is monotone during a leadership.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Evidence {
+    cluster: String,
+    term: u64,
+    membership: u64,
+    machine: String,
+    reason: PruneReason,
+}
+
+type PruneHistory = BTreeMap<Evidence, tokio::time::Instant>;
+
+fn candidates(
+    cp: &ControlPlaneHandle,
+    bound: &impl Fn(&str) -> Option<bool>,
+) -> BTreeSet<Evidence> {
+    let mut evidence = BTreeSet::new();
+    let Some(node) = cp.node() else {
+        return evidence;
+    };
+    let view = node.metrics_view();
+    if !view.leading || !view.quorum_fresh {
+        return evidence;
+    }
+    for machine in view.learners {
+        let Some((id, membership)) = node.unmatched_learner(view.term, &machine) else {
+            continue;
+        };
+        let Some(bound) = bound(&machine) else {
+            continue;
+        };
+        let Some(admitted) = node.read_applied(|s| {
+            Some(
+                s.hub.as_ref()?.reservations.get(&machine) == Some(&id)
+                    && s.entry_format_of(id) >= goat2_control::state::HUB_ENTRY_VERSION,
+            )
+        }) else {
+            continue;
+        };
+        for (reason, eligible) in [
+            (PruneReason::Unbound, !bound),
+            (PruneReason::Stranded, !admitted),
+        ] {
+            if eligible {
+                evidence.insert(Evidence {
+                    cluster: node.lineage().id.clone(),
+                    term: view.term,
+                    membership,
+                    machine: machine.clone(),
+                    reason,
+                });
+            }
+        }
+    }
+    evidence
+}
+
+async fn prune_learners(
+    cp: &ControlPlaneHandle,
+    history: &mut PruneHistory,
+    bound: impl Fn(&str) -> Option<bool> + Sync,
+) {
+    let now = tokio::time::Instant::now();
+    let current = candidates(cp, &bound);
+    history.retain(|key, _| current.contains(key));
+    for key in current {
+        history.entry(key).or_insert(now);
+    }
+    for (key, since) in history.iter() {
+        if now.duration_since(*since) >= LEARNER_GRACE && candidates(cp, &bound).contains(key) {
+            if let Err(error) = cp
+                .remove_learner_if(&key.machine, || candidates(cp, &bound).contains(key))
+                .await
+            {
+                tracing::warn!(%error, "could not prune unmatched Hub learner");
+                continue;
+            }
+            // Any removal changes the membership used to check every candidate.
+            break;
+        }
+    }
+}
+
 async fn tick(host: &Host, previous: &mut Option<OwnerKey>) -> Result<()> {
     let cp = host.control_plane();
     let n = node(host)?;
@@ -693,6 +785,7 @@ pub(crate) fn start(host: &Host) {
     let h = host.clone();
     let task = tokio::spawn(async move {
         let mut previous = None;
+        let mut history = PruneHistory::new();
         let mut failures = 0_u32;
         loop {
             if h.is_shutting_down() {
@@ -716,6 +809,16 @@ pub(crate) fn start(host: &Host) {
             if enabled(&h)
                 && let Ok(_lock) = coordinator.transitions.try_lock()
             {
+                // Persisted bindings survive transient outages and snapshot gaps.
+                // Detached Pen says nothing about the membership of this record.
+                prune_learners(cp, &mut history, |machine| {
+                    let slot = h.pen_links_slot().lock().ok()?;
+                    let links = slot.as_ref()?;
+                    links
+                        .bindings_readable()
+                        .then(|| links.is_bound_device(machine))
+                })
+                .await;
                 match tick(&h, &mut previous).await {
                     Ok(()) => {
                         failures = 0;
@@ -738,7 +841,7 @@ pub(crate) fn start(host: &Host) {
                 _=async {
                     if let Some(rx)=&mut bindings {let _=rx.changed().await;}
                     else {std::future::pending::<()>().await;}
-                }=>{previous=None;}
+                }=>{previous=None; history.clear();}
             }
         }
     });

@@ -661,6 +661,59 @@ describe("compaction before a queued send", () => {
     expect(remaining()).toEqual([]);
   });
 
+  it("restores the draft if the captured bot chat disappears from the live shell", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, []);
+    await state.manager.enqueue(message({ botSession: true,
+      poolOwnerAtEnqueue: { clusterId: "cluster", nodeId: "secondary", generation: "3", rosterRevision: "4" } }));
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toContain("Keep this queued");
+    expect(remaining()).toEqual([]);
+  });
+
+  it.each([true, false])("recovers a missing card only when classification is unknown (%s)", async unknown => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, []);
+    const queued = { ...message(), classificationUnknown: unknown };
+    await state.manager.enqueue(queued);
+    await runDrain();
+    startDelivery();
+    expect(state.start).not.toHaveBeenCalled();
+    expect(state.draftText).toBe("Keep this draft separate" + (unknown ? "\nKeep this queued" : ""));
+    expect(remaining()).toEqual([]);
+  });
+
+  it("passes the tap reading to startTurn when the bot card appears during upload", async () => {
+    setOperateGrant("secondary", true);
+    const owner = { clusterId: "cluster", nodeId: "secondary", generation: "1", rosterRevision: "2" };
+    await state.manager.enqueue(message({ classificationUnknown: true, poolOwnerAtEnqueue: owner }));
+    state.prepare.mockImplementationOnce(async () => {
+      appAtomRegistry.set(state.threadShells, [{ ...state.thread, source: { botSession: true } }]);
+      return { status: "ready", attachments: [], draftAttachments: [], pendingAttachmentIds: [] };
+    });
+    await runDrain();
+    expect(state.start.mock.calls[0]?.[0].queuedBotChat?.owner).toEqual(owner);
+  });
+
+  it("keeps the submitted bot owner on both turns through a compaction retry", async () => {
+    setOperateGrant("secondary", true);
+    appAtomRegistry.set(state.threadShells, [{ ...state.thread, source: { botSession: true } }]);
+    const owner = { clusterId: "cluster", nodeId: "secondary", generation: "3", rosterRevision: "4" };
+    await state.manager.enqueue(message({ compactBeforeSend: true, dispatchMode: "queue", poolOwnerAtEnqueue: owner }));
+    state.start
+      .mockResolvedValueOnce(AsyncResult.success({}))
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))));
+    await runDrain();
+    state.cleanups.splice(0).forEach((cleanup) => cleanup());
+    await runDrain();
+    expect(state.start.mock.calls.map(([call]) => [call.input.commandId, call.queuedBotChat])).toEqual([
+      ["command:compact", { owner, botSession: true }], ["command", { owner, botSession: true }],
+      ["command:compact", { owner, botSession: true }], ["command", { owner, botSession: true }],
+    ]);
+    expect(remaining()).toEqual([]);
+  });
+
   it("keeps the message queued when access is revoked after compaction", async () => {
     setOperateGrant("secondary", true);
     const queued = message({ compactBeforeSend: true, dispatchMode: "queue" });

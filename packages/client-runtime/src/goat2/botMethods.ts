@@ -84,9 +84,9 @@ const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
 const MAX_REFRESH_FRAMES = 4096;
 
 type ExpectedPoolOwner = NonNullable<ChannelListBotsInput["expectedPoolOwner"]>;
-const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
-  a.clusterId === b.clusterId && a.nodeId === b.nodeId &&
-  a.generation === b.generation && a.rosterRevision === b.rosterRevision;
+export const sameOwner = (a: ExpectedPoolOwner | undefined, b: ExpectedPoolOwner | undefined) =>
+  a === b || (!!a && !!b && a.clusterId === b.clusterId && a.nodeId === b.nodeId &&
+    a.generation === b.generation && a.rosterRevision === b.rosterRevision);
 
 const localThread = (id: string) =>
   typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
@@ -971,6 +971,19 @@ function directHubList(
     }
     return yield* Effect.fail(new BotRosterError("timeout"));
   });
+}
+
+/** Read on the sending session, even when the bot screen has never mounted. */
+export function verifiedBotChatOwner(
+  wire: Goat2Wire,
+  chat: import("../operations/commands.ts").BotChatTarget["botChat"],
+) {
+  if (!chat) return Effect.succeed(chat);
+  const { expectedPoolOwner } = chat;
+  return listGoat2Bots(wire, { expectedPoolOwner, includeDeleted: true }).pipe(
+    Effect.map(({ bots }) => chat.accepts(bots) ? expectedPoolOwner : null),
+    Effect.catch(() => Effect.succeed(null)),
+  );
 }
 
 export function listGoat2Bots(

@@ -5,10 +5,12 @@
 import "../i18n/groups/board.ts";
 import { toastManager } from "../components/ui/toast.tsx";
 import { webT } from "../i18n/index.ts";
-import { boardIdOf, runBoardAction, type BoardSource } from "../features/board/index.ts";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { boardSourceFor, boardIdOf, runBoardAction, type BoardSource } from "../features/board/index.ts";
 
 export interface JoinBoardOffer {
-  readonly source: BoardSource & { readonly watchHostStatus?: ((cb: (status: { readonly boardWs?: boolean | undefined } | null) => void) => () => void) | undefined };
+  readonly source: BoardSource;
+  readonly machine?: MachineRef;
   readonly parentThreadId: string;
   readonly parentTitle: string;
   readonly threadId: string;
@@ -17,16 +19,17 @@ export interface JoinBoardOffer {
 }
 
 /** host_status.boardWs as the client last heard it (the status feed replays its latest frame to a new watcher). */
-function boardWsOn(source: JoinBoardOffer["source"]): boolean {
+function boardWsOn(source: JoinBoardOffer["source"], machine?: MachineRef): boolean {
   let on = false;
-  const stop = source.watchHostStatus?.((status) => { on = status?.boardWs === true; });
+  const stop = source.watchHostStatus?.((status) => { on = status?.boardWs === true && (!machine || status.remoteBoard === true); });
   stop?.();
   return on;
 }
 
 /** Ask the host whether the parent has a board and, if so, show the opt-in toast. Resolves whether it was shown. */
-export async function offerJoinBoard({ source, parentThreadId, parentTitle, threadId, openBoard }: JoinBoardOffer): Promise<boolean> {
-  if (!boardWsOn(source)) return false;
+export async function offerJoinBoard({ source: client, machine, parentThreadId, parentTitle, threadId, openBoard }: JoinBoardOffer): Promise<boolean> {
+  if (!boardWsOn(client, machine)) return false;
+  const source = boardSourceFor(client, machine);
   const boardId = boardIdOf(parentThreadId);
   const summary = await runBoardAction(source, { action: "summary", boardId });
   if (!summary.ok || !summary.value.summary || summary.value.summary.tombstoned || summary.value.summary.readOnly) return false;

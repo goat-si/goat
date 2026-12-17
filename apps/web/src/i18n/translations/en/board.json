@@ -49,6 +49,8 @@
   "board.outcomeText": "Outcome",
   "board.outcomes": "Outcomes",
   "board.ownerRole": "Lead",
+  "board.peerOutdated": "Update GOAT on the other machine to open this board.",
+  "board.peerUnavailable": "The board’s machine is unavailable. Check its connection and try again.",
   "board.person": "You",
   "board.placeholder": "What should change?",
   "board.readOnly": "This board is read-only.",

@@ -49,6 +49,8 @@
   "board.outcomeText": "预期成果",
   "board.outcomes": "预期成果",
   "board.ownerRole": "主控",
+  "board.peerOutdated": "请更新另一台设备上的 GOAT 以打开此看板。",
+  "board.peerUnavailable": "无法连接到看板所在的设备。请检查连接后重试。",
   "board.person": "你",
   "board.placeholder": "需要做什么调整？",
   "board.readOnly": "此看板为只读。",

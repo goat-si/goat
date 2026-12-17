@@ -113,6 +113,36 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it("distinguishes known chats and workers from legacy rows after restart", () => {
+    const original = queuedMessage({ messageId: "known", createdAt: "2026-09-06T12:00:00.000Z" });
+    expect(decodeQueuedThreadMessage({ ...original, schemaVersion: 3 })).toEqual(original);
+    for (const botSession of [true, false]) {
+      const message = { ...original, botSession };
+      expect(decodeQueuedThreadMessage(JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message))))).toEqual(message);
+    }
+  });
+
+  it("retains unknown classification without an owner across a restart", () => {
+    const message = {
+      ...queuedMessage({ messageId: "hydrating", createdAt: "2026-09-06T12:00:00.000Z" }),
+      classificationUnknown: true,
+    };
+    expect(decodeQueuedThreadMessage(JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message))))).toEqual(message);
+  });
+
+  it("preserves the captured Hub owner and an unavailable Hub through storage", () => {
+    for (const poolOwnerAtEnqueue of [
+      { clusterId: "pool", nodeId: "hub", generation: "7", rosterRevision: "11" },
+      null,
+    ]) {
+      const message = {
+        ...queuedMessage({ messageId: "bot", createdAt: "2026-09-06T12:00:00.000Z" }),
+        poolOwnerAtEnqueue,
+      };
+      expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
+    }
+  });
+
   it("retains structured context through a persisted offline queue round trip", () => {
     const message: QueuedThreadMessage = {
       ...queuedMessage({ messageId: "context-message", createdAt: "2026-09-06T12:00:00.000Z" }),

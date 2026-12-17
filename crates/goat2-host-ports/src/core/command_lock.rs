@@ -91,6 +91,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::LiveViewReleaseControl { .. } => "LiveViewReleaseControl",
         crate::api::Command::LiveViewInput { .. } => "LiveViewInput",
         crate::api::Command::LiveViewNavigate { .. } => "LiveViewNavigate",
+        crate::api::Command::LiveViewCloseTab { .. } => "LiveViewCloseTab",
         crate::api::Command::LiveViewRemoteGuard { .. } => "LiveViewRemoteGuard",
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeThreadGroups { .. } => "SubscribeThreadGroups",

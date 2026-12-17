@@ -437,6 +437,14 @@ codexHooks?: boolean,
  */
 boardWs?: boolean,
 /**
+ * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
+ * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
+ * its board here, and relays that peer's `board_update` frames with the same `machine`.
+ * Clients send `machine` on them only when this is true. Omitted when false, which is also
+ * what a host before this field sends.
+ */
+remoteBoard?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */
@@ -847,4 +855,9 @@ updateKind?: VcsStatusUpdateKind, status: GitStatusResult, } | { "type": "vcs_br
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "sign_in_changed", kind: SignInChangeKind, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, } | { "type": "board_update", boardId: BoardId, update: BoardUpdate, };
+machine?: MachineRef, subId: string, cwd: string, refName: string | null, isRepo: boolean, } | { "type": "pull_request_refreshes", subId: string, epoch: number, } | { "type": "computer_use_state", emergencyStopped: boolean, reason?: string, stoppedAt?: number, } | { "type": "appearance_updated", appearance: ClientAppearanceSettings, } | { "type": "keybindings_updated", rules: Array<KeybindingEntry>, } | { "type": "sign_in_changed", kind: SignInChangeKind, } | { "type": "preview_frame", subId: string, threadId: ThreadId, event: PreviewFrameEvent, } | { "type": "live_view_control_changed", control: LiveViewControlState, machine?: MachineRef, } | { "type": "live_view_remote_changed", state: LiveViewRemoteState, } | { "type": "board_update", boardId: BoardId, update: BoardUpdate,
+/**
+ * The board's machine when the watch was forwarded there (`subscribe_board` with
+ * `machine`); omitted for this host's own boards.
+ */
+machine?: MachineRef, };

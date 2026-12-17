@@ -1,7 +1,8 @@
 // Pure presentation helpers for the thread board overview: human-readable member labels,
 // outcome tag splitting, active-first member ordering, and per-author attention folding so
 // stale repeated alerts never bury Outcomes and Members below the fold.
-import type { BoardEvent, BoardMembership, ThreadCard } from "@goat2/contracts-rs";
+import { threadKey } from "../host/threadIdentity.ts";
+import type { MachineRef, BoardEvent, BoardMembership, ThreadCard } from "@goat2/contracts-rs";
 import type { ShownAttention } from "../features/board/index.ts";
 
 const eventAuthorKey = (event: BoardEvent): string =>
@@ -21,7 +22,7 @@ export function resolveMemberCard(
   const direct = cards[threadKey];
   if (direct) return direct;
   for (const card of Object.values(cards)) {
-    if (card.id === threadKey) return card;
+    if (!card.machine && card.id === threadKey) return card;
   }
   return undefined;
 }
@@ -42,8 +43,9 @@ export interface ResolvedMemberLabel {
 export function resolveMemberLabel(
   cards: Readonly<Record<string, ThreadCard>>,
   member: Pick<BoardMembership, "threadKey">,
+  machine?: MachineRef | null,
 ): ResolvedMemberLabel {
-  const card = resolveMemberCard(cards, member.threadKey);
+  const card = resolveMemberCard(cards, threadKey(member.threadKey, machine));
   const title = card?.title?.trim();
   if (title) return { label: title, rawTitle: undefined, isFallbackId: false };
   const compact = formatMemberFallback(member.threadKey);
@@ -113,9 +115,10 @@ export function partitionAttentionItems(
 export function sortBoardMembers(
   members: readonly BoardMembership[],
   cards: Readonly<Record<string, ThreadCard>>,
+  machine?: MachineRef | null,
 ): readonly BoardMembership[] {
   const rank = (member: BoardMembership): number => {
-    const card = resolveMemberCard(cards, member.threadKey);
+    const card = resolveMemberCard(cards, threadKey(member.threadKey, machine));
     if (card?.activeRunId) return 0;
     if (member.origin === "owner") return 1;
     return 2;

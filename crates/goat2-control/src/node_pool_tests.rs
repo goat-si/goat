@@ -597,3 +597,54 @@ async fn auto_record_prevalidates_snapshot_lineage_before_raft() {
     assert_ne!(node.raft().metrics().borrow_watched().current_term, 999);
     node.shutdown().await;
 }
+
+#[tokio::test]
+async fn manual_removal_only_drops_a_non_voter() {
+    let (cluster, nodes, old) = record_with_an_old_learner().await;
+    let leader = leader_of(&nodes).await;
+    for voter in &nodes {
+        assert!(leader.remove_learner(voter.id()).await.is_err());
+    }
+    assert!(leader.remove_learner(old.id()).await.unwrap());
+    assert!(!leader.remove_learner(old.id()).await.unwrap());
+    assert!(leader.metrics_view().learners.is_empty());
+    assert_eq!(leader.metrics_view().voters.len(), 3);
+    cluster.nodes.lock().unwrap().clear();
+    for n in nodes.into_iter().chain([old]) {
+        n.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn manual_6212_refuses_joint_learner_removal() {
+    let (cluster, nodes, old) = record_with_an_old_learner().await;
+    let leader = leader_of(&nodes).await;
+    let sets = vec![BTreeSet::from([1, 2, 3]), BTreeSet::from([leader.id()])];
+    let members = (1..=4)
+        .map(|id| (id, BasicNode::new(format!("m{id}"))))
+        .collect::<BTreeMap<_, _>>();
+    let joint = openraft::Membership::new(sets.clone(), members).unwrap();
+    leader
+        .raft()
+        .append_membership(joint, openraft::EntryPayload::Blank, [])
+        .await
+        .unwrap();
+    assert!(
+        leader.remove_learner(old.id()).await.is_err(),
+        "flattened joint configuration"
+    );
+    assert_eq!(
+        leader
+            .raft()
+            .metrics()
+            .borrow_watched()
+            .membership_config
+            .membership()
+            .get_joint_config(),
+        &sets
+    );
+    cluster.nodes.lock().unwrap().clear();
+    for n in nodes.into_iter().chain([old]) {
+        n.shutdown().await;
+    }
+}

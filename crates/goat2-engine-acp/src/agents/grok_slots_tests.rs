@@ -282,3 +282,41 @@ fn symlinked_slot_dir_or_auth_file_is_refused() {
         "symlinked OPENCODEX_HOME must be ignored"
     );
 }
+
+#[test]
+fn persisted_slot_config_reads_only_the_named_grok_instance() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path();
+    assert_eq!(persisted_slot_config(data_dir, "grok"), None, "no file");
+    std::fs::write(
+        data_dir.join("provider-instances.json"),
+        serde_json::to_vec(&serde_json::json!([
+            {"instanceId": "grok", "driver": "codex", "config": {"grokLegacySub": "true"}},
+            {"instanceId": "grok", "driver": "grok", "enabled": true, "config": {
+                "grokLegacySub": " TRUE ",
+                "grokLegacyBinaryPath": "/opt/grok-legacy/grok",
+                "grokPrivateInference": "false",
+                "grokPrivateEndpoint": "  ",
+                "grokOcxPassthrough": "true",
+                "other": 3
+            }},
+            {"instanceId": "grok-2", "driver": "grok", "enabled": true}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let cfg = persisted_slot_config(data_dir, "grok").unwrap();
+    assert_eq!(cfg.active_slot, GrokAuthSlot::LegacySub);
+    assert_eq!(
+        cfg.legacy_binary_path.as_deref(),
+        Some(Path::new("/opt/grok-legacy/grok"))
+    );
+    assert!(!cfg.private_inference);
+    assert_eq!(cfg.private_inference_endpoint, None);
+    assert!(cfg.ocx_passthrough);
+    assert_eq!(
+        persisted_slot_config(data_dir, "grok-2"),
+        Some(GrokSlotConfig::default())
+    );
+    assert_eq!(persisted_slot_config(data_dir, "grok-3"), None);
+}

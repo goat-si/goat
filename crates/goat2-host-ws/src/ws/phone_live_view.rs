@@ -83,7 +83,10 @@ impl MobileLiveView {
                         && *surface == goat2_contracts::PreviewFrameSurface::Browser)
             }
             // Browser live view navigation by URL (browser surface only).
-            ClientFrame::LiveViewNavigate { .. } => self != Self::Off,
+            // Browser live view navigation by URL and closing a browser tab (browser surface only).
+            ClientFrame::LiveViewNavigate { .. } | ClientFrame::LiveViewCloseTab { .. } => {
+                self != Self::Off
+            }
             _ => true,
         }
     }

@@ -104,6 +104,7 @@
   "browser.remote.anotherViewer": "Von einem anderen Betrachter gesteuert",
   "browser.remote.back": "Zurück",
   "browser.remote.captureFailed": "Der Tab auf {machine} konnte nicht erfasst werden",
+  "browser.remote.closeFailed": "Der Browser-Tab konnte nicht geschlossen werden",
   "browser.remote.closed": "Dieser Tab wurde auf {machine} geschlossen",
   "browser.remote.connecting": "Verbindung zur Live-Browseransicht auf {machine} wird hergestellt…",
   "browser.remote.controllingBanner": "Steuerung aktiv auf {machine}",

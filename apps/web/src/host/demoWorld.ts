@@ -323,6 +323,11 @@ export function withRemoteProjectScripts(w: FakeWorld, owner: "current" | "outda
   withProjectScripts(w);
   const thread = w.threads["t-copy"];
   if (thread) thread.card = { ...thread.card, machine: REMOTE_SCRIPTS_MACHINE, projectId: "web-dashboard" };
+  // The same scene exercises Studio Mac's populated board and member navigation.
+  for (const id of ["t-review-7712", "t-fix-empty", "t-review-7709"]) {
+    const member = w.threads[id];
+    if (member) member.card = { ...member.card, machine: REMOTE_SCRIPTS_MACHINE };
+  }
   const project = (id: string, scripts: Project["scripts"]): Project => ({
     id, title: id, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
     createdAt: at(9, 0), updatedAt: at(9, 0), deletedAt: null,

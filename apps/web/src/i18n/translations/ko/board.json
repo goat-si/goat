@@ -49,6 +49,8 @@
   "board.outcomeText": "결과 목표",
   "board.outcomes": "결과 목표",
   "board.ownerRole": "리드",
+  "board.peerOutdated": "이 보드를 열려면 다른 기기의 GOAT를 업데이트하세요.",
+  "board.peerUnavailable": "보드가 있는 기기에 연결할 수 없어요. 연결을 확인하고 다시 시도하세요.",
   "board.person": "나",
   "board.placeholder": "무엇을 바꾸면 될까요?",
   "board.readOnly": "이 보드는 읽기 전용이에요.",

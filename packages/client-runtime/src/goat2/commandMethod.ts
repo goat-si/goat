@@ -54,7 +54,10 @@ import {
 import { remoteThreadOp, remoteThreadOpRefusal } from "@goat2/contracts-rs";
 import { buildPersistenceControlCommand } from "@goat2/client/persistence";
 import { DateTime, Effect, Option, Schema, Stream } from "effect";
+import { BOT_CHAT_UNAVAILABLE } from "../goatBot/availability.ts";
+import type { BotChatTarget } from "../operations/commands.ts";
 import type { CommandBody } from "./frames.ts";
+import { verifiedBotChatOwner } from "./botMethods.ts";
 import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, REMOTE_MACHINE_ID_PREFIX, wireThread } from "./remoteThreadIdentity.ts";
 import { isActiveChildBackgroundCard, isGoat2FolderProjectId } from "./shellProjection.ts";
 import { supportsGoat2PlanMode } from "./providersConfig.ts";
@@ -585,30 +588,32 @@ function prepareGoat2MessageWithContext(
 
 function buildCommandBody(
   wire: Wire,
-  input: OrchestrationV2Command,
+  input: OrchestrationV2Command & BotChatTarget,
 ): Effect.Effect<CommandBody, OrchestrationV2DispatchCommandError> {
   switch (input.type) {
     case "message.dispatch":
-      return mapAttachments(input).pipe(
-        Effect.map((attachments): CommandBody => {
-          const workspaceStrategy =
-            input.dispatchMode.type === "defer_start" && input.dispatchMode.workspaceStrategy !== undefined
-              ? mapWorkspaceStrategy(input.dispatchMode.workspaceStrategy)
-              : undefined;
-          const prepared = prepareGoat2MessageWithContext(input.text, input.context);
-          return {
-            type: "send_input",
-            threadId: input.threadId,
-            text: prepared.text,
-            mode: mapSendInputMode(wire, input),
-            ...(attachments !== undefined ? { attachments } : {}),
-            ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
-            ...(prepared.contextRecords !== undefined
-              ? { contextRecords: prepared.contextRecords }
-              : {}),
-          };
-        }),
-      );
+      return Effect.gen(function* () {
+        const attachments = yield* mapAttachments(input);
+        const owner = yield* verifiedBotChatOwner(wire, input.botChat);
+        if (owner === null) return yield* Effect.fail(dispatchError(input, BOT_CHAT_UNAVAILABLE));
+        const workspaceStrategy =
+          input.dispatchMode.type === "defer_start" && input.dispatchMode.workspaceStrategy !== undefined
+            ? mapWorkspaceStrategy(input.dispatchMode.workspaceStrategy)
+            : undefined;
+        const prepared = prepareGoat2MessageWithContext(input.text, input.context);
+        return {
+          type: "send_input" as const,
+          threadId: input.threadId,
+          ...(owner ? { expectedPoolOwner: owner } : {}),
+          text: prepared.text,
+          mode: mapSendInputMode(wire, input),
+          ...(attachments !== undefined ? { attachments } : {}),
+          ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
+          ...(prepared.contextRecords !== undefined
+            ? { contextRecords: prepared.contextRecords }
+            : {}),
+        };
+      });
     case "thread.stop":
     case "run.interrupt":
       return Effect.succeed<CommandBody>({ type: "stop_thread", threadId: input.threadId });

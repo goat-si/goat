@@ -1,3 +1,4 @@
+import { captureThreadPoolOwner } from "./mobilePoolReadings";
 import { appAtomRegistry } from "./atom-registry";
 import { createThreadOutboxManager } from "./thread-outbox-manager";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
@@ -16,7 +17,16 @@ export async function flushThreadOutbox(): Promise<void> {
 }
 
 export function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
-  return threadOutboxManager.enqueue(message);
+  // The hydrating shell enters here synchronously without a card. The composer and MCP
+  // already captured before awaiting. An explicit undefined is a standalone reading.
+  if (message.creation) return threadOutboxManager.enqueue({ ...message, botSession: false });
+  return threadOutboxManager.enqueue({
+    ...message,
+    ...(message.botSession === undefined ? { classificationUnknown: true } : {}),
+    poolOwnerAtEnqueue: "poolOwnerAtEnqueue" in message
+      ? message.poolOwnerAtEnqueue
+      : captureThreadPoolOwner(message.environmentId),
+  });
 }
 
 export function confirmThreadOutboxMessageQueued(message: QueuedThreadMessage): Promise<boolean> {

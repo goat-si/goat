@@ -360,9 +360,20 @@ pub(super) async fn claim_timers(
     let _producer = host.roster_writer()?;
     let g = gates(host)?;
     let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
-    if solo(&View::read(host).await?) {
+    let before = View::read(host).await?;
+    if solo(&before) || unprotected_alone(&before) {
         let _writer = begin(host).await?;
-        require(solo(&View::read(host).await?), "Hub membership changed")?;
+        let after = View::read(host).await?;
+        require(
+            (solo(&after) || unprotected_alone(&after))
+                && after.hub.clean.is_none()
+                && after
+                    .hub
+                    .dirty
+                    .as_ref()
+                    .is_none_or(|dirty| dirty.replicas.is_empty()),
+            "Hub membership changed",
+        )?;
         claim();
         return Ok(());
     }
@@ -384,7 +395,7 @@ pub(super) async fn claim_timers(
 // A confirmed pending revision suffices for background work only. Neither
 // a timer nor a channel delivery may claim success on that evidence.
 async fn seal_pending(host: &Host, v: &View) -> Outcome<()> {
-    if v.hub.dirty.is_some() {
+    if !solo(v) && v.hub.dirty.is_some() {
         replicate(host, v, None).await?;
     }
     if v.me == v.leader {
@@ -462,7 +473,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             v = View::read(host).await?;
         }
     }
-    if v.me == v.hub.owner && v.hub.dirty.is_some() {
+    if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
         flush_pending(host, true).await?;
         v = View::read(host).await?;
     }

@@ -175,6 +175,81 @@ impl ControlNode {
             .map_err(ProposeError::from)
     }
 
+    /// Forget a learner without changing any voting configuration. Automatic
+    /// records also have to retire the last replica's protected revision.
+    pub async fn remove_learner(&self, id: NodeId) -> Result<bool, ProposeError> {
+        self.remove_learner_if(id, || true).await
+    }
+
+    /// Recheck the coordinator's evidence under the membership gate, including
+    /// after releasing a protected revision. The check must be nonblocking.
+    pub async fn remove_learner_if(
+        &self,
+        id: NodeId,
+        eligible: impl Fn() -> bool + Sync,
+    ) -> Result<bool, ProposeError> {
+        self.writable()?;
+        if id == self.id {
+            return Err(ProposeError::NotConfirmed("cannot remove self".into()));
+        }
+        if self.lineage.is_auto() {
+            return self.auto_remove_learner(id, None, &eligible).await;
+        }
+        let _gate = self.format_gate.lock().await;
+        use openraft::storage::RaftStateMachine;
+        use openraft::{EntryPayload, Membership, Precondition};
+        let read = self
+            .raft
+            .ensure_linearizable(openraft::ReadPolicy::ReadIndex)
+            .await
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        let (_, membership) = self
+            .state
+            .clone()
+            .applied_state()
+            .await
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        let sets = membership.membership().get_joint_config();
+        if sets.len() != 1 {
+            return Err(ProposeError::NotConfirmed("joint membership".into()));
+        }
+        if membership.voter_ids().any(|v| v == id) {
+            return Err(ProposeError::NotConfirmed("cannot remove a voter".into()));
+        }
+        if membership.membership().get_node(&id).is_none() {
+            return Ok(false);
+        }
+        if !eligible() {
+            return Err(ProposeError::NotConfirmed(
+                "learner eligibility changed".into(),
+            ));
+        }
+        // RemoveNodes can flatten a joint configuration. Append exactly the
+        // checked voter set and fail if leadership or membership moved.
+        let nodes = membership
+            .nodes()
+            .filter(|(key, _)| **key != id)
+            .map(|(key, node)| (*key, node.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let next = Membership::new(sets.clone(), nodes)
+            .map_err(|e| ProposeError::NotConfirmed(e.to_string()))?;
+        self.raft
+            .append_membership(
+                next,
+                EntryPayload::Blank,
+                [
+                    Precondition::LastMembershipLogId {
+                        last_membership_log_id: *membership.log_id(),
+                    },
+                    Precondition::CommittedLeaderId {
+                        committed_leader_id: *read.committed_leader_id(),
+                    },
+                ],
+            )
+            .await?;
+        Ok(true)
+    }
+
     /// Makes exactly these nodes the voters (each must already be a learner or voter); others
     /// stay as learners. Refuses an even count (PRD home.md: 1, 3 or 5 voters, never 2); which
     /// machines vote is the host's choice (always-on, direct paths first).

@@ -242,6 +242,28 @@ pub(crate) async fn execute_peer_panel_frame(
             };
             super::remote_settings::run_filtered_codex_hooks(host, own_request).await
         }
+        // The person closed this thread's Browser tab in its live view on another machine.
+        // The peer's grant (it still may control threads here) must exist and is read again while
+        // the close runs; its live control ticket is taken before any wait.
+        ClientFrame::LiveViewCloseTab { tab_id, .. } => {
+            let Some(peer_allowed) = allow else {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "Peer is not permitted to control live views on this machine",
+                ));
+            };
+            let ticket = crate::ws::admit_peer_browser_control(host)?;
+            validate_peer_thread_cwd(host, &thread_id, None, WorkspaceAccess::Write).await?;
+            if !peer_allowed() {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "Peer is not permitted to control live views on this machine",
+                ));
+            }
+            crate::ws::close_live_view_tab_for_peer(host, &thread_id, tab_id, ticket, peer_allowed)
+                .await?;
+            Ok(serde_json::json!({}))
+        }
         _ => Err(command_error(
             Reason::InvalidRequest,
             "unsupported remote panel frame",

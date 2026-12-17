@@ -590,6 +590,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
         sendThreadId={card?.id ?? threadId}
         machine={card?.machine ?? null}
         fenced={card?.fenced != null}
+        card={card ?? null}
       />
       <div className="flex min-h-0 flex-1 flex-col">
         <TimelineThreadContext.Provider value={threadId}>

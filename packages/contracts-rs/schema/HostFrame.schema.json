@@ -38672,6 +38672,10 @@
           "description": "This host serves images, files and pages of a thread on another machine\n(`create_asset_url` / `workspace_asset_url` with `machine`): that machine mints the URL and\nthis host streams its bytes over the direct peer link. Clients send `machine` on them only\nwhen this is true. Omitted when false.",
           "type": "boolean"
         },
+        "remoteBoard": {
+          "description": "This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,\n`board_action`) with `machine` to the named Pen peer, so a thread on another machine shows\nits board here, and relays that peer's `board_update` frames with the same `machine`.\nClients send `machine` on them only when this is true. Omitted when false, which is also\nwhat a host before this field sends.",
+          "type": "boolean"
+        },
         "remoteBotRevision": {
           "description": "Changes when the remote Hub publishes bot profiles. Re-read its roster\nwithout changing the active Pool owner or merging remote bots into local ones.",
           "format": "uint32",
@@ -41168,6 +41172,10 @@
       "properties": {
         "boardId": {
           "$ref": "#/$defs/BoardId"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "The board's machine when the watch was forwarded there (`subscribe_board` with\n`machine`); omitted for this host's own boards."
         },
         "type": {
           "const": "board_update",

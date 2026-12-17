@@ -7,6 +7,7 @@
 import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
+import { userEvent, page } from "vitest/browser";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,7 +28,7 @@ import { useRightPanelStore } from "../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 
 const STUDIO: MachineRef = { nodeId: "peer-b", name: "Mac Studio" };
-const ON_STUDIO = new Set(["t-lane", "t-review", "t-cold"]);
+const ON_STUDIO = new Set(["t-lane", "t-review", "t-cold", "t-copy"]);
 // A thread older than the hot cards the person's host keeps for the studio: its card comes only once the app asks
 // locate_thread (the host pins it and replays the studio's cards; goat2-mesh MachineCards::pin).
 const COLD = new Set(["t-cold"]);
@@ -63,7 +64,8 @@ class TwoMachines implements Transport {
   private cbs: Array<(frame: HostFrame) => void> = [];
   private readonly remoteSubs = new Set<string>();
   private readonly withheld = new Map<string, HostFrame>();
-  constructor(inner: FakeHost) { this.inner = inner; inner.onFrame((frame) => this.receive(frame)); }
+  private readonly remoteBoard: boolean;
+  constructor(inner: FakeHost, remoteBoard = false) { this.remoteBoard = remoteBoard; this.inner = inner; inner.onFrame((frame) => this.receive(frame)); }
   get state(): ConnectionState { return this.inner.state; }
   onState(cb: (state: ConnectionState) => void) { return this.inner.onState(cb); }
   onFrame(cb: (frame: HostFrame) => void) { this.cbs.push(cb); return () => { this.cbs = this.cbs.filter((c) => c !== cb); }; }
@@ -92,6 +94,11 @@ class TwoMachines implements Transport {
   }
   private emit(frame: HostFrame) { for (const cb of this.cbs) cb(frame); }
   private receive(frame: HostFrame) {
+    if (frame.type === "host_status") {
+      const { remoteBoard: _old, ...status } = frame;
+      this.emit({ ...status, boardWs: true, ...(this.remoteBoard ? { remoteBoard: true } : {}) });
+      return;
+    }
     if (frame.type === "card_changed" && ON_STUDIO.has(frame.card.id)) {
       const relayed: HostFrame = { ...frame, card: { ...frame.card, machine: STUDIO } };
       if (COLD.has(frame.card.id)) this.withheld.set(frame.card.id, relayed);
@@ -109,8 +116,8 @@ class TwoMachines implements Transport {
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-function mount(threadId: string) {
-  const transport = new TwoMachines(new FakeHost(world(), { runStepMs: 60_000 }));
+function mount(threadId: string, remoteBoard = false) {
+  const transport = new TwoMachines(new FakeHost(world(), { runStepMs: 60_000 }), remoteBoard);
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "integration" });
   const host = document.createElement("div");
   host.style.cssText = "height:720px;width:1100px;display:flex";
@@ -215,4 +222,42 @@ it("a studio thread older than the cards this app holds opens once the host is a
   expect(ui().threadId).toBe(threadKey("t-cold", STUDIO));
   expect(host.querySelector("[data-remote-thread-pending]")).toBeNull();
   expect(studioSubscription(transport.sent, "t-cold")).toBe(true);
+});
+
+it.each([true, false])("gates the remote Board tab, counts and slash command on remoteBoard=%s", async remoteBoard => {
+  await page.viewport(1440, 900);
+  const key = threadKey("t-copy", STUDIO);
+  const ref = rightPanelThreadRef(key);
+  useRightPanelStore.getState().removeThread(ref);
+  const { host, transport } = mount(key, remoteBoard);
+  cleanups.push(() => useRightPanelStore.getState().removeThread(ref));
+  const toggle = () => host.querySelector<HTMLButtonElement>("[data-right-panel-toggle]");
+  const editor = () => host.querySelector<HTMLElement>('[data-testid="composer-editor"]');
+  const slash = () => document.querySelector<HTMLElement>('[data-composer-item-id="slash:board"]');
+  const chip = () => host.querySelector<HTMLButtonElement>('[data-board-count-placement="chip"]');
+  const tab = () => host.querySelector('[role="tab"] [data-board-count-placement="tab"]');
+  await vi.waitFor(() => expect(editor()).toBeTruthy());
+  editor()!.focus();
+  await userEvent.keyboard("/");
+  await vi.waitFor(() => expect(document.querySelector('[data-composer-item-id^="slash:"]')).toBeTruthy());
+  const offered = Boolean(slash());
+  await userEvent.keyboard("{Backspace}");
+  expect(offered).toBe(remoteBoard);
+  if (remoteBoard) {
+    await vi.waitFor(() => expect(toggle()?.querySelector('[data-board-count-placement="toggle"]') ?? host.querySelector("#board-panel-toggle-count")).toBeTruthy());
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "subscribe_board", boardId: "brd_t-copy", machine: STUDIO }));
+    expect(transport.sent).toContainEqual(expect.objectContaining({ type: "board_action", machine: STUDIO }));
+  }
+  toggle()!.click();
+  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-pressed")).toBe("true"));
+  if (remoteBoard) {
+    await vi.waitFor(() => expect(chip()).toBeTruthy());
+    chip()!.click();
+    await vi.waitFor(() => expect(tab()?.closest('[role="tab"]')?.textContent).toContain("Board"));
+  } else {
+    expect(chip()).toBeNull();
+    expect(tab()).toBeNull();
+    expect(host.querySelector("#board-panel-toggle-count")).toBeNull();
+    expect(transport.sent.some(f => f.type === "subscribe_board" || f.type === "board_action")).toBe(false);
+  }
 });

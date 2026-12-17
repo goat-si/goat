@@ -47,10 +47,10 @@ beforeEach(() => {
     },
   };
 });
-async function mount(peek = false) {
+async function mount(peek = false, owner = threadId) {
   let board: MobileBoardController | undefined;
   let view: ReturnType<typeof useMobileBoardPeek> | undefined;
-  function Probe() { if (peek) view = useMobileBoardPeek({ environmentId, ownerThreadId: threadId, enabled: true }); else board = useMobileBoard({ environmentId, threadId, enabled: true }); return null; }
+  function Probe() { if (peek) view = useMobileBoardPeek({ environmentId, ownerThreadId: owner, enabled: true }); else board = useMobileBoard({ environmentId, threadId: owner, enabled: true }); return null; }
   const root = createRoot(document.createElement("div"));
   await act(async () => { root.render(<Probe />); });
   return { board: () => board!, peek: () => view!, unmount: () => act(() => root.unmount()) };
@@ -223,4 +223,43 @@ describe("useMobileBoard", () => {
     expect(posts.map((item) => item.input.clientRequestId)).toEqual(["stable-id", "uuid"]);
     result.unmount();
   });
+});
+
+it("requires forwarding support and scopes remote watches, actions and projection to the peer", async () => {
+  const owner = ThreadId.make("goat2-remote:peer:owner");
+  const machine = { nodeId: "peer", name: "peer" };
+  const subscribe = vi.fn(() => Stream.concat(Stream.make({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }), Stream.never));
+  f.client["goat2.subscribeBoard"] = subscribe;
+  const legacy = await mount(false, owner);
+  expect(legacy.board().state.status).toBe("off");
+  expect(subscribe).not.toHaveBeenCalled();
+  legacy.unmount();
+  f.client["goat2.remoteBoard"] = () => Stream.make(true);
+  const localAction = f.client["goat2.boardAction"] as (input: unknown) => unknown;
+  const action = vi.fn((input: { action: unknown }) => localAction(input.action));
+  f.client["goat2.boardAction"] = action;
+  const remote = await mount(false, owner);
+  try {
+    expect(subscribe).toHaveBeenCalledWith({ boardId: "brd_owner", machine });
+    expect(f.attach).toHaveBeenCalledWith(expect.objectContaining({ boardId: "brd_owner", machineId: "peer" }), expect.any(String));
+    await remote.board().post({ kind: "answer", text: "remote" });
+    expect(action).toHaveBeenCalledTimes(4);
+    for (const [call] of action.mock.calls) expect(call).toMatchObject({ machine });
+    expect(action).toHaveBeenCalledWith({ machine, action: expect.objectContaining({ action: "post" }) });
+  } finally { remote.unmount(); }
+});
+
+it("targets remote peeks and joins with raw ids and refuses cross-machine joins", async () => {
+  const machine = { nodeId: "my:peer", name: "my:peer" };
+  const call = vi.fn(({ action }: { action: { action: string } }) => Effect.succeed({ action: action.action }));
+  f.client["goat2.remoteBoard"] = () => Stream.make(true);
+  f.client["goat2.boardAction"] = call;
+  const result = await mount(true, ThreadId.make("goat2-remote:my%3Apeer:owner"));
+  try {
+    expect(call).toHaveBeenCalledWith({ machine, action: { action: "summary", boardId: "brd_owner" } });
+    await expect(result.peek().joinThread(ThreadId.make("local"))).resolves.toMatchObject({ ok: false, code: "conflicting_machine" });
+    expect(call).toHaveBeenCalledOnce();
+    await act(async () => { await result.peek().joinThread(ThreadId.make("goat2-remote:my%3Apeer:worker")); });
+    expect(call).toHaveBeenCalledWith({ machine, action: { action: "join_thread", boardId: "brd_owner", threadId: "worker" } });
+  } finally { result.unmount(); }
 });

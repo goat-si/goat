@@ -22,6 +22,7 @@ async function loadCreateOnShouldStartLoadWithRequest(): Promise<CreateOnShouldS
 }
 
 interface MockWebViewProps {
+  readonly onMessage: (event: { nativeEvent: { data: string } }) => void;
   readonly source?: { readonly html?: string };
   readonly originWhitelist?: ReadonlyArray<string>;
   readonly allowFileAccess?: boolean;
@@ -36,6 +37,8 @@ interface MockWebViewProps {
 }
 
 const mocks = vi.hoisted(() => ({
+  alert: vi.fn(),
+  enqueue: vi.fn(),
   routeFocused: true,
   platformOs: "android" as "ios" | "android",
   assetUrl: "http://127.0.0.1:43123/api/assets/tok/app.html",
@@ -43,6 +46,8 @@ const mocks = vi.hoisted(() => ({
   canOpenURL: vi.fn(async () => true),
   openURL: vi.fn(async () => undefined),
   reset() {
+    this.alert.mockClear();
+    this.enqueue.mockClear();
     this.routeFocused = true;
     this.webViews = [];
     this.canOpenURL.mockClear();
@@ -92,7 +97,7 @@ vi.mock("react-native-webview", () => ({
 
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { readonly children?: ReactNode }) => <span>{children}</span>,
 }));
@@ -133,7 +138,7 @@ vi.mock("../../state/query", () => ({
   useEnvironmentQuery: () => ({ data: undefined }),
 }));
 vi.mock("../../state/thread-outbox", () => ({
-  enqueueThreadOutboxMessage: vi.fn(),
+  enqueueThreadOutboxMessage: mocks.enqueue,
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => vi.fn(),
@@ -164,6 +169,27 @@ describe("McpAppWebView security hardening", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it.each([true, false])("confirms a message only for its attached document (detached %s)", async detached => {
+    await act(async () => root.render(
+      <ThreadMcpApp environmentId={EnvironmentId.make("env-1")}
+        threadId={ThreadId.make("thread-1")} conversationThreadId={ThreadId.make("thread-1")}
+        itemId={TurnItemId.make("confirm-item")} revision="1" width={360}
+        app={{ attachmentId: "att-1", server: "demo", tool: "render", resourceUri: "ui://demo/app" }} />,
+    ));
+    const message = { jsonrpc: "2.0", id: 1, method: "ui/message",
+      params: { role: "user", content: { type: "text", text: "Send me" } } };
+    await act(async () => mocks.webViews.at(-1)?.onMessage({
+      nativeEvent: { data: JSON.stringify({ secret: "test-secret-1234", message }) },
+    }));
+    expect(mocks.alert).toHaveBeenCalledOnce();
+    if (detached) await act(async () => root.render(null));
+    await act(async () => mocks.alert.mock.calls[0]![2][1].onPress());
+    expect(mocks.enqueue).toHaveBeenCalledTimes(detached ? 0 : 1);
+    if (!detached) expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Send me", classificationUnknown: true,
+    }));
   });
 
   it("releases the inline WebView while covered and restores it", async () => {

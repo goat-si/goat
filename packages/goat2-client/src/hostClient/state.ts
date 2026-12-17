@@ -138,7 +138,7 @@ export abstract class HostClientState {
   protected readonly liveViewControlListeners = new Set<(control: import("@goat2/contracts-rs").LiveViewControlState) => void>();
   /** "Remote viewer active": remote viewers' control of this machine's live views (live_view_remote_changed). */
   protected readonly liveViewRemoteListeners = new Set<(state: import("@goat2/contracts-rs").LiveViewRemoteState) => void>();
-  /** One listener per watched board (subscribeBoard), fed by board_update frames. */
+  /** One listener per machine and watched board (subscribeBoard), fed by board_update frames. */
   protected readonly boardListeners = new Map<string, (update: import("@goat2/contracts-rs").BoardUpdate) => void>();
   /** Real-time alert pushed to Desktop UI & Owner phones when a temporary web session connects. */
   protected readonly tempWebAlertListeners = new Set<(alert: import("@goat2/contracts-rs").TemporaryWebSessionAlert) => void>();

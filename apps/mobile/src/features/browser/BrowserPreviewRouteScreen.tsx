@@ -25,8 +25,10 @@ import {
   useGoat2BrowserOwners,
   useGoat2PhoneCapabilities,
   useHostComputerUseState,
+  type HostComputerUseControlState,
 } from "../../state/goat2PhoneCapabilities";
 import { useThreadServerBrowserTabs } from "../../state/preview";
+import { useThreadShell } from "../../state/entities";
 import { liveAccessPreviewGate, liveAccessViewOnlyMessage } from "../settings/remoteLiveAccess/remoteLiveAccess.logic";
 import { useRemoteLiveAccess } from "../settings/remoteLiveAccess/useRemoteLiveAccess";
 import {
@@ -35,7 +37,6 @@ import {
   useEnvironmentScopeDenied,
   usePreparedConnection,
 } from "../../state/session";
-import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { stopHostComputerUseCommand } from "../threads/MobileComputerUseEmergencyStop";
@@ -185,17 +186,28 @@ function Goat2LiveViewScreen({
   const decodedRemote = decodeRemoteMachineThreadId(threadId);
   const isRemoteThread = decodedRemote !== null;
   const liveAccess = liveAccessPreviewGate(useRemoteLiveAccess(environmentId, live && !isRemoteThread), surface, isRemoteThread);
+  // The machine that owns a remote thread is named by its thread card; the browser owners stream
+  // names the paired machine that relays it, never the peer that Stop reaches.
+  const remoteThreadShell = useThreadShell(isRemoteThread ? { environmentId, threadId } : null);
+  const remoteShellMachine = remoteThreadShell?.source.remoteMachine;
   const remoteMachine =
     decodedRemote !== null
       ? {
           nodeId: decodedRemote.nodeId,
-          name: owners?.machine?.trim() ? owners.machine.trim() : decodedRemote.nodeId,
+          name:
+            remoteShellMachine?.nodeId === decodedRemote.nodeId && remoteShellMachine.name.trim()
+              ? remoteShellMachine.name.trim()
+              : decodedRemote.nodeId,
         }
       : undefined;
 
+  // Stop on either surface is the host's computer-use stop (`stop_computer_use`): it aborts the
+  // agent's in-flight browser and desktop actions and refuses new ones until a person resumes on
+  // desktop, while the thread's turn keeps running. This host's own state is streamed; another
+  // machine's state is not, so a remote stop is tracked from its acknowledgement.
   const hostComputerUseState = useHostComputerUseState(
     environmentId,
-    surface === "desktop" && live && hostSupportsComputerUseStop && !isRemoteThread,
+    live && hostSupportsComputerUseStop && !isRemoteThread,
   );
 
   const stopScopeKey = `${environmentId}\0${threadId}\0${surface}`;
@@ -204,6 +216,12 @@ function Goat2LiveViewScreen({
     readonly scopeKey: string;
     readonly sawHostStopped: boolean;
     readonly ackedAtMs: number;
+    /**
+     * This host's last known state when Stop was pressed. Any other state seen afterwards came
+     * from the host after the press (a stream that pauses while backgrounded replays this same
+     * cached object, which is no news).
+     */
+    readonly hostStateBeforeStop: HostComputerUseControlState | null;
   } | null>(null);
   const [stopErrorState, setStopErrorState] = useState<{
     readonly scopeKey: string;
@@ -211,6 +229,13 @@ function Goat2LiveViewScreen({
   } | null>(null);
   const stopInFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const hostComputerUseStateRef = useRef(hostComputerUseState);
+  const lastHostComputerUseStateRef = useRef(hostComputerUseState);
+  // Read by the Stop handler at press and at its reply, never during render.
+  useEffect(() => {
+    hostComputerUseStateRef.current = hostComputerUseState;
+    if (hostComputerUseState !== null) lastHostComputerUseStateRef.current = hostComputerUseState;
+  }, [hostComputerUseState]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -225,18 +250,17 @@ function Goat2LiveViewScreen({
   });
   const [textDraft, setTextDraft] = useState("");
 
-  const desktopHostStopped =
-    surface === "desktop" && !isRemoteThread && hostComputerUseState?.emergencyStopped === true;
+  const hostStopped = !isRemoteThread && hostComputerUseState?.emergencyStopped === true;
   const activeStoppedState = stoppedState?.scopeKey === stopScopeKey ? stoppedState : null;
   const stoppedLocally = activeStoppedState !== null;
-  const effectiveDesktopStopped =
-    surface === "desktop" && (desktopHostStopped || stoppedLocally);
+  const effectiveDesktopStopped = surface === "desktop" && (hostStopped || stoppedLocally);
+  // A stopped browser keeps showing its page and stays open to the person's own control.
+  const effectiveBrowserStopped = surface === "browser" && (hostStopped || stoppedLocally);
   const stopErrorMessage = stopErrorState?.scopeKey === stopScopeKey ? stopErrorState.message : null;
 
   const canStream = canRead && (!phoneCaps.loaded || hostSupportsFrames) && liveAccess.blockReason === null;
   const canTakeControl = canOperate && hostSupportsControl && !liveAccess.viewOnly;
 
-  const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const stopComputerUse = useAtomCommand(stopHostComputerUseCommand, { reportFailure: false });
 
   const liveView = useGoat2LiveView({
@@ -249,19 +273,26 @@ function Goat2LiveViewScreen({
     canControl: canTakeControl && !stopping && !effectiveDesktopStopped,
   });
 
-  // Track authoritative desktop stop/resume broadcasts so local desktop recovers ONLY on
-  // authoritative host true -> false transitions (never on an in-flight pre-stop frame),
-  // and remote desktop recovers ONLY after observing host "stopped" or a frame captured strictly
-  // after stop acknowledgement.
+  // Track authoritative stop/resume broadcasts. A local thread recovers ONLY on a host state that
+  // is not stopped and is not the state known when Stop was pressed (never on that pre-stop state,
+  // even when a paused stream replays it), so a resume that lands while the stop is pending, before
+  // its stopped broadcast is seen, or while backgrounded still clears it. Remote desktop recovers
+  // ONLY after observing host "stopped" or a frame captured strictly after stop acknowledgement.
+  // Browser frames keep flowing while stopped, so a remote browser stays stopped until the person
+  // takes control or leaves.
   useEffect(() => {
     if (activeStoppedState === null) return;
-    if (surface === "desktop" && !isRemoteThread) {
+    if (!isRemoteThread) {
       if (hostComputerUseState === null) return;
       if (hostComputerUseState.emergencyStopped && !activeStoppedState.sawHostStopped) {
         setStoppedState({ ...activeStoppedState, sawHostStopped: true });
         return;
       }
-      if (!hostComputerUseState.emergencyStopped && activeStoppedState.sawHostStopped) {
+      if (
+        !hostComputerUseState.emergencyStopped &&
+        (activeStoppedState.sawHostStopped ||
+          hostComputerUseState !== activeStoppedState.hostStateBeforeStop)
+      ) {
         setStoppedState(null);
       }
       return;
@@ -327,9 +358,9 @@ function Goat2LiveViewScreen({
   const showAddressBar = surface === "browser" && canTakeControl;
 
   const canStop =
-    surface === "browser"
-      ? canOperate && effectiveUnavailableReason !== "disconnected"
-      : canOperate && hostSupportsComputerUseStop && effectiveUnavailableReason !== "disconnected";
+    canOperate && hostSupportsComputerUseStop && effectiveUnavailableReason !== "disconnected";
+  const showStop = canStop && !effectiveDesktopStopped && !effectiveBrowserStopped;
+  const stopLabel = surface === "desktop" ? gt("Stop screen control") : gt("Stop browser control");
 
   const screenTitle = surface === "desktop" ? gt("Desktop") : gt("Browser");
 
@@ -389,6 +420,7 @@ function Goat2LiveViewScreen({
   const handleStop = () => {
     if (stopInFlightRef.current || stopping || !canStop) return;
     const targetScopeKey = stopScopeKey;
+    const hostStateBeforeStop = lastHostComputerUseStateRef.current;
     stopInFlightRef.current = true;
     setStopping(true);
     setStopErrorState(null);
@@ -407,25 +439,17 @@ function Goat2LiveViewScreen({
     }));
 
     const fallbackStopError =
-      surface === "desktop" ? gt("Could not stop computer use.") : gt("Could not stop browser work.");
-
-    const stopPromise =
+      surface === "desktop" ? gt("Could not stop computer use.") : gt("Could not stop browser control.");
+    const reason =
       surface === "desktop"
-        ? stopComputerUse({
-            environmentId,
-            input:
-              remoteMachine !== undefined
-                ? {
-                    reason: "Emergency stop requested from mobile live view",
-                    machine: remoteMachine,
-                    threadId,
-                  }
-                : { reason: "Emergency stop requested from mobile live view" },
-          })
-        : interruptTurn({
-            environmentId,
-            input: { threadId },
-          });
+        ? "Emergency stop requested from mobile live view"
+        : "Browser control stop requested from mobile live view";
+
+    const stopPromise = stopComputerUse({
+      environmentId,
+      input:
+        remoteMachine !== undefined ? { reason, machine: remoteMachine, threadId } : { reason },
+    });
 
     void stopPromise
       .then((result) => {
@@ -439,8 +463,9 @@ function Goat2LiveViewScreen({
         }
         setStoppedState({
           scopeKey: targetScopeKey,
-          sawHostStopped: desktopHostStopped,
+          sawHostStopped: hostComputerUseStateRef.current?.emergencyStopped === true,
           ackedAtMs: Date.now(),
+          hostStateBeforeStop,
         });
         void releasePromise.then((releaseOutcome) => {
           if (!mountedRef.current || releaseOutcome.ok) return;
@@ -481,14 +506,16 @@ function Goat2LiveViewScreen({
         ? gt("Live control is not enabled on this host.")
         : liveAccess.viewOnly ? liveAccessViewOnlyMessage(surface, gt) : null;
 
-  const desktopStopDisclosure: string | null =
-    surface === "desktop" && canStop && !effectiveDesktopStopped
-      ? remoteMachine !== undefined
-        ? gt("Stop pauses desktop control on {machine} immediately. Resume on desktop.", {
-            machine: remoteMachine.name,
-          })
-        : gt("Stop pauses desktop control immediately. Resume on desktop.")
-      : null;
+  const stopDisclosure: string | null = showStop
+    ? remoteMachine !== undefined
+      ? gt(
+          "Stop pauses all agent control of browsers, screens and devices on {machine} right away. The conversation keeps going. Resume on desktop.",
+          { machine: remoteMachine.name },
+        )
+      : gt(
+          "Stop pauses all agent control of browsers, screens and devices on this machine right away. The conversation keeps going. Resume on desktop.",
+        )
+    : null;
 
   const combinedErrorMessage = stopErrorMessage ?? liveView.errorMessage;
 
@@ -666,20 +693,17 @@ function Goat2LiveViewScreen({
             {statusNotice}
           </Text>
         ) : null}
-        {desktopStopDisclosure !== null ? (
-          <Text
-            testID="goat2-live-view-desktop-stop-notice"
-            className="text-xs text-foreground-muted"
-          >
-            {desktopStopDisclosure}
+        {stopDisclosure !== null ? (
+          <Text testID="goat2-live-view-stop-notice" className="text-xs text-foreground-muted">
+            {stopDisclosure}
           </Text>
         ) : null}
-        {surface === "browser" && stoppedLocally ? (
+        {effectiveBrowserStopped ? (
           <Text testID="goat2-live-view-stopped-status" className="text-xs text-foreground-muted">
-            {gt("Stopped")}
+            {gt("Browser control stopped. The conversation keeps going. Resume on desktop.")}
           </Text>
         ) : null}
-        <View className="flex-row items-center justify-between gap-2">
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
           {surface === "browser" ? (
             <View className="flex-row items-center gap-1">
               <ControlPill
@@ -704,15 +728,15 @@ function Goat2LiveViewScreen({
           ) : (
             <View className="min-w-0 flex-1" />
           )}
-          <View className="flex-row items-center gap-2">
-            {canStop && !effectiveDesktopStopped ? (
+          <View className="ml-auto max-w-full flex-row flex-wrap items-center justify-end gap-2">
+            {showStop ? (
               <Pressable
                 testID="goat2-live-view-stop"
                 accessibilityRole="button"
-                accessibilityLabel={surface === "desktop" ? gt("Stop computer use") : gt("Stop")}
+                accessibilityLabel={stopLabel}
                 disabled={stopping}
                 onPress={() => void handleStop()}
-                className="min-h-[44px] flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-4 py-2 active:opacity-80"
+                className="min-h-[44px] max-w-full shrink flex-row items-center justify-center gap-1.5 rounded-full bg-composer-stop px-4 py-2 active:opacity-80"
               >
                 {stopping ? (
                   <AppActivityIndicator size="small" />
@@ -723,8 +747,8 @@ function Goat2LiveViewScreen({
                     tintColorClassName="accent-composer-stop-foreground"
                   />
                 )}
-                <Text className="font-goat-semibold text-xs text-composer-stop-foreground">
-                  {stopping ? gt("Stopping...") : gt("Stop")}
+                <Text className="shrink font-goat-semibold text-xs text-composer-stop-foreground">
+                  {stopping ? gt("Stopping...") : stopLabel}
                 </Text>
               </Pressable>
             ) : null}
@@ -738,14 +762,18 @@ function Goat2LiveViewScreen({
                   if (inControl) {
                     void liveView.releaseControl();
                   } else {
-                    setStoppedState(null);
+                    const takeScopeKey = stopScopeKey;
                     setStopErrorState(null);
-                    void liveView.takeControl();
+                    // The stopped note goes only once the person really holds the page.
+                    void liveView.takeControl().then((result) => {
+                      if (!mountedRef.current || !result.ok) return;
+                      setStoppedState((current) => (current?.scopeKey === takeScopeKey ? null : current));
+                    });
                   }
                 }}
-                className="min-h-[44px] flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
+                className="min-h-[44px] max-w-full shrink flex-row items-center justify-center rounded-full border border-border bg-subtle px-4 py-2 active:opacity-80 disabled:opacity-45"
               >
-                <Text className="font-goat-semibold text-xs text-foreground">
+                <Text className="shrink font-goat-semibold text-xs text-foreground">
                   {inControl ? gt("Release control") : gt("Take control")}
                 </Text>
               </Pressable>

@@ -156,3 +156,23 @@ test("thread board in the right panel sheet below 980px keeps the draft", async 
   await expect(editor).toContainText(DRAFT);
   expect(errors, "console and page errors").toEqual([]);
 });
+
+test("opens Studio Mac’s populated board from /board and follows a member on that machine", async ({ page }) => {
+  const errors = trackErrors(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=remote-project-scripts");
+  await expect(page.getByRole("heading", { name: "Update onboarding copy" })).toBeVisible();
+  await expect(page.locator('[data-board-count-placement="toggle"]')).toBeVisible();
+  await composer(page).click();
+  await page.keyboard.type("/board");
+  await page.locator('[data-composer-item-id="slash:board"]').click();
+  const board = page.locator('[data-board-overview="brd_t-copy"]');
+  await expect(board).toHaveAttribute("data-board-status", "ready");
+  await expect(board.locator("[data-board-goal]")).toContainText("Ship the board view");
+  await expect(board.locator("[data-board-members]")).toContainText("Review #7712");
+  if (SHOTS) await page.screenshot({ path: SHOTS + "/board-panel-remote.png", animations: "disabled" });
+  await board.getByRole("button", { name: "Manage live work: Review #7712" }).click();
+  await board.getByRole("menuitem", { name: "Open thread" }).click();
+  await expect(page.getByRole("heading", { name: "Review #7712" })).toBeVisible();
+  expect(errors).toEqual([]);
+});

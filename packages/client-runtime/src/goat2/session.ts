@@ -880,8 +880,9 @@ export const registerGoat2MachineMethods = () => ({
 
 export function registerGoat2BoardMethods() {
   return {
+    "goat2.remoteBoard": (wire: Wire) => wire.remoteBoardChanges,
     "goat2.subscribeBoard": (wire: Wire, raw: unknown) => {
-      const input = raw as { boardId: string; afterSeq?: number; epoch?: string };
+      const input = raw as { boardId: string; machine?: MachineRef; afterSeq?: number; epoch?: string };
       type Event = { type: "subscribed"; subscription: BoardSubscription } | { type: "update"; update: BoardUpdate };
       return Stream.callback<Event, unknown>(queue => Effect.gen(function* () {
         const buffered: BoardUpdate[] = [];
@@ -892,12 +893,12 @@ export function registerGoat2BoardMethods() {
           if (update.type === "resync") Queue.endUnsafe(queue);
         };
         yield* Effect.acquireRelease(
-          Effect.sync(() => wire.onBoardUpdate(input.boardId, offer, error => Queue.failCauseUnsafe(queue, Cause.fail(error)))),
+          Effect.sync(() => wire.onBoardUpdate(input.boardId, offer, error => Queue.failCauseUnsafe(queue, Cause.fail(error)), input.machine)),
           remove => Effect.sync(() => {
             if (!remove()) return;
-            Effect.runFork(Effect.suspend(() => wire.isClosed() || wire.hasBoardWatchers(input.boardId)
+            Effect.runFork(Effect.suspend(() => wire.isClosed() || wire.hasBoardWatchers(input.boardId, input.machine)
               ? Effect.void
-              : wire.command({ type: "unsubscribe_board", boardId: input.boardId }, { omitClientRequestId: true }).pipe(Effect.ignore)));
+              : wire.command({ type: "unsubscribe_board", boardId: input.boardId, ...(input.machine && { machine: input.machine }) }, { omitClientRequestId: true }).pipe(Effect.ignore)));
           }),
         );
         const value = yield* wire.command({ type: "subscribe_board", ...input }, { omitClientRequestId: true });
@@ -907,10 +908,13 @@ export function registerGoat2BoardMethods() {
         for (const update of buffered) { offer(update); if (update.type === "resync") break; }
       }), { bufferSize: Infinity });
     },
-    "goat2.boardAction": (wire: Wire, input: unknown) =>
-      wire.command({ type: "board_action", action: input as BoardWsAction } as CommandBody).pipe(
+    "goat2.boardAction": (wire: Wire, input: unknown) => {
+      const value = input as BoardWsAction | { machine: MachineRef; action: BoardWsAction };
+      const target = "machine" in value ? { machine: value.machine, action: value.action } : { action: value };
+      return wire.command({ type: "board_action", ...target } as CommandBody).pipe(
         Effect.flatMap(value => value?.boardAction ? Effect.succeed(value.boardAction) : Effect.fail(new Goat2WireError({ message: "Missing board action result" }))),
-      ),
+      );
+    },
   };
 }
 

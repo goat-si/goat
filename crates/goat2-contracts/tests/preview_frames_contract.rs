@@ -410,6 +410,41 @@ fn live_view_control_and_input_round_trip_redact_debug_and_validate_bounds() {
         "empty url / null openNewTab must fail"
     );
 
+    // live_view_close_tab: the person closed a host-served Browser tab; the tab id is required.
+    let close = ClientFrame::LiveViewCloseTab {
+        req_id: "req-close-1".into(),
+        client_request_id: "cr-close-1".into(),
+        thread_id: ThreadId::new("t-1"),
+        machine: None,
+        tab_id: ScreenRelayTabId::new("tab-7").expect("tab id"),
+    };
+    assert_eq!(
+        close.client_request_id(),
+        None,
+        "LiveViewCloseTab is handled by WS live-view routing, not host.command_from_connection"
+    );
+    let close_wire = serde_json::to_value(&close).expect("serialize close");
+    assert_eq!(close_wire["type"], "live_view_close_tab");
+    assert!(client_validator.is_valid(&close_wire));
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(close_wire).expect("round-trip close"),
+        close
+    );
+    for bad_close in [
+        json!({"type":"live_view_close_tab","reqId":"r","clientRequestId":"c","threadId":"t"}),
+        json!({"type":"live_view_close_tab","reqId":"r","clientRequestId":"c","threadId":"t","tabId":""}),
+        json!({"type":"live_view_close_tab","reqId":"r","clientRequestId":"c","threadId":"t","tabId":"tab","machine":null}),
+    ] {
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad_close.clone()).is_err(),
+            "{bad_close} must fail"
+        );
+        assert!(
+            !client_validator.is_valid(&bad_close),
+            "{bad_close} must fail the schema"
+        );
+    }
+
     let secret_text = LiveViewInputText::new("my-super-secret-passphrase").expect("valid text");
     let debug_out = format!("{secret_text:?}");
     assert!(

@@ -27,8 +27,8 @@ pub use handle::{
     CONTROL_PLANE_BOOTSTRAP_ENV, CONTROL_PLANE_CAMPAIGN_ENV, CONTROL_PLANE_CLUSTER_ID_ENV,
     CONTROL_PLANE_ENV, CONTROL_PLANE_NODE_ID_ENV, CONTROL_PLANE_PEERS_ENV,
     CONTROL_PLANE_TRANSPORT_ENV, ClusterPeerConfig, ControlPlaneConfig, ControlPlaneError,
-    ControlPlaneHandle, ControlPlaneMode, ControlTransportMode, resolve_control_timings,
-    timings_preset,
+    ControlPlaneHandle, ControlPlaneMode, ControlTransportMode, LearnerRemoval,
+    resolve_control_timings, timings_preset,
 };
 pub use hub_ops::{
     HubMutationOutcome, HubOpError, HubOpErrorKind, SetHubRequest, StepDownHubRequest,

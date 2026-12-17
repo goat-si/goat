@@ -98,6 +98,7 @@
   "composer.holdOther": "正在等待另一个 Codex 轮次",
   "composer.holdOtherNamed": "Codex 正在处理并非由此处消息启动的轮次 {turn}，例如目标继续执行。该轮次结束后将开始处理此消息。",
   "composer.holdOtherUnnamed": "Codex 正在处理并非由此处消息启动的轮次，例如目标继续执行。该轮次结束后将开始处理此消息。",
+  "composer.hubBotUnavailable": "中心或其机器人列表已更改或不可用。请重新打开聊天后再发送。",
   "composer.inline": "排队",
   "composer.insertSkill": "插入技能",
   "composer.localMachine": "本地机器",

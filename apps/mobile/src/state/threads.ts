@@ -1,3 +1,5 @@
+import { BOT_CHAT_UNAVAILABLE } from "@goat2/client-runtime/goatBot";
+import { setThreadComposerError } from "./thread-composer-error";
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { createDecisionInboxAtoms } from "@goat2/client-runtime/state/decision-inbox";
@@ -52,6 +54,7 @@ import {
   keptBotStampAtom,
   staleAtom,
 } from "../features/goat-bot/keptPerComputerStore";
+import { captureThreadPoolOwner, type ExpectedPoolOwner } from "./mobilePoolReadings";
 import { channelEnvironment } from "./channels";
 import {
   projectLaunchSubagentRows,
@@ -67,6 +70,7 @@ import {
   mobileGoatBotPoolRouteAtom,
   mobileGoatBotSelectionAtom,
   mobilePreferencesAtom,
+  threadBotChat,
   pickMobileGoatBotHomeEnvironment,
   poolOwnerSnapshot,
   poolProfiles,
@@ -240,8 +244,57 @@ const persistenceControl = createEnvironmentCommand(connectionAtomRuntime, {
     return yield* control(input);
   }),
 });
+export function mobileThreadBotChat(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  threadId: string,
+  captured: ExpectedPoolOwner | null | undefined,
+) {
+  if (captured === undefined && routeStillLive(undefined, environmentId)) return undefined;
+  if (registry.get(connectionRefusedAtom(environmentId))) return null;
+  const entries = toMobileGoatBotEnvironmentInputs(registry.get(environmentPresentations.presentationsAtom));
+  return threadBotChat(entries, environmentId, threadId, captured);
+}
+
+// Direct turns (voice, resume, cloud retry) share this path with the durable outbox.
+// A worker may carry botId too. Only the bot card marks a conversation.
+type MobileTurn = Parameters<typeof baseThreadEnvironment.startTurn.run>[1] & {
+  readonly queuedBotChat?: {
+    readonly owner: ExpectedPoolOwner | null | undefined;
+    readonly botSession: boolean;
+  };
+};
+const startTurn = {
+  label: baseThreadEnvironment.startTurn.label,
+  run(registry: AtomRegistry.AtomRegistry, target: MobileTurn) {
+    const { environmentId, input, queuedBotChat } = target;
+    const ref = { environmentId, threadId: input.threadId };
+    if (
+      input.bootstrap ||
+      (!queuedBotChat?.botSession && !registry.get(environmentThreadShells.threadShellAtom(ref))?.source.botSession)
+    ) {
+      return baseThreadEnvironment.startTurn.run(registry, { environmentId, input });
+    }
+    const owner = queuedBotChat ? queuedBotChat.owner : captureThreadPoolOwner(environmentId);
+    const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, owner);
+    const turn = baseThreadEnvironment.startTurn.run(registry, { environmentId, input: { ...input, botChat } });
+    if (queuedBotChat || botChat === undefined) return turn;
+    // Direct sends have no outbox row to surface a refusal.
+    return turn.then(result => {
+      if (AsyncResult.isFailure(result)) {
+        const error = Cause.squash(result.cause);
+        if (error instanceof Error && error.message === BOT_CHAT_UNAVAILABLE) {
+          setThreadComposerError(scopedThreadKey(environmentId, input.threadId), error.message);
+        }
+      }
+      return result;
+    });
+  },
+};
+
 export const threadEnvironment = {
   ...baseThreadEnvironment,
+  startTurn,
   loadEarlierHistory,
   goalControl,
   persistenceControl,

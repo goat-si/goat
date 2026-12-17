@@ -1,0 +1,10 @@
+{
+  "type": "board_action",
+  "reqId": "r-board-remote-3",
+  "clientRequestId": "c-board-remote-3",
+  "action": {
+    "action": "summary",
+    "boardId": "brd_thr_owner_1"
+  },
+  "machine": {"nodeId":"7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13","name":"Mac Studio"}
+}

@@ -4,8 +4,8 @@
 // bot's machine that is away keeps its pin and offers Reconnect, and while it checks nothing leaves the box. The causes
 // come from S5c-C1b (run.finished.modelUnavailable with its resend hold, run.accepted.actualExecution) and from the
 // app's own connection state; nothing here guesses a cause or promises a send that is not queued anywhere.
+import { replyOverrideClientRequestId } from "@goat2/client-runtime/goatBot";
 import {
-
   confirmedExecution,
   executionCaptionParts,
   modelDockActionLabel,
@@ -134,7 +134,7 @@ export function useGoatBotModelDock(input: GoatBotModelDockInput): GoatBotModelD
           requestId: refusal.requestId,
           // One id per refused run, whatever the model: a retry is deduplicated by the host, and another model under it
           // is refused (idempotency_conflict), so the held text is never queued twice.
-          clientRequestId: "bot-model-override:" + refusal.runId,
+          clientRequestId: replyOverrideClientRequestId(refusal.runId),
         }));
         return;
     }

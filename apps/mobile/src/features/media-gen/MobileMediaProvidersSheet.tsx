@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Pressable, ScrollView, Switch, TextInput, View } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
-import type { MediaProviderStatus } from "@goat2/client";
+import { mediaProviderCliAuth, type MediaProviderStatus } from "@goat2/client";
 import { AppText } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -84,7 +84,14 @@ export function MobileMediaProvidersSheet({
       if (p.detected) return gt("From environment");
       return gt("Not set");
     }
-    return p.detected ? gt("Signed in") : gt("Not signed in");
+    switch (mediaProviderCliAuth(p)) {
+      case "not_installed":
+        return gt("Not installed");
+      case "not_signed_in":
+        return gt("Not signed in");
+      case "signed_in":
+        return gt("Signed in");
+    }
   }
 
   function renderProvider(p: MediaProviderStatus) {

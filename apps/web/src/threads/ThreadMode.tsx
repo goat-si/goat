@@ -166,9 +166,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const fallbackSidebarWidth = useThreadSidebarWidth({ insetLeft: titlebarLayout.insetLeft, railWidth: RAIL_WIDTH, bellCount });
   const sidebarWidth = sidebarWidthProp ?? fallbackSidebarWidth;
   const client = useClient();
-  // Cycle 06: boards are served by this host only, so a thread on another machine has none here. The board is the right
-  // panel's Board tab, beside the thread's column.
-  const boardCapable = useBoardCapability(client);
+  const boardCapable = useBoardCapability(client, Boolean(selected?.machine));
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
   // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
@@ -352,8 +350,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const sidebarProjects = hostProjects.projects.length ? hostProjects.projects : client.sidebarProjects ?? hostProjects.projects;
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
-  // Cycle 06: the open local thread's Board tab (host_status.boardWs), and whether the panel shows it now.
-  const boardHere = boardCapable && selected !== null && !selected.machine;
+  const boardHere = boardCapable && selected !== null;
   const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
   // Part 3 #4: only what this screen draws from the agents projection (the count, the open native agent), so a thread
@@ -652,9 +649,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <V1ThreadRightPanel threadId={ui.threadId} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
           agentsCount={panelAgents.total}
           {...(boardHere && selected ? {
-            boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} visible={visible} onOpenThread={openThreadKey} /></Suspense>,
-            boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} /></Suspense>,
-            boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
+            boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} machine={selected.machine} visible={visible} onOpenThread={openThreadKey} /></Suspense>,
+            boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} machine={selected.machine} /></Suspense>,
+            boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} machine={selected.machine} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
           } : {})}
           agentsSurface={ui.threadId === null ? undefined : (key, revision) => {
             const threadId = ui.threadId;
@@ -688,7 +685,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       bottomHint={terminalDrawer.available ? `Toggle terminal drawer${terminalDrawer.shortcutLabel ? ` (${terminalDrawer.shortcutLabel})` : ""}` : "Terminal drawer is unavailable"}
       panel={btn(webT("nav.toggleRightPanel", undefined, modeLocale), rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", ...(boardHere && !boardShown ? { "aria-describedby": "board-panel-toggle-count" } : {}) })}
       panelHint={webT("nav.toggleRightPanel", undefined, modeLocale)}
-      panelBadge={boardHere && selected && !boardShown ? <Suspense fallback={null}><LazyBoard part="count" placement="toggle" id="board-panel-toggle-count" client={client} threadId={selected.id} /></Suspense> : null}
+      panelBadge={boardHere && selected && !boardShown ? <Suspense fallback={null}><LazyBoard part="count" placement="toggle" id="board-panel-toggle-count" client={client} threadId={selected.id} machine={selected.machine} /></Suspense> : null}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChatShortcutLabel} /> : null}
       threadPanel={selected && selectedKey ? <V1ThreadDetailsPopover key={selectedKey} threadId={selectedKey} card={selected} cards={threadCards} /> : !opening ? <NewThreadDetailsToggle /> : undefined}
       headerActions={selected && !nativePlace && threadPopoutsBridge() ? <PopOutThreadButton card={selected} /> : undefined}

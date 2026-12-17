@@ -12,7 +12,7 @@ const TRI_NULL = [
 ] as const;
 const BOOL = [
   "remoteProviderSetup", "remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-  "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting",
+  "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting",
 ] as const;
 const supported = (flag: string) => `${flag}Supported` as keyof HostStatusFlags;
 
@@ -32,7 +32,7 @@ describe("readHostStatusFlags", () => {
       workspaceFilesThreadScope: false, remoteCaps: null, remotePanels: false, remotePanelsSupported: null,
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
       remoteProviderFlowsSupported: null, remoteStorageSupported: null, remoteSkillsMcp: false, remoteMcpEdit: false,
-      remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteMemory: false, remoteSecrets: false,
+      remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteBoard: false, remoteMemory: false, remoteSecrets: false,
       remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, remoteThreadContextSupported: null,
       botModelPolicySupported: null, remoteMarkReadSupported: null, remoteThreadCommandsSupported: null,
       remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, remoteSecretAnswersSupported: null,

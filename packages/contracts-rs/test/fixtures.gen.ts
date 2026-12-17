@@ -1637,6 +1637,20 @@ export const client_frame__board_action = {
   "type": "board_action"
 } satisfies ClientFrame;
 
+export const client_frame__board_action_remote = {
+  "action": {
+    "action": "summary",
+    "boardId": "brd_thr_owner_1"
+  },
+  "clientRequestId": "c-board-remote-3",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
+  "reqId": "r-board-remote-3",
+  "type": "board_action"
+} satisfies ClientFrame;
+
 export const client_frame__bot_channel = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -2640,6 +2654,14 @@ export const client_frame__list_secrets = {
   "clientRequestId": "c",
   "reqId": "r",
   "type": "list_secrets"
+} satisfies ClientFrame;
+
+export const client_frame__live_view_close_tab = {
+  "clientRequestId": "cr-close-1",
+  "reqId": "req-close-1",
+  "tabId": "tab-7",
+  "threadId": "t-1",
+  "type": "live_view_close_tab"
 } satisfies ClientFrame;
 
 export const client_frame__live_view_input = {
@@ -4316,6 +4338,18 @@ export const client_frame__subscribe_board = {
   "type": "subscribe_board"
 } satisfies ClientFrame;
 
+export const client_frame__subscribe_board_remote = {
+  "afterSeq": 12,
+  "boardId": "brd_thr_owner_1",
+  "epoch": "7f0c2a8e-1c1e-4b7a-9a52-0d6c2b1f9e10",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
+  "reqId": "r-board-remote-1",
+  "type": "subscribe_board"
+} satisfies ClientFrame;
+
 export const client_frame__subscribe_cards = {
   "after": null,
   "subId": "example",
@@ -4691,6 +4725,16 @@ export const client_frame__unsubscribe = {
 export const client_frame__unsubscribe_board = {
   "boardId": "brd_thr_owner_1",
   "reqId": "r-board-2",
+  "type": "unsubscribe_board"
+} satisfies ClientFrame;
+
+export const client_frame__unsubscribe_board_remote = {
+  "boardId": "brd_thr_owner_1",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
+  "reqId": "r-board-remote-2",
   "type": "unsubscribe_board"
 } satisfies ClientFrame;
 
@@ -6507,6 +6551,28 @@ export const host_frame__attention_gap = {
 
 export const host_frame__board_update = {
   "boardId": "brd_thr_owner_1",
+  "type": "board_update",
+  "update": {
+    "membership": {
+      "active": true,
+      "joinedAtSeq": 13,
+      "lastReadSeq": 14,
+      "memberId": "bmb_worker_1",
+      "membershipGeneration": 2,
+      "origin": "explicit_join",
+      "threadKey": "thr_worker_1",
+      "trustPartition": "personal"
+    },
+    "type": "member"
+  }
+} satisfies HostFrame;
+
+export const host_frame__board_update_remote = {
+  "boardId": "brd_thr_owner_1",
+  "machine": {
+    "name": "Mac Studio",
+    "nodeId": "7c1e2b84-5d3a-4f0e-9b61-2a9f0c4d8e13"
+  },
   "type": "board_update",
   "update": {
     "membership": {

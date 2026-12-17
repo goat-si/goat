@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
     ] as ReadonlyArray<string>,
   },
   hostComputerUseState: null as { readonly emergencyStopped: boolean; readonly reason?: string | null } | null,
+  threadShell: null as { readonly source: { readonly remoteMachine?: { readonly nodeId: string; readonly name: string } } } | null,
+  threadShellRefs: [] as unknown[],
   owners: null as Record<string, unknown> | null,
   lastLiveViewParams: null as Record<string, unknown> | null,
   remoteLiveAccess: { status: "loading" } as Record<string, unknown>,
@@ -155,7 +157,13 @@ vi.mock("../../components/ui/ControlPill", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../lib/appState", () => ({ useAppForeground: () => true }));
-vi.mock("../../state/entities", () => ({ useEnvironmentServerConfig: () => null }));
+vi.mock("../../state/entities", () => ({
+  useEnvironmentServerConfig: () => null,
+  useThreadShell: (ref: unknown) => {
+    mocks.threadShellRefs.push(ref);
+    return ref === null ? null : mocks.threadShell;
+  },
+}));
 vi.mock("../../state/preview", () => ({
   useThreadServerBrowserTabs: () => ({ tabs: [], loaded: true }),
 }));
@@ -291,6 +299,8 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       ],
     };
     mocks.hostComputerUseState = null;
+    mocks.threadShell = null;
+    mocks.threadShellRefs = [];
     mocks.lastLiveViewParams = null;
     mocks.remoteLiveAccess = { status: "loading" };
     mocks.remoteLiveAccessEnabled = [];
@@ -684,7 +694,7 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
     act(() => r4.unmount());
   });
 
-  it("executes browser Stop immediately without blocking on cancelAndReleaseControl failure and surfaces warnings/errors honestly", async () => {
+  it("stops the agent's browser control through stop_computer_use and never interrupts the thread turn", async () => {
     mocks.liveView = {
       ...mocks.liveView,
       control: {
@@ -717,20 +727,25 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       await Promise.resolve();
     });
 
-    expect(mocks.interruptTurn).toHaveBeenCalledWith({
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    expect(mocks.stopComputerUse).toHaveBeenCalledTimes(1);
+    expect(mocks.stopComputerUse).toHaveBeenCalledWith({
       environmentId: "env-goat2",
-      input: { threadId: "t-1" },
+      input: { reason: "Browser control stop requested from mobile live view" },
     });
     expect(mocks.liveView.cancelAndReleaseControl).toHaveBeenCalledTimes(1);
     expect(
       container.querySelector('[data-testid="goat2-live-view-stopped-status"]')?.textContent,
-    ).toContain("Stopped");
+    ).toBe("Browser control stopped. The conversation keeps going. Resume on desktop.");
+    // The page stays visible: only the agent's control stopped, not the browser or the thread.
+    expect(container.querySelector('[data-testid="goat2-live-view-image"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
     expect(container.querySelector('[data-testid="goat2-live-view-error"]')?.textContent).toContain(
       "Release timed out",
     );
 
-    // If stop itself fails, never falsely report Stopped.
-    mocks.interruptTurn.mockResolvedValueOnce(
+    // If the host refuses the stop, never falsely report the browser as stopped.
+    mocks.stopComputerUse.mockResolvedValueOnce(
       AsyncResult.failure(Cause.fail(new Error("Host unreachable"))),
     );
     const c2 = document.createElement("div");
@@ -741,20 +756,291 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       stopBtn2?.click();
       await Promise.resolve();
     });
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
     expect(c2.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+    expect(c2.querySelector('[data-testid="goat2-live-view-stop"]')).not.toBeNull();
     expect(c2.querySelector('[data-testid="goat2-live-view-error"]')?.textContent).toContain(
       "Host unreachable",
     );
 
+    // A failure without a message falls back to browser wording, not thread wording.
+    mocks.stopComputerUse.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("refused")));
+    const c3 = document.createElement("div");
+    const r3 = createRoot(c3);
+    act(() => r3.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      (c3.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null)?.click();
+      await Promise.resolve();
+    });
+    expect(c3.querySelector('[data-testid="goat2-live-view-error"]')?.textContent).toBe(
+      "Could not stop browser control.",
+    );
+    expect(c3.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+
     act(() => {
       root.unmount();
       r2.unmount();
+      r3.unmount();
     });
+  });
+
+  it("stops browser control of another machine's thread on that machine and keeps the stopped state until the person takes over", async () => {
+    const remoteTid = "goat2-remote:peer-studio:t-99";
+    // The owners stream is relayed by the paired machine and carries ITS label, never the peer's.
+    mocks.owners = {
+      ready: true,
+      epoch: "e",
+      machine: "Home Mac",
+      tabs: {
+        "tab-1": {
+          type: "browser_tab_owner",
+          threadId: remoteTid,
+          tabId: "tab-1",
+          owner: "agent",
+          sequence: 1,
+          generation: 1,
+        },
+      },
+      cursors: {},
+    };
+    mocks.threadShell = { source: { remoteMachine: { nodeId: "peer-studio", name: "Mac Studio" } } };
+    const route = {
+      key: "r-stop-browser-remote",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: remoteTid, tabId: "tab-1", surface: "browser" as const },
+    } as never;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+
+    await act(async () => {
+      (container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null)?.click();
+      await Promise.resolve();
+    });
+
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    expect(mocks.stopComputerUse).toHaveBeenCalledWith({
+      environmentId: "env-goat2",
+      input: {
+        reason: "Browser control stop requested from mobile live view",
+        machine: { nodeId: "peer-studio", name: "Mac Studio" },
+        threadId: remoteTid,
+      },
+    });
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-stopped-status"]')?.textContent,
+    ).toBe("Browser control stopped. The conversation keeps going. Resume on desktop.");
+
+    // Browser frames keep flowing after a stop, so a fresh frame is no sign of a resume.
+    mocks.liveView = {
+      ...mocks.liveView,
+      frame: { ...(mocks.liveView.frame as Record<string, unknown>), seq: 9, capturedAt: Date.now() + 60_000 },
+    };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+
+    // A takeover the host refuses leaves the stop in place: the note stays.
+    const take = container.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement | null;
+    expect(take?.disabled).toBe(false);
+    mocks.liveView.takeControl.mockResolvedValueOnce({ ok: false, errorMessage: "Tab is busy" });
+    await act(async () => {
+      take?.click();
+      await Promise.resolve();
+    });
+    expect(mocks.liveView.takeControl).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).not.toBeNull();
+
+    // The person may still drive the page; holding it clears the local stopped note.
+    await act(async () => {
+      (container.querySelector('[data-testid="goat2-live-view-take-control"]') as HTMLButtonElement | null)?.click();
+      await Promise.resolve();
+    });
+    expect(mocks.liveView.takeControl).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-stop-notice"]')?.textContent,
+    ).toBe(
+      "Stop pauses all agent control of browsers, screens and devices on Mac Studio right away. The conversation keeps going. Resume on desktop.",
+    );
+
+    act(() => root.unmount());
+
+    // Without a thread card naming the peer, Stop names the peer by its node id, still never the paired machine.
+    mocks.threadShell = null;
+    mocks.stopComputerUse.mockClear();
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(c2.querySelector('[data-testid="goat2-live-view-stop-notice"]')?.textContent).toContain("on peer-studio right away");
+    await act(async () => {
+      (c2.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null)?.click();
+      await Promise.resolve();
+    });
+    expect(mocks.stopComputerUse).toHaveBeenCalledWith({
+      environmentId: "env-goat2",
+      input: {
+        reason: "Browser control stop requested from mobile live view",
+        machine: { nodeId: "peer-studio", name: "peer-studio" },
+        threadId: remoteTid,
+      },
+    });
+    expect(c2.textContent).not.toContain("Home Mac");
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    act(() => r2.unmount());
+  });
+
+  it("clears a local browser stop on a newer host state that is no longer stopped, never on the pre-stop state", async () => {
+    const route = {
+      key: "r-browser-missed-resume",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+    const preStop = { emergencyStopped: false };
+    mocks.hostComputerUseState = preStop;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      (container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null)?.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).not.toBeNull();
+
+    // The state shown when Stop acked predates the stop: it is no sign of a resume.
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+
+    // The stopped broadcast was missed (backgrounded, or resumed on desktop before it arrived):
+    // a newer state that is not stopped means the host resumed, so Stop comes back.
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).not.toBeNull();
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    act(() => root.unmount());
+  });
+
+  it("settles a local stop against the host state known when Stop was pressed, whatever lands while it is pending", async () => {
+    const route = {
+      key: "r-browser-pending-stop",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+    const preStop = { emergencyStopped: false };
+    const deferredAck = () => {
+      let ack: (value: AsyncResult.AsyncResult<unknown, unknown>) => void = () => {};
+      mocks.stopComputerUse.mockImplementationOnce(
+        () => new Promise<AsyncResult.AsyncResult<unknown, unknown>>((resolve) => { ack = resolve; }),
+      );
+      return () => ack(AsyncResult.success({ stopped: true }));
+    };
+    const stoppedStatus = (c: HTMLElement) => c.querySelector('[data-testid="goat2-live-view-stopped-status"]');
+    const stopButton = (c: HTMLElement) => c.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+
+    // The host stops and is resumed on desktop before the stop's reply arrives: Stop comes back.
+    mocks.hostComputerUseState = preStop;
+    let resolveAck = deferredAck();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      stopButton(container)?.click();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      resolveAck();
+      await Promise.resolve();
+    });
+    expect(stoppedStatus(container)).toBeNull();
+    expect(stopButton(container)).not.toBeNull();
+    act(() => root.unmount());
+
+    // Backgrounded while pending: the paused stream drops to null, then replays the cached pre-stop
+    // state on return. That replay is no resume, so the stop holds until the host really resumes.
+    mocks.hostComputerUseState = preStop;
+    resolveAck = deferredAck();
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      stopButton(c2)?.click();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = null;
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    await act(async () => {
+      resolveAck();
+      await Promise.resolve();
+    });
+    mocks.hostComputerUseState = preStop;
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).not.toBeNull();
+    expect(stopButton(c2)).toBeNull();
+    mocks.hostComputerUseState = { emergencyStopped: true };
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).not.toBeNull();
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(stoppedStatus(c2)).toBeNull();
+    expect(stopButton(c2)).not.toBeNull();
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    act(() => r2.unmount());
+  });
+
+  it("follows this host's emergency stop state for a local browser and hides Stop on a host without computer_use_stop", () => {
+    const route = {
+      key: "r-browser-host-state",
+      name: "ThreadBrowserPreview",
+      params: { environmentId: "env-goat2", threadId: "t-1", tabId: "tab-1", surface: "browser" as const },
+    } as never;
+    mocks.hostComputerUseState = { emergencyStopped: true, reason: "Stopped on desktop" };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-stopped-status"]')?.textContent,
+    ).toBe("Browser control stopped. The conversation keeps going. Resume on desktop.");
+    expect(container.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+    expect(container.querySelector('[data-testid="goat2-live-view-image"]')).not.toBeNull();
+
+    mocks.hostComputerUseState = { emergencyStopped: false };
+    act(() => root.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(container.querySelector('[data-testid="goat2-live-view-stopped-status"]')).toBeNull();
+    const resumedStop = container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    expect(resumedStop?.getAttribute("aria-label")).toBe("Stop browser control");
+    expect(resumedStop?.textContent).toContain("Stop browser control");
+    expect(
+      container.querySelector('[data-testid="goat2-live-view-stop-notice"]')?.textContent,
+    ).toBe(
+      "Stop pauses all agent control of browsers, screens and devices on this machine right away. The conversation keeps going. Resume on desktop.",
+    );
+    act(() => root.unmount());
+
+    // An older host without computer_use_stop gets no Stop at all: never a thread interrupt in its place.
+    mocks.hostComputerUseState = null;
+    mocks.phoneCaps = {
+      loaded: true,
+      capabilities: ["preview_frames", "browser_preview_frames", "live_view_control"],
+    };
+    const c2 = document.createElement("div");
+    const r2 = createRoot(c2);
+    act(() => r2.render(<BrowserPreviewRouteScreen route={route} />));
+    expect(c2.querySelector('[data-testid="goat2-live-view-stop"]')).toBeNull();
+    expect(c2.querySelector('[data-testid="goat2-live-view-stop-notice"]')).toBeNull();
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
+    act(() => r2.unmount());
   });
 
   it("keeps desktop machine-wide stop disclosure visible alongside anotherViewer, forwards remote target, and recovers when desktop resumes", async () => {
     const remoteTid = "goat2-remote:peer-studio:t-99";
-    mocks.owners = { ready: true, epoch: "e", machine: "Mac Studio", tabs: {}, cursors: {} };
+    mocks.owners = { ready: true, epoch: "e", machine: "Home Mac", tabs: {}, cursors: {} };
+    mocks.threadShell = { source: { remoteMachine: { nodeId: "peer-studio", name: "Mac Studio" } } };
     mocks.liveView = {
       ...mocks.liveView,
       control: {
@@ -780,15 +1066,20 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       container.querySelector('[data-testid="goat2-live-view-status-notice"]')?.textContent,
     ).toContain("Another viewer is in control.");
     expect(
-      container.querySelector('[data-testid="goat2-live-view-desktop-stop-notice"]')?.textContent,
-    ).toContain("Stop pauses desktop control on Mac Studio immediately. Resume on desktop.");
+      container.querySelector('[data-testid="goat2-live-view-stop-notice"]')?.textContent,
+    ).toBe(
+      "Stop pauses all agent control of browsers, screens and devices on Mac Studio right away. The conversation keeps going. Resume on desktop.",
+    );
 
     const stopBtn = container.querySelector('[data-testid="goat2-live-view-stop"]') as HTMLButtonElement | null;
+    expect(stopBtn?.getAttribute("aria-label")).toBe("Stop screen control");
+    expect(stopBtn?.textContent).toContain("Stop screen control");
     await act(async () => {
       stopBtn?.click();
       await Promise.resolve();
     });
 
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
     expect(mocks.stopComputerUse).toHaveBeenCalledWith({
       environmentId: "env-goat2",
       input: {
@@ -823,6 +1114,11 @@ describe("BrowserPreviewRouteScreen GOAT 2 live view (X-P0-2 / P3-18)", () => {
       localStopBtn?.click();
       await Promise.resolve();
     });
+    expect(mocks.stopComputerUse).toHaveBeenLastCalledWith({
+      environmentId: "env-goat2",
+      input: { reason: "Emergency stop requested from mobile live view" },
+    });
+    expect(mocks.interruptTurn).not.toHaveBeenCalled();
     expect(cLocal.querySelector('[data-testid="goat2-live-view-unavailable"]')?.textContent).toContain(
       "Computer use stopped",
     );

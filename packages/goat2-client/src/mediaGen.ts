@@ -1,6 +1,7 @@
 import type {
   CompactMediaGenRef,
   MediaCapabilitiesResponse,
+  MediaCliAuthState,
   MediaEditImageArgs,
   MediaGenerateImageArgs,
   MediaGenerateVideoArgs,
@@ -24,6 +25,7 @@ import type {
 
 export type {
   CompactMediaGenRef,
+  MediaCliAuthState,
   MediaInputUploadResult,
   MediaLibraryItem,
   MediaLibraryOrigin,
@@ -47,6 +49,26 @@ export type {
 };
 
 export type MediaGenCardStatus = "running" | "completed" | "failed" | "interrupted";
+
+/** What a subscription CLI provider row shows: not installed, not signed in, or signed in. */
+export type MediaCliAuthView = "not_installed" | "not_signed_in" | "signed_in";
+
+/**
+ * The install and sign-in state of a subscription CLI (`byos_cli`) provider: the host's `cliAuth`,
+ * or `detected` alone from a host older than that field (or a state this client does not know).
+ */
+export function mediaProviderCliAuth(provider: Pick<MediaProviderStatus, "cliAuth" | "detected">): MediaCliAuthView {
+  switch (provider.cliAuth) {
+    case "not_installed":
+      return "not_installed";
+    case "not_signed_in":
+      return "not_signed_in";
+    case "signed_in":
+      return "signed_in";
+    default:
+      return provider.detected ? "signed_in" : "not_signed_in";
+  }
+}
 
 export interface MediaGenCardData {
   readonly jobId?: string | undefined;

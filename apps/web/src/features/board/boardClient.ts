@@ -21,7 +21,7 @@ export function useMemberCard(client: BoardHostClient, threadKey: string): Threa
       const direct = cards[threadKey];
       if (direct) return direct;
       for (const card of Object.values(cards)) {
-        if (card.id === threadKey) return card;
+        if (!card.machine && card.id === threadKey) return card;
       }
       return undefined;
     },

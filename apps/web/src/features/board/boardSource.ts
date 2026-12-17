@@ -1,6 +1,7 @@
 // Thread board source (Cycle 06): the narrow slice of HostClient the board UI uses (board_ws/1), so the store and its tests
 // run against a plain object. Answers are command_result frames; these helpers unwrap value.boardAction by its tag.
 import type {
+  MachineRef,
   BoardErrorBody,
   BoardEpoch,
   BoardSubscription,
@@ -11,11 +12,33 @@ import type {
 import type { CommandResult } from "@goat2/client";
 
 export interface BoardSource {
-  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
-  readonly boardAction: (action: BoardWsAction) => Promise<CommandResult>;
+  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }, machine?: MachineRef) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
+  readonly boardAction: (action: BoardWsAction, machine?: MachineRef) => Promise<CommandResult>;
+  readonly watchHostStatus?: ((cb: (status: { readonly boardWs?: boolean; readonly remoteBoard?: boolean } | null) => void) => () => void) | undefined;
   /** Connection changes (open, closed, reconnecting). */
   readonly subscribeConnection?: ((cb: () => void) => () => void) | undefined;
   readonly getSnapshot?: (() => { readonly connection?: string | undefined }) | undefined;
+}
+
+/** Bind every watch, read and mutation to the same owning machine, including retries. */
+export function boardSourceFor(source: BoardSource, machine?: MachineRef | null): BoardSource {
+  if (!machine) return source;
+  // A reconnect opens the socket before the new host advertises forwarding. A board can still be
+  // retained by the previous screen's release grace, so resume it only after that status arrives.
+  let forwarding = true;
+  const watch = source.watchHostStatus?.bind(source);
+  return {
+    subscribeBoard: (id, receive, cursor) => source.subscribeBoard(id, receive, cursor, machine),
+    boardAction: action => source.boardAction(action, machine),
+    subscribeConnection: watch ? notify => {
+      const stop = watch(status => {
+        forwarding = status?.boardWs === true && status.remoteBoard === true;
+        notify();
+      });
+      return () => { stop(); forwarding = true; };
+    } : source.subscribeConnection?.bind(source),
+    getSnapshot: () => forwarding ? source.getSnapshot?.() ?? {} : { connection: "closed" },
+  };
 }
 
 /** Whether a client can serve board calls at all (an older client or a test double may not). */

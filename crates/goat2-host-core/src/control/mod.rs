@@ -39,7 +39,7 @@ pub trait ControlRuntimePort: Send + Sync + 'static {
         request: MachineDecommissionTargetRequest,
     ) -> SurfaceResult;
 
-    fn handle_peer_forget(&self, host: &Host, device_id: &str) -> SurfaceResult;
+    async fn handle_peer_forget(&self, host: &Host, device_id: &str) -> SurfaceResult;
 }
 
 impl HostOptions {
@@ -62,8 +62,7 @@ pub mod machine {
 
     pub use goat2_host_ports::control::machine::{DrainRegistryError, MachineDrainRegistry};
 
-    use super::NO_CONTROL_RUNTIME;
-    use crate::api::{ErrorCode, SurfaceResult};
+    use crate::api::SurfaceResult;
     use crate::core::Host;
 
     /// Per-data-dir host drain registries so concurrent test hosts stay isolated and production
@@ -118,54 +117,18 @@ pub mod machine {
     ) -> SurfaceResult {
         match &host.inner.opts.control_runtime {
             Some(rt) => rt.apply_peer_drain_action(host, action, if_fence),
-            None => SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "unavailable",
-                NO_CONTROL_RUNTIME,
-                false,
-            ),
+            None => super::runtime_unavailable(),
         }
     }
 }
 
-pub mod decommission {
-    use goat2_host_peer::rpc::{MachineDecommissionStep, MachineDecommissionTargetRequest};
-
-    use super::NO_CONTROL_RUNTIME;
-    use crate::api::{ErrorCode, SurfaceResult};
-    use crate::core::Host;
-
-    pub(crate) async fn handle_peer_decommission(
-        host: &Host,
-        step: MachineDecommissionStep,
-        confirm_device_id: &str,
-        request: MachineDecommissionTargetRequest,
-    ) -> SurfaceResult {
-        match &host.inner.opts.control_runtime {
-            Some(rt) => {
-                rt.handle_peer_decommission(host, step, confirm_device_id, request)
-                    .await
-            }
-            None => SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "unavailable",
-                NO_CONTROL_RUNTIME,
-                false,
-            ),
-        }
-    }
-
-    pub(crate) fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
-        match &host.inner.opts.control_runtime {
-            Some(rt) => rt.handle_peer_forget(host, device_id),
-            None => SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "unavailable",
-                NO_CONTROL_RUNTIME,
-                false,
-            ),
-        }
-    }
+pub(crate) fn runtime_unavailable() -> SurfaceResult {
+    SurfaceResult::err(
+        crate::api::ErrorCode::Unavailable,
+        "unavailable",
+        NO_CONTROL_RUNTIME,
+        false,
+    )
 }
 
 fn host_secret_values(host: &Host) -> Vec<String> {

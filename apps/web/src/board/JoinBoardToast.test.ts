@@ -10,6 +10,20 @@ function source(hasBoard: boolean, boardWs = true) {
 }
 describe("offerJoinBoard", () => {
   beforeEach(() => add.mockReset());
+  it("checks the remote capability before offering a join and sends both actions to the parent machine", async () => {
+    const f = source(true);
+    const machine = { nodeId: "peer", name: "Studio" };
+    const offer = { parentThreadId: "parent", parentTitle: "Parent", threadId: "child", machine };
+    expect(await offerJoinBoard({ ...offer, source: f.client })).toBe(false);
+    expect(f.boardAction).not.toHaveBeenCalled();
+    expect(await offerJoinBoard({ ...offer, source: { ...f.client, watchHostStatus: cb => {
+      cb({ boardWs: true, remoteBoard: true });
+      return () => {};
+    } } })).toBe(true);
+    expect(f.boardAction).toHaveBeenCalledWith({ action: "summary", boardId: "brd_parent" }, machine);
+    add.mock.calls[0]![0].actionProps.onClick();
+    expect(f.boardAction).toHaveBeenLastCalledWith({ action: "join_thread", boardId: "brd_parent", threadId: "child" }, machine);
+  });
   it("asks nothing when the host does not serve boards", async () => {
     const f = source(true, false);
     expect(await offerJoinBoard({ source: f.client, parentThreadId: "parent", parentTitle: "Parent", threadId: "child" })).toBe(false);
