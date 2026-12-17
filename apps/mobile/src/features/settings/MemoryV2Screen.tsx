@@ -1270,7 +1270,7 @@ function MemoryV2ConnectedScreen({
                 </View>
               ) : null}
               {actions?.onToggleMemory ? <SettingsSwitchRow
-                icon="brain"
+                icon="book"
                 label={gt("Use GOAT memory in conversations")}
                 value={memoryEnabled}
                 disabled={settingsBusy}
@@ -1278,7 +1278,7 @@ function MemoryV2ConnectedScreen({
                   () => actions.onToggleMemory?.(next),
                   () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
                 )}
-              /> : <ReadOnlySettingRow icon="brain" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
+              /> : <ReadOnlySettingRow icon="book" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
               <View className="gap-2 px-4 py-3">
                 <Text textRole="footnote" className="text-foreground-muted">{gt("Keep daily notes")}</Text>
                 {actions?.onChangeRetention ? <SegmentedControl

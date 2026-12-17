@@ -276,9 +276,15 @@ vi.mock("../library/HostMemoryBrowser", () => ({
     machineLabel: string;
     connected: boolean;
     searchQuery: string;
+    footer?: ReactNode;
   }) => {
     mocks.hostMemoryMounts.push(props);
-    return <div data-testid="host-memory-browser">{String(props.environmentId)}</div>;
+    return (
+      <>
+        <div data-testid="host-memory-browser">{String(props.environmentId)}</div>
+        {props.footer}
+      </>
+    );
   },
 }));
 vi.mock("../artifacts/ArtifactsBrowser", () => ({

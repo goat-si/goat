@@ -22,6 +22,23 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsDisclosure: (props: {
+    label?: string;
+    description?: string;
+    expanded: boolean;
+    onToggle: () => void;
+    children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" aria-expanded={props.expanded} onClick={props.onToggle}>
+        {props.label}
+        {props.description ? ` ${props.description}` : ""}
+      </button>
+      {props.expanded ? props.children : null}
+    </div>
+  ),
+}));
 vi.mock("./components/SettingsActionRow", () => ({
   SettingsActionRow: (props: {
     label: string;
@@ -161,6 +178,14 @@ describe("ProjectActionsSettings", () => {
     );
     expect(container.textContent).toContain("Lint");
     expect(container.textContent).toContain("Inherited from environment defaults");
+    // Raw command stays collapsed until the user expands the script disclosure row.
+    expect(container.textContent).not.toContain("vp lint");
+    const lintDisclosure = Array.from(container.querySelectorAll("button")).find((el) =>
+      el.textContent?.includes("Lint"),
+    );
+    expect(lintDisclosure?.getAttribute("aria-expanded")).toBe("false");
+    act(() => lintDisclosure?.click());
+    expect(container.textContent).toContain("vp lint");
 
     await act(async () => button("Turn off actions for this project").click());
     expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
@@ -186,6 +211,7 @@ describe("ProjectActionsSettings", () => {
       ],
     );
     expect(container.textContent).toContain("Actions are turned off for this project.");
+    expect(container.textContent).not.toContain("Lint");
     expect(container.textContent).not.toContain("vp lint");
 
     await act(async () => button("Use inherited actions").click());

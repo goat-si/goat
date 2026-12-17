@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AppBarProps } from "../../../components/ui/AppBar.types";
 import { AppBar } from "../../../components/ui/AppBar";
 import { ScreenContent as SettingsScreenContent } from "../../../components/ui/ScreenContent";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { useAdaptiveWorkspaceLayout } from "../../layout/adaptive-workspace-context";
 import { useWorkspaceTabs } from "../../workspace/WorkspaceTabsContext";
 import { useWorkspaceSurface } from "../../workspace/useWorkspaceSurface";
@@ -24,8 +25,13 @@ export function SettingsScreen(
     readonly children: ReactNode;
     readonly formSheet?: boolean;
     readonly workspaceRoot?: boolean;
+    /** Opt-in when this screen hosts internal sub-views that temporarily override the single native header back action. */
+    readonly subViewHost?: boolean;
+    readonly onBack?: () => void;
+    readonly backAccessibilityLabel?: string;
   },
 ) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const route = useRoute();
   const workspace = useWorkspaceTabs();
@@ -45,6 +51,33 @@ export function SettingsScreen(
   // Settings' grouped cards only lift off the screen surface, so the folded Duo doesn't take
   // the workspace's drawer surface here.
   const surfaceClassName = cover ? "bg-screen" : workspaceRoot ? surface.className : "bg-sheet";
+  const customBack = !workspaceRoot ? props.onBack : undefined;
+  const iosCustomBackOptions =
+    Platform.OS === "ios" && (customBack || props.subViewHost)
+      ? customBack
+        ? {
+            headerBackVisible: false,
+            gestureEnabled: false,
+            unstable_headerLeftItems: () => [
+              {
+                type: "button" as const,
+                label: "",
+                accessibilityLabel: props.backAccessibilityLabel ?? gt("Back"),
+                icon: { type: "sfSymbol" as const, name: "chevron.backward" as const },
+                glassEffect: false,
+                hidesSharedBackground: false,
+                sharesBackground: true,
+                variant: "plain" as const,
+                onPress: customBack,
+              },
+            ],
+          }
+        : {
+            headerBackVisible: true,
+            gestureEnabled: true,
+            unstable_headerLeftItems: undefined,
+          }
+      : undefined;
 
   return (
     <View collapsable={false} className={`flex-1 ${surfaceClassName}`}>
@@ -54,8 +87,14 @@ export function SettingsScreen(
         search={props.search}
         trailing={Platform.OS === "android" ? props.trailing : undefined}
         sidebar={false}
-        onBack={workspaceRoot ? undefined : () => navigation.goBack()}
+        onBack={workspaceRoot ? undefined : (customBack ?? (() => navigation.goBack()))}
         hideBottomBorder={!props.formSheet}
+        options={iosCustomBackOptions}
+        optionsVersion={
+          Platform.OS === "ios"
+            ? [Boolean(customBack), props.backAccessibilityLabel ?? ""]
+            : undefined
+        }
       />
       <ScreenScrollViewBottomInset
         value={

@@ -105,6 +105,30 @@ vi.mock("./components/DatabaseStorageNotice", () => ({ DatabaseStorageNotice: ()
 // Read-only and tested on its own (remoteLiveAccess/RemoteLiveAccessSection.test.tsx).
 vi.mock("./remoteLiveAccess/RemoteLiveAccessSection", () => ({ RemoteLiveAccessSection: () => null }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsDisclosure: ({
+    label,
+    description,
+    detail,
+    expanded,
+    onToggle,
+    children,
+  }: {
+    label?: string;
+    description?: string;
+    detail?: string;
+    expanded: boolean;
+    onToggle: () => void;
+    children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" aria-expanded={expanded} onClick={onToggle}>
+        {[label, detail, description].filter(Boolean).join(" · ")}
+      </button>
+      {expanded ? children : null}
+    </div>
+  ),
+}));
 vi.mock("./components/SettingsChoiceRow", () => ({
   SettingsChoiceRow: ({
     label,
@@ -439,4 +463,39 @@ it("says the reason a failure gives as plain text when removing an allowed app (
     "Could not remove the app",
     "Local: Local is busy.",
   );
+});
+
+it("collapses built-in skill choices behind a 1-line disclosure in project scope and renders compact switches in environment scope", () => {
+  mocks.targets = mocks.targets.map((target) => ({
+    ...target,
+    serverConfig: {
+      ...target.serverConfig,
+      environment: {
+        ...target.serverConfig.environment,
+        capabilities: {
+          ...target.serverConfig.environment.capabilities,
+          builtInSkills: ["goat-discipline", "goat-docs"],
+        },
+      },
+    },
+  }));
+  act(() => render(<SettingsEnvironmentAgentBehaviorRouteScreen />));
+  const disciplineSwitch = buttonStartingWith("Development discipline skill");
+  expect(disciplineSwitch.getAttribute("role")).toBe("switch");
+  expect(disciplineSwitch.getAttribute("aria-description")).toBe(
+    "$goat-discipline · Code-change guidance",
+  );
+
+  mocks.projectSelected = true;
+  act(() => render(<SettingsEnvironmentAgentBehaviorRouteScreen />));
+  const disclosure = buttonStartingWith("Development discipline skill");
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  expect(disclosure.textContent).toContain("Inherit");
+  expect(container.textContent).not.toContain("Follow the environment.");
+
+  act(() => disclosure.click());
+  expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+  expect(buttonStartingWith("Inherit")).toBeTruthy();
+  expect(buttonStartingWith("On")).toBeTruthy();
+  expect(buttonStartingWith("Off")).toBeTruthy();
 });

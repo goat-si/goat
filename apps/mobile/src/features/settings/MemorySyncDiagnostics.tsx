@@ -110,14 +110,14 @@ export function MemorySyncDiagnostics({
       )}
       {capable && allowed ? (
         <SettingsActionRow
-          icon="brain"
+          icon="arrow.clockwise"
           label={gt("Refresh sync diagnostics")}
           onPress={() => void load()}
         />
       ) : null}
       {diagnostics && allowed ? (
         <SettingsDisclosure
-          icon="brain"
+          icon="info.circle"
           collapsedLabel={gt("Show sync details")}
           expandedLabel={gt("Hide sync details")}
           expanded={details}
@@ -128,7 +128,7 @@ export function MemorySyncDiagnostics({
       ) : null}
       {view.canReconcileInSettings && canWrite && status.memorySpaceId && diagnostics ? (
         <SettingsActionRow
-          icon="brain"
+          icon="arrow.triangle.branch"
           label={gt("Reconcile")}
           disabled={busy}
           onPress={() => {

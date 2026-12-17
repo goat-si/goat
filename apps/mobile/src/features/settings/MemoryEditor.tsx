@@ -1,5 +1,6 @@
 import { useSafeGT } from "../../i18n/safeGT";
 import { RegistryContext, useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import {
   type EnvironmentId,
   MemoryId,
@@ -15,12 +16,17 @@ import {
   memorySaveStatus,
   type MemorySaveStatus,
 } from "@goat2/client-runtime/state/memory";
-import { useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { View } from "react-native";
 import * as Crypto from "expo-crypto";
+import * as Dialog from "../../components/ui/Dialog";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { SheetHeader } from "../../components/ui/SheetHeader";
+import { useHardwareBack } from "../../lib/backHandler";
 import { memoryEnvironment as memory } from "../../state/memory";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Action, Copy, Field, operationId } from "./memoryScreenParts";
+import { useMemorySubHeader } from "./memorySubHeaderContext";
 import {
   memoryDraftId,
   type MemoryEditStart,
@@ -61,6 +67,7 @@ export function MemoryEditor({
   readonly onClose: () => void;
 }) {
   const gt = useSafeGT();
+  const navigation = useNavigation();
   const registry = useContext(RegistryContext);
   const [id] = useState(() => start?.memoryId ?? MemoryId.make(Crypto.randomUUID()));
   const draftAtom = useMemo(
@@ -83,6 +90,7 @@ export function MemoryEditor({
   const retry = status === "uncertain";
   const intent = useRef<MemoryOperationId | null>(null);
   const busy = useRef(false);
+  const savedRef = useRef(false);
   const mounted = useRef(true);
   const seed = useEffectEvent(() =>
     start && seedText !== undefined
@@ -142,11 +150,65 @@ export function MemoryEditor({
     if (settled !== "uncertain") intent.current = null;
     setStatus(settled);
     onSaveSettled?.(settled);
-    if (settled === "accepted" || settled === "pending") onClose();
+    if (settled === "accepted" || settled === "pending") {
+      savedRef.current = true;
+      onClose();
+    }
   }
-  return (
+  const editorTitle = start ? gt("Edit memory") : gt("New memory");
+  const hasUnsavedChanges = start ? edited : Boolean(text?.trim());
+  const confirmDiscard = useCallback(
+    (onDiscard: () => void) => {
+      Dialog.alert(gt("Discard changes?"), gt("Your unsaved changes will be lost."), [
+        { text: gt("Keep editing"), style: "cancel" },
+        { text: gt("Discard changes"), style: "destructive", onPress: onDiscard },
+      ]);
+    },
+    [gt],
+  );
+  const guardedClose = useCallback(() => {
+    if (savedRef.current) {
+      onClose();
+      return;
+    }
+    if (pending || busy.current) {
+      Dialog.alert(
+        gt("Saving memory"),
+        gt("Wait for the save request to finish before closing."),
+      );
+      return;
+    }
+    if (hasUnsavedChanges) {
+      confirmDiscard(onClose);
+      return;
+    }
+    onClose();
+  }, [confirmDiscard, gt, hasUnsavedChanges, onClose, pending]);
+  usePreventRemove(pending || hasUnsavedChanges, ({ data }) => {
+    if (savedRef.current) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    if (pending || busy.current) {
+      Dialog.alert(
+        gt("Saving memory"),
+        gt("Wait for the save request to finish before closing."),
+      );
+      return;
+    }
+    confirmDiscard(() => navigation.dispatch(data.action));
+  });
+  const hasNativeHeader = useMemorySubHeader({
+    title: editorTitle,
+    backLabel: gt("Close editor"),
+    onBack: guardedClose,
+  });
+  useHardwareBack(true, () => {
+    guardedClose();
+    return true;
+  });
+  const scrollBody = (
     <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
-      <Action label={gt("Close editor")} onPress={onClose} />
       <Copy>
         {gt("Save to: {scope}", { scope: scopeLabel ?? memoryScopeLabel(start?.scope ?? scope) })}
       </Copy>
@@ -177,6 +239,20 @@ export function MemoryEditor({
       )}
       {error ? <Copy>{error}</Copy> : null}
     </ScreenScrollView>
+  );
+  if (hasNativeHeader) return scrollBody;
+  return (
+    <View className="flex-1 bg-sheet">
+      <SheetHeader
+        presentation="inline"
+        title={editorTitle}
+        onClose={guardedClose}
+        accessibilityLabel={gt("Close editor")}
+        dismissDisabled={pending}
+        showBottomBorder
+      />
+      {scrollBody}
+    </View>
   );
 }
 

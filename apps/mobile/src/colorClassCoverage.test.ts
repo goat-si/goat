@@ -119,13 +119,8 @@ const SMALL_FONT_ALLOWLIST = new Set<string>([
   "src/features/workspace/ThreadsTabDemoView.tsx",
 ]);
 
-const SPARKLES_ALLOWLIST = new Set<string>([
-  // Legacy untouched files ratcheted pending their dedicated slices
-  "src/features/pull-requests/PullRequestAgentRow.tsx",
-  "src/features/pull-requests/PullRequestControls.tsx",
-  "src/features/settings/SettingsGoatBotRouteScreen.tsx",
-  "src/features/threads/AssistantMarkdownBlocks.tsx",
-]);
+const SPARKLES_ALLOWLIST = new Set<string>([]);
+const BRAIN_ALLOWLIST = new Set<string>([]);
 
 // Uniwind registers each theme as a variant and exposes the theme's --color-* variables as
 // utilities during its Metro build; mirror both so Tailwind resolves classes as the app does.
@@ -325,9 +320,20 @@ describe("mobile colour classes and $dev-design lint gate", () => {
   it("blocks sparkles icon slop in UI source", () => {
     const violations: Array<string> = [];
     for (const { file, strings } of getParsedSources()) {
-      if (file.startsWith(DISJOINT_LANE_PREFIX) || SPARKLES_ALLOWLIST.has(file)) continue;
+      if (SPARKLES_ALLOWLIST.has(file)) continue;
       if (strings.some(({ text }) => text === "sparkles")) {
         violations.push(`${file}: sparkles`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("blocks anatomical brain icon slop in UI source", () => {
+    const violations: Array<string> = [];
+    for (const { file, strings } of getParsedSources()) {
+      if (BRAIN_ALLOWLIST.has(file)) continue;
+      if (strings.some(({ text }) => text === "brain")) {
+        violations.push(`${file}: brain`);
       }
     }
     expect(violations).toEqual([]);

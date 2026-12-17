@@ -666,12 +666,20 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ArtifactViewer: createNativeStackScreen({
       screen: Deferred.ArtifactViewerScreen,
-      options: { headerShown: false },
+      options: {
+        ...SOLID_HEADER_OPTIONS,
+        headerShown: Platform.OS !== "android",
+        title: "Artifact",
+      },
     }),
     MediaStudio: createNativeStackScreen({
       screen: Deferred.MobileMediaStudioScreen,
       linking: "media/:environmentId",
-      options: { headerShown: false },
+      options: {
+        ...SOLID_HEADER_OPTIONS,
+        headerShown: Platform.OS !== "android",
+        title: "Media",
+      },
     }),
     Notes: createNativeStackScreen({
       screen: Deferred.NotesRouteScreen,

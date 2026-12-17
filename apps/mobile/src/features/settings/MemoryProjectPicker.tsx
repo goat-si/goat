@@ -32,7 +32,7 @@ export function MemoryProjectPicker({
   if (!open)
     return (
       <SettingsActionRow
-        icon="brain"
+        icon="folder"
         label={label}
         disabled={disabled}
         onPress={() => {
@@ -75,7 +75,7 @@ export function MemoryProjectPicker({
       {matches.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE).map((project) => (
         <SettingsActionRow
           key={project.id}
-          icon="brain"
+          icon="folder"
           label={`${candidateLabel}${project.title}`}
           disabled={disabled}
           onPress={() => {
@@ -85,19 +85,19 @@ export function MemoryProjectPicker({
         />
       ))}
       <SettingsActionRow
-        icon="brain"
+        icon="chevron.left"
         label={gt("Previous projects")}
         disabled={currentPage === 0}
         onPress={() => setPage(currentPage - 1)}
       />
       <SettingsActionRow
-        icon="brain"
+        icon="chevron.right"
         label={gt("Next projects")}
         disabled={(currentPage + 1) * PAGE_SIZE >= matches.length}
         onPress={() => setPage(currentPage + 1)}
       />
       <SettingsActionRow
-        icon="brain"
+        icon="xmark"
         label={gt("Close project chooser")}
         onPress={() => setOpen(false)}
       />

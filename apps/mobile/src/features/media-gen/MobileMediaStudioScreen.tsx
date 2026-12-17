@@ -22,6 +22,8 @@ import {
   type MediaLibraryItem,
   type MediaPendingJob,
 } from "@goat2/client";
+import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -108,29 +110,20 @@ export function MobileMediaStudioScreen({ route }: StaticScreenProps<{ environme
   const navigation = useNavigation();
   if (!controller) {
     return (
-      <SafeAreaView className="flex-1 bg-screen">
-        <View className="flex-row items-center gap-2 px-3">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Back")}
-            hitSlop={8}
-            onPress={() => navigation.goBack()}
-            className="items-center justify-center p-3 active:opacity-70"
-          >
-            <SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" />
-          </Pressable>
-          <Text className="font-goat-semibold text-base text-foreground">{gt("Media")}</Text>
-        </View>
-        <View className="flex-1 items-center justify-center gap-3 px-6">
-          <View className="size-12 items-center justify-center rounded-2xl border border-border bg-card-alt">
-            <SymbolView name="photo" size={24} tintColorClassName="accent-icon-muted" />
+      <View className="flex-1 bg-screen">
+        <AppBar title={gt("Media")} sidebar={false} onBack={() => navigation.goBack()} />
+        <SafeAreaView className="flex-1" edges={["bottom", "left", "right"]}>
+          <View className="flex-1 items-center justify-center gap-3 px-6">
+            <View className="size-12 items-center justify-center rounded-2xl border border-border bg-card-alt">
+              <SymbolView name="photo" size={24} tintColorClassName="accent-icon-muted" />
+            </View>
+            <Text className="font-goat-semibold text-base text-foreground">{gt("Connect a host")}</Text>
+            <Text className="text-center text-sm text-foreground-muted">
+              {gt("Connect to a GOAT host to browse your library and generate media.")}
+            </Text>
           </View>
-          <Text className="font-goat-semibold text-base text-foreground">{gt("Connect a host")}</Text>
-          <Text className="text-center text-sm text-foreground-muted">
-            {gt("Connect to a GOAT host to browse your library and generate media.")}
-          </Text>
-        </View>
-      </SafeAreaView>
+        </SafeAreaView>
+      </View>
     );
   }
   return <MobileMediaStudioContent controller={controller} />;
@@ -187,41 +180,21 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
   };
   const isFiltered = state.filter !== "all";
 
+  const headerActions: ReadonlyArray<AppBarAction> | undefined = picking
+    ? [{ accessibilityLabel: gt("Cancel"), icon: "xmark", onPress: () => setPicking(false) }]
+    : hasProviders
+      ? [{ accessibilityLabel: gt("Providers"), icon: "slider.horizontal.3", onPress: () => setProvidersOpen(true) }]
+      : undefined;
+
   return (
-    <SafeAreaView className="bg-screen" style={{ flex: 1 }} edges={["top", "left", "right"]}>
-      <View className="flex-row items-center gap-2 px-3">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt("Back")}
-          hitSlop={8}
-          onPress={() => navigation.goBack()}
-          className="items-center justify-center p-3 active:opacity-70"
-        >
-          <SymbolView name="chevron.left" size={20} tintColorClassName="accent-icon" />
-        </Pressable>
-        <Text className="font-goat-semibold text-base text-foreground">
-          {picking ? gt("Choose image") : gt("Media")}
-        </Text>
-        {picking ? (
-          <Pressable
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => setPicking(false)}
-            className="ml-auto p-3 active:opacity-70"
-          >
-            <Text className="text-sm text-foreground">{gt("Cancel")}</Text>
-          </Pressable>
-        ) : hasProviders ? (
-          <Pressable
-            accessibilityRole="button"
-            hitSlop={6}
-            onPress={() => setProvidersOpen(true)}
-            className="ml-auto rounded-full border border-border bg-card-alt px-3 py-1.5 active:opacity-70"
-          >
-            <Text className="text-xs text-foreground">{gt("Providers")}</Text>
-          </Pressable>
-        ) : null}
-      </View>
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title={picking ? gt("Choose image") : gt("Media")}
+        sidebar={false}
+        onBack={() => navigation.goBack()}
+        actions={headerActions}
+      />
+      <SafeAreaView className="bg-screen" style={{ flex: 1 }} edges={["left", "right"]}>
 
       <View className="flex-row gap-2 px-4 py-2">
         {MEDIA_LIBRARY_FILTERS.map((filter) => {
@@ -246,7 +219,7 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
         })}
       </View>
 
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+      <KeyboardAvoidingView behavior="padding" automaticOffset style={{ flex: 1 }}>
         {/* One gallery entry holds the masonry columns; extraData re-renders it as the library, the clock and picking change. */}
         <LegendList
           recycleItems
@@ -390,7 +363,8 @@ export function MobileMediaStudioContent({ controller }: { readonly controller: 
           }}
         />
       ) : null}
-    </SafeAreaView>
+      </SafeAreaView>
+    </View>
   );
 }
 

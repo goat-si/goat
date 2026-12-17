@@ -24,6 +24,7 @@ import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { SettingsActionRow } from "./components/SettingsActionRow";
+import { SettingsDisclosure } from "./components/SettingsMotion";
 import { SettingsSection } from "./components/SettingsSection";
 import {
   MobileProjectTaskFolderSecretsCard,
@@ -151,6 +152,15 @@ function CheckoutActions(props: {
       ? gt("This connection cannot change environment settings.")
       : null;
   const [saving, setSaving] = useState(false);
+  const [expandedScripts, setExpandedScripts] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleScript = (id: string) => {
+    setExpandedScripts((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
   const savingRef = useRef(false);
   const writeSettings = useSettingsWriter();
   const write = (change: "turn-off" | "inherit") => {
@@ -215,14 +225,22 @@ function CheckoutActions(props: {
           {notice ?? gt("No actions.")}
         </Text>
       ) : (
-        effective.scripts.map((script) => (
-          <View key={script.id} className="gap-1 px-4 pt-4">
-            <Text className="text-base text-foreground">{projectScriptMenuLabel(script)}</Text>
-            <Text className="text-xs text-foreground-muted">{sourceLabel}</Text>
-            <Text className="font-mono text-xs text-foreground-muted" selectable>
-              {script.command}
-            </Text>
-          </View>
+        effective.scripts.map((script, index) => (
+          <SettingsDisclosure
+            key={script.id}
+            icon="terminal"
+            label={projectScriptMenuLabel(script)}
+            description={sourceLabel}
+            expanded={expandedScripts.has(script.id)}
+            separated={index > 0}
+            onToggle={() => toggleScript(script.id)}
+          >
+            <View className="bg-subtle px-4 py-3">
+              <Text className="font-mono text-xs text-foreground-muted" selectable>
+                {script.command}
+              </Text>
+            </View>
+          </SettingsDisclosure>
         ))
       )}
       <View className="pt-2">
