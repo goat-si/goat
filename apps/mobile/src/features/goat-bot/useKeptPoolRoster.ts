@@ -10,6 +10,7 @@ import { connectionRefusedAtom, getKeptSummaryPersistence, keptReadEpochAtom, st
 import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { isComputerReadable, useComputerReadable, useComputerRefused } from "./useKeptPerComputer";
 import type { MobilePoolRoute } from "./mobilePoolOwner";
+import { rememberPoolHome } from "./poolHomeSummary";
 
 const none = Atom.make<string | null>(null);
 const zero = Atom.make(0);
@@ -47,10 +48,11 @@ export function useKeptPoolRoster(
   const destination = id === null ? undefined : catalog.entries.get(id);
   const allowed = id !== null && sourceId !== null && readable && !sourceRefused && !restart && !sourceRestart &&
     !!source && !!destination && (!pairingAtom || !!pairing) && (!sourcePairingAtom || !!sourcePairing);
-  // Only a complete settled answer is supplied here; cache never grants permission to act.
+  // Only a complete settled answer is supplied here; cache never grants permission to act. The
+  // same answer becomes the Home's display rows for the next drop or cold start.
   // oxlint-disable-next-line goat/react-effect-budget -- Retain a verified owner-qualified display across tab unmounts.
   useEffect(() => {
-    if (!allowed || id === null || sourceId === null || !rows || readAt === undefined || !homeCurrent() ||
+    if (!allowed || !route || id === null || sourceId === null || !rows || readAt === undefined || !homeCurrent() ||
       !isComputerReadable(registry, id, false, route?.owner) || registry.get(connectionRefusedAtom(sourceId)) ||
       registry.get(keptReadEpochAtom(id)) !== epoch || registry.get(keptReadEpochAtom(sourceId)) !== sourceEpoch ||
       (pairingAtom && registry.get(pairingAtom) !== pairing) ||
@@ -62,7 +64,8 @@ export function useKeptPoolRoster(
     if (!map) rosters.set(registry, (map = new Map()));
     map.set(id, { key, rows, expires: readAt + KEPT_SUMMARY_TTL, epoch, sourceEpoch, account,
       pairing, sourcePairing, source, destination, homeCurrent });
-  }, [allowed, id, sourceId, route?.owner, rows, readAt, homeCurrent, registry, key, epoch, sourceEpoch, account, pairingAtom, sourcePairingAtom, persistence,
+    rememberPoolHome(registry, route, rows, readAt);
+  }, [allowed, id, sourceId, route, rows, readAt, homeCurrent, registry, key, epoch, sourceEpoch, account, pairingAtom, sourcePairingAtom, persistence,
     pairing, sourcePairing, source, destination]);
   const saved = id === null ? undefined : rosters.get(registry)?.get(id);
   const expired = useDeadlinePassed(saved?.expires ?? null);

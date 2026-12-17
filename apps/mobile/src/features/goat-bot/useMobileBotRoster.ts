@@ -20,6 +20,8 @@ import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
 import { isComputerReadable, useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 import { useKeptPoolRoster } from "./useKeptPoolRoster";
+import { usePoolHomeRows } from "./poolHomeSummary";
+import { useReconnectGrace } from "../../state/reconnect-grace";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
 function summaryEntries(rows: readonly SummaryRow[]) {
@@ -208,6 +210,13 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
   const refusal = poolRoute === null
     ? home.environments.find((entry) => entry.environmentId === (home.refusedId ?? home.pickedEnvironmentId) && entry.refused)
     : undefined;
+  // The computer the phone chose as Home, kept while its Pool route waits or drops. Its kept
+  // roster is display data; every action still goes through the live route above.
+  const homeSourceId = poolRoute ? poolRoute.sourceId
+    : poolRoute === null ? ("source" in home ? home.source?.environmentId ?? null : null)
+    : environmentId;
+  const homeSource = homeSourceId === null ? undefined
+    : home.environments.find((entry) => entry.environmentId === homeSourceId);
   return {
     homeBotRef: home.botRef,
     poolRoute,
@@ -215,6 +224,8 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     refusal,
     selected,
     environmentId,
+    homeSourceId,
+    homeSource,
     capabilities,
     connected,
     supportsMembers,
@@ -251,6 +262,8 @@ export function useMobileBotRoster(options?: {
     refusal,
     selected,
     environmentId,
+    homeSourceId,
+    homeSource,
     capabilities,
     connected,
     supportsMembers,
@@ -306,19 +319,45 @@ export function useMobileBotRoster(options?: {
   const liveRows = useMemo(() => poolRoute && snapshot && sameRoster(snapshot.owner, poolRoute.owner)
     ? poolProfiles(poolRoute, snapshot.bots) : undefined, [poolRoute, snapshot]);
   const displayBots = canPreview ? retained ?? (liveRows?.length ? liveRows : undefined) : bots;
-  const displayOnlyRefresh = displayBots !== undefined && displayBots !== bots;
+  // The Home grid alone may paint the Home's last verified Pool roster: on cold start before the
+  // socket connects, while the route waits or drops, and through a resumed session's first read.
+  // A bot leaves only with the next complete live answer. A standalone Home's own disk summary
+  // goes first.
+  const homeRows = usePoolHomeRows(
+    options?.retainForDisplay === true && !denied && supportsProfilesFlag && bots === undefined &&
+      (poolRoute !== undefined || summary === null) ? homeSourceId : null,
+  );
+  const cachedHome: OfflineBotSummary | null = useMemo(
+    () => homeRows !== null && homeSourceId !== null && !retained && !summary?.bots
+      ? {
+          environmentId: homeSourceId,
+          bots: { kind: "bots", scope: "home", readAt: homeRows.readAt, data: homeRows.rows },
+          asks: null,
+        }
+      : null,
+    [homeRows, homeSourceId, retained, summary],
+  );
+  const displayOnlyRefresh = cachedHome !== null || (displayBots !== undefined && displayBots !== bots);
+  // A drop the supervisor keeps retrying stays quiet; one it does not retry says so after the window.
+  const homeDown = homeSource !== undefined && !homeSource.connected && homeSource.connecting !== true;
+  const homeQuiet = useReconnectGrace(cachedHome !== null && homeDown);
+  const selectedQuiet = useReconnectGrace(
+    selected != null && !selected.connected && selected.connecting !== true,
+  );
   const problem = typeof profiles.cause === "object" && profiles.cause !== null ? profiles.cause as {
     reason?: unknown; rosterProblem?: unknown;
   } : null;
   const rosterFailure = typeof problem?.rosterProblem === "string" || problem?.reason === "delivery_failed" ||
     profiles.error === "Could not deliver the channel message.";
-  const error = profiles.isPending ? null : !rosterFailure ? profiles.error
+  const listError = profiles.isPending ? null : !rosterFailure ? profiles.error
     : problem?.rosterProblem === "timeout" ? gt("Bots did not answer in time.")
     : problem?.rosterProblem === "unreachable" ? gt("Could not reach the computer.")
     : problem?.rosterProblem === "syncing" ? gt("Syncing your bots and recent activity.")
     : gt("Could not load bots. Try again.");
+  const error = listError ?? (cachedHome !== null && homeDown && !homeQuiet
+    ? gt("Could not reach the computer.") : null);
   const restoring = summary === undefined || loadingHome;
-  const rosterPending = !denied && !error && !summary?.bots && displayBots === undefined &&
+  const rosterPending = !denied && !error && !summary?.bots && displayBots === undefined && !cachedHome &&
     (restoring || selectingHome || poolRoute === null || incomplete || staleResult ||
       profiles.isPending || ((connected || selected?.connecting === true) && supportsProfilesFlag));
   const groups = useMemo(() => botRosterGroups(bots ?? EMPTY_LISTED_BOTS), [bots]);
@@ -328,10 +367,12 @@ export function useMobileBotRoster(options?: {
   );
   const display = useMemo(
     () =>
-      summary?.bots
-        ? { summary, bots: summaryEntries(summary.bots.data) }
-        : { summary: null, bots: restoring || rosterPending || denied || (poolRoute && !displayBots) ? [] : full },
-    [summary, restoring, rosterPending, denied, poolRoute, displayBots, full],
+      cachedHome
+        ? { summary: cachedHome, bots: summaryEntries(cachedHome.bots?.data ?? []) }
+        : summary?.bots
+          ? { summary, bots: summaryEntries(summary.bots.data) }
+          : { summary: null, bots: restoring || rosterPending || denied || (poolRoute && !displayBots) ? [] : full },
+    [cachedHome, summary, restoring, rosterPending, denied, poolRoute, displayBots, full],
   );
   const restarting = useComputerStartingOver(
     profiles.error != null ? environmentId : null,
@@ -402,7 +443,8 @@ export function useMobileBotRoster(options?: {
     /** No computer, or none of its capabilities read yet: not taken as an older server. */
     membersUnknown: capabilities === undefined,
     connected,
-    connecting: selected?.connecting === true,
+    // Inside the quiet window a dropped Home reads as reconnecting, never as offline.
+    connecting: selected?.connecting === true || selectedQuiet,
     computerLabel: selected?.label ?? null,
     environmentId,
     slackEnabled:

@@ -46,11 +46,14 @@ import {
   subscribeNativeSecretChange,
 } from "../../persistence/namespaced-secure-store";
 import { environmentSession } from "../../state/session";
-import { createKeptSummaryStore, type KeptKind } from "./keptSummaryStore";
+import { createKeptSummaryStore, type StoredKind } from "./keptSummaryStore";
 
 // Separate projection keys keep the shared cache readable by older mobile clients.
 const cacheKind = "shell";
-const summaryKey = (kind: KeptKind, scope: string) => `goat-bot-summary:${kind}:${scope}`;
+// A pooled Home roster lives in the bots namespace (a real bots scope is hex only), so purges,
+// sweeps and cache retention that cover a computer's roster summary also cover it.
+const summaryKey = (kind: StoredKind, scope: string) =>
+  kind === "home" ? `goat-bot-summary:bots:home:${scope}` : `goat-bot-summary:${kind}:${scope}`;
 const database = <A>(use: (db: MobileDatabase["Service"]) => Effect.Effect<A, unknown>) =>
   runtime.runPromise(Effect.flatMap(MobileDatabase, use));
 const invalidationKey = (id: EnvironmentId | null) =>
@@ -60,7 +63,7 @@ const invalidationKey = (id: EnvironmentId | null) =>
         byte.toString(16).padStart(2, "0"),
       ).join("")}`;
 
-const loadSummary = (id: EnvironmentId, kind: KeptKind, scope: string) =>
+const loadSummary = (id: EnvironmentId, kind: StoredKind, scope: string) =>
   database((db) => Effect.map(db.loadCache(id, cacheKind, summaryKey(kind, scope)), Option.getOrNull));
 
 function summaryRecord(raw: string | null) {

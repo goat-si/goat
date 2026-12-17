@@ -1,0 +1,73 @@
+# Mobile Bot Home: phone-local Pool roster and reconnect grace
+
+## Goal
+
+On GOAT 2 Mobile, Bot Home shows the person's bots from the phone on cold start before the Pen 2
+socket connects, keeps them through transient drops and foreground resumes, removes a bot only after a
+verified live answer, and forgets them on unpair, refusal, sign-out or account switch. Cached rows are
+display data and never authorize chat, management or member actions.
+
+## Baseline & Audit Evidence
+
+Baseline: `origin/goat2` a0d476596e (2026-12-17). Three read-only audits (disk cache, connection and
+status UX, chat session) plus the lead's reading agreed on the root cause (inferred from code, then
+reproduced by tests):
+
+- Pool (Fleet Hub) Homes had no durable roster. `mobilePoolRoute` returns `undefined` before any
+  status, `null` while the owner reading waits or after `close()` on a drop
+  (`apps/mobile/src/features/goat-bot/mobilePoolOwner.ts` at a0d476596e, `mobilePoolRoute` and the
+  observer's `close`). A `null` route clears the selected environment in `useMobileBotRoster.ts`, which
+  turns off both the per-computer and disk summaries.
+- Pool reads use `"live-only"` retention (never written to disk), the disk store refuses any computer
+  with a Pool reading (`keptSummaryPersistence.ts` read/write guards on `poolOwnerSnapshot`), and
+  `useKeptPoolRoster.ts` was memory-only and fenced on the old session, so every reconnect blanked the
+  grid until a fresh answer.
+- Bot Home showed the offline status strip the moment a computer left `connecting`, with no quiet window.
+- Reconnect backoff was already bounded (full jitter up to 30 s in
+  `packages/client-runtime/src/connection/supervisor.ts`); unchanged.
+
+## Decisions
+
+- A separate `home` summary kind holds a pooled Home's last complete, settled roster under the Home
+  computer the phone selected. It keeps display fields only, plus the destination, the destination's
+  pairing proof and the fleet id, and is checked again on restore. It lives in the bots cache
+  namespace (`goat-bot-summary:bots:home:<scope>`) so the existing purge, TTL sweep and retention cover
+  it without schema changes.
+- Only the Home grid (`retainForDisplay`) shows these rows, always with `displayOnlyRefresh` and
+  `isRosterCurrent() === false`. Management readers, member lookup and chat keep their live-only gates.
+- A bot leaves only with the next complete live answer for the current roster revision; an answer that
+  still maps a bot but omits it is incomplete and keeps the cached rows.
+- Quiet window: `QUIET_RESUME_MS` (5 s) from client-runtime. While a dropped Home is retried it reads
+  as reconnecting; after the window a cached Home says "Could not reach the computer.", and a
+  standalone Home's `connecting` stays true for the window so the offline strip waits.
+
+## Active Branches/SHAs
+
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `goat/dd42adc4` | Track 4 lead | Mobile Bot Home cache and reconnect | see PR (2026-12-17) |
+
+## Verification Proofs
+
+- `pnpm exec vp test run src/features/goat-bot/useMobileBotRoster.poolHome.test.tsx` (apps/mobile):
+  5 failed / 1 passed with the implementation stashed, 6 passed with it.
+- `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
+  src/connection`: 3348 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  also fails at a0d476596e without this change).
+- `pnpm --filter @goat2/client-runtime test`: 5039 passed.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
+  `node scripts/check-discipline.ts`, `git diff --check`: clean.
+- NOT RUN: Release Hermes simulator cold-start, offline and reconnect pass (needs the local Mac
+  simulator; marked READY_FOR_SIM_QA on the PR).
+
+## Open Gaps
+
+1. Pool main chat history and open chat tabs still wait for a live route
+   (`useMobileGoatBotSession.ts` reads only with a connected, authorized main). Next: a display-only
+   cached thread preview bound to the same Home projection.
+2. Thread resume retention can re-emit a recent snapshot for an unpaired computer within its 5-minute
+   window (`packages/client-runtime/src/state/threads.ts` `createThreadResumeRetention`). Next: fence
+   retained resumes with an environment retirement counter bumped by `clearMobileThreadCache`.
+3. The no-cache branch of Bot Home still shows the offline strip as soon as NetInfo reports offline
+   (`apps/mobile/src/features/workspace/BotsTabScreen.tsx`, outside this track's files).
+

@@ -3,17 +3,22 @@ import {
   BotId,
   BotProfile,
   ChannelOpenAsk,
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   type ChannelListBotsResult,
   type ChannelListOpenAsksResult,
-  type EnvironmentId,
 } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 export const KEPT_KINDS = ["bots", "asks"] as const;
 export type KeptKind = (typeof KEPT_KINDS)[number];
+/**
+ * `home` is a pooled Home's last verified roster, kept under the Home computer the phone selected.
+ * It is display data only and never a per-computer read, so it stays out of KEPT_KINDS.
+ */
+export type StoredKind = KeptKind | "home";
 export const KEPT_SUMMARY_TTL = 7 * 24 * 60 * 60 * 1000;
 
 const RosterRow = Schema.Struct({
@@ -39,6 +44,13 @@ const Asks = Schema.Struct({
   total: NonNegativeInt,
   truncated: Schema.Boolean,
 });
+// Both pairing proofs and the fleet travel with the rows, so a restore can check them again.
+const Home = Schema.Struct({
+  destination: EnvironmentId,
+  destinationScope: Schema.String,
+  clusterId: Schema.String,
+  bots: Bots,
+});
 const scopeAndTime = { scope: Schema.String, readAt: NonNegativeInt };
 const decodeBots = Schema.decodeUnknownOption(
   Schema.fromJsonString(
@@ -50,16 +62,29 @@ const decodeAsks = Schema.decodeUnknownOption(
     Schema.Struct({ ...scopeAndTime, kind: Schema.Literal("asks"), data: Asks }),
   ),
 );
+const decodeHome = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ ...scopeAndTime, kind: Schema.Literal("home"), data: Home }),
+  ),
+);
 
 interface Contents {
   bots: typeof Bots.Type;
   asks: typeof Asks.Type;
+  home: typeof Home.Type;
+}
+export interface PoolHomeAnswer {
+  readonly destination: EnvironmentId;
+  readonly destinationScope: string;
+  readonly clusterId: string;
+  readonly bots: ReadonlyArray<BotProfile>;
 }
 interface Answers {
   bots: ChannelListBotsResult;
   asks: ChannelListOpenAsksResult;
+  home: PoolHomeAnswer;
 }
-export interface KeptSummary<K extends KeptKind> {
+export interface KeptSummary<K extends StoredKind> {
   readonly kind: K;
   readonly scope: string;
   readonly readAt: number;
@@ -70,10 +95,10 @@ interface Storage {
   capture?: (id: EnvironmentId) => () => boolean;
   retireRosters?: (id: EnvironmentId | null) => Promise<void>;
   pruneRosters?: () => Promise<void>;
-  read: (id: EnvironmentId, kind: KeptKind, scope: string, admitted?: Promise<boolean>) => Promise<string | null>;
-  write: (id: EnvironmentId, kind: KeptKind, value: string, scope: string,
+  read: (id: EnvironmentId, kind: StoredKind, scope: string, admitted?: Promise<boolean>) => Promise<string | null>;
+  write: (id: EnvironmentId, kind: StoredKind, value: string, scope: string,
     readAt: number, current: () => boolean) => Promise<void>;
-  remove: (id: EnvironmentId, kind: KeptKind, scope: string) => Promise<void>;
+  remove: (id: EnvironmentId, kind: StoredKind, scope: string) => Promise<void>;
   markPurge: (id: EnvironmentId | null) => Promise<void>;
   deleteSummaries: (id: EnvironmentId | null) => Promise<void>;
   sweep: (expiredBefore?: number) => Promise<void>;
@@ -88,31 +113,39 @@ interface InvalidationStore {
 interface ReadLease {
   readonly id: EnvironmentId;
   readonly valid: (() => boolean) | undefined;
-  readonly writtenAt: Record<KeptKind, Map<string, number>>;
+  readonly writtenAt: Record<StoredKind, Map<string, number>>;
 }
 
-const decoders: { [K in KeptKind]: (raw: unknown) => Option.Option<KeptSummary<K>> } = {
+const decoders: { [K in StoredKind]: (raw: unknown) => Option.Option<KeptSummary<K>> } = {
   bots: decodeBots,
   asks: decodeAsks,
+  home: decodeHome,
 };
 
-export const summarize: { [K in KeptKind]: (answer: Answers[K]) => Contents[K] } = {
-  bots: ({ bots }: Answers["bots"]) =>
-    bots
-      .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
-      .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
-        const path = sanitizeBotAvatarPath(avatarImageUrl);
-        return {
-          botId, role, name, avatar,
-          ...(color === undefined ? {} : { color }),
-          ...(path ? { avatarImageUrl: path } : {}),
-          ...(path && avatarCrop ? { avatarCrop } : {}),
-        };
-      }),
+/** Display fields of the shown bots only: no purpose, instructions, threads or tabs. */
+function rosterRows(bots: ReadonlyArray<BotProfile>): Contents["bots"] {
+  return bots
+    .filter((bot) => bot.hidden !== true && bot.state !== "deleted")
+    .map(({ botId, role, name, avatar, color, avatarImageUrl, avatarCrop }) => {
+      const path = sanitizeBotAvatarPath(avatarImageUrl);
+      return {
+        botId, role, name, avatar,
+        ...(color === undefined ? {} : { color }),
+        ...(path ? { avatarImageUrl: path } : {}),
+        ...(path && avatarCrop ? { avatarCrop } : {}),
+      };
+    });
+}
+
+export const summarize: { [K in StoredKind]: (answer: Answers[K]) => Contents[K] } = {
+  bots: ({ bots }: Answers["bots"]) => rosterRows(bots),
   asks: ({ asks, total, truncated }: Answers["asks"]) => ({
     asks: asks.map(({ botId, kind, taskId, askedAt }) => ({ botId, kind, taskId, askedAt })),
     total,
     truncated,
+  }),
+  home: ({ destination, destinationScope, clusterId, bots }: Answers["home"]) => ({
+    destination, destinationScope, clusterId, bots: rosterRows(bots),
   }),
 };
 
@@ -187,7 +220,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     return !globalMarked && !envMarked;
   }
 
-  async function readKind<K extends KeptKind>(
+  async function readKind<K extends StoredKind>(
     lease: ReadLease,
     kind: K,
     scopes: ReadonlyArray<string>,
@@ -258,13 +291,13 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       const previous = leases.get(id);
       if (previous !== undefined && isCurrent(previous)) return previous;
       const lease: ReadLease = {
-        id, valid: storage.capture?.(id), writtenAt: { bots: new Map(), asks: new Map() },
+        id, valid: storage.capture?.(id), writtenAt: { bots: new Map(), asks: new Map(), home: new Map() },
       };
       leases.set(id, lease);
       return lease;
     },
     isCurrent,
-    restore<K extends KeptKind>(
+    restore<K extends StoredKind>(
       lease: ReadLease,
       kind: K,
       scopes: ReadonlyArray<string>,
@@ -309,7 +342,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
         return isCurrent(lease) ? { bots, asks } : { bots: null, asks: null };
       });
     },
-    keep<K extends KeptKind>(
+    keep<K extends StoredKind>(
       lease: ReadLease,
       kind: K,
       scope: string,
