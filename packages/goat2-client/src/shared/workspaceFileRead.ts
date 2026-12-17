@@ -172,11 +172,12 @@ export function stripWorkspaceDirectoryPrefix(entryPath: string, baseDir: string
   return matches ? normalizedEntry.slice(prefix.length) : entryPath;
 }
 
-/** Consume only a bounded prefix, even when a host ignores the requested HTTP range. */
+/** Limit streamed reads and decode only the preview prefix of already-buffered responses. */
 export async function readFilePreviewResponse(
   response: {
     readonly ok: boolean;
-    readonly body: {
+    readonly arrayBuffer?: () => Promise<ArrayBuffer>;
+    readonly body?: {
       cancel(): Promise<void>;
       getReader(): {
         read(): Promise<
@@ -184,7 +185,7 @@ export async function readFilePreviewResponse(
         >;
         cancel(): Promise<void>;
       };
-    } | null;
+    } | null | undefined;
   },
   signal: {
     readonly aborted: boolean;
@@ -200,7 +201,16 @@ export async function readFilePreviewResponse(
   if (signal.aborted) throw new Error("Preview cancelled.");
   const limit = FILE_TEXT_PREVIEW_MAX_BYTES + 1;
   const reader = response.body?.getReader();
-  if (!reader) throw new Error("Streaming file previews are unavailable in this runtime.");
+  if (!reader) {
+    // React Native's whatwg-fetch buffers Pen GETs without exposing a body stream.
+    // Ranged responses may end inside a UTF-8 sequence, so keep the bytes until preview decoding.
+    if (!response.arrayBuffer) {
+      throw new Error("Streaming file previews are unavailable in this runtime.");
+    }
+    const buffer = await response.arrayBuffer();
+    if (signal.aborted) throw new Error("Preview cancelled.");
+    return decodeFilePreviewText(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, limit)));
+  }
   const cancel = () => {
     void reader.cancel().catch(() => undefined);
   };

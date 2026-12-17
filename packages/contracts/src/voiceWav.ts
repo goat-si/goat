@@ -115,7 +115,8 @@ export function encodeMonoPcm16Wav(
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   const parts: string[] = [];
-  const chunkSize = 0x8000;
+  // Each byte becomes a call argument. Keep calls small enough for Hermes stacks.
+  const chunkSize = 1024;
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const slice = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
     parts.push(String.fromCharCode(...slice));

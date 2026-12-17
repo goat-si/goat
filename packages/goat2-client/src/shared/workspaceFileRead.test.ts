@@ -1,5 +1,5 @@
-import { FILE_TEXT_PREVIEW_MAX_BYTES } from "./filePreview.ts";
 import { describe, expect, it } from "vitest";
+import { FILE_TEXT_PREVIEW_MAX_BYTES } from "./filePreview.ts";
 import {
   formatWorkspaceFileReadError,
   isAbsoluteWorkspacePath,
@@ -73,11 +73,14 @@ describe("workspace directory base helpers", () => {
 });
 
 describe("readFilePreviewResponse", () => {
+  const signal = { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
+
   it("bounds a buffered preview at a split UTF-8 character when the host ignores Range", async () => {
     const prefix = "a".repeat(FILE_TEXT_PREVIEW_MAX_BYTES - 1);
-    const bytes = new TextEncoder().encode(prefix + "끝");
-    const response = { ok: true, arrayBuffer: async () => bytes.buffer };
-    const result = await readFilePreviewResponse(response, new AbortController().signal);
+    const bytes = new Uint8Array(prefix.length + 3).fill(0x61);
+    bytes.set([0xeb, 0x81, 0x9d], prefix.length); // 끝
+    const response = { ok: true, body: undefined, arrayBuffer: async () => bytes.buffer };
+    const result = await readFilePreviewResponse(response, signal);
     expect(result.truncated).toBe(true);
     expect(result.text).toBe(prefix);
   });
@@ -85,25 +88,33 @@ describe("readFilePreviewResponse", () => {
   it("rejects binary bytes and invalid UTF-8 without a stream", async () => {
     for (const [byte, message] of [[0, "binary"], [255, "UTF-8"]] as const) {
       const response = { ok: true, body: null, arrayBuffer: async () => Uint8Array.of(byte).buffer };
-      await expect(readFilePreviewResponse(response, new AbortController().signal)).rejects.toThrow(message);
+      await expect(readFilePreviewResponse(response, signal)).rejects.toThrow(message);
     }
   });
 
   it("discards a buffered read cancelled before decode", async () => {
-    const controller = new AbortController();
+    const cancellable = { ...signal };
     const pending = readFilePreviewResponse(
       { ok: true, arrayBuffer: async () => new ArrayBuffer(0) },
-      controller.signal,
+      cancellable,
     );
-    controller.abort();
+    cancellable.aborted = true;
     await expect(pending).rejects.toThrow("Preview cancelled");
   });
 
   it("does not consume failed responses or fabricate missing bytes", async () => {
-    const signal = new AbortController().signal;
-    const arrayBuffer = async () => { throw new Error("Unexpected read"); };
-    await expect(readFilePreviewResponse({ ok: false, arrayBuffer }, signal)).rejects.toThrow("Reconnect");
-    await expect(readFilePreviewResponse({ ok: true, body: null }, signal)).rejects.toThrow("unavailable");
+    const arrayBuffer = async () => {
+      throw new Error("Unexpected read");
+    };
+    await expect(readFilePreviewResponse({ ok: false, arrayBuffer }, signal)).rejects.toThrow(
+      "Reconnect",
+    );
+    await expect(
+      readFilePreviewResponse({ ok: true, arrayBuffer }, { ...signal, aborted: true }),
+    ).rejects.toThrow("Preview cancelled");
+    await expect(readFilePreviewResponse({ ok: true, body: null }, signal)).rejects.toThrow(
+      "unavailable",
+    );
   });
 
   it("reads and cancels a stream after decoding its contents", async () => {
@@ -111,6 +122,9 @@ describe("readFilePreviewResponse", () => {
     let cancelled = false;
     const response = {
       ok: true,
+      arrayBuffer: async () => {
+        throw new Error("Must prefer the stream");
+      },
       body: {
         cancel: async () => {},
         getReader: () => ({
@@ -124,7 +138,6 @@ describe("readFilePreviewResponse", () => {
         }),
       },
     };
-    const signal = { aborted: false, addEventListener: () => {}, removeEventListener: () => {} };
     const result = await readFilePreviewResponse(response, signal);
     expect(result).toMatchObject({ text: "hi" });
     expect(cancelled).toBe(true);

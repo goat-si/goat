@@ -22,5 +22,5 @@ it("encodes large recordings with a constrained function argument limit", () => 
   } finally {
     guarded.mockRestore();
   }
-  expect(encoded).toBe(Buffer.from(bytes).toString("base64"));
+  expect(encoded).toBe(bytes.toBase64());
 });
