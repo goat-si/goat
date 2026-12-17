@@ -312,3 +312,18 @@ host-mesh (same logic, covered by the host-ports test).
   named twice is locked once (deduplicated by device and inode). Test:
   `every_name_of_one_home_takes_the_same_lock_and_a_symlinked_home_is_refused` (`o`, `o/sub/..` and a symlinked
   ancestor block each other).
+## Code review r5 (REVISE at `6ecdfb46fe`: r4 resolved; 1 P1 on Windows, 2 P2) and dispositions
+
+- P1 a missing home was created with inherited entries on Windows (the mode applies on Unix only), after which
+  `ocx-child` keeps the existing folder and skips the owner-only descriptor it gives a home it creates. A missing home
+  is now created with `goat2_engine_api::private_fs::create_private_dir_all` (Unix 0700; Windows the exact owner-only
+  descriptor set on the creating handle and read back); an existing home keeps its permissions. Regression:
+  `windows_tests::a_missing_home_is_created_owner_only` (`#[cfg(windows)]`). NOT RUN here: Windows (a cross
+  `cargo check --target x86_64-pc-windows-msvc` stops in `ring`'s C build without the Windows SDK headers).
+- P2 Windows identity by path text: the home's canonical path now (it exists by then), so one home under two names is
+  locked once there too.
+- P2 the lock file is opened without following a link (Unix `O_NOFOLLOW`, Windows `FILE_FLAG_OPEN_REPARSE_POINT`), and
+  anything but a regular file is refused; on Windows any reparse point (a junction too) counts as a link, as in
+  `ocx-child`'s `reject_symlink`.
+- Test harness: `free_port` never hands one port to two tests of the binary (one run saw a slow fake forward lose its
+  port to a parallel test).

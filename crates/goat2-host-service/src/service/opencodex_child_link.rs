@@ -395,31 +395,59 @@ struct HomeLock {
 const HOME_LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// Opens a home for its lock as `ocx-child` would use it: a symlinked home is refused (`ocx-child` refuses it too), a
-/// missing one is created private (0700, as `ocx-child` creates it).
+/// missing one is created this user's alone (Unix 0700; Windows the owner-only descriptor
+/// `ocx-child` gives a home it creates), and an existing one keeps its permissions. The lock file itself is opened
+/// without following a link, and anything but a regular file is refused.
 fn open_home_lock(home: &Path) -> Result<std::fs::File, Refusal> {
+    let is_folder = |meta: &std::fs::Metadata| meta.is_dir() && !is_link(meta);
     match std::fs::symlink_metadata(home) {
-        Ok(meta) if meta.file_type().is_symlink() => return Err(Refusal::HomeUnusable),
-        Ok(meta) if !meta.is_dir() => return Err(Refusal::HomeUnusable),
+        Ok(meta) if !is_folder(&meta) => return Err(Refusal::HomeUnusable),
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(home).map_err(|_| Refusal::HomeUnusable)?;
+            goat2_engine_api::private_fs::create_private_dir_all(home)
+                .map_err(|_| Refusal::HomeUnusable)?;
+            match std::fs::symlink_metadata(home) {
+                Ok(meta) if is_folder(&meta) => {}
+                _ => return Err(Refusal::HomeUnusable),
+            }
         }
         Err(_) => return Err(Refusal::HomeUnusable),
     }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    #[cfg(windows)]
+    {
+        /// FILE_FLAG_OPEN_REPARSE_POINT: open a link put in its place as itself, never its target.
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, OPEN_REPARSE_POINT);
+    }
+    let file = options
         .open(home_lock_file(home))
-        .map_err(|_| Refusal::HomeUnusable)
+        .map_err(|_| Refusal::HomeUnusable)?;
+    match file.metadata() {
+        Ok(meta) if meta.is_file() && !is_link(&meta) => Ok(file),
+        _ => Err(Refusal::HomeUnusable),
+    }
 }
 
-/// The identity of an open lock file: one directory reached twice (the same home under two names) is locked once.
+/// A symlink, or on Windows any reparse point (a junction too), as `ocx-child`'s `reject_symlink` refuses them.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        /// FILE_ATTRIBUTE_REPARSE_POINT
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// The identity of a home's lock: one directory reached twice (the same home under two names) is locked once. Unix:
+/// the lock file's device and inode; elsewhere the home's canonical path (it exists by now).
 fn file_identity(file: &std::fs::File, home: &Path) -> String {
     #[cfg(unix)]
     {
@@ -429,7 +457,10 @@ fn file_identity(file: &std::fs::File, home: &Path) -> String {
         }
     }
     let _ = file;
-    home.to_string_lossy().into_owned()
+    std::fs::canonicalize(home)
+        .unwrap_or_else(|_| home.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 async fn home_lock(homes: &[PathBuf]) -> Result<HomeLock, Refusal> {
@@ -958,3 +989,25 @@ fn set(state: &Shared, change: impl FnOnce(&mut Session)) {
 #[cfg(all(test, unix))]
 #[path = "opencodex_child_link_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    /// A missing home under a folder anyone may write to is created this user's alone (the descriptor ocx-child
+    /// gives a home it creates), never with the parent's inherited entries.
+    #[tokio::test]
+    async fn a_missing_home_is_created_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("opencodex-home");
+        drop(home_lock(std::slice::from_ref(&home)).await.unwrap());
+        assert!(goat2_engine_api::owner_acl::is_owner_only(&home).unwrap());
+        // One home named twice is locked once.
+        let alias = dir
+            .path()
+            .join("opencodex-home")
+            .join("..")
+            .join("opencodex-home");
+        assert!(home_lock(&[home.clone(), alias]).await.is_ok());
+    }
+}

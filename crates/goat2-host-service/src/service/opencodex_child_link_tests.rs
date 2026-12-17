@@ -36,9 +36,19 @@ fn other() -> LinkOwner {
     }
 }
 
+/// A loopback port nobody listens on, never handed to two tests of this binary (a fake forward binds it later, so
+/// two parallel tests must not get the same one).
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut given = GIVEN.lock().unwrap();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
 }
 
 fn config() -> ChildLinkConfig {
