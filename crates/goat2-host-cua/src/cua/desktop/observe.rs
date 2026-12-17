@@ -417,6 +417,43 @@ fn oversized(reply: &EnvelopeReply) -> bool {
         == Some(PRIMITIVE_RESULT_TOO_LARGE)
 }
 
+/// #5973. The driver may echo the target IDs even when a tree read failed.
+/// Keep typed causes (including ones lifted out of a background refusal) intact.
+fn tree_refusal(envelope: &Value) -> Option<ScreenRunError> {
+    use crate::cua::refusal_routing::RecoveryAction;
+
+    let code = super::driver_replies::driver_refusal_code(envelope)?;
+    let mut error = driver_error(envelope, Some("get_window_state"), None)?;
+    if error.effect_started || !matches!(error.code, "unsupported" | "driver_refused") {
+        return Some(error);
+    }
+    let (detail, recovery) = match code {
+        "background_unavailable"
+            if matches!(
+                error.detail.as_deref(),
+                None | Some("background_unavailable")
+            ) =>
+        {
+            (
+                "background_tree_unavailable",
+                RecoveryAction::UseDifferentTool,
+            )
+        }
+        "unsupported" if cfg!(windows) => (
+            "accessibility_tree_unsupported",
+            RecoveryAction::UseDifferentTool,
+        ),
+        "bounded_resource_outside_manifest" if cfg!(windows) => {
+            ("outside_manifest", RecoveryAction::AskUser)
+        }
+        _ => return Some(error),
+    };
+    error.code = "unsupported";
+    error.detail = Some(detail.into());
+    error.recovery_action = Some(recovery);
+    Some(error)
+}
+
 /// v1 verifyReply: the read describes the expected window, else its reads retire.
 fn verify(
     bound: &mut BoundWindow,
@@ -434,37 +471,16 @@ fn verify(
         reader.call.capture,
         query,
     );
-    // #5973. A refused tree read may echo the target IDs. Preserve identity and
-    // lock errors, including more specific causes lifted out of background refusals.
+    // A mismatched target or a locked window takes precedence over driver guidance.
     if !reader.call.capture
         && checked
             .as_ref()
             .err()
             .is_none_or(|e| e.error.code == "downstream_failure")
-        && let Some(code) = super::driver_replies::driver_refusal_code(&reply.envelope)
-        && (code == "background_unavailable"
-            || (cfg!(windows)
-                && matches!(code, "unsupported" | "bounded_resource_outside_manifest")))
-        && let Some(mut error) = driver_error(&reply.envelope, Some("get_window_state"), None)
-        && !error.effect_started
-        && matches!(error.code, "unsupported" | "driver_refused")
+        && let Some(error) = tree_refusal(&reply.envelope)
     {
         reader.retired = true;
         retire(bound, observations);
-        error.code = "unsupported";
-        use crate::cua::refusal_routing::RecoveryAction;
-        if code == "bounded_resource_outside_manifest" {
-            error.detail = Some("outside_manifest".into());
-            error.recovery_action = Some(RecoveryAction::AskUser);
-        } else {
-            error.recovery_action = Some(RecoveryAction::UseDifferentTool);
-            let detail = if code == "background_unavailable" {
-                "background_tree_unavailable"
-            } else {
-                "accessibility_tree_unsupported"
-            };
-            error.detail = Some(detail.into());
-        }
         return Err(Box::new(error).into());
     }
     match checked {

@@ -271,3 +271,41 @@ async fn background_tree_guidance_does_not_override_identity_or_lock_errors() {
         assert_eq!(script.sent.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn background_tree_refusal_with_matching_ids_preserves_locked_session() {
+    let script = Script {
+        refusals: vec!["background_unavailable"],
+        metadata: json!({"effect":"refused","session_locked":true,"pid":42,"window_id":7}),
+        ..Default::default()
+    };
+    let mut bound = electron();
+    bound.observation_id = Some("old".into());
+    let err = read(&script, &mut bound, false, false).await.unwrap_err();
+    assert_eq!(err.error.code, "screen_locked");
+    assert!(bound.observation_id.is_none());
+    assert!(!err.evict_target);
+    assert_eq!(script.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn background_tree_refusal_keeps_automation_guidance() {
+    for detail in ["automation_pending", "automation_not_allowed"] {
+        let script = Script {
+            refusals: vec!["background_unavailable"],
+            metadata: json!({"status":"refused","detail":detail}),
+            ..Default::default()
+        };
+        let err = read(&script, &mut electron(), false, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.error.detail.as_deref(), Some(detail));
+        let public = crate::cua::engine::app_error(&err.error);
+        assert!(public.next_step().unwrap().contains("Automation"));
+        assert_eq!(
+            err.error.effective_recovery_action(),
+            crate::cua::refusal_routing::RecoveryAction::AskUser
+        );
+        assert_eq!(script.sent.lock().unwrap().len(), 1);
+    }
+}
