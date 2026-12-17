@@ -1282,6 +1282,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         remote_devices: false,
         remote_memory: false,
         remote_board: false,
+        execution_machine_defaults: false,
         remote_bots: false,
         remote_secrets: false,
         remote_fleet_routing: false,

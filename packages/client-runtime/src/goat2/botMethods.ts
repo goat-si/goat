@@ -576,6 +576,7 @@ export function toV1BotProfile(bot: Goat2BotProfile, environmentId: string): V1B
         : {}),
     },
     defaultProjectId: null,
+    ...(bot.defaultWorkMachineId !== undefined ? { defaultWorkMachineId: bot.defaultWorkMachineId } : {}),
     environmentId,
     sessionThreadId: bot.sessionThreadId,
     ...(bot.chatTabs !== undefined ? { chatTabs: bot.chatTabs } : {}),
@@ -1027,6 +1028,35 @@ export function listGoat2Bots(
   }));
 }
 
+// create_bot can return just the two ids. The local cards feed carries the stored profile
+// and may arrive on either side of the command result. Never repeat the create to read it.
+function readCreatedBot(wire: Goat2Wire, botId: string, threadId: string) {
+  return Effect.gen(function* () {
+    const store = botStoreFor(wire);
+    const current = () => {
+      const bot = store.bots.get(botId);
+      return !store.hub.refused && bot?.sessionThreadId === threadId ? bot : undefined;
+    };
+    const cached = current();
+    if (cached) return cached;
+    // A one-shot roster started before creation may be stale. Let it finish before refreshing.
+    if (store.hub.bootstrap) yield* Deferred.await(store.hub.bootstrap.done);
+    if (!current() && !store.shellSubscribers && !store.hub.refused) {
+      yield* bootstrapGoat2BotsSnapshot(wire, store, DEFAULT_BOTS_SNAPSHOT_WAIT_MS);
+    }
+    if (!current() && store.shellSubscribers && !store.hub.refused) {
+      yield* subscribeGoat2BotTaskChanges(wire).pipe(
+        Stream.filter(() => current() !== undefined || store.hub.refused),
+        Stream.runHead,
+      );
+    }
+    return current();
+  }).pipe(Effect.timeoutOrElse({
+    duration: DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+    orElse: () => Effect.fail(new BotRosterError("timeout")),
+  }));
+}
+
 export function createGoat2Bot(
   wire: Goat2Wire,
   input: ChannelCreateBotInput,
@@ -1055,11 +1085,12 @@ export function createGoat2Bot(
       },
       { clientRequestId: input.clientRequestId },
     );
-    const bot = value?.bot;
+    let bot = value?.bot;
+    if (bot) applyGoat2BotChanged(wire, bot);
+    else if (value?.botId && value.threadId) bot = yield* readCreatedBot(wire, value.botId, value.threadId);
     if (!bot) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
     }
-    applyGoat2BotChanged(wire, bot);
     return Schema.decodeUnknownSync(ChannelBotResult)({
       bot: toV1BotProfile(bot, hello.environmentId),
     });
@@ -1135,6 +1166,7 @@ export function updateGoat2Bot(
       ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
       ...(face !== undefined ? { face } : {}),
       ...(defaultModelSelection !== undefined ? { defaultModelSelection } : {}),
+      ...(input.defaultWorkMachineId !== undefined ? { defaultWorkMachineId: input.defaultWorkMachineId } : {}),
       ...(input.runtimeMode !== undefined ? { runtimeMode: input.runtimeMode } : {}),
       ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
       ...(input.excludeSharedMemory !== undefined
@@ -1147,6 +1179,12 @@ export function updateGoat2Bot(
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
     }
     applyGoat2BotChanged(wire, bot);
+    if (input.defaultWorkMachineId !== undefined && (bot.defaultWorkMachineId ?? null) !== input.defaultWorkMachineId) {
+      return yield* Effect.fail(new ChannelGatewayError({
+        reason: "delivery_failed",
+        deliverableProblem: `Update ${hello.label} to choose this bot's default work machine.`,
+      }));
+    }
     return { bot: toV1BotProfile(bot, hello.environmentId) };
   }).pipe(Effect.mapError(mapBotError));
 }

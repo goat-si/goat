@@ -12,6 +12,8 @@ import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { DEFAULT_HOST_SETTINGS } from "./scopedHostSettings.ts";
+import { DefaultMachineSection } from "../DefaultMachineSection.tsx";
+import { useHostGeneralSettings } from "../generalSettingsHost.ts";
 import { GlobalInstructionsCard } from "./general/GlobalInstructionsCard.tsx";
 import { NotificationsSettingsMain } from "./NotificationsPage.tsx";
 import { ProjectsGitSettingsMain } from "./ProjectsGitSettingsPage.tsx";
@@ -379,4 +381,34 @@ describe("Settings remote parity (Cycle 3)", () => {
     // Remote creation does not drill down into local-only ProjectDetails
     expect(onSelectProject).not.toHaveBeenCalled();
   });
+});
+
+it("only enables the default machine for a destination that reports the key and waits for its readback", async () => {
+  let frame!: (value: { status: "live"; settings: typeof DEFAULT_HOST_SETTINGS }) => void;
+  const command = vi.fn().mockResolvedValue({ ok: true });
+  const client = {
+    ...baseScopeMocks(), command,
+    watchMachineSettings(machine: MachineRef, cb: typeof frame) {
+      expect(machine).toEqual(MAC_B);
+      frame = cb;
+      return () => {};
+    },
+  } as unknown as HostClient;
+  function Page() { return <DefaultMachineSection host={useHostGeneralSettings()} />; }
+  const container = mountWithScope(client, "/settings/general", <Page />);
+  const { defaultExecutionMachine: _ignored, ...legacy } = DEFAULT_HOST_SETTINGS;
+  act(() => frame({ status: "live", settings: legacy }));
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="Default machine"]')!;
+  expect(select.disabled).toBe(true);
+  expect(container.textContent).toContain("Update Mac B to choose a default machine.");
+  act(() => frame({ status: "live", settings: DEFAULT_HOST_SETTINGS }));
+  expect(select.disabled).toBe(false);
+  await act(async () => {
+    select.value = MAC_A.nodeId;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(command).toHaveBeenCalledWith({ type: "update_settings", machine: MAC_B, defaultExecutionMachine: MAC_A.nodeId });
+  expect(select.value).toBe("last");
+  act(() => frame({ status: "live", settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: MAC_A.nodeId } }));
+  expect(select.value).toBe(MAC_A.nodeId);
 });

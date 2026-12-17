@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { effectiveThreadCwd, isWorktreeCardNotReady } from "../host/threadCwd.ts";
 // Daily GOAT 1 keyboard shortcut dispatch for GOAT 2 (W8-4).
 // Keeps all shortcut execution logic and the ModelChip toggle bus out of App.tsx so App.tsx stays minimal.
@@ -256,6 +257,7 @@ export function dispatchDailyShortcut(
 
     case "new_thread":
       event.preventDefault();
+      beginNewThreadDraft({ intent: "default" });
       deps.setUi({ mode: "threads", threadId: null });
       return true;
 

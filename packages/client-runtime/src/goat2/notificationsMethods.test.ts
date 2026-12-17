@@ -1,6 +1,7 @@
 import { it } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { describe, expect } from "vite-plus/test";
+import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
 import { GOAT2_NOTIFICATIONS_METHODS } from "@goat2/client/notifications";
 import {
   GOAT2_PHONE_ALERTS_CAPABILITY,
@@ -16,6 +17,87 @@ import type { Goat2Wire } from "./threadRegistry.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
 describe("goat2 notificationsMethods", () => {
+  it.effect("never routes or confirms Last used from unreadable, newer or unknown settings defaults", () =>
+    Effect.scoped(Effect.gen(function* () {
+      for (const kind of ["unreadable", "newer", "future_issue", "mcp_servers"]) {
+        const host = makeHostDouble({
+          subscriptions: {
+            subscribe_settings: [{
+              type: "settings",
+              settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: kind === "mcp_servers" ? "desk" : "last" },
+              settingsReadIssue: { kind },
+            }],
+          },
+        });
+        const wire = yield* makeGoat2Wire(host.socket);
+        const read = yield* readGoat2NotificationSettings(wire);
+        if (kind === "mcp_servers") {
+          expect(read).toMatchObject({ ok: true, defaultExecutionMachine: "desk" });
+        } else {
+          expect(read).toMatchObject({ ok: true, executionMachineReadFailed: true });
+          expect(read).not.toHaveProperty("defaultExecutionMachine");
+          expect(yield* updateGoat2NotificationSettings(wire, { defaultExecutionMachine: "last" }))
+            .toMatchObject({ ok: false });
+        }
+      }
+    })),
+  );
+
+  it.effect("rejects invalid execution choices at the mobile method boundary before sending a patch", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        subscriptions: { subscribe_settings: [{ type: "settings", settings: DEFAULT_HOST_SETTINGS }] },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const update = registerGoat2NotificationsMethods()[GOAT2_NOTIFICATIONS_METHODS.update];
+      for (const defaultExecutionMachine of [null, " bad", "desk/other", "a".repeat(257)]) {
+        expect(yield* update(wire, { defaultExecutionMachine })).toMatchObject({ ok: false });
+      }
+      expect(host.sent.some((f) => f.type === "update_settings")).toBe(false);
+    })),
+  );
+
+  it.effect("saves only the execution machine and verifies it on the next settings frame", () =>
+    Effect.scoped(Effect.gen(function* () {
+      let saved = "hub";
+      const host = makeHostDouble({
+        command: (frame) => {
+          if (frame.type === "update_settings" && frame.defaultExecutionMachine === "desk") saved = "desk";
+          return { type: "command_result", ok: true };
+        },
+        subscriptions: {
+          subscribe_settings: () => [
+            { type: "settings", settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: saved } },
+          ],
+        },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      expect(yield* readGoat2NotificationSettings(wire)).toMatchObject({ defaultExecutionMachine: "hub" });
+      expect(yield* updateGoat2NotificationSettings(wire, { defaultExecutionMachine: "desk" }))
+        .toMatchObject({ ok: true, defaultExecutionMachine: "desk" });
+      const sent = host.sent.find((f) => f.type === "update_settings");
+      expect(Object.keys(sent ?? {}).sort()).toEqual(["clientRequestId", "defaultExecutionMachine", "reqId", "type"]);
+      expect(yield* updateGoat2NotificationSettings(wire, { defaultExecutionMachine: "last" }))
+        .toMatchObject({ ok: false });
+      expect(host.sent.filter((f) => f.type === "subscribe_settings")).toHaveLength(3);
+    })),
+  );
+
+  it.effect("does not infer last or trust an acknowledgement from an older destination", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const { defaultExecutionMachine: _ignored, ...older } = DEFAULT_HOST_SETTINGS;
+      const host = makeHostDouble({
+        subscriptions: { subscribe_settings: [{ type: "settings", settings: older }] },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const before = yield* readGoat2NotificationSettings(wire);
+      expect(before.ok).toBe(true);
+      expect(before).not.toHaveProperty("defaultExecutionMachine");
+      const result = yield* updateGoat2NotificationSettings(wire, { defaultExecutionMachine: "last" });
+      expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/update/i) });
+    })),
+  );
+
   it.effect("reads host notification settings and reflects settings:write scope", () =>
     Effect.scoped(
       Effect.gen(function* () {

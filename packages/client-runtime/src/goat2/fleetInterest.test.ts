@@ -4,18 +4,19 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type { ClientFrame } from "./frames.ts";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
-import { makeGoat2RpcSession } from "./session.ts";
+import { applyPenSession, makeGoat2RpcSession, retirePenSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import {
   FleetInterestSession,
   getMobileFleetSnapshots,
+  getMobileExecutionSettings,
   holdMobileMachineInterest,
   selectMobileFleetMachine,
   setMobileFleetHidden,
   subscribeMobileFleetSnapshots,
   visibleFleetMachines,
 } from "@goat2/client/fleet-interest";
-import { applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
+import { DEFAULT_HOST_SETTINGS, applyFleetSummaryFrame, createFleetSummaryState } from "@goat2/client";
 import type { FleetMachine, FleetMachineSummary } from "@goat2/contracts-rs";
 import { COUNTER_SCENARIO, COUNTER_SCENARIO_LOCAL, COUNTER_SCENARIO_PEER } from "@goat2/client/testing/fleetCounters";
 import { LIVE_SCENARIO, LIVE_SCENARIO_LOCAL, LIVE_SCENARIO_PEER, liveScenarioPeer } from "@goat2/client/testing/fleetLiveHeads";
@@ -83,7 +84,9 @@ it("subscribes to fleet and elevates online remote machines", async () => {
     makeHostDouble({
       onSend: (frame, { push }) => {
         if (frame.type === "subscribe_fleet")
-          push({ type: "fleet", subId: frame.subId, snapshot: { machines: [...machines] } });
+          push({ type: "fleet", subId: frame.subId, snapshot: {
+            machines: [...machines], home: { nodeId: "remote2", voterCount: 1 },
+          } });
         if (frame.type === "subscribe_fleet") fleetSub = frame.subId;
         if (frame.type === "set_machine_interest" || frame.type === "open_machine")
           Queue.offerUnsafe(events, frame);
@@ -108,6 +111,10 @@ it("subscribes to fleet and elevates online remote machines", async () => {
         yield* session.ready;
         yield* Queue.take(events);
         yield* Queue.take(events);
+        expect(getMobileFleetSnapshots().some((snapshot) => snapshot.environmentId === "machine")).toBe(false);
+        applyPenSession(session);
+        expect(getMobileFleetSnapshots().find((snapshot) => snapshot.environmentId === "machine")?.homeNodeId)
+          .toBe("remote2");
         if (exercise) {
           host.push({ type: "fleet", subId: fleetSub, snapshot: { machines } });
           selectMobileFleetMachine({ environmentId: "machine", nodeId: "remote" });
@@ -122,6 +129,9 @@ it("subscribes to fleet and elevates online remote machines", async () => {
         } else {
           yield* Queue.take(events);
         }
+        retirePenSession(session);
+        expect(getMobileFleetSnapshots().some((snapshot) => snapshot.environmentId === "machine")).toBe(false);
+        expect(getMobileExecutionSettings("machine")).toBeUndefined();
       }),
     );
   await Effect.runPromise(run(host, true));
@@ -363,4 +373,38 @@ it("publishes each machine's liveHeads from the compact summary feed, and republ
   } finally {
     session.close();
   }
+});
+
+it("publishes settings changes on the existing phone subscription and forgets them on close", async () => {
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "machine",
+    noisePub: "key", relays: [], phoneKeyRef: "ref",
+  });
+  const host = makeHostDouble();
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const session = yield* makeGoat2RpcSession({
+      environmentId: target.environmentId, label: target.label, target,
+      httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null,
+    }, host.socket);
+    yield* session.ready;
+    applyPenSession(session);
+    yield* Effect.yieldNow;
+    const subscriptions = host.sent.filter((frame) => frame.type === "subscribe_settings");
+    expect(subscriptions).toHaveLength(1);
+    const subId = subscriptions[0]!.subId;
+    for (const kind of [undefined, "unreadable", "newer", "future_issue", "mcp_servers"]) {
+      host.push({
+        type: "settings", subId,
+        settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: "hub" },
+        ...(kind ? { settingsReadIssue: { kind } } : {}),
+      });
+      yield* Effect.yieldNow;
+      expect(getMobileExecutionSettings("machine")?.value).toMatchObject(
+        kind === undefined || kind === "mcp_servers"
+          ? { defaultExecutionMachine: "hub" }
+          : { executionMachineReadFailed: true },
+      );
+    }
+  })));
+  expect(getMobileExecutionSettings("machine")).toBeUndefined();
 });

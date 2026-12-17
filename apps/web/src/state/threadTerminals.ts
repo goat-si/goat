@@ -16,6 +16,7 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "../terminal/terminalLabels";
 import type { HostClient } from "../host/client.ts";
+import { recordLastExecutionMachine } from "../lastExecutionMachine.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
 import type { CommandResult, TerminalSummary } from "../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
@@ -302,6 +303,7 @@ export class ThreadTerminals {
     try {
       const terminal = terminalCommandValue(await request())?.terminal;
       if (!terminal) throw new Error("The host returned no terminal.");
+      recordLastExecutionMachine(threadKeyParts(this.threadId)?.nodeId ?? null);
       if (this.users > 0) this.added(terminal);
       placeTerminal(terminal);
       return terminal;

@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 const mocks = vi.hoisted(() => ({
+  platform: "ios",
   navigate: vi.fn(),
   connectedEnvironments: [] as Array<{
     readonly environmentId: EnvironmentId;
@@ -27,7 +28,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: { get OS() { return mocks.platform; } },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="modal">{props.children}</div> : null,
   View: (props: { children?: ReactNode; testID?: string }) => (
@@ -156,6 +157,20 @@ vi.mock("../connection/ConnectionEnvironmentRow", () => ({
     </button>
   ),
 }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({
+    primary: "env-1",
+    localName: "Mac Studio",
+    localNodeId: "env-1",
+    hubNodeId: null,
+    fleetKnown: true,
+    machines: [],
+    settings: { defaultExecutionMachine: "last", canWrite: true },
+  }),
+}));
+vi.mock("./components/SettingsSection", () => ({
+  SettingsSection: ({ children }: { children: ReactNode }) => <section>{children}</section>,
+}));
 vi.mock("../connection/PullRequestRoutingSettings", () => ({
   PullRequestRoutingSettings: () => <div data-testid="pr-routing" />,
 }));
@@ -232,6 +247,20 @@ describe("SettingsEnvironmentsRouteScreen virtualization and i18n", () => {
         connectionErrorTraceId: null,
       },
     ];
+  });
+
+  it.each(["ios", "android"])("shows the default machine under Machines on %s", (platform) => {
+    mocks.platform = platform;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => root.render(createElement(SettingsEnvironmentsRouteScreen)));
+      expect(host.textContent).toContain("Default machine");
+      expect(host.textContent).toContain("Last used");
+    } finally {
+      act(() => root.unmount());
+      mocks.platform = "ios";
+    }
   });
 
   it("renders local environments in a virtualized LegendList with header, footer, RefreshControl, and localized labels", () => {

@@ -1917,6 +1917,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
 
     let secret_payload = "super-secret-agent-boundary-value-424242";
     let person_only_keys = [
+        "defaultExecutionMachine",
         "mcpServers",
         "goatBotAlerts",
         "keepAwakeWhileAgentsWork",
@@ -1987,7 +1988,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01, person only).
-    assert_eq!(descriptors.len(), 55);
+    assert_eq!(descriptors.len(), 56);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2064,8 +2065,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
-    // enableComputerScreenCapture (Part 90 G-01) made 34.
-    assert_eq!(person_count, 34);
+    // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
+    assert_eq!(person_count, 35);
 }
 
 #[test]
@@ -2092,8 +2093,9 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     assert!(!unknown_err.message.contains(SAMPLE_TOKEN));
     assert!(!unknown_err.message.contains(secret_payload));
 
-    // All 20 UpdateSettings fields (12 agent-writable + 8 non-MCP person-only).
+    // Combine agent-writable and person-only fields in one human update.
     let mut patch = Map::new();
+    patch.insert("defaultExecutionMachine".to_owned(), json!("hub"));
     patch.insert("computerUseEnabled".to_owned(), json!(false));
     patch.insert("newWorktreesStartFromOrigin".to_owned(), json!(false));
     patch.insert("sourceControlWritingStyle".to_owned(), json!("custom"));
@@ -2178,6 +2180,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cua_strict_input_guards,
             enable_computer_screen_capture,
             final_confirm: _,
+            default_execution_machine,
             prompt_suggestions: _,
             enable_agent_browser_access,
             memory_enabled,
@@ -2236,6 +2239,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(lan_connections, Some(true));
             assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
+            assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);
             assert_eq!(computer_use_enabled, Some(false));

@@ -15,6 +15,10 @@ import { HostProvider } from "./host/HostProvider.tsx";
 import { memoryStorage } from "./host/outbox.ts";
 import type { ConnectionState, Transport } from "./host/transport.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./host/wire.ts";
+import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
+import { hostProviderPort } from "./providers/hostProviderPort.ts";
+import { demoProviderEntries } from "./host/fakeProviders.ts";
+import { __resetNewThreadDraftForTests } from "./newThreadDraft.ts";
 import { ProvidersProvider } from "./providers/context.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { DEFAULT_UI, type UiState } from "./ui-state/uiState.ts";
@@ -52,20 +56,21 @@ const composerBox = () => document.querySelector<HTMLElement>("[data-chat-compos
 const writes = (transport: TestTransport) => transport.sent.filter((f) => f.type === "start_thread" || f.type === "send_input").length;
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-it("an opening thread takes typing in its own composer before its card arrives and keeps it, focused and in place, after", async () => {
+async function mountThread(threadId: string | null) {
   await page.viewport(1280, 800);
   const transport = new TestTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const port = threadId === null ? hostProviderPort(client) : null;
   const host = document.createElement("div");
   host.style.cssText = "height:800px;width:1280px;display:flex;flex-direction:column;";
   document.body.append(host);
   const root = createRoot(host);
-  cleanups.push(() => { act(() => root.unmount()); client.close(); host.remove(); });
+  cleanups.push(() => { act(() => root.unmount()); port?.dispose(); client.close(); host.remove(); });
   function App() {
-    const [ui, update] = useState<UiState>({ ...DEFAULT_UI, mode: "threads", threadId: THREAD, sidebarOpen: false });
+    const [ui, update] = useState<UiState>({ ...DEFAULT_UI, mode: "threads", threadId, sidebarOpen: false });
     return (
       <HostProvider value={{ client, desktop: false, build: null, now: () => new Date(AT) }}>
-        <ProvidersProvider port={null}>
+        <ProvidersProvider port={port}>
           <ThreadMode ui={ui} setUi={(patch) => update((prev) => ({ ...prev, ...(typeof patch === "function" ? patch(prev) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} />
         </ProvidersProvider>
       </HostProvider>
@@ -73,6 +78,48 @@ it("an opening thread takes typing in its own composer before its card arrives a
   }
   act(() => root.render(<App />));
 
+  return transport;
+}
+
+it("visibly disables a populated Send and refuses clicks while default machine settings are unreadable", async () => {
+  __resetNewThreadDraftForTests();
+  cleanups.push(__resetNewThreadDraftForTests);
+  const transport = await mountThread(null);
+  await vi.waitFor(() => expect(editor()).not.toBeNull());
+  const settings = transport.sent.find(f => f.type === "subscribe_settings");
+  const providers = transport.sent.find(f => f.type === "subscribe_providers");
+  if (!settings || !providers) throw new Error("Expected settings and providers");
+  transport.emit({ type: "providers", subId: providers.subId, providers: demoProviderEntries(AT) });
+  const ready = { type: "settings", subId: settings.subId, settings: DEFAULT_HOST_SETTINGS } as const;
+  transport.emit(ready);
+  const send = () => document.querySelector<HTMLButtonElement>("[data-chat-composer-area] [data-composer-primary-action]")!;
+  const settledColor = async () => {
+    await Promise.all(send().getAnimations().map(animation => animation.finished));
+    return getComputedStyle(send()).backgroundColor;
+  };
+  const swatch = document.createElement("span");
+  swatch.style.backgroundColor = "var(--goat2-primary-disabled)";
+  send().parentElement!.append(swatch);
+  const disabledColor = getComputedStyle(swatch).backgroundColor;
+  swatch.remove();
+  await userEvent.click(editor()!);
+  await userEvent.keyboard("Build here");
+  await vi.waitFor(() => expect(send().dataset.actionState).toBe("send-ready"));
+  expect(await settledColor()).not.toBe(disabledColor);
+  transport.emit({ ...ready, settingsReadIssue: { kind: "unreadable" } });
+  await vi.waitFor(() => expect(send().dataset.actionState).toBe("send-disabled"));
+  expect(send().checkVisibility()).toBe(true);
+  expect(getComputedStyle(send()).cursor).toBe("default");
+  expect(await settledColor()).toBe(disabledColor);
+  expect(send().disabled || send().getAttribute("aria-disabled") === "true").toBe(true);
+  send().click();
+  await frame();
+  expect(editor()!.textContent).toContain("Build here");
+  expect(writes(transport)).toBe(0);
+});
+
+it("an opening thread takes typing in its own composer before its card arrives and keeps it, focused and in place, after", async () => {
+  const transport = await mountThread(THREAD);
   // Frame 1: the cards have not arrived. The pane says the thread is opening, and the thread's composer is there.
   await vi.waitFor(() => expect(document.querySelector("[data-thread-opening]")?.textContent).toBe("Updating"));
   expect(document.querySelector("[data-new-thread-hero]")).toBeNull();

@@ -1,4 +1,8 @@
 import type { BotProfile, EnvironmentId } from "@goat2/contracts";
+import { decodeRemoteMachineThreadId } from "@goat2/client";
+import { MachinePicker } from "../../components/ui/MachinePicker";
+import { useExecutionCatalog } from "../../state/execution-machine/useExecutionMachine";
+import { useExecutionMachineDefaultsSupported } from "./proactiveClient";
 import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentPresentations } from "../../state/presentation";
@@ -26,6 +30,15 @@ export function MobileBotEditSheet(props: {
 }) {
   const { bot, manage } = props;
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
+  const catalog = useExecutionCatalog(props.environmentId);
+  const supported = useExecutionMachineDefaultsSupported(props.environmentId);
+  const editable =
+    supported &&
+    bot.environmentId === props.environmentId &&
+    decodeRemoteMachineThreadId(bot.sessionThreadId) === null;
+  const [initialMachine] = useState(bot.defaultWorkMachineId ?? null);
+  const [machine, setMachine] = useState(initialMachine);
+  const changed = editable && machine !== initialMachine;
   const [initialModel] = useState(bot.defaultModelSelection ?? null);
   const [model, setModel] = useState<BotProfile["defaultModelSelection"]>(initialModel);
   // Both main and member bots can edit their model and color via updateBot when the host advertises it.
@@ -41,7 +54,7 @@ export function MobileBotEditSheet(props: {
       draftName={props.draftName}
       canSubmit={manage.canEdit}
       unavailableReason={manage.connected ? undefined : manage.offlineReason}
-      extraChanged={modelChanged}
+      extraChanged={modelChanged || changed}
       colorEditable={colorEditable}
       avatarActions={avatarActions}
       tools={
@@ -55,8 +68,23 @@ export function MobileBotEditSheet(props: {
           .goatBotInstructions === true
       }
       onClose={props.onClose}
-      onSubmit={(changes) => manage.update(bot, changes, modelChanged ? model : undefined)}
+      onSubmit={(changes) =>
+        manage.update(
+          bot,
+          changed ? { ...changes, defaultWorkMachineId: machine } : changes,
+          modelChanged ? model : undefined,
+        )
+      }
     >
+      {editable ? (
+        <MachinePicker
+          mode="bot"
+          value={machine}
+          catalog={catalog}
+          onChange={setMachine}
+          disabled={!manage.canEdit}
+        />
+      ) : null}
       {modelEditable ? (
         <MobileNewBotModel
           environmentId={props.environmentId}

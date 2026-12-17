@@ -102,7 +102,17 @@ describe("fleet helpers", () => {
       type: "fleet_summary",
       machines: [],
     });
-    expect(empty).toEqual({ answered: true, machines: [] });
+    expect(empty).toEqual({ answered: true, machines: [], homeNodeId: null });
+  });
+
+  it("retains Home until a delta clears it or a fresh summary replaces it", () => {
+    const state = createFleetSummaryState();
+    const first = applyFleetSummaryFrame(state, { type: "fleet_summary", machines: [summary("a")], homeNodeId: "a" });
+    expect(first?.homeNodeId).toBe("a");
+    expect(applyFleetSummaryFrame(state, { type: "fleet_delta" })?.homeNodeId).toBe("a");
+    expect(applyFleetSummaryFrame(state, { type: "fleet_delta", homeNodeId: null })?.homeNodeId).toBeNull();
+    expect(applyFleetSummaryFrame(state, { type: "fleet_delta", homeNodeId: "b" })?.homeNodeId).toBe("b");
+    expect(applyFleetSummaryFrame(state, { type: "fleet_summary", machines: [] })?.homeNodeId).toBeNull();
   });
 
   it("applies fleet_delta updates before removals, keeps answered=false, and publishes on empty/absent arrays", () => {

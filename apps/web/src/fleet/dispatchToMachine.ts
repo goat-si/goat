@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import type { MachineRef, Project as WireProject } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
-import { targetNewThreadMachine, targetNewThreadOnMachine } from "../newThreadDraft.ts";
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 import { recordRecentNewThreadMachine } from "../newThreadMachines.ts";
 import { currentPalettePort } from "../palette/palettePort.ts";
 
@@ -78,14 +78,11 @@ export function dispatchToMachine(machine: MachineRef, options?: DispatchToMachi
     void options.client.openMachine(machine);
   }
   recordRecentNewThreadMachine(machine.nodeId);
-  if (options?.project) {
-    targetNewThreadOnMachine(machine, options.project);
-  } else {
-    targetNewThreadMachine(machine);
-  }
+  const intent = { intent: "explicit", machine } as const;
+  beginNewThreadDraft(intent, options?.project);
   markMachineDispatchHighlight(machine);
   options?.onBeforeOpen?.();
-  currentPalettePort()?.openNewThread();
+  currentPalettePort()?.openNewThread(intent);
   if (options?.focusComposer !== false && typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
       document.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus();

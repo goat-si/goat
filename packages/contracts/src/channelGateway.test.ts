@@ -85,6 +85,18 @@ it("decodes task evidence across older and current peers", () => {
 });
 
 describe("channel.updateBot input", () => {
+  it("distinguishes a default work machine, a clear, and an unrelated edit", () => {
+    const edit = Schema.decodeUnknownSync(ChannelUpdateBotInput);
+    for (const defaultWorkMachineId of ["desk.A_b-2", null]) {
+      const input = { botId: "helper", defaultWorkMachineId };
+      expect(edit(input)).toEqual(input);
+    }
+    expect(edit({ botId: "helper" })).not.toHaveProperty("defaultWorkMachineId");
+    for (const defaultWorkMachineId of ["", "a/b", "_node", "a".repeat(257)]) {
+      expect(() => edit({ botId: "helper", defaultWorkMachineId })).toThrow();
+    }
+  });
+
   it("preserves a selected runtime mode", () => {
     const decode = Schema.decodeUnknownSync(ChannelUpdateBotInput);
     expect(decode({ botId: "bot", runtimeMode: "auto" }).runtimeMode).toBe("auto");

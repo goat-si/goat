@@ -197,6 +197,89 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     expect(result.value.threadId).toBe("tab-1");
     expect(result.sent).toEqual(expect.arrayContaining([expect.objectContaining({ type: "bot_chat_tab", botId: bot.botId, clientRequestId: "request", action: { op: "open" } })]));
   });
+  it("reads the created bot from the local cards feed when create_bot returns only ids", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: () => ({
+          type: "command_result", ok: true,
+          value: { botId: MEMBER_BOT.botId, threadId: MEMBER_BOT.sessionThreadId },
+        }),
+        subscriptions: { subscribe_cards: [
+          { type: "bot_changed", bot: MAIN_BOT },
+          { type: "bot_changed", bot: MEMBER_BOT },
+          { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+        ] },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      applyGoat2BotsSnapshot(wire, [MAIN_BOT]);
+      const created = yield* createGoat2Bot(wire, {
+        clientRequestId: "create", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      });
+      expect(created.bot).toMatchObject({ botId: MEMBER_BOT.botId, sessionThreadId: MEMBER_BOT.sessionThreadId });
+      expect(getGoat2CachedBots(wire)).toContainEqual(MEMBER_BOT);
+      const creates = host.sent.filter((f) => f.type === "create_bot");
+      expect(creates).toHaveLength(1);
+      expect(creates[0]).not.toHaveProperty("machine");
+    })));
+  });
+
+  it("does not open a different session for an ID-only create", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: () => ({
+          type: "command_result", ok: true, value: { botId: MEMBER_BOT.botId, threadId: "different" },
+        }),
+        subscriptions: { subscribe_cards: [
+          { type: "bot_changed", bot: MEMBER_BOT },
+          { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+        ] },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      applyGoat2BotsSnapshot(wire, [MAIN_BOT, MEMBER_BOT]);
+      const result = yield* Effect.flip(createGoat2Bot(wire, {
+        clientRequestId: "mismatch", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      }));
+      expect(result.reason).toBe("delivery_failed");
+      expect(host.sent.filter((f) => f.type === "create_bot")).toHaveLength(1);
+    })));
+  });
+
+  it("waits for an ID-only create's live bot_changed without opening another cards feed", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const commands = yield* Queue.unbounded<string>();
+      const host = makeHostDouble({
+        subscriptions: {
+          subscribe_cards: [
+            { type: "bot_changed", bot: MAIN_BOT },
+            { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+          ],
+          subscribe_projects: [{ type: "projects", projects: [] }],
+          subscribe_inbox: [{ type: "inbox", items: [] }],
+        },
+        command: (frame) => {
+          if (frame.type !== "create_bot") return undefined;
+          Queue.offerUnsafe(commands, frame.reqId);
+          return { type: "command_result", ok: true, value: { botId: MEMBER_BOT.botId, threadId: MEMBER_BOT.sessionThreadId } };
+        },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const events = yield* Queue.unbounded<unknown>();
+      yield* subscribeGoat2Shell(wire, {}, { cursorStore: createGoat2ShellCursorStore(), cardUpdateBatchMs: 0 }).pipe(
+        Stream.runForEach((event) => Queue.offer(events, event)), Effect.forkScoped,
+      );
+      yield* Queue.take(events);
+      yield* Queue.take(events);
+      const sub = host.sent.find((f) => f.type === "subscribe_cards");
+      const create = yield* createGoat2Bot(wire, {
+        clientRequestId: "live", name: "Ops", avatar: null, purpose: "", defaultModelSelection: null,
+      }).pipe(Effect.forkScoped);
+      yield* Queue.take(commands);
+      host.push({ type: "bot_changed", subId: sub?.subId, bot: MEMBER_BOT });
+      expect((yield* Fiber.join(create)).bot.botId).toBe(MEMBER_BOT.botId);
+      expect(host.sent.filter((f) => f.type === "subscribe_cards")).toHaveLength(1);
+    })));
+  });
+
   it("inherits the main bot model when creating without a model", async () => {
     const result = await run(Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble({
@@ -439,6 +522,32 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     );
     expect(res.err.reason).toBe("invalid_input");
     expect(res.sent).toHaveLength(0);
+  });
+
+  it("sets and clears the paired bot's work machine and reports ignored writes", async () => {
+    await run(Effect.scoped(Effect.gen(function* () {
+      const host = makeHostDouble({
+        command: (frame) => {
+          const bot = frame.type === "update_bot" && frame.defaultWorkMachineId === "desk"
+            ? { ...MEMBER_BOT, defaultWorkMachineId: "desk" }
+            : MEMBER_BOT;
+          return { type: "command_result", ok: true, value: { bot } };
+        },
+      });
+      const wire = yield* makeGoat2Wire(host.socket);
+      const botId = BotId.make(MEMBER_BOT.botId);
+      const saved = yield* updateGoat2Bot(wire, { botId, defaultWorkMachineId: "desk" });
+      expect(saved.bot.defaultWorkMachineId).toBe("desk");
+      const cleared = yield* updateGoat2Bot(wire, { botId, defaultWorkMachineId: null });
+      expect(cleared.bot).not.toHaveProperty("defaultWorkMachineId");
+      yield* updateGoat2Bot(wire, { botId, name: "Ops" });
+      const ignored = yield* Effect.flip(updateGoat2Bot(wire, { botId, defaultWorkMachineId: "other" }));
+      expect(ignored).toMatchObject({ reason: "delivery_failed", deliverableProblem: expect.stringMatching(/update/i) });
+      const updates = host.sent.filter((f) => f.type === "update_bot");
+      expect(updates.map((f) => f.defaultWorkMachineId)).toEqual(["desk", null, undefined, "other"]);
+      expect(updates[2]).not.toHaveProperty("defaultWorkMachineId");
+      expect(updates[0]).not.toHaveProperty("machine");
+    })));
   });
 
   it("sends excludeSharedMemory in update_bot only when given and reads it back from the host's bot", async () => {
@@ -785,7 +894,7 @@ describe("updateGoat2Bot through a secondary (a phone paired to a machine that i
       expect(getGoat2CachedBots(wire)).toEqual([]);
 
       // Anything beyond the model is refused before a frame leaves.
-      for (const extra of [{ name: "Renamed" }, { instructions: "Other" }, { finalConfirm: true }]) {
+      for (const extra of [{ name: "Renamed" }, { instructions: "Other" }, { finalConfirm: true }, { defaultWorkMachineId: "desk" }]) {
         const refused = yield* Effect.flip(
           updateGoat2Bot(wire, { botId: BotId.make("main"), defaultModelSelection: model, expectedPoolOwner: owner, ...extra }),
         );

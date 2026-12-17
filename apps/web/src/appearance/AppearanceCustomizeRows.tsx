@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 // Settings > Appearance rows for prompt-driven design and recovery: "Customize with a prompt" (starts a chat with
 // the request in the composer), "Recent themes" (host theme history, Restore) and "Reset to default".
 import { useState } from "react";
@@ -29,7 +30,8 @@ export function startAppearanceCustomization(request: string): boolean {
   const port = currentPalettePort();
   if (!port || request.trim().length === 0) return false;
   setComposerDraftText(composerDraftKeyForThread(null), buildAppearancePrompt(request));
-  port.openNewThread();
+  beginNewThreadDraft({ intent: "default" });
+  port.openNewThread({ intent: "default" });
   return true;
 }
 

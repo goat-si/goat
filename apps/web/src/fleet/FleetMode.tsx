@@ -1,3 +1,4 @@
+import { beginNewThreadDraft } from "../newThreadDraft.ts";
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../i18n/groups/settings.ts";
 import "../i18n/groups/devices.ts";
@@ -7,7 +8,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 import type { ReactNode } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
 import * as P from "../paper/parts.tsx";
-import { V1Boundary, V1FleetScreen, targetNewThreadMachine } from "../surfaces.ts";
+import { V1Boundary, V1FleetScreen } from "../surfaces.ts";
 import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { useFleetFeed } from "./useFleetFeed.ts";
 import { useFleetControlSync } from "./fleetControlClient.ts";
@@ -336,7 +337,7 @@ export function FleetMode(props: {
         onDismissOverlay?.();
       }}
       onNewThreadMachine={(machine) => {
-        targetNewThreadMachine(machine);
+        beginNewThreadDraft({ intent: "explicit", machine });
         setUi({ mode: "threads", threadId: null });
         onDismissOverlay?.();
       }}
