@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "Clave guardada",
   "mediaGen.providers.manage": "Configurar proveedores",
   "mediaGen.providers.noneActive": "Sin modelos activos",
+  "mediaGen.providers.notInstalled": "No instalado",
   "mediaGen.providers.notSignedIn": "Sin sesión",
   "mediaGen.providers.replaceKeyPlaceholder": "Reemplazar clave guardada",
   "mediaGen.providers.routeLocalCli": "Suscripción local",
