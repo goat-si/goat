@@ -23,6 +23,12 @@ vi.mock("react-native", () => ({
   },
 }));
 
+const penServices = vi.hoisted(() => {
+  const restore = vi.fn();
+  return { restore, retire: vi.fn(() => ({ durable: true, restore })) };
+});
+vi.mock("../../lib/penServicesSwitch", () => ({ retirePenServicesForReload: penServices.retire }));
+
 function makeUpdateClient(overrides: Partial<AppUpdateClient> = {}): AppUpdateClient {
   return {
     isEnabled: true,
@@ -210,6 +216,95 @@ describe("runAppUpdateCheck", () => {
     const flushOrder = vi.mocked(environment.flushPendingWrites).mock.invocationCallOrder[0]!;
     const reloadOrder = vi.mocked(client.reloadAsync).mock.invocationCallOrder[0]!;
     expect(flushOrder).toBeLessThan(reloadOrder);
+  });
+
+  it("retires Pen service activations after the flush and right before the reload", async () => {
+    penServices.retire.mockClear();
+    penServices.restore.mockClear();
+    const client = makeAvailableUpdateClient();
+    const { environment } = makeUpdateEnvironment();
+
+    await runAppUpdateCheck({ applyMode: "immediate", client, deferral: createAppUpdateDeferral(), environment });
+
+    const flushOrder = vi.mocked(environment.flushPendingWrites).mock.invocationCallOrder[0]!;
+    const retireOrder = penServices.retire.mock.invocationCallOrder[0]!;
+    const reloadOrder = vi.mocked(client.reloadAsync).mock.invocationCallOrder[0]!;
+    expect(flushOrder).toBeLessThan(retireOrder);
+    expect(retireOrder).toBeLessThan(reloadOrder);
+    expect(penServices.restore).not.toHaveBeenCalled();
+  });
+
+  it("restores Pen service activations when the reload fails", async () => {
+    const reportError = vi.spyOn(console, "error").mockImplementation(() => {});
+    penServices.restore.mockClear();
+    const client = makeAvailableUpdateClient({
+      reloadAsync: vi.fn(async () => {
+        throw new Error("no restart");
+      }),
+    });
+    const { environment } = makeUpdateEnvironment();
+
+    await runAppUpdateCheck({ applyMode: "immediate", client, deferral: createAppUpdateDeferral(), environment });
+
+    expect(client.reloadAsync).toHaveBeenCalledOnce();
+    expect(penServices.restore).toHaveBeenCalledOnce();
+    reportError.mockRestore();
+  });
+
+  it("does not reload while a Pen service marker or latch is unsaved", async () => {
+    const reportError = vi.spyOn(console, "error").mockImplementation(() => {});
+    penServices.restore.mockClear();
+    penServices.retire.mockReturnValueOnce({ durable: false, restore: penServices.restore });
+    const client = makeAvailableUpdateClient();
+    const { environment } = makeUpdateEnvironment();
+    const failures: string[] = [];
+
+    await runAppUpdateCheck({
+      applyMode: "immediate",
+      client,
+      deferral: createAppUpdateDeferral(),
+      environment,
+      onFailure: (message) => failures.push(message),
+    });
+
+    expect(client.reloadAsync).not.toHaveBeenCalled();
+    expect(penServices.restore).toHaveBeenCalledOnce();
+    expect(failures).toEqual(["Could not save connection state."]);
+    reportError.mockRestore();
+  });
+
+  it("re-arms a deferred restart while a Pen service write is unsaved", async () => {
+    const reportError = vi.spyOn(console, "error").mockImplementation(() => {});
+    penServices.restore.mockClear();
+    penServices.retire.mockReturnValueOnce({ durable: false, restore: penServices.restore });
+    const client = makeAvailableUpdateClient();
+    const { backgroundCallbacks, environment } = makeUpdateEnvironment();
+    const deferral = createAppUpdateDeferral();
+
+    await runAppUpdateCheck({ client, deferral, environment });
+    backgroundCallbacks[0]!();
+
+    await vi.waitFor(() => expect(backgroundCallbacks).toHaveLength(2));
+    expect(client.reloadAsync).not.toHaveBeenCalled();
+    expect(penServices.restore).toHaveBeenCalledOnce();
+    expect(deferral.pendingInstall).toBe(true);
+    reportError.mockRestore();
+  });
+
+  it("restores Pen service activations when a deferred restart is no longer safe", async () => {
+    penServices.restore.mockClear();
+    const client = makeAvailableUpdateClient();
+    const { backgroundCallbacks, environment } = makeUpdateEnvironment({
+      isSafeToRestartInBackground: vi.fn(async () => false),
+    });
+    const deferral = createAppUpdateDeferral();
+
+    await runAppUpdateCheck({ client, deferral, environment });
+    backgroundCallbacks[0]!();
+
+    await vi.waitFor(() => expect(backgroundCallbacks).toHaveLength(2));
+    expect(client.reloadAsync).not.toHaveBeenCalled();
+    expect(penServices.restore).toHaveBeenCalledOnce();
   });
 
   it("restarts into an already-downloaded update when the user asks to install", async () => {

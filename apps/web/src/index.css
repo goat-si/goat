@@ -3,7 +3,7 @@
 @import "./appearance/liquidGlass.css";
 
 @font-face {
-  font-family: "Pretendard";
+  font-family: "GOAT Brand Pretendard";
   src: url("./assets/fonts/Pretendard-Bold.woff2") format("woff2");
   font-weight: 700;
   font-style: normal;
@@ -176,8 +176,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
    default stacks are mirrored in `appearanceFonts.ts`. */
 @theme {
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
-  --font-brand: "Pretendard", sans-serif;
+    -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo",
+    "Malgun Gothic", "Segoe UI", system-ui, sans-serif;
+  --font-brand: "GOAT Brand Pretendard", "Pretendard", sans-serif;
   --font-mono:
     ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   /* Named stacking layers (z-drawer, z-modal, ...); see the layer order note on --z-sheet. */
@@ -1347,14 +1348,14 @@ html[data-glass-solid] {
   /* Ink on paper in light; dark raises it to a matte OLED pill below. */
   --goat-person-message: var(--foreground);
   --goat-person-message-foreground: var(--background);
-  /* Single-layer tactile composer surface on the pure carbon well. */
-  --goat-composer-fill: #ffffff;
-  --goat-hairline: rgb(0 0 0 / 9.2%);
+  /* Single-layer tactile composer surface on the Recessed Precision well (DESIGN.md §2.1-§2.2). */
+  --goat-composer-fill: #fdfdfe;
+  --goat-hairline: rgb(21 23 27 / 0.09);
   --radius: 0.5rem;
-  /* Pure carbon neutral ink palette (PRD §4.1-4.2). Every blue in the default look
+  /* Recessed Precision neutral ink palette (DESIGN.md §2.1-§2.2). Every blue in the default look
      (links, focus, info, updates, unread) is this one token. */
-  --blue: #0169cc;
-  --background: #ffffff;
+  --blue: #115ea6;
+  --background: #fbfcfd;
   --app-chrome-background: var(--background);
   --toolbar-background: var(--app-chrome-background);
   --toolbar-foreground: var(--foreground);
@@ -1362,36 +1363,36 @@ html[data-glass-solid] {
   --toolbar-control: var(--popover);
   --toolbar-control-foreground: var(--foreground);
   --toolbar-control-hover: var(--accent);
-  --surface-raised: color-mix(in srgb, var(--card) 20%, transparent);
-  --foreground: #111215;
-  --card: var(--color-white);
+  --surface-raised: #fdfdfe;
+  --foreground: #15171b;
+  --card: #eff1f5;
   --card-foreground: var(--foreground);
-  --popover: var(--color-white);
+  --popover: #ffffff;
   --popover-foreground: var(--foreground);
   --primary: var(--foreground);
-  --primary-foreground: var(--color-white);
-  --secondary: #f7f7f8;
+  --primary-foreground: #ffffff;
+  --secondary: #eff1f5;
   --secondary-foreground: var(--foreground);
-  --muted: #f7f7f8;
-  --muted-foreground: #595d66;
-  --placeholder: #6b707a;
-  --secondary-label: #6b707a;
-  --icon-muted: #595d66;
-  --message-surface: #f4f4f5;
+  --muted: #eff1f5;
+  --muted-foreground: #363e49;
+  --placeholder: #555e6b;
+  --secondary-label: #555e6b;
+  --icon-muted: #555e6b;
+  --message-surface: #eff1f5;
   --message-foreground: var(--foreground);
   --message-action: var(--primary);
   --message-action-foreground: var(--primary-foreground);
   --message-action-hover: color-mix(in srgb, var(--primary) 90%, var(--background));
-  --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent: #eaecf0;
+  --accent-opaque: #eaecf0;
   --accent-foreground: var(--foreground);
-  --error: var(--color-red-500);
-  --error-foreground: var(--color-red-700);
+  --error: #b51d2b;
+  --error-foreground: #b51d2b;
   --tool-error-icon: var(--error);
   --error-surface: color-mix(in srgb, var(--error) 8%, transparent);
   --destructive: var(--error);
-  --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
+  --border: rgb(21 23 27 / 0.10);
+  --input: #cfd4dc;
   --ring: var(--blue);
   --destructive-foreground: var(--error-foreground);
   --info: var(--blue);
@@ -1400,11 +1401,11 @@ html[data-glass-solid] {
   --guest: var(--color-fuchsia-500);
   --guest-foreground: var(--color-fuchsia-600);
   --guest-surface: color-mix(in srgb, var(--guest) 14%, var(--message-surface));
-  --success: var(--color-emerald-500);
-  --success-foreground: var(--color-emerald-700);
+  --success: #0f6d43;
+  --success-foreground: #0f6d43;
   --merged-foreground: var(--color-violet-700);
-  --warning: var(--color-amber-500);
-  --warning-foreground: var(--color-amber-700);
+  --warning: #9a4708;
+  --warning-foreground: #9a4708;
   --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
   /* Fleet machine heat (FleetGraph): warm, hot, and burning, plus the ember
      highlight its flames fade into. */
@@ -1415,17 +1416,17 @@ html[data-glass-solid] {
   --update: var(--blue);
   --update-foreground: var(--update);
   --update-surface: color-mix(in srgb, var(--update) 12%, transparent);
-  /* Pure carbon light sidebar surface (#FAFAFA) one step off the #FFFFFF well. */
-  --sidebar: #fafafa;
+  /* Recessed Precision light sidebar surface (#F6F6F8) unified with --surface-sidebar. */
+  --sidebar: #f6f6f8;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
-  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-control-surface: #eff1f5;
+  --sidebar-row-hover: #eaecf0;
+  --sidebar-row-active: #ffffff;
+  --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
-  --code-background: #f7f7f8;
+  --code-background: #f5f6f8;
   --code-foreground: var(--foreground);
   --terminal-background: var(--background);
   --terminal-foreground: var(--foreground);
@@ -1434,109 +1435,111 @@ html[data-glass-solid] {
 
   @variant dark {
     color-scheme: dark;
-    --blue: #339cff;
-    --goat-composer-fill: #1f252f;
-    --goat-hairline: rgb(255 255 255 / 9.5%);
-    /* Slate dark matte user bubble (#1f252f) with crisp hairline rim. */
-    --goat-person-message: #1f252f;
+    --blue: #83c1ff;
+    --goat-composer-fill: #2b2e35;
+    --goat-hairline: rgb(255 255 255 / 0.10);
+    /* Recessed Precision dark matte user bubble (#24262c) with crisp hairline rim. */
+    --goat-person-message: #24262c;
     --goat-person-message-foreground: var(--foreground);
-    /* Soft slate-charcoal well (#171b22) with crisp lifted tactile surfaces. */
-    --background: #171b22;
-    --surface-raised: #1f252f;
-    --foreground: #f1f2f4;
-    --card: #1f252f;
+    /* Recessed Precision dark well (#16171a) with lifted composer (#2b2e35) & 100% opaque overlay (#363940). */
+    --background: #16171a;
+    --surface-raised: #2b2e35;
+    --foreground: #f1f2f5;
+    --card: #24262c;
     --card-foreground: var(--foreground);
-    --popover: #272d38;
+    --popover: #363940;
     --popover-foreground: var(--foreground);
     --primary: var(--foreground);
-    --primary-foreground: #111215;
-    --secondary: --alpha(var(--color-white) / 5%);
+    --primary-foreground: #15171b;
+    --secondary: #24262c;
     --secondary-foreground: var(--foreground);
-    --muted: --alpha(var(--color-white) / 5%);
-    --muted-foreground: #9ea3b0;
-    --placeholder: #8e919c;
-    --secondary-label: #8e919c;
-    --icon-muted: #9ea3b0;
-    --accent: rgb(255 255 255 / 4.5%);
+    --muted: #24262c;
+    --muted-foreground: #bcc2cf;
+    --placeholder: #9ba3b3;
+    --secondary-label: #9ba3b3;
+    --icon-muted: #9ba3b3;
+    --accent: #1c1e23;
     /* --accent over the background as one colour, for surfaces that cannot stack. */
-    --accent-opaque: #21252c;
+    --accent-opaque: #24262c;
     --accent-foreground: var(--foreground);
-    --message-surface: #1f252f;
-    --error: color-mix(in srgb, var(--color-red-500) 90%, var(--color-white));
-    --error-foreground: var(--color-red-400);
-    --tool-error-icon: #fca5a5;
+    --message-surface: #24262c;
+    --error: #ff7b86;
+    --error-foreground: #ff7b86;
+    --tool-error-icon: #ff7b86;
     --error-surface: color-mix(in srgb, var(--error) 16%, transparent);
-    --border: rgb(255 255 255 / 7.2%);
-    --input: rgb(255 255 255 / 12%);
+    --border: rgb(255 255 255 / 0.11);
+    --input: rgb(255 255 255 / 14%);
     --ring: var(--blue);
     --guest-foreground: var(--color-fuchsia-300);
-    --success-foreground: var(--color-emerald-400);
+    --success: #6ee7b7;
+    --success-foreground: #6ee7b7;
     --merged-foreground: var(--color-violet-400);
-    --warning-foreground: var(--color-amber-400);
+    --warning: #fcd34d;
+    --warning-foreground: #fcd34d;
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
     --heat-warm: var(--color-amber-400);
     --heat-hot: var(--color-orange-400);
     --heat-burning: var(--color-red-500);
     --heat-ember: var(--color-amber-200);
     --update-surface: color-mix(in srgb, var(--update) 18%, transparent);
-    --sidebar: #11151c;
-    --sidebar-control-surface: #1f252f;
-    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
-    --sidebar-row-active: rgb(255 255 255 / 6.8%);
-    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
+    --sidebar: #101013;
+    --sidebar-control-surface: #24262c;
+    --sidebar-row-hover: #1c1e23;
+    --sidebar-row-active: #2c3038;
+    --sidebar-row-selected: #23262d;
     --chrome-divider: var(--sidebar-border);
-    /* Unified slate code well (#1f252f). */
-    --code-background: #1f252f;
+    /* Recessed dark code well (#101114). */
+    --code-background: #101114;
     --terminal-cursor: rgb(180 203 255);
     --terminal-selection-background: rgb(180 203 255 / 25%);
   }
 }
 
-/* Keep both sidebar implementations (default and legacy) on the same pure carbon / OLED hierarchy. */
+/* Keep both sidebar implementations (default and legacy) on the canonical Recessed Precision hierarchy. */
 [data-app-sidebar] {
-  --background: #ffffff;
-  --foreground: #111215;
-  --card: var(--color-white);
+  --background: #f6f6f8;
+  --foreground: #15171b;
+  --card: #f6f6f8;
   --card-foreground: var(--foreground);
-  --accent: rgb(0 0 0 / 3.8%);
-  --accent-opaque: #f3f3f4;
+  --accent: #eaecf0;
+  --accent-opaque: #eaecf0;
   --accent-foreground: var(--foreground);
-  --muted: #f4f4f5;
-  --muted-foreground: #595d66;
-  --border: rgb(0 0 0 / 6.8%);
-  --input: #d8dadf;
-  --sidebar: #fafafa;
+  --muted: #eff1f5;
+  --muted-foreground: #363e49;
+  --border: rgb(21 23 27 / 0.10);
+  --input: #cfd4dc;
+  --sidebar: #f6f6f8;
   --sidebar-foreground: var(--foreground);
   --sidebar-muted-foreground: var(--muted-foreground);
-  --sidebar-control-surface: color-mix(in srgb, var(--color-black) 3.8%, var(--sidebar));
-  --sidebar-row-hover: rgb(0 0 0 / 3.8%);
-  --sidebar-row-active: #efeff0;
-  --sidebar-row-selected: #efeff0;
+  --sidebar-control-surface: #eff1f5;
+  --sidebar-row-hover: #eaecf0;
+  --sidebar-row-active: #ffffff;
+  --sidebar-row-selected: #e0e4eb;
   --sidebar-border: var(--border);
   --chrome-divider: transparent;
   /* The panel's outer edge against the main canvas. */
   border-color: var(--color-chrome-divider);
 
   @variant dark {
-    /* Slate dark sidebar (#11151c) paired with the #171b22 well. */
-    --background: #11151c;
-    --foreground: #f1f2f4;
-    --card: #11151c;
+    /* Recessed Precision dark sidebar (#101013) paired with the #16171a well. */
+    --background: #101013;
+    --foreground: #f1f2f5;
+    --card: #101013;
     --card-foreground: var(--foreground);
-    --accent: #272d38;
+    --accent: #363940;
     --accent-opaque: var(--accent);
     --accent-foreground: var(--foreground);
-    --muted: #1f252f;
-    --muted-foreground: #9ea3b0;
-    --border: rgb(255 255 255 / 7.2%);
-    --input: rgb(255 255 255 / 12%);
+    --muted: #24262c;
+    --muted-foreground: #bcc2cf;
+    --border: rgb(255 255 255 / 0.11);
+    --input: rgb(255 255 255 / 14%);
     --sidebar: var(--card);
     --sidebar-foreground: var(--foreground);
     --sidebar-muted-foreground: var(--muted-foreground);
     --sidebar-control-surface: var(--muted);
-    --sidebar-row-hover: rgb(255 255 255 / 4.5%);
-    --sidebar-row-active: rgb(255 255 255 / 6.8%);
-    --sidebar-row-selected: rgb(255 255 255 / 6.8%);
+    --sidebar-row-hover: #1c1e23;
+    --sidebar-row-active: #2c3038;
+    --sidebar-row-selected: #23262d;
     --sidebar-border: var(--border);
     --chrome-divider: var(--sidebar-border);
   }
@@ -2039,30 +2042,11 @@ body {
   --desktop-window-right-resize-inset: 6px;
 }
 
-/* App-chrome grain. Baked into each surface's own background (behind
-   content) rather than a fixed overlay on top: a full-viewport overlay
-   forces the compositor to re-blend every frame any animation produces,
-   which multiplied idle GPU cost. The overlay's 0.035 opacity lives in the
-   SVG rect instead. Surfaces that float over the body (e.g. the inset main
-   card) must opt in via the surface-grain utility, or they lose the
-   grain's subtle brightening and stand out against the body. */
+/* Recessed Precision (Phase 02): default paper-grain noise removed to eliminate resting GPU filter cost
+   and keep neutral surfaces crisp. .surface-grain stays a no-op utility when --surface-grain is none. */
 :root {
-  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
-  --surface-grain-size: 256px 256px;
-}
-
-/* The live GOAT Chat texture is a 128px grayscale tile with a constant 7/255
-   alpha. Keep our procedural texture cheap while matching that scale and
-   strength for the branded preset. */
-html[data-theme-id="goat-chat"] {
-  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 128 128' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.02745'/%3E%3C/svg%3E");
-  --surface-grain-size: 128px 128px;
-}
-
-body {
-  background-image: var(--surface-grain);
-  background-repeat: repeat;
-  background-size: var(--surface-grain-size);
+  --surface-grain: none;
+  --surface-grain-size: auto;
 }
 
 pre,

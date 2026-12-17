@@ -7,6 +7,7 @@
 [data-v1] {
   font-family: var(--font-sans);
   color: var(--foreground);
+  --surface-grain: none;
 }
 
 /* The portal root lets clicks through to GOAT 2 (seam/base-ui/portalRoot.ts); popups inside it take the pointer as they
@@ -44,29 +45,31 @@
   color: var(--foreground);
 }
 
-/* Thread sidebar [data-v1] boundaries inherit the semantic light/OLED dark hierarchy without raw hexes. */
+/* Thread & app sidebar [data-v1] boundaries inherit the canonical --surface-sidebar token without duplicate grays. */
 [data-v1][data-thread-sidebar-header],
-[data-v1][data-thread-sidebar-list] {
+[data-v1][data-thread-sidebar-list],
+[data-v1] [data-app-sidebar] {
   --background: var(--goat2-sidebar);
   --card: var(--goat2-sidebar);
-  --sidebar: var(--goat2-sidebar);
+  --sidebar: var(--surface-sidebar);
   --sidebar-control-surface: var(--goat2-sidebar-muted, #1C1C1C);
   --sidebar-row-hover: var(--surface-row-hover);
-  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-active: var(--surface-row-active);
   --sidebar-row-selected: var(--surface-row-selected);
 }
 
 [data-v1][data-thread-sidebar-header]:is(.dark, .dark *),
-[data-v1][data-thread-sidebar-list]:is(.dark, .dark *) {
+[data-v1][data-thread-sidebar-list]:is(.dark, .dark *),
+[data-v1] [data-app-sidebar]:is(.dark, .dark *) {
   --background: var(--goat2-sidebar);
   --card: var(--goat2-sidebar);
   --accent: var(--goat2-surface-muted);
   --accent-opaque: var(--accent);
   --muted: var(--goat2-sidebar-muted, #1C1C1C);
-  --sidebar: var(--card);
+  --sidebar: var(--surface-sidebar);
   --sidebar-control-surface: var(--muted);
   --sidebar-row-hover: var(--surface-row-hover);
-  --sidebar-row-active: var(--surface-row-selected);
+  --sidebar-row-active: var(--surface-row-active);
   --sidebar-row-selected: var(--surface-row-selected);
 }
 

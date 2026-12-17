@@ -4,13 +4,12 @@ package mobile
 // v3 (crates/goat2-mobile-transport/src/svc). go_vectors.json is written here, from this package's
 // code, and verified by the Rust tests; rust_vectors.json is written by the Rust core and verified
 // here. Regenerate the Go side with GOAT_SVC_L2CD_WRITE=1 go test -run TestSvcL2CDWriteGoVectors.
+// The host's side of the offline envelopes comes from pen/internal/phoneoracle, which also checks
+// the Rust envelopes on its own (svc_l2cd_test.go) so that check outlives this package.
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/hkdf"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +21,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 const (
@@ -31,6 +31,8 @@ const (
 	l2cdSenderSeed  = "1111111111111111111111111111111111111111111111111111111111111111"
 	// An id that Go's encoding/json escapes (< > & U+2028) and that the offline header allows.
 	l2cdEscapedID = "req-<a&b>\u2028"
+	// AES-256-GCM nonce (12) and tag (16) bytes at the end of an envelope's ciphertext.
+	l2cdGCMNonceAndTag = 12 + 16
 )
 
 type l2cdSleepVectors struct {
@@ -108,81 +110,23 @@ func l2cdSigner(t *testing.T, seedHex string) *Identity {
 }
 
 // l2cdSealDownlink seals a host-to-phone envelope as the host does (offline_trust::envelope::seal_downlink).
-func l2cdSealDownlink(t *testing.T, host ed25519.PrivateKey, recipientPub []byte, h offlineHeader, plaintext []byte) []byte {
+func l2cdSealDownlink(t *testing.T, host ed25519.PrivateKey, recipientPub []byte, h phoneoracle.OfflineHeader, plaintext []byte) []byte {
 	t.Helper()
-	hdr, err := h.encode()
+	env, err := phoneoracle.SealOfflineDownlink(host, recipientPub, h, plaintext)
 	if err != nil {
 		t.Fatal(err)
 	}
-	recip, err := ecdh.P256().NewPublicKey(recipientPub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	eph, err := ecdh.P256().GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shared, err := eph.ECDH(recip)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ephPub := eph.PublicKey().Bytes()
-	key, err := hkdf.Key(sha256.New, shared, append(append([]byte(nil), ephPub...), recipientPub...), offlineDownlinkInfo, 32)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gcm, err := offlineGCM(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		t.Fatal(err)
-	}
-	signer := []byte(host.Public().(ed25519.PublicKey))
-	out := append(append(append(append([]byte(nil), hdr...), signer...), ephPub...), nonce...)
-	out = gcm.Seal(out, nonce, plaintext, offlineAAD(hdr, signer, ephPub, recipientPub))
-	msg := append(append([]byte(offlineSigPrefix), recipientPub...), out...)
-	return append(out, ed25519.Sign(host, msg)...)
+	return env
 }
 
 // l2cdOpenUplink verifies and decrypts a phone-to-host approval as the host does (open_uplink).
-func l2cdOpenUplink(phonePub, uplinkKey, env []byte) (offlineHeader, []byte, error) {
-	h, at, err := decodeOfflineHeader(env)
-	if err != nil {
-		return h, nil, err
-	}
-	if h.kind != OfflineKindApproval || len(env) < at+ed25519.PublicKeySize+offlineUplinkSaltLen+sleepGCMNonceLen+sleepGCMTagLen+ed25519.SignatureSize {
-		return h, nil, ErrOfflineEnvelopeInvalid
-	}
-	signer := env[at : at+ed25519.PublicKeySize]
-	if !bytes.Equal(signer, phonePub) {
-		return h, nil, ErrOfflineUntrusted
-	}
-	body, sig := env[:len(env)-ed25519.SignatureSize], env[len(env)-ed25519.SignatureSize:]
-	if !ed25519.Verify(ed25519.PublicKey(phonePub), append([]byte(offlineSigPrefix), body...), sig) {
-		return h, nil, ErrOfflineUntrusted
-	}
-	salt := body[at+ed25519.PublicKeySize : at+ed25519.PublicKeySize+offlineUplinkSaltLen]
-	sealed := body[at+ed25519.PublicKeySize+offlineUplinkSaltLen:]
-	key, err := hkdf.Key(sha256.New, uplinkKey, salt, offlineUplinkInfo, 32)
-	if err != nil {
-		return h, nil, err
-	}
-	gcm, err := offlineGCM(key)
-	if err != nil {
-		return h, nil, err
-	}
-	pt, err := gcm.Open(nil, sealed[:sleepGCMNonceLen], sealed[sleepGCMNonceLen:], offlineAAD(body[:at], signer))
-	if err != nil {
-		return h, nil, ErrOfflineTampered
-	}
-	return h, pt, nil
+func l2cdOpenUplink(phonePub, uplinkKey, env []byte) (phoneoracle.OfflineHeader, []byte, error) {
+	return phoneoracle.OpenOfflineUplink(phonePub, uplinkKey, env)
 }
 
 func l2cdOpenState(t *testing.T, sealed, dek []byte) []byte {
 	t.Helper()
-	gcm, err := offlineGCM(dek)
+	gcm, err := phoneoracle.OfflineGCM(dek)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +188,7 @@ func TestSvcL2CDWriteGoVectors(t *testing.T) {
 	box := grantedOutbox(t, 0, 0) // opened the host crate's grant: epoch 1, key 0x42 x 32
 	host := offSeed(9)
 	o.DownlinkRequestID, o.DownlinkSeq, o.DownlinkPayload = l2cdEscapedID, 3, "hello from go"
-	msg := l2cdSealDownlink(t, host, box.RecipientPublicKey(), offlineHeader{kind: OfflineKindMessage, seq: 3, issuedMs: uint64(offT0), expiresMs: uint64(offT0 + offHour), deviceID: "phone-a", hostID: "host-1", requestID: l2cdEscapedID}, []byte(o.DownlinkPayload))
+	msg := l2cdSealDownlink(t, host, box.RecipientPublicKey(), phoneoracle.OfflineHeader{Kind: OfflineKindMessage, Seq: 3, IssuedMs: uint64(offT0), ExpiresMs: uint64(offT0 + offHour), DeviceID: "phone-a", HostID: "host-1", RequestID: l2cdEscapedID}, []byte(o.DownlinkPayload))
 	o.DownlinkMessage = hex.EncodeToString(msg)
 	if _, err := box.OpenDownlink(msg, offT0+1); err != nil {
 		t.Fatalf("go opens its own downlink: %v", err)
@@ -268,7 +212,7 @@ func TestSvcL2CDWriteGoVectors(t *testing.T) {
 	// rotate to epoch 2: both epoch-1 approvals drop, their answers stay
 	o.GrantEpoch, o.GrantKey = 2, strings.Repeat("43", 32)
 	grantPT := append([]byte{0, 0, 0, 2}, offUnhex(t, o.GrantKey)...)
-	grant := l2cdSealDownlink(t, host, box.RecipientPublicKey(), offlineHeader{kind: OfflineKindUplinkKeyGrant, seq: 4, issuedMs: uint64(offT0), expiresMs: uint64(offT0 + offHour), epoch: 2, deviceID: "phone-a", hostID: "host-1", requestID: "uplink-key-2"}, grantPT)
+	grant := l2cdSealDownlink(t, host, box.RecipientPublicKey(), phoneoracle.OfflineHeader{Kind: OfflineKindUplinkKeyGrant, Seq: 4, IssuedMs: uint64(offT0), ExpiresMs: uint64(offT0 + offHour), Epoch: 2, DeviceID: "phone-a", HostID: "host-1", RequestID: "uplink-key-2"}, grantPT)
 	o.DownlinkGrant = hex.EncodeToString(grant)
 	if _, err := box.OpenDownlink(grant, offT0+13); err != nil || box.PendingCount() != 0 {
 		t.Fatalf("rotation: %v, pending %d", err, box.PendingCount())
@@ -397,7 +341,7 @@ func TestSvcL2CDGoOpensRustOutboxArtifacts(t *testing.T) {
 	if _, err := box.OpenDownlink(resignDownlink(t, box, edited), o.T0+1); !errors.Is(err, ErrOfflineTampered) {
 		t.Fatalf("tampered tag: %v", err)
 	}
-	if _, err := box.OpenDownlink(msg[:len(msg)-ed25519.SignatureSize-sleepGCMTagLen-sleepGCMNonceLen], o.T0+1); !errors.Is(err, ErrOfflineEnvelopeInvalid) {
+	if _, err := box.OpenDownlink(msg[:len(msg)-ed25519.SignatureSize-l2cdGCMNonceAndTag], o.T0+1); !errors.Is(err, ErrOfflineEnvelopeInvalid) {
 		t.Fatalf("truncated: %v", err)
 	}
 	g, err := box.OpenDownlink(offUnhex(t, o.DownlinkGrant), o.T0+2)
@@ -407,7 +351,7 @@ func TestSvcL2CDGoOpensRustOutboxArtifacts(t *testing.T) {
 
 	phonePub := l2cdSigner(t, o.PhoneSeed).id.SignPub
 	h, pt, err := l2cdOpenUplink(phonePub, offUnhex(t, o.UplinkKey), offUnhex(t, o.Approval))
-	if err != nil || h.requestID != o.ApprovalRequestID || int64(h.seq) != o.ApprovalSeq || string(pt) != o.ApprovalPayload || h.deviceID != o.DeviceID || h.hostID != o.HostNodeID {
+	if err != nil || h.RequestID != o.ApprovalRequestID || int64(h.Seq) != o.ApprovalSeq || string(pt) != o.ApprovalPayload || h.DeviceID != o.DeviceID || h.HostID != o.HostNodeID {
 		t.Fatalf("rust approval: %v %+v %q", err, h, pt)
 	}
 

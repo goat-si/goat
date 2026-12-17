@@ -100,7 +100,7 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
         darkHighContrast: "var(--goat2-muted)",
       }],
       ["--goat2-focus-ring", {
-        root: "#0169CC",
+        root: "#115EA6",
         dark: "var(--goat2-accent-blue)",
         highContrast: "color-mix(in srgb, var(--goat2-accent-blue) 65%, var(--goat2-ink))",
         darkHighContrast: "color-mix(in srgb, var(--goat2-accent-blue) 55%, var(--goat2-ink))",
@@ -115,14 +115,14 @@ describe("W7-3c Slice 5: providers raw hex -> same-hex :root CSS tokens", () => 
     }
 
     // Light :root danger tokens and canonical placement (--goat2-danger right above --goat2-danger-border).
-    const dangerIdx = rootBlock.indexOf("--goat2-danger: #D83A3A;");
+    const dangerIdx = rootBlock.indexOf("--goat2-danger: #B51D2B;");
     const dangerBorderIdx = rootBlock.indexOf("--goat2-danger-border: #F2C9C9;");
     expect(dangerIdx).toBeGreaterThan(-1);
     expect(dangerBorderIdx).toBeGreaterThan(dangerIdx);
 
-    // Dark-mode danger tokens lifted for OLED dark-surface legibility (including disabled destructive buttons).
-    const darkDangerIdx = darkBlock.indexOf("--goat2-danger: #F87171;");
-    const darkDangerBorderIdx = darkBlock.indexOf("--goat2-danger-border: rgb(248 113 113 / 48%);");
+    // Dark-mode danger tokens lifted for Recessed Precision dark-surface legibility (including disabled destructive buttons).
+    const darkDangerIdx = darkBlock.indexOf("--goat2-danger: #FF7B86;");
+    const darkDangerBorderIdx = darkBlock.indexOf("--goat2-danger-border: rgb(255 123 134 / 48%);");
     expect(darkDangerIdx).toBeGreaterThan(-1);
     expect(darkDangerBorderIdx).toBeGreaterThan(darkDangerIdx);
 

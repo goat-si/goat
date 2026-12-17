@@ -14,24 +14,21 @@ derive from the specification; never invent local colors, radii, layouts or inte
    sidebar controls, composer footer controls or keyboard shortcuts unless explicitly asked. Keep `origin/goat2`
    behavior and host calls intact.
 2. **Tokens, not literals.** Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*`,
-   `--composer-float`, `--bottom-merge`). Zero raw hex, rgb or arbitrary pixel literals in view code.
-3. **Pure carbon Light and soft slate-charcoal Dark.**
-   - Light: Shell `#F5F5F5` -> Sidebar `#FAFAFA` -> Main Well `#FFFFFF`, Code Well `#F7F7F8`, Bottom Merge `#FAFAFA`.
-   - Dark: Shell `#0E1117` -> Sidebar `#11151C` -> Main Well `#171B22`, Code Well `#1F252F`, Composer `#1F252F` +
-     `--composer-float`, Popover `#272D38`, Bottom Merge `#171B22`.
+   `--composer-float`, `--well-radius`, `--well-rim-top`, `--hairline-width`). Zero raw hex, rgb or arbitrary pixel literals in view code.
+3. **Recessed Precision Light and Dark (`DESIGN.md` §2.1–§2.2).**
+   - Light: Shell `#F1F2F4` -> Sidebar `#F6F6F8` -> Main Well `#FBFCFD`, Code Well `#F5F6F8`, Surface `#EFF1F5`, Composer `#FDFDFE`, 100% Opaque Overlay `#FFFFFF`.
+   - Dark: Shell `#0B0B0D` -> Sidebar `#101013` -> Main Well `#16171A`, Recessed Code Well `#101114`, Surface `#24262C`, Composer `#2B2E35` + `--composer-float`, 100% Opaque Overlay `#363940` (Liquid Glass opt-in only).
 4. **Pane geometry and depth budget.**
-   - Sidebar and Main Well both use dual `14px` left arcs: `border-top-left-radius: 14px;
-     border-bottom-left-radius: 14px; border-top: 1px solid var(--well-rim); border-left: 1px solid var(--well-rim);`,
-     never `border-bottom` or `border-right`.
-   - Keep the `96px` 3-pane bottom merge fade (`z-index: 12`) with the fixed bottom controls (`<>`, avatar,
-     `Threads N ^`, Composer) crisp at `z-index: 30`.
+   - Sidebar and Main Well both dock flush (`0px` outer margin) with left-only `14px` arcs (`border-top-left-radius: var(--well-radius, 14px);
+     border-bottom-left-radius: var(--well-radius, 14px); border-top: 1px solid var(--well-rim-top); border-left: 1px solid var(--well-rim);`),
+     never `border-bottom` or `border-right`, zero bottom merge-fade overlay, and a concentric `14 - 6 = 8px` `Terminals` tray.
    - Active keycaps and the single-layer `14px` composer use a uniform 4-side `1px` border plus one interior
      `inset 0 1px 0 var(--bevel-highlight)` (`KEYCAP-DEPTH-01`); never stack two inset shadows. Agent prose, tool
      logs, resting rows, inner composer chips and topbar icons stay flat and borderless.
 5. **Monochrome ink primaries (`FE-COLOR-RESTRAINT-01`).** Primary CTAs, send buttons, active tabs/rows and Inline
-   Visualize controls are monochrome ink. Color only for Needs-you/Unread (`#0169CC` / `#3B9EFF`), Needs
-   sign-in/repair/destructive (`#D83A3A` / `#F05252`), focus rings and links, `@goat2/bot-face`,
-   `@goat2/provider-icons`, syntax/diff/chart series, and Fleet machine health. Failed and done states stay neutral.
+   Visualize controls are monochrome ink. Color only for Needs-you/Unread (`--signal-needs`: `#115EA6` / `#83C1FF`), Needs
+   sign-in/repair/destructive (`--signal-danger`: `#B51D2B` / `#FF7B86`), focus rings and links, `@goat2/bot-face`,
+   `@goat2/provider-icons`, syntax/diff/chart series, and Fleet machine health (`--signal-success` / `--signal-warning`). Failed and done states stay neutral.
    No side-accent bars (`border-s-2`) or panel gradient washes.
 6. **SVG discipline.** Unified `1.75px` stroke `currentColor` monochrome UI SVGs, `@goat2/provider-icons` on every
    model/agent surface, `@goat2/bot-face` on every bot. Never 2-letter uppercase monograms or emoji/ASCII icons.

@@ -226,8 +226,8 @@ for (const [theme, min] of [
     const botBg = over(parse(botStyle.backgroundColor), canvas);
     const botEdge = over(parse(botStyle.borderTopColor), botBg);
     expect(canvas[3]).toBe(1);
-    // A dark canvas stays dark (#171B22 is 0.0108; the #0D1117 well it replaced was 0.0055) and the light one white.
-    expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(theme === "dark" ? 0.02 : 0.01);
+    // A dark canvas stays dark (#16171A is 0.0086) and the light one stays near-white (#FBFCFD is 0.9722, 1-Y = 0.0278).
+    expect(theme === "dark" ? luminance(canvas) : 1 - luminance(canvas)).toBeLessThan(theme === "dark" ? 0.02 : 0.035);
     expect(contrast(userBg, canvas)).toBeGreaterThanOrEqual(min.user);
     expect(Math.abs(lightness(userBg) - lightness(canvas))).toBeGreaterThanOrEqual(min.userLift);
     expect(contrast(botBg, canvas)).toBeGreaterThanOrEqual(min.bot);

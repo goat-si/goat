@@ -18,8 +18,8 @@ type WindowTitleBarOptions = Pick<
 >;
 
 // --goat2-bg in apps/web/src/app.css (html, body background): the colour the page paints before any palette.
-export const DEFAULT_DARK_WINDOW_BACKGROUND = "#0E1117";
-export const DEFAULT_LIGHT_WINDOW_BACKGROUND = "#F5F5F5";
+export const DEFAULT_DARK_WINDOW_BACKGROUND = "#0B0B0D";
+export const DEFAULT_LIGHT_WINDOW_BACKGROUND = "#F1F2F4";
 
 /** The page's last palette background (did-change-theme-color) and whether the OS was dark when it was reported. */
 export interface KeptWindowBackground {

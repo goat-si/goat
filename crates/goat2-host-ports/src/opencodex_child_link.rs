@@ -149,13 +149,18 @@ pub async fn serve(
     let supervisor = host
         .opencodex_child_link()
         .ok_or_else(|| refusal(Refusal::ShuttingDown))?;
-    if let OpenCodexChildLinkRequest::Status {} = request {
-        return Ok(supervisor.status(&owner));
-    }
-    let programs = programs(&supervisor).ok_or_else(|| refusal(Refusal::RecordUnwritable))?;
     let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck {
         host: Arc::clone(&host),
     });
+    let programs = programs(&supervisor);
+    if let OpenCodexChildLinkRequest::Status {} = request {
+        // After the one-time restore: a restarted machine reports its recorded link (decommission detaches by it).
+        return Ok(match &programs {
+            Some(programs) => supervisor.restored_status(&owner, programs, check).await,
+            None => supervisor.status(&owner),
+        });
+    }
+    let programs = programs.ok_or_else(|| refusal(Refusal::RecordUnwritable))?;
     supervisor.restore_once(&programs, Arc::clone(&check)).await;
     match request {
         OpenCodexChildLinkRequest::Attach {

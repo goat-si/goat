@@ -14,6 +14,28 @@ A background-only open does not count as a failed start. Device permission check
 and command replay policy are the same on both transports. The Dev variant emits a fixed message
 when the Rust transport opens a socket, without connection identifiers or message content.
 
+## Service groups (Phase 2)
+
+Pairing, HTTP and media, sleep and the outbox move from GoatPen to Rust one group at a time. Each group is an Expo
+class on this module, `GoatPenRs.Pairing`, `GoatPenRs.HttpMedia`, `GoatPenRs.Sleep` and `GoatPenRs.Outbox`, and
+each lives in its own pair of files: `ios/GoatPenRs+<Group>.swift` and `android/.../GoatPenRs<Group>.kt`. A group
+file holds the group's descriptor (id, class name, Rust version, events) and its class with static functions.
+`GoatPenRsModule` already registers all four classes and declares one event list built from the descriptors
+(`GoatPenRsServiceGroups`), because Expo on Android keeps only the last events declaration.
+
+A group lane adds its static functions and events in its own two files and raises `rustVersion` to 1 when they are
+complete. It does not edit the module's registration lines. If group code needs module state, such as the transport
+bridge or `sendEvent`, it adds a narrow `internal` helper on `GoatPenRsModule`.
+
+JS chooses the backend in `apps/mobile/src/lib/penServicesSwitch.ts` (`goat.mobile.pen_services.v1`). Every group
+starts on its fallback (Go, or off for the outbox). A group configured for Rust also needs `GoatPenRs.<Group>.version()`
+of at least 1, so a JS update running on an older binary keeps the group on its fallback. Rust starts only in the
+foreground, behind a crash marker. Two launches that end before the marker clears latch the group back to its
+fallback, and so does a `fatal` result. Callers take a ticket with `beginPenServiceOperation` right before
+dispatching and settle it once with `settlePenServiceOperation`. Backgrounding and an app update reload retire the
+running activation, so a result that arrives later is `stale` and callers drop it. Per-group counters
+(`penServicesCounters`) feed the Phase 2 exit gate.
+
 ## Direct hints
 
 At bundle evaluation, JS synchronously asks the linked module to claim the direct hint file unless recovery selected Go.

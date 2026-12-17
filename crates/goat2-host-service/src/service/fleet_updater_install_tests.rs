@@ -1821,3 +1821,85 @@ async fn a_failing_second_version_run_is_never_read_as_the_version() {
     let row = entry(&rows, "agy");
     assert_eq!(row.current_version.as_deref(), Some("1.5.22"), "{row:?}");
 }
+
+/// Decommission (OpenCodex cleanup): every runtime program GOAT starts on this machine, the probe's `sh` and a native
+/// program alike, leaves the host's runtime environment (identity, ports, tokens) behind.
+#[test]
+fn runtime_commands_never_inherit_the_host_runtime_environment() {
+    let removed = |cmd: &tokio::process::Command, key: &str| {
+        cmd.as_std()
+            .get_envs()
+            .any(|(k, v)| k == std::ffi::OsStr::new(key) && v.is_none())
+    };
+    let native =
+        crate::service::runtime_install_windows::native_command(std::path::Path::new("ocx"));
+    for key in ["GOAT2_HOST_TOKEN", "GOAT2_DATA_DIR", "ELECTRON_RUN_AS_NODE"] {
+        assert!(removed(&native, key), "native_command keeps {key}");
+    }
+    #[cfg(unix)]
+    {
+        let live = LiveFleetBackend::new("This machine", "0.0.0", None, Arc::new(Vec::new));
+        let local = mk_target("local", "local", "This machine", true, &[]);
+        let sh = live.runtime_command(&local, "true").unwrap();
+        for key in ["GOAT2_HOST_TOKEN", "GOAT2_DATA_DIR", "ELECTRON_RUN_AS_NODE"] {
+            assert!(removed(&sh, key), "the probe's sh keeps {key}");
+        }
+    }
+}
+
+/// Decommission (OpenCodex cleanup): this machine's own `ocx` is found by the runtime probe and run with an argv:
+/// `link status --json`, then a plain `link revoke --link-id <id> --json` (no --force, no --purge) with nothing on stdin;
+/// only an answer naming that link id counts. No OpenCodex installed reads as such.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_local_home_reads_and_plainly_revokes_its_links() {
+    use crate::service::opencodex_home_links::HomeLinksRead;
+    const LINK: &str = "lnk_00000000000000aa";
+    let m = Machine::new();
+    let live = backend(&m).await;
+    m.record(&[]);
+    assert_eq!(live.local_home_links().await, HomeLinksRead::NoOpenCodex);
+    assert!(!live.local_home_link_revoke(LINK).await);
+
+    let bin = m.root.join("ocx-bin");
+    let ocx = bin.join("ocx");
+    let status = r#"{"links":[{"id":"lnk_00000000000000aa","alias":"vm-1","lease":{"instanceId":"vm-1","generation":2,"expiresAt":"2030-01-01T00:00:00Z"}}]}"#;
+    exe(
+        &ocx,
+        &format!(
+            "#!/bin/sh
+if [ \"$1\" = \"--version\" ]; then echo 2.120.0; exit 0; fi
+             echo \"ocx $*\" >> '{log}'
+             if [ \"$1 $2\" = \"link status\" ]; then echo '{status}'; exit 0; fi
+             if [ \"$1 $2\" = \"link revoke\" ]; then
+               if read -r line; then echo \"stdin $line\" >> '{log}'; else echo 'stdin empty' >> '{log}'; fi
+               [ \"$4\" = '{LINK}' ] && printf '{{\"linkId\":\"%s\"}}\\n' \"$4\" && exit 0
+               echo 'Link not found' >&2; exit 1
+             fi
+exit 0
+",
+            log = m.log.display()
+        ),
+    );
+    m.record(&[&bin]);
+    let live = backend(&m).await;
+    assert_eq!(
+        live.local_home_links().await,
+        HomeLinksRead::Links(format!("{status}\n"))
+    );
+    assert!(live.local_home_link_revoke(LINK).await);
+    assert!(!live.local_home_link_revoke("lnk_00000000000000bb").await);
+    assert!(!live.local_home_link_revoke("not-a-link").await);
+    let log = m.log();
+    assert!(log.contains("ocx link status --json\n"), "{log}");
+    assert!(
+        log.contains(&format!(
+            "ocx link revoke --link-id {LINK} --json\nstdin empty\n"
+        )),
+        "{log}"
+    );
+    assert!(
+        !log.contains("--force") && !log.contains("--purge") && !log.contains("not-a-link"),
+        "{log}"
+    );
+}
