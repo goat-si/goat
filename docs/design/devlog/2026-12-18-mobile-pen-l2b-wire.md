@@ -188,6 +188,24 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   - P2 open: LAN discovery candidates live in the Go module; the Rust HTTP dial uses the QR addresses, the Rust hint store
     (when Rust owns it) and the relays. Same as the Rust WebSocket transport today.
   - tunnel_v2 deferral accepted by the reviewer for this slice (explicit gap).
+- 2026-12-18 Astra 6.3 plan review round 2: FAIL, 3 P1 (contexts and independent retirement resolved). Amendments:
+  - P1 fence (kept, with the Go evidence): Go's owner fence is checked once before the network (`attempt.Dial` after
+    `attemptRetired`, `go/session_pool.go:63-69`) and at the confirmation (`pathrace.WithCancellationCheck(owner.Canceled)`,
+    `pen/mobile/mobile.go:318-325`); its race candidates do not check it again before their own network start, and pool
+    eviction is a plain context cancel (`DialAttempt.Close`), asynchronous like the watcher here. A candidate that
+    starts after retirement can at most send a first handshake message, which opens nothing at the node (CONTRACT.md
+    "Sessions": the confirmation opens the session), and the flag stops it before confirming. This slice keeps exactly
+    those two points; a per-candidate check would be a `pen/client.rs` change for its owning lane, not a parity gap.
+  - P1 N1: `begin` can hand out a Rust ticket whose activation a re-entrant subscriber already retired
+    (`penServicesSwitch.test.ts:642-657`). Rust order: ticket, synchronous Rust generation read (generation before the
+    key, `svc/owner_gen.rs:3-7`), key read (await), then right before the synchronous dispatch a check that the ticket's
+    activation is still `penServiceActivation("httpMedia")` and the JS epoch is unchanged. When it is not, nothing was
+    sent: the ticket is settled (stale) and the operation starts once more on a new ticket (uploads included, since no
+    byte left). Cache eligibility: a Rust entry only while its activation is current; a Go entry only when this launch
+    put the group on Go (`penServicesLaunch().httpMedia.backend !== "rust"`), never because the activation is idle.
+  - P1 eviction: `evictNativePenTunnelSessions` keeps evicting Go (pool and socket tunnels, `go/session_pool.go:83-90`)
+    and also evicts Rust when its service exists. The zero-Go proof covers request dispatch only (fetch, upload, media
+    route, cancel); eviction and retirement have their own dual-backend tests.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
