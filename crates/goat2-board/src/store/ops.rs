@@ -646,6 +646,7 @@ impl BoardHandle {
             next_after_seq: high_water,
             more: false,
             unavailable_seqs: Vec::new(),
+            resolved_receipts: Vec::new(),
         };
         if !input.seqs.is_empty() {
             let mut seqs = input.seqs.clone();
@@ -690,6 +691,10 @@ impl BoardHandle {
         }
         if input.compact {
             compact_read(&mut result)?;
+        } else if caller.author == BoardPrincipal::Person {
+            result.resolved_receipts = (result.events.iter())
+                .flat_map(|event| self.state.resolved_receipts(&event.event_id))
+                .collect();
         }
         if let (Some(id), Some(last)) = (caller.member_id(), result.events.last()) {
             self.mark_read(id, last.seq);

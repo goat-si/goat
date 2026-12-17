@@ -607,6 +607,11 @@ pub struct BoardReadResult {
     #[ts(optional, as = "Option<Vec<u64>>")]
     #[schemars(with = "Vec<u64>")]
     pub unavailable_seqs: Vec<u64>,
+    /// Resolved receipts of the returned events, on the person's reads only (never on a thread's or a
+    /// `compact` read): what a reloaded client needs so an item someone resolved does not ask again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<BoardDeliveryReceipt>>")]
+    pub resolved_receipts: Vec<BoardDeliveryReceipt>,
 }
 
 /// `board.post`.

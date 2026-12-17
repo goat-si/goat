@@ -393,7 +393,11 @@ impl BoardHandle {
     fn apply(&mut self, record: &Record, offset: u64) {
         match &record.body {
             RecordBody::Event { .. } => self.apply_event(&record.body, offset),
-            RecordBody::Receipt { receipt } => self.state.apply_receipt(receipt.clone()),
+            RecordBody::Receipt {
+                receipt,
+                person: true,
+            } => self.state.apply_person_resolution(receipt.clone()),
+            RecordBody::Receipt { receipt, .. } => self.state.apply_receipt(receipt.clone()),
             RecordBody::WaiterParked { waiter } => {
                 self.state.park_waiter(waiter.clone());
                 // A new wait replaces the member's older one.
