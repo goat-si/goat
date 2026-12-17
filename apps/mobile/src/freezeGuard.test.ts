@@ -70,6 +70,41 @@ function reviewedPenTransport(platform: "android" | "ios"): Record<string, strin
   return entries;
 }
 
+const SLEEP_CONTROL =
+  "GoatPenRs.Sleep (L2-C-wire) on the group's serial control queue: one Rust call, CPU only (crypto on an envelope capped at 64 KiB, the registry or queue lock held for one operation), no network and no wait on another thread";
+const SLEEP_IO =
+  "GoatPenRs.Sleep (L2-C-wire) on the group's own I/O queue: waits on the relay, bounded by its timeout (at most 120 s), at most 4 in flight per module owner (Rust refuses a fifth) and aborted by stop or OnDestroy; never Expo's shared queue or the control queue";
+// The goat.mobile.pen_services.v1 group classes (GoatPenRs+<Group>.swift / GoatPenRs<Group>.kt).
+const SLEEP_CALLS: Readonly<Record<string, string>> = {
+  create: `${SLEEP_CONTROL}: generates one P-256 key`,
+  restore: `${SLEEP_CONTROL}: parses a state of at most 1 MiB`,
+  exportState: SLEEP_CONTROL,
+  setLeaseDuration: SLEEP_CONTROL,
+  releaseLease: SLEEP_CONTROL,
+  releaseDelivery: SLEEP_CONTROL,
+  pinSender: SLEEP_CONTROL,
+  setRequireAuth: SLEEP_CONTROL,
+  enqueue: SLEEP_CONTROL,
+  withdraw: SLEEP_CONTROL,
+  open: SLEEP_CONTROL,
+  drain: `${SLEEP_CONTROL}: opens at most 256 queued envelopes`,
+  settleDrain: SLEEP_CONTROL,
+  seal: SLEEP_CONTROL,
+  sealSigned: SLEEP_CONTROL,
+  stop: `${SLEEP_CONTROL}: cancels the handle's requests without joining them`,
+  pull: SLEEP_IO,
+  ack: SLEEP_IO,
+  post: SLEEP_IO,
+};
+
+function reviewedServiceGroups(platform: "android" | "ios"): Record<string, string> {
+  const entries: Record<string, string> = {
+    [`goat-pen-rs/${platform} sync version`]: "Returns the group's constant native version (penServicesSwitch.ts OTA gate).",
+  };
+  for (const [name, why] of Object.entries(SLEEP_CALLS)) entries[`goat-pen-rs/${platform} async-own-queue ${name}`] = why;
+  return entries;
+}
+
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-agent-notifications/android sync configure": `${KNOWN_P2}: NotificationManager binder calls and SharedPreferences under AgentNotifications' monitor on the JS thread, on push registration only`,
@@ -138,6 +173,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   ...reviewedPenTransport("android"),
   ...reviewedPenTransport("ios"),
+  ...reviewedServiceGroups("android"),
+  ...reviewedServiceGroups("ios"),
   "goat-pen-rs/android sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/android sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table; builds the socket's engine and starts its bridge worker`,
@@ -299,7 +336,7 @@ function nativeEntries(file: string, label: string): NativeEntry[] {
   const source = NodeFS.readFileSync(file, "utf8");
   const views = viewBlocks(source);
   const inView = (offset: number) => views.some(([start, end]) => offset > start && offset < end);
-  const starts = [...source.matchAll(/\b(AsyncFunction|Function)\("([A-Za-z0-9_]+)"\)|@JS(?:\([^)]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z0-9_]+)\(([^)]*)\)([^{]*)\{/g)];
+  const starts = [...source.matchAll(/\b(?:Static)?(AsyncFunction|Function)\("([A-Za-z0-9_]+)"\)|@JS(?:\([^)]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z0-9_]+)\(([^)]*)\)([^{]*)\{/g)];
   return starts.map((match, index) => {
     const block = source.slice(match.index, starts[index + 1]?.index ?? source.length);
     let kind: string;
