@@ -345,7 +345,7 @@ export function ChromeExtensionBridgeCard({
       {/* Connected Chrome MV3 profiles */}
       {data && data.connectedProfiles.length > 0 ? (
         <div style={SUBTLE_BOX_STYLE} data-chrome-bridge-profiles="">
-          <div style={{ ...text(11, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+          <div style={{ ...text(12, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
             {t("settings.browser.bridge.connectedProfilesTitle")}
           </div>
           {data.connectedProfiles.map((profile) => (
@@ -392,7 +392,7 @@ export function ChromeExtensionBridgeCard({
               gap: 8,
             }}
           >
-            <span style={{ ...text(11, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
+            <span style={{ ...text(12, MUTED, 600), letterSpacing: "0.02em", textTransform: "uppercase" }}>
               {t("settings.browser.bridge.detectedBrowsersTitle")}
             </span>
             <button
@@ -531,7 +531,7 @@ export function ChromeExtensionBridgeCard({
           ) : null}
 
           {data ? (
-            <div style={{ display: "flex", flexDirection: "column", gap: 4, ...text(11, FAINT) }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4, ...text(12, FAINT) }}>
               <div>
                 {t("settings.browser.bridge.hostNameLabel")}:{" "}
                 <span style={MONO_TEXT}>{data.hostName}</span> ({data.channel})
