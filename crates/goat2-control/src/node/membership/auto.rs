@@ -314,7 +314,7 @@ impl ControlNode {
             openraft::metrics::WaitError::ShuttingDown => "control node shutting down",
         };
         let outcome = match self
-            .auto_remove_learner(id, Some((view.leader, log, appended)))
+            .auto_remove_learner(id, Some((view.leader, log, appended)), &|| true)
             .await
         {
             Ok(true) => "join rolled back".to_owned(),
@@ -328,6 +328,7 @@ impl ControlNode {
         &self,
         id: NodeId,
         rollback: Option<(Leader, LogId, bool)>,
+        eligible: &(dyn Fn() -> bool + Sync),
     ) -> Result<bool, ProposeError> {
         // The gate serializes the final check with transfers, protected writes
         // and promotions. Never hold it across propose (Dirty takes it too).
@@ -340,7 +341,7 @@ impl ControlNode {
             if view.sets.iter().any(|set| set.contains(&id)) || view.pending.is_some() {
                 return Err(refused("voter or pending voter transition"));
             }
-            let release = self.learner_release(&view, id, &node.addr).await?;
+            let release = self.learner_release(&view, &node.addr).await?;
             if let Some((leader, log, appended)) = rollback {
                 // Never undo a later admission, or one that caught up while
                 // the timeout raced with a successful replication response.
@@ -360,9 +361,12 @@ impl ControlNode {
                     return Err(refused("membership changed or learner caught up"));
                 }
             }
-            if let Some(dirty) = release {
+            if !eligible() {
+                return Err(refused("learner eligibility changed"));
+            }
+            if let Some(command) = release {
                 drop(gate);
-                match self.propose(HubCommand::Dirty { dirty }.into()).await?.1 {
+                match self.propose(command.into()).await?.1 {
                     Response::HubApplied { .. } => continue,
                     Response::HubRefused { reason } if reason == "revision conflict" => continue,
                     Response::HubRefused { reason } => return Err(refused(reason)),
@@ -382,9 +386,8 @@ impl ControlNode {
     async fn learner_release(
         &self,
         view: &View,
-        id: NodeId,
         machine: &str,
-    ) -> Result<Option<HubDirty>, ProposeError> {
+    ) -> Result<Option<HubCommand>, ProposeError> {
         self.read(|s| {
             let Some(hub) = &s.hub else { return Ok(None) };
             if hub.owner == machine
@@ -407,17 +410,25 @@ impl ControlNode {
                     l.holder_machine == hub.owner && l.live_at(s.clock_ms.max(self.now_ms()))
                 })
                 .ok_or_else(|| refused("last replica requires a live Hub owner lease"))?;
-            Ok(Some(HubDirty {
-                generation: hub.generation,
-                previous_revision: hub.revision,
-                roster_revision: hub.roster_revision,
-                operation: hub
-                    .dirty
-                    .as_ref()
-                    .map(|d| d.operation.clone())
-                    .unwrap_or_else(|| format!("release-{id}-{}", hub.revision)),
-                fence: lease.fence,
-                replicas: BTreeSet::new(),
+            // A roster CAS clears Clean without fabricating a pending
+            // write. An existing Dirty must retain its operation and fence
+            // old receipts before the two-node window closes.
+            let Some(previous) = &hub.dirty else {
+                return Ok(Some(HubCommand::Roster {
+                    generation: hub.generation,
+                    roster_revision: hub.roster_revision,
+                    roster: hub.roster.clone(),
+                }));
+            };
+            Ok(Some(HubCommand::Dirty {
+                dirty: HubDirty {
+                    generation: hub.generation,
+                    previous_revision: hub.revision,
+                    roster_revision: hub.roster_revision,
+                    operation: previous.operation.clone(),
+                    fence: lease.fence,
+                    replicas: BTreeSet::new(),
+                },
             }))
         })
         .await

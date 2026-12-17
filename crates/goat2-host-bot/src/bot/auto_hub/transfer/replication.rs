@@ -106,6 +106,14 @@ pub(super) fn solo(v: &View) -> bool {
         && v.hub.dirty.as_ref().is_none_or(|d| d.replicas.is_empty())
 }
 
+pub(super) fn unprotected_alone(v: &View) -> bool {
+    sole_owner(v)
+        && v.me == v.leader
+        && v.hub.ready()
+        && v.hub.grant.is_none()
+        && v.online.iter().all(|machine| machine == &v.me)
+}
+
 pub(super) fn sole_owner(v: &View) -> bool {
     v.me == v.hub.owner && v.voters.len() == 1 && v.voters.contains(&v.me) && v.member_count == 2
 }

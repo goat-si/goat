@@ -93,6 +93,25 @@ impl ControlNode {
         }
     }
 
+    /// Only explicit unmatched replication progress on this leader counts.
+    /// Return the membership index as well, so a re-admission starts over.
+    pub fn unmatched_learner(&self, term: u64, machine: &str) -> Option<(NodeId, u64)> {
+        let metrics = self.raft.metrics();
+        let m = metrics.borrow_watched();
+        if m.state != ServerState::Leader
+            || m.current_term != term
+            || m.membership_config != m.committed_membership_config
+        {
+            return None;
+        }
+        let membership = &m.committed_membership_config;
+        let id = membership.nodes().find(|(_, node)| node.addr == machine)?.0;
+        if membership.voter_ids().any(|v| v == *id) || m.replication.as_ref()?.get(id)?.is_some() {
+            return None;
+        }
+        Some((*id, membership.log_id().as_ref()?.index()))
+    }
+
     pub fn id(&self) -> NodeId {
         self.id
     }

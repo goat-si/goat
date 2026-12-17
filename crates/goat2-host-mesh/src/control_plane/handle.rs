@@ -462,6 +462,14 @@ impl ControlPlaneHandle {
     }
 
     pub async fn remove_learner(&self, machine: &str) -> Result<LearnerRemoval, ControlPlaneError> {
+        self.remove_learner_if(machine, || true).await
+    }
+
+    pub async fn remove_learner_if(
+        &self,
+        machine: &str,
+        eligible: impl Fn() -> bool + Sync,
+    ) -> Result<LearnerRemoval, ControlPlaneError> {
         let _admission = self
             .lifecycle
             .try_read()
@@ -482,7 +490,7 @@ impl ControlPlaneHandle {
             return Err(ControlPlaneError::Inactive("ambiguous learner identity"));
         }
         let removed = node
-            .remove_learner(member.node_id)
+            .remove_learner_if(member.node_id, eligible)
             .await
             .map_err(map_propose_error)?;
         self.refresh_membership(&node).await;
