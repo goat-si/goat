@@ -1,13 +1,18 @@
 {
   "board.activity": "动态",
   "board.addOutcome": "添加预期成果",
+  "board.all": "全部",
+  "board.archivedChannel": "#{channel} 已归档，仅供查看。",
   "board.attention": "需要你关注",
   "board.calm": "目前没有需要你关注的事项。",
   "board.cancel": "取消",
+  "board.channels": "频道",
   "board.close": "关闭看板",
   "board.conflict": "计划已更改，请在保存前检查。",
   "board.currentPlan": "当前计划",
+  "board.done": "已完成",
   "board.editPlan": "编辑计划",
+  "board.emptyChannel": "#{channel} 暂无动态。选择“全部”查看其他频道。",
   "board.emptyPlan": "尚无计划。添加目标和预期成果。",
   "board.external": "外部内容",
   "board.forceStop": "强制停止",
@@ -40,6 +45,7 @@
   "board.loadFailed": "无法加载此看板。",
   "board.loading": "正在加载看板…",
   "board.members": "{count} 位成员",
+  "board.muted": "已静音",
   "board.new": "新动态",
   "board.noBoard": "此对话还没有看板。",
   "board.noHandoff": "此看板上尚无交接内容。",
@@ -79,5 +85,7 @@
   "board.stopFailed": "无法停止此工作。",
   "board.system": "GOAT",
   "board.title": "看板",
-  "board.unavailable": "此动态不可用。"
+  "board.unavailable": "此动态不可用。",
+  "board.waiting": "等待中",
+  "board.working": "工作中"
 }

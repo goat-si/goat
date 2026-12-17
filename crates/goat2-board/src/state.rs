@@ -1,11 +1,12 @@
 //! Incremental indexes over a board's committed records.
 
+use crate::store::records::ChannelDelta;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use goat2_contracts::{
-    BoardDeliveryReceipt, BoardDeliveryState, BoardEvent, BoardEventId, BoardMemberId,
-    BoardMembership, BoardSystemChange, BoardWaiterId, BoardWaiterView, ThreadId,
+    BoardChannel, BoardDeliveryReceipt, BoardDeliveryState, BoardEvent, BoardEventId,
+    BoardMemberId, BoardMembership, BoardSystemChange, BoardWaiterId, BoardWaiterView, ThreadId,
 };
 
 /// Number of recent events held in memory for reads.
@@ -40,9 +41,93 @@ pub struct BoardState {
     pub waiters: HashMap<BoardWaiterId, BoardWaiterView>,
     pub waiters_by_member: HashMap<BoardMemberId, HashSet<BoardWaiterId>>,
     pub tombstoned: bool,
+    #[serde(default)]
+    pub channels: BTreeMap<String, BoardChannel>,
+    #[serde(default)]
+    pub channels_revision: u64,
+    #[serde(default)]
+    pub aliases: HashMap<String, BoardMemberId>,
+    #[serde(default)]
+    pub muted_members: HashSet<BoardMemberId>,
+    #[serde(default)]
+    pub done_members: HashSet<BoardMemberId>,
+    #[serde(default)]
+    pub last_post_seq_by_member: HashMap<BoardMemberId, u64>,
+    #[serde(default)]
+    pub read_cursors: HashMap<BoardMemberId, u64>,
+    #[serde(default)]
+    pub released_aliases: HashMap<String, u64>,
 }
 
 impl BoardState {
+    pub(crate) fn apply_channel(&mut self, delta: &ChannelDelta, at_ms: u64) {
+        match delta {
+            ChannelDelta::Create { channel } => {
+                self.channels.insert(channel.name.clone(), channel.clone());
+            }
+            ChannelDelta::Archive { name } => {
+                if let Some(ch) = self.channels.get_mut(name) {
+                    ch.archived = true;
+                    for id in &ch.subscribers {
+                        if let Some(m) = self.members.get_mut(id) {
+                            m.channels.retain(|s| s != name);
+                        }
+                    }
+                }
+            }
+            ChannelDelta::Subscribe { name, member_id } => {
+                if let (Some(ch), Some(m)) =
+                    (self.channels.get_mut(name), self.members.get_mut(member_id))
+                {
+                    ch.subscribers.push(member_id.clone());
+                    m.channels.push(name.clone());
+                    m.channels.sort();
+                }
+            }
+            ChannelDelta::Unsubscribe { name, member_id } => {
+                if let (Some(ch), Some(m)) =
+                    (self.channels.get_mut(name), self.members.get_mut(member_id))
+                {
+                    ch.subscribers.retain(|id| id != member_id);
+                    m.channels.retain(|s| s != name);
+                }
+            }
+            ChannelDelta::SetAlias { member_id, alias } => {
+                if let Some(m) = self.members.get_mut(member_id) {
+                    if let Some(old) = std::mem::replace(&mut m.alias, alias.clone()) {
+                        self.aliases.remove(&old);
+                        self.released_aliases.insert(old, at_ms);
+                    }
+                    if let Some(alias) = alias {
+                        self.released_aliases.remove(alias);
+                        self.aliases.insert(alias.clone(), member_id.clone());
+                    }
+                }
+            }
+            ChannelDelta::SetMuted { member_id, muted } => {
+                if *muted {
+                    self.muted_members.insert(member_id.clone());
+                } else {
+                    self.revive(member_id);
+                }
+            }
+            ChannelDelta::SetHostName {
+                member_id,
+                host_name,
+            } => {
+                if let Some(m) = self.members.get_mut(member_id) {
+                    m.host_name.clone_from(host_name);
+                }
+            }
+        }
+        self.channels_revision += 1;
+    }
+
+    pub(crate) fn revive(&mut self, member: &BoardMemberId) {
+        self.muted_members.remove(member);
+        self.done_members.remove(member);
+    }
+
     /// Apply a committed event and its membership change.
     pub fn apply_event(&mut self, event: BoardEvent) {
         self.high_water = event.seq;
@@ -59,6 +144,26 @@ impl BoardState {
                         && member.membership_generation == *membership_generation
                     {
                         member.active = false;
+                        self.muted_members.remove(member_id);
+                        self.done_members.remove(member_id);
+                        member.channels.clear();
+                        let mut changed = false;
+                        for ch in self.channels.values_mut() {
+                            let before = ch.subscribers.len();
+                            ch.subscribers.retain(|id| id != member_id);
+                            changed |= before != ch.subscribers.len();
+                        }
+                        if let Some(alias) = member.alias.take() {
+                            self.aliases.remove(&alias);
+                            let released = chrono::DateTime::parse_from_rfc3339(&event.created_at)
+                                .map(|at| at.timestamp_millis() as u64)
+                                .unwrap_or(u64::MAX);
+                            self.released_aliases.insert(alias, released);
+                            changed = true;
+                        }
+                        if changed {
+                            self.channels_revision += 1;
+                        }
                         self.active_members.remove(member_id);
                         if self.thread_members.get(&member.thread_key) == Some(member_id) {
                             self.thread_members.remove(&member.thread_key);

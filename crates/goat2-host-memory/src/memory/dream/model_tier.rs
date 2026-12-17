@@ -398,7 +398,9 @@ pub struct DreamModelResolution {
 ///   permissions cancelled, filesystem/terminal/extension tool requests refused `-32601`
 ///
 /// Drivers that run with built-in read tools enabled or fail-open MCP discovery (including
-/// `codex` and any unlisted custom driver) remain strictly fail-closed (`false`).
+/// `codex` and any unlisted custom driver) remain strictly fail-closed (`false`). `mhc` is one: its
+/// one-shot (`--no-tools --no-extensions --offline`) gives the model no tools, but its builtin MCP
+/// extension still starts the user's `~/.omo/agent/mcp.json` servers.
 pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     matches!(
         driver,

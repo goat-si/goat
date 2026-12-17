@@ -48,3 +48,12 @@ describe("board model", () => {
     expect(splitSeqRefs("see #3 and #12, not a#4")).toEqual(["see ", 3, " and ", 12, ", not a#4"]);
   });
 });
+
+it("ignores duplicate, regressive and foreign channel updates", () => {
+  const update = { type: "channels" as const, boardId: "brd_a", revision: 3, channels: [{ name: "release", archived: false, subscribers: [], createdAt: "2026-12-01" }] };
+  const { view } = applyUpdate(emptyBoardView("brd_a"), update);
+  expect(view.channels).toEqual(update.channels);
+  expect(view.channelsRevision).toBe(3);
+  for (const revision of [2, 3]) expect(applyUpdate(view, { ...update, revision, channels: [] }).view).toBe(view);
+  expect(applyUpdate(view, { ...update, revision: 4, boardId: "other" }).view).toBe(view);
+});

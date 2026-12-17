@@ -177,7 +177,7 @@ func printAccount(w io.Writer, ls daemon.LsReply) {
 		fmt.Fprintf(w, "mesh     full: %d records (new members, names, locks and bindings stop at %d, revokes at %d); move to a new mesh\n", ls.Records, mesh.MaxOrdinary, mesh.MaxRecords)
 	}
 	for _, u := range ls.Unforgotten {
-		fmt.Fprintf(w, "login    still offers removed %s (%s) to new machines; this machine is not registered with the account, so run goat2-pen login here or reset the machine list at %s/reset\n",
+		fmt.Fprintf(w, "login    still offers removed %s (%s) to new machines; this machine is not registered with %s, so run goat2-pen login here: once registered it removes the machine there\n",
 			orDash(u.Name), short(u.NodeID), u.LoginURL)
 	}
 }

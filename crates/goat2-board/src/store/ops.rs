@@ -4,9 +4,10 @@
 use std::sync::atomic::Ordering;
 
 use goat2_contracts::{
+    BOARD_BROADCAST_MAX_MEMBERS, BOARD_DEFAULT_CHANNEL, BOARD_READ_COMPACT_MAX_BYTES,
     BOARD_READ_MAX_LIMIT, BOARD_WAIT_MAX_TIMEOUT_MS, BoardEvent, BoardEventId, BoardEventKind,
     BoardMemberId, BoardMembership, BoardPostInput, BoardPostResult, BoardPrincipal,
-    BoardReadInput, BoardReadResult, BoardWaitFilter, BoardWaitInput, BoardWaitResult,
+    BoardReadInput, BoardReadResult, BoardWaitInput, BoardWaitResult, BoardWaitScope,
     BoardWaiterId, BoardWaiterView, ThreadId,
 };
 use sha2::{Digest, Sha256};
@@ -17,7 +18,8 @@ use crate::error::{BoardError, BoardResult};
 use crate::loop_guard::{HopCheck, ReplyParent};
 use crate::principal::AuthenticatedPrincipal;
 use crate::trust::provenance_for;
-use crate::validate::{AttachmentAdmission, validate_post};
+use crate::validate::{AttachmentAdmission, channel_name, validate_post};
+use crate::wake::matches_waiter;
 
 use super::handle::BoardHandle;
 use super::records::RecordBody;
@@ -63,25 +65,6 @@ pub(super) fn payload_hash(input: &BoardPostInput) -> BoardResult<String> {
 
 fn new_id(prefix: &str) -> String {
     format!("{prefix}{}", uuid::Uuid::new_v4().simple())
-}
-
-fn matches_waiter(waiter: &BoardWaiterView, event: &BoardEvent, member: &BoardMemberId) -> bool {
-    if event.seq <= waiter.after_seq {
-        return false;
-    }
-    if matches!(&event.author, BoardPrincipal::Member { member_id } if member_id == member) {
-        return false;
-    }
-    if let Some(ask) = &waiter.until_answer_to {
-        return event.kind == BoardEventKind::Answer && event.reply_to.as_ref() == Some(ask);
-    }
-    filter_matches(&waiter.filter, event, member)
-}
-
-fn filter_matches(filter: &BoardWaitFilter, event: &BoardEvent, member: &BoardMemberId) -> bool {
-    (filter.kinds.is_empty() || filter.kinds.contains(&event.kind))
-        && (!filter.addressed_to_me || event.broadcast || event.to.contains(member))
-        && (!filter.urgent_only || event.urgent)
 }
 
 impl BoardHandle {
@@ -156,6 +139,47 @@ impl BoardHandle {
         Ok(())
     }
 
+    fn resolve_post(
+        &self,
+        raw: &BoardPostInput,
+        admission: &dyn AttachmentAdmission,
+    ) -> BoardResult<BoardPostInput> {
+        let mut input = raw.clone();
+        input.to.clear();
+        let mut channel = raw
+            .channel
+            .as_deref()
+            .map(channel_name)
+            .transpose()?
+            .filter(|s| s != BOARD_DEFAULT_CHANNEL);
+        for target in &raw.to {
+            let name = target.as_str();
+            if name.starts_with('#') || name.starts_with("@#") {
+                let slug = channel_name(name)?;
+                if slug == BOARD_DEFAULT_CHANNEL {
+                    return Err(BoardError::InvalidInput(
+                        "use broadcast: true instead of #main".into(),
+                    ));
+                }
+                if channel.as_ref().is_some_and(|ch| ch != &slug) {
+                    return Err(BoardError::InvalidInput("conflicting channels".into()));
+                }
+                channel = Some(slug);
+            } else {
+                let id = self.recipient(name)?;
+                if !input.to.contains(&id) {
+                    input.to.push(id);
+                }
+                if input.to.len() > BOARD_BROADCAST_MAX_MEMBERS {
+                    return Err(BoardError::InvalidInput("too many recipients".into()));
+                }
+            }
+        }
+        input.channel = channel;
+        validate_post(&input, admission)?;
+        Ok(input)
+    }
+
     pub(super) fn post(
         &mut self,
         principal: &AuthenticatedPrincipal,
@@ -204,22 +228,16 @@ impl BoardHandle {
                 result: BoardPostResult {
                     event,
                     replayed: true,
+                    unwoken: entry.unwoken,
                 },
                 deliveries: Vec::new(),
                 woken: Vec::new(),
                 wake_owner: false,
             });
         }
-        validate_post(input, admission)?;
+        let input = self.resolve_post(input, admission)?;
         if input.board_id != self.board_id {
             return Err(BoardError::InvalidInput("board id does not match".into()));
-        }
-        for recipient in &input.to {
-            if !self.state.active_members.contains(recipient) {
-                return Err(BoardError::InvalidInput(
-                    "a recipient is not an active member".into(),
-                ));
-            }
         }
         let parent = match &input.reply_to {
             Some(reply_to) => {
@@ -239,15 +257,48 @@ impl BoardHandle {
             }
             None => None,
         };
-        if input.broadcast {
-            let eligible = self.state.active_members.len()
-                - usize::from(
-                    caller
-                        .member_id()
-                        .is_some_and(|m| self.state.active_members.contains(m)),
-                );
-            self.broadcast
-                .check(&caller.author, caller.is_owner, eligible, now_ms)?;
+        let channel = if let Some(name) = &input.channel {
+            Some(
+                self.state
+                    .channels
+                    .get(name)
+                    .filter(|ch| !ch.archived)
+                    .ok_or_else(|| {
+                        BoardError::InvalidInput("unknown or archived channel".into())
+                    })?,
+            )
+        } else {
+            None
+        };
+        if input.broadcast || (channel.is_some() && input.to.is_empty()) {
+            let eligible = if let Some(ch) = channel {
+                ch.subscribers
+                    .iter()
+                    .filter(|id| {
+                        Some(*id) != caller.member_id()
+                            && self.state.active_members.contains(*id)
+                            && !self.state.muted_members.contains(*id)
+                    })
+                    .take(BOARD_BROADCAST_MAX_MEMBERS + 1)
+                    .count()
+            } else {
+                self.state.active_members.len()
+                    - self.state.muted_members.len()
+                    - usize::from(
+                        caller
+                            .member_id()
+                            .is_some_and(|m| !self.state.muted_members.contains(m)),
+                    )
+            };
+            if input.broadcast {
+                self.broadcast
+                    .check(&caller.author, caller.is_owner, eligible, now_ms)?;
+            } else if eligible > BOARD_BROADCAST_MAX_MEMBERS {
+                return Err(BoardError::BroadcastDenied {
+                    reason: "too many channel recipients".into(),
+                    retry_after_ms: None,
+                });
+            }
         }
         let event_id = BoardEventId::new(new_id("bev_"));
         let root_event_id = parent
@@ -284,7 +335,9 @@ impl BoardHandle {
             author: caller.author.clone(),
             kind: input.kind.clone(),
             text: input.text.clone(),
-            to: input.to.clone(),
+            to: input.to,
+            channel: input.channel,
+            outcome_id: input.outcome_id,
             broadcast: input.broadcast,
             reply_to: input.reply_to.clone(),
             root_event_id,
@@ -301,27 +354,45 @@ impl BoardHandle {
             client_request_id: Some(input.client_request_id.clone()),
             system: None,
         };
+        let auto_mute = event.kind == BoardEventKind::Done && !caller.is_owner;
+        let closed = if auto_mute {
+            caller
+                .member_id()
+                .and_then(|id| self.state.waiters_by_member.get(id))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         self.commit(RecordBody::Event {
             seq,
             at_ms: now_ms,
             principal_key,
             client_request_id: Some(input.client_request_id.clone()),
             payload_hash: Some(hash),
+            auto_mute,
             event: Box::new(event.clone()),
         })?;
+        for waiter_id in closed {
+            self.commit(RecordBody::WaiterClosed {
+                waiter_id,
+                reason: "done".into(),
+            })?;
+        }
         let deliveries = self.deliveries_for(&event, stats);
         let mut woken = self.ready_waiters(&event, now_ms);
         // A parked wait is woken once, by the first post that matches it (the event a restart lists
         // it for): a later post before its wake is confirmed adds no second wake.
         woken.retain(|(waiter, _)| self.woken_waiters.insert(waiter.waiter_id.clone()));
         let wake_owner = match &self.owner_member {
-            Some(owner) if !caller.is_owner => self.wake_policy().wakes_owner(&event, owner),
+            Some(owner) if !caller.is_owner => self.wakes_owner(&event, owner),
             _ => false,
         };
         Ok(PostOutcome {
             result: BoardPostResult {
                 event,
                 replayed: false,
+                unwoken: self.idempotency[&key].unwoken.clone(),
             },
             deliveries,
             woken,
@@ -370,7 +441,7 @@ impl BoardHandle {
                     && member.active
                     && member.membership_generation == waiter.membership_generation
                     && event.seq >= member.joined_at_seq
-                    && matches_waiter(waiter, event, &waiter.member_id))
+                    && matches_waiter(waiter, event, &waiter.member_id, self.owner_member.as_ref()))
                 .then(|| (waiter.clone(), member.thread_key.clone()))
             })
             .collect()
@@ -427,7 +498,7 @@ impl BoardHandle {
             .max(member.joined_at_seq)
             .max(self.header.retained_from_seq);
         let found = self.events_between(from, self.state.high_water, 1, stats, |event| {
-            matches_waiter(waiter, event, &waiter.member_id)
+            matches_waiter(waiter, event, &waiter.member_id, self.owner_member.as_ref())
                 && chrono::DateTime::parse_from_rfc3339(&event.created_at)
                     .is_ok_and(|at| at.timestamp_millis() < waiter.expires_at_ms as i64)
         })?;
@@ -512,7 +583,7 @@ impl BoardHandle {
     }
 
     pub(super) fn read(
-        &self,
+        &mut self,
         principal: &AuthenticatedPrincipal,
         input: &BoardReadInput,
         stats: &StatsCounters,
@@ -523,9 +594,26 @@ impl BoardHandle {
                 "afterSeq needs the epoch it belongs to".into(),
             ));
         }
+        if (input.after_seq.is_some() && input.tail.is_some())
+            || (!input.seqs.is_empty() && (input.tail.is_some() || input.after_seq.is_some()))
+        {
+            return Err(BoardError::InvalidInput(
+                "choose only one of afterSeq, tail and seqs".into(),
+            ));
+        }
+        if input.seqs.len() > BOARD_READ_MAX_LIMIT as usize
+            || input
+                .seqs
+                .iter()
+                .any(|seq| *seq > goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER)
+        {
+            return Err(BoardError::InvalidInput("invalid sequence list".into()));
+        }
         let high_water = self.state.high_water;
+        self.check_cursor(input.epoch.as_ref(), input.after_seq.unwrap_or(high_water))?;
         let limit = input
-            .limit
+            .tail
+            .or(input.limit)
             .unwrap_or(BOARD_READ_MAX_LIMIT)
             .clamp(1, BOARD_READ_MAX_LIMIT) as usize;
         let floor = caller.visible_from().max(self.header.retained_from_seq);
@@ -533,49 +621,80 @@ impl BoardHandle {
             .query
             .as_deref()
             .map(str::trim)
-            .filter(|query| !query.is_empty())
+            .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
+        let channel = input
+            .channel
+            .as_deref()
+            .filter(|ch| *ch != "*")
+            .map(channel_name)
+            .transpose()?;
         let keep = |event: &BoardEvent| {
-            query
-                .as_ref()
-                .is_none_or(|query| event.text.to_lowercase().contains(query))
+            channel
+                .as_deref()
+                .is_none_or(|ch| ch == event.channel.as_deref().unwrap_or(BOARD_DEFAULT_CHANNEL))
+                && query
+                    .as_ref()
+                    .is_none_or(|q| event.text.to_lowercase().contains(q))
         };
-        let (events, scanned_to) = match input.after_seq {
-            Some(after) => {
-                self.check_cursor(input.epoch.as_ref(), after)?;
-                let from = (after + 1).max(floor);
-                let events = self.events_between(from, high_water, limit, stats, keep)?;
-                let scanned_to = if events.len() >= limit {
-                    events.last().map(|event| event.seq).unwrap_or(after)
-                } else {
-                    high_water.max(after)
-                };
-                (events, scanned_to)
-            }
-            None => {
-                self.check_cursor(input.epoch.as_ref(), high_water)?;
-                let events = if query.is_none() {
-                    let from = high_water.saturating_sub(limit as u64 - 1).max(floor);
-                    self.events_between(from, high_water, limit, stats, keep)?
-                } else {
-                    let mut found =
-                        self.events_between(floor, high_water, usize::MAX, stats, keep)?;
-                    let skip = found.len().saturating_sub(limit);
-                    found.drain(..skip);
-                    found
-                };
-                (events, high_water)
-            }
-        };
-        Ok(BoardReadResult {
+        let mut result = BoardReadResult {
             board_id: self.board_id.clone(),
             epoch: self.header.epoch.clone(),
-            events,
+            events: Vec::new(),
             high_water,
             retained_from_seq: self.header.retained_from_seq,
-            next_after_seq: scanned_to,
-            more: scanned_to < high_water,
-        })
+            next_after_seq: high_water,
+            more: false,
+            unavailable_seqs: Vec::new(),
+        };
+        if !input.seqs.is_empty() {
+            let mut seqs = input.seqs.clone();
+            seqs.sort_unstable();
+            seqs.dedup();
+            for seq in seqs {
+                if (floor..=high_water).contains(&seq)
+                    && let Some(event) = self.event_at(seq, stats)?.filter(keep)
+                {
+                    result.events.push(event);
+                } else {
+                    result.unavailable_seqs.push(seq);
+                }
+            }
+            result.next_after_seq = result.events.last().map_or(0, |e| e.seq);
+        } else if let Some(after) = input.after_seq {
+            result.events =
+                self.events_between((after + 1).max(floor), high_water, limit, stats, keep)?;
+            if result.events.len() == limit
+                && let Some(last) = result.events.last()
+            {
+                result.next_after_seq = last.seq;
+                result.more = last.seq < high_water;
+            }
+        } else {
+            // Search backwards in bounded pages so a selective tail never holds the whole journal.
+            let mut end = high_water;
+            while end >= floor && result.events.len() < limit {
+                let width = if channel.is_none() && query.is_none() {
+                    limit
+                } else {
+                    BOARD_READ_MAX_LIMIT as usize
+                };
+                let start = end.saturating_sub(width as u64 - 1).max(floor);
+                let page = self.events_between(start, end, width, stats, keep)?;
+                result
+                    .events
+                    .extend(page.into_iter().rev().take(limit - result.events.len()));
+                end = start - 1;
+            }
+            result.events.reverse();
+        }
+        if input.compact {
+            compact_read(&mut result)?;
+        }
+        if let (Some(id), Some(last)) = (caller.member_id(), result.events.last()) {
+            self.mark_read(id, last.seq);
+        }
+        Ok(result)
     }
 
     pub(super) fn wait(
@@ -600,11 +719,41 @@ impl BoardHandle {
             ));
         };
         self.check_cursor(Some(&input.epoch), input.after_seq)?;
+        let mut filter = input.filter.clone();
+        filter.scope = Some(if self.state.muted_members.contains(&member.member_id) {
+            BoardWaitScope::Authority
+        } else if filter.mentions_only == Some(true) || filter.addressed_to_me {
+            BoardWaitScope::Mentions
+        } else if filter.mentions_only == Some(false) {
+            BoardWaitScope::All
+        } else {
+            filter.scope.unwrap_or(BoardWaitScope::Doorbell)
+        });
+        filter.channels = match filter.channel.as_deref() {
+            Some("*") => vec!["*".into()],
+            Some(raw) => vec![channel_name(raw)?],
+            None if !filter.channels.is_empty() => {
+                let mut channels = std::collections::BTreeSet::new();
+                for raw in &filter.channels {
+                    let name = if raw == "*" {
+                        raw.clone()
+                    } else {
+                        channel_name(raw)?
+                    };
+                    channels.insert(name);
+                    if channels.len() > goat2_contracts::BOARD_MAX_CHANNELS + 1 {
+                        return Err(BoardError::InvalidInput("too many wait channels".into()));
+                    }
+                }
+                channels.into_iter().collect()
+            }
+            None => self.member_channels(&member),
+        };
         let probe = BoardWaiterView {
             waiter_id: BoardWaiterId::new(new_id("bwt_")),
             member_id: member.member_id.clone(),
             after_seq: input.after_seq,
-            filter: input.filter.clone(),
+            filter,
             membership_generation: member.membership_generation,
             expires_at_ms: now_ms.saturating_add(
                 input
@@ -622,9 +771,10 @@ impl BoardHandle {
             self.state.high_water,
             BOARD_READ_MAX_LIMIT as usize,
             stats,
-            |event| matches_waiter(&probe, event, &member.member_id),
+            |event| matches_waiter(&probe, event, &member.member_id, self.owner_member.as_ref()),
         )?;
-        if !ready.is_empty() {
+        if let Some(last) = ready.last() {
+            self.mark_read(&member.member_id, last.seq);
             return Ok(BoardWaitResult::Ready {
                 events: ready,
                 high_water: self.state.high_water,
@@ -735,19 +885,24 @@ impl BoardHandle {
                 "untilAnswerTo must name an ask".into(),
             ));
         }
-        let members: Vec<&BoardMemberId> = if ask.broadcast {
-            // Including later joins can invent a crossed wait on recovery.
-            index.receipts.keys().collect()
-        } else if ask.to.is_empty() {
-            self.owner_member.iter().collect()
-        } else {
-            ask.to.iter().collect()
-        };
+        let members: Vec<&BoardMemberId> =
+            if ask.broadcast || (ask.to.is_empty() && ask.channel.is_some()) {
+                // Including later joins can invent a crossed wait on recovery.
+                index.receipts.keys().collect()
+            } else if ask.to.is_empty() {
+                self.owner_member.iter().collect()
+            } else {
+                ask.to.iter().collect()
+            };
         let own = caller.thread_key();
         let targets: Vec<ThreadId> = members
             .into_iter()
             .filter_map(|member| self.state.members.get(member))
-            .filter(|member| member.active && Some(&member.thread_key) != own)
+            .filter(|member| {
+                member.active
+                    && !self.state.muted_members.contains(&member.member_id)
+                    && Some(&member.thread_key) != own
+            })
             .map(|member| member.thread_key.clone())
             .collect();
         if targets.is_empty() {
@@ -778,4 +933,58 @@ impl BoardHandle {
         }
         Ok(expired)
     }
+}
+
+fn encoded_len(value: &impl serde::Serialize) -> BoardResult<usize> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
+        .map_err(|e| BoardError::Io(e.to_string()))
+}
+
+/// Count the JSON envelope and escaped text, including the continuation cursor.
+fn compact_read(result: &mut BoardReadResult) -> BoardResult<()> {
+    let events = std::mem::take(&mut result.events);
+    let mut used = encoded_len(result)? + usize::from(result.more);
+    let total = events.len();
+    for mut event in events {
+        used += usize::from(!result.events.is_empty());
+        let room = BOARD_READ_COMPACT_MAX_BYTES.saturating_sub(used);
+        let mut size = encoded_len(&event)?;
+        if size > room {
+            let original = std::mem::take(&mut event.text);
+            let base = encoded_len(&event)?;
+            let mut low = 0;
+            let mut high = original.len().min(room);
+            while low < high {
+                let mid = (low + high).div_ceil(2);
+                let n = original.floor_char_boundary(mid);
+                let clipped = format!("{}… [clipped {} bytes]", &original[..n], original.len() - n);
+                if base + encoded_len(&clipped)? - 2 <= room {
+                    event.text = clipped;
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            if event.text.is_empty() {
+                if result.events.is_empty() {
+                    return Err(BoardError::PayloadTooLarge {
+                        actual: used + size,
+                        max: BOARD_READ_COMPACT_MAX_BYTES,
+                    });
+                }
+                break;
+            }
+            size = encoded_len(&event)?;
+        }
+        used += size;
+        result.events.push(event);
+    }
+    if result.events.len() < total
+        && let Some(last) = result.events.last()
+    {
+        result.more = true;
+        result.next_after_seq = last.seq;
+    }
+    Ok(())
 }

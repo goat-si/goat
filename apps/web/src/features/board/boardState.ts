@@ -4,7 +4,7 @@
 // cursor_expired, epoch_mismatch and cursor_ahead start over. Drafts, the hold switch and the plan draft live here
 // too, so closing the board or its popover never loses what the person typed.
 import { holdThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
-import type { MachineRef, BoardEvent, BoardGoal, BoardMembership, BoardOutcome, BoardUpdate } from "@goat2/contracts-rs";
+import type { BoardEvent, BoardGoal, BoardMembersResult, BoardMembership, BoardOutcome, BoardUpdate, MachineRef } from "@goat2/contracts-rs";
 import {
   BOARD_CATCH_UP_PAGE,
   BOARD_FIRST_PAGE,
@@ -94,6 +94,15 @@ export interface BoardStoreOptions {
   readonly seenKey?: string;
 }
 
+function withMembers(view: BoardView, result: BoardMembersResult): BoardView {
+  return {
+    ...view,
+    members: result.members.filter(member => member.active),
+    roster: result.roster?.filter(row => row.active) ?? [],
+    channels: view.channelsRevision ? view.channels : result.channels ?? view.channels,
+  };
+}
+
 export class BoardStore {
   private snapshot: BoardSnapshot;
   private readonly listeners = new Set<() => void>();
@@ -110,6 +119,10 @@ export class BoardStore {
   private subscription: { readonly close: () => void } | null = null;
   private stopConnection: (() => void) | null = null;
   private releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  private v2 = false;
+  private stopStatus: (() => void) | undefined;
+  private memberRequest = 0;
+  private refreshing: number | null = null;
   private wasOnline: boolean;
   private readonly attentionHolds = new Map<string, null>();
   readonly source: BoardSource;
@@ -182,6 +195,12 @@ export class BoardStore {
     // The connection may have changed while nobody watched: start from what it is now.
     this.wasOnline = connectionOpen(this.source);
     if (this.snapshot.online !== this.wasOnline) this.emit({ online: this.wasOnline });
+    this.stopStatus = this.source.watchHostStatus?.((status) => {
+      const next = status?.boardWsV2 === true;
+      if (next === this.v2) return;
+      this.v2 = next;
+      if (this.subscription && this.wasOnline && status) void this.start();
+    });
     this.stopConnection = this.source.subscribeConnection?.(() => this.onConnection()) ?? null;
     void this.start();
   }
@@ -199,6 +218,7 @@ export class BoardStore {
     this.generation += 1;
     this.subscription?.close();
     this.subscription = null;
+    this.stopStatus?.();
     this.stopConnection?.();
     this.stopConnection = null;
   }
@@ -218,7 +238,7 @@ export class BoardStore {
     this.subscription?.close();
     const view = this.snapshot.view;
     const cursor = view.epoch !== null && view.status === "ready" ? { afterSeq: this.recoveredSeq, epoch: view.epoch } : undefined;
-    const watch = this.source.subscribeBoard(this.boardId, (update) => this.onUpdate(generation, update), cursor);
+    const watch = this.source.subscribeBoard(this.boardId, (update) => this.onUpdate(generation, update), this.v2 ? { ...cursor, v2: true } : cursor);
     this.subscription = watch;
     const answer = await subscriptionOf(watch.answer);
     if (generation !== this.generation) return;
@@ -239,12 +259,18 @@ export class BoardStore {
     else await this.loadFirst(generation);
   }
 
+  private listChannels() {
+    return this.v2 ? runBoardAction(this.source, { action: "channel", input: { boardId: this.boardId, op: "list", includeArchived: true } }) : null;
+  }
+
   private async loadFirst(generation: number): Promise<void> {
     const boardId = this.boardId;
-    const [read, members, plan] = await Promise.all([
+    const request = ++this.memberRequest;
+    const [read, members, plan, channels] = await Promise.all([
       runBoardAction(this.source, { action: "read", input: { boardId, limit: BOARD_FIRST_PAGE } }),
       runBoardAction(this.source, { action: "members", input: { boardId, includeInactive: false } }),
       runBoardAction(this.source, { action: "plan_read", input: { boardId } }),
+      this.listChannels(),
     ]);
     if (generation !== this.generation) return;
     if (!read.ok) return this.failLoad(read.failure);
@@ -254,7 +280,11 @@ export class BoardStore {
     for (const response of [members, plan]) {
       if (!response.ok && ["not_available", "remote_outdated"].includes(response.failure.code)) return this.failLoad(response.failure);
     }
-    if (members.ok) view = { ...view, members: members.value.result.members.filter((member) => member.active) };
+    if (members.ok && request === this.memberRequest) view = withMembers(view, members.value.result);
+    if (channels?.ok && channels.value.result.channelsRevision >= view.channelsRevision) {
+      const { channels: rows, channelsRevision } = channels.value.result;
+      view = { ...view, channels: rows, channelsRevision };
+    }
     if (plan.ok && (!view.plan || view.plan.revision <= plan.value.result.plan.revision)) view = { ...view, plan: plan.value.result.plan };
     this.resyncs = 0;
     this.emit({ view: { ...view, status: "ready", error: null } });
@@ -278,16 +308,22 @@ export class BoardStore {
       if (!page.value.result.more || page.value.result.nextAfterSeq <= afterSeq) break;
       afterSeq = page.value.result.nextAfterSeq;
     }
-    const [members, plan] = await Promise.all([
+    const request = ++this.memberRequest;
+    const [members, plan, channels] = await Promise.all([
       runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } }),
       runBoardAction(this.source, { action: "plan_read", input: { boardId: this.boardId } }),
+      this.listChannels(),
     ]);
     if (generation !== this.generation) return;
     let view = this.snapshot.view;
     for (const response of [members, plan]) {
       if (!response.ok && ["not_available", "remote_outdated"].includes(response.failure.code)) return this.failLoad(response.failure);
     }
-    if (members.ok) view = { ...view, members: members.value.result.members.filter((member) => member.active) };
+    if (members.ok && request === this.memberRequest) view = withMembers(view, members.value.result);
+    if (channels?.ok && channels.value.result.channelsRevision >= view.channelsRevision) {
+      const { channels: rows, channelsRevision } = channels.value.result;
+      view = { ...view, channels: rows, channelsRevision };
+    }
     if (plan.ok && (!view.plan || view.plan.revision <= plan.value.result.plan.revision)) view = { ...view, plan: plan.value.result.plan };
     this.resyncs = 0;
     this.emit({ view: { ...view, status: "ready", error: null } });
@@ -319,6 +355,19 @@ export class BoardStore {
     if (this.live) void this.start();
   }
 
+  private async refreshMembers(generation: number): Promise<void> {
+    const request = ++this.memberRequest;
+    // A burst of updates needs at most one in-flight read and one trailing refresh.
+    if (this.refreshing === generation) return;
+    this.refreshing = generation;
+    const answer = await runBoardAction(this.source, { action: "members", input: { boardId: this.boardId, includeInactive: false } });
+    if (generation !== this.generation) return;
+    this.refreshing = null;
+    if (request !== this.memberRequest) return this.refreshMembers(generation);
+    if (answer.ok) this.emit({ view: withMembers(this.snapshot.view, answer.value.result) });
+    else this.failLoad(answer.failure);
+  }
+
   private onUpdate(generation: number, update: BoardUpdate): void {
     if (generation !== this.generation) return;
     // The subscription's stream has no gaps after its cursor, so its events count as recovered.
@@ -328,7 +377,10 @@ export class BoardStore {
     const wasMissing = this.snapshot.view.status === "missing";
     const outcome = applyUpdate(this.snapshot.view, update);
     if (outcome.resync) return this.resync();
-    if (outcome.view !== this.snapshot.view) this.emit({ view: outcome.view });
+    if (outcome.view !== this.snapshot.view) {
+      this.emit({ view: outcome.view });
+      if (this.v2 && (update.type === "channels" || update.type === "event" || update.type === "member")) void this.refreshMembers(generation);
+    }
     // The board was created while watched: load its first window, members and plan.
     if (wasMissing && update.type === "summary") void this.loadFirst(generation);
   }
@@ -361,11 +413,23 @@ export class BoardStore {
     if (!summary || summary.tombstoned || seq < summary.retainedFromSeq || seq > summary.highWater || seq <= 0 || view.epoch === null) {
       return this.setLookup(seq, { state: "unavailable" });
     }
+    const generation = this.generation;
     this.setLookup(seq, { state: "loading" });
-    const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, afterSeq: seq - 1, epoch: view.epoch, limit: 1 } });
+    const read = await runBoardAction(this.source, { action: "read", input: { boardId: this.boardId, epoch: view.epoch, ...(this.v2 ? { seqs: [seq] } : { afterSeq: seq - 1, limit: 1 }) } });
+    if (generation !== this.generation || this.snapshot.view.epoch !== view.epoch) return { state: "unavailable" };
     // Only the exact seq counts: the next visible event (after a compacted or pre-join one) is not it.
-    const event = read.ok ? read.value.result.events.find((candidate) => candidate.seq === seq) : undefined;
+    const event = read.ok ? read.value.result.events.find((candidate) => candidate.seq === seq && candidate.epoch === view.epoch && candidate.boardId === this.boardId) : undefined;
     return this.setLookup(seq, event ? { state: "found", event } : { state: "unavailable" });
+  }
+
+  /** Only a click extends the visible window. A hover preview must never alter the timeline or resume cursor. */
+  async revealSeq(seq: number): Promise<boolean> {
+    const result = await this.lookupSeq(seq);
+    const view = this.snapshot.view;
+    if (result.state !== "found" || result.event.epoch !== view.epoch || view.summary?.tombstoned) return false;
+    const events = mergeEvents(view.events, [result.event], view.epoch);
+    if (events !== view.events) this.emit({ view: { ...view, events } });
+    return true;
   }
 
   private setLookup(seq: number, lookup: SeqLookup): SeqLookup {
@@ -466,7 +530,7 @@ export class BoardStore {
     if (expectedRevision === undefined || (state.conflict && expectedRevision !== view.plan?.revision)) return false;
     this.emit({ plan: { ...state, saving: true, error: null } });
     const goal = draft.goal.title.trim() === "" && draft.goal.line.trim() === "" ? undefined : { title: draft.goal.title.trim(), line: draft.goal.line.trim() };
-    const outcomes = draft.outcomes.map((outcome) => ({ ...outcome, text: outcome.text.trim() })).filter((outcome) => outcome.text !== "");
+    const outcomes = draft.outcomes.map((outcome) => ({ ...view.plan?.outcomes.find(item => item.id === outcome.id), ...outcome, text: outcome.text.trim() })).filter((outcome) => outcome.text !== "");
     const answer = await runBoardAction(this.source, {
       action: "plan_update",
       input: { boardId: this.boardId, expectedRevision, outcomes, ...(goal ? { goal } : {}) },

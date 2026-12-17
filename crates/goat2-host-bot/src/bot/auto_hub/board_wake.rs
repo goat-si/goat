@@ -58,6 +58,9 @@ pub async fn board_peer_rpc(
             .await
             .map_err(board_lost)?;
         board_client_check(node, &client.peer_node_id, &client.capabilities)?;
+        if let PeerRpcBody::BoardCall { call, .. } = &body {
+            call.check_capabilities(&client.capabilities)?;
+        }
         let deadline = tokio::time::Instant::now() + wait;
         board_response(rpc_round_trip(&mut client, body, deadline).await)
     };

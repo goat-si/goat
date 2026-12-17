@@ -257,7 +257,8 @@ func (s *Server) Deny(userCode string) bool {
 	return true
 }
 
-// Reset removes the account's mesh and nodes (the verification site's reset).
+// Reset removes the account's mesh and nodes: the operator reset of an account's fleet registration (issue #6233). The
+// real login service offers no self-service reset yet; key is the account's canonical id (its sub without one).
 func (s *Server) Reset(sub string) {
 	s.mu.Lock()
 	delete(s.registry, sub)

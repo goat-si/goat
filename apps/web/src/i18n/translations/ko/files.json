@@ -132,6 +132,7 @@
   "files.readError.restricted": "이 경로에 대한 접근이 제한되어 있습니다.",
   "files.readError.sensitive": "자격 증명 및 보안 비밀 파일에 대한 접근이 제한되어 있습니다.",
   "files.readError.tooLarge": "이 파일은 너무 커서 여기에 표시할 수 없습니다.",
+  "files.readError.unsupportedMedia": "이 파일은 비어 있거나, GOAT가 표시할 수 없는 형식이거나, 내용이 확장자와 맞지 않습니다.",
   "files.readError.workspaceAccess": "작업 공간 폴더에 접근할 수 없습니다.",
   "files.rootSwitcher.chooseFolder": "폴더 선택…",
   "files.rootSwitcher.currentCustom": "다른 기준 폴더 탐색 중",

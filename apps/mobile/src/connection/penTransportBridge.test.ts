@@ -330,4 +330,83 @@ describe("penTransportBridge", () => {
 
     adapter.disposeForTests();
   });
+
+  it("delivers batched onPenSocketMessages in exact FIFO order, respects generation fencing, and enforces early buffer cap mid-batch", async () => {
+    const { native, emit } = createFakeNative();
+    const adapter = createRustPenAdapter(native);
+
+    const openP = adapter.openSocket({
+      nodeId: "node-batch",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      noiseKey: "priv",
+      service: "goat2",
+      path: "/ws",
+      requestId: "req-batch-1",
+      timeoutMs: 10_000,
+    });
+    const call = vi.mocked(native.penOpenSocket).mock.calls[0]![0];
+    emit("onPenSocketOpen", { socketId: call.socketId, generation: call.generation, path: "relay" });
+    const sid = await openP;
+
+    // Early batch buffered before onSocketMessage attaches, plus stale generation batch ignored.
+    emit("onPenSocketMessages", {
+      socketId: sid,
+      generation: call.generation + 99,
+      frames: ["stale-1", "stale-2"],
+    });
+    emit("onPenSocketMessages", {
+      socketId: sid,
+      generation: call.generation,
+      frames: ["early-0", "early-1"],
+    });
+
+    const received: string[] = [];
+    adapter.onSocketMessage(sid, ({ text }) => received.push(text));
+    expect(received).toEqual(["early-0", "early-1"]);
+
+    // 1,000 streaming frames across 16 batched events (62.5x fewer native->JS crossings) preserve exact order.
+    let batchEvents = 0;
+    const total = 1_000;
+    const batchSize = 64;
+    for (let start = 0; start < total; start += batchSize) {
+      const frames: string[] = [];
+      for (let i = start; i < Math.min(total, start + batchSize); i += 1) {
+        frames.push(`f-${i}`);
+      }
+      batchEvents += 1;
+      emit("onPenSocketMessages", { socketId: sid, generation: call.generation, frames });
+    }
+    expect(batchEvents).toBe(16);
+    expect(received).toHaveLength(2 + total);
+    expect(received[2]).toBe("f-0");
+    expect(received[received.length - 1]).toBe("f-999");
+
+    // Mid-batch early buffer overflow closes once and drops trailing frames in the same batch.
+    const open2P = adapter.openSocket({
+      nodeId: "node-overflow",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      noiseKey: "priv",
+      service: "goat2",
+      path: "/ws",
+      requestId: "req-batch-overflow",
+      timeoutMs: 10_000,
+    });
+    const call2 = vi.mocked(native.penOpenSocket).mock.calls[1]![0];
+    emit("onPenSocketOpen", { socketId: call2.socketId, generation: call2.generation, path: "relay" });
+    const sid2 = await open2P;
+    const huge = "x".repeat(3 * 1024 * 1024); // ~6 MiB utf8BytesApprox each
+    emit("onPenSocketMessages", {
+      socketId: sid2,
+      generation: call2.generation,
+      frames: [huge, huge, "should-not-buffer"],
+    });
+    expect(native.penCloseSocket).toHaveBeenCalledWith(sid2, 1008, "early buffer overflow");
+    const overflowCloses: number[] = [];
+    adapter.onSocketClose(sid2, (ev) => overflowCloses.push(ev.code));
+    expect(overflowCloses).toEqual([1008]);
+
+    adapter.disposeForTests();
+  });
 });

@@ -2,8 +2,8 @@
 // outcome tag splitting, active-first member ordering, and per-author attention folding so
 // stale repeated alerts never bury Outcomes and Members below the fold.
 import { threadKey } from "../host/threadIdentity.ts";
-import type { MachineRef, BoardEvent, BoardMembership, ThreadCard } from "@goat2/contracts-rs";
-import type { ShownAttention } from "../features/board/index.ts";
+import type { BoardChannel, BoardEvent, BoardMembership, BoardOutcome, BoardRosterEntry, MachineRef, ThreadCard } from "@goat2/contracts-rs";
+import type { AttentionItem, ShownAttention } from "../features/board/index.ts";
 
 const eventAuthorKey = (event: BoardEvent): string =>
   event.author.kind === "member" ? `member:${event.author.memberId}` : event.author.kind;
@@ -119,7 +119,7 @@ export function sortBoardMembers(
 ): readonly BoardMembership[] {
   const rank = (member: BoardMembership): number => {
     const card = resolveMemberCard(cards, threadKey(member.threadKey, machine));
-    if (card?.activeRunId) return 0;
+    if (resolveMemberStatus(member, undefined, card) === "working") return 0;
     if (member.origin === "owner") return 1;
     return 2;
   };
@@ -127,4 +127,70 @@ export function sortBoardMembers(
     .map((member, index) => ({ member, index, rank: rank(member) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.member);
+}
+
+export function resolveMemberStatus(member: BoardMembership, row?: BoardRosterEntry, card?: ThreadCard) {
+  const status = row?.status ?? member.status;
+  if (status === "done") return "done";
+  if ((row?.muted ?? member.muted) || status === "muted") return "muted";
+  return card?.activeRunId || status === "working" ? "working" : "waiting";
+}
+
+export function resolveMemberAlias(member: BoardMembership, row?: BoardRosterEntry) {
+  const alias = row?.alias ?? member.alias;
+  return member.origin === "owner" ? "@owner" : alias ? "@" + alias.replace(/^@/, "") : null;
+}
+
+export function boardHasMultipleHosts(members: readonly BoardMembership[], roster: readonly BoardRosterEntry[]) {
+  return [...members, ...roster].some(member => member.active && Boolean(member.hostName));
+}
+
+const danger = (item: AttentionItem) => item.reason === "blocked" || item.reason === "emergency";
+export const eventChannel = (event: BoardEvent) => event.channel || "main";
+
+export function projectChannelTabs(channels: readonly BoardChannel[], events: readonly BoardEvent[], attention: readonly AttentionItem[], frozenSeq: number | null) {
+  const tab = (id: string, archived = false) => {
+    const matches = (event: BoardEvent) => id === "all" || eventChannel(event) === id;
+    const rows = events.filter(matches);
+    const pending = attention.filter(item => matches(item.event));
+    return {
+      id, label: id === "all" ? "All" : "#" + id, archived, eventCount: rows.length,
+      unreadCount: frozenSeq === null ? 0 : rows.filter(event => event.seq > frozenSeq).length,
+      attentionCount: pending.length, hasDanger: pending.some(danger),
+    };
+  };
+  const extra = channels.filter(channel => channel.name !== "main").sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  return [tab("all"), tab("main"), ...extra.map(channel => tab(channel.name, channel.archived))];
+}
+
+export interface OutcomeSummary {
+  status: "needs_you" | "working" | "done" | "waiting";
+  latestSeq: number | null;
+  channel: string | null;
+  hostNames: string[];
+  isBlocked: boolean;
+}
+
+export function projectOutcomeSummaries(
+  outcomes: readonly BoardOutcome[], events: readonly BoardEvent[], attention: readonly AttentionItem[],
+  members: readonly BoardMembership[], cards: Readonly<Record<string, ThreadCard>>,
+  machine?: MachineRef | null,
+): OutcomeSummary[] {
+  return outcomes.map(outcome => {
+    const channel = outcome.channel?.replace(/^#/, "") ?? null;
+    const assigned = members.filter(member => member.active && outcome.members?.some(id =>
+      id === member.memberId || id === member.threadKey || id === resolveMemberAlias(member) ||
+      id.replace(/^@/, "") === member.alias));
+    const linked = (event: BoardEvent) => event.outcomeId !== undefined
+      ? event.outcomeId === outcome.id : !event.system && channel === eventChannel(event);
+    const latest = events.findLast(linked);
+    const pending = attention.filter(item => linked(item.event));
+    const working = assigned.some(member => resolveMemberStatus(member, undefined, resolveMemberCard(cards, threadKey(member.threadKey, machine))) === "working");
+    return {
+      status: pending.length ? "needs_you" : latest?.kind === "done" ? "done" :
+        working || latest?.kind === "progress" ? "working" : "waiting",
+      latestSeq: latest?.seq ?? null, channel, isBlocked: pending.some(danger),
+      hostNames: [...new Set(assigned.flatMap(member => member.hostName ? [member.hostName] : []))].sort(),
+    };
+  });
 }

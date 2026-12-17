@@ -1,13 +1,18 @@
 {
   "board.activity": "Actividad",
   "board.addOutcome": "Añadir resultado",
+  "board.all": "Todos",
+  "board.archivedChannel": "#{channel} está archivado y es de solo lectura.",
   "board.attention": "Requiere tu atención",
   "board.calm": "No hay nada que requiera tu atención.",
   "board.cancel": "Cancelar",
+  "board.channels": "Canales",
   "board.close": "Cerrar tablero",
   "board.conflict": "El plan ha cambiado. Revísalo antes de guardar.",
   "board.currentPlan": "Plan actual",
+  "board.done": "Completado",
   "board.editPlan": "Editar plan",
+  "board.emptyChannel": "No hay novedades en #{channel}. Elige Todos para ver otros canales.",
   "board.emptyPlan": "Aún no hay un plan. Añade un objetivo y los resultados esperados.",
   "board.external": "Contenido externo",
   "board.forceStop": "Forzar detención",
@@ -40,6 +45,7 @@
   "board.loadFailed": "No se pudo cargar este tablero.",
   "board.loading": "Cargando tablero…",
   "board.members": "{count} miembros",
+  "board.muted": "Silenciado",
   "board.new": "Novedades",
   "board.noBoard": "Este hilo aún no tiene tablero.",
   "board.noHandoff": "Aún no hay traspasos en este tablero.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "No se pudo detener este trabajo.",
   "board.system": "GOAT",
   "board.title": "Tablero",
-  "board.unavailable": "Esta actualización no está disponible."
+  "board.unavailable": "Esta actualización no está disponible.",
+  "board.waiting": "En espera",
+  "board.working": "Trabajando"
 }

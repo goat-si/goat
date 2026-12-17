@@ -12,9 +12,9 @@ import type {
 import type { CommandResult } from "@goat2/client";
 
 export interface BoardSource {
-  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }, machine?: MachineRef) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
+  readonly subscribeBoard: (boardId: string, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq?: number; readonly epoch?: BoardEpoch; readonly v2?: boolean }, machine?: MachineRef) => { readonly answer: Promise<CommandResult>; readonly close: () => void };
   readonly boardAction: (action: BoardWsAction, machine?: MachineRef) => Promise<CommandResult>;
-  readonly watchHostStatus?: ((cb: (status: { readonly boardWs?: boolean; readonly remoteBoard?: boolean } | null) => void) => () => void) | undefined;
+  readonly watchHostStatus?: ((cb: (status: { readonly boardWs?: boolean; readonly boardWsV2?: boolean; readonly remoteBoard?: boolean } | null) => void) => () => void) | undefined;
   /** Connection changes (open, closed, reconnecting). */
   readonly subscribeConnection?: ((cb: () => void) => () => void) | undefined;
   readonly getSnapshot?: (() => { readonly connection?: string | undefined }) | undefined;
@@ -30,6 +30,7 @@ export function boardSourceFor(source: BoardSource, machine?: MachineRef | null)
   return {
     subscribeBoard: (id, receive, cursor) => source.subscribeBoard(id, receive, cursor, machine),
     boardAction: action => source.boardAction(action, machine),
+    watchHostStatus: watch,
     subscribeConnection: watch ? notify => {
       const stop = watch(status => {
         forwarding = status?.boardWs === true && status.remoteBoard === true;

@@ -5,6 +5,7 @@ import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runtime/platform";
 import { attachMobileClientCore, resolveClientCoreNative } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
+import { rustPenDirectHints } from "./penDirectAddrs";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
 import {
@@ -508,9 +509,15 @@ function nativeCall<T>(call: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-async function forgetAllRelayWinners(Pen: Awaited<ReturnType<typeof loadPenNative>>): Promise<void> {
-  await nativeCall(() => Pen.forgetRelayWinners(), undefined);
-  if (penTransportLaunch().effectiveBackend === "rust") {
+async function forgetAllRelayWinners(
+  pen: Awaited<ReturnType<typeof loadPenNative>> | ReturnType<typeof loadPenNative>,
+): Promise<void> {
+  const hints = rustPenDirectHints();
+  await Promise.all([
+    nativeCall(async () => (await pen).forgetRelayWinners(), undefined),
+    hints && nativeCall(() => hints.directHintsNetworkChanged(), undefined),
+  ]);
+  if (!hints && penTransportLaunch().effectiveBackend === "rust") {
     await nativeCall(
       async () => {
         await (await resolveRustPenAdapter())?.forgetRelayWinners();
@@ -525,9 +532,7 @@ function forgetAllRelayWinnersBounded(maxWaitMs: number = FORGET_RELAY_WINNERS_W
   const bound = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, maxWaitMs);
   });
-  const work = loadPenNative()
-    .then((Pen) => forgetAllRelayWinners(Pen))
-    .catch(() => undefined);
+  const work = forgetAllRelayWinners(loadPenNative());
   return Promise.race([work, bound]).finally(() => clearTimeout(timer));
 }
 
@@ -580,9 +585,12 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
           return;
         }
         if (changed) {
-          // Before the native module loaded (or without it) nothing holds relay winners yet: wake at once.
-          if (reRace === null) networkChanged({ transportChanged: true });
-          else reRace.urgent(normalized);
+          if (reRace === null) {
+            // The Rust store can already be active while the Go path monitor is still loading.
+            const hints = rustPenDirectHints();
+            if (hints) void nativeCall(() => hints.directHintsNetworkChanged(), undefined);
+            networkChanged({ transportChanged: true });
+          } else reRace.urgent(normalized);
           return;
         }
         reRace?.onNetworkState(normalized);

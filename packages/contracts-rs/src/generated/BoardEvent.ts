@@ -36,4 +36,4 @@ urgent: boolean, attachmentIds: Array<BoardAttachmentId>, provenance: BoardProve
 /**
  * RFC 3339.
  */
-createdAt: string, clientRequestId?: string, system?: BoardSystemChange, };
+createdAt: string, clientRequestId?: string, system?: BoardSystemChange, channel?: string, outcomeId?: string, };

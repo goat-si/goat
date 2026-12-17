@@ -658,6 +658,8 @@ async fn board_person_post_wakes_bot_as_internal_root() {
         .post(
             &AuthenticatedPrincipal::Person,
             BoardPostInput {
+                channel: None,
+                outcome_id: None,
                 board_id: board,
                 kind: BoardEventKind::Instruction,
                 text: "person board root".into(),
@@ -741,6 +743,8 @@ async fn post_to_board(
         .post(
             &from,
             BoardPostInput {
+                channel: None,
+                outcome_id: None,
                 board_id: board.clone(),
                 kind: BoardEventKind::Instruction,
                 text: key.into(),
@@ -968,6 +972,8 @@ async fn a_bot_post_without_its_run_on_record_wakes_no_bot() {
         .post(
             &Principal::personal_thread(a.clone()),
             BoardPostInput {
+                channel: None,
+                outcome_id: None,
                 board_id: board.clone(),
                 kind: BoardEventKind::Instruction,
                 text: "no run on record".into(),
@@ -1022,6 +1028,8 @@ async fn service_post(
     use goat2_contracts::{BoardEventKind, BoardPostInput};
     use goat2_host_ports::board::BoardService;
     let input = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board.clone(),
         kind: BoardEventKind::Instruction,
         text: key.into(),

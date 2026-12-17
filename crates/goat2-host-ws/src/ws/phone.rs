@@ -1098,6 +1098,8 @@ async fn phone_connection(
                 if app.host.board().is_some() {
                     h.capabilities
                         .push(goat2_contracts::BOARD_WS_CAPABILITY.to_owned());
+                    h.capabilities
+                        .push(goat2_contracts::BOARD_WS_V2_CAPABILITY.to_owned());
                 }
                 // This host decides phone alerts and sends them on this socket (phone_alert frames).
                 // Temporary web sessions never receive them.

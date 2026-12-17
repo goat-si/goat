@@ -201,7 +201,7 @@ describe("skillsMcpLogic", () => {
     });
   });
 
-  it("reports SDK compatibility badges for stdio vs http including opencode, muse, pi, and omo with localization", () => {
+  it("reports SDK compatibility badges for stdio vs http including opencode, muse, pi, omo, and mhc with localization", () => {
     expect(GOAT_MCP_SERVER_SUPPORT.opencode).toEqual(["stdio", "http"]);
     expect(GOAT_MCP_SERVER_SUPPORT.muse).toEqual(["stdio", "http"]);
     expect(GOAT_MCP_SERVER_SUPPORT.pi).toEqual(["stdio", "http"]);
@@ -216,6 +216,7 @@ describe("skillsMcpLogic", () => {
       "muse",
       "pi",
       "omo",
+      "mhc",
       "acp",
     ]);
     expect(stdioEn.map((b) => b.label)).toEqual([
@@ -226,6 +227,7 @@ describe("skillsMcpLogic", () => {
       "Muse",
       "Pi",
       "OMO",
+      "mhc",
       "ACP agents",
     ]);
 
@@ -238,6 +240,7 @@ describe("skillsMcpLogic", () => {
       "muse",
       "pi",
       "omo",
+      "mhc",
     ]);
     expect(httpEn.map((b) => b.label)).toEqual([
       "Codex",
@@ -247,13 +250,14 @@ describe("skillsMcpLogic", () => {
       "Muse",
       "Pi",
       "OMO",
+      "mhc",
     ]);
 
     expect(supportedProviders("stdio", "ko")).toBe(
-      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, ACP 에이전트",
+      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, mhc, ACP 에이전트",
     );
     expect(supportedProviders("http", "ko")).toBe(
-      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO",
+      "Codex, Agent SDK, Cursor, OpenCode, Muse, Pi, OMO, mhc",
     );
 
     expect(validateMcpServerName("goat", "ko")).toBe(
@@ -577,6 +581,7 @@ describe("SkillsMcpSettingsScreen", () => {
         "Muse",
         "Pi",
         "OMO",
+        "mhc",
         "ACP agents",
       ]);
 
@@ -714,7 +719,7 @@ describe("SkillsMcpSettingsScreen", () => {
       const httpBadges = Array.from(
         container.querySelectorAll('[data-mcp-sdk-badges="http"] [data-mcp-sdk-badge]'),
       ).map((el) => el.textContent?.trim());
-      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "Pi", "OMO"]);
+      expect(httpBadges).toEqual(["Codex", "Agent SDK", "Cursor", "OpenCode", "Muse", "Pi", "OMO", "mhc"]);
 
       // Switch locale to Korean and verify all sections & labels translate cleanly.
       await act(async () => {

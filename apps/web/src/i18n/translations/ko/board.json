@@ -1,13 +1,18 @@
 {
   "board.activity": "활동",
   "board.addOutcome": "결과 목표 추가",
+  "board.all": "전체",
+  "board.archivedChannel": "#{channel} 채널은 보관되어 읽기만 가능합니다.",
   "board.attention": "확인이 필요해요",
   "board.calm": "지금 확인할 일이 없어요.",
   "board.cancel": "취소",
+  "board.channels": "채널",
   "board.close": "보드 닫기",
   "board.conflict": "계획이 바뀌었어요. 저장 전에 확인해 주세요.",
   "board.currentPlan": "현재 계획",
+  "board.done": "완료",
   "board.editPlan": "계획 편집",
+  "board.emptyChannel": "#{channel}에 소식이 없습니다. 전체를 눌러 다른 채널을 확인하세요.",
   "board.emptyPlan": "아직 계획이 없어요. 목표와 기대하는 결과를 추가해 보세요.",
   "board.external": "외부 콘텐츠",
   "board.forceStop": "강제 중지",
@@ -40,6 +45,7 @@
   "board.loadFailed": "보드를 불러오지 못했어요.",
   "board.loading": "보드를 불러오는 중…",
   "board.members": "멤버 {count}명",
+  "board.muted": "알림 꺼짐",
   "board.new": "새 소식",
   "board.noBoard": "이 스레드에는 아직 보드가 없어요.",
   "board.noHandoff": "이 보드에는 아직 인계 내용이 없어요.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "작업을 중지하지 못했어요.",
   "board.system": "GOAT",
   "board.title": "보드",
-  "board.unavailable": "이 소식을 볼 수 없어요."
+  "board.unavailable": "이 소식을 볼 수 없어요.",
+  "board.waiting": "대기 중",
+  "board.working": "작업 중"
 }

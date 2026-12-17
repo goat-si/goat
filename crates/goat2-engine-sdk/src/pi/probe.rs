@@ -486,7 +486,7 @@ fn inventory_probe(
         message: (!authenticated).then(|| {
             let (login, key) = match profile {
                 PiProfile::Pi => ("/login", "set ANTHROPIC_API_KEY or OPENAI_API_KEY in your environment"),
-                PiProfile::Omo => ("/login <provider>", "add a provider key to ~/.omo/agent/auth.json"),
+                PiProfile::Omo | PiProfile::Mhc => ("/login <provider>", "add a provider key to ~/.omo/agent/auth.json"),
             };
             format!(
                 "Run {} in a terminal and enter {login} to sign in with a subscription. To use an API key, {key}.",
@@ -648,6 +648,7 @@ fn default_model(profile: PiProfile) -> ServerProviderModel {
         name: match profile {
             PiProfile::Pi => "Pi default",
             PiProfile::Omo => "OmO default",
+            PiProfile::Mhc => "mhc default",
         }
         .into(),
         short_name: None,

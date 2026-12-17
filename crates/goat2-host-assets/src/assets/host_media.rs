@@ -53,7 +53,11 @@ pub(crate) enum HostMediaReject {
     Outside,
     NotFound,
     TooLarge,
+    /// A media extension whose file is empty or whose bytes are not that media.
     Unsupported,
+    /// An extension GOAT never serves as media (`.txt`, `.html`, `.hwp`): the same refusal as a
+    /// path outside the workspace, so a thread-named download keeps its own reasons.
+    NotMedia,
 }
 
 impl From<HostMediaReject> for FileFailure {
@@ -61,9 +65,13 @@ impl From<HostMediaReject> for FileFailure {
         match reject {
             HostMediaReject::Sensitive => FileFailure::SensitivePathBlocked,
             HostMediaReject::NotFound => FileFailure::DeletedOnDisk,
-            HostMediaReject::Outside | HostMediaReject::TooLarge | HostMediaReject::Unsupported => {
+            HostMediaReject::Outside | HostMediaReject::NotMedia => {
                 FileFailure::WorkspacePathOutsideRoot
             }
+            // Only reached for a file that passed every path policy check, so naming why it
+            // cannot show reveals nothing a refused path would hide (#6025).
+            HostMediaReject::TooLarge => FileFailure::TooLarge,
+            HostMediaReject::Unsupported => FileFailure::UnsupportedMedia,
         }
     }
 }
@@ -73,7 +81,7 @@ impl From<HostMediaReject> for AssetError {
         match reject {
             HostMediaReject::NotFound => AssetError::NotFound,
             HostMediaReject::TooLarge => AssetError::TooLarge,
-            HostMediaReject::Unsupported => AssetError::UnsupportedType,
+            HostMediaReject::Unsupported | HostMediaReject::NotMedia => AssetError::UnsupportedType,
             HostMediaReject::Sensitive | HostMediaReject::Outside => AssetError::Outside,
         }
     }
@@ -186,6 +194,12 @@ pub(crate) fn verify_host_media_fd(
     path: &Path,
     file_len: u64,
 ) -> Result<&'static str, HostMediaReject> {
+    let by_ext = content_type_for_path(path);
+    let safe_mime = if by_ext == "image/svg+xml" || by_ext == "application/pdf" {
+        by_ext
+    } else {
+        normalize_safe_media_mime(by_ext).ok_or(HostMediaReject::NotMedia)?
+    };
     if file_len == 0 || file_len > MAX_WORKSPACE_FILE {
         return Err(if file_len > MAX_WORKSPACE_FILE {
             HostMediaReject::TooLarge
@@ -193,8 +207,7 @@ pub(crate) fn verify_host_media_fd(
             HostMediaReject::Unsupported
         });
     }
-    let by_ext = content_type_for_path(path);
-    if by_ext == "image/svg+xml" {
+    if safe_mime == "image/svg+xml" {
         if file_len > MAX_SVG_HOST_MEDIA_BYTES {
             return Err(HostMediaReject::TooLarge);
         }
@@ -207,7 +220,7 @@ pub(crate) fn verify_host_media_fd(
             .map_err(|_| HostMediaReject::Outside)?;
         return Ok("image/svg+xml");
     }
-    if by_ext == "application/pdf" {
+    if safe_mime == "application/pdf" {
         let mut header = [0u8; 16];
         let n = read_header(file, &mut header)?;
         if !header[..n].starts_with(b"%PDF-") {
@@ -217,7 +230,6 @@ pub(crate) fn verify_host_media_fd(
             .map_err(|_| HostMediaReject::Outside)?;
         return Ok("application/pdf");
     }
-    let safe_mime = normalize_safe_media_mime(by_ext).ok_or(HostMediaReject::Unsupported)?;
     let mut header = [0u8; 512];
     let n = read_header(file, &mut header)?;
     if sniff_media_mime(&header[..n]) != Some(safe_mime) {
@@ -631,15 +643,21 @@ impl AssetService {
             ) {
                 // Not media (or not allowed as media): a file the thread's own output names may
                 // still be offered as a download, under stricter rules (thread_referenced.rs).
-                (Err(FileFailure::WorkspacePathOutsideRoot), Some(tid)) => {
-                    match self.mint_thread_referenced_file(relative_path, tid) {
-                        Ok(url) => Ok(url),
-                        Err(FileFailure::SensitivePathBlocked) => {
-                            Err(FileFailure::SensitivePathBlocked)
-                        }
-                        Err(_) => Err(FileFailure::WorkspacePathOutsideRoot),
+                // When it is not, the media refusal stands, so the person sees why it failed.
+                (
+                    Err(
+                        failure @ (FileFailure::WorkspacePathOutsideRoot
+                        | FileFailure::TooLarge
+                        | FileFailure::UnsupportedMedia),
+                    ),
+                    Some(tid),
+                ) => match self.mint_thread_referenced_file(relative_path, tid) {
+                    Ok(url) => Ok(url),
+                    Err(FileFailure::SensitivePathBlocked) => {
+                        Err(FileFailure::SensitivePathBlocked)
                     }
-                }
+                    Err(_) => Err(failure),
+                },
                 (other, _) => other,
             };
         }
@@ -877,6 +895,63 @@ mod tests {
         std::fs::write(&replacement, VALID_PNG).unwrap();
         std::fs::rename(&replacement, &real_png).unwrap();
         assert_eq!(assets.serve(token).unwrap_err(), AssetError::NotFound);
+    }
+
+    /// #6025: a local image that cannot show names why on the wire (`reason` = [FileFailure::tag]),
+    /// so a missing file, a GOAT-internal path, an empty or mislabeled file and an oversized one
+    /// read differently in the chat instead of all saying the path is restricted.
+    #[test]
+    fn host_media_refusals_name_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("repo");
+        let external = base.join("external");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let html_as_png = external.join("page.png");
+        let empty_png = external.join("empty.png");
+        let huge_png = external.join("huge.png");
+        let plain_text = external.join("notes.txt");
+        std::fs::write(&html_as_png, b"<html><body>not an image</body></html>").unwrap();
+        std::fs::write(&empty_png, b"").unwrap();
+        std::fs::write(&huge_png, VALID_PNG).unwrap();
+        // Sparse: one byte over the limit without writing 64 MiB.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&huge_png)
+            .unwrap()
+            .set_len(MAX_WORKSPACE_FILE + 1)
+            .unwrap();
+        std::fs::write(&plain_text, b"hello\n").unwrap();
+
+        let (_store, assets, tid) = make_service(&base);
+        let cwd = repo.to_str().unwrap();
+        let internal_card = base.join("goat2-data/threads/thr-host-media/card.json");
+        let cases = [
+            (external.join("missing.png"), "deleted_on_disk"),
+            (internal_card, "workspace_path_outside_root"),
+            (html_as_png, "unsupported_media"),
+            (empty_png, "unsupported_media"),
+            // Not a media extension: the refusal a thread-named download also keeps.
+            (plain_text, "workspace_path_outside_root"),
+            (huge_png, "too_large"),
+        ];
+        for (path, want) in &cases {
+            let req = path.to_str().unwrap();
+            let workspace = assets
+                .mint_workspace_asset(cwd, req, Some(&tid))
+                .expect_err(req);
+            assert_eq!(workspace.tag(), *want, "mint_workspace_asset {req}");
+            let media = assets
+                .mint_host_media_file(cwd, req, Some(&tid))
+                .expect_err(req);
+            assert_eq!(media.tag(), *want, "mint_host_media_file {req}");
+            assert_eq!(
+                workspace.to_command_error().reason,
+                *want,
+                "wire reason {req}"
+            );
+        }
     }
 }
 

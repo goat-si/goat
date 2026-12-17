@@ -1,15 +1,67 @@
 //! Retries, errors, approval and question requests, and async subagent snapshots.
 
 use goat2_contracts::{
-    ProviderFailure, ProviderRequestKind, ProviderRetry, RequestId, RequestKind, SubagentOrigin,
-    TurnItemBody, TurnItemStatus, UserInputOption, UserInputQuestion,
+    ApprovalDecision, ApprovalOption, ProviderFailure, ProviderRequestKind, ProviderRetry,
+    RequestId, RequestKind, SubagentOrigin, TurnItemBody, TurnItemStatus, UserInputOption,
+    UserInputQuestion,
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::Value;
 
 use super::{Translator, content, s};
 
+/// mhc's permission prompt answers (`maho-ext-permission-system` `show_permission_prompt`).
+/// mhc's other allow, "Allow always", writes the rule to the project's approval store on disk,
+/// so it is never sent for a session-only approval: GOAT's own session cache covers that.
+pub(in crate::pi) const MHC_ALLOW_ONCE: &str = "Allow once";
+pub(in crate::pi) const MHC_DENY: &str = "Deny";
+const MHC_ALLOW_ALWAYS: &str = "Allow always";
+const MHC_DENY_WITH_FEEDBACK: &str = "Deny with feedback";
+const MHC_PERMISSION_TITLE: &str = "Permission required: ";
+
 impl Translator {
+    /// An mhc permission prompt, recognized by its exact shape only: a `select` titled
+    /// `Permission required: <permission>`, then `\n\n` and at least one detail line, offering "Allow once",
+    /// "Allow always", at most one wider-scope label, "Deny" and "Deny with feedback".
+    /// Returns the title's first line and the details. Pi and OmO selects are never prompts.
+    pub(in crate::pi) fn mhc_permission<'a>(&self, event: &'a Value) -> Option<(&'a str, &'a str)> {
+        if self.driver != "mhc" || s(event, "method") != Some("select") {
+            return None;
+        }
+        let title = s(event, "title")?;
+        let (head, detail) = title.split_once("\n\n")?;
+        let name = head.strip_prefix(MHC_PERMISSION_TITLE)?;
+        let options = event
+            .get("options")?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        let known = [
+            MHC_ALLOW_ONCE,
+            MHC_ALLOW_ALWAYS,
+            MHC_DENY,
+            MHC_DENY_WITH_FEEDBACK,
+        ];
+        let shape = match options.as_slice() {
+            [
+                MHC_ALLOW_ONCE,
+                MHC_ALLOW_ALWAYS,
+                MHC_DENY,
+                MHC_DENY_WITH_FEEDBACK,
+            ] => true,
+            [
+                MHC_ALLOW_ONCE,
+                MHC_ALLOW_ALWAYS,
+                wider,
+                MHC_DENY,
+                MHC_DENY_WITH_FEEDBACK,
+            ] => !wider.trim().is_empty() && !known.contains(wider),
+            _ => false,
+        };
+        (shape && !name.trim().is_empty() && !name.contains('\n') && !detail.trim().is_empty())
+            .then_some((head, detail))
+    }
     pub(super) fn retry_item(
         &mut self,
         turn: &str,
@@ -86,6 +138,49 @@ impl Translator {
             .or_else(|| s(event, "placeholder"))
             .filter(|t| !t.trim().is_empty());
         let request_id = RequestId::new(Self::item_id(turn, id).0);
+        if let Some((head, detail)) = self.mhc_permission(event) {
+            // mhc asks for every file tool (edit, write, apply_patch, multiedit) as `edit`.
+            let file = head.strip_prefix(MHC_PERMISSION_TITLE) == Some("edit");
+            // A prompt GOAT never remembers gets no "for session" choice, which would do nothing
+            // (as Codex's `command_options` when session approval is disallowed). The key is the
+            // one the pump caches under.
+            let cacheable = !super::super::session::is_non_cacheable_approval(
+                s(event, "title").unwrap_or(""),
+                s(event, "message").unwrap_or(""),
+            );
+            let option = |decision, label: &str| ApprovalOption {
+                decision,
+                label: label.to_owned(),
+                warning: None,
+            };
+            let body = TurnItemBody::ApprovalRequest {
+                request_id,
+                request_kind: if file {
+                    ProviderRequestKind::FileChange
+                } else {
+                    ProviderRequestKind::Command
+                },
+                prompt: Some(detail.to_owned()),
+                reason: None,
+                options: (!cacheable).then(|| {
+                    vec![
+                        option(ApprovalDecision::Accept, "Allow"),
+                        option(ApprovalDecision::Decline, "Decline"),
+                        option(ApprovalDecision::Cancel, "Cancel"),
+                    ]
+                }),
+            };
+            let opened = self.open_request(
+                turn,
+                id,
+                head,
+                RequestKind::Approval,
+                detail.to_owned(),
+                body,
+            );
+            out.push(opened);
+            return;
+        }
         let is_screen_confirm = method == "confirm" && title == "Allow Screen tool?";
         let summary = if is_screen_confirm {
             "Screen tool".to_owned()
@@ -165,6 +260,23 @@ impl Translator {
                 })],
             }
         };
+        let kind = if method == "confirm" {
+            RequestKind::Approval
+        } else {
+            RequestKind::Question
+        };
+        let opened = self.open_request(turn, id, title, kind, summary, body);
+        out.push(opened);
+    }
+    fn open_request(
+        &mut self,
+        turn: &str,
+        id: &str,
+        title: &str,
+        kind: RequestKind,
+        summary: String,
+        body: TurnItemBody,
+    ) -> EngineEvent {
         let item = self.item(
             turn,
             id,
@@ -173,18 +285,14 @@ impl Translator {
             body,
             None,
         );
-        out.push(EngineEvent::RequestOpened {
+        EngineEvent::RequestOpened {
             turn_id: turn.into(),
             key: id.into(),
             item_id: Some(item.id.clone()),
-            kind: if method == "confirm" {
-                RequestKind::Approval
-            } else {
-                RequestKind::Question
-            },
+            kind,
             summary,
             item: Some(Box::new(item)),
-        });
+        }
     }
     pub(in crate::pi) fn structured_question(
         &self,

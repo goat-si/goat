@@ -303,6 +303,10 @@ pub const MESH_CAP_UI_ATTACHMENTS: &str = "ui_thread_control.attachments/1";
 /// Peer runs a fenced, link-bound OpenCodex Child sync for its Home (`opencodex_child_sync` on `/mesh/rpc`, P1-03.1):
 /// it closes admission of new work, checks that none runs, and runs `ocx sync --expect-link` under that hold.
 pub const MESH_CAP_OPENCODEX_CHILD_SYNC: &str = "opencodex.child_sync/1";
+/// Peer supervises an OpenCodex Child link for its Home (`opencodex_child_link` on `/mesh/rpc`): a `goat2-pen forward`
+/// bound to the asking machine's own Pen identity and `ocx-child attach --key-stdin`, plus detach and status. An older
+/// peer decodes `PeerRpcBody` closed and would refuse the op, so a Home sends it only to a peer advertising this.
+pub const MESH_CAP_OPENCODEX_CHILD_LINK: &str = "opencodex.child_link/1";
 /// Peer answers `fleet_update_report` on `/mesh/rpc` (#4264): its own update check of itself (server, desktop app
 /// and runtimes), answered within a few seconds with what it already knows while a slow runtime probe keeps running.
 /// A machine asks this instead of probing the peer over SSH, which a Windows peer cannot answer.
@@ -489,6 +493,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_CODEX_HOOKS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
+    MESH_CAP_OPENCODEX_CHILD_LINK,
     MESH_CAP_FLEET_UPDATE_REPORT,
     MESH_CAP_FLEET_UPDATE_HUB,
     MESH_CAP_POOL_REPLICA,
@@ -506,6 +511,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_MACHINE_DECOMMISSION,
     MESH_CAP_MACHINE_FORGET,
     MESH_CAP_BOARD,
+    MESH_CAP_BOARD_V2,
 ];
 
 /// Peer serves thread boards across machines on `/mesh/rpc` (Board W2 C05): `board_call` (a thread this
@@ -515,6 +521,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
 /// `deny_unknown_fields`, so a host sends neither to a peer that does not advertise this and answers
 /// `unsupported_peer` instead.
 pub const MESH_CAP_BOARD: &str = "board/1";
+pub const MESH_CAP_BOARD_V2: &str = "board/2";
 
 /// Card subscriptions one peer stream may hold (a linking host needs one; lane E P2 on 190566ffbf).
 pub const MAX_PEER_SUBSCRIPTIONS: usize = 4;

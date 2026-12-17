@@ -20,6 +20,7 @@ pub mod forge;
 pub mod grants;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod opencodex_child_link;
 pub mod phone_policy;
 pub use goat2_host_connectors as connectors;
 pub use goat2_host_kit::process_bg;

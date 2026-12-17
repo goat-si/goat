@@ -469,11 +469,17 @@ pub(super) async fn pump(
                                 .unwrap_or("")
                                 .to_owned(),
                         );
-                        if method == "confirm"
+                        let permission = state.translator.mhc_permission(&record).is_some();
+                        if (method == "confirm" || permission)
                             && !is_non_cacheable_approval(&approval_key.0, &approval_key.1)
                             && state.approvals.contains(&approval_key)
                         {
-                            if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"confirmed":true})).await {
+                            let reply = if permission {
+                                json!({"type":"extension_ui_response","id":id,"value":MHC_ALLOW_ONCE})
+                            } else {
+                                json!({"type":"extension_ui_response","id":id,"confirmed":true})
+                            };
+                            if let Err(error) = client.conn.send(&reply).await {
                                 let process = state.exit(error.to_string(), &tx);
                                 drop(state);
                                 if let Some(process) = process {
@@ -502,6 +508,7 @@ pub(super) async fn pump(
                             UiRequest {
                                 runless,
                                 method: method.to_owned(),
+                                permission,
                                 approval_key,
                                 token: token.clone(),
                                 deadline,

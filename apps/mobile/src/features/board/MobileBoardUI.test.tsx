@@ -327,3 +327,30 @@ describe("mobile board", () => {
     view.cleanup();
   });
 });
+
+it("shows projected outcomes, aliases and channel counts and filters the native timeline", () => {
+  const patch = {
+    ...base,
+    channels: [{ name: "release", archived: false, eventCount: 1, attentionCount: 1 }, { name: "bugs", archived: true, eventCount: 0 }],
+    outcomes: [{ id: "a", text: "Ship", status: "needs_you", latestSeq: 3, channel: "release", hostNames: ["linux"] }],
+    members: [{ memberId: "m", active: true, alias: "qa", hostName: "linux", channels: ["release"], lastReadSeq: 2, status: "done", muted: true }],
+    events: [...base.events, { seq: 3, eventId: "e3", channel: "release", author: { type: "member", memberId: "m" }, text: "Release update" }],
+  } as unknown as BoardPatch;
+  const select = vi.fn(), jump = vi.fn();
+  const view = render(<MobileBoardOverview patch={patch} controller={controller} canOperate onJump={jump} onSelectChannel={select} />);
+  for (const text of ["Needs you", "@linux", "@qa", "Done", "r#2", "#release"]) expect(view.container.textContent).toContain(text);
+  act(() => Array.from(view.container.querySelectorAll("button")).find(b => b.textContent?.startsWith("#release"))!.click());
+  expect(select).toHaveBeenCalledWith("release");
+  act(() => view.container.querySelector<HTMLButtonElement>('[aria-label="Go to #3"]')!.click());
+  expect(jump).toHaveBeenCalledWith(3);
+  view.cleanup();
+  const filtered = render(<MobileBoardTimeline patch={patch} selectedChannel="release" onShown={vi.fn()} jumpSeq={null} />);
+  expect(filtered.container.textContent).toContain("Release update");
+  expect(filtered.container.textContent).toContain("@qa");
+  expect(filtered.container.textContent).not.toContain("untrusted");
+  filtered.cleanup();
+  const archived = render(<MobileBoardTimeline patch={patch} selectedChannel="bugs" onShown={vi.fn()} jumpSeq={null} />);
+  expect(archived.container.textContent).toContain("#bugs is archived and read-only.");
+  expect(archived.container.textContent).toContain("No updates in #bugs");
+  archived.cleanup();
+});

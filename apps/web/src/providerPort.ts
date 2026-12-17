@@ -247,13 +247,13 @@ export const goat2ProvidersAtom: Atom.Atom<ReadonlyArray<ServerProviderType> | n
  * with the reason. Host-reported entries always win.
  *  - v1's cloud defaults (Claude Cloud, Cursor Cloud, Devin Cloud) follow their local sibling (contracts settings.ts
  *    CLOUD_SIBLING_DRIVERS); GOAT 2 runs cloud providers in a later part (PRD part2/providers).
- *  - The ten local kinds with a default instance (ACP registry agents appear only once added) arrive as their drivers
+ *  - The eleven local kinds with a default instance (ACP registry agents appear only once added) arrive as their drivers
  *    merge into the host.
  */
 export const GOAT2_CLOUD_DRIVERS = ["claudeCloud", "cursorCloud", "devinCloud"] as const;
 export const GOAT2_LOCAL_DRIVERS: Readonly<Record<string, string>> = {
   codex: "Codex", claudeAgent: "Claude", grok: "Grok", fx: "fx", antigravity: "Antigravity", opencode: "OpenCode",
-  cursor: "Cursor", muse: "Muse", pi: "Pi", omo: "OmO",
+  cursor: "Cursor", muse: "Muse", pi: "Pi", omo: "OmO", mhc: "mhc",
 };
 export function unservedPlaceholders(entries: ReadonlyArray<Goat2ProviderEntry>, checkedAt: string): Goat2ProviderEntry[] {
   const missing = (driver: string) => !entries.some((e) => e.driver === driver);

@@ -29,10 +29,15 @@ import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { ComputerUseHistorySection } from "./ComputerUseHistorySection";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
+import { deferredSurface } from "../../deferredSurface.ts";
+import type { ThreadAutomationsPanelProps } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import type { MachineWithoutProject } from "../../lib/runOnArrival";
 
+const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(
+  () => import("./ThreadAutomationsPanel").then((m) => m.ThreadAutomationsPanel),
+  { failed: () => null },
+);
 const GitActionsControl = memo(BaseGitActionsControl);
 const EMPTY_PROVIDER_STATUSES: readonly import("@goat2/contracts").ServerProvider[] = [];
 const EMPTY_USAGE_SOURCES: import("@goat2/contracts").UsageLimitSourceSnapshots = [];
@@ -267,7 +272,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null}
 
           {density === "full" && !props.draftId ? (
-            <ThreadAutomationsPanel environmentId={props.environmentId} threadId={props.threadId} />
+            <DeferredThreadAutomationsPanel environmentId={props.environmentId} threadId={props.threadId} />
           ) : null}
 
           {density === "full" && !props.draftId ? (

@@ -2,6 +2,7 @@ package penbridge
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,134 +12,125 @@ import (
 	"github.com/goat-si/goat/apps/pen/mobile"
 )
 
-type rustHints struct {
-	Direct []string `json:"direct"`
-	Relays []string `json:"relays"`
+type testHintOwner struct {
+	store DirectAddrStore
+	path  string
+	calls int
 }
 
-func readRustHints(t *testing.T, nodeID, pub string) rustHints {
+func (o *testHintOwner) RustStore() DirectAddrStore { o.calls++; return o.store }
+func (o *testHintOwner) CacheFilePath() string      { return o.path }
+
+type testDelegate struct {
+	*mobile.DirectAddrCache
+	observed bool
+}
+
+func (s *testDelegate) ObserveShared(token, node, key, phone, winner, raced string, refused bool) string {
+	s.observed = winner == "" && !refused && raced == "ws://10.0.0.1:9" && phone != ""
+	return s.DirectAddrCache.ObserveShared(token, node, key, phone, winner, raced, refused)
+}
+
+func isolateOwner(t *testing.T) {
 	t.Helper()
-	var h rustHints
-	if err := json.Unmarshal([]byte(RustDirectHints(RustDirectDialToken(nodeID), nodeID, pub)), &h); err != nil {
-		t.Fatal(err)
-	}
-	return h
+	direct.Lock()
+	oldPath, oldCache := direct.path, direct.cache
+	direct.path, direct.cache = "", mobile.NewDirectAddrCache("")
+	direct.Unlock()
+	t.Cleanup(func() {
+		direct.Lock()
+		direct.path, direct.cache = oldPath, oldCache
+		direct.owner, direct.delegate, direct.resolved = nil, nil, false
+		direct.Unlock()
+	})
 }
 
-// waitForFile returns once the cache file holds want (writes after a dial run in the background).
-func waitForFile(t *testing.T, path, want string) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), want) {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the cache file never held %q", want)
-		}
-		time.Sleep(5 * time.Millisecond) // discipline-allow: test-fixed-sleep bounded poll for the background file write
-	}
-}
-
-// The Go-era file feeds the first Rust dial after the upgrade; what Rust learns is written to the same file, survives a
-// restart, and is what Go's own (HTTP) dial target races; an answer with a public address, an unlisted relay or a
-// key that is not the node's stores nothing.
-func TestRustDialsShareTheGoCacheFileAcrossUpgradeAndRestart(t *testing.T) {
-	node, err := mobile.NewIdentity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	nid, pub := strings.Repeat("d", 26), node.NoisePub()
-	path := filepath.Join(t.TempDir(), "direct.json")
-	file, _ := json.Marshal(map[string]any{"v": 1, "nodes": []map[string]any{{
-		"node": nid, "key": pub, "addrs": []string{"ws://192.168.1.20:47021", "wss://192.168.1.21:47021"}, "at": time.Now().UnixMilli(),
-	}}})
-	if err := os.WriteFile(path, file, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	SetDirectAddrCacheFile(path)
-	t.Cleanup(func() { SetDirectAddrCacheFile("") })
-
-	// Upgrade: the Go-era entry, bare for Rust, wss left out.
-	if h := readRustHints(t, nid, pub); len(h.Direct) != 1 || h.Direct[0] != "192.168.1.20:47021" {
-		t.Fatalf("Rust's first dial after the upgrade got %+v", h)
-	}
-
-	// A Rust dial a relay won (the cached candidate lost the race) asks the node and stores its answer.
-	tok := RustDirectDialToken(nid)
+func TestRustOwnerReceivesGoDialsWithoutOpeningGoFile(t *testing.T) {
+	isolateOwner(t)
 	phone, _ := mobile.NewIdentity()
-	res := RustObserveDirectDial(tok, nid, pub, phone.NoisePub(), "relay", "192.168.1.20:47021", false)
-	if res == "" {
-		t.Fatal("no reservation after a relay win")
+	id, _ := mobile.NewIdentity()
+	node, key := strings.Repeat("a", 26), id.NoisePub()
+	s := &testDelegate{DirectAddrCache: mobile.NewDirectAddrCache("")}
+	tok := s.DialToken(node)
+	res := s.ObserveShared(tok, node, key, phone.NoisePub(), "relay", "", false)
+	s.CompleteShared(res, tok, node, key, phone.NoisePub(), true, "10.0.0.1:9", "")
+	owner := &testHintOwner{store: s, path: filepath.Join(t.TempDir(), "cache")}
+	SetDirectAddrOwner(owner)
+	if owner.calls != 0 {
+		t.Fatal("installation resolved early")
 	}
-	if h := readRustHints(t, nid, pub); len(h.Direct) != 0 {
-		t.Fatalf("the raced candidate survived the lost race: %+v", h)
+	if hintStore() != s {
+		t.Fatal("first use did not resolve the Rust owner")
 	}
-	RustCompleteDirectAsk(res, tok, nid, pub, phone.NoisePub(), true, "192.168.1.30:47021\n203.0.113.7:47021", "https://goat2-pen-relay.pos090001.workers.dev\nhttps://evil.example")
-	waitForFile(t, path, "192.168.1.30:47021")
-
-	// Restart: a fresh cache reads the file.
-	SetDirectAddrCacheFile("")
-	SetDirectAddrCacheFile(path)
-	h := readRustHints(t, nid, pub)
-	if len(h.Direct) != 1 || h.Direct[0] != "192.168.1.30:47021" {
-		t.Fatalf("after the restart Rust got %+v, want the stored private candidate only", h)
+	SetDirectAddrOwner(&testHintOwner{path: owner.path})
+	n, err := NodeWithDirectHints(node, key, "", "")
+	if err != nil || n.DirectAddrs() != "ws://10.0.0.1:9" {
+		t.Fatalf("delegate snapshot: %v %v", n, err)
 	}
-	if len(h.Relays) != 1 || h.Relays[0] != "https://goat2-pen-relay.pos090001.workers.dev" {
-		t.Fatalf("relays after the restart %v, want the allowlisted one only", h.Relays)
+	_, err = observedDial(phone, n, func() (*mobile.Stream, error) { return nil, errors.New("dial failed") })
+	if err == nil || !s.observed {
+		t.Fatal("failed dial not reported to owner")
 	}
-	// Go's own dial target (the HTTP tunnel, a rollback to Go) races what Rust learned.
-	n, err := NodeWithDirectHints(nid, pub, "", "https://pen-relay.pos090001.workers.dev")
-	if err != nil {
-		t.Fatal(err)
+	ForgetDirectAddrsStoredBefore(node, 0)
+	if s.Len() != 1 {
+		t.Fatal("late cutoff erased new answer")
 	}
-	if got := n.DirectAddrs(); got != "ws://192.168.1.30:47021" {
-		t.Fatalf("Go's dial target DirectAddrs() = %q", got)
+	ForgetDirectAddrsStoredBefore(node, time.Now().UnixMilli())
+	if s.Len() != 0 {
+		t.Fatal("cutoff not delegated")
 	}
-
-	// Another key under the node id reads nothing and its answer is not stored.
-	other, _ := mobile.NewIdentity()
-	if h := readRustHints(t, nid, other.NoisePub()); len(h.Direct)+len(h.Relays) != 0 {
-		t.Fatalf("another key read %+v", h)
+	for _, suffix := range []string{"b", "c"} {
+		node = strings.Repeat(suffix, 26)
+		tok = s.DialToken(node)
+		res = s.ObserveShared(tok, node, key, "", "relay", "", false)
+		s.CompleteShared(res, tok, node, key, "", true, "10.0.0.1:9", "")
+		if s.Len() != 1 {
+			t.Fatal("seed")
+		}
+		if suffix == "c" {
+			ClearDirectAddrs()
+		} else {
+			ForgetDirectAddrs(node)
+		}
+		if s.Len() != 0 {
+			t.Fatal("forget not delegated")
+		}
 	}
-	// Unpair: Go's Forget fences the Rust dial that was under way.
-	tok = RustDirectDialToken(nid)
-	ForgetDirectAddrs(nid)
-	if RustObserveDirectDial(tok, nid, pub, phone.NoisePub(), "relay", "", false) != "" {
-		t.Fatal("a dial from before the unpair reserved an ask")
+	if owner.calls != 1 || direct.path != "" {
+		t.Fatalf("resolution count %d, Go file %q", owner.calls, direct.path)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("the file outlived the unpair of its only node: %v", err)
+	if _, err := os.Stat(owner.path); !os.IsNotExist(err) {
+		t.Fatalf("Go touched file: %v", err)
 	}
 }
 
-// Until the app names the cache file the bridge runs on a memory-only cache that is replaced then: a Rust dial gets no
-// token from it, so nothing it reserved there can meet the file-backed cache. The sign-out forget run late leaves what a
-// new pairing learned afterwards.
-func TestRustDialsWaitForTheFileBackedCacheAndALateSignOutForgetIsFenced(t *testing.T) {
-	SetDirectAddrCacheFile("")
-	t.Cleanup(func() { SetDirectAddrCacheFile("") })
-	nid := strings.Repeat("f", 26)
-	if tok := RustDirectDialToken(nid); tok != "" {
-		t.Fatalf("the memory-only cache issued a Rust token %q", tok)
+func TestGoOwnerKeepsFileAcrossReinstallation(t *testing.T) {
+	isolateOwner(t)
+	id, _ := mobile.NewIdentity()
+	node, key := strings.Repeat("e", 26), id.NoisePub()
+	owner := &testHintOwner{path: filepath.Join(t.TempDir(), "cache")}
+	b, _ := json.Marshal(map[string]any{"v": 1, "nodes": []map[string]any{{"node": node, "key": key, "addrs": []string{"wss://10.0.0.1:9"}, "at": time.Now().UnixMilli()}}})
+	if err := os.WriteFile(owner.path, b, 0600); err != nil {
+		t.Fatal(err)
 	}
-	SetDirectAddrCacheFile(filepath.Join(t.TempDir(), "direct.json"))
-	node, _ := mobile.NewIdentity()
-	phone, _ := mobile.NewIdentity()
-	pub := node.NoisePub()
-	asked := time.Now().UnixMilli() - 1
-	tok := RustDirectDialToken(nid)
-	if tok == "" {
-		t.Fatal("no token from the file-backed cache")
+	SetDirectAddrOwner(owner)
+	if _, err := NodeWithDirectHints(node, key, "", ""); err != nil {
+		t.Fatal(err)
 	}
-	res := RustObserveDirectDial(tok, nid, pub, phone.NoisePub(), "relay", "", false)
-	RustCompleteDirectAsk(res, tok, nid, pub, phone.NoisePub(), true, "192.168.1.40:47021", "")
-	ForgetDirectAddrsStoredBefore(nid, asked)
-	if h := readRustHints(t, nid, pub); len(h.Direct) != 1 {
-		t.Fatalf("a sign-out forget asked for before the answer erased it: %+v", h)
+	late := &testHintOwner{store: mobile.NewDirectAddrCache(""), path: "ignored"}
+	SetDirectAddrOwner(late)
+	if hintStore() != direct.cache {
+		t.Fatal("late installation displaced Go")
 	}
-	ForgetDirectAddrsStoredBefore(nid, time.Now().UnixMilli())
-	if h := readRustHints(t, nid, pub); len(h.Direct) != 0 {
-		t.Fatalf("an on-time sign-out forget kept %+v", h)
+	n, err := NodeWithDirectHints(node, key, "", "")
+	if err != nil || n.DirectAddrs() != "wss://10.0.0.1:9" {
+		t.Fatalf("Go lost file: %v", err)
+	}
+	ForgetDirectAddrs(node)
+	if owner.calls != 1 || late.calls != 0 || direct.path != owner.path {
+		t.Fatal("owner changed")
+	}
+	if _, err := os.Stat(owner.path); !os.IsNotExist(err) {
+		t.Fatalf("Go did not unpair: %v", err)
 	}
 }

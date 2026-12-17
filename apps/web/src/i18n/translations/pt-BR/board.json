@@ -1,13 +1,18 @@
 {
   "board.activity": "Atividade",
   "board.addOutcome": "Adicionar resultado",
+  "board.all": "Todos",
+  "board.archivedChannel": "#{channel} está arquivado e é somente leitura.",
   "board.attention": "Precisa da sua atenção",
   "board.calm": "Nada precisa da sua atenção agora.",
   "board.cancel": "Cancelar",
+  "board.channels": "Canais",
   "board.close": "Fechar quadro",
   "board.conflict": "O plano mudou. Confira antes de salvar.",
   "board.currentPlan": "Plano atual",
+  "board.done": "Concluído",
   "board.editPlan": "Editar plano",
+  "board.emptyChannel": "Sem novidades em #{channel}. Selecione Todos para ver outros canais.",
   "board.emptyPlan": "Ainda não há um plano. Adicione um objetivo e os resultados esperados.",
   "board.external": "Conteúdo externo",
   "board.forceStop": "Forçar parada",
@@ -40,6 +45,7 @@
   "board.loadFailed": "Não foi possível carregar este quadro.",
   "board.loading": "Carregando quadro…",
   "board.members": "{count} membros",
+  "board.muted": "Silenciado",
   "board.new": "Novidades",
   "board.noBoard": "Esta conversa ainda não tem um quadro.",
   "board.noHandoff": "Ainda não há transferências neste quadro.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "Não foi possível parar este trabalho.",
   "board.system": "GOAT",
   "board.title": "Quadro",
-  "board.unavailable": "Esta atualização está indisponível."
+  "board.unavailable": "Esta atualização está indisponível.",
+  "board.waiting": "Aguardando",
+  "board.working": "Trabalhando"
 }

@@ -71,6 +71,11 @@ pub enum FileFailure {
     AlreadyExists,
     /// New folder: a segment is not a plain folder name (`create_dir::valid_folder_name_on`).
     InvalidName,
+    /// Media asset URL: the file is over the size a media URL serves (`host_media.rs`).
+    TooLarge,
+    /// Media asset URL: the file is empty, not a media type GOAT serves, or its bytes do not
+    /// match its extension (`host_media.rs` `verify_host_media_fd`).
+    UnsupportedMedia,
     OperationFailed,
 }
 
@@ -88,6 +93,8 @@ impl FileFailure {
             Self::UnsupportedTextFormat => "unsupported_text_format",
             Self::AlreadyExists => "already_exists",
             Self::InvalidName => "invalid_name",
+            Self::TooLarge => "too_large",
+            Self::UnsupportedMedia => "unsupported_media",
             Self::OperationFailed => "operation_failed",
         }
     }
@@ -106,6 +113,10 @@ impl FileFailure {
             Self::UnsupportedTextFormat => "The file's text format is not supported.",
             Self::AlreadyExists => "A file or folder with this name already exists.",
             Self::InvalidName => "The folder name is not valid.",
+            Self::TooLarge => "The file is too large to show.",
+            Self::UnsupportedMedia => {
+                "The file is empty, in a format GOAT cannot show, or does not match its extension."
+            }
             Self::OperationFailed => "The file operation failed.",
         }
     }
@@ -116,9 +127,11 @@ impl FileFailure {
             | Self::ResolvedPathOutsideRoot
             | Self::SensitivePathBlocked
             | Self::PermissionDenied => AgentSurfaceErrorCode::PermissionDenied,
-            Self::PathNotFile | Self::BinaryFile | Self::UnsupportedTextFormat => {
-                AgentSurfaceErrorCode::FailedPrecondition
-            }
+            Self::PathNotFile
+            | Self::BinaryFile
+            | Self::UnsupportedTextFormat
+            | Self::TooLarge
+            | Self::UnsupportedMedia => AgentSurfaceErrorCode::FailedPrecondition,
             Self::ChangedOnDisk | Self::AlreadyExists => AgentSurfaceErrorCode::Conflict,
             Self::InvalidName => AgentSurfaceErrorCode::InvalidRequest,
             Self::DeletedOnDisk => AgentSurfaceErrorCode::NotFound,

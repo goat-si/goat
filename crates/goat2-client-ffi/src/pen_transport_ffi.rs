@@ -50,8 +50,8 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 #[path = "pen_direct_hints_ffi.rs"]
 mod direct_hints;
-use direct_hints::SharedDial;
-pub use direct_hints::{PenDirectHintStore, PenHintStoreError};
+use direct_hints::CachedDial;
+pub use direct_hints::{PenDirectHintCache, PenHintStoreError, pen_direct_hint_cache_open};
 
 pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 16;
 pub const DEFAULT_MAX_PENDING_OPENS: u32 = 16;
@@ -205,6 +205,7 @@ pub struct PenTransportStats {
     pub total_frames_out: u64,
     pub listener_failures: u64,
     pub panics_caught: u64,
+    pub direct_hint_cache: bool,
     pub runtime_started: bool,
     pub shutdown: bool,
 }
@@ -406,8 +407,8 @@ struct ManagerInner {
     winners: RelayWinnerCache,
     /// Per-node admission generations (and, without a hint store, the in-memory hints).
     direct_cache: Arc<DirectAddrCache>,
-    /// The Go-owned direct-address cache; when set, this transport holds no hints of its own.
-    hint_store: Option<Arc<dyn PenDirectHintStore>>,
+    /// Shared process cache, when Rust owns the hint file this launch.
+    hint_store: Option<Arc<PenDirectHintCache>>,
     binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
     /// Moves sockets that landed on a relay other than the node's primary back to it.
     failback: FailbackScheduler,
@@ -455,7 +456,7 @@ impl ManagerInner {
     fn build(
         config: PenTransportConfig,
         binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
-        hint_store: Option<Arc<dyn PenDirectHintStore>>,
+        hint_store: Option<Arc<PenDirectHintCache>>,
     ) -> Self {
         Self::build_with_failback(
             config,
@@ -468,7 +469,7 @@ impl ManagerInner {
     fn build_with_failback(
         config: PenTransportConfig,
         binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
-        hint_store: Option<Arc<dyn PenDirectHintStore>>,
+        hint_store: Option<Arc<PenDirectHintCache>>,
         failback: FailbackScheduler,
     ) -> Self {
         Self {
@@ -618,19 +619,17 @@ impl PenTransportManager {
         })
     }
 
-    /// A manager whose direct candidates and relay hints live in the Go-owned cache behind `store`
-    /// (installed once, before the manager is published): per dial it takes a token and a snapshot,
-    /// reports the result and asks the node only under the reservation Go hands back. It holds no
-    /// hints itself; `forget_direct_addrs` / `clear_direct_addrs` still fence its dials in flight.
+    /// Use the process cache while retaining this manager's independent
+    /// admission fence for opens already in flight.
     #[uniffi::constructor]
-    pub fn new_with_direct_hint_store(
+    pub fn new_with_direct_hint_cache(
         config: PenTransportConfig,
-        store: Arc<dyn PenDirectHintStore>,
+        cache: Arc<PenDirectHintCache>,
     ) -> Result<Arc<Self>, PenTransportError> {
         guard_ffi(None, || {
             config.validate()?;
             Ok(Arc::new(Self {
-                inner: Arc::new(ManagerInner::build(config, None, Some(store))),
+                inner: Arc::new(ManagerInner::build(config, None, Some(cache))),
             }))
         })
     }
@@ -644,12 +643,20 @@ impl PenTransportManager {
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
             let epoch = self.inner.direct_cache.current_epoch(&options.node_id);
+            let admission = self
+                .inner
+                .hint_store
+                .as_ref()
+                .map(|cache| cache.admit(&options.node_id));
             let (dial_opts, identity) = parse_open_options(
                 &options,
                 &self.inner.config,
                 &self.inner.direct_cache,
-                self.inner.hint_store.is_some(),
+                admission.is_some(),
             )?;
+            let shared = admission.map(|(cache, token)| {
+                CachedDial::begin(cache, token, epoch, &dial_opts, &identity)
+            });
             let handle = self.inner.ensure_runtime_handle()?;
 
             let is_speech = options.ws_path.starts_with("/ws/speech/");
@@ -717,7 +724,8 @@ impl PenTransportManager {
             let slot_for_sup = Arc::clone(&slot);
 
             let worker_handle = handle.spawn(async move {
-                run_socket_lifecycle(inner, slot_for_worker, dial_opts, identity, epoch).await;
+                run_socket_lifecycle(inner, slot_for_worker, dial_opts, identity, epoch, shared)
+                    .await;
             });
 
             // Supervise the worker task so any unexpected panic still settles `on_close(1011)` and
@@ -976,6 +984,7 @@ impl PenTransportManager {
                 total_frames_out: self.inner.total_frames_out.load(Ordering::Relaxed),
                 listener_failures: self.inner.listener_failures.load(Ordering::Relaxed),
                 panics_caught: self.inner.panics_caught.load(Ordering::Relaxed),
+                direct_hint_cache: self.inner.hint_store.is_some(),
                 runtime_started: guard.runtime.is_some(),
                 shutdown: guard.shutdown,
             })
@@ -990,6 +999,7 @@ impl PenTransportManager {
             total_frames_out: 0,
             listener_failures: 0,
             panics_caught: 1,
+            direct_hint_cache: self.inner.hint_store.is_some(),
             runtime_started: false,
             shutdown: true,
         })
@@ -1096,8 +1106,8 @@ fn parse_open_options(
             .map_err(|_| PenTransportError::InvalidArgument {
                 reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
             })?;
-    // With a hint store the cached routes are only known inside the dial task (the store is never
-    // called on the caller's thread); a dial that finds none closes with "relay: no relays".
+    // Shared routes are read on the blocking pool. A cache-only dial that
+    // finds none closes asynchronously with "relay: no relays".
     if !cache_owned_elsewhere
         && options.relays.is_empty()
         && options.direct.is_empty()
@@ -1279,21 +1289,12 @@ async fn run_socket_lifecycle(
     dial_opts: PenDialOptions,
     identity: PenIdentity,
     epoch: (u64, u64),
+    mut shared: Option<CachedDial>,
 ) {
     let deadline_start = std::time::Instant::now();
-    let mut shared = match &inner.hint_store {
-        Some(store) => Some(
-            SharedDial::begin(
-                Arc::clone(store),
-                &inner.direct_cache,
-                epoch,
-                &dial_opts,
-                &identity,
-            )
-            .await,
-        ),
-        None => None,
-    };
+    if let Some(dial) = &mut shared {
+        dial.snapshot(&inner.direct_cache).await;
+    }
     let dial_res = match &shared {
         Some(dial) => {
             dial_session(
@@ -1338,7 +1339,7 @@ async fn run_socket_lifecycle(
             {
                 match shared.take() {
                     Some(dial) => {
-                        tokio::spawn(dial.report_refusal(Arc::clone(&inner.direct_cache)));
+                        dial.report_refusal(&inner.direct_cache);
                     }
                     None => inner.direct_cache.forget_node(&dial_opts.node_id),
                 }

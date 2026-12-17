@@ -45,6 +45,7 @@ fn tool_paths_are_unique_and_round_trip() {
         assert!(seen.insert(tool.path()));
         assert_eq!(BoardTool::from_path(tool.path()), Some(tool));
     }
+    assert!(BoardTool::Channel.writes());
     assert_eq!(BoardTool::from_path("board.delete"), None);
     assert!(BoardTool::Post.writes() && !BoardTool::Read.writes());
 }

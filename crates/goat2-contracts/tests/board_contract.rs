@@ -109,3 +109,42 @@ fn ws_actions_refuse_unknown_fields_at_every_level() {
         );
     }
 }
+
+#[test]
+fn board_v2_opt_in_is_a_closed_boolean_and_sequences_are_safe() {
+    use goat2_contracts::{BoardReadInput, ClientFrame};
+    let mut frame = json!({"type":"subscribe_board","boardId":"brd_thr_a","reqId":"r","v2":true});
+    let decoded: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), frame);
+    frame["v2"] = json!("true");
+    assert!(serde_json::from_value::<ClientFrame>(frame).is_err());
+    let too_big = 9_007_199_254_740_992_u64;
+    assert!(
+        serde_json::from_value::<BoardReadInput>(json!({"boardId":"brd_a","seqs":[too_big]}))
+            .is_err()
+    );
+    let mut input: BoardReadInput = serde_json::from_value(json!({"boardId":"brd_a"})).unwrap();
+    assert_eq!(
+        serde_json::to_value(&input).unwrap(),
+        json!({"boardId":"brd_a"})
+    );
+    input.seqs.push(too_big);
+    assert!(serde_json::to_value(input).is_err());
+}
+
+#[test]
+fn channel_listing_is_read_only_and_channel_inputs_are_closed() {
+    use goat2_contracts::BoardWsAction;
+    let mut frame = json!({"action":"channel","input":{"boardId":"brd_a","op":"list"}});
+    let list: BoardWsAction = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(list.board_id(), Some(&BoardId::new("brd_a")));
+    assert!(!list.is_mutation());
+    frame["input"]["op"] = json!("subscribe");
+    assert!(
+        serde_json::from_value::<BoardWsAction>(frame.clone())
+            .unwrap()
+            .is_mutation()
+    );
+    frame["input"]["alias"] = json!("owner");
+    assert!(serde_json::from_value::<BoardWsAction>(frame).is_err());
+}

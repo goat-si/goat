@@ -134,6 +134,8 @@ private fun boardDict(value: FfiBoardEventRow): Map<String, Any?> {
   value.untrustedSource?.let { result["untrustedSource"] = it }
   result["createdAt"] = value.createdAt
   value.system?.let { result["system"] = boardDict(it) }
+  value.channel?.let { result["channel"] = it }
+  value.outcomeId?.let { result["outcomeId"] = it }
   return result
 }
 
@@ -154,6 +156,12 @@ private fun boardDict(value: FfiBoardMemberRow): Map<String, Any?> {
   result["active"] = value.active
   result["lastReadSeq"] = value.lastReadSeq.toDouble()
   result["trustPartition"] = boardWire(value.trustPartition)
+  value.alias?.let { result["alias"] = it }
+  value.hostName?.let { result["hostName"] = it }
+  result["channels"] = value.channels
+  value.status?.let { result["status"] = it }
+  result["muted"] = value.muted
+  value.lastPostSeq?.let { result["lastPostSeq"] = it.toDouble() }
   return result
 }
 
@@ -162,6 +170,11 @@ private fun boardDict(value: FfiBoardOutcome): Map<String, Any?> {
   result["id"] = value.id
   result["text"] = value.text
   result["index"] = value.index.toDouble()
+  result["status"] = value.status
+  value.latestSeq?.let { result["latestSeq"] = it.toDouble() }
+  value.channel?.let { result["channel"] = it }
+  result["members"] = value.members
+  result["hostNames"] = value.hostNames
   return result
 }
 
@@ -181,6 +194,8 @@ private fun boardDict(value: FfiBoardPatch): Map<String, Any?> {
   result["receipts"] = value.receipts.map(::boardDict)
   result["members"] = value.members.map(::boardDict)
   result["removedMemberIds"] = value.removedMemberIds
+  result["channels"] = value.channels.map(::boardDict)
+  result["removedChannelNames"] = value.removedChannelNames
   return result
 }
 
@@ -225,6 +240,20 @@ private fun boardDict(value: FfiBoardSummary): Map<String, Any?> {
   value.goal?.let { result["goal"] = boardDict(it) }
   value.lastEventAt?.let { result["lastEventAt"] = it }
   result["heldEventCount"] = value.heldEventCount.toDouble()
+  result["attentionCount"] = value.attentionCount.toDouble()
+  result["channelsRevision"] = value.channelsRevision.toDouble()
+  return result
+}
+
+private fun boardDict(value: FfiBoardChannelRow): Map<String, Any?> {
+  val result = linkedMapOf<String, Any?>()
+  result["name"] = value.name
+  value.topic?.let { result["topic"] = it }
+  result["archived"] = value.archived
+  result["subscribers"] = value.subscribers
+  result["createdAt"] = value.createdAt
+  result["eventCount"] = value.eventCount.toDouble()
+  result["unreadCount"] = value.unreadCount.toDouble()
   result["attentionCount"] = value.attentionCount.toDouble()
   return result
 }

@@ -8,10 +8,10 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-const f = vi.hoisted(() => ({ supported: true, native: true, client: {} as Record<string, unknown>, attach: vi.fn(), apply: vi.fn(), drain: vi.fn(), detach: vi.fn(), markRead: vi.fn(), events: [] as unknown[], actions: [] as unknown[] }));
+const f = vi.hoisted(() => ({ v2: false, supported: true, native: true, client: {} as Record<string, unknown>, attach: vi.fn(), apply: vi.fn(), drain: vi.fn(), detach: vi.fn(), markRead: vi.fn(), events: [] as unknown[], actions: [] as unknown[] }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: { atom: () => ({}) } }));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => AsyncResult.success(f.client), subscribe: () => () => {} } }));
-vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1"] : [] }) }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({ GOAT2_PHONE_CAPABILITY_BOARD_WS: "board_ws/1", GOAT2_PHONE_CAPABILITY_BOARD_WS_V2: "board_ws/2", useGoat2PhoneCapabilities: () => ({ loaded: true, capabilities: f.supported ? ["board_ws/1", ...(f.v2 ? ["board_ws/2"] : [])] : [] }) }));
 vi.mock("../../connection/board-core", () => ({ BOARD_LOCAL_MACHINE: "local", resolveBoardCoreNative: async () => f.native ? {} : null, createBoardCoreSession: () => ({ attach: f.attach, apply: f.apply, drain: f.drain, detach: f.detach, markRead: f.markRead }) }));
 const randomUUID = vi.hoisted(() => vi.fn(() => "uuid"));
 vi.mock("expo-crypto", () => ({ randomUUID }));
@@ -25,7 +25,7 @@ const summary = { boardId: "brd_owner" };
 
 beforeEach(() => {
   randomUUID.mockReset();
-  f.supported = true; f.native = true; f.events = []; f.actions = [];
+  f.v2 = false; f.supported = true; f.native = true; f.events = []; f.actions = [];
   f.attach.mockReset().mockReturnValue({ ok: true, value: patch });
   f.apply.mockReset().mockReturnValue({ ok: true, value: { applied: true } });
   f.drain.mockReset().mockReturnValue({ ok: true, value: patch });
@@ -37,6 +37,7 @@ beforeEach(() => {
       f.actions.push(input);
       switch (input.action) {
         case "read": return Effect.succeed({ action: "read", result: { boardId: "brd_owner", epoch: "e", events: [], highWater: 0, retainedFromSeq: 0, nextAfterSeq: 0, more: false } });
+        case "channel": return Effect.succeed({ action: "channel", result: { channelsRevision: 3, channels: [{ name: "release", archived: true }] } });
         case "members": return Effect.succeed({ action: "members", result: { boardId: "brd_owner", members: [] } });
         case "plan_read": return Effect.succeed({ action: "plan_read", result: { plan: {} } });
         case "summary": return Effect.succeed({ action: "summary", boardId: "brd_owner" });
@@ -77,7 +78,7 @@ describe("useMobileBoard", () => {
   });
   it("is off without capability or the native bridge", async () => {
     f.supported = false; const first = await mount(); expect(first.board().state.status).toBe("off"); first.unmount();
-    f.supported = true; f.native = false; const second = await mount(); expect(second.board().state.status).toBe("off"); second.unmount();
+    f.v2 = false; f.supported = true; f.native = false; const second = await mount(); expect(second.board().state.status).toBe("off"); second.unmount();
   });
   it("stays subscribed with none when the board does not exist", async () => {
     f.events = [{ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0 } }];
@@ -223,6 +224,28 @@ describe("useMobileBoard", () => {
     expect(posts.map((item) => item.input.clientRequestId)).toEqual(["stable-id", "uuid"]);
     result.unmount();
   });
+});
+
+it("opts in to v2, attaches archived channels, and sends typed links with a distinct retry key", async () => {
+  f.v2 = true;
+  const assignment = { id: "o1", text: "Before", channel: "release", members: ["@qa"] };
+  f.drain.mockReturnValue({ ok: true, value: { ...patch, outcomes: [{ ...assignment, status: "working", latestSeq: 8 }] } });
+  const subscribe = vi.fn(() => Stream.concat(Stream.make({ type: "subscribed", subscription: { boardId: "brd_owner", afterSeq: 0, summary } }), Stream.never));
+  f.client["goat2.subscribeBoard"] = subscribe;
+  const view = await mount();
+  expect(subscribe).toHaveBeenCalledWith({ boardId: "brd_owner", v2: true });
+  expect(f.actions).toContainEqual({ action: "channel", input: { boardId: "brd_owner", op: "list", includeArchived: true } });
+  expect(JSON.parse(f.attach.mock.calls[0]![1])).toMatchObject({ summary: { channelsRevision: 3 }, channels: [{ name: "release", archived: true }] });
+  randomUUID.mockReturnValueOnce("first").mockReturnValueOnce("second");
+  const post = { kind: "instruction" as const, text: "Ship", outcomeId: "o1" };
+  await view.board().post(post);
+  await view.board().post({ ...post, channel: "release" });
+  expect(f.actions.at(-1)).toMatchObject({ input: { channel: "release", outcomeId: "o1", clientRequestId: "second" } });
+  await view.board().updatePlan({ expectedRevision: 2, outcomes: [{ id: "o1", text: "After" }] });
+  expect(f.actions.at(-1)).toEqual({ action: "plan_update", input: {
+    boardId: "brd_owner", expectedRevision: 2, outcomes: [{ ...assignment, text: "After" }],
+  } });
+  view.unmount();
 });
 
 it("requires forwarding support and scopes remote watches, actions and projection to the peer", async () => {

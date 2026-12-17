@@ -67,6 +67,7 @@ describe("web entry chunk isolation", () => {
   it.each([
     ["app/Workspace.tsx", "bot-home/SplitThreadDialog.tsx"],
     ["components/files/BrowserDocumentFrame.tsx", "components/chat/LiveVisualFrame.tsx"],
+    ["components/chat/HtmlRenderFrame.tsx", "components/chat/HtmlRenderDialog.tsx"],
     ["components/chat/LiveVisualFrame.tsx", "components/chat/LiveVisualFullscreenDialog.tsx"],
     ["slot-features/media-studio/feature.tsx", "slot-features/media-studio/MediaMaskPainter.tsx"],
   ])("keeps optional overlays out of the static graph of %s", (entry, overlay) => {

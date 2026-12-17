@@ -336,6 +336,7 @@ impl Host {
         self.inner.mcp.remote_mcp().stop_tunnel();
         self.inner.mesh.remote_dispatch().shutdown();
         let _ = (self.board().flush()).inspect_err(|e| tracing::warn!(%e, "board flush failed"));
+        self.fleet_updater().child_link().shutdown().await;
         if let Some(links) = self.inner.mesh.remote_links().get() {
             links.stop_all();
         }

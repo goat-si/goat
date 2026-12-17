@@ -1,6 +1,6 @@
 package expo.modules.goatpenrs
 
-import expo.modules.goatpen.NativeSuspension
+import expo.modules.goatnativecontrols.NativeSuspension
 import expo.modules.goatpenrs.core.ConversationCacheException
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -13,7 +13,7 @@ import kotlinx.coroutines.cancel
 
 /**
  * Expo entrypoint of the conversation cache (PRD Part 12 P12-15). On first use, JS calls
- * start, which builds the host (no file is opened yet) and registers it with goat-pen's
+ * start, which builds the host (no file is opened yet) and registers it with goat-native-controls'
  * NativeSuspension. Every call runs on the module's own single thread: never the JS thread, the main thread or Expo's
  * shared queue. Linked only into builds whose Rust artifacts match the sources (plugins/withGoatPenRs.cjs). iOS twin:
  * ios/GoatConversationCacheModule.swift.

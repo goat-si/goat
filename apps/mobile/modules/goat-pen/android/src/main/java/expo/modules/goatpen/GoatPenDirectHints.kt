@@ -1,43 +1,42 @@
 package expo.modules.goatpen
 
 import android.content.Context
-import java.io.File
+import android.util.Log
+import expo.modules.goatnativecontrols.PenDirectHintOwnership
+import expo.modules.goatnativecontrols.PenDirectHintProvider
+import penbridge.DirectAddrOwner
+import penbridge.DirectAddrStore
 import penbridge.Penbridge
 
-/**
- * The phone's direct-address cache (the candidates and relays paired nodes told this phone; pen/mobile DirectAddrCache,
- * owned by Go): the one place its file is named, used by GoatPenModule and by the Rust Pen transport's hint store
- * (goat-pen-rs GoatPenDirectHintStore). Every call may touch storage: never call it on the main thread. The Rust
- * transport calls it only from its blocking worker threads.
- */
-object GoatPenDirectHints {
-  private const val FILE_NAME = "goat-pen-direct-addrs.json"
-
-  private var initialized = false
-
-  /** The Go lifecycle worker and the first Rust dial can arrive in either order. Publish only after Go accepts the path. */
-  @Synchronized
-  fun useCacheFile(context: Context) {
-    if (initialized) return
-    Penbridge.setDirectAddrCacheFile(File(context.noBackupFilesDir, FILE_NAME).path)
-    initialized = true
+/** Registration is lazy. Only the first hint use commits the process to a writer. */
+internal class GoatPenDirectHints private constructor(private val app: Context) : DirectAddrOwner {
+  companion object {
+    fun install(context: Context) {
+      Penbridge.setDirectAddrOwner(GoatPenDirectHints(context.applicationContext))
+    }
   }
 
-  /** The node's generation as a Rust dial starts (penbridge RustDirectDialToken). */
-  fun dialToken(context: Context, nodeId: String): String {
-    useCacheFile(context)
-    return Penbridge.rustDirectDialToken(nodeId)
-  }
+  override fun cacheFilePath() = PenDirectHintOwnership.shared.cacheFilePath(app)
+  override fun rustStore(): DirectAddrStore? = PenDirectHintOwnership.shared.resolveForGo()?.let(::Store)
 
-  /** The node's cached hints for a Rust dial, as JSON (penbridge RustDirectHints). */
-  fun hints(token: String, nodeId: String, noisePub: String): String = Penbridge.rustDirectHints(token, nodeId, noisePub)
+  private class Store(private val provider: PenDirectHintProvider) : DirectAddrStore {
+    override fun dialToken(nodeId: String) = provider.dialToken(nodeId)
+    override fun sharedHints(token: String, nodeId: String, noisePub: String) = provider.sharedHints(token, nodeId, noisePub)
+    override fun observeShared(token: String, nodeId: String, noisePub: String, phone: String, winner: String, raced: String, refused: Boolean) =
+      provider.observeShared(token, nodeId, noisePub, phone, winner, raced, refused)
+    override fun completeShared(reservation: String, token: String, nodeId: String, noisePub: String, phone: String, answered: Boolean, direct: String, relays: String) =
+      provider.completeShared(reservation, token, nodeId, noisePub, phone, answered, direct, relays)
+    override fun forget(nodeId: String) = cleanup { provider.forget(nodeId) }
+    override fun forgetStoredBefore(nodeId: String, atMs: Long) = cleanup { provider.forgetStoredBefore(nodeId, atMs) }
+    override fun clear() = cleanup { provider.clear() }
 
-  /** How a Rust dial with phone key [phonePub] ended; a refresh reservation or "" (penbridge RustObserveDirectDial). */
-  fun observe(token: String, nodeId: String, noisePub: String, phonePub: String, winner: String, raced: String, refused: Boolean): String =
-    Penbridge.rustObserveDirectDial(token, nodeId, noisePub, phonePub, winner, raced, refused)
-
-  /** Ends a reservation with the node's answer (penbridge RustCompleteDirectAsk). */
-  fun complete(reservation: String, token: String, nodeId: String, noisePub: String, phonePub: String, answered: Boolean, direct: String, relays: String) {
-    Penbridge.rustCompleteDirectAsk(reservation, token, nodeId, noisePub, phonePub, answered, direct, relays)
+    // gomobile callbacks have no error return. JS calls the throwing provider directly for durable cleanup.
+    private fun cleanup(work: () -> Unit) {
+      try {
+        work()
+      } catch (_: Exception) {
+        Log.e("GoatPen", "Direct hint cleanup could not be persisted")
+      }
+    }
   }
 }

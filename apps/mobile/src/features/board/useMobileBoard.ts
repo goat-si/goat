@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { BOARD_LOCAL_MACHINE, createBoardCoreSession, resolveBoardCoreNative, type BoardPatch, type BoardScope } from "../../connection/board-core";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
-import { GOAT2_PHONE_CAPABILITY_BOARD_WS, useGoat2PhoneCapabilities } from "../../state/goat2PhoneCapabilities";
+import { GOAT2_PHONE_CAPABILITY_BOARD_WS, GOAT2_PHONE_CAPABILITY_BOARD_WS_V2, useGoat2PhoneCapabilities } from "../../state/goat2PhoneCapabilities";
 
 export type MobileBoardState = { readonly status: "off" } | { readonly status: "loading" } | { readonly status: "none" } | { readonly status: "error"; readonly message: string; readonly boardKnown: boolean; readonly code?: string } | { readonly status: "ready"; readonly patch: BoardPatch };
 export type MobileBoardWriteResult = { readonly ok: true } | { readonly ok: false; readonly code: string; readonly message: string };
@@ -24,15 +24,15 @@ export interface MobileBoardController {
   readonly retry: () => void;
   readonly markRead: (seq: number) => void;
   /** Explicit ids belong to the caller. Otherwise the board retains an id per recipient list until success or edit. */
-  readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean; readonly clientRequestId?: string }) => Promise<MobileBoardWriteResult>;
-  readonly updatePlan: (input: { readonly expectedRevision: number; readonly goal?: { readonly title: string; readonly line: string }; readonly outcomes: ReadonlyArray<{ readonly id: string; readonly text: string }> }) => Promise<MobileBoardWriteResult>;
+  readonly post: (input: { readonly kind: "instruction" | "answer"; readonly text: string; readonly to?: ReadonlyArray<string>; readonly replyTo?: string; readonly urgent?: boolean; readonly channel?: string; readonly outcomeId?: string; readonly clientRequestId?: string }) => Promise<MobileBoardWriteResult>;
+  readonly updatePlan: (input: { readonly expectedRevision: number; readonly goal?: { readonly title: string; readonly line: string }; readonly outcomes: ReadonlyArray<{ readonly id: string; readonly text: string; readonly channel?: string; readonly members?: readonly string[] }> }) => Promise<MobileBoardWriteResult>;
 }
 export type MobileBoardPeek = { readonly status: "off" | "loading" } | { readonly status: "error"; readonly message: string } | { readonly status: "ready"; readonly summary: BoardSummary | null; readonly plan: BoardPlan | null; readonly members: ReadonlyArray<BoardMembership> };
 
 type BoardEvent = { type: "subscribed"; subscription: BoardSubscription } | { type: "update"; update: BoardUpdate };
 type BoardClient = {
   "goat2.remoteBoard"?: () => Stream.Stream<boolean>;
-  "goat2.subscribeBoard"?: (input: { boardId: string; machine?: MachineRef }) => Stream.Stream<BoardEvent, unknown>;
+  "goat2.subscribeBoard"?: (input: { boardId: string; machine?: MachineRef; v2?: boolean }) => Stream.Stream<BoardEvent, unknown>;
   "goat2.boardAction"?: (action: BoardWsAction | { machine: MachineRef; action: BoardWsAction }) => Effect.Effect<BoardWsActionResult, unknown>;
 };
 type BoardTarget = { client: BoardClient; machine?: MachineRef };
@@ -80,7 +80,7 @@ function useBoardConnection(environmentId: EnvironmentId, owner: ThreadId, reque
   }, [client, enabled, nodeId]);
   const supported = enabled && caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_WS) && core !== null
     && (!nodeId || (client !== null && forwarding === client));
-  return { core, client, supported, boardId, nodeId };
+  return { core, client, v2: caps.capabilities.includes(GOAT2_PHONE_CAPABILITY_BOARD_WS_V2), supported, boardId, nodeId };
 }
 
 function failure(error: unknown): Extract<MobileBoardWriteResult, { ok: false }> {
@@ -99,7 +99,7 @@ function expectAction<T extends BoardWsActionResult["action"]>(result: BoardWsAc
 }
 // The reads and writes below throw and catch outside the hooks, which React Compiler cannot compile inside try/catch.
 /** The newest window of events (following `more` pages up to a cap), the members and the plan of one board. */
-async function readBoardSnapshot(client: BoardTarget, boardId: string) {
+async function readBoardSnapshot(client: BoardTarget, boardId: string, v2: boolean) {
   const first = expectAction(await action(client, { action: "read", input: { boardId } }), "read").result;
   let read: BoardReadResult = first;
   for (let page = 0; read.more; page++) {
@@ -110,7 +110,9 @@ async function readBoardSnapshot(client: BoardTarget, boardId: string) {
   }
   const members = expectAction(await action(client, { action: "members", input: { boardId } }), "members").result;
   const plan = expectAction(await action(client, { action: "plan_read", input: { boardId } }), "plan_read").result;
-  return { read, members, plan };
+  const list = v2 ? await action(client, { action: "channel", input: { boardId, op: "list", includeArchived: true } })
+    .then(result => expectAction(result, "channel").result, () => null) : null;
+  return { read, members, plan, channels: list?.channels ?? members.channels ?? [], revision: list?.channelsRevision };
 }
 async function readBoardPeek(client: BoardTarget, boardId: string): Promise<Extract<MobileBoardPeek, { status: "ready" }>> {
   const summary = expectAction(await action(client, { action: "summary", boardId }), "summary").summary ?? null;
@@ -138,6 +140,7 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
   let client: BoardClient | null = null;
   let core: Core | null = null;
   let supported = false;
+  let v2 = false;
   let cleanup: (() => void) | undefined;
   let refs = 0;
   const listeners = new Set<() => void>();
@@ -189,21 +192,44 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
       if (!result.value || !result.value.full) return restart("Native board did not return a full patch.");
       setState({ status: "ready", patch: result.value });
     };
+    let refreshId = 0;
+    let refreshing = false;
+    const refreshMembers = async (): Promise<void> => {
+      const id = ++refreshId;
+      if (refreshing) return;
+      refreshing = true;
+      const answer = await action(target, { action: "members", input: { boardId } });
+      refreshing = false;
+      if (!active || restartPending || !scope) return;
+      if (id !== refreshId) return refreshMembers();
+      let changed = false;
+      for (const membership of expectAction(answer, "members").result.members) {
+        const result = currentCore.apply(scope, JSON.stringify({ type: "member", membership }));
+        if (!result.ok) return restart(result.rejection.message);
+        changed ||= result.value.applied;
+      }
+      if (changed) drain();
+    };
     const apply = (update: BoardUpdate) => {
       if (restartPending) return;
       if (update.type === "resync") { if (!remoteFailure(update.error)) restart(update.error.message); return; }
       if (!scope || loading) { buffer.push(update); if (missing) restart("Board was created; refreshing."); return; }
       const result = currentCore.apply(scope, JSON.stringify(update));
       if (!result.ok) return restart(result.rejection.message);
-      if (result.value.applied) drain();
+      if (result.value.applied) {
+        drain();
+        if (v2 && (update.type === "channels" || update.type === "event" || update.type === "member")) {
+          void refreshMembers().catch(error => { if (active) restart(failure(error).message); });
+        }
+      }
     };
     const snapshot = (summary: BoardSummary) => {
       boardKnown = true;
       loading = true;
-      void readBoardSnapshot(target, boardId).then(({ read, members, plan }) => {
+      void readBoardSnapshot(target, boardId, v2).then(({ read, members, plan, channels, revision }) => {
         if (!active || restartPending) return;
         scope = { accountGeneration: 0, environmentId: environmentId, machineId: nodeId ?? BOARD_LOCAL_MACHINE, boardId, epoch: read.epoch };
-        const result = currentCore.attach(scope, JSON.stringify({ read, members, plan, summary }));
+        const result = currentCore.attach(scope, JSON.stringify({ read, members, plan, channels, summary: revision === undefined ? summary : { ...summary, channelsRevision: revision } }));
         if (!result.ok) { scope = null; restart(result.rejection.message); return; }
         attached = { core: currentCore, scope };
         loading = false;
@@ -212,7 +238,7 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
         if (!restartPending) attempts = 0;
       }, (error: unknown) => { if (active && !restartPending && !remoteFailure(error)) restart(failure(error).message); });
     };
-    const stream = currentClient["goat2.subscribeBoard"]!({ boardId, ...(target.machine && { machine: target.machine }) }).pipe(Stream.runForEach(event => Effect.sync(() => {
+    const stream = currentClient["goat2.subscribeBoard"]!({ boardId, ...(target.machine && { machine: target.machine }), ...(v2 ? { v2: true } : {}) }).pipe(Stream.runForEach(event => Effect.sync(() => {
       if (!active || restartPending) return;
       if (event.type === "update") return apply(event.update);
       if (!event.subscription.summary) { missing = true; setState({ status: "none" }); if (buffer.length) restart("Board was created; refreshing."); }
@@ -236,7 +262,7 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
     if (clientRequestId !== undefined) return write({ action: "post", input: { ...input, clientRequestId } });
 
     const recipient = JSON.stringify(to ?? []);
-    const payload = JSON.stringify([value.kind, value.text, value.replyTo, value.urgent]);
+    const payload = JSON.stringify([value.kind, value.text, value.replyTo, value.urgent, value.channel, value.outcomeId]);
     const previous = attemptsByRecipient.get(recipient);
     const attempt = previous?.payload === payload ? previous : { payload, id: Crypto.randomUUID() };
     attemptsByRecipient.set(recipient, attempt);
@@ -256,16 +282,21 @@ function createSharedBoard(key: string, environmentId: EnvironmentId, boardId: s
       refs++;
       return () => { if (--refs === 0) { cleanup?.(); cleanup = undefined; if (sharedBoards.get(key) === board) sharedBoards.delete(key); } };
     },
-    configure: (nextCore: Core | null, nextClient: BoardClient | null, nextSupported: boolean) => {
+    configure: (nextCore: Core | null, nextClient: BoardClient | null, nextSupported: boolean, nextV2: boolean) => {
       if (!nextCore) return;
-      if (supported !== nextSupported || client !== nextClient || (!core && nextCore)) {
-        core = nextCore; client = nextClient; supported = nextSupported; attempts = 0; start();
+      if (v2 !== nextV2 || supported !== nextSupported || client !== nextClient || (!core && nextCore)) {
+        v2 = nextV2; core = nextCore; client = nextClient; supported = nextSupported; attempts = 0; start();
       }
     },
     retry,
     markRead: (seq: number) => { const current = attached; if (!current) return; const result = current.core.markRead(current.scope, seq); if (!result.ok) { retry(); return; } if (result.value) { const patch = current.core.drain(current.scope, 0); if (patch.ok && patch.value?.full) setState({ status: "ready", patch: patch.value }); else retry(); } },
     post,
-    updatePlan: (value: Parameters<MobileBoardController["updatePlan"]>[0]) => write({ action: "plan_update", input: { ...value, outcomes: [...value.outcomes], boardId } }),
+    updatePlan: (value: Parameters<MobileBoardController["updatePlan"]>[0]) => write({ action: "plan_update", input: { ...value, outcomes: value.outcomes.map(item => {
+      const previous = state.status === "ready" ? state.patch.outcomes.find(row => row.id === item.id) : undefined;
+      const channel = item.channel ?? previous?.channel;
+      const members = item.members ?? previous?.members;
+      return { id: item.id, text: item.text, ...(channel ? { channel } : {}), ...(members?.length ? { members: [...members] } : {}) };
+    }), boardId } }),
   };
   return board;
 }
@@ -276,11 +307,11 @@ function getSharedBoard(environmentId: EnvironmentId, boardId: string, nodeId?: 
   return board;
 }
 export function useMobileBoard(input: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId; readonly enabled: boolean }): MobileBoardController {
-  const { core, client, supported, boardId, nodeId } = useBoardConnection(input.environmentId, input.threadId, input.enabled);
+  const { core, client, v2, supported, boardId, nodeId } = useBoardConnection(input.environmentId, input.threadId, input.enabled);
   const board = useMemo(() => getSharedBoard(input.environmentId, boardId, nodeId), [input.environmentId, boardId, nodeId]);
   const state = useSyncExternalStore(board.subscribe, board.getState, board.getState);
   useEffect(() => board.acquire(), [board]);
-  useEffect(() => board.configure(core, client, supported), [board, core, client, supported]);
+  useEffect(() => board.configure(core, client, supported, v2), [board, core, client, supported, v2]);
   return { boardId, state: supported ? state : { status: "off" }, retry: board.retry, markRead: board.markRead, post: board.post, updatePlan: board.updatePlan };
 }
 

@@ -380,6 +380,7 @@ const KNOWN_ENGINE_DRIVERS: ReadonlySet<string> = new Set([
   "muse",
   "pi",
   "omo",
+  "mhc",
 ]);
 
 function toEngineDriver(driver: string): EngineDriver {

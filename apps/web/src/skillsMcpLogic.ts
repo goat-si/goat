@@ -44,6 +44,7 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
   muse: ["stdio", "http"],
   pi: ["stdio", "http"],
   omo: ["stdio", "http"],
+  mhc: ["stdio", "http"],
   grok: ["stdio"],
   antigravity: ["stdio"],
   acpRegistry: ["stdio"],
@@ -58,6 +59,7 @@ export type McpSdkBadgeId =
   | "muse"
   | "pi"
   | "omo"
+  | "mhc"
   | "acp";
 
 export interface McpSdkBadge {
@@ -77,6 +79,7 @@ const DIRECT_SDK_BADGES: ReadonlyArray<{
   { id: "muse", labelKey: "settings.skillsMcp.sdk.muse" },
   { id: "pi", labelKey: "settings.skillsMcp.sdk.pi" },
   { id: "omo", labelKey: "settings.skillsMcp.sdk.omo" },
+  { id: "mhc", labelKey: "settings.skillsMcp.sdk.mhc" },
 ];
 
 const ACP_DRIVERS: readonly string[] = ["grok", "antigravity", "acpRegistry", "fx"];

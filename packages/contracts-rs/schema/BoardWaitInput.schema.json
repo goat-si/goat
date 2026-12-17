@@ -41,6 +41,18 @@
           "description": "Only events addressed to the waiter (directly or by broadcast).",
           "type": "boolean"
         },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "kinds": {
           "description": "Only these kinds; empty = any.",
           "items": {
@@ -48,11 +60,36 @@
           },
           "type": "array"
         },
+        "mentionsOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardWaitScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "urgentOnly": {
           "type": "boolean"
         }
       },
       "type": "object"
+    },
+    "BoardWaitScope": {
+      "enum": [
+        "doorbell",
+        "mentions",
+        "authority",
+        "all"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

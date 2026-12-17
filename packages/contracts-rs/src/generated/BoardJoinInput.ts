@@ -4,4 +4,4 @@ import type { BoardId } from "./BoardId.ts";
 /**
  * `board.join`: the calling thread joins; it sees only what is posted from now on.
  */
-export type BoardJoinInput = { boardId: BoardId, };
+export type BoardJoinInput = { boardId: BoardId, alias?: string, channels?: Array<string>, };

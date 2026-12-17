@@ -1,13 +1,18 @@
 {
   "board.activity": "Activity",
   "board.addOutcome": "Add outcome",
+  "board.all": "All",
+  "board.archivedChannel": "#{channel} is archived and read-only.",
   "board.attention": "Needs you",
   "board.calm": "Nothing needs your attention.",
   "board.cancel": "Cancel",
+  "board.channels": "Channels",
   "board.close": "Close board",
   "board.conflict": "The plan changed. Review it before saving.",
   "board.currentPlan": "Current plan",
+  "board.done": "Done",
   "board.editPlan": "Edit plan",
+  "board.emptyChannel": "No updates in #{channel}. Select All to see other channels.",
   "board.emptyPlan": "No plan yet. Add a goal and the outcomes you expect.",
   "board.external": "External content",
   "board.forceStop": "Force stop",
@@ -40,6 +45,7 @@
   "board.loadFailed": "Could not load this board.",
   "board.loading": "Loading board…",
   "board.members": "{count} members",
+  "board.muted": "Muted",
   "board.new": "New",
   "board.noBoard": "This thread has no board yet.",
   "board.noHandoff": "No handoff on this board yet.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "Could not stop this work.",
   "board.system": "GOAT",
   "board.title": "Board",
-  "board.unavailable": "This update is unavailable."
+  "board.unavailable": "This update is unavailable.",
+  "board.waiting": "Waiting",
+  "board.working": "Working"
 }

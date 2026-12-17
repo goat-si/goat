@@ -7,6 +7,6 @@ import type { ThreadId } from "./ThreadId.ts";
  */
 export type BoardThreadBoards = { threadId: ThreadId, boards: Array<BoardThreadBoard>,
 /**
- * More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.
+ * More than [super::BOARD_WS_LIST_MAX] boards matched; the rest were left out.
  */
 truncated?: boolean, };

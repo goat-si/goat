@@ -26,8 +26,8 @@ func TestNodeWithDirectHintsMergesTheCacheAndForgetDropsIt(t *testing.T) {
 	if err := os.WriteFile(path, file, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	SetDirectAddrCacheFile(path)
-	t.Cleanup(func() { SetDirectAddrCacheFile("") })
+	isolateOwner(t)
+	SetDirectAddrOwner(&testHintOwner{path: path})
 
 	n, err := NodeWithDirectHints(nid, pub, "192.168.1.30:47021\n192.168.1.20:47021", "https://relay.example")
 	if err != nil {
@@ -65,8 +65,8 @@ func TestNodeWithDirectHintsRacesTheRelaysTheNodeToldThePhoneFirst(t *testing.T)
 	if err := os.WriteFile(path, file, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	SetDirectAddrCacheFile(path)
-	t.Cleanup(func() { SetDirectAddrCacheFile("") })
+	isolateOwner(t)
+	SetDirectAddrOwner(&testHintOwner{path: path})
 
 	n, err := NodeWithDirectHints(nid, pub, "", "https://pen-relay.pos090001.workers.dev\nhttps://158-180-76-7.sslip.io/")
 	if err != nil {

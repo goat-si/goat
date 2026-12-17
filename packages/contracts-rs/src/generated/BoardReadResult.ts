@@ -11,4 +11,4 @@ nextAfterSeq: number,
 /**
  * More visible events follow `nextAfterSeq`.
  */
-more: boolean, };
+more: boolean, unavailableSeqs?: Array<number>, };

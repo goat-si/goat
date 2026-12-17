@@ -203,6 +203,7 @@ async fn host_status_advertises_board_ws() {
     })
     .await;
     assert_eq!(status["boardWs"], true, "{status}");
+    assert_eq!(status["boardWsV2"], true, "{status}");
     assert_eq!(BOARD_WS_CAPABILITY, "board_ws/1");
 }
 
@@ -434,12 +435,23 @@ async fn the_person_enrols_a_moved_thread_from_the_next_sequence_only() {
         &mut ws,
         &mut seen,
         json!({"type": "board_action", "reqId": "join", "clientRequestId": "join",
-               "action": {"action": "join_thread", "boardId": board, "threadId": worker}}),
+               "action": {"action": "join_thread", "boardId": board, "alias":"shipper", "threadId": worker}}),
     )
     .await;
     assert_eq!(joined["ok"], true, "{joined}");
     let membership = &joined["value"]["boardAction"]["result"]["membership"];
     assert_eq!(membership["origin"], "explicit_join");
+    assert_eq!(membership["alias"], "shipper");
+    let listed = ask(&mut ws,&mut seen,json!({"type":"board_action","reqId":"members","clientRequestId":"members","action":{"action":"members","input":{"boardId":board}}})).await;
+    let roster = &listed["value"]["boardAction"]["result"]["roster"];
+    let row = roster
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["alias"] == "shipper")
+        .unwrap();
+    assert_eq!(row["status"], "waiting");
+    assert!(row["hostName"].is_string());
     assert_eq!(membership["threadKey"], worker.as_str());
     assert_eq!(membership["joinedAtSeq"], high_water + 1);
     agent_post(&h, &owner, &board, "after the join", "a1").await;
@@ -619,6 +631,15 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
         assert!(phone_frame_allowed_for_scopes(frame, owner), "{frame:?}");
     }
     let reader = ["orchestration:read"];
+    for op in ["list", "archive", "create", "subscribe", "unsubscribe"] {
+        let channel = frame(
+            json!({"type":"board_action","reqId":"ch","clientRequestId":"ch","action":{"action":"channel","input":{"boardId":"brd_thr_a","op":op,"channel":"release"}}}),
+        );
+        assert_eq!(
+            phone_frame_allowed_for_scopes(&channel, &reader),
+            op == "list"
+        );
+    }
     assert!(phone_frame_allowed_for_scopes(&subscribe, &reader));
     assert!(phone_frame_allowed_for_scopes(&read, &reader));
     assert!(!phone_frame_allowed_for_scopes(&post, &reader));
@@ -632,4 +653,129 @@ fn paired_phones_read_and_act_on_boards_by_scope() {
         phone_frame_policy(&fleet_pivot),
         PhoneFramePolicy::LocalUiOnly
     );
+}
+
+#[tokio::test]
+async fn channels_precede_events_only_on_v2_watches() {
+    let h = harness().await;
+    let owner = thread(&h, "owner").await;
+    let board = BoardId::for_owner(&owner);
+    create_board(&h, &owner).await;
+    let mut ws = connect(&h).await;
+    let mut seen = Vec::new();
+    let reply = ask(&mut ws, &mut seen, json!({"type":"board_action","reqId":"ch","clientRequestId":"ch","action":{"action":"channel","input":{"boardId":board,"op":"create","channel":"release"}}})).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let plan = ask(
+        &mut ws,
+        &mut seen,
+        json!({
+            "type": "board_action",
+            "reqId": "plan",
+            "clientRequestId": "plan",
+            "action": {
+                "action": "plan_update",
+                "input": {
+                    "boardId": board,
+                    "expectedRevision": 0,
+                    "outcomes": [{"id": "o1", "text": "ship", "channel": "release", "members": ["@owner"]}]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(plan["ok"], true, "{plan}");
+    let epoch = h
+        .host
+        .board()
+        .store()
+        .summary(&board)
+        .unwrap()
+        .unwrap()
+        .epoch;
+    let seq = agent_post(&h, &owner, &board, "ready", "p1").await;
+    for v2 in [false, true] {
+        let mut ws = connect(&h).await;
+        let mut seen = Vec::new();
+        let sub = ask(&mut ws,&mut seen,json!({"type":"subscribe_board","reqId":"sub","boardId":board,"afterSeq":0,"epoch":epoch,"v2":v2})).await;
+        assert_eq!(sub["ok"], true, "{sub}");
+        until(&mut ws, &mut seen, "catch up", |f| {
+            is_update(f, "summary") && f["update"]["summary"]["highWater"] == seq
+        })
+        .await;
+        let plan_update = seen
+            .iter()
+            .find(|f| is_update(f, "plan"))
+            .expect("plan update sent during catch-up");
+        let plan_outcome = &plan_update["update"]["plan"]["outcomes"][0];
+        assert_eq!(plan_outcome.get("channel").is_some(), v2, "{plan_update}");
+        assert_eq!(plan_outcome.get("members").is_some(), v2, "{plan_update}");
+        let plan_read = ask(
+            &mut ws,
+            &mut seen,
+            json!({"type":"board_action","reqId":"pr","clientRequestId":"pr","action":{"action":"plan_read","input":{"boardId":board}}}),
+        )
+        .await;
+        let read_outcome = &plan_read["value"]["boardAction"]["result"]["plan"]["outcomes"][0];
+        assert_eq!(read_outcome.get("channel").is_some(), v2, "{plan_read}");
+        assert_eq!(read_outcome.get("members").is_some(), v2, "{plan_read}");
+        if !v2 {
+            // A legacy client saving stripped outcomes plus a new one must preserve existing v2
+            // outcome channel/members rather than overwriting them with defaults.
+            let updated = ask(
+                &mut ws,
+                &mut seen,
+                json!({
+                    "type": "board_action",
+                    "reqId": "v1-plan-edit",
+                    "clientRequestId": "v1-plan-edit",
+                    "action": {
+                        "action": "plan_update",
+                        "input": {
+                            "boardId": board,
+                            "expectedRevision": 1,
+                            "outcomes": [
+                                {"id": "o1", "text": "ship v1 edit"},
+                                {"id": "o2", "text": "added by v1"}
+                            ]
+                        }
+                    }
+                }),
+            )
+            .await;
+            assert_eq!(updated["ok"], true, "{updated}");
+            let stored = h
+                .host
+                .board()
+                .store()
+                .plan_read(
+                    &goat2_host_ports::board::BoardCaller::Person,
+                    &goat2_contracts::BoardPlanReadInput {
+                        board_id: board.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(stored.plan.outcomes[0].channel.as_deref(), Some("release"));
+            assert_eq!(stored.plan.outcomes[0].members, vec!["@owner"]);
+        }
+        let channel = seen.iter().position(|f| is_update(f, "channels"));
+        assert_eq!(channel.is_some(), v2, "{seen:?}");
+        if let Some(i) = channel {
+            assert!(i < seen.iter().position(|f| is_update(f, "event")).unwrap());
+            assert_eq!(seen[i]["update"]["channels"][0]["name"], "release");
+            let archived = ask(&mut ws,&mut seen,json!({"type":"board_action","reqId":"archive","clientRequestId":"archive","action":{"action":"channel","input":{"boardId":board,"op":"archive","channel":"release"}}})).await;
+            assert_eq!(archived["ok"], true, "{archived}");
+            if !seen
+                .iter()
+                .any(|f| is_update(f, "channels") && f["update"]["revision"] == 2)
+            {
+                until(&mut ws, &mut seen, "archive", |f| {
+                    is_update(f, "channels") && f["update"]["revision"] == 2
+                })
+                .await;
+            }
+            assert!(seen.iter().any(
+                |f| is_update(f, "channels") && f["update"]["channels"][0]["archived"] == true
+            ));
+        }
+    }
 }

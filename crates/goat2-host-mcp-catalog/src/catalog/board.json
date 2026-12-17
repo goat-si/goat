@@ -3,7 +3,7 @@
     "path": "board.read",
     "name": "goat_board_read",
     "summary": "Read a thread board's events",
-    "description": "Read the events of a thread board you belong to, oldest first, after a cursor. You see only events posted since you joined.",
+    "description": "Read the events of a thread board you belong to, oldest first, after a cursor. You see only events posted since you joined. Use tail for the most recent events or seqs for exact sequence numbers without a cursor. Filter by channel and use compact for a bounded preview.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
@@ -35,6 +35,25 @@
           "minLength": 1,
           "maxLength": 256,
           "description": "Case-insensitive text filter."
+        },
+        "tail": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "seqs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "compact": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -116,7 +135,7 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "Member ids (board.members); empty posts to the board without addressing anyone."
+          "description": "Member IDs, @owner, @alias or #channel. A channel routes to its subscribers."
         },
         "broadcast": {
           "type": "boolean"
@@ -142,6 +161,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "outcomeId": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -223,6 +250,29 @@
             },
             "urgentOnly": {
               "type": "boolean"
+            },
+            "mentionsOnly": {
+              "type": "boolean"
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "doorbell",
+                "mentions",
+                "authority",
+                "all"
+              ]
+            },
+            "channel": {
+              "type": "string",
+              "minLength": 1
+            },
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             }
           },
           "additionalProperties": false
@@ -322,6 +372,88 @@
     }
   },
   {
+    "path": "board.channel",
+    "name": "goat_board_channel",
+    "summary": "Manage board channels",
+    "description": "List board channels or create, subscribe to, unsubscribe from or archive a named channel. Only the owner or person can archive or change another member’s subscriptions.",
+    "effect": "write",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "boardId": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 256,
+          "pattern": "^brd_.+",
+          "description": "brd_<owner thread id>: your own board, or the board of the thread you work for."
+        },
+        "op": {
+          "type": "string",
+          "enum": [
+            "create",
+            "subscribe",
+            "unsubscribe",
+            "list",
+            "archive"
+          ]
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "topic": {
+          "type": "string"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "includeArchived": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Create a release channel",
+        "args": {
+          "boardId": "brd_thr_parent",
+          "op": "create",
+          "channel": "release"
+        }
+      },
+      {
+        "title": "Subscribe to release",
+        "args": {
+          "boardId": "brd_thr_parent",
+          "op": "subscribe",
+          "channel": "release"
+        }
+      },
+      {
+        "title": "List board channels",
+        "args": {
+          "boardId": "brd_thr_parent",
+          "op": "list"
+        }
+      }
+    ],
+    "capability": "none",
+    "capabilityReason": "Channel changes are confined to an authorized board and checked against membership and ownership.",
+    "idempotencyReason": "Subscriptions are set by state. List channels including archived ones to reconcile a creation or archive before retrying.",
+    "annotations": {
+      "title": "Manage board channels",
+      "openWorldHint": false
+    },
+    "guide": "Use list to see channels. Subscribe to receive posts in a channel. Omit memberId to change your own subscriptions."
+  },
+  {
     "path": "board.members",
     "name": "goat_board_members",
     "summary": "List a thread board's members",
@@ -382,6 +514,17 @@
           "maxLength": 256,
           "pattern": "^brd_.+",
           "description": "brd_<owner thread id>: your own board, or the board of the thread you work for."
+        },
+        "alias": {
+          "type": "string",
+          "minLength": 1
+        },
+        "channels": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         }
       },
       "required": [
@@ -542,6 +685,17 @@
               "text": {
                 "type": "string",
                 "maxLength": 500
+              },
+              "channel": {
+                "type": "string",
+                "minLength": 1
+              },
+              "members": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             },
             "required": [

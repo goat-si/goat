@@ -301,6 +301,8 @@ fn post_input(
     key: &str,
 ) -> BoardPostInput {
     BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: BoardId::for_owner(owner),
         kind,
         text: text.into(),
@@ -334,6 +336,10 @@ async fn person_post(
 
 fn board_events(board: &FileBoardStore, owner: &ThreadId) -> Vec<BoardEvent> {
     let input = BoardReadInput {
+        tail: None,
+        seqs: Vec::new(),
+        channel: None,
+        compact: false,
         board_id: BoardId::for_owner(owner),
         after_seq: None,
         epoch: None,
@@ -1581,4 +1587,55 @@ async fn a_goal_command_from_another_thread_does_not_make_a_goal_run() {
     // Only a person's own /goal makes a goal run: this routine wake waits for the turn to end.
     assert_eq!(steers(&t, &child), 0);
     assert_eq!(queued_wakes(&t, &child).len(), 1);
+}
+
+#[tokio::test]
+async fn channel_wakes_only_its_subscribers_and_skips_done_members() {
+    let t = setup().await;
+    let owner = start_user_thread(&t, "channel-owner", Some("go")).await;
+    eventually("owner running", || running(&t, &owner)).await;
+    let board = create_board(&t, &owner, Wake::BoardOnly);
+    let release = start_user_thread(&t, "channel-release", None).await;
+    let bugs = start_user_thread(&t, "channel-bugs", None).await;
+    let done = start_user_thread(&t, "channel-done", None).await;
+    for channel in ["release", "bugs"] {
+        goat_call(
+            &t,
+            &owner,
+            "board.channel",
+            serde_json::json!({"boardId":board,"op":"create","channel":channel}),
+        )
+        .await;
+    }
+    for (thread, channel) in [(&release, "release"), (&bugs, "bugs"), (&done, "release")] {
+        let id = add_member(&t, &owner, thread);
+        goat_call(
+            &t,
+            &owner,
+            "board.channel",
+            serde_json::json!({"boardId":board,"op":"subscribe","memberId":id,"channel":channel}),
+        )
+        .await;
+    }
+    let input = post_input(&owner, BoardEventKind::Done, "finished", &[], false, "done");
+    t.host
+        .board()
+        .service()
+        .post(
+            &AuthenticatedPrincipal::personal_thread(done.clone()),
+            input,
+        )
+        .await
+        .unwrap();
+    goat_call(&t,&owner,"board.post",serde_json::json!({"boardId":board,"kind":"progress","to":["#release"],"text":"ship","clientRequestId":"ship"})).await;
+    eventually("release delivered", || {
+        !accepted(&t, &release, "board-wake:").is_empty()
+            && store(&t).pending_deliveries(&board).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(accepted(&t, &release, "board-wake:").len(), 1);
+    for other in [&bugs, &done] {
+        assert!(accepted(&t, other, "board-wake:").is_empty());
+        assert_eq!(turns(&t, other), 0);
+    }
 }

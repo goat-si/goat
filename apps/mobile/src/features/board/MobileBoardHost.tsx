@@ -12,7 +12,7 @@ import { MobileBoardAttention } from "./MobileBoardAttention";
 import { MobileBoardTimeline } from "./MobileBoardTimeline";
 import { MobileBoardSteer } from "./MobileBoardSteer";
 import { MobileBoardRescue } from "./MobileBoardRescue";
-import { boardReadOnly } from "./boardPresentation";
+import { boardReadOnly, mobileChannelForJump } from "./boardPresentation";
 import { publishBoardEntry } from "../../lib/threadBoardEntry";
 import { EMPTY_BOARD_STEER, type BoardSteerState } from "./boardSteerDraft";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -35,6 +35,7 @@ export function MobileBoardHost({
   const [open, setOpen] = useState(false);
   // Steer drafts, the picked recipient and a send in flight outlive the sheet, so they live here per board.
   const [steer, setSteer] = useState<Readonly<Record<string, BoardSteerState>>>({});
+  const [channels, setChannels] = useState<Record<string, string>>({});
   const [jumpSeq, setJumpSeq] = useState<number | null>(null);
   const [jumpNonce, setJumpNonce] = useState(0);
   const shells = useQuietThreadShells(open);
@@ -66,6 +67,16 @@ export function MobileBoardHost({
     [available, key, boardId, needsYou, active, openSheet],
   );
   if (!available && !open) return null;
+  const selectedChannel = channels[steerKey] ?? "all";
+  const selectChannel = (name: string) => {
+    setChannels(current => ({ ...current, [steerKey]: name }));
+    setJumpSeq(null);
+  };
+  const jump = (seq: number) => {
+    if (patch) selectChannel(mobileChannelForJump(patch, selectedChannel, seq));
+    setJumpSeq(seq);
+    setJumpNonce(value => value + 1);
+  };
   const close = () => {
     setJumpSeq(null);
     setOpen(false);
@@ -99,18 +110,15 @@ export function MobileBoardHost({
           <MobileBoardAdaptiveSplit
             overview={
               <>
-                <MobileBoardOverview patch={patch} controller={controller} canOperate={canOperateThread} />
+                <MobileBoardOverview selectedChannel={selectedChannel} onSelectChannel={selectChannel} onJump={jump} patch={patch} controller={controller} canOperate={canOperateThread} />
                 <MobileBoardAttention
                   patch={patch}
-                  onJump={(seq) => {
-                    setJumpSeq(seq);
-                    setJumpNonce((value) => value + 1);
-                  }}
+                  onJump={jump}
                 />
               </>
             }
             detail={
-              <MobileBoardTimeline patch={patch} jumpSeq={jumpSeq} jumpNonce={jumpNonce} onShown={shown} />
+              <MobileBoardTimeline key={steerKey + selectedChannel} selectedChannel={selectedChannel} onJump={jump} patch={patch} jumpSeq={jumpSeq} jumpNonce={jumpNonce} onShown={shown} />
             }
             footer={
               <>

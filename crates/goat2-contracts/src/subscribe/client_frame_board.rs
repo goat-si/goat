@@ -37,6 +37,9 @@ macro_rules! client_frame_board {
                 #[ts(optional)]
                 #[schemars(with = "crate::BoardEpoch")]
                 epoch: Option<crate::BoardEpoch>,
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                v2: bool,
                 /// The board's machine when its owner thread runs on another one (host status `remoteBoard`):
                 /// this host forwards the watch there. Omitted for this host's own boards.
                 #[serde(

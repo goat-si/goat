@@ -95,6 +95,10 @@ impl FleetUpdater {
     /// Where this host keeps its fleet rollout journal. The first call wins; unset (tests that do not
     /// opt in), nothing is written or resumed.
     pub fn set_rollout_journal(&self, path: PathBuf) {
+        // The journal sits in the host's data folder, where the OpenCodex Child link keeps its record too.
+        if let Some(dir) = path.parent() {
+            self.child_link.set_data_dir(dir.to_path_buf());
+        }
         let _ = self.rollout.set(path);
     }
 

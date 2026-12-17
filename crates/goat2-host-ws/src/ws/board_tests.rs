@@ -101,6 +101,142 @@ fn only_board_frames_are_taken() {
         },
     };
     assert!(matches!(take_frame(frame), Ok(Taken::Action { .. })));
+    let sub = serde_json::from_value(
+        serde_json::json!({"type":"subscribe_board","reqId":"s","boardId":"brd_a","v2":true}),
+    )
+    .unwrap();
+    assert!(matches!(
+        take_frame(sub),
+        Ok(Taken::Subscribe { v2: true, .. })
+    ));
     let other = ClientFrame::Pong { at: "now".into() };
     assert!(take_frame(other).is_err());
+}
+
+struct FailingPlanRead {
+    inner: Arc<dyn goat2_host_ports::board::BoardService>,
+    updates: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl goat2_host_ports::board::BoardService for FailingPlanRead {
+    async fn summary(
+        &self,
+        caller: &BoardCaller,
+        board_id: &BoardId,
+    ) -> goat2_host_ports::board::BoardServiceResult<Option<goat2_contracts::BoardSummary>> {
+        self.inner.summary(caller, board_id).await
+    }
+    async fn read(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardReadInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardReadResult> {
+        self.inner.read(caller, input).await
+    }
+    async fn post(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardPostInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardPostResult> {
+        self.inner.post(caller, input).await
+    }
+    async fn wait(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardWaitInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardWaitResult> {
+        self.inner.wait(caller, input).await
+    }
+    async fn ack(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardAckInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardAckResult> {
+        self.inner.ack(caller, input).await
+    }
+    async fn channel(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardChannelInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardChannelResult> {
+        self.inner.channel(caller, input).await
+    }
+    async fn members(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardMembersInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardMembersResult> {
+        self.inner.members(caller, input).await
+    }
+    async fn join(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardJoinInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardJoinResult> {
+        self.inner.join(caller, input).await
+    }
+    async fn leave(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardLeaveInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardLeaveResult> {
+        self.inner.leave(caller, input).await
+    }
+    async fn plan_read(
+        &self,
+        _caller: &BoardCaller,
+        _input: goat2_contracts::BoardPlanReadInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardPlanReadResult> {
+        Err(BoardServiceError::new(
+            BoardErrorCode::Busy,
+            "transient read failure",
+        ))
+    }
+    async fn plan_update(
+        &self,
+        caller: &BoardCaller,
+        input: goat2_contracts::BoardPlanUpdateInput,
+    ) -> goat2_host_ports::board::BoardServiceResult<goat2_contracts::BoardPlanUpdateResult> {
+        self.updates
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.plan_update(caller, input).await
+    }
+    async fn tombstone(
+        &self,
+        caller: &BoardCaller,
+        board_id: &BoardId,
+    ) -> goat2_host_ports::board::BoardServiceResult<()> {
+        self.inner.tombstone(caller, board_id).await
+    }
+}
+
+#[tokio::test]
+async fn legacy_plan_update_propagates_plan_read_error_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let service = FailingPlanRead {
+        inner: rt.service_dyn(),
+        updates: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let input = goat2_contracts::BoardPlanUpdateInput {
+        board_id: BoardId::for_owner(&ThreadId::new("thr_owner")),
+        expected_revision: 1,
+        goal: None,
+        outcomes: vec![goat2_contracts::BoardOutcome {
+            id: "o1".into(),
+            text: "stripped".into(),
+            channel: None,
+            members: Vec::new(),
+        }],
+    };
+    let err = super::actions::plan_update_compat(&service, &BoardCaller::Person, input, false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), BoardErrorCode::Busy);
+    assert_eq!(
+        service.updates.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "failed legacy plan_read must not proceed to plan_update"
+    );
 }

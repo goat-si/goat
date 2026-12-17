@@ -101,6 +101,7 @@ fn machine(i: usize) -> FleetMachineEntry {
         state: if i < 15 { "online" } else { "offline" }.into(),
         counts: FleetCounts::default(),
         live_heads_hash: 0,
+        metadata_hash: 0,
         hidden: false,
         enabled: true,
         cached: i >= 15,

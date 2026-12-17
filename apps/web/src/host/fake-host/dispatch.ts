@@ -54,14 +54,14 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: {} });
         return;
       }
-      const result = frame.type === "subscribe_board" ? boards.subscribe(frame.boardId, frame.afterSeq, frame.epoch) : boards.action(frame.action);
+      const result = frame.type === "subscribe_board" ? boards.subscribe(frame.boardId, frame.afterSeq, frame.epoch, frame.v2) : boards.action(frame.action);
       if ("error" in result) this.emit({ type: "command_result", reqId: frame.reqId, ok: false, error: result.error });
       else {
         const value = frame.type === "subscribe_board" ? { boardSubscription: result.value } : { boardAction: result.value };
         this.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: value as CommandValue });
         const boardId = frame.type === "subscribe_board" ? frame.boardId : undefined;
         for (const update of result.updates) {
-          const id = boardId ?? (update.type === "event" ? update.event.boardId : update.type === "plan" ? update.plan.boardId : update.type === "summary" ? update.summary.boardId : frame.type === "board_action" && "boardId" in frame.action ? frame.action.boardId : undefined);
+          const id = boardId ?? (update.type === "channels" ? update.boardId : update.type === "event" ? update.event.boardId : update.type === "plan" ? update.plan.boardId : update.type === "summary" ? update.summary.boardId : frame.type === "board_action" && "boardId" in frame.action ? frame.action.boardId : undefined);
           if (id && boards.watching(id)) this.emit({ type: "board_update", boardId: id, update, ...(frame.machine && { machine: frame.machine }) });
         }
       }

@@ -4,6 +4,59 @@ import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX, type PenMachine } from "./penMac
 import { nodeItems, type SecureItems } from "./penSecureItems";
 import { activeRustPenAdapter } from "./penTransportBridge";
 import { forgetPenSocketNodeState } from "./penSocket";
+import { armPenHintInit, penTransportLaunch } from "./penTransportSwitch";
+
+export interface PenDirectHintNative {
+  claimDirectHints(): boolean;
+  directHintsReady(timeoutMs: number): Promise<boolean>;
+  directHintsForget(nodeIds: readonly string[]): Promise<void>;
+  directHintsForgetStoredBefore(nodeIds: readonly string[], atMs: number): Promise<void>;
+  directHintsClear(): Promise<void>;
+  directHintsNetworkChanged(): Promise<void>;
+}
+
+// undefined until App evaluates, null for Go. Keep the claimed module through JS re-evaluation.
+const slot = globalThis as typeof globalThis & { __GOAT_PEN_DIRECT_HINT_OWNER__?: PenDirectHintNative | null };
+
+export function rustPenDirectHints(): PenDirectHintNative | null {
+  return slot.__GOAT_PEN_DIRECT_HINT_OWNER__ ?? null;
+}
+
+async function waitForLoad(native: PenDirectHintNative, loaded: () => void): Promise<void> {
+  // Yield the serial queue to pending forgets between short waits, even during a slow file load.
+  while (rustPenDirectHints() === native) {
+    if (await native.directHintsReady(250)) {
+      loaded();
+      return;
+    }
+  }
+}
+
+export function claimPenDirectHintOwner(
+  lookup: () => PenDirectHintNative | null,
+  foreground: boolean,
+): "rust" | "go" {
+  if (slot.__GOAT_PEN_DIRECT_HINT_OWNER__ !== undefined) return rustPenDirectHints() ? "rust" : "go";
+  let disarm: (() => void) | undefined;
+  try {
+    const native = penTransportLaunch().rolledBack ? null : lookup();
+    if (typeof native?.claimDirectHints === "function") {
+      const marker = foreground ? armPenHintInit() : undefined;
+      if (typeof marker === "function") disarm = marker;
+      if (marker !== "failed" && native.claimDirectHints() === true) {
+        slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = native;
+        // A failed readiness check leaves the marker armed for crash recovery.
+        if (disarm) void waitForLoad(native, disarm).catch(() => undefined);
+        return "rust";
+      }
+    }
+  } catch {
+    // Older builds and failed native opens leave the registry available to Go.
+  }
+  disarm?.();
+  slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = null;
+  return "go";
+}
 
 /** The part of the Pen native module that holds the direct addresses each paired node told this phone. */
 export interface PenDirectAddrsNative {
@@ -30,11 +83,11 @@ export async function forgetPenDirectAddrsForEnvironment(
     if (raw !== null && (JSON.parse(raw) as PenMachine).environmentId === environmentId) nodeIds.push(nodeId);
   }
   if (nodeIds.length === 0) return;
+  for (const nodeId of nodeIds) forgetPenSocketNodeState(nodeId);
+  const store = rustPenDirectHints();
+  if (store) return store.directHintsForget(nodeIds);
   const native = loadNative();
-  await settleAll(nodeIds.map(async (nodeId) => {
-    forgetPenSocketNodeState(nodeId);
-    await forgetNode(nodeId, native);
-  }));
+  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native)));
 }
 
 /**
@@ -49,17 +102,19 @@ export async function forgetPenDirectAddrsForNodes(
   storedBeforeMs: number,
   loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
+  if (!Number.isFinite(storedBeforeMs) || storedBeforeMs < 0 || storedBeforeMs >= 2 ** 63) {
+    throw new Error("invalid direct address cutoff");
+  }
   if (nodeIds.length === 0) return;
+  // Fence every node before the serial native queue can block on its first disk operation.
+  const store = rustPenDirectHints();
+  if (store) return store.directHintsForgetStoredBefore(nodeIds, storedBeforeMs);
   const native = loadNative();
-  await settleAll(nodeIds.map((nodeId) => forgetNode(nodeId, native, storedBeforeMs)));
+  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native, storedBeforeMs)));
 }
 
-/**
- * Rust's admission generation moves before Go forgets: a Rust dial that takes Go's token after Go's forget has then
- * already lost its admission, so it can neither use nor report what Go held before (the Rust transport holds no hints).
- * Go's forget runs even when Rust's fails; the first failure is reported afterwards.
- */
-async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative>, storedBeforeMs?: number): Promise<void> {
+/** With Go ownership, fence the independent Rust manager first and still attempt Go if that fails. */
+async function forgetGoNode(nodeId: string, native: Promise<PenDirectAddrsNative>, storedBeforeMs?: number): Promise<void> {
   await inOrder(
     () => activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
     async () => {
@@ -80,6 +135,8 @@ async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative>,
 export async function clearPenDirectAddrs(
   loadNative: () => Promise<PenDirectAddrsNative> = loadPenNative,
 ): Promise<void> {
+  const store = rustPenDirectHints();
+  if (store) return store.directHintsClear();
   const native = loadNative();
   await inOrder(
     () => activeRustPenAdapter()?.clearDirectAddrs(),

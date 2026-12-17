@@ -74,7 +74,27 @@ export type BoardIgnoreReason =
   | "stale_plan"
   | "unchanged";
 
+export type BoardMemberStatus = "working" | "waiting" | "done" | "muted";
+export type BoardOutcomeStatus = "needs_you" | "working" | "done" | "waiting";
+
+export interface BoardChannelRow {
+  readonly name: string;
+  readonly topic?: string;
+  readonly archived: boolean;
+  readonly subscribers: ReadonlyArray<string>;
+  readonly createdAt: string;
+  readonly eventCount: number;
+  readonly unreadCount: number;
+  readonly attentionCount: number;
+}
+
 export interface BoardMemberRow {
+  readonly alias?: string;
+  readonly hostName?: string;
+  readonly channels?: ReadonlyArray<string>;
+  readonly status?: BoardMemberStatus;
+  readonly muted?: boolean;
+  readonly lastPostSeq?: number;
   readonly memberId: string;
   readonly threadKey: string;
   readonly origin: "owner" | "implicit_child" | "explicit_join";
@@ -91,6 +111,8 @@ export type BoardSystemNote =
   | { readonly type: "tombstoned" };
 
 export interface BoardEventRow {
+  readonly channel?: string;
+  readonly outcomeId?: string;
   readonly seq: number;
   readonly eventId: string;
   readonly author: BoardAuthor;
@@ -120,6 +142,11 @@ export interface BoardReceiptRow {
 }
 
 export interface BoardOutcome {
+  readonly status?: BoardOutcomeStatus;
+  readonly latestSeq?: number;
+  readonly channel?: string;
+  readonly members?: ReadonlyArray<string>;
+  readonly hostNames?: ReadonlyArray<string>;
   readonly id: string;
   readonly text: string;
   readonly index: number;
@@ -141,6 +168,7 @@ export interface BoardAttentionItem {
 }
 
 export interface BoardSummaryView {
+  readonly channelsRevision?: number;
   readonly revision: number;
   readonly boardId: string;
   readonly epoch: string;
@@ -167,6 +195,8 @@ export interface BoardSummaryView {
 
 /** `FfiBoardPatch` in camelCase. Apply removals first, then upserts; receipts of a removed event go with it. */
 export interface BoardPatch {
+  readonly channels?: ReadonlyArray<BoardChannelRow>;
+  readonly removedChannelNames?: ReadonlyArray<string>;
   readonly scope: BoardScope;
   readonly fromRevision: number;
   readonly revision: number;
@@ -224,19 +254,20 @@ const shape = (required: Record<string, Validator>, optional: Record<string, Val
 const author: Validator = (value) => object(value) && (
   value.type === "person" || value.type === "system" || (value.type === "member" && string(value.memberId))
 );
-const member = shape({ memberId: string, threadKey: string, origin: oneOf("owner", "implicit_child", "explicit_join"), membershipGeneration: number, joinedAtSeq: number, active: bool, lastReadSeq: number, trustPartition: oneOf("personal", "external") });
+const member = shape({ memberId: string, threadKey: string, origin: oneOf("owner", "implicit_child", "explicit_join"), membershipGeneration: number, joinedAtSeq: number, active: bool, lastReadSeq: number, trustPartition: oneOf("personal", "external") }, { alias: string, hostName: string, channels: array(string), status: oneOf("working", "waiting", "done", "muted"), muted: bool, lastPostSeq: number });
 const system: Validator = (value) => object(value) && (value.type === "tombstoned" ||
   (value.type === "member_joined" && member(value.member)) ||
   (value.type === "member_left" && string(value.memberId) && number(value.membershipGeneration)));
-const event: Validator = (value) => shape({ seq: number, eventId: string, author, kind: oneOf("instruction", "ask", "answer", "progress", "done", "blocked", "emergency", "decision_ref", "system", "other"), text: string, to: array(string), broadcast: bool, rootEventId: string, hop: number, membershipGeneration: number, urgent: bool, attachmentIds: array(string), createdAt: string }, { otherKind: string, replyTo: string, untrustedSource: string, system })(value) && object(value) && (value.kind !== "other" || string(value.otherKind));
+const event: Validator = (value) => shape({ seq: number, eventId: string, author, kind: oneOf("instruction", "ask", "answer", "progress", "done", "blocked", "emergency", "decision_ref", "system", "other"), text: string, to: array(string), broadcast: bool, rootEventId: string, hop: number, membershipGeneration: number, urgent: bool, attachmentIds: array(string), createdAt: string }, { channel: string, outcomeId: string, otherKind: string, replyTo: string, untrustedSource: string, system })(value) && object(value) && (value.kind !== "other" || string(value.otherKind));
 const attentionKind = oneOf("emergency", "blocked", "urgent", "ask");
 const scope = shape({ accountGeneration: number, environmentId: string, machineId: string, boardId: string, epoch: string });
-const summary = shape({ revision: number, boardId: string, epoch: string, highWaterSeq: number, knownHighWaterSeq: number, retainedFromSeq: number, lastReadSeq: number, unreadCount: number, readOnly: bool, tombstoned: bool, membershipGeneration: number, activeCount: number, heldEventCount: number, attentionCount: number }, { ownerThreadId: string, frozenNewAfterSeq: number, viewerMemberId: string, joinedAtSeq: number, planRevision: number, goal: shape({ title: string, line: string }), lastEventAt: string });
+const summary = shape({ revision: number, boardId: string, epoch: string, highWaterSeq: number, knownHighWaterSeq: number, retainedFromSeq: number, lastReadSeq: number, unreadCount: number, readOnly: bool, tombstoned: bool, membershipGeneration: number, activeCount: number, heldEventCount: number, attentionCount: number }, { channelsRevision: number, ownerThreadId: string, frozenNewAfterSeq: number, viewerMemberId: string, joinedAtSeq: number, planRevision: number, goal: shape({ title: string, line: string }), lastEventAt: string });
+const channel = shape({ name: string, archived: bool, subscribers: array(string), createdAt: string, eventCount: number, unreadCount: number, attentionCount: number }, { topic: string });
 const patch = shape({ scope, fromRevision: number, revision: number, full: bool, summary,
-  outcomes: array(shape({ id: string, text: string, index: number })), removedOutcomeIds: array(string),
+  outcomes: array(shape({ id: string, text: string, index: number }, { status: oneOf("needs_you", "working", "done", "waiting"), latestSeq: number, channel: string, members: array(string), hostNames: array(string) })), removedOutcomeIds: array(string),
   attention: array(shape({ rootEventId: string, highest: attentionKind, firstSeq: number, latestSeq: number, entries: array(shape({ eventId: string, seq: number, kind: attentionKind, author })) })),
   removedAttentionRootIds: array(string), events: array(event), removedEventIds: array(string),
-  receipts: array(shape({ eventId: string, memberId: string, state: oneOf("posted", "queued", "accepted", "read", "resolved"), updatedAt: string })), members: array(member), removedMemberIds: array(string) });
+  receipts: array(shape({ eventId: string, memberId: string, state: oneOf("posted", "queued", "accepted", "read", "resolved"), updatedAt: string })), members: array(member), removedMemberIds: array(string) }, { channels: array(channel), removedChannelNames: array(string) });
 const applyResult = shape({ revision: number, applied: bool }, { ignored: oneOf("duplicate_event", "stale_membership", "regressive_receipt", "unknown_event_receipt", "stale_plan", "unchanged") });
 const rejectionCode = oneOf("scope_not_attached", "board_mismatch", "epoch_mismatch", "revision_gap", "stale_membership_generation", "before_joined_seq", "stale_snapshot", "viewer_not_member", "invalid_json", "payload_too_large", "resync_required", "poisoned");
 const invalid = (): BoardNativeResult<never> => ({ ok: false, rejection: { code: "invalid_json", message: "native board result has an invalid shape" } });

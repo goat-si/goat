@@ -15,29 +15,31 @@
 //! on stays in the board, and a cursor the board no longer keeps ends the subscription with a
 //! `resync` update.
 
+#[path = "board_actions.rs"]
+mod actions;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use goat2_contracts::{
-    AgentSurfaceErrorCode, BOARD_READ_MAX_LIMIT, BOARD_WS_LIST_MAX, BOARD_WS_MAX_SUBSCRIPTIONS,
-    BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent, BoardId, BoardJoinInput,
-    BoardJoinResult, BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription,
-    BoardSummary, BoardSystemChange, BoardThreadBoard, BoardThreadBoards, BoardUpdate,
-    BoardWsAction, BoardWsActionResult, ClientFrame, CommandError, CommandValue, HostFrame,
-    ThreadId,
+    AgentSurfaceErrorCode, BOARD_READ_MAX_LIMIT, BOARD_WS_MAX_SUBSCRIPTIONS, BoardChannelInput,
+    BoardChannelOp, BoardEpoch, BoardErrorBody, BoardErrorCode, BoardEvent, BoardId,
+    BoardMembersInput, BoardPlanReadInput, BoardReadInput, BoardSubscription, BoardSummary,
+    BoardSystemChange, BoardUpdate, BoardWsAction, ClientFrame, CommandError, CommandValue,
+    HostFrame,
 };
 use goat2_host_ports::board::{
-    BoardCaller, BoardEffectListenerId, BoardEffectiveWakePolicy, BoardEffects, BoardService,
-    BoardServiceError, BoardServiceResult, BoardStore, HostBoardRuntime, PostOutcome,
-    TombstoneOutcome,
+    BoardCaller, BoardEffectListenerId, BoardEffects, BoardService, BoardServiceError,
+    BoardServiceResult, BoardStore, HostBoardRuntime, PostOutcome, TombstoneOutcome,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::{Tx, send};
 use crate::api::WsHost;
+use actions::act;
 
 /// How often a watched board's summary is compared, for changes the effect hub does not announce,
 /// and how long a subscription waits before it retries a read that failed.
@@ -65,6 +67,9 @@ pub(crate) struct BoardHub {
 struct Nudger(Weak<Mutex<Watched>>);
 
 impl BoardEffects for Nudger {
+    fn channels_changed(&self, board_id: &BoardId) {
+        nudge(&self.0, board_id);
+    }
     fn post_committed(&self, board_id: &BoardId, _outcome: &PostOutcome) {
         nudge(&self.0, board_id);
     }
@@ -196,6 +201,7 @@ struct Sub {
     req_id: String,
     /// The subscribe was answered (by the task, or by [BoardConn::remove] when it ended first).
     answered: Arc<AtomicBool>,
+    v2: bool,
 }
 
 impl Sub {
@@ -210,6 +216,8 @@ impl Sub {
 pub(super) struct BoardConn {
     subs: HashMap<BoardId, Sub>,
     actions: Arc<tokio::sync::Semaphore>,
+    /// True once this connection opted into `board_ws/2` on any subscription or action.
+    v2_conn: bool,
 }
 
 impl Default for BoardConn {
@@ -217,11 +225,26 @@ impl Default for BoardConn {
         Self {
             subs: HashMap::new(),
             actions: Arc::new(tokio::sync::Semaphore::new(BOARD_ACTIONS_IN_FLIGHT)),
+            v2_conn: false,
         }
     }
 }
 
 impl BoardConn {
+    fn v2_for(&self, action: &BoardWsAction) -> bool {
+        let board_id = match action {
+            BoardWsAction::PlanRead { input } => Some(&input.board_id),
+            BoardWsAction::PlanUpdate { input } => Some(&input.board_id),
+            _ => None,
+        };
+        if let Some(id) = board_id
+            && let Some(sub) = self.subs.get(id)
+        {
+            return sub.v2;
+        }
+        self.v2_conn
+    }
+
     pub(super) fn count(&mut self) -> usize {
         self.subs.retain(|_, sub| !sub.handle.is_finished());
         self.subs.len()
@@ -230,7 +253,6 @@ impl BoardConn {
     pub(super) fn action_slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
         self.actions.clone().try_acquire_owned().ok()
     }
-
     /// Ends the board's subscription; a subscribe it had not answered yet is answered `cancelled`.
     fn remove(&mut self, tx: &Tx, board_id: &BoardId) {
         if let Some(sub) = self.subs.remove(board_id) {
@@ -271,6 +293,7 @@ pub(super) enum Taken {
         board_id: BoardId,
         after_seq: Option<u64>,
         epoch: Option<BoardEpoch>,
+        v2: bool,
     },
     Unsubscribe {
         req_id: String,
@@ -292,11 +315,13 @@ pub(super) fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             board_id,
             after_seq,
             epoch,
+            v2,
         } => Ok(Taken::Subscribe {
             req_id,
             board_id,
             after_seq,
             epoch,
+            v2,
         }),
         ClientFrame::UnsubscribeBoard {
             req_id,
@@ -346,6 +371,7 @@ pub(super) fn serve(
             board_id,
             after_seq,
             epoch,
+            v2,
         } => {
             conn.remove(tx, &board_id);
             if conn.count() + remote_watches >= BOARD_WS_MAX_SUBSCRIPTIONS {
@@ -367,8 +393,11 @@ pub(super) fn serve(
             let tx = tx.tagged();
             let live = tx.live.clone().unwrap_or_default();
             let id = board_id.clone();
+            if v2 {
+                conn.v2_conn = true;
+            }
             let handle = tokio::spawn(async move {
-                watch_board(hub, tx, answer, id, after_seq, epoch).await;
+                watch_board(hub, tx, answer, id, after_seq, epoch, v2).await;
             });
             conn.subs.insert(
                 board_id,
@@ -377,6 +406,7 @@ pub(super) fn serve(
                     live,
                     req_id,
                     answered,
+                    v2,
                 },
             );
         }
@@ -385,6 +415,19 @@ pub(super) fn serve(
             send(tx, HostFrame::command_ok(req_id, CommandValue::default()));
         }
         Taken::Action { req_id, action } => {
+            if matches!(&action, BoardWsAction::Channel { .. })
+                || matches!(
+                    &action,
+                    BoardWsAction::PlanUpdate { input }
+                        if input
+                            .outcomes
+                            .iter()
+                            .any(|o| o.channel.is_some() || !o.members.is_empty())
+                )
+            {
+                conn.v2_conn = true;
+            }
+            let v2 = conn.v2_for(&action);
             let Some(slot) = conn.action_slot() else {
                 let error = BoardServiceError::new(
                     BoardErrorCode::Busy,
@@ -397,7 +440,7 @@ pub(super) fn serve(
             };
             let tx = tx.clone();
             tokio::spawn(async move {
-                let frame = match act(&hub, host.as_ref(), action).await {
+                let frame = match act(&hub, host.as_ref(), action, v2).await {
                     Ok(result) => HostFrame::command_ok(
                         req_id,
                         CommandValue {
@@ -521,6 +564,8 @@ fn loses_place(code: BoardErrorCode) -> bool {
 
 /// Where a subscription stands.
 struct Cursor {
+    v2: bool,
+    channels_revision: Option<u64>,
     after_seq: u64,
     epoch: Option<BoardEpoch>,
     /// The summary last sent (or answered with the subscribe).
@@ -548,6 +593,7 @@ async fn watch_board(
     board_id: BoardId,
     after_seq: Option<u64>,
     epoch: Option<BoardEpoch>,
+    v2: bool,
 ) {
     // Watch first, so nothing committed between the first read and the first wait is missed.
     let mut nudges = hub.watch(&board_id);
@@ -563,6 +609,10 @@ async fn watch_board(
         (Some(seq), Some(_)) => {
             // Check the client's cursor before answering: a lost one is the subscribe's error.
             let probe = BoardReadInput {
+                tail: None,
+                seqs: Vec::new(),
+                channel: None,
+                compact: false,
                 board_id: board_id.clone(),
                 after_seq: Some(seq),
                 epoch: epoch.clone(),
@@ -574,6 +624,8 @@ async fn watch_board(
                 return;
             }
             Cursor {
+                v2,
+                channels_revision: None,
                 after_seq: seq,
                 epoch,
                 summary: None,
@@ -586,12 +638,16 @@ async fn watch_board(
             return;
         }
         (None, Some(summary)) => Cursor {
+            v2,
+            channels_revision: None,
             after_seq: summary.high_water,
             epoch: Some(summary.epoch.clone()),
             summary: Some(summary.clone()),
             plan_revision: Some(summary.plan_revision),
         },
         (None, None) => Cursor {
+            v2,
+            channels_revision: None,
             after_seq: 0,
             epoch: None,
             summary: None,
@@ -634,6 +690,41 @@ async fn watch_board(
     }
 }
 
+async fn send_channels(
+    service: &dyn BoardService,
+    tx: &Tx,
+    board_id: &BoardId,
+    cursor: &mut Cursor,
+    revision: u64,
+) -> BoardServiceResult<()> {
+    if cursor.v2 && revision > cursor.channels_revision.unwrap_or_default() {
+        let result = service
+            .channel(
+                &BoardCaller::Person,
+                BoardChannelInput {
+                    board_id: board_id.clone(),
+                    op: BoardChannelOp::List,
+                    channel: None,
+                    topic: None,
+                    member_id: None,
+                    include_archived: true,
+                },
+            )
+            .await?;
+        update(
+            tx,
+            board_id,
+            BoardUpdate::Channels {
+                board_id: board_id.clone(),
+                revision: result.channels_revision,
+                channels: result.channels,
+            },
+        );
+        cursor.channels_revision = Some(result.channels_revision);
+    }
+    Ok(())
+}
+
 /// Sends everything committed after the cursor, then the plan and summary when they changed.
 async fn catch_up(
     service: &Arc<dyn BoardService>,
@@ -667,6 +758,10 @@ async fn catch_up(
             return Step::Ended;
         }
         let input = BoardReadInput {
+            tail: None,
+            seqs: Vec::new(),
+            channel: None,
+            compact: false,
             board_id: board_id.clone(),
             after_seq: Some(cursor.after_seq),
             epoch: Some(epoch.clone()),
@@ -684,6 +779,25 @@ async fn catch_up(
                 return Step::Retry;
             }
         };
+        // Read the revision after fetching the page so concurrent channel creation cannot
+        // put an event ahead of the channel it names.
+        if cursor.v2 {
+            let Ok(Some(snapshot)) = service.summary(&BoardCaller::Person, board_id).await else {
+                return Step::Retry;
+            };
+            if send_channels(
+                service.as_ref(),
+                tx,
+                board_id,
+                cursor,
+                snapshot.channels_revision,
+            )
+            .await
+            .is_err()
+            {
+                return Step::Retry;
+            }
+        }
         for event in page.events {
             send_event(service, tx, board_id, event).await;
         }
@@ -697,14 +811,29 @@ async fn catch_up(
         Ok(None) => return Step::Idle,
         Err(_) => return Step::Retry,
     };
+    if send_channels(
+        service.as_ref(),
+        tx,
+        board_id,
+        cursor,
+        after.channels_revision,
+    )
+    .await
+    .is_err()
+    {
+        return Step::Retry;
+    }
     let mut step = Step::Idle;
     if after.plan_revision > 0 && cursor.plan_revision != Some(after.plan_revision) {
         let input = BoardPlanReadInput {
             board_id: board_id.clone(),
         };
         match service.plan_read(&BoardCaller::Person, input).await {
-            Ok(read) => {
+            Ok(mut read) => {
                 cursor.plan_revision = Some(read.plan.revision);
+                if !cursor.v2 {
+                    strip_plan_v2(&mut read.plan);
+                }
                 update(tx, board_id, BoardUpdate::Plan { plan: read.plan });
             }
             Err(_) => step = Step::Retry,
@@ -721,6 +850,14 @@ async fn catch_up(
         cursor.summary = Some(after);
     }
     step
+}
+
+/// Strips v2-only fields from `BoardOutcome` (which carries `deny_unknown_fields` on v1 clients).
+pub(super) fn strip_plan_v2(plan: &mut goat2_contracts::BoardPlan) {
+    for outcome in &mut plan.outcomes {
+        outcome.channel = None;
+        outcome.members.clear();
+    }
 }
 
 /// Sends one event, and the membership it changed when it is a join or a leave.
@@ -760,224 +897,6 @@ async fn send_event(
     if let Some(membership) = membership {
         update(tx, board_id, BoardUpdate::Member { membership });
     }
-}
-
-/// Runs one action as the person.
-async fn act(
-    hub: &BoardHub,
-    host: &dyn WsHost,
-    action: BoardWsAction,
-) -> BoardServiceResult<BoardWsActionResult> {
-    let service = hub.runtime().service_dyn();
-    let person = BoardCaller::Person;
-    Ok(match action {
-        BoardWsAction::Post { input } => {
-            let _write = host
-                .begin_board_write(&input.board_id)
-                .await
-                .map_err(|reason| {
-                    BoardServiceError::new(
-                        BoardErrorCode::Busy,
-                        format!("This board's Hub takes no writes now ({reason}); retry"),
-                    )
-                })?;
-            BoardWsActionResult::Post {
-                result: Box::new(service.post(&person, input).await?),
-            }
-        }
-        BoardWsAction::Ack { input } => BoardWsActionResult::Ack {
-            result: Box::new(service.ack(&person, input).await?),
-        },
-        BoardWsAction::Join { input } => BoardWsActionResult::Join {
-            result: Box::new(service.join(&person, input).await?),
-        },
-        BoardWsAction::Leave { input } => {
-            let board_id = input.board_id.clone();
-            let result = service.leave(&person, input).await?;
-            hub.nudge(&board_id);
-            BoardWsActionResult::Leave {
-                result: Box::new(result),
-            }
-        }
-        BoardWsAction::PlanUpdate { input } => {
-            let board_id = input.board_id.clone();
-            let result = service.plan_update(&person, input).await?;
-            hub.nudge(&board_id);
-            BoardWsActionResult::PlanUpdate {
-                result: Box::new(result),
-            }
-        }
-        BoardWsAction::Read { input } => BoardWsActionResult::Read {
-            result: Box::new(service.read(&person, input).await?),
-        },
-        BoardWsAction::Members { input } => BoardWsActionResult::Members {
-            result: Box::new(service.members(&person, input).await?),
-        },
-        BoardWsAction::PlanRead { input } => BoardWsActionResult::PlanRead {
-            result: Box::new(service.plan_read(&person, input).await?),
-        },
-        BoardWsAction::Summary { board_id } => BoardWsActionResult::Summary {
-            summary: service.summary(&person, &board_id).await?.map(Box::new),
-            board_id,
-        },
-        BoardWsAction::ListForThread { thread_id } => BoardWsActionResult::ListForThread {
-            result: Box::new(list_for_thread(hub.runtime(), thread_id).await?),
-        },
-        BoardWsAction::JoinThread {
-            board_id,
-            thread_id,
-        } => {
-            let result = join_thread(hub.runtime(), host, &board_id, thread_id).await?;
-            hub.nudge(&board_id);
-            BoardWsActionResult::JoinThread {
-                result: Box::new(result),
-            }
-        }
-    })
-}
-
-/// The person enrols `thread_id` on the owner's board as an explicit member (it sees nothing posted
-/// before its join). Both threads must exist here and share a partition; the board is created when
-/// the owner has none yet.
-async fn join_thread(
-    runtime: &HostBoardRuntime,
-    host: &dyn WsHost,
-    board_id: &BoardId,
-    thread_id: ThreadId,
-) -> BoardServiceResult<BoardJoinResult> {
-    let Some(owner) = board_id.owner_thread_id() else {
-        return Err(BoardServiceError::new(
-            BoardErrorCode::InvalidInput,
-            "invalid board id",
-        ));
-    };
-    if owner == thread_id {
-        return Err(BoardServiceError::new(
-            BoardErrorCode::InvalidInput,
-            "the owner is already on its own board",
-        ));
-    }
-    let threads = host.store();
-    for (thread, role) in [(&owner, "owner"), (&thread_id, "thread")] {
-        if threads.card(thread).is_none() {
-            return Err(BoardServiceError::new(
-                BoardErrorCode::NotFound,
-                format!("no such {role} thread on this host"),
-            ));
-        }
-    }
-    let partition_of = |thread| {
-        host.board_partition(thread).ok_or_else(|| {
-            BoardServiceError::new(
-                BoardErrorCode::Forbidden,
-                "cannot determine board trust partition",
-            )
-        })
-    };
-    let partition = partition_of(&thread_id)?;
-    let owner_partition = partition_of(&owner)?;
-    if partition != owner_partition {
-        return Err(BoardServiceError::new(
-            BoardErrorCode::Forbidden,
-            "the thread and the board's owner are in different trust partitions",
-        ));
-    }
-    let service = runtime.service_dyn();
-    // An existing board may have been created before joins checked lineage. Verify
-    // the owner's stored partition too, even if both threads now agree.
-    let owner_caller = BoardCaller::thread(owner.clone(), owner_partition);
-    if service.summary(&owner_caller, board_id).await?.is_none() {
-        runtime
-            .create_board(
-                owner,
-                owner_partition,
-                BoardEffectiveWakePolicy::for_new_board(None),
-            )
-            .await?;
-    }
-    let caller = BoardCaller::thread(thread_id, partition);
-    service
-        .join(
-            &caller,
-            BoardJoinInput {
-                board_id: board_id.clone(),
-            },
-        )
-        .await
-}
-
-/// The boards `thread_id` owns or is an active member of: its own first, then by board id.
-async fn list_for_thread(
-    runtime: &HostBoardRuntime,
-    thread_id: ThreadId,
-) -> BoardServiceResult<BoardThreadBoards> {
-    let root = runtime.threads_root().to_path_buf();
-    let mut candidates = runtime
-        .with_store(move |_| {
-            let mut boards = Vec::new();
-            let entries = match std::fs::read_dir(&root) {
-                Ok(entries) => entries,
-                // No thread has a folder yet: no boards.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(boards),
-                Err(error) => return Err(error.into()),
-            };
-            {
-                for entry in entries {
-                    let entry = entry?;
-                    let name = entry.file_name();
-                    let Some(name) = name.to_str() else { continue };
-                    // A board folder is a real folder; a link is never followed.
-                    let is_dir = std::fs::symlink_metadata(entry.path().join("board"))
-                        .is_ok_and(|meta| meta.is_dir());
-                    if is_dir {
-                        boards.push(BoardId::for_owner(&ThreadId::new(name)));
-                    }
-                }
-            }
-            Ok(boards)
-        })
-        .await?;
-    let own = BoardId::for_owner(&thread_id);
-    candidates.sort_by_key(|board| (board != &own, board.clone()));
-    let service = runtime.service_dyn();
-    let mut boards = Vec::new();
-    let mut truncated = false;
-    for board_id in candidates {
-        let input = BoardMembersInput {
-            board_id: board_id.clone(),
-            include_inactive: false,
-        };
-        let members = match service.members(&BoardCaller::Person, input).await {
-            Ok(members) => members,
-            // A folder that holds no readable board (removed meanwhile, or not a board) is skipped;
-            // a storage failure is the caller's error, never a silently shorter list.
-            Err(error) if error.code() == BoardErrorCode::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let Some(membership) = members
-            .members
-            .into_iter()
-            .find(|member| member.thread_key == thread_id)
-        else {
-            continue;
-        };
-        let Ok(Some(summary)) = service.summary(&BoardCaller::Person, &board_id).await else {
-            continue;
-        };
-        if boards.len() == BOARD_WS_LIST_MAX {
-            truncated = true;
-            break;
-        }
-        boards.push(BoardThreadBoard {
-            summary,
-            membership,
-        });
-    }
-    Ok(BoardThreadBoards {
-        thread_id,
-        boards,
-        truncated,
-    })
 }
 
 #[cfg(test)]

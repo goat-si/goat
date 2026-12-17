@@ -453,6 +453,10 @@ codexHooks?: boolean,
  */
 boardWs?: boolean,
 /**
+ * This host accepts v2 board subscriptions with channel updates.
+ */
+boardWsV2?: boolean,
+/**
  * This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
  * `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
  * its board here, and relays that peer's `board_update` frames with the same `machine`.

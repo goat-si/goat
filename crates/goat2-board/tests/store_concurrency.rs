@@ -75,6 +75,8 @@ fn concurrent_plan_updates_have_one_winner() {
                         expected_revision: 0,
                         goal: None,
                         outcomes: vec![goat2_contracts::BoardOutcome {
+                            channel: None,
+                            members: vec![],
                             id: format!("o{i}"),
                             text: "x".into(),
                         }],

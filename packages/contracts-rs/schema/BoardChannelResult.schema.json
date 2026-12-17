@@ -1,0 +1,79 @@
+{
+  "$defs": {
+    "BoardChannel": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "subscribers": {
+          "items": {
+            "$ref": "#/$defs/BoardMemberId"
+          },
+          "type": "array"
+        },
+        "topic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "archived",
+        "subscribers",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "channel": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardChannel"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "channels": {
+      "items": {
+        "$ref": "#/$defs/BoardChannel"
+      },
+      "type": "array"
+    },
+    "channelsRevision": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "boardId",
+    "channelsRevision",
+    "channels"
+  ],
+  "title": "BoardChannelResult",
+  "type": "object"
+}

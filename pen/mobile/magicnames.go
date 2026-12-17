@@ -16,6 +16,7 @@ import (
 
 	"github.com/goat-si/goat/apps/pen/internal/magicdns"
 	"github.com/goat-si/goat/apps/pen/internal/pathrace"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 const (
@@ -191,7 +192,7 @@ func ForgetNodeRelayWinner(nodeID string) { pathrace.ForgetNodeRelayWinner(nodeI
 
 func isTailnetAddr(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return overlayV4.Contains(ip) || overlayV6.Contains(ip)
+	return phoneoracle.OverlayIP(ip)
 }
 
 // LocalTailnet reports whether an interface of this device holds a Tailscale address (100.64.0.0/10 or

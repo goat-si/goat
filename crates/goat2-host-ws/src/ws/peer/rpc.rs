@@ -24,6 +24,14 @@ pub(super) async fn upgrade_rpc(
     {
         return axum::http::StatusCode::FORBIDDEN.into_response();
     }
+    // The Noise key the Pen session proved for this caller (a member's delivery of this host's own service only):
+    // `opencodex_child_link` binds its forward to exactly that identity.
+    let proven_noise: Option<Arc<str>> = delivery
+        .as_ref()
+        .filter(|d| d.self_id == app.access.self_id() && d.stream == goat2_host_peer::pen::SERVICE)
+        .and_then(|d| d.caller())
+        .filter(|caller| caller.node_id == peer.node_id)
+        .map(|caller| Arc::from(caller.noise_pub.as_str()));
     let hub = if headers.contains_key(FLEET_HUB_HEADER) {
         let mut values = headers.get_all(FLEET_HUB_HEADER).iter();
         let Some(scope) = values
@@ -53,7 +61,7 @@ pub(super) async fn upgrade_rpc(
     };
     ws.max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| Box::pin(rpc_connection(socket, app, peer, hub)))
+        .on_upgrade(move |socket| Box::pin(rpc_connection(socket, app, peer, hub, proven_noise)))
 }
 
 /// Maximum time a `/mesh/rpc` socket write may block before closing the stalled peer stream.
@@ -78,6 +86,7 @@ pub(super) const KNOWN_PEER_RPC_OPS: &[&str] = &[
     "ui_patch_provider_instance",
     "ui_provider_flow",
     "opencodex_child_sync",
+    "opencodex_child_link",
     "fleet_update_report",
     "fleet_update_apply",
     "fleet_hub",
@@ -268,6 +277,12 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::ArtifactPutChunk { .. }
         // Holds this machine's admission until OpenCodex ends: never cut by a closing stream.
         | PeerRpcBody::OpencodexChildSync { .. }
+        // An attach or detach starts or stops processes on this machine: once admitted it finishes (and cleans up after
+        // itself) even if the asking machine's stream closes, so no forward is left half started.
+        | PeerRpcBody::OpencodexChildLink {
+            request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Attach { .. }
+                | goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Detach { .. },
+        }
         // A drain transition persists once started (#4438): a closing stream never leaves it half done.
         | PeerRpcBody::MachineDrain { .. }
         // A decommission finalize or a forget persists once started (#4437): a closing stream never leaves it half done.
@@ -302,6 +317,10 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.
         | PeerRpcBody::FleetUpdateReport { .. }
+        // Reads what this machine supervises for its OpenCodex Home.
+        | PeerRpcBody::OpencodexChildLink {
+            request: goat2_contracts::opencodex_child_link::OpenCodexChildLinkRequest::Status {},
+        }
         | PeerRpcBody::UiAttachmentOffer { .. }
         | PeerRpcBody::AgentAttachmentPrepare { .. }
         | PeerRpcBody::AgentAttachmentOffer { .. }
@@ -349,6 +368,7 @@ pub(super) async fn rpc_connection(
     app: PeerApp,
     peer: Arc<Peer>,
     hub: Option<FleetHubGrant>,
+    proven_noise: Option<Arc<str>>,
 ) {
     use crate::mcp::remote_dispatch::{PeerRpcRequest, PeerRpcResponse};
     let (mut sink, mut stream) = socket.split();
@@ -501,9 +521,12 @@ pub(super) async fn rpc_connection(
                             // The same for a decommission or forget request (#4437).
                             if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }
                                 | crate::mcp::remote_dispatch::PeerRpcBody::MachineDecommission { .. }
-                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineForget { .. }) {
+                                | crate::mcp::remote_dispatch::PeerRpcBody::MachineForget { .. }
+                                | crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { .. }) {
                                 let message = if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::MachineDrain { .. }) {
                                     "Only a full peer may change this machine's drain state"
+                                } else if matches!(req.body, crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { .. }) {
+                                    "Only a full peer may link this machine to its OpenCodex Home"
                                 } else {
                                     "Only a full peer may decommission this machine or change its fleet"
                                 };
@@ -558,6 +581,7 @@ pub(super) async fn rpc_connection(
                         let peer = peer.clone();
                         let access = app.access.clone();
                         let hub = hub.clone();
+                        let proven_noise = proven_noise.clone();
                         let tx = out_tx.clone();
                         let handle = tokio::spawn(async move {
                             let _permit = permit;
@@ -568,6 +592,10 @@ pub(super) async fn rpc_connection(
                                     let Some(grant) = hub.as_ref() else { return; };
                                     let req = PeerRpcRequest { body, ..req };
                                     Box::pin(grant.dispatch(host.as_ref(), &peer, req)).await
+                                }
+                                // Served with the caller key this Pen session proved (the forward is bound to it).
+                                crate::mcp::remote_dispatch::PeerRpcBody::OpencodexChildLink { request } => {
+                                    Box::pin(goat2_host_ports::opencodex_child_link::serve_rpc(host.clone(), &peer, proven_noise.as_deref(), &access, req.req_id, request)).await
                                 }
                                 crate::mcp::remote_dispatch::PeerRpcBody::RemoteApp { command } => {
                                     let outcome = crate::ws::remote_app::serve(host.as_ref(), &peer, command).await;

@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { FakeBoards } from "./fake-host/boards.ts";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost, FAKE_BOARD_OWNER_THREAD_ID } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
@@ -63,4 +64,23 @@ it("serves the fixture board, cursors, subscriptions and actions", async () => {
   expect(frames).toContainEqual(expect.objectContaining({ type: "board_update", machine, boardId,
     update: expect.objectContaining({ type: "event", event: expect.objectContaining({ seq: 15 }) }) }));
   host.close();
+});
+
+it("exercises typed v2 routing, compact reads, archives and negotiated updates", () => {
+  const fake = new FakeBoards(() => "2026-12-17T12:00:00Z");
+  fake.subscribe(boardId);
+  expect(fake.action({ action: "channel", input: { boardId, op: "create", channel: "test" } })).toMatchObject({ updates: [{ type: "summary" }] });
+  fake.subscribe(boardId, undefined, undefined, true);
+  expect(fake.action({ action: "channel", input: { boardId, op: "subscribe", channel: "#test", memberId: "@release-bot" } }))
+    .toMatchObject({ updates: [{ type: "channels" }, { type: "summary" }] });
+  const input = { boardId, kind: "instruction" as const, text: "가".repeat(3000), clientRequestId: "p", to: ["@owner", "@release-bot", "#test"], outcomeId: "out_2" };
+  expect(fake.action({ action: "post", input })).toMatchObject({ value: { result: { event: { seq: 15, channel: "test", outcomeId: "out_2", to: ["mem_1", "mem_2"] } } } });
+  const compact = fake.action({ action: "read", input: { boardId, channel: "test", tail: 1, compact: true } });
+  expect(compact).toMatchObject({ value: { result: { events: [{ seq: 15 }] } } });
+  expect(new TextEncoder().encode(JSON.stringify(compact)).length).toBeLessThanOrEqual(6144);
+  expect(fake.action({ action: "read", input: { boardId, seqs: [15, 1, 90, 90] } })).toMatchObject({
+    value: { result: { events: [{ seq: 1 }, { seq: 15, text: input.text }], unavailableSeqs: [90] } },
+  });
+  expect(fake.action({ action: "channel", input: { boardId, op: "archive", channel: "test" } })).toMatchObject({ value: { result: { channel: { archived: true } } } });
+  expect(fake.action({ action: "post", input: { ...input, clientRequestId: "after" } })).toMatchObject({ error: { reason: "invalid_input" } });
 });

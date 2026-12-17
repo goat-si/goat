@@ -54,12 +54,24 @@
     "broadcast": {
       "type": "boolean"
     },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "clientRequestId": {
       "description": "Retry key, unique per caller for 24 hours.",
       "type": "string"
     },
     "kind": {
       "$ref": "#/$defs/BoardEventKind"
+    },
+    "outcomeId": {
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "replyTo": {
       "anyOf": [

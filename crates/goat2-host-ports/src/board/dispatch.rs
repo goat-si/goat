@@ -15,6 +15,7 @@ pub enum BoardTool {
     Post,
     Wait,
     Ack,
+    Channel,
     Members,
     Join,
     Leave,
@@ -23,11 +24,12 @@ pub enum BoardTool {
 }
 
 impl BoardTool {
-    pub const ALL: [BoardTool; 9] = [
+    pub const ALL: [BoardTool; 10] = [
         Self::Read,
         Self::Post,
         Self::Wait,
         Self::Ack,
+        Self::Channel,
         Self::Members,
         Self::Join,
         Self::Leave,
@@ -42,6 +44,7 @@ impl BoardTool {
             Self::Post => "board.post",
             Self::Wait => "board.wait",
             Self::Ack => "board.ack",
+            Self::Channel => "board.channel",
             Self::Members => "board.members",
             Self::Join => "board.join",
             Self::Leave => "board.leave",
@@ -58,7 +61,7 @@ impl BoardTool {
     pub fn writes(self) -> bool {
         matches!(
             self,
-            Self::Post | Self::Ack | Self::Join | Self::Leave | Self::PlanUpdate
+            Self::Channel | Self::Post | Self::Ack | Self::Join | Self::Leave | Self::PlanUpdate
         )
     }
 }
@@ -77,6 +80,20 @@ fn encode<T: Serialize>(value: T) -> BoardServiceResult<Value> {
         .map_err(|error| BoardServiceError::new(BoardErrorCode::Io, error.to_string()))
 }
 
+pub async fn live_members(
+    host: &dyn crate::api::WsHost,
+    service: &dyn BoardService,
+    caller: &BoardCaller,
+    args: Value,
+    external: bool,
+) -> BoardServiceResult<Value> {
+    let mut members = service
+        .members(caller, parse(BoardTool::Members, args)?)
+        .await?;
+    super::enrich_members(host, &mut members, external);
+    encode(members)
+}
+
 /// Parse `args` as the tool's input, call the service and return the result as JSON.
 pub async fn dispatch_tool(
     service: &dyn BoardService,
@@ -89,6 +106,7 @@ pub async fn dispatch_tool(
         BoardTool::Post => encode(service.post(caller, parse(tool, args)?).await?),
         BoardTool::Wait => encode(service.wait(caller, parse(tool, args)?).await?),
         BoardTool::Ack => encode(service.ack(caller, parse(tool, args)?).await?),
+        BoardTool::Channel => encode(service.channel(caller, parse(tool, args)?).await?),
         BoardTool::Members => encode(service.members(caller, parse(tool, args)?).await?),
         BoardTool::Join => encode(service.join(caller, parse(tool, args)?).await?),
         BoardTool::Leave => encode(service.leave(caller, parse(tool, args)?).await?),

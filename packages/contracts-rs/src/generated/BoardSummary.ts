@@ -10,4 +10,4 @@ export type BoardSummary = { boardId: BoardId, ownerThreadId: ThreadId, epoch: B
 /**
  * History is damaged or from a newer build; the board can be read but not written.
  */
-readOnly: boolean, };
+readOnly: boolean, channelsRevision?: number, };

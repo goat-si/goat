@@ -38,6 +38,7 @@ describe("board wire methods", () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const host = makeHostDouble({ onSend(frame, { push }) {
         if (frame.type === "subscribe_board") {
+          push({ type: "board_update", boardId: frame.boardId, update: { type: "channels", boardId: frame.boardId, revision: 2, channels: [] } });
           push({ type: "board_update", boardId: "other", update: { type: "resync", boardId: "other", error: { code: "gap", message: "other" } } });
           push({ type: "board_update", boardId: frame.boardId, update: { type: "resync", boardId: frame.boardId, error: { code: "gap", message: "refresh" } } });
           push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardSubscription: { boardId: frame.boardId, afterSeq: 0 } } });
@@ -45,11 +46,13 @@ describe("board wire methods", () => {
         if (frame.type === "unsubscribe_board") push({ type: "command_result", reqId: frame.reqId, ok: true });
       } });
       const wire = yield* makeGoat2Wire(host.socket);
-      const events = yield* registerGoat2BoardMethods()["goat2.subscribeBoard"](wire, { boardId: "brd_t" }).pipe(Stream.runCollect);
+      const events = yield* registerGoat2BoardMethods()["goat2.subscribeBoard"](wire, { boardId: "brd_t", v2: true }).pipe(Stream.runCollect);
       return { events: Array.from(events), sent: host.sent };
     })));
-    expect(result.events.map(event => event.type)).toEqual(["subscribed", "update"]);
-    expect(result.events[1]).toMatchObject({ update: { boardId: "brd_t", type: "resync" } });
+    expect(result.events.map(event => event.type)).toEqual(["subscribed", "update", "update"]);
+    expect(result.sent.find(frame => frame.type === "subscribe_board")).toMatchObject({ v2: true });
+    expect(result.events[1]).toMatchObject({ update: { boardId: "brd_t", type: "channels", revision: 2 } });
+    expect(result.events[2]).toMatchObject({ update: { boardId: "brd_t", type: "resync" } });
     const frames = result.sent.filter(frame => frame.type === "subscribe_board" || frame.type === "unsubscribe_board");
     expect(frames.map(frame => frame.type)).toEqual(["subscribe_board", "unsubscribe_board"]);
     expect(frames.every(frame => !("clientRequestId" in frame))).toBe(true);

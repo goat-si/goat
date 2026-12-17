@@ -7,7 +7,7 @@ import { BoardOverview } from "./BoardOverview.tsx";
 import type { BoardHostClient } from "../features/board/boardClient.ts";
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const boardId = "brd_owner", epoch = "ep";
-const member = { memberId: "m", threadKey: "child", origin: "explicit_join", membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal" };
+const member = { memberId: "m", threadKey: "child", origin: "explicit_join" as const, membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal" as const };
 function fake(empty = false) {
   let update: (u: BoardUpdate) => void = () => {};
   const summary = { boardId, ownerThreadId: "owner", epoch, highWater: 3, retainedFromSeq: 1, activeMemberCount: 1, planRevision: 1, tombstoned: false, readOnly: false };
@@ -131,6 +131,29 @@ it("can reload the competing plan after a resync read fails without losing the d
   expect(host.querySelector("[data-board-plan-conflict]")?.textContent).toContain("Ship the goal");
   expect(store.getSnapshot().plan.draft?.goal.title).toBe("Keep this draft");
   expect(host.querySelector<HTMLButtonElement>("[data-board-plan-save]")?.disabled).toBe(true);
+});
+
+it("filters the timeline and restores All before an outcome jumps across channels", async () => {
+  const { host, push, makeEvent } = await renderBoard();
+  act(() => {
+    push({ type: "channels", boardId, revision: 1, channels: [{ name: "bugs", subscribers: ["m"], archived: false, createdAt: "2026-01-01" }] });
+    push({ type: "member", membership: { ...member, alias: "qa", hostName: "linux", muted: true, channels: ["bugs"] } });
+    push({ type: "plan", plan: { boardId, revision: 2, outcomes: [{ id: "o", text: "Fix", channel: "bugs", members: ["@qa"] }] } });
+    push({ type: "event", event: { ...makeEvent(3), channel: "bugs", to: ["m"] } as Extract<BoardUpdate, { type: "event" }>["event"] });
+  });
+  const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+  expect(host.querySelector("[data-board-members]")?.textContent).toContain("@qa");
+  expect(host.querySelector('[data-board-status-label="muted"]')).not.toBeNull();
+  expect(host.querySelector('[data-board-outcome-status="working"]')?.textContent).toContain("@linux");
+  click('[data-board-channel="main"]');
+  expect(host.querySelector('[data-board-seq="3"]')).toBeNull();
+  click('[data-board-outcome] [data-board-seq-link="3"]');
+  expect(host.querySelector('[data-board-channel="all"]')?.getAttribute("aria-selected")).toBe("true");
+  const target = host.querySelector<HTMLElement>('[data-board-seq="3"][data-highlighted]')!;
+  expect(target.textContent).toContain("→ @qa");
+  target.scrollIntoView = vi.fn();
+  await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+  expect(target.scrollIntoView).toHaveBeenCalledWith({ block: "center" });
 });
 
 it.each([

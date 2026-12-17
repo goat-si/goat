@@ -1598,7 +1598,7 @@ expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clie
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */
-epoch?: BoardEpoch,
+epoch?: BoardEpoch, v2?: boolean,
 /**
  * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
  * this host forwards the watch there. Omitted for this host's own boards.

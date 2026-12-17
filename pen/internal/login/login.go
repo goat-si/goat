@@ -25,6 +25,19 @@ const DefaultURL = "https://auth.trygoat.ai"
 // so this is a missing setting, never a missing service (goat-si/goat#5537).
 const NoServiceYet = "No login service URL is set; pass --login-url <https://...>"
 
+// FleetResetHelpURL is where a person reaches GOAT support privately (the "Operator and contact" section of the
+// privacy policy, which takes support and account requests). The login service keeps one fleet (mesh) per account and
+// offers no way to reset that registration yourself (it has no reset page, and its device page only takes a user
+// code; issue #6233), so a person who wants to bind another fleet asks support.
+const FleetResetHelpURL = "https://trygoat.ai/privacy-policy/#operator"
+
+// FleetResetHelp is the way on when the account's fleet registration (meshID) is in the way: ask support, from the
+// account's own address, for that registration to be reset rather than for the account to be deleted.
+func FleetResetHelp(meshID string) string {
+	return fmt.Sprintf("email GOAT support from the account's address (contact: %s) and ask for the account's fleet registration (mesh %s) to be reset rather than the account deleted",
+		FleetResetHelpURL, meshID)
+}
+
 const (
 	// Supported identity providers.
 	ProviderGoogle = "google"

@@ -1,13 +1,18 @@
 {
   "board.activity": "Activité",
   "board.addOutcome": "Ajouter un résultat",
+  "board.all": "Tous",
+  "board.archivedChannel": "#{channel} est archivé et en lecture seule.",
   "board.attention": "Votre attention est requise",
   "board.calm": "Rien ne nécessite votre attention.",
   "board.cancel": "Annuler",
+  "board.channels": "Canaux",
   "board.close": "Fermer le tableau",
   "board.conflict": "Le plan a changé. Vérifiez-le avant d’enregistrer.",
   "board.currentPlan": "Plan actuel",
+  "board.done": "Terminé",
   "board.editPlan": "Modifier le plan",
+  "board.emptyChannel": "Aucune activité dans #{channel}. Sélectionnez Tous pour voir les autres canaux.",
   "board.emptyPlan": "Aucun plan pour le moment. Ajoutez un objectif et les résultats attendus.",
   "board.external": "Contenu externe",
   "board.forceStop": "Forcer l’arrêt",
@@ -40,6 +45,7 @@
   "board.loadFailed": "Impossible de charger ce tableau.",
   "board.loading": "Chargement du tableau…",
   "board.members": "{count} membres",
+  "board.muted": "En sourdine",
   "board.new": "Nouveautés",
   "board.noBoard": "Ce fil n’a pas encore de tableau.",
   "board.noHandoff": "Aucune passation sur ce tableau pour le moment.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "Impossible d’arrêter ce travail.",
   "board.system": "GOAT",
   "board.title": "Tableau",
-  "board.unavailable": "Cette mise à jour est indisponible."
+  "board.unavailable": "Cette mise à jour est indisponible.",
+  "board.waiting": "En attente",
+  "board.working": "En cours"
 }

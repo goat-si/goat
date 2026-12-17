@@ -288,6 +288,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "board.post"
                 | "board.wait"
                 | "board.ack"
+                | "board.channel"
                 | "board.members"
                 | "board.join"
                 | "board.leave"

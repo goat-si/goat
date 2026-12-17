@@ -98,6 +98,7 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "board.post" => Some(check_decode::<goat2_contracts::BoardPostInput>(args)),
         "board.wait" => Some(check_decode::<goat2_contracts::BoardWaitInput>(args)),
         "board.ack" => Some(check_decode::<goat2_contracts::BoardAckInput>(args)),
+        "board.channel" => Some(check_decode::<goat2_contracts::BoardChannelInput>(args)),
         "board.members" => Some(check_decode::<goat2_contracts::BoardMembersInput>(args)),
         "board.join" => Some(check_decode::<goat2_contracts::BoardJoinInput>(args)),
         "board.leave" => Some(check_decode::<goat2_contracts::BoardLeaveInput>(args)),
@@ -205,6 +206,7 @@ pub async fn dispatch(
         | "board.post"
         | "board.wait"
         | "board.ack"
+        | "board.channel"
         | "board.members"
         | "board.join"
         | "board.leave"

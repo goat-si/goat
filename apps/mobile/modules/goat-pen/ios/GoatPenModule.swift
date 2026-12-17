@@ -1,6 +1,7 @@
 import CryptoKit
 import ExpoModulesCore
 import Foundation
+import GoatNativeControls
 import GoatPen
 import LocalAuthentication
 import Security
@@ -214,7 +215,7 @@ public class GoatPenModule: Module {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved")
     OnCreate {
-      GoatPenDirectHints.useCacheFile()
+      GoatPenDirectHints.install()
       // A new direct address for a node: JS runs that machine's upgrade probe (debounced in PenLANDiscovery).
       self.lanDiscovery.onCandidate = { [weak self] nodeId in
         self?.emitAccountRoomEvent("onLanCandidateResolved", payload: ["nodeId": nodeId])
@@ -277,8 +278,9 @@ public class GoatPenModule: Module {
     AsyncFunction("clearDirectAddrs") { () in
       PenbridgeClearDirectAddrs()
     }.runOnQueue(self.ioQueue)
-    AsyncFunction("forgetDirectAddrsStoredBefore") { (nodeId: String, atMs: Double) in
-      GoatPenDirectHints.forgetStoredBefore(nodeId: nodeId, atMs: Int64(atMs))
+    AsyncFunction("forgetDirectAddrsStoredBefore") { (nodeId: String, atMs: Double) throws in
+      guard atMs.isFinite, atMs >= 0, atMs < Double(Int64.max) else { throw failed("invalid direct hint cutoff") }
+      PenbridgeForgetDirectAddrsStoredBefore(nodeId, Int64(atMs))
     }.runOnQueue(self.ioQueue)
     AsyncFunction("newIdentity") { () throws -> [String: String] in
       var error: NSError?

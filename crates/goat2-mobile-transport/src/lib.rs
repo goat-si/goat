@@ -12,6 +12,9 @@
 //!   stream scheduler that always sends S0 (control) first and never holds it back.
 //! - [fallback]: QUIC first with a deadline, then the existing WebSocket path, with an outbox that
 //!   replays unacknowledged messages once and a receiver that drops the duplicates.
+//! - [svc]: phone-side service cores ported from the Go mobile library: sleep ingress v2 (sealed
+//!   P-256 envelopes, nodeId-checked sender pins, relay leases and ACK tickets) and the offline trust
+//!   outbox v3 (envelopes, first-reply-wins queue, sealed snapshot), byte-compatible with Go.
 //! - Optional `quic` feature: QUIC endpoints with TLS 1.3 only, a pinned host certificate, 0-RTT limited to idempotent
 //!   frames, priority streams and `Endpoint::rebind` migration.
 
@@ -22,6 +25,7 @@ pub mod frame;
 pub mod pen;
 #[cfg(feature = "quic")]
 pub mod quic;
+pub mod svc;
 
 pub use capability::{Capabilities, GrantError, OfferError};
 pub use frame::{DecodeLimits, Frame, FrameError, FrameKind, StreamId};

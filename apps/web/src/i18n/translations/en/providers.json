@@ -235,6 +235,7 @@
   "providers.driver.cursor.blurb": "Cursor's agent. Uses your Cursor account.",
   "providers.driver.fx.blurb": "Runs in your terminal setup.",
   "providers.driver.grok.blurb": "xAI’s coding agent. Uses your Grok sign-in.",
+  "providers.driver.mhc.blurb": "Runs mhc, a native coding agent that shares OmO’s settings.",
   "providers.driver.muse.blurb": "Meta’s coding agent. Beta.",
   "providers.driver.omo.blurb": "Runs on Pi with a team of helper agents.",
   "providers.driver.opencode.blurb": "Open source agent that runs models from many providers.",

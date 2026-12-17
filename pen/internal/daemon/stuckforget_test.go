@@ -12,7 +12,7 @@ import (
 
 // A forget the login service refuses with 403 (this node is not registered under the account) never
 // succeeds by retrying, and the revoked machine stays offered to new machines. goat2-pen ls shows it so the
-// person can sign in here or reset the account's machine list.
+// person can sign in here (the login service has no page to reset the account's machines, issue #6233).
 func TestAForgetTheServiceRefuses403IsShownInLs(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

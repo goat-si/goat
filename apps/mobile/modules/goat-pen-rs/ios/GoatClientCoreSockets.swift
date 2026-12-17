@@ -1,10 +1,10 @@
 import Foundation
-#if canImport(GoatPenNative)
-import GoatPenNative
+#if canImport(GoatNativeControls)
+import GoatNativeControls
 #endif
 
 /// One Rust client core per open Pen socket (PRD Part 12 P12-9), fed by the socket's reader thread through
-/// `NativeFrameIngress` (modules/goat-pen). Sockets never share an engine, a heartbeat or a route: every heartbeat
+/// `NativeFrameIngress` (modules/goat-native-controls). Sockets never share an engine, a heartbeat or a route: every heartbeat
 /// carries the socket id it counts, so a streaming socket never keeps another socket's silence watchdog alive.
 ///
 /// An unattached socket delivers every frame to JavaScript.

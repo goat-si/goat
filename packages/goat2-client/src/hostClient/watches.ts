@@ -174,7 +174,7 @@ export abstract class HostClientWatches extends HostClientFeeds {
    * (`value.boardSubscription`, no summary when the owner has no board yet), then `onUpdate` hears each
    * `board_update` committed after its `afterSeq`. Pass the last `seq` and epoch shown to resume after a reconnect;
    * a `resync` update ends the watch. One watch per board on this client: a new one replaces the old. */
-  subscribeBoard(boardId: BoardId, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq: number; readonly epoch: BoardEpoch }, machine?: MachineRef): { readonly answer: Promise<CommandResult>; readonly close: () => void } {
+  subscribeBoard(boardId: BoardId, onUpdate: (update: BoardUpdate) => void, cursor?: { readonly afterSeq?: number; readonly epoch?: BoardEpoch; readonly v2?: boolean }, machine?: MachineRef): { readonly answer: Promise<CommandResult>; readonly close: () => void } {
     // An older host may ignore machine and operate on its own board with the same id.
     if (machine && !this.hostFlags.remoteBoard) return { answer: this.boardUnavailable(), close: () => {} };
     const key = threadKey(boardId, machine);

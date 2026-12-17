@@ -1,13 +1,18 @@
 {
   "board.activity": "アクティビティ",
   "board.addOutcome": "成果目標を追加",
+  "board.all": "すべて",
+  "board.archivedChannel": "#{channel} はアーカイブ済みで、読み取り専用です。",
   "board.attention": "確認が必要です",
   "board.calm": "今は確認することはありません。",
   "board.cancel": "キャンセル",
+  "board.channels": "チャンネル",
   "board.close": "ボードを閉じる",
   "board.conflict": "プランが変更されました。保存する前に確認してください。",
   "board.currentPlan": "現在のプラン",
+  "board.done": "完了",
   "board.editPlan": "プランを編集",
+  "board.emptyChannel": "#{channel} に更新はありません。「すべて」で他のチャンネルを確認できます。",
   "board.emptyPlan": "プランはまだありません。目標と期待する成果を追加してください。",
   "board.external": "外部コンテンツ",
   "board.forceStop": "強制停止",
@@ -40,6 +45,7 @@
   "board.loadFailed": "このボードを読み込めませんでした。",
   "board.loading": "ボードを読み込み中…",
   "board.members": "メンバー {count}人",
+  "board.muted": "ミュート中",
   "board.new": "新着",
   "board.noBoard": "このスレッドにはまだボードがありません。",
   "board.noHandoff": "このボードにはまだ引き継ぎがありません。",
@@ -79,5 +85,7 @@
   "board.stopFailed": "作業を停止できませんでした。",
   "board.system": "GOAT",
   "board.title": "ボード",
-  "board.unavailable": "この更新は表示できません。"
+  "board.unavailable": "この更新は表示できません。",
+  "board.waiting": "待機中",
+  "board.working": "作業中"
 }

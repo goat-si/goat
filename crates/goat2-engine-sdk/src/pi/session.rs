@@ -1,5 +1,8 @@
 //! Pi RPC process and session lifecycle, ported from v1 rpc.ts and adapter.ts.
-use super::{events::Translator, extension, resolve_launch_args};
+use super::{
+    events::{MHC_ALLOW_ONCE, MHC_DENY, Translator},
+    extension, resolve_launch_args,
+};
 use crate::{
     attachments::AttachmentResolver,
     jsonl::{CallError, Connection, Dialect, Inbound, RemoteError},
@@ -66,12 +69,20 @@ impl Drop for CustomAnswers {
 }
 /// Screen tool and generic `goat_call` confirmations must never be cached across calls on
 /// `AcceptForSession` (matching Claude's `suppress_always_allow`): a scrubbed screen prompt or
-/// `goat_call` key cannot distinguish different future cells.
-fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
+/// `goat_call` key cannot distinguish different future cells. mhc permission prompts carry the
+/// tool and its details in the title; one whose only pattern is `*` names no operation, so
+/// approving it for the session would approve every later call of that tool.
+pub(super) fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
     matches!(
         title,
         "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
-    ) || message.contains("goat_screen_run")
+    ) || title.starts_with("Permission required: mcp_goat_goat_screen_run")
+        || title.starts_with("Permission required: mcp_goat_goat_call")
+        || (title.starts_with("Permission required: ")
+            && title
+                .rsplit_once("\n\nPatterns:\n")
+                .is_some_and(|(_, patterns)| patterns.lines().eq(["  - *"])))
+        || message.contains("goat_screen_run")
         || message.contains("screen.run")
         || message.contains("Tool: goat.goat_call")
 }
@@ -80,28 +91,32 @@ fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
 pub enum PiProfile {
     Pi,
     Omo,
+    Mhc,
 }
 impl PiProfile {
     fn driver(self) -> EngineDriver {
         match self {
             Self::Pi => EngineDriver::Pi,
             Self::Omo => EngineDriver::Omo,
+            Self::Mhc => EngineDriver::Mhc,
         }
     }
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Pi => "Pi",
             Self::Omo => "OmO",
+            Self::Mhc => "mhc",
         }
     }
     pub(super) fn binary(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Omo => "omo",
+            Self::Mhc => "mhc",
         }
     }
 }
-/// A factory for Pi or its OmO profile.
+/// A factory for Pi or its OmO and mhc profiles.
 pub struct PiFactory {
     profile: PiProfile,
     binary: PathBuf,
@@ -114,6 +129,7 @@ impl PiFactory {
         match driver {
             EngineDriver::Pi => Some(Self::new(PiProfile::Pi)),
             EngineDriver::Omo => Some(Self::new(PiProfile::Omo)),
+            EngineDriver::Mhc => Some(Self::new(PiProfile::Mhc)),
             _ => None,
         }
     }
@@ -280,6 +296,8 @@ enum PendingPrompt {
 struct UiRequest {
     runless: bool,
     method: String,
+    /// An mhc permission prompt: a `select` answered as an approval.
+    permission: bool,
     approval_key: (String, String),
     token: String,
     deadline: Option<tokio::time::Instant>,

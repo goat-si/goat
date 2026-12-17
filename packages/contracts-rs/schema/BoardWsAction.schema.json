@@ -25,6 +25,53 @@
       "description": "A pre-admitted attachment handle (`att_<id>`). Never a filesystem path.",
       "type": "string"
     },
+    "BoardChannelInput": {
+      "additionalProperties": false,
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "includeArchived": {
+          "type": "boolean"
+        },
+        "memberId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/BoardChannelOp"
+        },
+        "topic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "boardId",
+        "op"
+      ],
+      "type": "object"
+    },
+    "BoardChannelOp": {
+      "enum": [
+        "create",
+        "subscribe",
+        "unsubscribe",
+        "list",
+        "archive"
+      ],
+      "type": "string"
+    },
     "BoardDeliveryState": {
       "description": "Where a delivery stands. Each step is a separate state: `read` is not `resolved`.",
       "oneOf": [
@@ -110,8 +157,20 @@
       "additionalProperties": false,
       "description": "`board.join`: the calling thread joins; it sees only what is posted from now on.",
       "properties": {
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "boardId": {
           "$ref": "#/$defs/BoardId"
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -157,8 +216,20 @@
       "additionalProperties": false,
       "description": "One declared outcome. Outcomes carry no status: progress lives in events and receipts.",
       "properties": {
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "text": {
           "type": "string"
@@ -236,12 +307,24 @@
         "broadcast": {
           "type": "boolean"
         },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "description": "Retry key, unique per caller for 24 hours.",
           "type": "string"
         },
         "kind": {
           "$ref": "#/$defs/BoardEventKind"
+        },
+        "outcomeId": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "replyTo": {
           "anyOf": [
@@ -287,6 +370,15 @@
         "boardId": {
           "$ref": "#/$defs/BoardId"
         },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compact": {
+          "type": "boolean"
+        },
         "epoch": {
           "anyOf": [
             {
@@ -314,6 +406,24 @@
             "string",
             "null"
           ]
+        },
+        "seqs": {
+          "items": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "tail": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -329,6 +439,23 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,\n`join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the\nperson's explicit hand-off of one thread onto a board.",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "const": "channel",
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/BoardChannelInput"
+        }
+      },
+      "required": [
+        "action",
+        "input"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "properties": {
@@ -509,6 +636,12 @@
         "action": {
           "const": "join_thread",
           "type": "string"
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "boardId": {
           "$ref": "#/$defs/BoardId"

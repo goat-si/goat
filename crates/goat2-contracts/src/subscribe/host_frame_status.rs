@@ -488,6 +488,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_ws: bool,
+                /// This host accepts v2 board subscriptions with channel updates.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                board_ws_v2: bool,
                 /// This host also routes the board frames (`subscribe_board`, `unsubscribe_board`,
                 /// `board_action`) with `machine` to the named Pen peer, so a thread on another machine shows
                 /// its board here, and relays that peer's `board_update` frames with the same `machine`.

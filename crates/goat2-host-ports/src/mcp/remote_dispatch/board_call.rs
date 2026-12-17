@@ -20,6 +20,7 @@ use crate::board::{BoardCaller, BoardError, BoardService, BoardTool, dispatch_to
 /// and is refused, retryable, while the admission is closed (a Hub move's cutover, or a machine that
 /// handed its bots on). Reads never wait for it.
 pub async fn serve_board_call<G>(
+    host: &dyn crate::api::WsHost,
     service: &dyn BoardService,
     caller: ThreadId,
     call: BoardPeerCall,
@@ -54,7 +55,18 @@ pub async fn serve_board_call<G>(
         enrol.await;
     }
     let caller = BoardCaller::thread(caller, partition);
-    let mut result = dispatch_tool(service, &caller, tool, args).await;
+    let mut result = if tool == BoardTool::Members {
+        crate::board::live_members(
+            host,
+            service,
+            &caller,
+            args,
+            partition == goat2_contracts::BoardTrustPartition::External,
+        )
+        .await
+    } else {
+        dispatch_tool(service, &caller, tool, args).await
+    };
     // As in local MCP, a replay error carries no sequence to check against the join.
     // Only an uninterrupted full-history membership may see the original event id.
     if let (Some(board_id), Err(error)) = (post_board, &mut result)

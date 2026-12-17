@@ -383,3 +383,218 @@ async fn concurrent_actions_share_one_dial_and_the_local_action_budget() {
     assert_eq!(dialer.opens.load(Ordering::SeqCst), 1);
     mesh.close().await;
 }
+
+/// Proxy that strips `board/2` from `mesh_hello` and enforces strict v1 decoding by dropping the
+/// socket with `bad_frame` if any Board v2 wire field ever reaches the remote peer.
+struct V1OnlyBoardDialer {
+    dialer: Arc<LoopbackDialer>,
+}
+
+fn contains_v2_wire_field(frame: &Value) -> bool {
+    if frame.get("v2").is_some() {
+        return true;
+    }
+    let Some(action) = frame.get("action") else {
+        return false;
+    };
+    if action.get("action").and_then(Value::as_str) == Some("channel")
+        || action.get("alias").is_some()
+    {
+        return true;
+    }
+    let Some(input) = action.get("input") else {
+        return false;
+    };
+    for key in [
+        "seqs",
+        "tail",
+        "channel",
+        "compact",
+        "outcomeId",
+        "alias",
+        "channels",
+    ] {
+        if input.get(key).is_some() {
+            return true;
+        }
+    }
+    input
+        .get("outcomes")
+        .and_then(Value::as_array)
+        .is_some_and(|outcomes| {
+            outcomes
+                .iter()
+                .any(|o| o.get("channel").is_some() || o.get("members").is_some())
+        })
+}
+
+#[async_trait::async_trait]
+impl PeerDialer for V1OnlyBoardDialer {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        let mut peer = self.dialer.open_rpc_stream(host).await?;
+        let (client, server) = tokio::io::duplex(65536);
+        let upstream = peer.stream;
+        tokio::spawn(async move {
+            let Ok(mut down) = tokio_tungstenite::accept_async(server).await else {
+                return;
+            };
+            let Ok((mut up, _)) = tokio_tungstenite::client_async(
+                format!("ws://goat2{PEER_PANEL_STREAM_PATH}"),
+                upstream,
+            )
+            .await
+            else {
+                return;
+            };
+            let mut stripped_hello = false;
+            loop {
+                tokio::select! {
+                    msg = up.next() => {
+                        let Some(Ok(mut msg)) = msg else { break };
+                        if !stripped_hello && let Message::Text(ref raw) = msg {
+                            stripped_hello = true;
+                            if let Ok(mut hello) = serde_json::from_str::<Value>(raw) {
+                                if let Some(caps) = hello["hello"]["capabilities"].as_array_mut() {
+                                    caps.retain(|c| c.as_str() != Some(goat2_host_peer::peer::MESH_CAP_BOARD_V2));
+                                }
+                                msg = Message::text(hello.to_string());
+                            }
+                        }
+                        if down.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    msg = down.next() => {
+                        let Some(Ok(msg)) = msg else { break };
+                        if let Message::Text(ref raw) = msg
+                            && let Ok(parsed) = serde_json::from_str::<Value>(raw)
+                            && contains_v2_wire_field(&parsed)
+                        {
+                            let _ = down
+                                .send(Message::text(json!({"type":"error","code":"bad_frame"}).to_string()))
+                                .await;
+                            break;
+                        }
+                        if up.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        peer.stream = peer_io(Vec::new(), client);
+        Ok(peer)
+    }
+}
+
+#[tokio::test]
+async fn v1_only_remote_peer_translates_singleton_lookup_and_refuses_v2_without_resync() {
+    let mesh = Mesh::new().await;
+    let (owner, board) = create(&mesh).await;
+    let runtime = mesh.b.host.board();
+    let first = runtime
+        .service()
+        .post(
+            &BoardCaller::personal_thread(owner.clone()),
+            serde_json::from_value(json!({
+                "boardId": board,
+                "kind": "progress",
+                "text": "first v1 event",
+                "clientRequestId": "v1-first"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    mesh.a.host.set_peer_dialer(Arc::new(V1OnlyBoardDialer {
+        dialer: mesh.dialer.clone(),
+    }));
+    let mut ws = mesh.connect().await;
+    let sub = ask(
+        &mut ws,
+        json!({
+            "type": "subscribe_board",
+            "boardId": board,
+            "v2": true,
+            "machine": remote_machine(),
+            "reqId": "sub-v2"
+        }),
+    )
+    .await;
+    assert_eq!(sub["ok"], true, "{sub}");
+
+    let lookup = ask(
+        &mut ws,
+        action(
+            "lookup",
+            json!({
+                "action": "read",
+                "input": {
+                    "boardId": board,
+                    "epoch": first.event.epoch,
+                    "seqs": [first.event.seq]
+                }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(lookup["ok"], true, "{lookup}");
+    assert_eq!(
+        lookup["value"]["boardAction"]["result"]["events"][0]["text"],
+        "first v1 event"
+    );
+
+    for (id, body) in [
+        (
+            "chan",
+            json!({"action":"channel","input":{"boardId":board,"op":"list"}}),
+        ),
+        (
+            "tail",
+            json!({"action":"read","input":{"boardId":board,"tail":1}}),
+        ),
+        (
+            "post-ch",
+            json!({"action":"post","input":{"boardId":board,"kind":"instruction","text":"hi","clientRequestId":"p-ch","channel":"release"}}),
+        ),
+        (
+            "join-alias",
+            json!({"action":"join_thread","boardId":board,"threadId":owner,"alias":"lead"}),
+        ),
+        (
+            "plan-v2",
+            json!({"action":"plan_update","input":{"boardId":board,"expectedRevision":0,"outcomes":[{"id":"o1","text":"ship","channel":"release"}]}}),
+        ),
+    ] {
+        let answer = ask(&mut ws, action(id, body)).await;
+        assert_eq!(answer["ok"], false, "{id}: {answer}");
+        assert_eq!(
+            answer["error"]["reason"], "remote_outdated",
+            "{id}: {answer}"
+        );
+    }
+
+    // Prove the peer link and live watch stayed alive (no resync/drop): next live post arrives.
+    let second = runtime
+        .service()
+        .post(
+            &BoardCaller::personal_thread(owner),
+            serde_json::from_value(json!({
+                "boardId": board,
+                "kind": "progress",
+                "text": "second v1 event",
+                "clientRequestId": "v1-second"
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let live = read_until(&mut ws, |v| {
+        v["type"] == "board_update"
+            && (v["update"]["type"] == "resync" || v["update"]["event"]["seq"] == second.event.seq)
+    })
+    .await;
+    assert_eq!(live["update"]["type"], "event", "{live}");
+    assert_eq!(live["update"]["event"]["text"], "second v1 event");
+    mesh.close().await;
+}

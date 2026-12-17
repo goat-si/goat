@@ -12,10 +12,13 @@ vi.mock("../../state/entities", () => ({ useQuietThreadShells: () => [] }));
 vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (value: string) => value }));
 vi.mock("react-native", () => ({ ActivityIndicator: () => <progress />, View: ({ children }: any) => <div>{children}</div>, Text: ({ children }: any) => <span>{children}</span>, Pressable: ({ children, onPress }: any) => <button onClick={onPress}>{children}</button> }));
 vi.mock("./MobileBoardSheet", () => ({ MobileBoardSheet: ({ visible, children }: any) => (visible ? <section>{children}</section> : null) }));
-vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: () => <span>split</span> }));
-vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: () => null }));
+vi.mock("./MobileBoardAdaptiveSplit", () => ({ MobileBoardAdaptiveSplit: ({ overview, detail }: { overview: React.ReactNode; detail: React.ReactNode }) => <><span>split</span>{overview}{detail}</> }));
+vi.mock("./MobileBoardOverview", () => ({ MobileBoardOverview: ({ onSelectChannel, onJump }: { onSelectChannel: (channel: string) => void; onJump: (seq: number) => void }) => <>
+  <button type="button" onClick={() => onSelectChannel("bugs")}>Bugs</button>
+  <button type="button" onClick={() => onJump(2)}>Jump</button>
+</> }));
 vi.mock("./MobileBoardAttention", () => ({ MobileBoardAttention: () => null }));
-vi.mock("./MobileBoardTimeline", () => ({ MobileBoardTimeline: () => null }));
+vi.mock("./MobileBoardTimeline", () => ({ MobileBoardTimeline: ({ selectedChannel, jumpSeq }: { selectedChannel: string; jumpSeq: number | null }) => <output>{selectedChannel}/{jumpSeq}</output> }));
 vi.mock("./MobileBoardSteer", () => ({ MobileBoardSteer: () => null }));
 vi.mock("./MobileBoardRescue", () => ({ MobileBoardRescue: () => null }));
 import { MobileBoardHost } from "./MobileBoardHost";
@@ -90,6 +93,18 @@ describe("MobileBoardHost", () => {
     expect(view.probe()).toBe("none");
     view.unmount();
   });
+});
+
+it("clears a channel filter before sending an outcome jump to the timeline", () => {
+  mock.state = { status: "ready", patch: { summary: { epoch: "e" }, members: [], events: [{ seq: 2, channel: "release" }] } };
+  const view = mount();
+  act(() => void openBoard(key));
+  const actions = view.container.querySelectorAll("button");
+  act(() => actions[0]!.click());
+  expect(view.container.querySelector("output")?.textContent).toBe("bugs/");
+  act(() => actions[1]!.click());
+  expect(view.container.querySelector("output")?.textContent).toBe("all/2");
+  view.unmount();
 });
 
 it.each([

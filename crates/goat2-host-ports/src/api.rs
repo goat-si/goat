@@ -771,6 +771,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn board(&self) -> Option<Arc<crate::board::HostBoardRuntime>> {
         None
     }
+    /// The peer on which this owner launched the member, from the host dispatch ledger.
+    fn board_peer_name(&self, _owner: &ThreadId, _thread: &ThreadId) -> Option<String> {
+        None
+    }
     /// The host resolves trust from the thread's full lineage. Without a resolver, refuse joins.
     fn board_partition(&self, _thread: &ThreadId) -> Option<goat2_contracts::BoardTrustPartition> {
         None
@@ -944,6 +948,11 @@ pub trait WsHost: Send + Sync + 'static {
         _access: &Arc<crate::ws::peer::PeerAccess>,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
         self.handle_peer_rpc(peer, request).await
+    }
+    /// This machine's OpenCodex Child link supervisor (`opencodex_child_link`, [crate::opencodex_child_link]); None
+    /// when this host does not serve it.
+    fn opencodex_child_link(&self) -> Option<crate::opencodex_child_link::Handle> {
+        None
     }
     /// List Git refs on a remote peer machine (`list_refs` with `machine`).
     async fn remote_list_refs(

@@ -374,11 +374,19 @@ async fn run(
         )
         .await
     };
-    let mut socket = match timeout(IO_TIMEOUT, opened)
+    let (mut socket, peer_v2) = match timeout(IO_TIMEOUT, opened)
         .await
         .unwrap_or(Err(OpenRefusal::Unreachable))
     {
-        Ok(opened) => opened.socket,
+        Ok(opened) => {
+            let peer_v2 = opened
+                .hello
+                .hello
+                .capabilities
+                .iter()
+                .any(|c| c == goat2_host_peer::peer::MESH_CAP_BOARD_V2);
+            (opened.socket, peer_v2)
+        }
         Err(why) => {
             let _ = events.send(event(Err(why))).await;
             return;
@@ -396,7 +404,28 @@ async fn run(
             .min(silent_at);
         let message = tokio::select! {
             next = rx.recv() => {
-                let Some((req_id, text)) = next else { return };
+                let Some((req_id, mut text)) = next else { return };
+                if !peer_v2 {
+                    match compat_v1_frame(text) {
+                        Ok(compatible) => text = compatible,
+                        Err(message) => {
+                            let err = HostFrame::command_err(
+                                req_id,
+                                CommandError {
+                                    code: AgentSurfaceErrorCode::FailedPrecondition,
+                                    reason: "remote_outdated".into(),
+                                    message: message.into(),
+                                    retryable: false,
+                                    details: None,
+                                },
+                            );
+                            if events.send(event(Ok(Box::new(err)))).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                    }
+                }
                 if !write(&mut socket, Message::Text(text.into())).await {
                     break;
                 }
@@ -440,4 +469,158 @@ async fn run(
         }
     }
     let _ = events.send(event(Err(OpenRefusal::Unreachable))).await;
+}
+
+/// Rewrite or refuse Board v2 wire frames before sending to a peer that lacks `board/2`, so
+/// pre-v2 peers never receive unknown fields (`deny_unknown_fields` -> `bad_frame` -> link drop).
+fn compat_v1_frame(text: String) -> Result<String, &'static str> {
+    let mut parsed = serde_json::from_str::<ClientFrame>(&text)
+        .map_err(|_| "Update the remote machine to use Board v2")?;
+    let mut rewrite = false;
+    match &mut parsed {
+        ClientFrame::SubscribeBoard { v2, .. } if *v2 => {
+            *v2 = false;
+            rewrite = true;
+        }
+        ClientFrame::BoardAction { action, .. } => match action {
+            goat2_contracts::BoardWsAction::Channel { .. } => {
+                return Err("Update the remote machine to use board channels");
+            }
+            goat2_contracts::BoardWsAction::Read { input } => {
+                if input.seqs.len() == 1
+                    && input.seqs[0] > 0
+                    && input.epoch.is_some()
+                    && input.after_seq.is_none()
+                    && input.tail.is_none()
+                    && input.channel.is_none()
+                    && !input.compact
+                    && input.query.is_none()
+                    && input.limit.is_none_or(|limit| limit == 1)
+                {
+                    let seq = input.seqs.pop().unwrap_or(0);
+                    input.after_seq = Some(seq - 1);
+                    input.limit = Some(1);
+                    rewrite = true;
+                } else if !input.seqs.is_empty()
+                    || input.tail.is_some()
+                    || input.channel.is_some()
+                    || input.compact
+                {
+                    return Err("Update the remote machine to use Board v2 read filters");
+                }
+            }
+            goat2_contracts::BoardWsAction::Post { input }
+                if input.channel.is_some()
+                    || input.outcome_id.is_some()
+                    || input
+                        .to
+                        .iter()
+                        .any(|r| r.as_str().starts_with('@') || r.as_str().starts_with('#')) =>
+            {
+                return Err("Update the remote machine to use Board v2 post fields");
+            }
+            goat2_contracts::BoardWsAction::Join { input }
+                if input.alias.is_some() || !input.channels.is_empty() =>
+            {
+                return Err("Update the remote machine to use Board v2 join options");
+            }
+            goat2_contracts::BoardWsAction::JoinThread { alias, .. } if alias.is_some() => {
+                return Err("Update the remote machine to set a board member alias");
+            }
+            goat2_contracts::BoardWsAction::PlanUpdate { input }
+                if input
+                    .outcomes
+                    .iter()
+                    .any(|o| o.channel.is_some() || !o.members.is_empty()) =>
+            {
+                return Err("Update the remote machine to use Board v2 plan outcomes");
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    if rewrite {
+        serde_json::to_string(&parsed).map_err(|_| "Update the remote machine to use Board v2")
+    } else {
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compat_v1_frame;
+    use serde_json::{Value, json};
+
+    fn parse(raw: String) -> Value {
+        serde_json::from_str(&raw).expect("valid json")
+    }
+
+    #[test]
+    fn compat_v1_downgrades_subscribe_and_translates_singleton_seq_lookup() {
+        let sub = json!({
+            "type": "subscribe_board",
+            "reqId": "s1",
+            "boardId": "brd_thr_1",
+            "v2": true
+        })
+        .to_string();
+        let out = parse(compat_v1_frame(sub).expect("downgrade subscribe"));
+        assert!(out.get("v2").is_none(), "{out}");
+
+        let lookup = json!({
+            "type": "board_action",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "action": {
+                "action": "read",
+                "input": { "boardId": "brd_thr_1", "epoch": "ep_1", "seqs": [5] }
+            }
+        })
+        .to_string();
+        let out = parse(compat_v1_frame(lookup).expect("translate singleton seqs"));
+        let input = &out["action"]["input"];
+        assert!(input.get("seqs").is_none(), "{out}");
+        assert_eq!(input["afterSeq"], 4);
+        assert_eq!(input["limit"], 1);
+        assert_eq!(input["epoch"], "ep_1");
+    }
+
+    #[test]
+    fn compat_v1_refuses_other_v2_only_inputs_and_allows_v1_inputs() {
+        let v2_only = [
+            json!({"type":"board_action","reqId":"a","clientRequestId":"a","action":{"action":"channel","input":{"boardId":"brd_1","op":"list"}}}),
+            json!({"type":"board_action","reqId":"b","clientRequestId":"b","action":{"action":"read","input":{"boardId":"brd_1","epoch":"ep_1","seqs":[1,2]}}}),
+            json!({"type":"board_action","reqId":"c","clientRequestId":"c","action":{"action":"read","input":{"boardId":"brd_1","seqs":[5]}}}),
+            json!({"type":"board_action","reqId":"d","clientRequestId":"d","action":{"action":"read","input":{"boardId":"brd_1","tail":5}}}),
+            json!({"type":"board_action","reqId":"e","clientRequestId":"e","action":{"action":"read","input":{"boardId":"brd_1","channel":"release"}}}),
+            json!({"type":"board_action","reqId":"f","clientRequestId":"f","action":{"action":"read","input":{"boardId":"brd_1","compact":true}}}),
+            json!({"type":"board_action","reqId":"g","clientRequestId":"g","action":{"action":"post","input":{"boardId":"brd_1","kind":"progress","text":"hi","clientRequestId":"p1","channel":"release"}}}),
+            json!({"type":"board_action","reqId":"h","clientRequestId":"h","action":{"action":"post","input":{"boardId":"brd_1","kind":"progress","text":"hi","clientRequestId":"p2","outcomeId":"o1"}}}),
+            json!({"type":"board_action","reqId":"i","clientRequestId":"i","action":{"action":"post","input":{"boardId":"brd_1","kind":"progress","text":"hi","clientRequestId":"p3","to":["@owner"]}}}),
+            json!({"type":"board_action","reqId":"j","clientRequestId":"j","action":{"action":"join","input":{"boardId":"brd_1","alias":"dev"}}}),
+            json!({"type":"board_action","reqId":"k","clientRequestId":"k","action":{"action":"join","input":{"boardId":"brd_1","channels":["release"]}}}),
+            json!({"type":"board_action","reqId":"l","clientRequestId":"l","action":{"action":"join_thread","boardId":"brd_1","threadId":"thr_2","alias":"dev"}}),
+            json!({"type":"board_action","reqId":"m","clientRequestId":"m","action":{"action":"plan_update","input":{"boardId":"brd_1","expectedRevision":0,"outcomes":[{"id":"o1","text":"ship","channel":"release"}]}}}),
+            json!({"type":"board_action","reqId":"n","clientRequestId":"n","action":{"action":"plan_update","input":{"boardId":"brd_1","expectedRevision":0,"outcomes":[{"id":"o1","text":"ship","members":["bmb_1"]}]}}}),
+        ];
+        for frame in v2_only {
+            assert!(
+                compat_v1_frame(frame.to_string()).is_err(),
+                "expected refusal for {frame}"
+            );
+        }
+
+        let v1_ok = [
+            json!({"type":"board_action","reqId":"v1","clientRequestId":"v1","action":{"action":"read","input":{"boardId":"brd_1","epoch":"ep_1","afterSeq":0,"limit":10}}}),
+            json!({"type":"board_action","reqId":"v2","clientRequestId":"v2","action":{"action":"post","input":{"boardId":"brd_1","kind":"instruction","text":"ok","clientRequestId":"p4","to":["bmb_1"]}}}),
+            json!({"type":"board_action","reqId":"v3","clientRequestId":"v3","action":{"action":"join_thread","boardId":"brd_1","threadId":"thr_2"}}),
+            json!({"type":"board_action","reqId":"v4","clientRequestId":"v4","action":{"action":"plan_update","input":{"boardId":"brd_1","expectedRevision":0,"outcomes":[{"id":"o1","text":"ship"}]}}}),
+        ];
+        for frame in v1_ok {
+            assert!(
+                compat_v1_frame(frame.to_string()).is_ok(),
+                "expected pass for {frame}"
+            );
+        }
+    }
 }

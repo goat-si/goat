@@ -1,13 +1,18 @@
 {
   "board.activity": "Активность",
   "board.addOutcome": "Добавить результат",
+  "board.all": "Все",
+  "board.archivedChannel": "Канал #{channel} в архиве и доступен только для чтения.",
   "board.attention": "Требует вашего внимания",
   "board.calm": "Сейчас ничего не требует вашего внимания.",
   "board.cancel": "Отмена",
+  "board.channels": "Каналы",
   "board.close": "Закрыть доску",
   "board.conflict": "План изменился. Проверьте его перед сохранением.",
   "board.currentPlan": "Текущий план",
+  "board.done": "Готово",
   "board.editPlan": "Изменить план",
+  "board.emptyChannel": "В #{channel} пока пусто. Выберите «Все», чтобы увидеть другие каналы.",
   "board.emptyPlan": "Плана пока нет. Добавьте цель и ожидаемые результаты.",
   "board.external": "Внешнее содержимое",
   "board.forceStop": "Принудительно остановить",
@@ -40,6 +45,7 @@
   "board.loadFailed": "Не удалось загрузить эту доску.",
   "board.loading": "Загрузка доски…",
   "board.members": "Участников: {count}",
+  "board.muted": "Без уведомлений",
   "board.new": "Новое",
   "board.noBoard": "У этого обсуждения пока нет доски.",
   "board.noHandoff": "На этой доске пока нет передач.",
@@ -79,5 +85,7 @@
   "board.stopFailed": "Не удалось остановить эту работу.",
   "board.system": "GOAT",
   "board.title": "Доска",
-  "board.unavailable": "Это обновление недоступно."
+  "board.unavailable": "Это обновление недоступно.",
+  "board.waiting": "Ожидание",
+  "board.working": "В работе"
 }

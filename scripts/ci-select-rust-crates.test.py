@@ -220,6 +220,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/relayserver/relayserver.go",
             "pen/internal/daemon/clients.go",
             "pen/internal/session/session.go",
+            "pen/internal/phoneoracle/responder.go",
+            "pen/internal/interoptest/main.go",
             "pen/mobile/failback.go",
             "pen/conformance-vectors/01-noise-handshake.json",
         ):
