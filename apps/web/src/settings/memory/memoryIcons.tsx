@@ -104,8 +104,8 @@ export function BanIcon({ size, style }: MemoryIconProps = {}) {
 export function SparklesIcon({ size, style }: MemoryIconProps = {}) {
   return (
     <Svg size={size} style={style}>
-      <circle cx="12" cy="12" r="8" />
-      <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
+      <polygon points="12 4 20 12 12 20 4 12" />
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
     </Svg>
   );
 }

@@ -168,6 +168,11 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       if (wakeId !== null) clearTimeout(wakeId);
       wakeId = null;
     };
+    const stopMeterFresh = () => {
+      if (freshId !== null) clearTimeout(freshId);
+      freshId = null;
+    };
+    const isVisible = () => intersecting && document.visibilityState === "visible";
     const startLoop = () => {
       stopWake();
       if (rafId === null) rafId = requestAnimationFrame(frame);
@@ -185,10 +190,17 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
         else scheduleWake();
       }, WAKE_CHECK_MS);
     };
-    // Keeps the shared meter (and its "hearing you" latch) current while visible and not running frames.
+    // Keeps the shared meter (and its "hearing you" latch) current ONLY while visible on screen and not running frames.
     const keepMeterFresh = () => {
+      if (!isVisible()) {
+        stopMeterFresh();
+        return;
+      }
+      if (freshId !== null) return;
       freshId = setTimeout(() => {
-        if (rafId === null && intersecting && document.visibilityState === "visible") {
+        freshId = null;
+        if (!isVisible()) return;
+        if (rafId === null) {
           sampleLiveVoiceAudioLevels(stateRef.current.muted);
         }
         keepMeterFresh();
@@ -234,7 +246,10 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     }
 
     const sync = () => {
-      host.toggleAttribute("data-orb-paused", !intersecting || document.visibilityState !== "visible");
+      const visible = isVisible();
+      host.toggleAttribute("data-orb-paused", !visible);
+      if (visible) keepMeterFresh();
+      else stopMeterFresh();
       if (still()) {
         stopLoop();
         stopWake();
@@ -268,7 +283,6 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
     controllerRef.current = { sync };
     paint();
     sync();
-    keepMeterFresh();
     const intersectionObserver =
       typeof IntersectionObserver === "undefined"
         ? null
@@ -296,7 +310,7 @@ export function LiveVoiceOrbCanvas({ visualState, muted, size }: LiveVoiceOrbCan
       controllerRef.current = null;
       stopLoop();
       stopWake();
-      if (freshId !== null) clearTimeout(freshId);
+      stopMeterFresh();
       intersectionObserver?.disconnect();
       themeObserver?.disconnect();
       document.removeEventListener("visibilitychange", sync);

@@ -1057,7 +1057,7 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
   max-width: 30rem;
   width: 100%;
 }
-.artifact-recent h2 { color: var(--fg-muted); font-size: 0.75rem; font-weight: 500; line-height: 1rem; margin: 0 0 0.375rem; padding: 0 0.5rem; }
+.artifact-recent h2 { color: var(--fg-muted); font-size: max(12px, 0.75rem); font-weight: 500; line-height: 1rem; margin: 0 0 0.375rem; padding: 0 0.5rem; }
 .artifact-recent button {
   align-items: flex-start;
   background: transparent;
@@ -1077,7 +1077,7 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 .artifact-recent-machine {
   color: var(--fg-faint);
   flex: none;
-  font-size: 0.75rem;
+  font-size: max(12px, 0.75rem);
   line-height: 1.125rem;
 }
 
