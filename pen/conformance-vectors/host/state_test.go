@@ -168,8 +168,23 @@ func stateHomes(t *testing.T, root string) {
 	d7a("ok-account-state-empty", func(st *state.Store, _ *ident.Identity) {
 		stateCheck(t, st.WriteJSON("account_state.json", daemon.LocalAccountState{AccountID: "  ", PushDeviceIDs: []string{"d"}}, 0o600))
 	})
-	d7a("pending", func(st *state.Store, _ *ident.Identity) {
-		stateCheck(t, st.WriteJSON("pending.json", statePendingFile{Denied: map[string]int64{"key": 1}}, 0o600))
+	d7a("pending", func(st *state.Store, id *ident.Identity) {
+		// One request with a card that verifies, one whose card does not (Go's loadPending keeps only the first).
+		joiner := stateID(95)
+		good, err := mesh.MakeCard(joiner, "meshid", id.NodeID(), stateNonce(20), "joiner")
+		stateCheck(t, err)
+		bad, err := mesh.MakeCard(joiner, "meshid", id.NodeID(), stateNonce(21), "joiner")
+		stateCheck(t, err)
+		bad.Sig[0] ^= 1
+		req := func(c *mesh.Card, at int64) daemon.Pending {
+			return daemon.Pending{ID: "ABCD EFGH", Fingerprint: ident.Fingerprint(joiner.NoisePub), Name: "joiner", NodeID: joiner.NodeID(),
+				SignPub: ident.B64.EncodeToString(joiner.SignPub), Email: "who@example.com", Sub: "sub-9", Assertion: "assertion-hash", At: at, Card: c,
+				RequestID: "req", QRExpiresAt: 5, QRUsed: true, AcctGen: 3}
+		}
+		stateCheck(t, st.WriteJSON("pending.json", statePendingFile{
+			Pending: []daemon.Pending{req(good, 1_700_000_000_000), req(bad, 1_700_000_000_001)},
+			Denied:  map[string]int64{"key": 1, "<k>": 2},
+		}, 0o600))
 	})
 	d7a("ok-pending-empty", func(st *state.Store, _ *ident.Identity) {
 		stateCheck(t, st.WriteJSON("pending.json", statePendingFile{Pending: []daemon.Pending{}, Denied: map[string]int64{}}, 0o600))

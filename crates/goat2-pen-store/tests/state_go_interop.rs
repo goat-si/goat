@@ -21,7 +21,7 @@ use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_store::config::Config;
 use goat2_pen_store::forgets::{Forgets, PendingForget};
 use goat2_pen_store::mesh_file::MeshFile;
-use goat2_pen_store::offers::{Invite, Offers, decode_offers};
+use goat2_pen_store::offers::{Invite, Offers};
 use goat2_pen_store::pending::PendingBook;
 use goat2_pen_store::{ChannelTag, Home, StoreError};
 
@@ -168,16 +168,15 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
+/// The stored entries of an offers file as written (each entry's own bytes), sorted: only their order may differ.
 fn offers_entries(b: &[u8]) -> Vec<Vec<u8>> {
-    let o = decode_offers(b).expect("offers");
-    let mut v: Vec<Vec<u8>> = o
-        .by_id
-        .iter()
-        .chain(&o.fences)
-        .map(|x| strictjson::encode(&x.file().to_value()))
-        .collect();
-    v.sort();
-    v
+    let v = strictjson::parse(b).expect("offers");
+    let Value::Array(items) = &v else {
+        panic!("offers is not a list")
+    };
+    let mut out: Vec<Vec<u8>> = items.iter().map(strictjson::encode).collect();
+    out.sort();
+    out
 }
 
 /// The files of two homes are the same; offers.json is compared as a set of entries when Go wrote it from its map.
@@ -507,14 +506,29 @@ impl GoHolder {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn Go holder");
-        let mut line = String::new();
-        BufReader::new(child.stdout.as_mut().expect("stdout"))
-            .read_line(&mut line)
-            .expect("ready line");
+        // The holder proves it holds the lock before the test goes on; a holder that never says so fails the test
+        // after a bounded wait instead of hanging it.
+        let stdout = child.stdout.take().expect("stdout");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let _ = tx.send(line);
+            // Keep draining, so the holder's last output never meets a closed pipe.
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        let line = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_default();
+        if line.trim() != "locked" {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         assert_eq!(
             line.trim(),
             "locked",
-            "the Go holder proves it holds the lock before the test goes on"
+            "the Go holder did not report holding the lock"
         );
         GoHolder(child)
     }

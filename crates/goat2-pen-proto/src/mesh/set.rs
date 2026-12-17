@@ -113,10 +113,14 @@ impl RecordSet {
         Some(r)
     }
 
-    fn learn_version(&mut self, recs: &[Record]) {
-        for r in recs {
-            let Some(r) = self.verified(r) else { continue };
-            if r.b.typ == TYPE_FOUND && mesh_id_of(&r) == self.mesh_id {
+    /// `learnVersion`: verifies the batch in place up to the mesh's found record (Go's `Verify` fills the record it is
+    /// called on, so those records carry their hash into the merge), then takes the mesh's version from it.
+    fn learn_version(&mut self, recs: &mut [Record]) {
+        for r in recs.iter_mut() {
+            if r.verify(self.channel).is_err() {
+                continue;
+            }
+            if r.b.typ == TYPE_FOUND && mesh_id_of(r) == self.mesh_id {
                 self.version = r.b.v;
                 self.shares = self.shares || r.b.v == EPOCH_SHARED;
                 let stale: Vec<String> = self
@@ -143,19 +147,22 @@ impl RecordSet {
         out
     }
 
-    /// `merge` without the change count (Go's lower-case merge, used by loads and appends).
+    /// `merge` without the change count (Go's lower-case merge, used by loads and appends). A record with an empty
+    /// `hash` has not been verified yet, as a freshly decoded Go `*Record`; one with its hash set was (Go checks some
+    /// duplicates on that hash before verifying).
     pub fn merge_inner(&mut self, recs: &[Record]) -> Merged {
+        let mut work: Vec<Record> = recs.to_vec();
         if self.version == 0 {
-            self.learn_version(recs);
+            self.learn_version(&mut work);
         }
         if self.shares {
             return Merged {
-                added: self.merge_shared(recs),
+                added: self.merge_shared(work),
                 full: false,
             };
         }
         let mut out = Merged::default();
-        for r in recs {
+        for r in &work {
             let Some(r) = self.verified(r) else { continue };
             if !self.belongs(&r)
                 || self.recs.contains_key(&r.hash)
@@ -314,13 +321,17 @@ impl RecordSet {
     }
 
     /// `mergeShared`: stores `recs` under shares; the kept set is recomputed over the old and new records.
-    fn merge_shared(&mut self, recs: &[Record]) -> Vec<Record> {
+    fn merge_shared(&mut self, recs: Vec<Record>) -> Vec<Record> {
         let mut fresh: Vec<Record> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
-        for r in recs {
-            let Some(r) = self.verified(r) else { continue };
-            if self.recs.contains_key(&r.hash)
-                || seen.contains(&r.hash)
+        for mut r in recs {
+            // Go checks the hash the record carries before verifying it (`pen/internal/mesh/shares.go` mergeShared):
+            // a freshly decoded copy of a stored record has none yet, so it becomes a candidate again and takes a share
+            // place twice. Kept as Go does it (D4); see the lane devlog's open gaps.
+            if self.recs.contains_key(&r.hash) || seen.contains(&r.hash) {
+                continue;
+            }
+            if r.verify(self.channel).is_err()
                 || !self.belongs(&r)
                 || self.pool.contains_key(&r.hash)
             {
@@ -542,7 +553,10 @@ impl RecordSet {
                 own_n = r.b.n;
             }
         }
-        let n = self.self_n.max(own_n) + 1;
+        // Go's counter wraps to 0 here and SignV refuses n 0; refuse the same way.
+        let Some(n) = self.self_n.max(own_n).checked_add(1) else {
+            return record::fail("mesh: body v or n");
+        };
         let mut prev = self.choose_prev(&own, limit);
         if self.shares && by == self.self_key && self.self_n > own_n && !self.self_last.is_empty() {
             own.clone_from(&self.self_last);

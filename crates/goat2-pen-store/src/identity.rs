@@ -14,10 +14,16 @@ use crate::error::{Result, StoreError};
 pub const IDENTITY_FILE: &str = "identity.json";
 
 /// `identityFile`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct IdentityFile {
     pub sign_seed: String,
     pub noise_priv: String,
+}
+
+impl std::fmt::Debug for IdentityFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IdentityFile").finish_non_exhaustive()
+    }
 }
 
 const NAMES: &[&str] = &["signSeed", "noisePriv"];
@@ -82,7 +88,9 @@ impl Home {
     /// `EnsureIdentityClearing`: removes `marker` and makes the identity in one hold of the state lock.
     pub fn ensure_identity_clearing(&self, marker: &str) -> Result<(PenIdentity, bool)> {
         let _g = self.lock()?;
-        self.remove(marker)?;
+        if !marker.is_empty() {
+            self.remove(marker)?;
+        }
         self.ensure_identity_locked()
     }
 

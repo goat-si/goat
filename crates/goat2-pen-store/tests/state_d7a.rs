@@ -226,9 +226,42 @@ fn transitions_that_bind_or_lock_are_refused_before_commit() {
     copy_dir(&fixture("solo-v1"), &fresh);
     let fresh_home = Home::open_dir_with(ChannelTag::Release, &fresh, None).expect("open");
     let mut clean = MeshFile::load(&fresh_home).expect("load").expect("mesh");
+    // The guard judges exactly what the next load of the file gives (its admission checks included).
+    let seen = std::cell::RefCell::new(None);
+    let capture = |v: &goat2_pen_proto::mesh::View| {
+        *seen.borrow_mut() = Some(v.clone());
+        check_view(v).map_err(|r| r.to_string())
+    };
     clean
-        .save_file(&fresh_home, "mesh.json", Some(&guard))
+        .save_file(&fresh_home, "mesh.json", Some(&capture))
         .expect("clean save passes");
+    let mut reloaded = MeshFile::load(&fresh_home).expect("load").expect("mesh");
+    assert_eq!(
+        seen.borrow().as_ref(),
+        Some(reloaded.set.view()),
+        "the guard saw the reloaded view"
+    );
+}
+
+#[test]
+fn a_home_is_private_to_its_owner() {
+    // Unix: 0700 folder, 0600 files. Windows: one protected ACE for this user, inherited by the files.
+    let dir = scratch("private").join("home");
+    let home = Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open");
+    home.ensure_identity().expect("identity");
+    home.save_pq_require().expect("marker");
+    for p in [
+        dir.clone(),
+        dir.join("identity.json"),
+        dir.join("pq-require"),
+        dir.join("channel"),
+    ] {
+        assert!(
+            goat2_pen_store::dirs::owner_only(&p).expect("inspect"),
+            "{} grants others access",
+            p.display()
+        );
+    }
 }
 
 #[test]

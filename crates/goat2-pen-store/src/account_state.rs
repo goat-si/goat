@@ -86,6 +86,16 @@ fn read(dir: &Path, name: &str) -> Result<Option<Vec<u8>>, Refusal> {
     }
 }
 
+/// Whether `name` exists, by metadata only (Go's `os.Stat`): the file is never opened, so a secret is not read and a
+/// special file cannot block; anything but a definite "does not exist" counts as present.
+fn present(dir: &Path, name: &str) -> Result<bool, Refusal> {
+    match std::fs::metadata(dir.join(name)) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(refuse(name, format!("cannot be inspected ({e})"))),
+    }
+}
+
 /// `mesh.Load` of `name` without the home: the replayed view, or a refusal naming a file that does not load.
 fn mesh_view(dir: &Path, ch: ChannelTag, name: &str) -> Result<Option<View>, Refusal> {
     let Some(b) = read(dir, name)? else {
@@ -134,7 +144,7 @@ pub fn check_home(dir: &Path, ch: ChannelTag) -> Result<(), Refusal> {
         }
     }
     for name in PRESENCE_FILES {
-        if read(dir, name)?.is_some() {
+        if present(dir, name)? {
             return Err(refuse(name, "is present"));
         }
     }

@@ -24,7 +24,7 @@ pub const INVITE_EXPIRED: &str = "expired";
 pub const INVITE_ABSENT: &str = "absent";
 
 /// `Invite`: an entry of offers.json. `secret` is `None` for Go's nil.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Invite {
     pub id: String,
     pub secret: Option<Vec<u8>>,
@@ -37,7 +37,7 @@ pub struct Invite {
 }
 
 /// `inviteFile`: the entry as stored.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct InviteFile {
     pub id: String,
     pub secret: Option<Vec<u8>>,
@@ -49,6 +49,26 @@ pub struct InviteFile {
     pub state: String,
     pub nonce: String,
     pub at: i64,
+}
+
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("id", &self.id)
+            .field("mint_id", &self.mint_id)
+            .field("state", &self.state)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for InviteFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteFile")
+            .field("id", &self.id)
+            .field("mint_id", &self.mint_id)
+            .finish_non_exhaustive()
+    }
 }
 
 const NAMES: &[&str] = &[

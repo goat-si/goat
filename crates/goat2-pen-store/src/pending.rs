@@ -13,7 +13,7 @@ use crate::error::{Result, StoreError};
 pub const PENDING_FILE: &str = "pending.json";
 
 /// `Pending`: a queued account join.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Pending {
     pub id: String,
     pub fingerprint: String,
@@ -39,6 +39,15 @@ pub struct Pending {
     pub mesh_id: String,
     pub approver_node_id: String,
     pub acct_gen: u64,
+}
+
+impl std::fmt::Debug for Pending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pending")
+            .field("id", &self.id)
+            .field("node_id", &self.node_id)
+            .finish_non_exhaustive()
+    }
 }
 
 const NAMES: &[&str] = &[

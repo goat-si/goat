@@ -13,12 +13,16 @@ use windows_sys::Win32::Security::Authorization::{
     SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_USER, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_ACE_TYPE, ACL, CONTAINER_INHERIT_ACE,
-    DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl, GetTokenInformation,
-    NO_INHERITANCE, OBJECT_INHERIT_ACE, PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, ACL, CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetSecurityDescriptorControl, GetTokenInformation, NO_INHERITANCE, OBJECT_INHERIT_ACE,
+    PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+/// winnt.h's `ACCESS_ALLOWED_ACE_TYPE` (0). windows-sys exposes it only behind the `Win32_System_SystemServices`
+/// feature, which this crate does not enable; the ACE header stores it as a byte.
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
 
 /// `FILE_ALL_ACCESS` (`STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x1ff`): a specific mask, so an inheritable ACE stays
 /// one ACE instead of splitting into an effective and an inherit-only one.
@@ -149,7 +153,7 @@ fn owner_only_with(p: &Path, inherit: bool, protected: bool) -> io::Result<bool>
             )
         };
         // SAFETY: both SIDs are valid for this call.
-        if typ != ACCESS_ALLOWED_ACE_TYPE as u8 || unsafe { EqualSid(sid, user.sid()) } == 0 {
+        if typ != ACCESS_ALLOWED_ACE_TYPE || unsafe { EqualSid(sid, user.sid()) } == 0 {
             return Ok(false);
         }
         if inherit && flags & inherits != inherits {

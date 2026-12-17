@@ -15,7 +15,7 @@ use goat2_pen_proto::mesh::record::{
 };
 use goat2_pen_proto::mesh::set::RecordSet;
 use goat2_pen_proto::mesh::shares::{bare_of, select_shares};
-use goat2_pen_proto::mesh::view::{View, canonical_order, canonical_order_bare, compute_with};
+use goat2_pen_proto::mesh::view::{View, canonical_order, canonical_order_bare};
 use goat2_pen_proto::mesh::{MeshError, owner};
 use goat2_pen_proto::strictjson::{Fields, Value};
 use goat2_pen_proto::wire::ChannelTag;
@@ -231,17 +231,25 @@ impl MeshFile {
                 _ => {}
             }
             let refs: Vec<&Record> = recs.iter().collect();
-            let (ordered, bare): (Vec<&Record>, HashSet<String>) = if f.shares {
+            let ordered: Vec<&Record> = if f.shares {
                 let (kept, _) = select_shares(&self.set.mesh_id, &refs);
                 let bare = bare_of(&kept);
                 let kept: Vec<&Record> = kept.values().copied().collect();
-                (canonical_order_bare(&kept, &bare), bare)
+                canonical_order_bare(&kept, &bare)
             } else {
-                (canonical_order(&refs), HashSet::new())
+                canonical_order(&refs)
             };
             if let Some(guard) = guard {
-                let view = compute_with(&self.set.mesh_id, &ordered, &bare, f.shares);
-                guard(&view).map_err(StoreError::Refused)?;
+                // The view of exactly what the next load of this file gives (its admission checks included).
+                let candidate = StoreFile {
+                    records: ordered
+                        .iter()
+                        .map(|r| Record::new(r.body.clone(), r.sig.clone()))
+                        .collect(),
+                    ..f.clone()
+                };
+                guard(&candidate.into_set(home.channel()).compute_view())
+                    .map_err(StoreError::Refused)?;
             }
             home.write_json(name, &f.to_value(&ordered), 0o600)?;
         }

@@ -20,19 +20,19 @@ pub fn decode_versions(b: &[u8]) -> Versions {
     let Ok(v) = strictjson::parse(b) else {
         return Vec::new();
     };
-    let Value::Object(members) = v else {
+    let Value::Object(members) = &v else {
         return Vec::new();
     };
     let mut out: Versions = Vec::new();
     for (k, val) in members {
         let s = match val {
-            Value::String(s) => s,
+            Value::String(s) => s.clone(),
             Value::Null => String::new(),
             _ => return Vec::new(),
         };
-        match out.iter_mut().find(|(ok, _)| *ok == k) {
+        match out.iter_mut().find(|(ok, _)| ok == k) {
             Some(slot) => slot.1 = s,
-            None => out.push((k, s)),
+            None => out.push((k.clone(), s)),
         }
     }
     out.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));

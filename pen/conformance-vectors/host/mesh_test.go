@@ -467,6 +467,37 @@ func buildMeshCase(i int) meshCase {
 	for range steps {
 		g.step()
 	}
+	// withheld records arrive in their own batch after the others.
+	var withheld []string
+	switch {
+	case i%25 == 7:
+		// Pool eviction: a new member's 20 records wait for an admit that comes last (16 per signer are kept).
+		founder := g.members[0]
+		newm := g.newIdentity()
+		card, err := mesh.MakeCard(newm, g.meshID, founder.NodeID(), g.nonce(), "pooled")
+		if err != nil {
+			panic(err)
+		}
+		g.at += 10
+		admit, err := mesh.SignV(g.version, founder, g.meshID, mesh.TypeAdmit, g.nextN(founder), g.heads(), g.at, mesh.Fields{Card: card})
+		if err == nil {
+			for k := range 20 {
+				r, err := mesh.SignV(g.version, newm, g.meshID, mesh.TypeName, uint64(k+1), []string{admit.Hash}, g.at+int64(k+1),
+					mesh.Fields{Subject: pubOf(newm), Name: "pooled"})
+				if err == nil {
+					g.recs = append(g.recs, r)
+				}
+			}
+			withheld = append(withheld, wireOf(admit))
+		}
+	case i%60 == 31:
+		// More lock records than one lineage's lock share (16), then every record sent again freshly decoded.
+		for range 17 {
+			if r := g.sign(g.members[0], mesh.TypeLock, mesh.Fields{On: g.rng.IntN(2) == 0}); r != nil {
+				g.recs = append(g.recs, r)
+			}
+		}
+	}
 	var wires []string
 	for _, r := range g.recs {
 		wires = append(wires, wireOf(r))
@@ -480,6 +511,8 @@ func buildMeshCase(i int) meshCase {
 		wires = append(wires, wireOf(of))
 	}
 	g.rng.Shuffle(len(wires), func(a, b int) { wires[a], wires[b] = wires[b], wires[a] })
+	main := len(wires)
+	wires = append(wires, withheld...)
 	c := meshCase{Name: fmt.Sprintf("seed-%03d-v%d-%s", i, g.version, channel), Channel: channel, MeshID: g.meshID, Records: wires}
 	var verified []*mesh.Record
 	var decoded []int
@@ -501,15 +534,34 @@ func buildMeshCase(i int) meshCase {
 		c.Verify = append(c.Verify, meshVerifyOut{Decoded: true, OK: true, Opaque: probe.Opaque})
 	}
 	c.Compute = meshViewJSON(mesh.Compute(g.meshID, verified))
-	cut1, cut2 := 0, 0
-	if len(decoded) > 2 {
-		cut1 = g.rng.IntN(len(decoded))
-		cut2 = cut1 + g.rng.IntN(len(decoded)-cut1+1)
+	var first, last []int
+	for _, j := range decoded {
+		if j < main {
+			first = append(first, j)
+		} else {
+			last = append(last, j)
+		}
 	}
-	for _, part := range [][]int{decoded[:cut1], decoded[cut1:cut2], decoded[cut2:]} {
+	cut1, cut2 := 0, 0
+	if len(first) > 2 {
+		cut1 = g.rng.IntN(len(first))
+		cut2 = cut1 + g.rng.IntN(len(first)-cut1+1)
+	}
+	for _, part := range [][]int{first[:cut1], first[cut1:cut2], first[cut2:], last} {
 		if len(part) > 0 {
 			c.Batches = append(c.Batches, append([]int{}, part...))
 		}
+	}
+	// A replay: records sent again, freshly decoded (a peer resending its set), some twice in one batch.
+	if len(decoded) > 0 {
+		var replay []int
+		if i%60 == 31 {
+			replay = append(replay, decoded...)
+		}
+		for range 1 + g.rng.IntN(len(decoded)) {
+			replay = append(replay, decoded[g.rng.IntN(len(decoded))])
+		}
+		c.Batches = append(c.Batches, replay)
 	}
 	s := mesh.NewStore(nil, g.meshID)
 	for _, b := range c.Batches {

@@ -27,7 +27,7 @@ pub struct Msg {
     pub reason: String,
     pub sign_pub: String,
     pub not_member: bool,
-    /// The raw assertion (Go's `json.RawMessage`), re-encoded compactly on write.
+    /// The raw assertion (Go's `json.RawMessage`: an explicit `null` is kept), re-encoded compactly on write.
     pub assertion: Option<Value>,
     pub id: String,
     pub member: String,
@@ -142,12 +142,8 @@ impl Msg {
             reason: f.string("reason")?,
             sign_pub: f.string("signPub")?,
             not_member: f.bool("notMember")?,
-            // A RawMessage takes the member as it is, null included.
-            assertion: f
-                .each("assertion")
-                .last()
-                .map(|v| (*v).clone())
-                .filter(|v| *v != Value::Null),
+            // A RawMessage takes the member as it is, null included (four bytes Go still writes and checks).
+            assertion: f.each("assertion").last().map(|v| (*v).clone()),
             id: f.string("id")?,
             member: f.string("member")?,
             qr_request_id: f.string("qrRequestId")?,
@@ -216,5 +212,38 @@ impl LineReader {
             return Err(CloseWith(close_code::CRYPTO));
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_keep_go_shapes_and_limits() {
+        // An explicit null assertion stays: Go's RawMessage holds "null" and writes it back.
+        let m = Msg::from_bytes(br#"{"t":"assertion","assertion":null}"#).expect("line");
+        assert_eq!(m.assertion, Some(Value::Null));
+        assert_eq!(
+            strictjson::encode(&m.to_value()),
+            br#"{"t":"assertion","assertion":null}"#
+        );
+        let m = Msg::from_bytes(br#"{"t":"hello"}"#).expect("line");
+        assert_eq!(m.assertion, None);
+        // A line without t, or over the record cap, closes the link 4400.
+        let mut r = LineReader::default();
+        r.push(b"{\"pen\":\"1.1\"}\n");
+        assert_eq!(r.next_line(), Err(CloseWith(close_code::CRYPTO)));
+        let mut r = LineReader::default();
+        let hello = Msg {
+            t: "hello".into(),
+            pen: "1.1".into(),
+            ..Msg::default()
+        };
+        for part in encode_line(&hello).expect("encode") {
+            r.push(&part);
+        }
+        assert_eq!(r.next_line().expect("line"), Some(hello));
+        assert_eq!(r.next_line().expect("empty"), None);
     }
 }
