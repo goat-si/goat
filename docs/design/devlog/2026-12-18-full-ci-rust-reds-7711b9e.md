@@ -55,10 +55,24 @@ On the branch (based on `a64ad17588`), observed now:
   pass; the full `issue_6215` filter passes.
 - `cargo test --locked -p goat2-host-core --lib opencodex_child_link_restore_wait`: fails without the ports change
   ("the wait still holds the host after shutdown"), passes with it.
-- `cargo test --locked -p goat2-host --test phone_ws` and `--test remote_dispatch_pen2`: final counts and the
-  repeated parallel runs of the two restart tests are in the PR body.
+- `cargo test --locked -p goat2-host --test phone_ws`: 24 passed. `--test remote_dispatch_pen2`: 136 passed; the two
+  restart tests 24 of 24 under three parallel copies for eight rounds (`RUST_TEST_THREADS=4`).
+- `cargo clippy --locked -p goat2-host-bot -p goat2-host-core -p goat2-host-ports -p goat2-host-service -p goat2-host
+  --all-targets -- -D warnings`, `cargo fmt --all -- --check`, `pnpm check:ratchets`, `git diff --check`,
+  `node scripts/check-discipline.ts origin/goat2 HEAD`: all exit 0.
+- Independent review (Codex `gpt-6.3-astra`, high): P0 0, P1 0, P2 2, P3 1; approved, fix forward.
 
 NOT RUN: `lane=full` CI on the branch head (release-cut gate, not per PR).
 
 ## Open Gaps
-- None known for these four tests.
+- P2 (review): `restore_when_ready` stops racing shutdown once Pen is ready, so a shutdown during a saved record's
+  `ocx-child` status check can still hold the host up to that check's timeout. Next: race the whole
+  ready-and-restore future and join the task on shutdown.
+- P2 (review): `catch_up` bounds its wait by the receiver's timings, the probe by the sender's; with a direct sender
+  and a relay receiver the wait can outlast the probe (only the reply is lost, no check is relaxed). Next: bound by a
+  budget both sides agree on and test mixed presets.
+- P3 (review): the new host-core test counts the wrapper `Arc` and yields at most 64 times; a completion signal
+  would be sturdier.
+- Observed, not caused here: a full parallel `cargo test -p goat2-host-bot --lib` on a busy Mac fails the same 10
+  `clear_session_tests` / `slack_runtime_tests` 5 s waits on the base and on this branch (331 passed, 10 failed
+  both); they pass serially.
