@@ -162,6 +162,71 @@ NOT RUN by design: Swift compile and the iOS simulator (no Xcode on this Linux l
 - 2026-12-18 lead: the app keeps `clientWsZstd` off; L2-E makes the Rust socket able to negotiate and decode Z1 with the
   host's refusal codes, turning it on is a product decision.
 
+
+- 2026-12-18 Astra 6.3 plan review round 1 at 2cec1434f9: FAIL, 7 P1. Amendments (they replace the matching plan text):
+  - P1 flushed confirmation. A tunnel or v1 relay leg's confirmation counts only once written: `Link::send_data_flushed`
+    carries a completion to the writer, which reports it after `sink.send` returns (Go `tunnel.go:592-606`,
+    `socket.go:576-586`); a writer that stalls past its 10 s write bound or ends first fails it. The race checks the
+    cancel flag before every confirmation record (a hybrid confirmation is several records), raises the queue and notes a
+    winner only after the last flushed write and a second flag check (unchanged order). A confirmation already handed to
+    the socket writer when the dial is abandoned may still leave, as in Go where a write in progress completes; the flag
+    check after it closes the session 1000. Tests: a flushed send fails when the link stops before writing; a sibling
+    session on the same tunnel keeps working after one session's dial is abandoned.
+  - P1 one receive budget. No second queue: `RelayConn::split` gives the race's link the session's own receiving side
+    (`RelayRecv`) and a `RelayQueueLimit` handle; `OuterLink` reads it directly and `raise_queue_cap` sets that
+    queue's limit to 16 MiB. One writer task owns the conn for sends and closes, so reads and writes progress
+    independently. Overflow is the session queue's own (4408 for that SID on a tunnel, the socket on a v1 socket,
+    backlog dropped). Tests: a consumer that stops reading overflows only its own SID (4408), a sibling session on the
+    same tunnel keeps echoing.
+  - P1 who invalidates. Forget and retire are separate, as in Go: `pen_forget_paths()` (relay winners of every Rust
+    dialer + MagicDNS names) and `pen_retire_tunnels()` (every Rust `Tunnels`), UniFFI globals that need no service.
+    Native (Swift, Kotlin) `GoatPenRsModule` functions `penForgetPaths` and `penRetireTunnels`;
+    `penForgetRelayWinners` and `directHintsNetworkChanged` also forget paths with no transport. JS: one helper
+    `rustPenPaths()` (reads `GoatPenRs` through `requireOptionalNativeModule`, never the Go module; absent functions
+    skipped). `forgetAllRelayWinners` calls `forgetPaths`; `evictNativePenTunnelSessions` calls `retireTunnels`
+    whatever `HttpMedia.started()` says, so every resume, long wake and transport change retires Rust tunnels (WS
+    included) before the wake is offered (`penTunnelEvictionSettled`). The early roam (`platform.ts:606-610`, no
+    re-race yet) goes through the bounded `forgetAllRelayWinnersBounded` instead of hints only. The overlay-only re-race
+    (VPN or Tailscale on the same transport) forgets and never retires (unchanged: it does not evict).
+    `PenHttpMedia::evict` also retires the process tunnels (Go `EvictTunnelSessions`). Tests (vitest): transport change
+    and resume reach `retireTunnels` and `forgetPaths` with WS Rust/Go, HTTP Rust started/not, hint store Rust/Go and a
+    cold start with the Go module trapped; overlay-only reaches `forgetPaths` and never `retireTunnels`.
+  - P1 stale results. A dial captures `path_generation()` before its first await; `note_winner` records only when the
+    generation is unchanged at confirmation (Go `pathrace.go:497-505` records no path from the previous network). The
+    WS manager's hint-store report (`observe_shared`, which drops direct hints a relay win raced) is skipped when the
+    generation moved, so durable hints are never dropped for an old-path race. The name cache stores only for the
+    generation and in-flight entry it started under (token, as Go's `inflight[name] == done`). Not changed:
+    `penSocket.ts:680-696` publishes the path of a socket that is still open, which stays true after a path change until
+    that socket closes. Tests: a race confirmed after `forget_paths` records no winner; the hint store keeps an entry
+    that an old-path relay win raced.
+  - P1 4429 kept. The race keeps Go's precedence (`pathrace.go:515-533`): the first relay error from the handshake
+    stage that is not 4404, then 4404, then the last error; `RaceMsg::Failed` carries the stage. A tunnel session's own
+    CLOSE code survives a later send (`TunnelStream::send` reports the session's terminal code before the tunnel's). A
+    socket whose inner upgrade fails after confirmation reports the outer close code the splice saw (bounded wait on
+    `outer_close_rx`), so a confirmed session the node closes 4429 reads busy. Tests: relays [4429 relay, real relay]
+    open on the real relay after the 4429 close was observed; all relays failing [4429, 4404] gives 4429 on WS and HTTP;
+    a direct leg's 4429 close stays 1006 (no spoof); 4401 keeps `ERR_PEN_REFUSED`.
+  - P1 phone slots across services. Rust HTTP pools register in a process list in `goat2-mobile-transport`
+    (`svc::http_pool::close_idle_everywhere(node_id)`: every live pool closes the node's idle sessions of every phone
+    key, in parallel, under one 1 s bound). Callers: the Rust WS open (native, before the dial; cancelling the open stops
+    the wait) and JS before a Go socket or Go pairing dial when the Rust HTTP service runs (`HttpMedia.closeIdleForNode`,
+    native group function that never starts a service). The pool's session close waits for the Pen session's own close:
+    the dialer's `PoolIo` finishes `poll_shutdown` only after the splice wrote its outer close, inside the pool's close
+    bound. Not reachable: a Rust WS dial cannot free a Go HTTP pool (no Go export; Go leaves in L3-B). The contract's
+    path-change extra slot admits a `service` handshake whose own key's 4 slots are full, so sockets are covered there;
+    pairings are an open gap. No local cap is added. Tests (real daemon): an idle HTTP session is closed before the WS
+    dial starts; a stuck close does not hold the open past the bound; an open cancelled during the wait dials nothing.
+  - P1 LAN merge. `pen_http_media_ffi` no longer refuses more than 16 direct lines: it takes at most 64 and the dial keeps
+    Go's `NodeFromHints` rules (names, at most 2, kept as names; literals validated, deduplicated, at most 16; bad hints
+    dropped). JS merges `[...lan, ...target.direct]` deduplicated and bounded to 64, read through a shell-only loader
+    (`GoatPenShell` via `requireOptionalNativeModule`, never the Go fallback of `loadPenShell`), and checks the owner
+    epoch after that await; the activation check at dispatch stays last.
+  - P2 taken: speech is FFI-only in this lane (the Rust adapter has no `sendSpeech` or binary subscription and
+    `openPenSpeech` stays Go); the Z1 offer restores the negotiation state when the offer frame cannot be queued; v1-only
+    callers (pairing, room, account, direct-hint refresh) are named in the code; a test cancels the dial that created a
+    shared tunnel upgrade while a second dial waits on it; a test shuts the WS manager down while an HTTP service's
+    tunnel keeps working.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
