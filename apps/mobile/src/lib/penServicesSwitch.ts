@@ -629,6 +629,16 @@ export function penServicesCounters(): Readonly<Record<PenServiceGroup, PenServi
   return out;
 }
 
+/**
+ * The group's current Rust activation, or null when none runs (not launched, fallback, idle, retired, latched). Read only.
+ * A caller that awaited after taking a Rust ticket compares it with the ticket's activationId right before dispatching:
+ * begin can hand out a ticket whose activation a re-entrant subscriber already retired.
+ */
+export function penServiceActivation(group: PenServiceGroup): number | null {
+  if (!isGroup(group)) return null;
+  return slot.__GOAT_PEN_SERVICES_LAUNCH__?.groups[group].activationId ?? null;
+}
+
 export function subscribePenServicesCounters(
   listener: (group: PenServiceGroup, counters: PenServiceCounters) => void,
 ): () => void {
