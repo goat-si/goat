@@ -118,4 +118,44 @@ describe("closing host-served Browser tabs", () => {
       toasts.mockRestore();
     }
   });
+
+  it("a close action that changed nothing (its anchor tab already gone) closes nothing on the host", async () => {
+    const { client, closes } = fakeClient();
+    const surfaces = panel("tab-a", "tab-b");
+    const closes$ = terminalSurfaceCloses(ref, null, (closed) => void closeHostBrowserTabs(client as never, ref, closed, false));
+    // The tab menu was opened on tab-a; the owner closed tab-a meanwhile; then "Close others" runs on it.
+    useRightPanelStore.getState().closeSurface(ref, "browser:tab-a");
+    closes$.closeOtherSurfaces(surfaces[0]!);
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    expect(closes).toEqual([]);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).toContain("browser:tab-b");
+  });
+
+  it("a queued close whose tab its host reported closed is not sent and never comes back", async () => {
+    const toasts = vi.spyOn(toastManager, "add");
+    try {
+      let releaseFirst!: () => void;
+      let calls = 0;
+      const { client, closes } = fakeClient(() => {
+        calls += 1;
+        return calls === 1
+          ? new Promise<Answer>((resolve) => (releaseFirst = () => resolve({ ok: true, value: {} })))
+          : Promise.resolve({ ok: false, error: { code: "unavailable", reason: "not_available", message: "late" } });
+      });
+      const surfaces = panel("tab-a", "tab-b");
+      const done = closeHostBrowserTabs(client as never, ref, surfaces.filter((s) => s.kind === "preview"), false);
+      useRightPanelStore.getState().closeSurface(ref, "browser:tab-a");
+      useRightPanelStore.getState().closeSurface(ref, "browser:tab-b");
+      await vi.waitFor(() => expect(closes).toHaveLength(1));
+      // tab-b waits behind tab-a when its host reports it closed.
+      closeHostServedSurfaceOfClosedTab(client as never, "t-host", '["goat2-local","t-host",null,"tab-b"]');
+      releaseFirst();
+      await done;
+      expect(closes).toEqual([{ threadId: "t-host", tabId: "tab-a" }]);
+      expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).not.toContain("browser:tab-b");
+      expect(toasts).not.toHaveBeenCalled();
+    } finally {
+      toasts.mockRestore();
+    }
+  });
 });

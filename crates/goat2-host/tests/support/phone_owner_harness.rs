@@ -407,6 +407,113 @@
         assert!(live.is_empty(), "no live owner record is left");
     }
 
+    /// A phone loses orchestration:operate while its close waits unwritten at the desktop relay: the
+    /// close is dropped (the phone hears not_allowed), the desktop never gets it and the tab stays open.
+    #[tokio::test]
+    async fn a_phone_whose_grant_ends_while_its_close_waits_never_closes_the_tab() {
+        use goat2_contracts::screen_relay::{
+            ScreenRelayEpoch, ScreenRelayTabId, ScreenRelayThreadKey, ScreenTabController,
+            ScreenTabEventKind, ScreenTabRef, ScreenTabRequest,
+        };
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+        let h = start_phone_harness(false).await;
+        h.host.set_machine(
+            serde_json::from_value(json!({"nodeId":"host-env-1", "name":"Host Machine"})).unwrap(),
+        );
+        let relay = h.host.tab_relay().clone();
+        let key = ScreenRelayThreadKey::new(format!("goat2-local:{}", h.thread_id)).unwrap();
+        let tab = ScreenTabRef {
+            thread_id: ThreadId::new(key.as_str()),
+            tab_id: ScreenRelayTabId::new("phone-held-tab").unwrap(),
+            generation: 1,
+        };
+        // A desktop whose socket writer has not reached the Close yet: it holds the frame until
+        // released, then tries to write it and reports whether the relay still let it.
+        let queued = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (written_tx, mut written_rx) = tokio::sync::mpsc::unbounded_channel::<bool>();
+        let (q, r) = (queued.clone(), release.clone());
+        let sink: crate::screen::relay::RelaySink = Arc::new(move |frame, gate: crate::screen::relay::WriteGate| {
+            let goat2_contracts::subscribe::HostFrame::ScreenTabRequest { request, .. } = &frame else {
+                return true;
+            };
+            if !matches!(request, ScreenTabRequest::Close { .. }) {
+                return true;
+            }
+            let (q, r, written_tx) = (q.clone(), r.clone(), written_tx.clone());
+            tokio::spawn(async move {
+                let mut frame = frame;
+                q.notify_one();
+                r.notified().await;
+                let _ = written_tx.send(gate.admit(&mut frame).is_some());
+            });
+            true
+        });
+        let seq = relay.attach(ScreenRelayEpoch::new("0123456789abcdef0123456789abcdef").unwrap(), sink);
+        assert!(relay.event_with_controller(
+            seq,
+            &key,
+            &tab,
+            &ScreenTabEventKind::State,
+            None,
+            Some(&ScreenTabController::Agent),
+        ));
+
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        h.streams
+            .send((peer_io(Vec::new(), server_io), h.paired.clone()))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .unwrap();
+        ws.send(WsMsg::Text(
+            json!({"type":"live_view_close_tab", "reqId":"close-1", "clientRequestId":"c-close-1", "threadId":h.thread_id, "tabId":"phone-held-tab"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), queued.notified())
+            .await
+            .expect("the close reaches the desktop's queue");
+        // The phone stays paired but loses orchestration:operate.
+        h.phones.add_phone_with_grant_for_test(
+            &h.paired.id,
+            &h.paired.noise_pub,
+            goat2_contracts::PhoneTrustLevel::Owner,
+            goat2_host_mesh::phones::default_owner_scopes()
+                .into_iter()
+                .filter(|scope| scope != "orchestration:operate")
+                .collect(),
+        );
+        let answer = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let message = futures_util::StreamExt::next(&mut ws).await.unwrap().unwrap();
+                let WsMsg::Text(text) = message else { continue };
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == "close-1" {
+                    return value;
+                }
+            }
+        })
+        .await
+        .expect("the phone hears the close end");
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"]["reason"], "not_allowed", "{answer}");
+        // The desktop's writer reaches the Close only now: the relay no longer lets it out.
+        release.notify_one();
+        let written = tokio::time::timeout(Duration::from_secs(5), written_rx.recv())
+            .await
+            .expect("the desktop writer ran")
+            .unwrap();
+        assert!(!written, "a dropped close is never written to the desktop");
+        let (live, _) = relay.watch_owners(&h.thread_id);
+        assert_eq!(live.len(), 1, "the tab stays open");
+        assert!(!live[0].closed);
+    }
+
     /// ART-UX (owner 2026-12-08): the owner's hosted web (a same-account verified browser on this
     /// host's Pen service) views this host's artifacts: it lists them, opens a render for the hosted
     /// shell and reads that render through the same Pen session, with the route's frame policy. It

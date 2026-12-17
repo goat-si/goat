@@ -56,6 +56,19 @@ Baseline: `origin/goat2` at `ef62e52a1f` (2026-12-17).
 - Review round 1 (Astra 6.3 high/default: 1 P0, 5 P1, 2 P2). Fixed: the P0 (access rechecked after waits) and the
   P1s for bare vs runtime ids, the takeover blocking Close, concurrent bulk closes, the detached relay false
   "already gone", plus the late-refusal P2. Scoped: the P1 that owner records do not cross machines (Open Gaps).
+- Review round 2 (1 P0, 2 P1; owner propagation accepted as a nonblocking P2), fixed:
+  - P0: the caller's own grant is read while the close runs: a phone's `scope_check("orchestration:operate")`
+    (paired, admitted, scope held), a peer's `ControlThreads` allow guard (required) plus its live ticket taken before
+    the async thread check. The Close send races that grant (`send_while_allowed`, 20 ms): a relay request not yet
+    written is dropped and its write gate never writes it; a backend op still waiting never starts.
+  - P1: a release another path queued after the first drain (a viewer that unsubscribed) is drained under the same
+    tab lock right after the takeovers end, before Close.
+  - P1: the panel's close actions report only the tabs the store really removed (a close others whose anchor tab is
+    already gone closes nothing on the host).
+  - P2: queued closes register before they wait, so a tab its host reports closed meanwhile is never sent or
+    restored; viewers match a desktop tab by its runtime or bare id.
+- Round 3 is a verification round beyond the repository's two-round rule: the owner's brief for this lane requires
+  0 P0 / 0 P1 before the push, and the owner's instruction wins.
 
 ## Active Branches/SHAs
 
@@ -73,16 +86,19 @@ On the branch over `ef62e52a1f`:
   with the runtime tab ref, and the other subscribed client hears `closed: true`. `list_tabs` and the owner
   table drop the tab. A refusal keeps the tab; a detached desktop and a host without a live view answer
   `not_available`.
-- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 5 passed. Covers the takeover
-  released before Close, stale-generation retry, unreachable browser, remote pause, and access lost while waiting
-  (nothing sent).
-- `cargo test -p goat2-host --lib phone_closes_a_browser_tab`: the phone sends the close and hears the closed
-  owner record, and no live owner record is left.
+- `cargo test -p goat2-host-screen --lib live_control::tests::close_tab` -> 7 passed. Covers the takeover
+  released before Close, a release queued inside the locked close (fail-first: fails without the second drain),
+  stale-generation retry, unreachable browser, remote pause, access lost while waiting for the tab, and access lost
+  while the browser has not answered (the send is dropped).
+- `cargo test -p goat2-host --lib phone_` -> 10 passed. The phone sends the close and hears the closed owner record;
+  a phone that loses `orchestration:operate` while its Close waits unwritten at the desktop hears `not_allowed`,
+  and the relay never writes the Close (fail-first: without the phone grant the test fails).
 - `vitest --project browser src/browser/HostBrowserTabClose.browser.test.tsx` -> 4 passed. The real x and Cmd+W
   send `{threadId, machine, tabId}`; a refusal restores the tab with the reason; three quick closes go one at a
   time.
-- `vitest --project unit src/browser/hostBrowserTabClose.test.ts` -> 5 passed (hosted web, multi-tab closes,
-  owner-closed by runtime id, late refusal after a reported close).
+- `vitest --project unit src/browser/hostBrowserTabClose.test.ts` -> 7 passed (hosted web, multi-tab closes,
+  owner-closed by runtime id, late refusal after a reported close, a no-op close others, a queued close confirmed
+  meanwhile).
 - Fail-first (round 1 tree): with the host close short-circuited and the panel hook removed, 2 of the WS tests and
   3 of the browser tests failed.
 
@@ -90,8 +106,8 @@ On the branch over `ef62e52a1f`:
 
 - Owner records do not cross machines: peer thread feeds turn the owner feed off, and the client drops
   machine-tagged owner frames. Closing a remote thread's tab in one window therefore does not remove it from another
-  window's panel; that panel's live view shows the tab closed. Phones paired to the thread's own host are not
-  affected.
+  window's panel; that panel's live view shows the tab closed once its frames say so. Phones paired to the thread's
+  own host are not affected.
 - Cmd+W before the right panel registered its closer (the `rightPanelControls.ts` fallback) drops a Browser tab
   without the host close (review P2, fix forward).
 - The headless (direct_cdp) browser publishes no owner records. Phones never listed headless tabs, and other

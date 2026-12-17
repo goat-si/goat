@@ -533,8 +533,11 @@ impl BrowserLiveFramesHub {
                 if tk != tab_ref.thread_id.as_str() {
                     return None;
                 }
+                // A watch names a desktop tab by its runtime id or by the bare id inside it.
                 if let Some(wanted) = entry.watch.tab_id.as_deref()
                     && wanted != tab_ref.tab_id.as_str()
+                    && super::supervisor::clean_tab_id(Some(tab_ref.tab_id.as_str())).as_deref()
+                        != Some(wanted)
                 {
                     return None;
                 }

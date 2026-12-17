@@ -8,7 +8,9 @@
 //! lands in the middle of a takeover, an input or a navigation of that tab. Live-view takeovers of the
 //! tab end first (their holders hear it and the browser gets `HumanReleaseControl`), because a tab a
 //! takeover holds refuses Close; a person at the desktop itself still keeps it (`user_in_control`).
-//! The caller's access is checked again after every wait and before every send. A tab that is
+//! The caller's access is checked again after every wait and before every send, and while the
+//! browser has not answered a send, the send is dropped as soon as that access ends: a relay
+//! request not yet written is never written, and a browser op still waiting never starts. A tab that is
 //! already gone answers [LiveTabClose::AlreadyGone]; a tab this host knows but cannot reach, or a
 //! refusal from its browser, is an error and the tab stays open.
 
@@ -28,6 +30,8 @@ use crate::screen::relay::TabSend;
 
 /// How long the tab's browser has to answer the close.
 const CLOSE_OP_DEADLINE: Duration = Duration::from_secs(10);
+/// How often a send in flight looks at the caller's access again.
+const ACCESS_POLL: Duration = Duration::from_millis(20);
 
 /// What a live-view close did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,16 +147,22 @@ impl LiveControlTable {
             if let Some(err) = refused() {
                 return Err(err);
             }
-            let sent = hub
-                .port()
-                .send_live_frame(
-                    thread_id,
-                    ScreenTabRequest::Close {
-                        tab_ref: tab_ref.clone(),
-                    },
-                    Instant::now() + CLOSE_OP_DEADLINE,
-                )
-                .await;
+            let Some(sent) = send_while_allowed(
+                hub,
+                thread_id,
+                ScreenTabRequest::Close {
+                    tab_ref: tab_ref.clone(),
+                },
+                Instant::now() + CLOSE_OP_DEADLINE,
+                still_allowed,
+            )
+            .await
+            else {
+                return Err(LiveViewControlError::new(
+                    "not_allowed",
+                    "Live control of this machine's browser ended while the tab was closing; it may still be open.",
+                ));
+            };
             let outcome = match sent {
                 TabSend::Answered(ScreenTabOutcome::Ok { .. }) => LiveTabClose::Closed,
                 TabSend::Answered(ScreenTabOutcome::Refused {
@@ -192,7 +202,9 @@ impl LiveControlTable {
 
     /// Ends every live-view takeover of the tab under its `tab_op_lock`: each holder hears it
     /// (the tab is about to close for everyone), and the browser gets `HumanReleaseControl` so
-    /// it no longer treats the tab as a person's and refuses the close.
+    /// it no longer treats the tab as a person's and refuses the close. Releases another path
+    /// queued meanwhile (a viewer that unsubscribed after the first drain) are sent here too, under
+    /// the same lock, before the close.
     async fn end_takeovers_before_close(
         &self,
         hub: &Arc<BrowserLiveFramesHub>,
@@ -219,6 +231,31 @@ impl LiveControlTable {
                     Instant::now() + CONTROL_OP_DEADLINE,
                 )
                 .await;
+        }
+        self.drain_pending_releases_locked(hub, key).await;
+    }
+}
+
+/// Sends `request` and waits for the answer while `still_allowed` holds; None (the send dropped)
+/// once it does not. Dropping a relay send before its frame is written takes it off the
+/// attachment, so the desktop never gets it; a backend op still waiting for its turn never starts.
+async fn send_while_allowed(
+    hub: &Arc<BrowserLiveFramesHub>,
+    thread_id: &ThreadId,
+    request: ScreenTabRequest,
+    deadline: Instant,
+    still_allowed: &(dyn Fn() -> bool + Send + Sync),
+) -> Option<TabSend> {
+    let send = hub.port().send_live_frame(thread_id, request, deadline);
+    tokio::pin!(send);
+    loop {
+        tokio::select! {
+            sent = &mut send => return Some(sent),
+            () = tokio::time::sleep(ACCESS_POLL) => {
+                if !still_allowed() {
+                    return None;
+                }
+            }
         }
     }
 }

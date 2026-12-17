@@ -610,9 +610,15 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             } else {
                 None
             };
+            // A phone's own grant (paired, admitted, orchestration:operate) is read again while the close runs.
+            let grant = phone.as_ref().map(|session| {
+                Arc::new(session.scope_check("orchestration:operate"))
+                    as Arc<dyn Fn() -> bool + Send + Sync>
+            });
             live_view_queue.spawn_close_tab(live_view_control::SpawnCloseTabRequest {
                 req_id,
                 ticket,
+                grant,
                 thread_id,
                 tab_id,
             });

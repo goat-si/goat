@@ -76,10 +76,19 @@ function restoreBrowserSurface(panelRef: ScopedThreadRef, tabId: string): void {
   });
 }
 
-async function closeOne(client: HostBrowserTabCloser, panelRef: ScopedThreadRef, thread: HostServedBrowserThread, tabId: string) {
+async function closeOne(
+  client: HostBrowserTabCloser,
+  panelRef: ScopedThreadRef,
+  thread: HostServedBrowserThread,
+  tabId: string,
+  pending: { confirmed: boolean },
+) {
   const key = pendingKey(panelRef, tabId);
-  const pending = { confirmed: false };
-  pendingCloses.set(key, pending);
+  // Its host reported it closed while it waited in the queue: nothing to send.
+  if (pending.confirmed) {
+    if (pendingCloses.get(key) === pending) pendingCloses.delete(key);
+    return;
+  }
   let failure: unknown = null;
   try {
     const result = await client.liveViewCloseTab({ threadId: thread.threadId, ...(thread.machine ? { machine: thread.machine } : {}), tabId });
@@ -114,8 +123,14 @@ export function closeHostBrowserTabs(
   if (tabIds.length === 0) return Promise.resolve();
   const thread = hostServedBrowserThread(client, panelRef, hasBridge);
   if (!thread) return Promise.resolve();
+  // Registered before they queue, so a closed record that arrives while they wait is not missed.
+  const queued = tabIds.map((tabId) => {
+    const pending = { confirmed: false };
+    pendingCloses.set(pendingKey(panelRef, tabId), pending);
+    return { tabId, pending };
+  });
   const run = closeQueue.then(async () => {
-    for (const tabId of tabIds) await closeOne(client, panelRef, thread, tabId);
+    for (const { tabId, pending } of queued) await closeOne(client, panelRef, thread, tabId, pending);
   });
   closeQueue = run;
   return run;

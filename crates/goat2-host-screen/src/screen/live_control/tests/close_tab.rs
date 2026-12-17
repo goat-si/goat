@@ -14,6 +14,24 @@ struct ClosingPort {
     /// Tabs a person's takeover holds (HumanTakeControl until HumanReleaseControl).
     held: Mutex<Vec<String>>,
     sent: Mutex<Vec<ScreenTabRequest>>,
+    /// Run once at the given lookup of a tab (counting from 1), as if another path acted right then.
+    on_lookup: Mutex<Option<(usize, LookupHook)>>,
+    lookups: std::sync::atomic::AtomicUsize,
+    /// Leave every Close unanswered, as a relay request not yet written or a backend op waiting
+    /// its turn; `close_started` wakes when one arrives and `close_dropped` records it was dropped.
+    hold_close: AtomicBool,
+    close_started: tokio::sync::Notify,
+    close_dropped: Arc<AtomicBool>,
+}
+
+/// What a test runs at one lookup of a tab.
+type LookupHook = Box<dyn FnOnce() + Send>;
+
+struct DropFlag(Arc<AtomicBool>);
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl ClosingPort {
@@ -24,6 +42,11 @@ impl ClosingPort {
             stale_once: AtomicBool::new(false),
             held: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
+            on_lookup: Mutex::new(None),
+            lookups: std::sync::atomic::AtomicUsize::new(0),
+            hold_close: AtomicBool::new(false),
+            close_started: tokio::sync::Notify::new(),
+            close_dropped: Arc::new(AtomicBool::new(false)),
         })
     }
     fn closes(&self) -> Vec<ScreenTabRef> {
@@ -81,6 +104,20 @@ impl BrowserLiveFramePort for ClosingPort {
         tab_id: Option<&str>,
     ) -> Option<ScreenTabRef> {
         let wanted = tab_id?;
+        let count = self.lookups.fetch_add(1, Ordering::SeqCst) + 1;
+        let hook = {
+            let mut slot = self.on_lookup.lock().unwrap();
+            match slot.take() {
+                Some((at, run)) if at == count => Some(run),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some(run) = hook {
+            run();
+        }
         let generation = *self.open.lock().unwrap().get(wanted)?;
         Some(tab(wanted, generation))
     }
@@ -107,6 +144,11 @@ impl BrowserLiveFramePort for ClosingPort {
                     .lock()
                     .unwrap()
                     .retain(|t| t != tab_ref.tab_id.as_str());
+            }
+            ScreenTabRequest::Close { .. } if self.hold_close.load(Ordering::SeqCst) => {
+                let _dropped = DropFlag(self.close_dropped.clone());
+                self.close_started.notify_one();
+                std::future::pending::<()>().await;
             }
             ScreenTabRequest::Close { tab_ref } => {
                 if self
@@ -277,4 +319,74 @@ async fn access_that_ends_while_the_close_waits_for_its_tab_sends_nothing() {
     assert_eq!(err.code, "not_allowed");
     assert!(port.closes().is_empty(), "nothing reached the browser");
     assert!(port.open.lock().unwrap().contains_key("tab-1"));
+}
+
+#[tokio::test]
+async fn a_release_queued_while_the_close_holds_the_tab_goes_out_before_the_close() {
+    let port = ClosingPort::new(&["tab-1"]);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let tid = ThreadId::new("t-1");
+    let conn = hub.alloc_control_conn_id();
+    hub.take_control(
+        conn,
+        Arc::new(AtomicBool::new(true)),
+        &tid,
+        Some("tab-1"),
+        None,
+    )
+    .await
+    .expect("take");
+    // The viewer unsubscribes exactly after the close's first drain, inside its locked section (its
+    // second lookup): the lease goes and its release is queued behind the close's tab lock.
+    let weak = Arc::downgrade(&hub);
+    port.lookups.store(0, Ordering::SeqCst);
+    *port.on_lookup.lock().unwrap() = Some((
+        2,
+        Box::new(move || {
+            if let Some(hub) = weak.upgrade() {
+                hub.release_thread_for_connection(conn, &ThreadId::new("t-1"), Some("tab-1"));
+            }
+        }),
+    ));
+    let closed = close(&hub, "tab-1", false).await.expect("close");
+    assert_eq!(closed, LiveTabClose::Closed);
+    assert_eq!(port.ops(), ["take", "release", "close"]);
+}
+
+#[tokio::test]
+async fn access_that_ends_while_the_browser_has_not_answered_drops_the_close() {
+    let port = ClosingPort::new(&["tab-1"]);
+    port.hold_close.store(true, Ordering::SeqCst);
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let allowed = Arc::new(AtomicBool::new(true));
+    let (closing_hub, flag) = (hub.clone(), allowed.clone());
+    let closing = tokio::spawn(async move {
+        let still_allowed = move || flag.load(Ordering::SeqCst);
+        closing_hub
+            .close_tab_as(LiveCloseTabRequest {
+                thread_id: &ThreadId::new("t-1"),
+                tab_id: "tab-1",
+                remote: true,
+                still_allowed: &still_allowed,
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), port.close_started.notified())
+        .await
+        .expect("the close reaches the browser");
+    allowed.store(false, Ordering::SeqCst);
+    let err = tokio::time::timeout(Duration::from_secs(10), closing)
+        .await
+        .expect("the close stops once access ends")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.code, "not_allowed");
+    assert!(
+        port.close_dropped.load(Ordering::SeqCst),
+        "the waiting close was dropped"
+    );
+    assert!(
+        port.open.lock().unwrap().contains_key("tab-1"),
+        "the tab stays open"
+    );
 }
