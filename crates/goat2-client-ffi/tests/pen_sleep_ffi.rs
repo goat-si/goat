@@ -322,32 +322,44 @@ fn respond(stream: &mut TcpStream, status: u16, body: &[u8]) {
 }
 
 fn serve(listener: TcpListener, script: Vec<Reply>, log: Arc<Mutex<Vec<Req>>>, seen: Sender<()>) {
+    // Each connection gets its own thread, so a silent or held answer never stalls the next connection.
+    let mut handlers = Vec::new();
     for reply in script {
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
+        let Ok((stream, _)) = listener.accept() else {
+            break;
         };
-        let Some(req) = read_request(&mut stream) else {
-            return;
-        };
-        log.lock().expect("log").push(req);
-        let _ = seen.send(());
-        match reply {
-            Reply::Respond(status, body) => respond(&mut stream, status, &body),
-            Reply::Hold(rx, status, body) => {
-                let _ = rx.recv_timeout(Duration::from_secs(20));
-                respond(&mut stream, status, &body);
-            }
-            Reply::Silent => {
-                let mut sink = [0u8; 64];
-                let deadline = Instant::now() + Duration::from_secs(20);
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-                while Instant::now() < deadline {
-                    match stream.read(&mut sink) {
-                        Ok(0) => break,
-                        Ok(_) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
-                        Err(_) => break,
-                    }
+        let (log, seen) = (Arc::clone(&log), seen.clone());
+        handlers.push(thread::spawn(move || handle(stream, reply, &log, &seen)));
+    }
+    for h in handlers {
+        let _ = h.join();
+    }
+}
+
+fn handle(mut stream: TcpStream, reply: Reply, log: &Mutex<Vec<Req>>, seen: &Sender<()>) {
+    let Some(req) = read_request(&mut stream) else {
+        return;
+    };
+    log.lock().expect("log").push(req);
+    let _ = seen.send(());
+    match reply {
+        Reply::Respond(status, body) => respond(&mut stream, status, &body),
+        Reply::Hold(rx, status, body) => {
+            let _ = rx.recv_timeout(Duration::from_secs(20));
+            respond(&mut stream, status, &body);
+        }
+        Reply::Silent => {
+            let mut sink = [0u8; 64];
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+            while Instant::now() < deadline {
+                match stream.read(&mut sink) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
                 }
             }
         }
@@ -582,6 +594,56 @@ fn stopping_a_handle_aborts_its_blocked_pull_and_closing_the_owner_aborts_a_post
     let res = posting.join().expect("join");
     assert!(matches!(res, Err(PenSleepError::Stopped { .. })), "{res:?}");
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn an_owner_has_at_most_four_relay_calls_waiting() {
+    let _s = serial();
+    let f = Arc::new(Fixture::pinned());
+    let relay = Relay::start((0..MAX_SLEEP_RELAY_CALLS_PER_OWNER).map(|_| Reply::Silent).collect());
+    let blocked: Vec<_> = (0..MAX_SLEEP_RELAY_CALLS_PER_OWNER)
+        .map(|_| {
+            let (f2, base) = (Arc::clone(&f), relay.base.clone());
+            let t = thread::spawn(move || {
+                pen_sleep_pull_json(
+                    f2.owner,
+                    f2.handle.clone(),
+                    phone_noise(),
+                    base,
+                    ACCOUNT.into(),
+                    DEVICE.into(),
+                    String::new(),
+                    8,
+                    false,
+                    60_000,
+                )
+            });
+            relay.wait_seen();
+            t
+        })
+        .collect();
+    let err = pull(&f, &relay, "", 8, false).expect_err("fifth call");
+    assert!(is_refused(&err, "relay calls in flight"), "{err}");
+    assert!(pen_sleep_stop(f.owner, f.handle.clone()).expect("stop"));
+    for t in blocked {
+        assert!(matches!(t.join().expect("join"), Err(PenSleepError::Stopped { .. })));
+    }
+    // The slots came back: the owner may call the relay again (refused here only for the stopped handle).
+    let other = pen_sleep_create(f.owner, 4, 1024).expect("create").handle_id;
+    let err = pen_sleep_pull_json(
+        f.owner,
+        other,
+        phone_noise(),
+        relay.base.clone(),
+        ACCOUNT.into(),
+        DEVICE.into(),
+        String::new(),
+        8,
+        false,
+        1_000,
+    )
+    .expect_err("no pin");
+    assert!(is_refused(&err, "no trusted sender"), "{err}");
 }
 
 #[test]

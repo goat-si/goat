@@ -34,19 +34,17 @@ final class GoatPenRsSleepException: Exception, @unchecked Sendable {
   }
 }
 
-/// The Rust owner of each live module instance (opened in OnCreate, closed in OnDestroy) and the group's I/O pool.
+/// The Rust owner of each live module instance (opened in OnCreate, closed in OnDestroy) and the group's queues.
 /// Closing an owner stops every handle it made and cancels their requests, so a JS reload never leaves keys alive.
 final class GoatPenRsSleepOwners: @unchecked Sendable {
   static let shared = GoatPenRsSleepOwners()
 
-  /// Pull, ACK and post wait on the network; they never run on Expo's queue, so stop and the other calls stay prompt.
-  let io: OperationQueue = {
-    let queue = OperationQueue()
-    queue.name = "si.goat.mobile.penrs.sleep.io"
-    queue.maxConcurrentOperationCount = 4
-    queue.qualityOfService = .utility
-    return queue
-  }()
+  /// Local calls: one Rust call each, CPU only (crypto on a bounded envelope, a registry or queue lock held for one
+  /// operation), never a wait on the network or another thread.
+  let control = DispatchQueue(label: "si.goat.mobile.penrs.sleep.control", qos: .utility)
+  /// Pull, ACK and post wait on the relay (bounded by their timeout, at most 4 in flight per owner in Rust, aborted by
+  /// stop or OnDestroy). They never run on Expo's shared queue or the control queue, so stop stays prompt.
+  let io = DispatchQueue(label: "si.goat.mobile.penrs.sleep.io", qos: .utility, attributes: .concurrent)
 
   private let lock = NSLock()
   private var owners: [ObjectIdentifier: UInt64] = [:]
@@ -122,24 +120,6 @@ extension GoatPenRsModule {
   /// Called from OnDestroy: closes this instance's owner, stopping its handles and cancelling their requests.
   func sleepModuleDestroyed() { GoatPenRsSleepOwners.shared.destroyed(self) }
 
-  /// Runs a network call on the group's I/O pool and settles its promise there.
-  private func sleepIo(_ promise: Promise, _ body: @escaping @Sendable (UInt64) throws -> Any) {
-    let owner: UInt64
-    do {
-      owner = try GoatPenRsSleepOwners.shared.owner(self)
-    } catch {
-      promise.reject(GoatPenRsSleepException.from(error))
-      return
-    }
-    GoatPenRsSleepOwners.shared.io.addOperation {
-      do {
-        promise.resolve(try sleepCall { try body(owner) })
-      } catch {
-        promise.reject(GoatPenRsSleepException.from(error))
-      }
-    }
-  }
-
   /// GoatPenRs.Sleep: sleep ingress v2 on Rust (crates/goat2-client-ffi/src/pen_sleep_ffi.rs). JS routes here through
   /// apps/mobile/src/connection/penSleepIngress.ts when the services switch chose Rust for the group.
   func sleepDefinition() -> ClassDefinition {
@@ -154,7 +134,7 @@ extension GoatPenRsModule {
             owner: owners.owner(self), maxDepth: UInt32(clamping: maxDepth), maxPayload: UInt32(clamping: maxPayload))
           return ["handleId": created.handleId, "publicKey": created.publicKey, "privateKey": created.privateKey]
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("restore") { (state: String, maxDepth: Int, maxPayload: Int) throws -> [String: String] in
         try sleepCall {
           let restored = try penSleepRestore(
@@ -162,90 +142,91 @@ extension GoatPenRsModule {
             maxPayload: UInt32(clamping: maxPayload))
           return ["handleId": restored.handleId, "publicKey": restored.publicKey]
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("exportState") { (handleId: String) throws -> String in
         try sleepCall { try penSleepExportState(owner: owners.owner(self), handleId: handleId) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("setLeaseDuration") { (handleId: String, durationMs: Double) throws in
         try sleepCall {
           try penSleepSetLeaseDuration(owner: owners.owner(self), handleId: handleId, durationMs: sleepInt64(durationMs))
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("releaseLease") { (handleId: String, digest: String) throws in
         try sleepCall { try penSleepReleaseLease(owner: owners.owner(self), handleId: handleId, digest: digest) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("releaseDelivery") { (handleId: String, delivery: Double) throws -> Int in
         try sleepCall {
           Int(try penSleepReleaseDelivery(owner: owners.owner(self), handleId: handleId, delivery: sleepToken(delivery)))
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("pinSender") { (handleId: String, nodeId: String, signPub: String) throws in
         try sleepCall {
           try penSleepPinSender(owner: owners.owner(self), handleId: handleId, nodeId: nodeId, signPubB64: signPub)
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("setRequireAuth") { (handleId: String, require: Bool) throws in
         try sleepCall { try penSleepSetRequireAuth(owner: owners.owner(self), handleId: handleId, require: require) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("enqueue") { (handleId: String, envelope: String) throws -> Double in
         try sleepCall {
           Double(try penSleepEnqueue(owner: owners.owner(self), handleId: handleId, envelopeB64: envelope))
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("withdraw") { (handleId: String, seq: Double) throws -> Bool in
         try sleepCall { try penSleepWithdraw(owner: owners.owner(self), handleId: handleId, seq: sleepToken(seq)) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("open") { (handleId: String, envelope: String) throws -> String in
         try sleepCall { try penSleepOpen(owner: owners.owner(self), handleId: handleId, envelopeB64: envelope) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("drain") { (handleId: String) throws -> [String: Any] in
         try sleepCall {
           let drained = try penSleepDrain(owner: owners.owner(self), handleId: handleId)
           return ["token": Double(drained.token), "json": drained.json]
         }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("settleDrain") { (handleId: String, token: Double, commit: Bool) throws -> Bool in
         try sleepCall {
           try penSleepSettleDrain(owner: owners.owner(self), handleId: handleId, token: sleepToken(token), commit: commit)
         }
-      }
-      StaticAsyncFunction("pull") { (options: [String: Any], promise: Promise) in
-        self.sleepIo(promise) { owner in
+      }.runOnQueue(owners.control)
+      StaticAsyncFunction("pull") { (options: [String: Any]) throws -> [String: Any] in
+        try sleepCall {
           let pulled = try penSleepPullJson(
-            owner: owner, handleId: try sleepString(options, "handleId"), noiseKeyB64: try sleepString(options, "noiseKey"),
-            baseUrl: try sleepString(options, "baseUrl"), accountId: try sleepString(options, "accountId"),
-            deviceId: try sleepString(options, "deviceId"), cursor: try sleepString(options, "cursor", ""),
-            limit: try sleepUInt32(options, "limit", 0), autoAck: (options["autoAck"] as? Bool) ?? false,
-            timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000))
+            owner: owners.owner(self), handleId: try sleepString(options, "handleId"),
+            noiseKeyB64: try sleepString(options, "noiseKey"), baseUrl: try sleepString(options, "baseUrl"),
+            accountId: try sleepString(options, "accountId"), deviceId: try sleepString(options, "deviceId"),
+            cursor: try sleepString(options, "cursor", ""), limit: try sleepUInt32(options, "limit", 0),
+            autoAck: (options["autoAck"] as? Bool) ?? false, timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000))
           return ["delivery": Double(pulled.delivery), "json": pulled.json]
         }
-      }
-      StaticAsyncFunction("ack") { (options: [String: Any], promise: Promise) in
-        self.sleepIo(promise) { owner in
+      }.runOnQueue(owners.io)
+      StaticAsyncFunction("ack") { (options: [String: Any]) throws -> Int in
+        try sleepCall {
           Int(try penSleepAck(
-            owner: owner, handleId: try sleepString(options, "handleId"), noiseKeyB64: try sleepString(options, "noiseKey"),
-            baseUrl: try sleepString(options, "baseUrl"), accountId: try sleepString(options, "accountId"),
-            deviceId: try sleepString(options, "deviceId"), digestCsv: try sleepString(options, "ackIdsCsv"),
-            timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000)))
-        }
-      }
-      StaticAsyncFunction("post") { (options: [String: Any], promise: Promise) in
-        self.sleepIo(promise) { owner in
-          try penSleepPostJson(
-            owner: owner, noiseKeyB64: try sleepString(options, "noiseKey"), baseUrl: try sleepString(options, "baseUrl"),
+            owner: owners.owner(self), handleId: try sleepString(options, "handleId"),
+            noiseKeyB64: try sleepString(options, "noiseKey"), baseUrl: try sleepString(options, "baseUrl"),
             accountId: try sleepString(options, "accountId"), deviceId: try sleepString(options, "deviceId"),
-            envelopeB64: try sleepString(options, "envelope"), timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000))
+            digestCsv: try sleepString(options, "ackIdsCsv"), timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000)))
         }
-      }
+      }.runOnQueue(owners.io)
+      StaticAsyncFunction("post") { (options: [String: Any]) throws -> String in
+        try sleepCall {
+          try penSleepPostJson(
+            owner: owners.owner(self), noiseKeyB64: try sleepString(options, "noiseKey"),
+            baseUrl: try sleepString(options, "baseUrl"), accountId: try sleepString(options, "accountId"),
+            deviceId: try sleepString(options, "deviceId"), envelopeB64: try sleepString(options, "envelope"),
+            timeoutMs: try sleepUInt32(options, "timeoutMs", 15_000))
+        }
+      }.runOnQueue(owners.io)
       StaticAsyncFunction("seal") { (recipientPub: String, plaintext: String) throws -> String in
         try sleepCall { try penSleepSeal(recipientPubB64: recipientPub, plaintextB64: plaintext) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("sealSigned") { (recipientPub: String, noiseKey: String, plaintext: String) throws -> String in
         try sleepCall { try penSleepSealSigned(recipientPubB64: recipientPub, noiseKeyB64: noiseKey, plaintextB64: plaintext) }
-      }
+      }.runOnQueue(owners.control)
       StaticAsyncFunction("stop") { (handleId: String) throws -> Bool in
         try sleepCall { try penSleepStop(owner: owners.owner(self), handleId: handleId) }
-      }
+      }.runOnQueue(owners.control)
     }
   }
 }

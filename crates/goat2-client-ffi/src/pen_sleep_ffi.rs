@@ -14,7 +14,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_mobile_transport::pen::identity::{
@@ -35,6 +36,8 @@ use zeroize::Zeroizing;
 pub const PEN_SLEEP_FFI_VERSION: u32 = 1;
 /// Live handles one owner may hold.
 pub const MAX_SLEEP_HANDLES_PER_OWNER: usize = 64;
+/// Relay calls (pull, ACK, post) one owner may have waiting at once; native threads blocked on the relay stay bounded.
+pub const MAX_SLEEP_RELAY_CALLS_PER_OWNER: usize = 4;
 const MAX_TIMEOUT_MS: u32 = 120_000;
 
 /// Why a sleep call failed. Swift and Kotlin map each case to its own JS error code.
@@ -107,6 +110,35 @@ struct Handle {
 
 struct Owner {
     cancel: Cancel,
+    relay_calls: Arc<AtomicUsize>,
+}
+
+/// One of an owner's relay call slots, given back when dropped.
+struct RelayPermit(Arc<AtomicUsize>);
+
+impl Drop for RelayPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn relay_permit(owner: u64) -> SleepResult<RelayPermit> {
+    let reg = registry()?;
+    let calls = reg
+        .owners
+        .get(&owner)
+        .map(|o| Arc::clone(&o.relay_calls))
+        .ok_or_else(|| stopped("owner closed"))?;
+    drop(reg);
+    let taken = calls.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+        (n < MAX_SLEEP_RELAY_CALLS_PER_OWNER).then_some(n + 1)
+    });
+    match taken {
+        Ok(_) => Ok(RelayPermit(calls)),
+        Err(_) => Err(refused(format!(
+            "at most {MAX_SLEEP_RELAY_CALLS_PER_OWNER} sleep relay calls in flight per module"
+        ))),
+    }
 }
 
 #[derive(Default)]
@@ -296,6 +328,7 @@ pub fn pen_sleep_owner_open() -> Result<u64, PenSleepError> {
             id,
             Owner {
                 cancel: Cancel::new(),
+                relay_calls: Arc::new(AtomicUsize::new(0)),
             },
         );
         Ok(id)
@@ -579,6 +612,7 @@ pub fn pen_sleep_pull_json(
         let id = identity(&noise_key_b64)?;
         let target = RelayTarget::new(&base_url, &account_id, &device_id)?;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let _permit = relay_permit(owner)?;
         let pull = block_on(pull_from_relay(
             &queue,
             &id,
@@ -637,6 +671,7 @@ pub fn pen_sleep_ack(
         let (queue, cancel) = lookup(owner, &handle_id)?;
         let id = identity(&noise_key_b64)?;
         let target = RelayTarget::new(&base_url, &account_id, &device_id)?;
+        let _permit = relay_permit(owner)?;
         let sent = block_on(ack_relay(
             &queue,
             &id,
@@ -675,6 +710,7 @@ pub fn pen_sleep_post_json(
         let id = identity(&noise_key_b64)?;
         let target = RelayTarget::new(&base_url, &account_id, &device_id)?;
         let envelope = decode_envelope(&envelope_b64)?;
+        let _permit = relay_permit(owner)?;
         let post = block_on(post_sealed(
             &id,
             &target,
