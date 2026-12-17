@@ -333,7 +333,8 @@ function makeOutbox(deps: {
         const leased = parseLease(await native.leaseJSON(max, DELIVERY_LEASE_MS, now()));
         return leased.items.length === 0 || fenced || invalid || stopping ? null : leased;
       });
-      if (lease === null) return 0;
+      // the queued step has finished: a revocation or takeover may have landed since its last check
+      if (lease === null || fenced || invalid || stopping) return 0;
       const leased = new Set(lease.items.map((item) => item.sequence));
       const taken = (await send(lease.items)).filter((sequence) => leased.has(sequence));
       if (taken.length === 0) return 0;

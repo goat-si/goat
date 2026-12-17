@@ -655,3 +655,41 @@ describe("encrypted approval outbox delivery edges (L2-D-wire review round 2)", 
     });
   });
 });
+
+describe("encrypted approval outbox revocation at the send boundary (L2-D-wire confirm round)", () => {
+  it("no send starts once a revocation landed, at any microtask after the lease", async () => {
+    let stopped = 0;
+    for (let ticks = 0; ticks <= 20; ticks += 1) {
+      const s = setup();
+      const native = fakeNative(s.sealedKeys);
+      const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+      await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+      const leased = Promise.withResolvers<void>();
+      const realLease = native.leaseJSON;
+      vi.spyOn(native, "leaseJSON").mockImplementationOnce(async (...args) => {
+        await leased.promise;
+        return realLease(...args);
+      });
+      let revoked = false;
+      let sentAfterRevoke = false;
+      const send = vi.fn(async (items: ReadonlyArray<{ sequence: number }>) => {
+        sentAfterRevoke ||= revoked;
+        return items.map((i) => i.sequence);
+      });
+      const delivering = outbox.deliver(send);
+      // let the delivery reach the lease, then release it and revoke after the given number of microtask turns
+      for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+      leased.resolve();
+      for (let turn = 0; turn < ticks; turn += 1) await Promise.resolve();
+      revoked = true;
+      const closing = outbox.failClosed("ws-4401");
+      await delivering;
+      await closing;
+      expect(sentAfterRevoke, `revoked ${ticks} turns after the lease`).toBe(false);
+      if (send.mock.calls.length === 0) stopped += 1;
+    }
+    // the window covers revocations that stop the send as well as ones after it started
+    expect(stopped).toBeGreaterThan(0);
+    expect(stopped).toBeLessThan(21);
+  });
+});
