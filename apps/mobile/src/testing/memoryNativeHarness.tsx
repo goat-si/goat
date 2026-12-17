@@ -307,25 +307,34 @@ vi.mock("../features/settings/MemoryV2Screen", () => ({ MemoryV2Screen: () => nu
 vi.mock("../lib/backHandler", () => ({
   useHardwareBack: () => {},
 }));
-vi.mock("../components/ui/Dialog", () => ({
-  alert: () => {},
-}));
 vi.mock("../components/ui/SheetHeader", () => ({
   SheetHeader: ({
     title,
     onClose,
+    onBack,
     accessibilityLabel,
+    backAccessibilityLabel,
+    trailing,
   }: {
     title?: string;
     onClose?: () => void;
+    onBack?: () => void;
     accessibilityLabel?: string;
+    backAccessibilityLabel?: string;
+    trailing?: ReactNode;
   }) => (
     <div data-sheet-header-title={title}>
+      {onBack ? (
+        <button type="button" aria-label={backAccessibilityLabel ?? "Back"} onClick={onBack}>
+          {backAccessibilityLabel ?? "Back"}
+        </button>
+      ) : null}
       {onClose ? (
         <button type="button" aria-label={accessibilityLabel ?? "Close"} onClick={onClose}>
           {accessibilityLabel ?? "Close"}
         </button>
       ) : null}
+      {trailing}
     </div>
   ),
 }));
