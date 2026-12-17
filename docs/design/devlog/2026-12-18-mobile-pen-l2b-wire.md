@@ -257,6 +257,7 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   explicit `version() === 0`; a registered but unreadable module, a missing or invalid version, and a version 1 group
   without the cleanup calls throw (`treats Rust HTTP as absent only when the binary certainly has none`). The resume
   eviction test no longer reads the wall clock (discipline).
+- 2026-12-18 Astra 6.3 code review round 4 at 672ac7f493: APPROVE, 0 P0 / 0 P1.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -264,18 +265,18 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
 | (this lane's branch) | L2-B-wire lead | FFI, native HttpMedia, JS routing | see PR |
 
 ## Verification Proofs
-Observed on this Linux lane machine, branch tip after the implementation commits (base `origin/goat2` 6c942b38b8):
+Observed on this Linux lane machine at 672ac7f493 (base `origin/goat2` 6c942b38b8) unless a line names another commit:
 
-- `cargo test --locked -p goat2-client-ffi`: every suite ok, 0 failed (lib 19 incl. 11 new: request refusals carry no
+- `cargo test --locked -p goat2-client-ffi -p goat2-mobile-transport`: 361 passed, 0 failed. goat2-client-ffi lib 22 incl. 14 new (request refusals carry no
   key or header value, `file://` decoding, Go error codes, panics -> `internal`, a throwing callback counted, a dropped
   runtime delivers `canceled` once, shutdown idempotent, dial-table fence order and synchronous pool cancel, contexts
-  live only with their holders and retirement forgets the owner's; `pen_http_media_ffi` 5 against a real `goat2-pen`
+  live only with their holders and retirement forgets the owner's, a dial finds only its own owner generation's context, a cancel that overtakes its start, header refusals that echo no name or value); `pen_http_media_ffi` 5 against a real `goat2-pen`
   relay and daemon: fetch, Range resume with `appendOn206` and the `.etag` sidecar, bytes and file uploads, keep-alive
   reuse; a media route plays a 206 Range after 65 unrelated targets and refuses a wrong token or Host with no upstream
   call; owner retirement purges contexts, refuses the old generation (fetch `retired`, route 410) and the sweep stops a
   streaming fetch; cancel, duplicate id, eviction, shutdown; a retirement while the node's handshake answer is held by a
   WebSocket proxy sends no confirmation and the service sees no delivery; existing suites unchanged).
-- `cargo test --locked -p goat2-mobile-transport`: 12 suites, 236 passed, 0 failed (core accessors and route context).
+  goat2-mobile-transport's suites all pass with the core accessors and the route context.
 - Mutations, each reverted: retirement no longer cancelling live dials -> the handshake test fails (a confirmation went
   out); the JS dispatch-time activation check removed -> the restart-once test fails.
 - Failure first: `tests/pen_http_media_ffi.rs` did not compile before the module existed; the JS routing tests against
@@ -285,16 +286,16 @@ Observed on this Linux lane machine, branch tip after the implementation commits
 - `generate-bindings.sh --check`: deterministic, Apple FFI dependency check passed, staticlib exports (44 `PenHttpMedia`
   scaffolding symbols).
 - Android: `build-goat-pen-rs.sh android` (arm64-v8a, 16 KB aligned), `expo prebuild --platform android`, then
-  `./gradlew :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest`: BUILD SUCCESSFUL,
+  `./gradlew :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest` (at cbbfe1f0eb, the last Kotlin change): BUILD SUCCESSFUL,
   `GoatPenRsServiceGroupsTest` 4 tests, 0 failures.
-- Mobile: `penHttpTunnel.rustSwitch.test.ts` 12 (Go default untouched Rust; `version() 0` keeps Go; a cold start on Rust
+- Mobile: `penHttpTunnel.rustSwitch.test.ts` 17 (relay list and Rust calls only for a Rust ticket with a current activation; a load failure, an unreadable registered module or a missing version fails sign-out cleanup closed; an owner retirement wins over the resume eviction; Go default untouched Rust; `version() 0` keeps Go; a cold start on Rust
   runs fetch, uploads, a media route and a cancel with the Go module never loaded and no Go relay call; stale fetch
   fetched again on Go; stale partial download resumed with exact bytes, Range and If-Range; stale upload not resent;
   activation moved before dispatch restarts once; an owner retirement before dispatch is never retried; stale route
   registered again and cached URLs reused only on their own activation; a Rust fault latches the group; retirement on
   both registries with their own generations, only a running Rust service, one failed commit rejects; eviction reaches
   Go always and Rust once started). `penHttpTunnel.test.ts`, `penServicesSwitch.test.ts`, `serviceGroups.test.ts`: pass.
-  Full `pnpm --filter @goat/mobile test`: 1189 files passed, 2 failed (`composer-attachment-uploads.test.ts` 2 tests,
+  Full `pnpm --filter @goat/mobile test`: 1189 files passed (11864 tests), 2 failed (`composer-attachment-uploads.test.ts` 2 tests,
   `splash-screen-coordinator.test.tsx` import error), and both fail the same way at base 6c942b38b8 with this slice's
   sources reverted.
 - `pnpm --filter @goat/mobile typecheck`: ok. `pnpm lint:oxlint` (connection, lib): ok. `node scripts/check-ratchets.ts`:
