@@ -753,18 +753,23 @@ impl SleepIngressQueue {
         Ok(seq)
     }
 
-    /// Removes the envelope buffered under `seq` (undoes an enqueue whose result was retired). False when it is no longer
-    /// buffered (drained, reserved or withdrawn already).
+    /// Removes the envelope enqueued under `seq` (undoes an enqueue whose result was retired): from the queue, or from an
+    /// unsettled drain reservation so a rollback cannot bring it back. False when it is gone already (withdrawn, or
+    /// delivered by a committed drain).
     pub fn withdraw(&self, seq: u64) -> Result<bool> {
         let mut inner = self.lock();
         inner.active()?;
-        match inner.queue.iter().position(|(s, _)| *s == seq) {
-            Some(i) => {
-                inner.queue.remove(i);
-                Ok(true)
-            }
-            None => Ok(false),
+        if let Some(i) = inner.queue.iter().position(|(s, _)| *s == seq) {
+            inner.queue.remove(i);
+            return Ok(true);
         }
+        for (_, envs) in &mut inner.reserved {
+            if let Some(i) = envs.iter().position(|(s, _)| *s == seq) {
+                envs.remove(i);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Pops and opens the next buffered envelope; `Ok(None)` when empty.

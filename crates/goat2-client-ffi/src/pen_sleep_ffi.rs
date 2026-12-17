@@ -40,40 +40,41 @@ pub const MAX_SLEEP_HANDLES_PER_OWNER: usize = 64;
 pub const MAX_SLEEP_RELAY_CALLS_PER_OWNER: usize = 4;
 const MAX_TIMEOUT_MS: u32 = 120_000;
 
-/// Why a sleep call failed. Swift and Kotlin map each case to its own JS error code.
+/// Why a sleep call failed. Swift and Kotlin map each case to its own JS error code. The text field is `detail`: Kotlin's
+/// Exception already owns `message`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum PenSleepError {
     /// The input, the envelope, the trust, a lease or the relay refused the call; nothing internal is wrong.
-    #[error("{message}")]
-    Refused { message: String },
+    #[error("{detail}")]
+    Refused { detail: String },
     /// The handle or its owner was stopped (or the call was cancelled by a stop).
-    #[error("sleep ingress stopped: {message}")]
-    Stopped { message: String },
+    #[error("sleep ingress stopped: {detail}")]
+    Stopped { detail: String },
     /// No such handle for this owner.
     #[error("unknown sleep ingress handle")]
     UnknownHandle,
     /// An internal fault (a panic, a poisoned lock, a failed randomness source): the services switch latches the group.
-    #[error("sleep ingress internal fault: {message}")]
-    Fatal { message: String },
+    #[error("sleep ingress internal fault: {detail}")]
+    Fatal { detail: String },
 }
 
 type SleepResult<T> = Result<T, PenSleepError>;
 
 fn refused(message: impl Into<String>) -> PenSleepError {
     PenSleepError::Refused {
-        message: message.into(),
+        detail: message.into(),
     }
 }
 
 fn stopped(message: &str) -> PenSleepError {
     PenSleepError::Stopped {
-        message: message.into(),
+        detail: message.into(),
     }
 }
 
 fn fatal(message: &str) -> PenSleepError {
     PenSleepError::Fatal {
-        message: message.into(),
+        detail: message.into(),
     }
 }
 

@@ -46,32 +46,47 @@ final class GoatPenRsSleepOwners: @unchecked Sendable {
   /// stop or OnDestroy). They never run on Expo's shared queue or the control queue, so stop stays prompt.
   let io = DispatchQueue(label: "si.goat.mobile.penrs.sleep.io", qos: .utility, attributes: .concurrent)
 
+  /// A module's owner, or the failure to open one (a Rust fault: calls reject FATAL and JS latches the group).
+  private enum OwnerState {
+    case open(UInt64)
+    case failed(String)
+  }
+
   private let lock = NSLock()
-  private var owners: [ObjectIdentifier: UInt64] = [:]
+  private var owners: [ObjectIdentifier: OwnerState] = [:]
 
   func created(_ module: AnyObject) {
-    guard let owner = try? penSleepOwnerOpen() else { return }
+    let state: OwnerState
+    do {
+      state = .open(try penSleepOwnerOpen())
+    } catch {
+      state = .failed(String(describing: error))
+    }
     lock.lock()
-    let previous = owners.updateValue(owner, forKey: ObjectIdentifier(module))
+    let previous = owners.updateValue(state, forKey: ObjectIdentifier(module))
     lock.unlock()
-    if let previous { _ = try? penSleepOwnerClose(owner: previous) }
+    if case let .open(owner)? = previous { _ = try? penSleepOwnerClose(owner: owner) }
   }
 
   func destroyed(_ module: AnyObject) {
     lock.lock()
-    let owner = owners.removeValue(forKey: ObjectIdentifier(module))
+    let state = owners.removeValue(forKey: ObjectIdentifier(module))
     lock.unlock()
-    if let owner { _ = try? penSleepOwnerClose(owner: owner) }
+    if case let .open(owner)? = state { _ = try? penSleepOwnerClose(owner: owner) }
   }
 
   /// The running call retains the module, so its identifier cannot be reused by another instance meanwhile.
   func owner(_ module: AnyObject) throws -> UInt64 {
     lock.lock()
     defer { lock.unlock() }
-    guard let owner = owners[ObjectIdentifier(module)] else {
+    switch owners[ObjectIdentifier(module)] {
+    case let .open(owner)?:
+      return owner
+    case let .failed(reason)?:
+      throw GoatPenRsSleepException("ERR_PEN_SLEEP_FATAL", "sleep ingress owner could not be opened: \(reason)")
+    case nil:
       throw GoatPenRsSleepException("ERR_PEN_SLEEP_STOPPED", "sleep ingress stopped: module destroyed")
     }
-    return owner
   }
 }
 

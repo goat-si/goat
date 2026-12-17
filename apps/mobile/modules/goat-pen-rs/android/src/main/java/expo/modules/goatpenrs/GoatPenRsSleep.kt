@@ -41,10 +41,10 @@ internal class GoatPenRsSleepException(code: String, message: String) : CodedExc
   companion object {
     fun from(error: Throwable): GoatPenRsSleepException = when (error) {
       is GoatPenRsSleepException -> error
-      is PenSleepException.Refused -> GoatPenRsSleepException("ERR_PEN_SLEEP_REFUSED", error.message)
-      is PenSleepException.Stopped -> GoatPenRsSleepException("ERR_PEN_SLEEP_STOPPED", "sleep ingress stopped: ${error.message}")
+      is PenSleepException.Refused -> GoatPenRsSleepException("ERR_PEN_SLEEP_REFUSED", error.detail)
+      is PenSleepException.Stopped -> GoatPenRsSleepException("ERR_PEN_SLEEP_STOPPED", "sleep ingress stopped: ${error.detail}")
       is PenSleepException.UnknownHandle -> GoatPenRsSleepException("ERR_PEN_SLEEP_UNKNOWN_HANDLE", "unknown sleep ingress handle")
-      is PenSleepException.Fatal -> GoatPenRsSleepException("ERR_PEN_SLEEP_FATAL", error.message)
+      is PenSleepException.Fatal -> GoatPenRsSleepException("ERR_PEN_SLEEP_FATAL", error.detail)
       else -> GoatPenRsSleepException("ERR_PEN_SLEEP_FATAL", error.toString())
     }
   }
@@ -75,22 +75,27 @@ internal object GoatPenRsSleepOwners {
     }.asCoroutineDispatcher(),
   )
 
-  private val owners = IdentityHashMap<GoatPenRsModule, ULong>()
+  /** A module's owner, or why opening it failed (a Rust fault: calls reject FATAL and JS latches the group). */
+  private val owners = IdentityHashMap<GoatPenRsModule, Result<ULong>>()
 
   fun created(module: GoatPenRsModule) {
-    val owner = runCatching { penSleepOwnerOpen() }.getOrNull() ?: return
-    val previous = synchronized(owners) { owners.put(module, owner) }
-    if (previous != null) runCatching { penSleepOwnerClose(previous) }
+    val state = runCatching { penSleepOwnerOpen() }
+    val previous = synchronized(owners) { owners.put(module, state) }
+    previous?.getOrNull()?.let { runCatching { penSleepOwnerClose(it) } }
   }
 
   fun destroyed(module: GoatPenRsModule) {
-    val owner = synchronized(owners) { owners.remove(module) } ?: return
-    runCatching { penSleepOwnerClose(owner) }
+    val state = synchronized(owners) { owners.remove(module) } ?: return
+    state.getOrNull()?.let { runCatching { penSleepOwnerClose(it) } }
   }
 
-  fun owner(module: GoatPenRsModule): ULong =
-    synchronized(owners) { owners[module] }
+  fun owner(module: GoatPenRsModule): ULong {
+    val state = synchronized(owners) { owners[module] }
       ?: throw GoatPenRsSleepException("ERR_PEN_SLEEP_STOPPED", "sleep ingress stopped: module destroyed")
+    return state.getOrElse {
+      throw GoatPenRsSleepException("ERR_PEN_SLEEP_FATAL", "sleep ingress owner could not be opened: $it")
+    }
+  }
 }
 
 private inline fun <T> sleepCall(body: () -> T): T = try {

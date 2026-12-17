@@ -107,7 +107,7 @@ fn payloads(json: &str) -> Vec<String> {
 }
 
 fn is_refused(e: &PenSleepError, needle: &str) -> bool {
-    matches!(e, PenSleepError::Refused { message } if message.contains(needle))
+    matches!(e, PenSleepError::Refused { detail } if detail.contains(needle))
 }
 
 #[test]
@@ -948,6 +948,16 @@ fn the_bindings_carry_the_sleep_exports_and_stay_synchronous() {
     ] {
         assert!(kotlin.contains(symbol), "Kotlin bindings lack {symbol:?}");
     }
+    // Kotlin's Exception already has a message: an error field of that name generates `val message` next to
+    // `override val message`, which does not compile (no kotlinc here, so the generated text is checked).
+    let start = kotlin.find("sealed class PenSleepException").expect("error class");
+    let end = kotlin[start..].find("companion object ErrorHandler").map_or(kotlin.len(), |i| start + i);
+    let errors = &kotlin[start..end];
+    assert!(
+        !errors.contains("val `message`"),
+        "PenSleepException declares a message field:\n{errors}"
+    );
+    assert!(errors.contains("val `detail`: kotlin.String"));
     assert!(!swift.contains(" async "));
     assert!(!kotlin.contains("suspend fun"));
 }

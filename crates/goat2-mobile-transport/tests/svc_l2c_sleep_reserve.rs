@@ -141,12 +141,19 @@ fn withdrawing_a_stale_enqueue_keeps_a_newer_copy_of_the_same_envelope() {
 }
 
 #[test]
-fn a_withdrawn_enqueue_already_reserved_by_a_drain_is_not_found() {
-    let q = pinned(0);
-    let seq = q.enqueue_tracked(&v2(&q, "a")).expect("a");
-    let (token, _) = q.drain_reserved().expect("reserve");
-    assert!(!q.withdraw(seq).expect("reserved"));
-    assert!(q.settle_drain(token, true).expect("commit"));
+fn a_stale_enqueue_reserved_by_a_drain_is_withdrawn_from_the_reservation() {
+    for commit in [false, true] {
+        let q = pinned(0);
+        q.enqueue_encrypted(&v2(&q, "kept")).expect("kept");
+        let stale = q.enqueue_tracked(&v2(&q, "stale")).expect("stale");
+        let (token, res) = q.drain_reserved().expect("reserve");
+        assert_eq!(res.items.len(), 2);
+        assert!(q.withdraw(stale).expect("withdraw from the reservation"));
+        assert!(!q.withdraw(stale).expect("withdraw twice"));
+        assert!(q.settle_drain(token, commit).expect("settle"));
+        let expected: &[&str] = if commit { &[] } else { &["kept"] };
+        assert_eq!(texts(&q), expected, "commit = {commit}");
+    }
 }
 
 fn binding() -> RelayBinding {
