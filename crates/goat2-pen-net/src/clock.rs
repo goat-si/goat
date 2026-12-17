@@ -173,6 +173,17 @@ impl ManualClock {
         }
     }
 
+    /// Waits until the earliest live sleep is due exactly `d` from now (sleeps registered and dropped wake it).
+    pub async fn wait_for_next_sleep(&self, d: Duration) {
+        loop {
+            let changed = self.changed.notified();
+            if self.next_sleep() == Some(d) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     /// Waits until at most `n` sleeps are waiting (a dropped sleep wakes it).
     pub async fn wait_for_at_most_sleepers(&self, n: usize) {
         loop {

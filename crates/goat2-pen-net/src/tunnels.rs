@@ -65,6 +65,19 @@ pub struct TunnelSupport {
     pub retry_in: Option<Duration>,
 }
 
+/// An opened stream nobody has taken yet: dropped armed, it is closed 1000 (CLOSE on the tunnel, then removed).
+struct UnclaimedStream(Option<Arc<TunnelStream>>);
+
+impl Drop for UnclaimedStream {
+    fn drop(&mut self) {
+        if let Some(st) = self.0.take()
+            && let Ok(rt) = tokio::runtime::Handle::try_current()
+        {
+            rt.spawn(async move { st.close_now(close_code::NORMAL).await });
+        }
+    }
+}
+
 /// Takes an unopened stream back out of its tunnel when dropped armed.
 struct OpenGuard<'a> {
     sock: &'a Arc<TunnelSock>,
@@ -643,12 +656,12 @@ impl TunnelSock {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let me = self.clone();
         tokio::spawn(async move {
-            let opened = me.open_stream().await;
-            if let Err(Some(st)) = tx.send(opened) {
-                st.close_now(close_code::NORMAL).await;
-            }
+            // The stream travels armed: whether the send fails or the receiver is dropped before it reads, the guard's
+            // drop closes the stream 1000.
+            let _ = tx.send(UnclaimedStream(me.open_stream().await));
         });
-        rx.await.ok().flatten().map(|st| st as BoxConn)
+        let mut opened = rx.await.ok()?;
+        opened.0.take().map(|st| st as BoxConn)
     }
 
     /// Admits one session: a fresh client sid and its OPEN frame.

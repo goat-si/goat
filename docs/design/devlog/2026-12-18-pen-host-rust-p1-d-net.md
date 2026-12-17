@@ -60,7 +60,10 @@ follows Go; vector 04 has no case that tells them apart.
 
 Observed on the lane branch (base `62b313f8f6`), macOS arm64:
 
-- `cargo test --locked -p goat2-pen-net` -> 31 unit + 6 conformance + 11 live Go relay + 11 path race + 13 timer tests, 0 failed.
+- `cargo test --locked -p goat2-pen-net` -> 32 unit + 6 conformance + 11 live Go relay + 12 path race + 13 timer tests, 0 failed.
+  - The live Go-relay tests wait for the uplink's first pong before a client dials (the relay answers a ping only after
+    it read the challenge answer), and the 10 MiB transfer runs through splices over the relay session (512 KiB credit
+    window), as production streams do.
   - Live, against a `goat2-pen relay serve --plain` child built from this checkout (scratch `HOME`,
     `scrub_host_runtime_env`, ready line read before any deadline): uplink authentication and sessions both ways with close
     codes and 4404 for an absent node; 4403 when the relay refuses the answer (`--public-origin` another host), with
@@ -122,6 +125,34 @@ Round 1, Codex `gpt-6.3-astra` (high, default tier), on `1af01aa7e6`: CHANGES RE
 - P2 (fixed forward): one deadline for a probe's ping and pong; the tunnel entitlement callback runs outside the pool
   lock; `Metered::settle` releases at the first idle moment (one-shot waiters, as Go); the Go relay child's kill guard is
   installed before its readiness wait.
+
+Round 2, same reviewer, on `ae0a4034bb`: CHANGES REQUESTED, P0 confirmed fixed; 5 P1 in the round 1 fixes and 4 test
+proofs, 2 P2. All accepted and fixed in `559eab4a38`:
+
+- Refusal bodies are decoded (Content-Length, chunked, until close), bodyless answers (1xx, 204, 304, length 0) read
+  nothing, and the extra read is bounded by 3 s on the injected clock (coder/websocket `dial.go:149-161`).
+- An unclaimed pending handshake aborts itself 1000 (`Unclaimed`); the winner's link is closed 1000 if the race is dropped
+  between the handoff and the returned session (`WinnerLink`).
+- `ClientConn::close` runs in its own task (a dropped caller cannot strand the socket); a tunnel OPEN runs to its end in
+  its own task and a stream its caller abandoned is closed 1000; an empty tunnel whose pool is gone ends.
+- Reader flushes end with the socket's life, so the direct close bound is not held by a flush.
+- Tests: the offline relay's trace event is no longer asserted in the winner test; timer barriers are event driven
+  (dropped `ManualClock` sleeps wake waiters); owner cancellation asserts `[confirm]` versus `[abort 1000]`; the direct
+  first-message timer checks the received count (Go stops it synchronously). P2: the early-ping fixture checks the 96-byte
+  answer; `settle` prunes waiters that gave up.
+
+A loaded run on a Linux lane machine (`ae0a4034bb`, `RUST_TEST_THREADS=4`, a busy loop on each of 16 cores) failed 5 of 9
+runs before it was stopped: under load a client could dial before the relay had read the uplink's answer (4404), the
+dial-race trace raced (the round 2 test finding), and the raw 10 MiB test, which had no flow control, hit the Go relay's
+per-session window (4408) when the node read slowly. All three were test faults, fixed above.
+
+Round 3 runs past the AGENTS.md two-round default because the lane brief requires the reviewer's 0 P0 / 0 P1 result.
+Round 3, same reviewer, on `559eab4a38`: 0 P0, 2 P1, both fixed: an opened tunnel stream travels to its caller inside
+a close-on-drop guard (`UnclaimedStream`), so a receiver dropped before it reads still closes it 1000; the tunnel timer
+test waits for the relay's authentication and for the idle timer to be armed (tunnels on their own injected clock). The
+loaded run on `559eab4a38` passed 49 of 50: the one failure was the backoff helper reading the earliest timer while
+the previous socket's watchdog was still going away; it now waits, event driven, for the expected backoff
+(`ManualClock::wait_for_next_sleep`).
 
 ## Open Gaps
 

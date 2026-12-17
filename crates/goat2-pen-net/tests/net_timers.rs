@@ -188,11 +188,13 @@ async fn next_pong(p: &mut mpsc::UnboundedReceiver<Duration>) -> Duration {
 
 /// Fires the uplink's backoff sleep once it is the only timer waiting.
 async fn fire(clock: &ManualClock, expect: Duration) {
-    clock.wait_for_sleepers(1).await;
-    assert_eq!(
-        clock.next_sleep(),
-        Some(expect),
-        "the next timer is the backoff"
+    // Event driven: a timer of the previous socket may still be going away when the backoff starts.
+    let due =
+        tokio::time::timeout(Duration::from_secs(10), clock.wait_for_next_sleep(expect)).await;
+    assert!(
+        due.is_ok(),
+        "the next timer is the backoff of {expect:?}, not {:?}",
+        clock.next_sleep()
     );
     clock.advance(expect);
 }
@@ -548,16 +550,21 @@ async fn a_direct_client_that_stops_answering_pings_is_closed_4408_after_the_pon
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tunnel_without_sessions_closes_after_30_s_and_a_device_sleep_takes_a_fresh_one() {
     let relay = GoRelay::spawn(&["--enable-v2-tunnel"]);
+    // The tunnels run on the injected clock; client sockets (the first dial) on the system clock, so every timer on the
+    // injected clock is a tunnel's.
     let clock = ManualClock::new();
-    let env = NetEnv::system().with_clock(clock.clone());
+    let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
         identity(60),
         NetEnv::system(),
         UplinkOptions::default(),
     );
-    node.wait_up().await;
-    let tunnels = Tunnels::new(env.clone(), TunnelOptions::default());
+    node.wait_authed().await;
+    let tunnels = Tunnels::new(
+        env.clone().with_clock(clock.clone()),
+        TunnelOptions::default(),
+    );
     let opts = DialOptions {
         tunnels: Some(tunnels.clone()),
         ..DialOptions::default()
@@ -575,6 +582,10 @@ async fn a_tunnel_without_sessions_closes_after_30_s_and_a_device_sleep_takes_a_
         1,
         "the probe's tunnel stays for its idle time"
     );
+    // The probe's tunnel waits on two timers: its pinger and its idle close (both 30 s).
+    let armed = tokio::time::timeout(Duration::from_secs(10), clock.wait_for_sleepers(2)).await;
+    assert!(armed.is_ok(), "the idle close is armed");
+    assert_eq!(clock.next_sleep(), Some(TUNNEL_IDLE_CLOSE));
     clock.advance(TUNNEL_IDLE_CLOSE - Duration::from_millis(1));
     assert_eq!(tunnels.open_tunnels(), 1);
     clock.advance(Duration::from_millis(1));
