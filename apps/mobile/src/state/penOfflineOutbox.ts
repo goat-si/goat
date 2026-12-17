@@ -127,16 +127,16 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 /** Unpadded base64url. */
 export function toBase64Url(bytes: Uint8Array): string {
-  let out = "";
+  const out: string[] = [];
   for (let i = 0; i < bytes.length; i += 3) {
     const a = bytes[i]!;
     const b = bytes[i + 1];
     const c = bytes[i + 2];
-    out += ALPHABET[a >> 2]! + ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)]!;
-    if (b !== undefined) out += ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)]!;
-    if (c !== undefined) out += ALPHABET[c & 63]!;
+    out.push(ALPHABET[a >> 2]!, ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)]!);
+    if (b !== undefined) out.push(ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)]!);
+    if (c !== undefined) out.push(ALPHABET[c & 63]!);
   }
-  return out;
+  return out.join("");
 }
 
 function parseDownlink(raw: string): PenOfflineDownlink {
