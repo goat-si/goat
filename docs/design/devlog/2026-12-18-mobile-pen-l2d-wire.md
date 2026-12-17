@@ -46,7 +46,8 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
 1. **One registry per module instance, in Rust.** `pen_outbox_ffi.rs` exports a UniFFI object `PenOutboxRegistry`
    (`handle -> Mutex<OfflineOutbox>`, at most 64 open, `ERR_OFFLINE_HANDLES_FULL`; handles are positive integers below
    2^53, never reused). `outboxDefinition()` (Swift and Kotlin) creates one registry and its static functions capture
-   it, so a JS reload, which builds a new module instance, starts with an empty registry, and releasing the old module
+   it (built on the first call that needs it, so a phone with the group off never constructs it; `version`, `close` and
+   `closeAll` never build it), so a JS reload, which builds a new module instance, starts with an empty registry, and releasing the old module
    drops the old registry: Rust `Drop` drops every outbox and the core zeroizes its keys (Swift: ARC release;
    Android: the UniFFI cleaner when the old module is collected). Swift and Kotlin hold nothing else: every static
    function passes strings and JS numbers to one registry method and maps the one Rust error type to a coded JS error.
@@ -102,6 +103,9 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
    - Teardown runs without a ticket: `close()` (idempotent) only drops the Rust handle, and `revoke()` on a non-Rust
      ticket closes the handle instead of calling Rust, then rejects. A latched or backgrounded group must still be able to
      drop keys.
+   - `create` and `restore` take their ticket before reading the phone identity, so a group that is off never reads
+     it, and hold it across that read (a retirement meanwhile makes the result stale). A failed read is
+     `ERR_OFFLINE_IDENTITY`, never a lost key, so it cannot trigger a wipe.
    - Native lookup is lazy (`requireOptionalNativeModule("GoatPenRs")?.Outbox`), so importing the module touches no
      native code and the startup module graph does not change.
 9. **`encrypted-approval-outbox.ts`** (the wrapper):
@@ -114,6 +118,13 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
      queued one is always on disk. A save the store refuses with a tombstone keeps today's `refused` result.
    - `failClosed` closes the native handle in a `finally` around the wipe and the revoke, so a failed wipe or a thrown
      revoke still drops the keys.
+   - One live wrapper per store and environment: `openEncryptedApprovalOutbox` and `adoptEncryptedApprovalOutbox` are
+     serialized per environment, and each first stops the live wrapper from starting changes, waits for its change in
+     flight (which still saves), closes it, and only then reads the disk. Two wrappers never overwrite each other's saved
+     state, and a superseded one never sends.
+   - An open wrapper reads only the existing data key (new `store.existingDek`); a key that vanished fails it closed with
+     `sealed-key-lost` before any change or send, instead of sealing the queue under a fresh key (`ensureDek` stays for
+     adoption, which creates it). A failed adoption closes the native handle it was given.
 10. **Persistence cap.** `MAX_SEALED_STATE_CHARS` (`encrypted-offline-store.ts`) counts both encodings: the state JSON
     carries each uplink envelope (at most 66,112 bytes: 420-byte header with three 128-byte ids, signer, salt, nonce,
     64 KiB payload, tag, signature) as standard base64 plus up to 1 KiB of entry fields, 256 entries, plus 4 MiB for the
@@ -207,10 +218,16 @@ alone, the named test run red, then reverted (final tree green):
 | an uncoded native error settles `error` instead of `fatal` | latch test |
 | a refused `revoke` keeps the handle | latch test |
 | non-Rust tickets dispatched anyway | 4 tests in `penOfflineOutbox.test.ts` |
+| a new open does not supersede the live wrapper | 2 ownership tests |
+| an open wrapper makes a new data key (`ensureDek`) | 3 tests (key deleted while open, ack after key loss, dek failure) |
+| no `invalid` check after the lease | `dispose during a lease stops the send` |
+| identity failure rethrown as is | identity test (the `ERR_SEALED_KEY_LOST`-coded read would wipe) |
+| identity read before admission | default-off test (identity called) and identity test |
+| empty payload kept in the downlink JSON | `downlink_json_omits_an_empty_payload_like_go` |
 
 Gates on the final tree:
 
-- `cargo test --locked -p goat2-client-ffi`: every suite ok, including `pen_outbox_ffi` (13) and the module's unit tests (4).
+- `cargo test --locked -p goat2-client-ffi`: every suite ok, including `pen_outbox_ffi` (13) and the module's unit tests (5).
 - `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets --locked -- -D warnings`: clean.
   `cargo fmt --all -- --check`: clean.
 - `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, `check-apple-deps` ok on
@@ -218,7 +235,7 @@ Gates on the final tree:
   smoke prints `smoke: outbox ok` (Go vector grant, enqueue, lease, ack, sealed export and restore, Go sealed state with
   Go's tombstone bytes, `ERR_SEALED_KEY_LOST` for a wrong key, `ERR_OFFLINE_INVALID` for a bad identity).
 - vitest (`penOfflineOutbox`, `encrypted-approval-outbox`, `penServicesSwitch`, `serviceGroups`, `startupModuleGraph`,
-  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 253 tests passed.
+  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 259 tests passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2
   HEAD` (0 findings), `git diff --check`: clean.
 - Worst case on the JS thread (decision 2), release build on an M-series Mac Studio, 256 approvals of 64 KiB with
@@ -248,3 +265,8 @@ Gates on the final tree:
   carries a granted uplink key, before enqueueing; (P2) a failed adoption closes the handle it was given (tested three
   times in a row); (P2) the exhaustion boundary round trip is tested (2^53-2 enqueued, exported and restored; 2^53-1
   refused and the outbox dropped).
+- 2026-12-18 Astra 6.3 code review round 1 at `0c5daf38b9`: FAIL, 2 P1, 3 P2, 1 P3. Fixed with a regression test each
+  (shown red by mutation above): (P1) one live wrapper per environment, superseded after its change in flight;
+  (P1) open wrappers never make a data key, a vanished key fails closed; (P2) identity read after admission and
+  normalized to `ERR_OFFLINE_IDENTITY`; (P2) `invalid` checked after the lease; (P2) native registry built lazily;
+  (P3) empty downlink payload omitted as Go does.
