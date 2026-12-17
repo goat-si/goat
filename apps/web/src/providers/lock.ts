@@ -63,7 +63,7 @@ export function shouldDeferProviderSwitch(opts: {
 }
 
 /** Named provider drivers a card can reference; typed against the EngineDriver union. */
-const NAMED_DRIVERS: Record<Exclude<EngineDriver, object>, true> = { codex: true, claudeAgent: true, grok: true, fx: true, antigravity: true, opencode: true, cursor: true, muse: true, pi: true, omo: true };
+const NAMED_DRIVERS: Record<Exclude<EngineDriver, object>, true> = { codex: true, claudeAgent: true, grok: true, fx: true, antigravity: true, opencode: true, cursor: true, muse: true, pi: true, omo: true, mhc: true };
 const DRIVER_KINDS = new Set<string>([...Object.keys(NAMED_DRIVERS), "acpRegistry"]);
 
 type LockCard = Pick<ThreadCard, "engineRef" | "engine" | "status" | "latestAnswerExcerpt" | "latestRunCompletedAt"> & Partial<Pick<ThreadCard, "kind">>;

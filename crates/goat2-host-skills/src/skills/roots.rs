@@ -54,7 +54,7 @@ pub fn skill_source_for_driver(driver: &str) -> Option<SkillSource> {
         "antigravity" | "gemini" => Some(SkillSource::Antigravity),
         "codex" => Some(SkillSource::Codex),
         "claude" | "claudeAgent" | "claude-code" | "claude_code" => Some(SkillSource::Claude),
-        "pi" | "omo" | "cursor" | "opencode" | "opencode2" | "muse" | "fx" | "grok"
+        "pi" | "omo" | "mhc" | "cursor" | "opencode" | "opencode2" | "muse" | "fx" | "grok"
         | "acpRegistry" | "acp-registry" | "acp_registry" | "acp" => Some(SkillSource::Agents),
         _ => None,
     }

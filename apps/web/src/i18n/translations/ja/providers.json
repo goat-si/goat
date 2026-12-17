@@ -235,6 +235,7 @@
   "providers.driver.cursor.blurb": "Cursor のエージェントです。Cursor のアカウントを使います。",
   "providers.driver.fx.blurb": "ターミナルの設定で実行します。",
   "providers.driver.grok.blurb": "xAI のコーディングエージェントです。Grok のログインを使います。",
+  "providers.driver.mhc.blurb": "OmO と設定を共有するネイティブのコーディングエージェント mhc を実行します。",
   "providers.driver.muse.blurb": "Meta のコーディングエージェントです。ベータ版。",
   "providers.driver.omo.blurb": "Pi 上で、ヘルパーエージェントのチームと一緒に実行します。",
   "providers.driver.opencode.blurb": "さまざまなプロバイダーのモデルを実行できるオープンソースのエージェントです。",

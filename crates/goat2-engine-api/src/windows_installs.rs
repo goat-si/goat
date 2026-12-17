@@ -8,7 +8,8 @@
 //! no folder is listed, no script or shell is run, nothing is launched, and a root variable that is
 //! unset, empty or not absolute is skipped. A path the person set is never replaced; a moved install
 //! (`CODEX_INSTALL_DIR`, `GROK_BIN_DIR`, `GROK_HOME`, `OMO_INSTALL_DIR`) is on PATH or set as the
-//! binary path. Sources, read 2026-12-08:
+//! binary path, except mhc's `MHC_INSTALL_DIR`, which is tried before mhc's default root when it is
+//! set. Sources, read 2026-12-08:
 //!
 //! - `agy`: `https://antigravity.google/cli/install.ps1`: `$TARGET_DIR = Join-Path
 //!   $env:LOCALAPPDATA "agy\bin"`, `$binaryPath = Join-Path $TARGET_DIR "agy.exe"` (#4456).
@@ -23,6 +24,9 @@
 //!   `%USERPROFILE%\.grok\bin\grok.exe`.
 //! - `omo`: `https://get.omo.dev/install.ps1` (omo.dev/docs/install): `$dir = Join-Path $HOME
 //!   '.local\bin'`, `$exe = Join-Path $dir 'omo.exe'`; PowerShell's `$HOME` is `%USERPROFILE%`.
+//! - `mhc`: `https://raw.githubusercontent.com/Indosaram/mhc/main/install.ps1`: `$installDir` =
+//!   `$env:MHC_INSTALL_DIR` when set, else `%LOCALAPPDATA%\mhc`, with the stable launcher `mhc.exe`
+//!   in it (install.ps1:31 and :274, read again 2026-12-17).
 //!
 //! Pure logic over injected lookups, so the tests run on every OS.
 
@@ -60,6 +64,8 @@ const INSTALLED_CLIS: &[(&str, &str, &[&str])] = &[
     ),
     ("grok", "USERPROFILE", &[".grok", "bin", "grok.exe"]),
     ("omo", "USERPROFILE", &[".local", "bin", "omo.exe"]),
+    ("mhc", "MHC_INSTALL_DIR", &["mhc.exe"]),
+    ("mhc", "LOCALAPPDATA", &["mhc", "mhc.exe"]),
 ];
 
 /// The first official install of the bare name `command` (any case) for which `is_cli` holds.
@@ -247,6 +253,7 @@ mod tests {
             ("devin", machine.local().join("devin/cli/bin/devin.exe")),
             ("grok", machine.profile().join(".grok/bin/grok.exe")),
             ("omo", machine.profile().join(".local/bin/omo.exe")),
+            ("mhc", machine.local().join("mhc/mhc.exe")),
         ];
         for (name, exe) in &installs {
             assert_eq!(machine.find(name), None, "{name} before its install");
@@ -274,6 +281,20 @@ mod tests {
         assert_eq!(machine.find("devin"), Some(desktop.clone()));
         machine.place(&cli);
         assert_eq!(machine.find("devin"), Some(cli));
+    }
+
+    #[test]
+    fn mhc_install_dir_is_tried_before_the_default_root() {
+        let machine = Machine::new();
+        let moved = machine.dir.path().join("Tools").join("mhc");
+        let mut vars = machine.variables();
+        vars.insert("MHC_INSTALL_DIR".into(), moved.display().to_string());
+        let find = || installed_cli("mhc", &|name| vars.get(name).cloned(), &|p| p.is_file());
+        let default = machine.local().join("mhc/mhc.exe");
+        machine.place(&default);
+        assert_eq!(find(), Some(default), "nothing under MHC_INSTALL_DIR yet");
+        machine.place(&moved.join("mhc.exe"));
+        assert_eq!(find(), Some(moved.join("mhc.exe")));
     }
 
     #[test]

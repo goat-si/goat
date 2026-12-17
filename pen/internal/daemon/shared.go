@@ -91,7 +91,7 @@ func CompromisedNextSteps(name string, acct *mesh.Account) string {
 		return ""
 	}
 	return fmt.Sprintf("%s may still hold a Google sign-in for this mesh's account. Run goat2-pen lock on so new machines need approval, "+
-		"change the Google password, and reset the account's machine list at %s/device after signing in.", name, acct.LoginURL)
+		"and change the Google password. goat2-pen ls warns when %s refused to forget it.", name, acct.LoginURL)
 }
 
 // ValidRelays checks a node's relay list by the invite token rules, since invites carry it.

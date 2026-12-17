@@ -9,11 +9,11 @@ export function trimComposerMessage(text: string): string {
 
 /**
  * Whether the host runs this text as a native compaction on this driver (goat2-engine-api
- * classify_input): Pi and OmO accept leading whitespace and match case; every other driver takes
+ * classify_input): Pi, OmO and mhc accept leading whitespace and match case; every other driver takes
  * Codex's rule, a case-insensitive "/compact" at the very start.
  */
 export function isCompactCommand(text: string, driver?: string | null): boolean {
-  if (driver === "pi" || driver === "omo") return /^\s*\/compact(?:\s|$)/.test(text);
+  if (driver === "pi" || driver === "omo" || driver === "mhc") return /^\s*\/compact(?:\s|$)/.test(text);
   return /^\/compact(?:[ \t\r\n]|$)/i.test(text);
 }
 

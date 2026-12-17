@@ -12,6 +12,7 @@ import {
   devinCloudIcon,
   fxIcon,
   grokIcon,
+  mhcIcon,
   museIcon,
   omoIcon,
   opencodeIcon,
@@ -48,6 +49,7 @@ const PROVIDER_DEF_BY_DRIVER: Readonly<Record<string, ProviderIcon>> = {
   cursorCloud: cursorIcon,
   fx: fxIcon,
   omo: omoIcon,
+  mhc: mhcIcon,
   devinCloud: devinCloudIcon,
 };
 

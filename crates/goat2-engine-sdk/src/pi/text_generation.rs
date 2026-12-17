@@ -263,7 +263,7 @@ async fn run(
             .env_set
             .extend(config.env.iter().map(|(k, v)| (k.into(), v.into())));
     }
-    if profile == PiProfile::Omo {
+    if matches!(profile, PiProfile::Omo | PiProfile::Mhc) {
         launch.env_set.retain(|(k, _)| {
             k != "SENPI_RPC_HOST_IDLE_EXIT_MS" && k != "SENPI_RPC_HOST_EMPTY_EXIT_MS"
         });

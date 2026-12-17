@@ -178,7 +178,7 @@ impl Translator {
                     }
                 }
                 let subagent_tool = name == "subagent"
-                    || (self.driver == "omo"
+                    || (matches!(self.driver, "omo" | "mhc")
                         && matches!(
                             name.as_str(),
                             "task" | "team_create" | "workpool" | "workflow"

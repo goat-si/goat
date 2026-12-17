@@ -58,7 +58,7 @@ pub fn derive_auth_source(driver: &str, auth: &ServerProviderAuth) -> Option<Pro
     }
     if auth.status == ServerProviderAuthStatus::Authenticated {
         return Some(match driver {
-            "opencode" | "pi" | "omo" => ProviderAuthSource::ByokApiKey,
+            "opencode" | "pi" | "omo" | "mhc" => ProviderAuthSource::ByokApiKey,
             _ => ProviderAuthSource::SubscriptionOauth,
         });
     }

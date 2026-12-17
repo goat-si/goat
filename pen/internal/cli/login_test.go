@@ -364,7 +364,7 @@ func TestLoginWhenEveryMachineOfTheAccountLoggedOutSaysHowToGoOn(t *testing.T) {
 	t.Setenv("GOAT2_PEN_HOME", b.Dir)
 	out.Reset()
 	errOut.Reset()
-	if code := RunLogin(flags("b"), &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "reset") {
+	if code := RunLogin(flags("b"), &out, &errOut); code == 0 || !strings.Contains(errOut.String(), login.FleetResetHelpURL) || strings.Contains(errOut.String(), "/device") {
 		t.Fatalf("login with every machine logged out: exit %d\n%s%s", code, out.String(), errOut.String())
 	}
 }

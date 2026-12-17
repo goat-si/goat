@@ -118,9 +118,17 @@ export type AuthGateFakeScene =
   | "auth-gate-mesh-pending-qr"
   | "auth-gate-mesh-waiting"
   | "auth-gate-mesh-conflict"
+  | "auth-gate-mesh-conflict-fleet"
   | "fleet-unified";
 
 export const DEFAULT_LOGIN_URL = "https://auth.trygoat.ai";
+
+/**
+ * Where a person reaches GOAT support privately (the privacy policy's "Operator and contact" section, which takes
+ * support and account requests). The login service keeps one fleet per account and has no page to reset that
+ * registration (issue #6233); Pen's `login.FleetResetHelpURL` names the same place.
+ */
+export const FLEET_RESET_HELP_URL = "https://trygoat.ai/privacy-policy/#operator";
 
 export function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -294,6 +302,7 @@ export function isAuthGateFakeScene(scene: string | null | undefined): scene is 
     scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
     scene === "auth-gate-mesh-conflict" ||
+    scene === "auth-gate-mesh-conflict-fleet" ||
     scene === "fleet-unified"
   );
 }
@@ -382,7 +391,8 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
     scene === "auth-gate-mesh-pending" ||
     scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
-    scene === "auth-gate-mesh-conflict"
+    scene === "auth-gate-mesh-conflict" ||
+    scene === "auth-gate-mesh-conflict-fleet"
   ) {
     const meshJoin: CloudAccountMeshJoinInfo =
       scene === "auth-gate-mesh-pending" || scene === "auth-gate-mesh-pending-qr"
@@ -429,6 +439,23 @@ export function buildFakeAccountSnapshot(scene: AuthGateFakeScene, nowMs = Date.
               requiresSignIn: false,
               registrationPending: false,
             }
+          : scene === "auth-gate-mesh-conflict-fleet"
+            ? {
+                // #6233: this machine is in a fleet of several machines; the account holds an older fleet.
+                state: "conflict_non_solo",
+                meshId: "y2l7igi4h4p2sqxiaagia4mfie",
+                targetMeshId: "okba5czyc4rerrylhwwstw46om",
+                requestId: null,
+                queuedBy: null,
+                fingerprint: null,
+                expiresAt: null,
+                memberCount: null,
+                reason: null,
+                blocker: "multi_member_mesh",
+                canRetry: false,
+                requiresSignIn: false,
+                registrationPending: false,
+              }
           : {
               state: "conflict_non_solo",
               meshId: null,

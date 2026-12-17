@@ -451,7 +451,7 @@ func AccountJoin(ctx context.Context, relays []string, id *ident.Identity, name 
 		skipped = append(skipped, by.Name)
 		left = slices.DeleteFunc(left, func(m login.OfferedMember) bool { return m.NodeID == by.NodeID })
 		if len(left) == 0 {
-			return out, by, fmt.Errorf("every listed machine that answered (%s) is not a member of the mesh; sign in on a current member, or reset the account's machine list on the sign-in page", strings.Join(skipped, ", "))
+			return out, by, fmt.Errorf("every listed machine that answered (%s) is not a member of the mesh; sign in on a current member so the account lists it, then sign in here again", strings.Join(skipped, ", "))
 		}
 	}
 }
@@ -641,7 +641,7 @@ func FinishJoin(ctx context.Context, relays []string, id *ident.Identity, s *mes
 	// holds records the admitting member left out (a revoke of it, typically), so this copy cannot
 	// be trusted. One that takes them hands over its records, which may still revoke this machine.
 	if names := refusedByListed(ctx, relays, id, s, listed, as); len(names) > 0 {
-		return taken, others, fmt.Errorf("%s, listed for this account but not a member in the copy of the mesh this machine was given, refuse(s) this machine. Nothing was changed here. Run goat2-pen login again; if it keeps failing, the machine that admitted this one is not a member of the mesh (its own admission lost to a revoke): on a current member check goat2-pen ls, join that machine again with an invite or goat2-pen login through a current member, then sign in here again. If goat2-pen ls on a member you trust shows a machine you do not know, or the machine that admitted this one was lost or stolen, revoke it with goat2-pen revoke --compromised and reset the account's machine list on the sign-in page", strings.Join(names, ", "))
+		return taken, others, fmt.Errorf("%s, listed for this account but not a member in the copy of the mesh this machine was given, refuse(s) this machine. Nothing was changed here. Run goat2-pen login again; if it keeps failing, the machine that admitted this one is not a member of the mesh (its own admission lost to a revoke): on a current member check goat2-pen ls, join that machine again with an invite or goat2-pen login through a current member, then sign in here again. If goat2-pen ls on a member you trust shows a machine you do not know, or the machine that admitted this one was lost or stolen, revoke it with goat2-pen revoke --compromised; the machines registered with the account then make the login service forget it", strings.Join(names, ", "))
 	}
 	if _, ok := s.View().Members[ident.B64.EncodeToString(id.SignPub)]; !ok {
 		return taken, others, errors.New("after syncing with the other members this machine is not a member (revoked); nothing was changed here")

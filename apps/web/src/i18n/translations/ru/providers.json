@@ -235,6 +235,7 @@
   "providers.driver.cursor.blurb": "Агент Cursor. Использует ваш аккаунт Cursor.",
   "providers.driver.fx.blurb": "Работает в вашей настройке терминала.",
   "providers.driver.grok.blurb": "Кодинг-агент xAI. Использует ваш вход в Grok.",
+  "providers.driver.mhc.blurb": "Запускает mhc — нативного агента для написания кода с общими настройками OmO.",
   "providers.driver.muse.blurb": "Кодинг-агент Meta. Бета-версия.",
   "providers.driver.omo.blurb": "Работает на Pi вместе с командой агентов-помощников.",
   "providers.driver.opencode.blurb": "Агент с открытым кодом, который запускает модели многих провайдеров.",

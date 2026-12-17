@@ -122,6 +122,7 @@ const INSTANCE_DRIVER_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["opencode", "opencode"],
   ["muse", "muse"],
   ["omo", "omo"],
+  ["mhc", "mhc"],
   ["pi", "pi"],
   ["fx", "fx"],
 ];
