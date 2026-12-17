@@ -744,3 +744,104 @@ async fn an_issued_probe_after_a_cancel_is_not_accepted() {
     );
     assert_eq!(p.calls.load(Ordering::SeqCst), 0);
 }
+
+/// A stream that closes `pair` from inside the read that delivers the answer: the close and the answer are ready
+/// in the same poll.
+struct CloseOnAnswer {
+    inner: DuplexStream,
+    pair: Arc<StdMutex<Option<Arc<ServicePair>>>>,
+    armed: Arc<AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for CloseOnAnswer {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if buf.filled().len() > before
+            && self.armed.swap(false, Ordering::AcqRel)
+            && let Some(p) = self.pair.lock().unwrap().as_ref()
+        {
+            p.close();
+        }
+        r
+    }
+}
+
+impl tokio::io::AsyncWrite for CloseOnAnswer {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        b: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, b)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test]
+async fn a_close_that_lands_with_the_answer_wins() {
+    let (near, far) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        let (rd, mut wr) = tokio::io::split(far);
+        let mut rd = BufReader::new(rd);
+        if read_request(&mut rd).await.is_some() {
+            let _ = wr
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 62\r\n\r\n{\"deviceId\":\"dev-1\",\"environmentId\":\"env-1\",\"label\":\"Studio\"}")
+                .await;
+        }
+        std::future::pending::<()>().await;
+    });
+    let slot = Arc::new(StdMutex::new(None));
+    let armed = Arc::new(AtomicBool::new(true));
+    let io = CloseOnAnswer {
+        inner: near,
+        pair: Arc::clone(&slot),
+        armed: Arc::clone(&armed),
+    };
+    let pair = Arc::new(ServicePair::over_io(io, NODE, [1u8; 32]).await.unwrap());
+    *slot.lock().unwrap() = Some(Arc::clone(&pair));
+    let r = pair
+        .request(
+            PairMethod::Get,
+            PAIR_RESULT_PATH,
+            "",
+            Duration::from_secs(5),
+        )
+        .await;
+    assert!(
+        !armed.load(Ordering::Acquire),
+        "the close fired while the answer was read"
+    );
+    assert!(matches!(r, Err(PairingError::Closed)), "{r:?}");
+    *slot.lock().unwrap() = None;
+}
+
+#[test]
+fn refusals_and_identities_must_be_json_objects() {
+    assert!(matches!(
+        classify_pair_response(&resp(409, r#"["declined"]"#)),
+        Err(PairingError::InvalidRefusal)
+    ));
+    assert!(matches!(
+        classify_pair_response(&resp(200, r#"["d","e","l"]"#)),
+        Err(PairingError::InvalidResponse)
+    ));
+}
+
+#[tokio::test]
+async fn a_positional_refusal_after_the_202_needs_checking() {
+    let (pair, _) = scripted(vec![answer(202, ""), answer(409, r#"["declined"]"#)]).await;
+    assert_eq!(
+        run_pair_exchange(&pair, &body(), &mut Hooks::default()).await,
+        PairExchange::NeedsChecking
+    );
+}

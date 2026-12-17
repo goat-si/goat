@@ -144,6 +144,9 @@ pub fn classify_pair_response(resp: &PairHttpResponse) -> Result<PairAnswer, Pai
             struct Refusal {
                 reason: serde_json::Value,
             }
+            if !json_object(&resp.body) {
+                return Err(PairingError::InvalidRefusal);
+            }
             let r: Refusal =
                 serde_json::from_slice(&resp.body).map_err(|_| PairingError::InvalidRefusal)?;
             let reason = r.reason.as_str().ok_or(PairingError::InvalidRefusal)?;
@@ -300,6 +303,46 @@ pub(crate) fn zeroizing_bytes(v: Zeroizing<Vec<u8>>) -> Bytes {
         }
     }
     Bytes::from_owner(Owner(v))
+}
+
+/// A string from the wire that holds a secret, moved into `Zeroizing` as it is decoded (no unwiped copy of ours).
+#[derive(Default, Clone)]
+pub(crate) struct SecretString(pub(crate) Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for SecretString {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(|s| Self(Zeroizing::new(s)))
+    }
+}
+
+/// Whether `raw` is a JSON object (serde's derived structs would also take a positional array).
+pub(crate) fn json_object(raw: &[u8]) -> bool {
+    raw.trim_ascii_start().first() == Some(&b'{')
+}
+
+/// Serialize `v` into one exactly sized zeroizing buffer: the length is counted first, so no growth leaves a copy.
+pub(crate) fn to_zeroizing_json<T: serde::Serialize>(v: &T) -> Zeroizing<Vec<u8>> {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 += b.len();
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    let _ = serde_json::to_writer(&mut count, v);
+    let mut out = Zeroizing::new(Vec::with_capacity(count.0));
+    let _ = serde_json::to_writer(&mut *out, v);
+    out
+}
+
+/// [`to_zeroizing_json`] as text.
+pub(crate) fn to_zeroizing_json_string<T: serde::Serialize>(v: &T) -> Zeroizing<String> {
+    let mut bytes = to_zeroizing_json(v);
+    Zeroizing::new(String::from_utf8(std::mem::take(&mut *bytes)).unwrap_or_default())
 }
 
 /// A stream whose reads fail once more than `remaining` bytes have come in: a bound on a whole response, head and
@@ -542,8 +585,14 @@ impl ServicePair {
             Ok(PairHttpResponse { status, body })
         };
         let result = tokio::select! {
-            r = tokio::time::timeout(timeout, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
+            biased;
             () = &mut closed => Err(PairingError::Closed),
+            r = tokio::time::timeout(timeout, exchange) => r.unwrap_or(Err(PairingError::Timeout)),
+        };
+        // A close that came while the answer was being read wins over that answer.
+        let result = match result {
+            Ok(_) if self.is_closed() => Err(PairingError::Closed),
+            r => r,
         };
         match result {
             Ok(resp) => Ok(resp),
@@ -831,7 +880,21 @@ impl ListedProbe {
             &flag,
         )
         .await?;
-        let _ = tokio::time::timeout(Duration::from_secs(2), ws.close(None)).await;
+        // Close normally (penPairing.ts closes the probe socket with 1000) inside the same 30 s budget; the key is
+        // already proven by the inner upgrade.
+        let close = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+            reason: "".into(),
+        };
+        let left = PROBE_TIMEOUT.saturating_sub(started.elapsed());
+        // The close handshake: send the close, then read until the node's side answers it or the stream ends.
+        let _ = tokio::time::timeout(left, async {
+            use futures_util::StreamExt;
+            if ws.close(Some(close)).await.is_ok() {
+                while let Some(Ok(_)) = ws.next().await {}
+            }
+        })
+        .await;
         Ok(())
     }
 }

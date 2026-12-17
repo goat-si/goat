@@ -8,7 +8,8 @@
 //! - [push]: push device registration and the silent badge sync payload.
 //!
 //! No secret (room key, entitlement, push token, assertion, device code) is ever written to a log, an error text or a
-//! `Debug` output; the buffers that held one are zeroized.
+//! `Debug` output. The buffers this crate owns that hold one (request bodies, bridge JSON, parsed wire strings, the
+//! room's keys) are zeroized when dropped; transient copies inside serde_json, hyper and the TLS stack are not.
 
 pub mod login;
 pub mod pairing;

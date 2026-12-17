@@ -3,7 +3,8 @@
 
 use super::*;
 
-type RoomSocket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+type RoomIo = TokioIo<hyper::upgrade::Upgraded>;
+type RoomSocket = WebSocketStream<RoomIo>;
 
 fn header_has_token(
     headers: &hyper::HeaderMap,
@@ -55,13 +56,13 @@ fn room_ws_config() -> WebSocketConfig {
     cfg
 }
 
-/// Open the room WebSocket at `url` (http(s) form, path included). The request is written by hyper, which logs
-/// nothing; the bearer header is marked sensitive.
-async fn open_room_socket(
+/// Upgrade to the room WebSocket at `url` (http(s) form, path included) and return the raw upgraded stream. The
+/// request is written by hyper, which logs nothing; the bearer header is marked sensitive.
+async fn open_room_io(
     url: &Url,
     entitlement: Option<&Zeroizing<String>>,
     allow_loopback_http: bool,
-) -> Result<RoomSocket, RoomError> {
+) -> Result<RoomIo, RoomError> {
     let stream = connect_origin(url, allow_loopback_http)
         .await
         .map_err(RoomError::Https)?;
@@ -108,18 +109,73 @@ async fn open_room_socket(
         let upgraded = hyper::upgrade::on(resp)
             .await
             .map_err(|e| RoomError::Socket(e.to_string()))?;
-        Ok(WebSocketStream::from_raw_socket(
-            TokioIo::new(upgraded),
-            Role::Client,
-            Some(room_ws_config()),
-        )
-        .await)
+        Ok(TokioIo::new(upgraded))
     }
     .await;
     if result.is_err() {
         driver.abort();
     }
     result
+}
+
+/// Read the relay's challenge: exactly one final, unmasked binary frame of 32 bytes. It is read here, below
+/// tungstenite, like the answer is written, so neither passes through its frame logging.
+pub(crate) async fn read_challenge_frame<T: tokio::io::AsyncRead + Unpin>(
+    io: &mut T,
+) -> Result<[u8; 32], RoomError> {
+    use tokio::io::AsyncReadExt;
+    let mut head = [0u8; 2];
+    io.read_exact(&mut head)
+        .await
+        .map_err(|_| RoomError::Closed)?;
+    if head != [0x82, 32] {
+        return Err(RoomError::MalformedChallenge);
+    }
+    let mut challenge = [0u8; 32];
+    io.read_exact(&mut challenge)
+        .await
+        .map_err(|_| RoomError::Closed)?;
+    Ok(challenge)
+}
+
+/// Write `payload` as one final, masked (client) binary frame (RFC 6455 5.2), outside tungstenite's frame logging.
+pub(crate) async fn write_masked_binary<T: tokio::io::AsyncWrite + Unpin>(
+    io: &mut T,
+    payload: &[u8],
+) -> Result<(), RoomError> {
+    use tokio::io::AsyncWriteExt;
+    let mut mask = [0u8; 4];
+    getrandom::fill(&mut mask).map_err(|_| RoomError::Socket("no randomness".into()))?;
+    let mut frame = Zeroizing::new(Vec::with_capacity(payload.len() + 14));
+    frame.push(0x82);
+    match payload.len() {
+        n @ 0..=125 => frame.push(0x80 | n as u8),
+        n @ 126..=0xFFFF => {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(n as u16).to_be_bytes());
+        }
+        n => {
+            frame.push(0x80 | 127);
+            frame.extend_from_slice(&(n as u64).to_be_bytes());
+        }
+    }
+    frame.extend_from_slice(&mask);
+    frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    io.write_all(&frame)
+        .await
+        .map_err(|e| RoomError::Socket(e.kind().to_string()))?;
+    io.flush()
+        .await
+        .map_err(|e| RoomError::Socket(e.kind().to_string()))
+}
+
+/// Whether a queued publish may still be written: its caller still waits and its one deadline has not passed.
+pub(crate) fn publish_still_wanted(
+    deadline: tokio::time::Instant,
+    caller_gone: bool,
+    now: tokio::time::Instant,
+) -> bool {
+    !caller_gone && now < deadline
 }
 
 // ---- The subscription ----
@@ -214,6 +270,8 @@ struct Secrets {
 struct Outbound {
     frame: Vec<u8>,
     ack: oneshot::Sender<Result<(), RoomError>>,
+    /// The publish's one deadline (Go: one 5 s write deadline per publish).
+    deadline: tokio::time::Instant,
 }
 
 struct State {
@@ -234,19 +292,31 @@ struct Shared {
     state: Mutex<State>,
     wake: Notify,
     stop: watch::Sender<bool>,
+    /// Held while a listener call runs: [`AccountRoomSub::stop`] waits on it, so no call is in flight when it returns.
+    callback_gate: Mutex<()>,
+    /// Set once the listener got its final "stopped".
+    done: watch::Sender<bool>,
 }
 
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn id(&self) -> usize {
+        self as *const Shared as usize
+    }
+}
+
+thread_local! {
+    /// The subscription whose listener this thread is calling right now (0: none).
+    static IN_CALLBACK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// An account room subscription (Go `AccountRoomSub`): it connects, keeps the room's presence, reconnects with
 /// backoff, pauses while offline or in the background, and zeroizes every key it holds when stopped.
 pub struct AccountRoomSub {
     shared: Arc<Shared>,
-    callbacks: Mutex<Option<tokio::task::JoinHandle<()>>>,
     run: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
@@ -323,13 +393,14 @@ impl AccountRoomSub {
             }),
             wake: Notify::new(),
             stop,
+            callback_gate: Mutex::new(()),
+            done: watch::channel(false).0,
         });
         let (events, rx) = mpsc::channel(64);
-        let callbacks = handle.spawn(run_callbacks(Arc::clone(&shared), listener, rx));
+        handle.spawn(run_callbacks(Arc::clone(&shared), listener, rx));
         let run = handle.spawn(run(Arc::clone(&shared), events, stop_rx));
         Ok(Self {
             shared,
-            callbacks: Mutex::new(Some(callbacks)),
             run: Mutex::new(Some(run.abort_handle())),
         })
     }
@@ -414,53 +485,66 @@ impl AccountRoomSub {
         if frame.len() > ACCOUNT_ROOM_MAX_MESSAGE {
             return Err(RoomError::PayloadTooLarge);
         }
+        let deadline = tokio::time::Instant::now() + self.shared.timings.publish_timeout;
         let (ack, done) = oneshot::channel();
         let send = async {
-            out.send(Outbound { frame, ack })
-                .await
-                .map_err(|_| RoomError::NotConnected)?;
+            out.send(Outbound {
+                frame,
+                ack,
+                deadline,
+            })
+            .await
+            .map_err(|_| RoomError::NotConnected)?;
             done.await.unwrap_or(Err(RoomError::NotConnected))
         };
-        tokio::time::timeout(self.shared.timings.publish_timeout, send)
+        tokio::time::timeout_at(deadline, send)
             .await
             .unwrap_or(Err(RoomError::WriteTimeout))
     }
 
     /// Stop: close the socket, end the tasks and zeroize the room key, the presence key, the room tag, the signing
-    /// key and the entitlement. Safe from any thread and from inside a listener call.
+    /// key and the entitlement. When it returns no listener call is running and none starts after it, except the
+    /// final "stopped" (from inside a listener call it cannot wait for that very call; it returns at once). Safe from
+    /// any thread; it may block briefly while a listener call finishes.
     pub fn stop(&self) {
         let drop = {
             let mut st = self.shared.lock();
             if st.stopped {
-                return;
+                None
+            } else {
+                st.stopped = true;
+                st.out = None;
+                st.secrets = None;
+                st.presence.clear();
+                Some(st.drop.take())
             }
-            st.stopped = true;
-            st.out = None;
-            st.secrets = None;
-            st.presence.clear();
-            st.drop.take()
         };
-        if let Some(d) = drop {
-            d.notify_one();
+        if let Some(drop) = drop {
+            if let Some(d) = drop {
+                d.notify_one();
+            }
+            let _ = self.shared.stop.send(true);
+            self.shared.wake.notify_one();
+            if let Some(run) = self.run.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                run.abort();
+            }
         }
-        let _ = self.shared.stop.send(true);
-        self.shared.wake.notify_one();
-        if let Some(run) = self.run.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            run.abort();
+        // Every stop, the first or a concurrent one, returns only after an in-flight listener call has finished.
+        if IN_CALLBACK.with(|c| c.get()) != self.shared.id() {
+            drop_guard(self.shared.callback_gate.lock());
         }
     }
 
-    /// Wait until the listener got its final "stopped" state (after [`AccountRoomSub::stop`]).
+    /// Wait until the listener got its final "stopped" state (after [`AccountRoomSub::stop`]); any number of callers
+    /// may wait.
     pub async fn stopped(&self) {
-        let h = self
-            .callbacks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(h) = h {
-            let _ = h.await;
-        }
+        let mut rx = self.shared.done.subscribe();
+        let _ = rx.wait_for(|d| *d).await;
     }
+}
+
+fn drop_guard<T>(g: std::sync::LockResult<std::sync::MutexGuard<'_, T>>) {
+    drop(g.unwrap_or_else(|e| e.into_inner()));
 }
 
 impl Drop for AccountRoomSub {
@@ -475,16 +559,27 @@ async fn run_callbacks(
     mut rx: mpsc::Receiver<RoomEvent>,
 ) {
     while let Some(ev) = rx.recv().await {
+        let _gate = shared
+            .callback_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if shared.lock().stopped {
             continue;
         }
+        let prev = IN_CALLBACK.with(|c| c.replace(shared.id()));
         match ev {
             RoomEvent::State(s) => listener.on_state(s.to_owned()),
             RoomEvent::Error(e) => listener.on_error(e),
             RoomEvent::Presence(p) => listener.on_presence(p),
         }
+        IN_CALLBACK.with(|c| c.set(prev));
     }
-    listener.on_state("stopped".to_owned());
+    {
+        let prev = IN_CALLBACK.with(|c| c.replace(shared.id()));
+        listener.on_state("stopped".to_owned());
+        IN_CALLBACK.with(|c| c.set(prev));
+    }
+    let _ = shared.done.send(true);
 }
 
 async fn emit(events: &mpsc::Sender<RoomEvent>, ev: RoomEvent) {
@@ -578,19 +673,15 @@ async fn authenticate(shared: &Shared) -> Result<(RoomSocket, Vec<Vec<u8>>), Roo
         let s = st.secrets.as_ref().ok_or(RoomError::Stopped)?;
         s.entitlement.clone()
     };
-    let mut ws = open_room_socket(
+    let mut io = open_room_io(
         &shared.url,
         entitlement.as_ref(),
         shared.allow_loopback_http,
     )
     .await?;
-    let challenge = match ws.next().await {
-        Some(Ok(Message::Binary(b))) if b.len() == 32 => b,
-        Some(Ok(_)) => return Err(RoomError::MalformedChallenge),
-        Some(Err(e)) => return Err(RoomError::Socket(e.to_string())),
-        None => return Err(RoomError::Closed),
-    };
-    let answer = {
+    drop(entitlement);
+    let challenge = read_challenge_frame(&mut io).await?;
+    let answer = Zeroizing::new({
         let st = shared.lock();
         let s = st.secrets.as_ref().ok_or(RoomError::Stopped)?;
         auth_answer(
@@ -600,10 +691,10 @@ async fn authenticate(shared: &Shared) -> Result<(RoomSocket, Vec<Vec<u8>>), Roo
             &challenge,
             &s.tag,
         )
-    };
-    ws.send(Message::Binary(answer.into()))
-        .await
-        .map_err(|e| RoomError::Socket(e.to_string()))?;
+    });
+    write_masked_binary(&mut io, &answer).await?;
+    drop(answer);
+    let mut ws = WebSocketStream::from_raw_socket(io, Role::Client, Some(room_ws_config())).await;
     ws.send(Message::Text("ping".into()))
         .await
         .map_err(|e| RoomError::Socket(e.to_string()))?;
@@ -698,7 +789,11 @@ async fn run_once(shared: &Shared, events: &mpsc::Sender<RoomEvent>) -> Result<(
         tokio::select! {
             () = dropper.notified() => return Err(RoomError::Dropped),
             Some(out) = out_rx.recv() => {
-                let r = tokio::time::timeout(t.publish_timeout, ws.send(Message::Binary(out.frame.into())))
+                // A publish whose caller gave up or whose deadline passed while it waited is dropped, never sent late.
+                if !publish_still_wanted(out.deadline, out.ack.is_closed(), tokio::time::Instant::now()) {
+                    continue;
+                }
+                let r = tokio::time::timeout_at(out.deadline, ws.send(Message::Binary(out.frame.into())))
                     .await
                     .unwrap_or(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed));
                 let failed = r.is_err();

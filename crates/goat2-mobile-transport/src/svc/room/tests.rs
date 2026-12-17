@@ -566,7 +566,6 @@ async fn serve_room(
 
 const TEST_POLICY: RelayCredentialPolicy = RelayCredentialPolicy {
     channel: ChannelTag::Release,
-    enforce_relay_allowlist: false,
     allow_loopback_http: true,
 };
 
@@ -972,4 +971,174 @@ async fn stop_during_connect_ends_the_subscription() {
     sub.stopped().await;
     assert_eq!(rec.all().last(), Some(&Ev::State("stopped".into())));
     held.abort();
+}
+
+#[test]
+fn a_publish_is_written_only_while_its_caller_waits_and_before_its_deadline() {
+    let now = tokio::time::Instant::now();
+    let later = now + Duration::from_secs(5);
+    assert!(subscription::publish_still_wanted(later, false, now));
+    assert!(
+        !subscription::publish_still_wanted(later, true, now),
+        "the caller gave up"
+    );
+    assert!(
+        !subscription::publish_still_wanted(now, false, now),
+        "the deadline passed while it waited"
+    );
+    assert!(!subscription::publish_still_wanted(now, false, later));
+}
+
+#[tokio::test]
+async fn the_auth_frames_are_written_and_read_below_tungstenite() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut a, mut b) = tokio::io::duplex(4096);
+    let payload: Vec<u8> = (0..128u8).collect();
+    subscription::write_masked_binary(&mut a, &payload)
+        .await
+        .unwrap();
+    let mut frame = vec![0u8; 2 + 2 + 4 + 128];
+    b.read_exact(&mut frame).await.unwrap();
+    assert_eq!(
+        &frame[..4],
+        &[0x82, 0x80 | 126, 0, 128],
+        "final binary, masked, 16-bit length"
+    );
+    let mask = [frame[4], frame[5], frame[6], frame[7]];
+    let unmasked: Vec<u8> = frame[8..]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| x ^ mask[i % 4])
+        .collect();
+    assert_eq!(unmasked, payload);
+    b.write_all(&[0x82, 32]).await.unwrap();
+    b.write_all(&[7u8; 32]).await.unwrap();
+    assert_eq!(
+        subscription::read_challenge_frame(&mut a).await.unwrap(),
+        [7u8; 32]
+    );
+    for bad in [
+        vec![0x81u8, 32],
+        vec![0x02, 32],
+        vec![0x82, 31],
+        vec![0x82, 0x80 | 32],
+    ] {
+        let (mut a, mut b) = tokio::io::duplex(4096);
+        b.write_all(&bad).await.unwrap();
+        b.write_all(&[0u8; 40]).await.unwrap();
+        assert!(
+            matches!(
+                subscription::read_challenge_frame(&mut a).await,
+                Err(RoomError::MalformedChallenge)
+            ),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn room_key_answers_must_be_objects_with_a_positive_epoch() {
+    assert!(matches!(
+        parse_room_key_answer(200, br#"["a","m","k"]"#),
+        Err(RoomError::MalformedRoomKey)
+    ));
+    assert!(matches!(
+        parse_room_key_answer(
+            200,
+            br#"{"accountId":"a","meshId":"m","epoch":0,"roomKey":"k"}"#
+        ),
+        Err(RoomError::MalformedRoomKey)
+    ));
+}
+
+/// A listener whose presence call blocks, to prove that stop waits for it.
+struct Slow {
+    rec: Recorder,
+    entered: AtomicBool,
+    finished: AtomicBool,
+}
+
+impl AccountRoomListener for Slow {
+    fn on_presence(&self, s: String) {
+        self.entered.store(true, Ordering::SeqCst);
+        // discipline-allow: test-fixed-sleep a listener call that stays in flight while stop runs (the barrier under test)
+        std::thread::sleep(Duration::from_millis(300));
+        self.finished.store(true, Ordering::SeqCst);
+        self.rec.on_presence(s);
+    }
+    fn on_state(&self, s: String) {
+        self.rec.on_state(s);
+    }
+    fn on_error(&self, m: String) {
+        self.rec.on_error(m);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_returns_only_after_a_listener_call_in_flight_and_every_waiter_wakes() {
+    let peer = room_peer(
+        Script::Ready {
+            early: vec![sealed(&[node("aaa", 1)])],
+            pong_pings: true,
+        },
+        room_key(),
+    )
+    .await;
+    let slow = Arc::new(Slow {
+        rec: Recorder::default(),
+        entered: AtomicBool::new(false),
+        finished: AtomicBool::new(false),
+    });
+    let sub = Arc::new(
+        AccountRoomSub::subscribe(
+            &tokio::runtime::Handle::current(),
+            &phone(),
+            ACCT,
+            &room_key(),
+            &peer.url,
+            "",
+            Arc::clone(&slow) as Arc<dyn AccountRoomListener>,
+            &TEST_POLICY,
+            RoomTimings::default(),
+        )
+        .unwrap(),
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !slow.entered.load(Ordering::SeqCst) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the presence call never started"
+        );
+        tokio::task::yield_now().await;
+    }
+    let waiters: Vec<_> = (0..3)
+        .map(|_| {
+            let s = Arc::clone(&sub);
+            tokio::spawn(async move { s.stopped().await })
+        })
+        .collect();
+    let stoppers: Vec<_> = (0..2)
+        .map(|_| {
+            let (s, slow) = (Arc::clone(&sub), Arc::clone(&slow));
+            tokio::task::spawn_blocking(move || {
+                s.stop();
+                slow.finished.load(Ordering::SeqCst)
+            })
+        })
+        .collect();
+    for s in stoppers {
+        assert!(
+            s.await.unwrap(),
+            "a stop returned while the listener call was still running"
+        );
+    }
+    for w in waiters {
+        tokio::time::timeout(Duration::from_secs(10), w)
+            .await
+            .expect("every waiter wakes")
+            .unwrap();
+    }
+    let evs = slow.rec.all();
+    assert_eq!(evs.last(), Some(&Ev::State("stopped".into())), "{evs:?}");
+    sub.stopped().await;
 }

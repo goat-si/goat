@@ -9,7 +9,6 @@ fn phone() -> PenIdentity {
 
 const TEST: RelayCredentialPolicy = RelayCredentialPolicy {
     channel: ChannelTag::Release,
-    enforce_relay_allowlist: false,
     allow_loopback_http: true,
 };
 
@@ -480,4 +479,26 @@ fn silent_badge_sync_is_strict_like_go() {
         SilentBadgeSync::parse(&vec![b' '; MAX_BADGE_SYNC_BYTES + 1]).unwrap_err(),
         BadgeSyncError::Size
     );
+}
+
+#[test]
+fn a_positional_badge_sync_is_refused() {
+    assert_eq!(
+        SilentBadgeSync::parse(br#"["acct_1",3,2,7,1767225600123,true]"#).unwrap_err(),
+        BadgeSyncError::Malformed
+    );
+}
+
+#[test]
+fn no_policy_sends_a_credential_to_an_unlisted_https_relay() {
+    let evil = Url::parse("https://evil.example").unwrap();
+    for channel in [ChannelTag::Release, ChannelTag::Dev] {
+        for allow_loopback_http in [false, true] {
+            let p = RelayCredentialPolicy {
+                channel,
+                allow_loopback_http,
+            };
+            assert!(!p.approves(&evil), "{p:?}");
+        }
+    }
 }

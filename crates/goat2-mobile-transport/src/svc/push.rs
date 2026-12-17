@@ -505,6 +505,9 @@ impl SilentBadgeSync {
             #[serde(default)]
             silent: bool,
         }
+        if !crate::svc::pairing::json_object(raw) {
+            return Err(BadgeSyncError::Malformed);
+        }
         let w: Wire = serde_json::from_slice(raw).map_err(|_| BadgeSyncError::Malformed)?;
         let b = Self {
             account_id: w.account_id,

@@ -407,7 +407,7 @@ async fn device_start_refuses_and_maps_errors() {
         errs,
         vec![
             LoginServiceError::Conflict(LoginConflict::EmailConflict),
-            LoginServiceError::Conflict(LoginConflict::AccountDeleting),
+            LoginServiceError::Conflict(LoginConflict::Other),
             LoginServiceError::RateLimited,
             LoginServiceError::Http(500),
             LoginServiceError::Malformed("device/start"),
@@ -460,7 +460,7 @@ async fn a_poll_maps_each_status_like_go() {
     );
     assert_eq!(
         poll().await.unwrap_err(),
-        LoginServiceError::Conflict(LoginConflict::EmailConflict)
+        LoginServiceError::Conflict(LoginConflict::Other)
     );
     assert_eq!(poll().await.unwrap_err(), LoginServiceError::Http(502));
     assert_eq!(
@@ -681,4 +681,49 @@ async fn apple_sign_in_is_verified_and_every_failure_is_opaque() {
         let e = apple(&srv, "fixture", "nonce").await.unwrap_err();
         assert_eq!(e, LoginServiceError::AppleNotVerified);
     }
+}
+
+#[tokio::test]
+async fn token_and_assertion_shapes_are_strict() {
+    let id = phone();
+    let issuer = Issuer::new();
+    let srv = serve(vec![]).await;
+    let url = srv.url.clone();
+    let good: serde_json::Value =
+        serde_json::from_str(&issuer.token(&url, "1001", "1001", "", &id)).unwrap();
+    let mut extra = good.clone();
+    extra["assertion"]["extra"] = "x".into();
+    let mut positional = good.clone();
+    positional["assertion"] =
+        serde_json::json!([good["assertion"]["body"], good["assertion"]["sig"]]);
+    srv.push(answer(200, &extra.to_string()));
+    srv.push(answer(200, &positional.to_string()));
+    srv.push(answer(200, "[1,2,3]"));
+    srv.push(answer(200, &good.to_string()));
+    let poll = || {
+        poll_device_token(
+            &id,
+            &url,
+            "C",
+            Duration::from_secs(5),
+            TEST,
+            ChannelTag::Release,
+        )
+    };
+    assert_eq!(
+        poll().await.unwrap_err(),
+        LoginServiceError::Malformed("token"),
+        "unknown assertion member"
+    );
+    assert_eq!(
+        poll().await.unwrap_err(),
+        LoginServiceError::Malformed("token"),
+        "positional assertion"
+    );
+    assert_eq!(
+        poll().await.unwrap_err(),
+        LoginServiceError::Malformed("token"),
+        "positional token"
+    );
+    assert!(matches!(poll().await, Ok(DevicePoll::SignedIn(_))));
 }

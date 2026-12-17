@@ -274,3 +274,44 @@ Failure-first mutations (each made the named test fail, then was reverted):
   `git diff --check`: clean.
 - Load proof (AGENTS.md short-deadline rule, the lane Mac Studio, never the owner's laptop): the `svc_l2a_interop` binary and the
   lib's `svc::` tests, 50 runs each, `RUST_TEST_THREADS=4` with 8 busy cores: 0 failures; every busy loop reaped by the script's trap.
+
+## Code review round 1 (Astra 6.3 high/default, FAIL: 1 P1, 6 P2, 2 P3) and the fixes
+
+All nine were fixed in this PR (none deferred):
+
+1. P1 the public `enforce_relay_allowlist: false` let a credential go to any https relay. The field is gone: an
+   entitlement goes only to an https relay on the channel's compiled allowlist, under every policy; the only other origin
+   is `http` loopback with the test-only `allow_loopback_http`. Test `no_policy_sends_a_credential_to_an_unlisted_https_relay`
+   (every channel x loopback flag).
+2. P2 close vs a completed answer: the request's `select!` is biased toward the close, and an answer that completes after a
+   close is refused and the connection dropped. Test `a_close_that_lands_with_the_answer_wins` (the close fires inside the
+   read that delivers the answer). Mutation note: removing both guards did not make the test fail in 20 runs: hyper delivers
+   the head and the body on separate driver turns, so the close is always observed first; both guards stay as defense.
+3. P2 a timed-out publish could be sent later: `Outbound` carries the publish's one deadline; the writer drops a frame whose
+   caller gave up or whose deadline passed and writes with the remaining time (`publish_still_wanted`, unit test).
+4. P2 the auth answer (signPub, signature, room tag) passed through tungstenite's frame TRACE: the challenge is read and the
+   answer written as raw frames on the upgraded stream (`read_challenge_frame`, `write_masked_binary`, masked, RFC 6455
+   5.2) before tungstenite wraps it. The interop TRACE check now also refuses the room tag in hex and as escaped bytes.
+5. P2 secret copies: request bodies and bridge JSON are serialized from borrowed structs into one exactly sized zeroizing
+   buffer (`to_zeroizing_json`); wire strings holding a device code, an assertion, an entitlement or a room key decode
+   straight into `Zeroizing` (`SecretString`); the poll proof message is zeroized; `svc/mod.rs` now states that transient
+   copies inside serde_json, hyper and the TLS stack are not covered.
+6. P2 positional arrays: refusals, identities, tokens, room key answers and badge syncs must be JSON objects; the assertion
+   takes exactly `body` and `sig` (unknown, duplicate or missing members refused, Go strictjson). A positional refusal after
+   the 202 now leads to Checking. Tests in pairing, login, room and push.
+7. P2 stop barrier: listener calls run under a gate; `stop()` (first or concurrent) returns only after an in-flight call
+   finished, except from inside that subscription's own listener call (a thread-local marker), and `stopped()` wakes every
+   waiter (watch channel). Test with a listener call held 300 ms, two concurrent stops and three waiters.
+8. P3 the probe closes with 1000 (penPairing.ts) and completes the close handshake inside the one 30 s budget; the interop
+   program records the close code. (Without waiting for the close reply the frame was sometimes lost when the stream dropped.)
+9. P3 a room key `epoch` of 0 is refused; an unknown 409 code is `LoginConflict::Other` (the amended plan).
+
+Failure-first mutations for these fixes (each failed its test, then was reverted): credential policy approving every https
+origin (`no_policy_sends_a_credential_to_an_unlisted_https_relay`), no stop barrier
+(`stop_returns_only_after_a_listener_call_in_flight_and_every_waiter_wakes`), the auth answer sent through tungstenite
+(`phones_share_sealed_presence_through_a_real_relay_room_and_a_late_joiner_gets_one_snapshot`: "the room tag reached a log
+record"), unknown assertion members ignored (`token_and_assertion_shapes_are_strict`), publish discard disabled
+(`a_publish_is_written_only_while_its_caller_waits_and_before_its_deadline`).
+
+- Load proof after the round 1 fixes: both binaries again 50 runs each, `RUST_TEST_THREADS=4` + 8 busy cores, on top of an
+  ambient load average near 61 from other lanes on the machine: 0 failures; busy loops reaped.

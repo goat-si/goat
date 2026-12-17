@@ -35,7 +35,8 @@ use goat2_mobile_transport::svc::pairing::{
 };
 use goat2_mobile_transport::svc::push::{PushError, register_push_device, unregister_push_device};
 use goat2_mobile_transport::svc::room::{
-    AccountRoomListener, AccountRoomSub, RelayCredentialPolicy, RoomTimings, fetch_account_room_key,
+    AccountRoomListener, AccountRoomSub, RelayCredentialPolicy, RoomTimings,
+    fetch_account_room_key, room_tag,
 };
 use hmac::{Hmac, Mac};
 use pen_go_support::{Node, NodeOptions, READY_TIMEOUT, Relay, Root, goat2_pen};
@@ -343,6 +344,7 @@ struct Program {
     pairing_sas: Arc<Mutex<Vec<String>>>,
     pair_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
     client_keys: Arc<Mutex<Vec<String>>>,
+    close_codes: Arc<Mutex<Vec<u16>>>,
     refuse_clients: Arc<AtomicBool>,
     _rt: tokio::runtime::Runtime,
 }
@@ -365,6 +367,8 @@ impl Program {
         let pair_bodies = Arc::new(Mutex::new(Vec::new()));
         let client_keys = Arc::new(Mutex::new(Vec::new()));
         let refuse_clients = Arc::new(AtomicBool::new(false));
+        let close_codes = Arc::new(Mutex::new(Vec::new()));
+        let codes_t = Arc::clone(&close_codes);
         let (ctl_t, sas_t, bodies_t, keys_t, refuse_t) = (
             Arc::clone(&ctl),
             Arc::clone(&pairing_sas),
@@ -374,6 +378,7 @@ impl Program {
         );
         rt.spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
+                let codes = Arc::clone(&codes_t);
                 let (ctl, sas, bodies, keys, refuse) = (
                     Arc::clone(&ctl_t),
                     Arc::clone(&sas_t),
@@ -396,7 +401,7 @@ impl Program {
                         keys.lock()
                             .unwrap()
                             .push(c["noisePub"].as_str().unwrap().to_owned());
-                        serve_client(tcp).await;
+                        serve_client(tcp, codes).await;
                     }
                 });
             }
@@ -408,6 +413,7 @@ impl Program {
             pairing_sas,
             pair_bodies,
             client_keys,
+            close_codes,
             refuse_clients,
             _rt: rt,
         }
@@ -545,7 +551,7 @@ async fn serve_pairing(
     }
 }
 
-async fn serve_client(tcp: tokio::net::TcpStream) {
+async fn serve_client(tcp: tokio::net::TcpStream, codes: Arc<Mutex<Vec<u16>>>) {
     let mut r = tokio::io::BufReader::new(tcp);
     let Some((head, _)) = read_http(&mut r).await else {
         return;
@@ -585,7 +591,14 @@ async fn serve_client(tcp: tokio::net::TcpStream) {
         .await;
         use futures_util::StreamExt;
         let (_, mut rx) = ws.split();
-        while let Some(Ok(_)) = rx.next().await {}
+        while let Some(Ok(m)) = rx.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Close(f) = m {
+                codes
+                    .lock()
+                    .unwrap()
+                    .push(f.map(|f| u16::from(f.code)).unwrap_or(0));
+            }
+        }
     }
 }
 
@@ -816,6 +829,16 @@ fn a_probe_needs_the_delivery_and_the_inner_upgrade_not_only_noise() {
             listed_probe(&w.node, &w.relay.url(), &listed).probe().await,
             ProbeResult::Issued { device_id: None }
         );
+        // The probe closed its socket normally (penPairing.ts closes it with 1000).
+        let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+        while program.close_codes.lock().unwrap().is_empty() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the probe never closed its socket"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(*program.close_codes.lock().unwrap(), vec![1000]);
         assert_eq!(
             listed_probe(&w.node, &w.relay.url(), &unlisted)
                 .probe()
@@ -1065,7 +1088,6 @@ fn sees(e: &[(String, String)], node: &str) -> bool {
 
 const TEST_POLICY: RelayCredentialPolicy = RelayCredentialPolicy {
     channel: ChannelTag::Release,
-    enforce_relay_allowlist: false,
     allow_loopback_http: true,
 };
 
@@ -1150,6 +1172,19 @@ fn phones_share_sealed_presence_through_a_real_relay_room_and_a_late_joiner_gets
     assert!(
         !logs_mention(&ent) && !logs_mention(&entitlement_tail),
         "the entitlement reached a log record"
+    );
+    // The auth answer (signPub || signature || room tag) is written below tungstenite: its frame logging never sees
+    // the room tag, in hex (frame Display) or as escaped bytes (frame Debug).
+    let tag = room_tag(acct, &room_key);
+    let tag_hex: String = tag.iter().map(|b| format!("{b:02x}")).collect();
+    let escaped = format!("{:?}", hyper::body::Bytes::copy_from_slice(&tag[..12]));
+    let escaped = escaped
+        .trim_start_matches("b\"")
+        .trim_end_matches('"')
+        .to_owned();
+    assert!(
+        !logs_mention(&tag_hex[..24]) && !logs_mention(&escaped),
+        "the room tag reached a log record"
     );
     assert!(
         logs_mention("tungstenite"),

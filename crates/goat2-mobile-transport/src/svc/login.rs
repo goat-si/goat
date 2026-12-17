@@ -16,7 +16,10 @@ use crate::pen::login::{
     poll_message, start_message,
 };
 use crate::pen::wire::{ChannelTag, compiled_relays};
-use crate::svc::pairing::{BodyError, http1_connect, read_body_capped, zeroizing_bytes};
+use crate::svc::pairing::{
+    BodyError, SecretString, http1_connect, json_object, read_body_capped, to_zeroizing_json,
+    to_zeroizing_json_string, zeroizing_bytes,
+};
 use http_body_util::Full;
 use hyper::header::{HeaderName, HeaderValue};
 use serde::Deserialize;
@@ -308,13 +311,13 @@ pub enum LoginConflict {
     IdentityAlreadyLinked,
     AccountDeleting,
     EmailConflict,
-    /// A code this phone does not know; the request's own fallback applies.
+    /// A code this phone does not know (no service text is kept).
     Other,
 }
 
 impl LoginConflict {
-    /// Go `parseConflictError`: `error` (or `code`) mapped to its sentinel, `fallback` for any other code.
-    fn parse(body: &[u8], fallback: LoginConflict) -> Self {
+    /// Go `parseConflictError`: `error` (or `code`) mapped to its sentinel; any other code is [`Self::Other`].
+    fn parse(body: &[u8]) -> Self {
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Raw {
@@ -333,7 +336,7 @@ impl LoginConflict {
             "identity_already_linked" | "identity_linked" => Self::IdentityAlreadyLinked,
             "account_deleting" | "deleting" => Self::AccountDeleting,
             "email_conflict" | "email_in_use" => Self::EmailConflict,
-            _ => fallback,
+            _ => Self::Other,
         }
     }
 }
@@ -399,17 +402,28 @@ impl std::fmt::Debug for DeviceLoginStart {
 impl DeviceLoginStart {
     /// The bridge JSON (Go `json.Marshal(MobileDeviceLoginStart)`).
     pub fn to_bridge_json(&self) -> Zeroizing<String> {
-        Zeroizing::new(
-            serde_json::json!({
-                "provider": self.provider,
-                "deviceCode": self.device_code.as_str(),
-                "userCode": self.user_code,
-                "verificationUri": self.verification_uri,
-                "expiresInSec": self.expires_in_sec,
-                "intervalSec": self.interval_sec,
-            })
-            .to_string(),
-        )
+        #[derive(serde::Serialize)]
+        struct Bridge<'a> {
+            provider: &'a str,
+            #[serde(rename = "deviceCode")]
+            device_code: &'a str,
+            #[serde(rename = "userCode")]
+            user_code: &'a str,
+            #[serde(rename = "verificationUri")]
+            verification_uri: &'a str,
+            #[serde(rename = "expiresInSec")]
+            expires_in_sec: i64,
+            #[serde(rename = "intervalSec")]
+            interval_sec: i64,
+        }
+        to_zeroizing_json_string(&Bridge {
+            provider: &self.provider,
+            device_code: &self.device_code,
+            user_code: &self.user_code,
+            verification_uri: &self.verification_uri,
+            expires_in_sec: self.expires_in_sec,
+            interval_sec: self.interval_sec,
+        })
     }
 }
 
@@ -463,13 +477,11 @@ impl DevicePoll {
     /// The bridge JSON (Go `encodeMobileDeviceTokenResult`).
     pub fn to_bridge_json(&self) -> Zeroizing<String> {
         match self {
-            Self::Pending { slow_down } => {
-                let mut v = serde_json::json!({ "pending": true });
-                if *slow_down {
-                    v["slowDown"] = serde_json::Value::Bool(true);
-                }
-                Zeroizing::new(v.to_string())
-            }
+            Self::Pending { slow_down } => Zeroizing::new(if *slow_down {
+                r#"{"pending":true,"slowDown":true}"#.to_owned()
+            } else {
+                r#"{"pending":true}"#.to_owned()
+            }),
             Self::SignedIn(s) => s.to_bridge_json(),
         }
     }
@@ -478,27 +490,36 @@ impl DevicePoll {
 impl MobileSignIn {
     /// The bridge JSON (Go `encodeMobileDeviceTokenResult`): empty strings omitted, `members` an array or `null`.
     pub fn to_bridge_json(&self) -> Zeroizing<String> {
-        let mut map = serde_json::Map::new();
-        map.insert("pending".into(), false.into());
-        let mut put = |k: &str, v: &str| {
-            if !v.is_empty() {
-                map.insert(k.into(), v.into());
-            }
-        };
-        put("accountId", &self.account_id);
-        put("sub", &self.sub);
-        put("email", &self.email);
-        put("provider", &self.provider);
-        put("assertionJson", &self.assertion_json);
-        put("entitlement", &self.entitlement);
-        put("meshId", &self.mesh_id);
-        let members = if self.members.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::to_value(&self.members).unwrap_or(serde_json::Value::Null)
-        };
-        map.insert("members".into(), members);
-        Zeroizing::new(serde_json::Value::Object(map).to_string())
+        #[derive(serde::Serialize)]
+        struct Bridge<'a> {
+            pending: bool,
+            #[serde(rename = "accountId", skip_serializing_if = "str::is_empty")]
+            account_id: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            sub: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            email: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            provider: &'a str,
+            #[serde(rename = "assertionJson", skip_serializing_if = "str::is_empty")]
+            assertion_json: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            entitlement: &'a str,
+            #[serde(rename = "meshId", skip_serializing_if = "str::is_empty")]
+            mesh_id: &'a str,
+            members: Option<&'a [OfferedMember]>,
+        }
+        to_zeroizing_json_string(&Bridge {
+            pending: false,
+            account_id: &self.account_id,
+            sub: &self.sub,
+            email: &self.email,
+            provider: &self.provider,
+            assertion_json: &self.assertion_json,
+            entitlement: &self.entitlement,
+            mesh_id: &self.mesh_id,
+            members: (!self.members.is_empty()).then_some(self.members.as_slice()),
+        })
     }
 }
 
@@ -554,12 +575,11 @@ fn endpoint(client: &str, path: &str) -> Result<Url, LoginServiceError> {
 async fn post_json(
     client: &str,
     path: &str,
-    body: serde_json::Value,
+    json: Zeroizing<Vec<u8>>,
     timeout: Duration,
     policy: LoginPolicy,
 ) -> Result<HttpsResponse, LoginServiceError> {
     let url = endpoint(client, path)?;
-    let json = Zeroizing::new(body.to_string().into_bytes());
     https_request(HttpsRequest {
         method: hyper::Method::POST,
         url: &url,
@@ -611,12 +631,22 @@ pub async fn start_device_login(
         identity,
         &start_message(identity.sign_pub(), identity.noise_pub(), &name),
     );
-    let body = serde_json::json!({
-        "signPub": identity.sign_pub_b64(),
-        "noisePub": identity.noise_pub_b64(),
-        "name": name,
-        "proof": proof,
-        "provider": provider,
+    #[derive(serde::Serialize)]
+    struct StartBody<'a> {
+        #[serde(rename = "signPub")]
+        sign_pub: &'a str,
+        #[serde(rename = "noisePub")]
+        noise_pub: &'a str,
+        name: &'a str,
+        proof: &'a str,
+        provider: &'a str,
+    }
+    let body = to_zeroizing_json(&StartBody {
+        sign_pub: &identity.sign_pub_b64(),
+        noise_pub: &identity.noise_pub_b64(),
+        name: &name,
+        proof: &proof,
+        provider: &provider,
     });
     let resp = post_json(&client, "/v1/device/start", body, timeout, policy).await?;
     match resp.status {
@@ -624,7 +654,6 @@ pub async fn start_device_login(
         409 => {
             return Err(LoginServiceError::Conflict(LoginConflict::parse(
                 &resp.body,
-                LoginConflict::AccountDeleting,
             )));
         }
         429 => return Err(LoginServiceError::RateLimited),
@@ -634,7 +663,7 @@ pub async fn start_device_login(
     #[serde(default)]
     struct Start {
         #[serde(rename = "deviceCode")]
-        device_code: String,
+        device_code: SecretString,
         #[serde(rename = "userCode")]
         user_code: String,
         #[serde(rename = "verificationUri")]
@@ -646,9 +675,12 @@ pub async fn start_device_login(
         #[serde(rename = "expiresIn")]
         expires_in: i64,
     }
+    if !json_object(&resp.body) {
+        return Err(LoginServiceError::Malformed("device/start"));
+    }
     let s: Start = serde_json::from_slice(&resp.body)
         .map_err(|_| LoginServiceError::Malformed("device/start"))?;
-    if s.device_code.is_empty() || s.user_code.is_empty() {
+    if s.device_code.0.is_empty() || s.user_code.is_empty() {
         return Err(LoginServiceError::Malformed("device/start"));
     }
     // Go: the client makes an interval below 1 into 2, then the phone makes one below 2 into 5.
@@ -665,7 +697,7 @@ pub async fn start_device_login(
     }
     Ok(DeviceLoginStart {
         provider,
-        device_code: Zeroizing::new(s.device_code),
+        device_code: s.device_code.0,
         user_code: s.user_code,
         verification_uri: verify,
         expires_in_sec: if s.expires_in <= 0 { 600 } else { s.expires_in },
@@ -688,8 +720,17 @@ pub async fn poll_device_token(
     if code.is_empty() {
         return Err(LoginServiceError::DeviceCodeRequired);
     }
-    let proof = sign(identity, &poll_message(code));
-    let body = serde_json::json!({ "deviceCode": code, "proof": proof });
+    let proof = sign(identity, &Zeroizing::new(poll_message(code)));
+    #[derive(serde::Serialize)]
+    struct PollBody<'a> {
+        #[serde(rename = "deviceCode")]
+        device_code: &'a str,
+        proof: &'a str,
+    }
+    let body = to_zeroizing_json(&PollBody {
+        device_code: code,
+        proof: &proof,
+    });
     let resp = post_json(&client, "/v1/device/token", body, timeout, policy).await?;
     match resp.status {
         200 => {}
@@ -700,7 +741,6 @@ pub async fn poll_device_token(
         409 => {
             return Err(LoginServiceError::Conflict(LoginConflict::parse(
                 &resp.body,
-                LoginConflict::EmailConflict,
             )));
         }
         s => return Err(LoginServiceError::Http(s)),
@@ -739,17 +779,29 @@ pub async fn sign_in_with_apple(
             nonce,
         ),
     );
-    let mut body = serde_json::json!({
-        "signPub": identity.sign_pub_b64(),
-        "noisePub": identity.noise_pub_b64(),
-        "name": name,
-        "identityToken": identity_token,
-        "proof": proof,
-        "nonce": nonce,
-    });
-    if !authorization_code.is_empty() {
-        body["authorizationCode"] = authorization_code.into();
+    #[derive(serde::Serialize)]
+    struct AppleBody<'a> {
+        #[serde(rename = "signPub")]
+        sign_pub: &'a str,
+        #[serde(rename = "noisePub")]
+        noise_pub: &'a str,
+        name: &'a str,
+        #[serde(rename = "identityToken")]
+        identity_token: &'a str,
+        proof: &'a str,
+        nonce: &'a str,
+        #[serde(rename = "authorizationCode", skip_serializing_if = "str::is_empty")]
+        authorization_code: &'a str,
     }
+    let body = to_zeroizing_json(&AppleBody {
+        sign_pub: &identity.sign_pub_b64(),
+        noise_pub: &identity.noise_pub_b64(),
+        name: &name,
+        identity_token,
+        proof: &proof,
+        nonce,
+        authorization_code,
+    });
     let resp = post_json(&client, "/v1/apple/signin", body, timeout, policy)
         .await
         .map_err(|_| LoginServiceError::AppleNotVerified)?;
@@ -801,10 +853,44 @@ struct MeshWire {
     members: Option<Vec<MemberWire>>,
 }
 
-#[derive(Deserialize)]
+/// The assertion's wire form: exactly `body` and `sig`, as a JSON object (Go decodes it strictly).
 struct AssertionWire {
-    body: String,
-    sig: String,
+    body: SecretString,
+    sig: SecretString,
+}
+
+impl<'de> Deserialize<'de> for AssertionWire {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = AssertionWire;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object with exactly body and sig")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<AssertionWire, A::Error> {
+                let (mut body, mut sig) = (None, None);
+                while let Some(k) = m.next_key::<String>()? {
+                    let slot = match k.as_str() {
+                        "body" => &mut body,
+                        "sig" => &mut sig,
+                        _ => return Err(serde::de::Error::custom("unknown assertion member")),
+                    };
+                    if slot.is_some() {
+                        return Err(serde::de::Error::custom("duplicate assertion member"));
+                    }
+                    *slot = Some(m.next_value::<SecretString>()?);
+                }
+                match (body, sig) {
+                    (Some(body), Some(sig)) => Ok(AssertionWire { body, sig }),
+                    _ => Err(serde::de::Error::custom("missing assertion member")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
 }
 
 #[derive(Deserialize)]
@@ -817,7 +903,7 @@ struct TokenWire {
     #[serde(default)]
     mesh: Option<MeshWire>,
     #[serde(default)]
-    entitlement: Option<String>,
+    entitlement: Option<SecretString>,
 }
 
 struct Token {
@@ -829,11 +915,14 @@ struct Token {
 }
 
 fn parse_token(body: &[u8], what: &'static str) -> Result<Token, LoginServiceError> {
+    if !json_object(body) {
+        return Err(LoginServiceError::Malformed(what));
+    }
     let wire: TokenWire =
         serde_json::from_slice(body).map_err(|_| LoginServiceError::Malformed(what))?;
     let a = wire.assertion.ok_or(LoginServiceError::Malformed(what))?;
-    let assertion =
-        Assertion::parse_b64(&a.body, &a.sig).map_err(|_| LoginServiceError::Malformed(what))?;
+    let assertion = Assertion::parse_b64(&a.body.0, &a.sig.0)
+        .map_err(|_| LoginServiceError::Malformed(what))?;
     Ok(Token {
         assertion,
         account: wire.account,
@@ -842,7 +931,7 @@ fn parse_token(body: &[u8], what: &'static str) -> Result<Token, LoginServiceErr
             pub_b64: wire.login_key.pub_b64,
         },
         mesh: wire.mesh,
-        entitlement: Zeroizing::new(wire.entitlement.unwrap_or_default()),
+        entitlement: wire.entitlement.unwrap_or_default().0,
     })
 }
 
@@ -875,10 +964,19 @@ fn mobile_sign_in(
     {
         return Err(LoginServiceError::NotBound);
     }
-    let assertion_json = Zeroizing::new(
-        serde_json::json!({ "body": encode_b64url(&a.body), "sig": encode_b64url(&a.sig) })
-            .to_string(),
+    #[derive(serde::Serialize)]
+    struct AssertionOut<'a> {
+        body: &'a str,
+        sig: &'a str,
+    }
+    let (body_b64, sig_b64) = (
+        Zeroizing::new(encode_b64url(&a.body)),
+        Zeroizing::new(encode_b64url(&a.sig)),
     );
+    let assertion_json = to_zeroizing_json_string(&AssertionOut {
+        body: &body_b64,
+        sig: &sig_b64,
+    });
     let relays = compiled_relays(channel);
     let (mesh_id, members) = match token.mesh {
         Some(m) => {
