@@ -353,10 +353,10 @@ mod imp {
                 let u = unsafe { &*uni };
                 uni = u.Next;
                 // SAFETY: Address describes a sockaddr of iSockaddrLength bytes inside buf.
-                if let Some(addr) = unsafe { read(&u.Address) } {
-                    if let Some(p) = Prefix::new(addr, u.OnLinkPrefixLength) {
-                        out.push(p);
-                    }
+                if let Some(addr) = unsafe { read(&u.Address) }
+                    && let Some(p) = Prefix::new(addr, u.OnLinkPrefixLength)
+                {
+                    out.push(p);
                 }
             }
         }

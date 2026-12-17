@@ -433,30 +433,38 @@ jobs:
             command -v "$tool" >/dev/null || { echo "::error::$tool is missing from PATH (pen/scripts/devsrc.sh needs it)"; exit 1; }
           done
 
-      # A filter that matched nothing would pass silently, so each run must report at least one passed test.
+      # libtest's own colour stays off, so the "test result: ok. N passed" lines below are plain text.
       - name: Run Pen crate tests
         run: |
           set -euo pipefail
           read -r -a crates <<< "$WINDOWS_PEN_CRATES"
           args=()
           for crate in "${crates[@]}"; do args+=(-p "$crate"); done
-          echo "+ cargo test --locked --no-fail-fast ${args[*]}"
-          cargo test --locked --no-fail-fast "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/pen-crates.log"
+          echo "+ cargo test --locked --no-fail-fast ${args[*]} -- --color never"
+          cargo test --locked --no-fail-fast "${args[@]}" -- --color never 2>&1 | tee "$RUNNER_TEMP/pen-crates.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/pen-crates.log"
 
+      # libtest ORs its filters, so each module runs on its own: a filter that matched nothing fails instead of
+      # passing silently beside one that did. The test binary is built once per crate and reused.
       - name: Run host switch tests (goat2-mesh, goat2-host-mesh)
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
+          failed=0
           run_filtered() {
-            local crate=$1; shift
-            echo "+ cargo test --locked --no-fail-fast -p $crate --lib -- $*"
-            cargo test --locked --no-fail-fast -p "$crate" --lib -- "$@" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
-            grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/$crate.log" \
-              || { echo "::error::$crate: no test matched $*"; return 1; }
+            local crate=$1 filter=$2 log
+            log="$RUNNER_TEMP/$crate-${filter//:/_}.log"
+            echo "+ cargo test --locked --no-fail-fast -p $crate --lib -- $filter --color never"
+            if ! cargo test --locked --no-fail-fast -p "$crate" --lib -- "$filter" --color never 2>&1 | tee "$log"; then
+              failed=1
+            elif ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log"; then
+              echo "::error::$crate: no test matched $filter"
+              failed=1
+            fi
           }
-          run_filtered goat2-mesh pen::impl_select pen::control pen::snapshot
-          run_filtered goat2-host-mesh pen_dial pen_node
+          for filter in pen::impl_select pen::control pen::snapshot; do run_filtered goat2-mesh "$filter"; done
+          for filter in pen_dial pen_node pen_links::transport::impl_tests; do run_filtered goat2-host-mesh "$filter"; done
+          exit "$failed"
 
   # Clippy for the macOS build of the workspace, plus unit tests (--lib) for the crates with macOS-only code paths. Both
   # runners are headless (no TCC grants, the runner service is the responsible process, no login keychain prompt), so

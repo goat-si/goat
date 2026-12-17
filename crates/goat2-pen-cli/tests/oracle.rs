@@ -45,10 +45,19 @@ fn oracles() -> &'static Oracles {
             .status()
             .expect("go is required");
         assert!(status.success(), "Go release build failed");
-        // through sh, so the script also runs where a .sh file is not executable by itself (Windows with Git sh)
+        // through sh, so the script also runs where a .sh file is not executable by itself (Windows with Git sh).
+        // Git sh reads a `\` in devsrc.sh's `find -path "$dst/install/*"` pattern as an escape, so it gets `/` paths.
+        let sh_path = |p: &Path| -> String {
+            let p = p.to_str().expect("utf-8 path");
+            if cfg!(windows) {
+                p.replace('\\', "/")
+            } else {
+                p.to_owned()
+            }
+        };
         let status = scrubbed("sh")
-            .arg(root.join("pen/scripts/devsrc.sh"))
-            .arg(&src)
+            .arg(sh_path(&root.join("pen/scripts/devsrc.sh")))
+            .arg(sh_path(&src))
             .status()
             .unwrap();
         assert!(status.success(), "devsrc failed");
