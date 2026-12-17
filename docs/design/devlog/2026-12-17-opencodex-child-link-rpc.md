@@ -242,3 +242,31 @@ host-mesh (same logic, covered by the host-ports test).
   `opencodex.child_link/1`, `ocx link renew`) and any UI: next PR.
 - OpenCodex has no attach-if-absent mode; GOAT serializes its own changes and verifies after attach (r2 disposition 3).
 - An unreadable record keeps attach and detach refused until it is removed by hand.
+## Code review r1 (Astra 6.3 high, REVISE at `2e294d1c8c`: 4 P1, 5 P2) and dispositions
+
+1. P1 shutdown vs an attach or restore in flight. Shutdown sets a closing signal and `closed` under the state lock;
+   a forward still getting ready gives up (`forward::start` watches the signal); an attach past readiness settles
+   (bounded by its deadline) but publishes its monitor only under that same lock and only when not closed, else it
+   stops its forward and keeps the record for the owner's detach. Restore publishes under the lock too. Tests:
+   `shutdown_during_readiness_or_a_running_attach_keeps_no_forward`.
+2. P1 stale authorization. The owner check (live `RemoteUpdate` from the current Pen session's `PeerAccess` plus the
+   exact bound identity) runs again after the `connect status` preflight, after the forward is ready (before the key
+   is written to stdin) and after `ocx-child attach` (before success is published). Test:
+   `an_owner_that_loses_its_place_before_the_key_is_handed_on_gets_nothing` (mutation without the readiness re-check:
+   FAILED).
+3. P1 restore. Only an `attached` record that `connect status` reports with the same link and tunnel port gets its
+   forward back; every other record (any phase, `disconnected`, another link, unreadable status) stays `uncertain`
+   until the owner's detach (an interrupted OpenCodex detach removes its state before cleanup). An uncertain session
+   never answers an idempotent attach as attached.
+4. P1 failed detach. The forward and its monitor stop and are joined before `ocx-child detach` runs; any outcome but
+   exit 0 keeps the record (`detaching`, uncertain). Test: `a_detach_that_does_not_finish_stops_the_forward_and_keeps_the_record`
+   for exits 5, 6 and 1 (mutation leaving the monitor running: FAILED).
+5. P2 status: owner-only details compare the whole verified identity (node, device, Noise key). Test added.
+6. P2 stale access after a Pen restart: the owner check reads the host's current `PeerAccess` each time.
+7. P2 healthy-uptime accounting: measured from the forward's start, not reset by owner checks.
+8. P2 Windows home: the lock is keyed by `$HOME` first, then the profile, as `ocx-child` resolves it.
+9. P2 test fakes: no environment dumps; they write the Pen home value and a count of `ocx_data_` matches only.
+   Loaded-run proof (AGENTS.md): 50 runs of the service suite with `RUST_TEST_THREADS=4` and a busy loop on each of 15
+   cores: first attempt 9/50 failed with `busy` from the OpenCodex-home lock; a fork from a concurrent spawn holds a
+   copy of the lock's descriptor until it execs. The lock is now waited for up to 2 s (`HOME_LOCK_WAIT`); then 50/50
+   passed.

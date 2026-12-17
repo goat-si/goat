@@ -16,6 +16,7 @@
 //! outcome is not known `uncertain` until its owner detaches.
 
 mod forward;
+mod monitor;
 mod ocx;
 mod record;
 
@@ -163,6 +164,7 @@ pub enum Refusal {
     AlreadyAttached,
     Uncertain,
     NotOwner,
+    OwnerRevoked,
     LinkMismatch,
     UnmanagedAttachment,
     OcxChildStateUnknown,
@@ -186,6 +188,7 @@ impl Refusal {
             Self::AlreadyAttached => "already_attached",
             Self::Uncertain => "uncertain",
             Self::NotOwner => "not_owner",
+            Self::OwnerRevoked => "owner_revoked",
             Self::LinkMismatch => "link_mismatch",
             Self::UnmanagedAttachment => "unmanaged_attachment",
             Self::OcxChildStateUnknown => "ocx_child_state_unknown",
@@ -218,6 +221,9 @@ impl Refusal {
                 "an earlier attach or detach did not finish; its owner must detach first".to_owned()
             }
             Self::NotOwner => "another machine attached this link".to_owned(),
+            Self::OwnerRevoked => {
+                "the asking machine is no longer a bound full peer of this machine".to_owned()
+            }
             Self::LinkMismatch => "this machine's OpenCodex Child is on another link".to_owned(),
             Self::UnmanagedAttachment => {
                 "this machine's OpenCodex Child is already attached to a link GOAT did not make"
@@ -269,6 +275,9 @@ struct Session {
     record: Record,
     /// An attach or detach of this session runs now.
     in_flight: bool,
+    /// An earlier attach or detach (or a host restart) left an outcome GOAT cannot know: only the owner's detach
+    /// settles it, and nothing is forwarded meanwhile.
+    uncertain: bool,
     forward_running: bool,
     forward_pid: Option<u32>,
     restarts: u32,
@@ -281,6 +290,7 @@ impl Session {
         Self {
             record,
             in_flight: false,
+            uncertain: false,
             forward_running: false,
             forward_pid: None,
             restarts: 0,
@@ -289,20 +299,27 @@ impl Session {
         }
     }
 
+    fn uncertain(record: Record) -> Self {
+        let mut session = Self::new(record);
+        session.uncertain = true;
+        session
+    }
+
     fn state(&self) -> OpenCodexChildLinkState {
         match (self.record.phase, self.in_flight) {
             (Phase::Attaching, true) => OpenCodexChildLinkState::Attaching,
             (Phase::Detaching, true) => OpenCodexChildLinkState::Detaching,
+            _ if self.uncertain => OpenCodexChildLinkState::Uncertain,
             (Phase::Attached, _) if self.failed.is_some() => OpenCodexChildLinkState::Failed,
             (Phase::Attached, _) => OpenCodexChildLinkState::Attached,
             _ => OpenCodexChildLinkState::Uncertain,
         }
     }
 
-    fn status(&self, caller_node_id: &str) -> OpenCodexChildLinkStatus {
+    fn status(&self, caller: &LinkOwner) -> OpenCodexChildLinkStatus {
         let mut status = OpenCodexChildLinkStatus::detached();
         status.state = self.state();
-        if self.record.owner.node_id == caller_node_id {
+        if self.record.owner == *caller {
             status.owned_by_caller = true;
             status.link_id = Some(self.record.link_id.clone());
             status.tunnel_port = Some(self.record.tunnel_port);
@@ -344,6 +361,8 @@ pub struct ChildLinkSupervisor {
     activity: std::sync::OnceLock<Arc<dyn super::fleet_updater::ActivityReader>>,
     /// The record was picked up once ([Self::restore_once]).
     restored: tokio::sync::OnceCell<()>,
+    /// True once the host stops: a forward still getting ready gives up, and nothing new is published.
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 /// The cross-host lock of one OpenCodex home, held while it lives.
@@ -351,7 +370,12 @@ struct HomeLock {
     _file: std::fs::File,
 }
 
-fn home_lock(path: &Path) -> Result<HomeLock, Refusal> {
+/// How long the OpenCodex-home lock is waited for. A process this host is starting can hold a copy of the lock's
+/// descriptor until it execs (a fork from another thread), so a just released lock may look held for a moment; a lock
+/// another host holds for its own attach or detach is still held past this.
+const HOME_LOCK_WAIT: Duration = Duration::from_secs(2);
+
+async fn home_lock(path: &Path) -> Result<HomeLock, Refusal> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|_| Refusal::Busy)?;
     }
@@ -362,11 +386,23 @@ fn home_lock(path: &Path) -> Result<HomeLock, Refusal> {
         .truncate(false)
         .open(path)
         .map_err(|_| Refusal::Busy)?;
-    match file.try_lock() {
-        Ok(()) => Ok(HomeLock { _file: file }),
-        Err(_) => Err(Refusal::Busy),
+    let deadline = tokio::time::Instant::now() + HOME_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(HomeLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(_) => return Err(Refusal::Busy),
+        }
     }
 }
+
+type Admitted<'a> = (
+    tokio::sync::MutexGuard<'a, ()>,
+    tokio::sync::OwnedMutexGuard<()>,
+    PathBuf,
+);
 
 impl ChildLinkSupervisor {
     #[must_use]
@@ -379,6 +415,7 @@ impl ChildLinkSupervisor {
             data_dir: std::sync::OnceLock::new(),
             activity: std::sync::OnceLock::new(),
             restored: tokio::sync::OnceCell::new(),
+            closing: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -410,28 +447,17 @@ impl ChildLinkSupervisor {
         }
     }
 
-    /// What this machine supervises, as `caller_node_id` may see it.
+    /// What this machine supervises, as `caller` may see it (link details only to the exact owner identity).
     #[must_use]
-    pub fn status(&self, caller_node_id: &str) -> OpenCodexChildLinkStatus {
+    pub fn status(&self, caller: &LinkOwner) -> OpenCodexChildLinkStatus {
         let state = lock(&self.state);
         state
             .session
             .as_ref()
-            .map_or_else(OpenCodexChildLinkStatus::detached, |s| {
-                s.status(caller_node_id)
-            })
+            .map_or_else(OpenCodexChildLinkStatus::detached, |s| s.status(caller))
     }
 
-    fn admit(
-        &self,
-    ) -> Result<
-        (
-            tokio::sync::MutexGuard<'_, ()>,
-            tokio::sync::OwnedMutexGuard<()>,
-            PathBuf,
-        ),
-        Refusal,
-    > {
+    fn admit(&self) -> Result<Admitted<'_>, Refusal> {
         let ops = self.ops.try_lock().map_err(|_| Refusal::Busy)?;
         let flight = Arc::clone(&self.child_flight)
             .try_lock_owned()
@@ -448,7 +474,8 @@ impl ChildLinkSupervisor {
         Ok((ops, flight, path))
     }
 
-    /// Attaches this machine for `owner`, keeping new work out until the attach has settled.
+    /// Attaches this machine for `owner`, keeping new work out until the attach has settled. `check` runs again
+    /// before anything changes, before the key is handed on, and before the attach is reported.
     pub async fn attach(
         &self,
         owner: LinkOwner,
@@ -473,9 +500,7 @@ impl ChildLinkSupervisor {
                     && r.tunnel_port == request.tunnel_port
                     && r.home_listener_port == request.home_listener_port;
                 return match session.state() {
-                    OpenCodexChildLinkState::Attached | OpenCodexChildLinkState::Failed if same => {
-                        Ok(session.status(&owner.node_id))
-                    }
+                    OpenCodexChildLinkState::Attached if same => Ok(session.status(&owner)),
                     OpenCodexChildLinkState::Uncertain => Err(Refusal::Uncertain),
                     _ => Err(Refusal::AlreadyAttached),
                 };
@@ -483,12 +508,16 @@ impl ChildLinkSupervisor {
         }
         let pen = programs.pen.clone().ok_or(Refusal::PenMissing)?;
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_file)?;
+        let _home = home_lock(&programs.lock_file).await?;
         let _hold = self.hold()?;
         match ocx::connect_status(&ocx_path, self.config.status_timeout).await {
             ocx::Connect::Disconnected => {}
             ocx::Connect::Connected { .. } => return Err(Refusal::UnmanagedAttachment),
             ocx::Connect::Unknown => return Err(Refusal::OcxChildStateUnknown),
+        }
+        // Before anything changes: the asker still holds its place here.
+        if !check.still_owner(&owner) {
+            return Err(Refusal::OwnerRevoked);
         }
         let AttachRequest {
             link_id,
@@ -518,12 +547,24 @@ impl ChildLinkSupervisor {
             tunnel_port,
             home_listener_port,
         };
-        let Ok(fwd) =
-            forward::start(&spec, self.config.ready_timeout, self.config.stop_grace).await
-        else {
-            let _ = record::remove(&path);
-            lock(&self.state).session = None;
-            return Err(Refusal::ForwardFailed);
+        let started = forward::start(&spec, &self.config, self.closing.subscribe()).await;
+        // A forward that did not start, a host that is stopping, or an asker that lost its place: nothing reaches
+        // ocx-child, and nothing stays behind.
+        let fwd = match started {
+            Ok(fwd) if !*self.closing.borrow() && check.still_owner(&owner) => fwd,
+            other => {
+                let refusal = match &other {
+                    Err(()) if !*self.closing.borrow() => Refusal::ForwardFailed,
+                    _ if *self.closing.borrow() => Refusal::ShuttingDown,
+                    _ => Refusal::OwnerRevoked,
+                };
+                if let Ok(fwd) = other {
+                    fwd.stop(self.config.stop_grace).await;
+                }
+                let _ = record::remove(&path);
+                lock(&self.state).session = None;
+                return Err(refusal);
+            }
         };
         let pid = fwd.pid;
         self.update(|s| {
@@ -564,11 +605,22 @@ impl ChildLinkSupervisor {
             ocx::End::Exited(code) => Some(Refusal::AttachFailed(code)),
             ocx::End::TimedOut => Some(Refusal::AttachFailed(None)),
         };
+        // Attached, but the host is stopping or the asker lost its place meanwhile: no forward is kept, and the record
+        // stays for the owner's detach (uncertain).
+        let refusal = refusal.or_else(|| {
+            if *self.closing.borrow() {
+                Some(Refusal::ShuttingDown)
+            } else if !check.still_owner(&owner) {
+                Some(Refusal::OwnerRevoked)
+            } else {
+                None
+            }
+        });
         if let Some(refusal) = refusal {
-            // The outcome is not known: the record stays `attaching` (uncertain) for the owner's detach.
             fwd.stop(self.config.stop_grace).await;
             self.update(|s| {
                 s.in_flight = false;
+                s.uncertain = true;
                 s.forward_running = false;
                 s.forward_pid = None;
             });
@@ -576,26 +628,44 @@ impl ChildLinkSupervisor {
         }
         record.phase = Phase::Attached;
         let saved = record::save(&path, &record);
-        let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
-        let status = {
+        // Published under the lock that shutdown takes: either shutdown sees this monitor and stops it, or this sees
+        // shutdown and keeps no forward.
+        let published: Result<OpenCodexChildLinkStatus, forward::Forward> = {
             let mut state = lock(&self.state);
-            let session = state
-                .session
-                .get_or_insert_with(|| Session::new(record.clone()));
-            session.record = record;
-            session.in_flight = false;
-            session.monitor = Some(monitor);
-            if saved.is_err() {
-                session.failed = Some("record_unwritable");
+            if state.closed {
+                Err(fwd)
+            } else {
+                let monitor = self.spawn_monitor(spec, owner.clone(), check, Some(fwd));
+                let session = state
+                    .session
+                    .get_or_insert_with(|| Session::new(record.clone()));
+                session.record = record;
+                session.in_flight = false;
+                session.monitor = Some(monitor);
+                if saved.is_err() {
+                    session.failed = Some("record_unwritable");
+                }
+                Ok(session.status(&owner))
             }
-            session.status(&owner.node_id)
+        };
+        let status = match published {
+            Ok(status) => status,
+            Err(fwd) => {
+                fwd.stop(self.config.stop_grace).await;
+                self.update(|s| {
+                    s.in_flight = false;
+                    s.forward_running = false;
+                    s.forward_pid = None;
+                });
+                return Err(Refusal::ShuttingDown);
+            }
         };
         tracing::info!(link_id = %link_id, tunnel_port, home_listener_port, "OpenCodex Child link attached");
         Ok(status)
     }
 
     /// Detaches the link `caller` attached, keeping new work out meanwhile. With nothing supervised it changes nothing
-    /// and answers detached.
+    /// and answers detached. Whatever ocx-child answers, the forward stops; only a clean detach forgets the record.
     pub async fn detach(
         &self,
         caller: &LinkOwner,
@@ -620,13 +690,23 @@ impl ChildLinkSupervisor {
             session.record.clone()
         };
         let ocx_path = programs.ocx_child.clone().ok_or(Refusal::OcxChildMissing)?;
-        let _home = home_lock(&programs.lock_file)?;
+        let _home = home_lock(&programs.lock_file).await?;
         let _hold = self.hold()?;
         record.phase = Phase::Detaching;
         record::save(&path, &record).map_err(|_| Refusal::RecordUnwritable)?;
+        let monitor = {
+            let mut state = lock(&self.state);
+            state.session.as_mut().and_then(|s| {
+                s.record.phase = Phase::Detaching;
+                s.in_flight = true;
+                s.monitor.take()
+            })
+        };
+        // The forward stops first: from here on ocx-child talks to nobody, whatever its detach answers.
+        stop_monitor(monitor).await;
         self.update(|s| {
-            s.record.phase = Phase::Detaching;
-            s.in_flight = true;
+            s.forward_running = false;
+            s.forward_pid = None;
         });
         let end = ocx::detach(&ocx_path, link_id, self.config.detach_timeout).await;
         let refusal = match end {
@@ -638,19 +718,22 @@ impl ChildLinkSupervisor {
             ocx::End::NotStarted => Some(Refusal::OcxChildMissing),
         };
         if let Some(refusal) = refusal {
-            self.update(|s| s.in_flight = false);
+            // The record stays (`detaching`): the owner's next detach settles it.
+            self.update(|s| {
+                s.in_flight = false;
+                s.uncertain = true;
+            });
             return Err(refusal);
         }
-        let monitor = lock(&self.state).session.take().and_then(|s| s.monitor);
-        stop_monitor(monitor).await;
+        lock(&self.state).session = None;
         let _ = record::remove(&path);
         tracing::info!(link_id = %link_id, "OpenCodex Child link detached");
         Ok(OpenCodexChildLinkStatus::detached())
     }
 
-    /// Once per host, before anything else touches the link: picks up the record. An attached link whose owner still
-    /// holds its place and that `ocx-child` still reports gets its forward back; a link `ocx-child` no longer has is
-    /// forgotten; anything else is uncertain.
+    /// Once per host, before anything else touches the link: picks up the record. Only an `attached` record that
+    /// `ocx-child` still reports, for an owner that still holds its place, gets its forward back; every other record
+    /// stays uncertain until its owner detaches (an interrupted attach or detach may still need OpenCodex's recovery).
     pub async fn restore_once(&self, programs: &ChildLinkPrograms, check: Arc<dyn OwnerCheck>) {
         self.restored
             .get_or_init(|| self.restore(programs, check))
@@ -680,31 +763,28 @@ impl ChildLinkSupervisor {
             Some(ocx_path) => ocx::connect_status(ocx_path, self.config.status_timeout).await,
             None => ocx::Connect::Unknown,
         };
-        match connect {
-            ocx::Connect::Disconnected => {
-                let _ = record::remove(&path);
-                return;
-            }
-            ocx::Connect::Connected {
-                link_id: Some(id),
-                tunnel_port: Some(port),
-            } if record.phase == Phase::Attached
-                && id == record.link_id
-                && port == record.tunnel_port => {}
-            _ => {
-                lock(&self.state).session = Some(Session::new(record));
-                return;
-            }
+        let reported = matches!(
+            &connect,
+            ocx::Connect::Connected { link_id: Some(id), tunnel_port: Some(port) }
+                if *id == record.link_id && *port == record.tunnel_port
+        );
+        let mut state = lock(&self.state);
+        if state.closed {
+            return;
+        }
+        if record.phase != Phase::Attached || !reported {
+            state.session = Some(Session::uncertain(record));
+            return;
         }
         let mut session = Session::new(record.clone());
         let Some(pen) = programs.pen.clone() else {
             session.failed = Some("pen_missing");
-            lock(&self.state).session = Some(session);
+            state.session = Some(session);
             return;
         };
         if !check.still_owner(&record.owner) {
             session.failed = Some("owner_revoked");
-            lock(&self.state).session = Some(session);
+            state.session = Some(session);
             return;
         }
         let spec = forward::ForwardSpec {
@@ -716,25 +796,26 @@ impl ChildLinkSupervisor {
             tunnel_port: record.tunnel_port,
             home_listener_port: record.home_listener_port,
         };
-        lock(&self.state).session = Some(session);
-        let monitor = self.spawn_monitor(spec, record.owner.clone(), check, None);
-        self.update(|s| s.monitor = Some(monitor));
+        session.monitor = Some(self.spawn_monitor(spec, record.owner.clone(), check, None));
+        state.session = Some(session);
     }
 
-    /// Host shutdown: no new attach or restart; the forward stops (`ocx-child` stays attached for the next start).
+    /// Host shutdown: no new attach, restore or restart; a forward still getting ready gives up; the running one stops
+    /// and its monitor is joined. An attach past its readiness settles by itself (bounded by its deadline) and keeps
+    /// no forward. `ocx-child` stays attached for the next start.
     pub async fn shutdown(&self) {
         let monitor = {
             let mut state = lock(&self.state);
             state.closed = true;
+            self.closing.send_replace(true);
             state.session.as_mut().and_then(|s| s.monitor.take())
         };
         stop_monitor(monitor).await;
+        self.update(|s| s.forward_running = false);
     }
 
     fn update(&self, change: impl FnOnce(&mut Session)) {
-        if let Some(session) = lock(&self.state).session.as_mut() {
-            change(session);
-        }
+        set(&self.state, change);
     }
 
     fn spawn_monitor(
@@ -745,15 +826,15 @@ impl ChildLinkSupervisor {
         first: Option<forward::Forward>,
     ) -> Monitor {
         let (stop, stopped) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(monitor(
-            Arc::clone(&self.state),
-            self.config.clone(),
+        let watch = monitor::Watch {
+            state: Arc::clone(&self.state),
+            config: self.config.clone(),
             spec,
             owner,
             check,
-            first,
-            stopped,
-        ));
+            closing: self.closing.subscribe(),
+        };
+        let task = tokio::spawn(monitor::run(watch, first, stopped));
         Monitor { stop, task }
     }
 }
@@ -768,108 +849,6 @@ async fn stop_monitor(monitor: Option<Monitor>) {
 fn set(state: &Shared, change: impl FnOnce(&mut Session)) {
     if let Some(session) = lock(state).session.as_mut() {
         change(session);
-    }
-}
-
-/// Keeps the forward running while the link is attached: restarts it with backoff after it ends, gives up after
-/// [ChildLinkConfig::max_quick_failures] quick failures in a row, and stops it once the owner loses its place.
-async fn monitor(
-    state: Shared,
-    config: ChildLinkConfig,
-    spec: forward::ForwardSpec,
-    owner: LinkOwner,
-    check: Arc<dyn OwnerCheck>,
-    mut current: Option<forward::Forward>,
-    mut stop: tokio::sync::watch::Receiver<bool>,
-) {
-    let mut quick_failures = 0u32;
-    let mut owner_tick = tokio::time::interval_at(
-        tokio::time::Instant::now() + config.owner_check_every,
-        config.owner_check_every,
-    );
-    loop {
-        if *stop.borrow() {
-            if let Some(fwd) = current.take() {
-                fwd.stop(config.stop_grace).await;
-            }
-            return;
-        }
-        let started = tokio::time::Instant::now();
-        let ended_by_itself = match current.as_mut() {
-            Some(fwd) => {
-                tokio::select! {
-                    _ = stop.changed() => false,
-                    () = fwd.wait() => true,
-                    _ = owner_tick.tick() => {
-                        if check.still_owner(&owner) {
-                            continue;
-                        }
-                        false
-                    }
-                }
-            }
-            None => {
-                if !check.still_owner(&owner) {
-                    set(&state, |s| s.failed = Some("owner_revoked"));
-                    return;
-                }
-                let start = forward::start(&spec, config.ready_timeout, config.stop_grace);
-                tokio::select! {
-                    _ = stop.changed() => return,
-                    started = start => match started {
-                        Ok(fwd) => {
-                            let pid = fwd.pid;
-                            current = Some(fwd);
-                            set(&state, |s| {
-                                s.forward_running = true;
-                                s.forward_pid = pid;
-                            });
-                            continue;
-                        }
-                        Err(()) => true,
-                    }
-                }
-            }
-        };
-        if !ended_by_itself {
-            if let Some(fwd) = current.take() {
-                fwd.stop(config.stop_grace).await;
-            }
-            set(&state, |s| s.forward_running = false);
-            if *stop.borrow() {
-                return;
-            }
-            // The owner lost its place in this machine's mesh.
-            set(&state, |s| s.failed = Some("owner_revoked"));
-            return;
-        }
-        current = None;
-        quick_failures = if started.elapsed() >= config.healthy_after {
-            1
-        } else {
-            quick_failures + 1
-        };
-        set(&state, |s| {
-            s.forward_running = false;
-            s.forward_pid = None;
-            s.restarts = s.restarts.saturating_add(1);
-        });
-        if quick_failures > config.max_quick_failures {
-            set(&state, |s| s.failed = Some("forward_failed"));
-            tracing::warn!(
-                tunnel_port = spec.tunnel_port,
-                "goat2-pen forward kept failing: not restarted again"
-            );
-            return;
-        }
-        let backoff = config
-            .backoff_base
-            .saturating_mul(1u32 << quick_failures.saturating_sub(1).min(16))
-            .min(config.backoff_max);
-        tokio::select! {
-            _ = stop.changed() => return,
-            () = tokio::time::sleep(backoff) => {}
-        }
     }
 }
 

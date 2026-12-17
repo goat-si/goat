@@ -29,12 +29,14 @@ pub(super) struct Forward {
     pub pid: Option<u32>,
 }
 
-/// Starts the forward and waits until it listens. Every failure stops and reaps what it started.
+/// Starts the forward and waits until it listens. Every failure, and a host that starts stopping meanwhile
+/// (`cancel` turns true), stops and reaps what it started.
 pub(super) async fn start(
     spec: &ForwardSpec,
-    ready_timeout: Duration,
-    grace: Duration,
+    config: &super::ChildLinkConfig,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<Forward, ()> {
+    let (ready_timeout, grace) = (config.ready_timeout, config.stop_grace);
     let mut cmd = tokio::process::Command::new(&spec.pen);
     goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.no_console_window();
@@ -62,7 +64,19 @@ pub(super) async fn start(
     let mut lines = BufReader::new(stdout).lines();
     let ready = tokio::time::timeout(ready_timeout, async {
         loop {
-            match lines.next_line().await {
+            if *cancel.borrow() {
+                return false;
+            }
+            let line = tokio::select! {
+                changed = cancel.changed() => {
+                    if changed.is_err() {
+                        return false;
+                    }
+                    continue;
+                }
+                line = lines.next_line() => line,
+            };
+            match line {
                 Ok(Some(line)) if line.starts_with(&want) => return true,
                 Ok(Some(_)) => {}
                 // Its stdout ended: it exited (or is about to) without listening.

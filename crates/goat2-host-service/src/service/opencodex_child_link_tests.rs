@@ -77,10 +77,13 @@ impl Fake {
                 r#"#!/bin/sh
 D='{d}'
 printf '%s\n' "$@" > "$D/pen.argv"
-env > "$D/pen.env"
+printf '%s\n' "$GOAT2_PEN_HOME" > "$D/pen.home"
+env | grep -c ocx_data_ > "$D/pen.envkey"
 echo $$ > "$D/pen.pid"
 case "$(cat "$D/pen.mode" 2>/dev/null)" in
   exit) exit 1 ;;
+  silent) exec sleep 60 ;;
+  slow) n=0; while [ ! -f "$D/pen.go" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done ;;
 esac
 exec perl -MIO::Socket::INET -e '
   my $s = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $ARGV[0], Listen => 8, ReuseAddr => 1) or exit 1;
@@ -103,7 +106,7 @@ exec perl -MIO::Socket::INET -e '
 D='{d}'
 printf '%s\n' "$@" >> "$D/ocx.argv"
 echo --- >> "$D/ocx.argv"
-env > "$D/ocx.env.$1"
+env | grep -c ocx_data_ > "$D/ocx.envkey.$1"
 case "$1" in
   connect) cat "$D/ocx.connect" 2>/dev/null || echo '{{"state":"disconnected"}}' ;;
   attach)
@@ -251,8 +254,13 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
             "4510"
         ]
     );
-    let home_line = format!("GOAT2_PEN_HOME={}", fake.path("pen-node").display());
-    assert!(fake.read("pen.env").lines().any(|l| l == home_line));
+    assert_eq!(
+        fake.read("pen.home").trim(),
+        fake.path("pen-node").display().to_string()
+    );
+    // No environment variable of either program holds the key (only a count is written, never a value).
+    assert_eq!(fake.read("pen.envkey").trim(), "0");
+    assert_eq!(fake.read("ocx.envkey.attach").trim(), "0");
     assert!(accepts(port), "the forward does not listen");
 
     // ocx-child: a closed argv with --key-stdin, and exactly {apiKeyId, key} on stdin.
@@ -293,7 +301,7 @@ async fn attach_supervises_the_exact_forward_and_hands_the_key_only_to_stdin() {
     );
 
     // Another machine sees the state only.
-    let theirs = sup.status(&other().node_id);
+    let theirs = sup.status(&other());
     assert_eq!(theirs.state, OpenCodexChildLinkState::Attached);
     assert!(!theirs.owned_by_caller && theirs.link_id.is_none() && theirs.forward_pid.is_none());
 
@@ -326,7 +334,10 @@ async fn a_failed_attach_stops_its_forward_and_stays_uncertain_until_the_owner_d
     let pid = fake.pen_pid().unwrap();
     assert!(!alive(pid), "an orphan forward outlived the failed attach");
     assert!(!accepts(port));
-    assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Uncertain);
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Uncertain
+    );
     assert!(
         std::fs::read_to_string(fake.record("host"))
             .unwrap_or_default()
@@ -353,7 +364,10 @@ async fn a_failed_attach_stops_its_forward_and_stays_uncertain_until_the_owner_d
         .unwrap_err();
     assert_eq!(refused, Refusal::AttachFailed(Some(2)));
     assert!(!alive(fake.pen_pid().unwrap()));
-    assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Detached);
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Detached
+    );
     assert!(!fake.record("host").exists());
 }
 
@@ -375,7 +389,10 @@ async fn a_forward_that_never_listens_fails_before_ocx_child_sees_the_key() {
     assert_eq!(fake.ocx_calls("attach"), 0);
     assert!(!fake.path("ocx.stdin").exists());
     assert!(!fake.record("host").exists());
-    assert_eq!(sup.status(NODE).state, OpenCodexChildLinkState::Detached);
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Detached
+    );
 }
 
 #[tokio::test]
@@ -454,7 +471,7 @@ async fn one_change_at_a_time_across_hosts_sharing_an_opencodex_home() {
             .await,
         Err(Refusal::Busy)
     );
-    assert_eq!(a.status(NODE).state, OpenCodexChildLinkState::Attaching);
+    assert_eq!(a.status(&owner()).state, OpenCodexChildLinkState::Attaching);
     assert_eq!(fake.read("pen.argv"), pen_argv);
     assert_eq!(fake.ocx_calls("connect"), 1, "a busy attach ran ocx-child");
     std::fs::remove_file(fake.path("ocx.attach.block")).unwrap();
@@ -493,7 +510,7 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
     // SAFETY: the fake forward this test started.
     unsafe { libc::kill(first, libc::SIGKILL) };
     until("the forward was not restarted", || {
-        let s = sup.status(NODE);
+        let s = sup.status(&owner());
         s.forward_restarts == 1 && s.forward_running && fake.pen_pid() != Some(first)
     })
     .await;
@@ -518,7 +535,7 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
     let next = fake.supervisor("host");
     next.restore_once(&fake.programs, check.clone()).await;
     until("restore did not restart the forward", || {
-        next.status(NODE).forward_running
+        next.status(&owner()).forward_running
     })
     .await;
     until("the restored forward does not listen", || accepts(port)).await;
@@ -527,20 +544,21 @@ async fn the_forward_restarts_after_it_dies_and_stops_with_the_host_and_the_owne
     let third = fake.pen_pid().unwrap();
     check.0.store(false, Ordering::SeqCst);
     until("the forward outlived its owner", || {
-        let s = next.status(NODE);
+        let s = next.status(&owner());
         s.state == OpenCodexChildLinkState::Failed && !s.forward_running
     })
     .await;
     assert!(!alive(third));
     assert_eq!(
-        next.status(NODE).last_error.as_deref(),
+        next.status(&owner()).last_error.as_deref(),
         Some("owner_revoked")
     );
     next.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_restart_forgets_a_link_ocx_child_no_longer_has_and_gives_up_on_a_failing_forward() {
+async fn a_restart_keeps_a_link_ocx_child_does_not_report_uncertain_and_gives_up_on_a_failing_forward()
+ {
     let fake = Fake::new();
     let sup = fake.supervisor("host");
     let port = free_port();
@@ -549,14 +567,45 @@ async fn a_restart_forgets_a_link_ocx_child_no_longer_has_and_gives_up_on_a_fail
         .unwrap();
     sup.shutdown().await;
 
-    // ocx-child was detached meanwhile: the record goes and nothing starts.
+    // ocx-child no longer reports the link (an interrupted detach may still need OpenCodex's recovery): the record
+    // stays, nothing starts, and only the owner's detach settles it.
     fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
     let pid_before = fake.pen_pid();
     let next = fake.supervisor("host");
     next.restore_once(&fake.programs, allow()).await;
-    assert_eq!(next.status(NODE).state, OpenCodexChildLinkState::Detached);
-    assert!(!fake.record("host").exists());
+    assert_eq!(
+        next.status(&owner()).state,
+        OpenCodexChildLinkState::Uncertain
+    );
+    assert!(fake.record("host").exists());
     assert_eq!(fake.pen_pid(), pid_before);
+    assert_eq!(
+        next.attach(owner(), attach_request(port), &fake.programs, allow())
+            .await,
+        Err(Refusal::Uncertain)
+    );
+    next.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    assert!(!fake.record("host").exists());
+    // Another status than this link's (here: another link) also stays uncertain, with no forward.
+    let sup = fake.supervisor("host");
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
+    sup.shutdown().await;
+    fake.set(
+        "ocx.connect",
+        r#"{"state":"connected","link":{"linkId":"lnk_000000000000ffff","tunnelPort":1}}"#,
+    );
+    let pid_before = fake.pen_pid();
+    let next = fake.supervisor("host");
+    next.restore_once(&fake.programs, allow()).await;
+    assert_eq!(
+        next.status(&owner()).state,
+        OpenCodexChildLinkState::Uncertain
+    );
+    assert_eq!(fake.pen_pid(), pid_before);
+    fake.set("ocx.connect", r#"{"state":"disconnected"}"#);
+    next.detach(&owner(), LINK, &fake.programs).await.unwrap();
 
     // A forward that keeps failing is given up after the quick-failure ceiling.
     let sup = fake.supervisor("host");
@@ -567,10 +616,10 @@ async fn a_restart_forgets_a_link_ocx_child_no_longer_has_and_gives_up_on_a_fail
     // SAFETY: the fake forward this test started.
     unsafe { libc::kill(fake.pen_pid().unwrap(), libc::SIGKILL) };
     until("the failing forward was never given up", || {
-        sup.status(NODE).last_error.as_deref() == Some("forward_failed")
+        sup.status(&owner()).last_error.as_deref() == Some("forward_failed")
     })
     .await;
-    let s = sup.status(NODE);
+    let s = sup.status(&owner());
     assert_eq!(
         (s.state, s.forward_running, s.forward_restarts),
         (OpenCodexChildLinkState::Failed, false, 4)
@@ -613,4 +662,174 @@ fn every_refusal_has_a_fixed_reason_without_process_output() {
         ocx::parse_connect(br#"{"state":"invalid"}"#),
         ocx::Connect::Unknown
     );
+}
+
+#[tokio::test]
+async fn shutdown_during_readiness_or_a_running_attach_keeps_no_forward() {
+    // During readiness: the forward never got to listen; it is stopped and nothing is kept.
+    let fake = Fake::new();
+    let sup = Arc::new(fake.supervisor("host"));
+    fake.set("pen.mode", "silent");
+    let attaching = {
+        let sup = Arc::clone(&sup);
+        let programs = fake.programs.clone();
+        tokio::spawn(async move {
+            sup.attach(owner(), attach_request(free_port()), &programs, allow())
+                .await
+        })
+    };
+    until("the forward never started", || fake.pen_pid().is_some()).await;
+    let pid = fake.pen_pid().unwrap();
+    sup.shutdown().await;
+    assert_eq!(attaching.await.unwrap(), Err(Refusal::ShuttingDown));
+    assert!(!alive(pid), "the forward outlived the shutdown");
+    assert_eq!(fake.ocx_calls("attach"), 0);
+    assert!(!fake.record("host").exists());
+
+    // During ocx-child attach: the attach settles, but no forward or monitor is kept, and the record stays for the
+    // owner's detach.
+    let fake = Fake::new();
+    let sup = Arc::new(fake.supervisor("host"));
+    let port = free_port();
+    fake.set("ocx.attach.block", "");
+    let attaching = {
+        let sup = Arc::clone(&sup);
+        let programs = fake.programs.clone();
+        tokio::spawn(async move {
+            sup.attach(owner(), attach_request(port), &programs, allow())
+                .await
+        })
+    };
+    until("the attach never reached ocx-child", || {
+        fake.path("ocx.stdin").exists()
+    })
+    .await;
+    let pid = fake.pen_pid().unwrap();
+    sup.shutdown().await;
+    std::fs::remove_file(fake.path("ocx.attach.block")).unwrap();
+    assert_eq!(attaching.await.unwrap(), Err(Refusal::ShuttingDown));
+    assert!(!alive(pid), "the forward outlived the shutdown");
+    assert!(!accepts(port));
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Uncertain
+    );
+    assert!(
+        std::fs::read_to_string(fake.record("host"))
+            .unwrap()
+            .contains("\"phase\": \"attaching\"")
+    );
+}
+
+#[tokio::test]
+async fn an_owner_that_loses_its_place_before_the_key_is_handed_on_gets_nothing() {
+    let fake = Fake::new();
+    let sup = Arc::new(fake.supervisor("host"));
+    // Already gone before anything changes: no process runs.
+    let gone = Arc::new(Allow(AtomicBool::new(false)));
+    assert_eq!(
+        sup.attach(
+            owner(),
+            attach_request(free_port()),
+            &fake.programs,
+            gone.clone()
+        )
+        .await,
+        Err(Refusal::OwnerRevoked)
+    );
+    assert!(fake.pen_pid().is_none());
+    // Gone while the forward gets ready: the forward stops and ocx-child never sees the key.
+    fake.set("pen.mode", "slow");
+    let check = allow();
+    let attaching = {
+        let sup = Arc::clone(&sup);
+        let programs = fake.programs.clone();
+        let check = check.clone();
+        tokio::spawn(async move {
+            sup.attach(owner(), attach_request(free_port()), &programs, check)
+                .await
+        })
+    };
+    until("the forward never started", || fake.pen_pid().is_some()).await;
+    let pid = fake.pen_pid().unwrap();
+    check.0.store(false, Ordering::SeqCst);
+    fake.set("pen.go", "");
+    assert_eq!(attaching.await.unwrap(), Err(Refusal::OwnerRevoked));
+    assert!(!alive(pid));
+    assert_eq!(fake.ocx_calls("attach"), 0);
+    assert!(!fake.path("ocx.stdin").exists());
+    assert!(!fake.record("host").exists());
+}
+
+#[tokio::test]
+async fn a_detach_that_does_not_finish_stops_the_forward_and_keeps_the_record() {
+    let fake = Fake::new();
+    let sup = fake.supervisor("host");
+    let port = free_port();
+    sup.attach(owner(), attach_request(port), &fake.programs, allow())
+        .await
+        .unwrap();
+    let pid = fake.pen_pid().unwrap();
+    for (code, refusal) in [
+        ("5", Refusal::LinkMismatch),
+        ("6", Refusal::DetachResidual),
+        ("1", Refusal::DetachFailed(Some(1))),
+    ] {
+        fake.set("ocx.detach.code", code);
+        assert_eq!(
+            sup.detach(&owner(), LINK, &fake.programs).await,
+            Err(refusal)
+        );
+        assert!(!alive(pid), "exit {code}: the forward outlived the detach");
+        assert!(!accepts(port));
+        let s = sup.status(&owner());
+        assert_eq!(
+            (s.state, s.forward_running),
+            (OpenCodexChildLinkState::Uncertain, false)
+        );
+        assert!(
+            std::fs::read_to_string(fake.record("host"))
+                .unwrap()
+                .contains("\"phase\": \"detaching\"")
+        );
+    }
+    assert_eq!(
+        fake.pen_pid(),
+        Some(pid),
+        "a restart started a new forward after the detach"
+    );
+    fake.set("ocx.detach.code", "0");
+    sup.detach(&owner(), LINK, &fake.programs).await.unwrap();
+    assert!(!fake.record("host").exists());
+    assert_eq!(
+        sup.status(&owner()).state,
+        OpenCodexChildLinkState::Detached
+    );
+}
+
+#[tokio::test]
+async fn status_details_go_only_to_the_exact_owner_identity() {
+    let fake = Fake::new();
+    let sup = fake.supervisor("host");
+    sup.attach(
+        owner(),
+        attach_request(free_port()),
+        &fake.programs,
+        allow(),
+    )
+    .await
+    .unwrap();
+    let mut rekeyed = owner();
+    rekeyed.noise_pub = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into();
+    let mut rebound = owner();
+    rebound.device_id = "device-other".into();
+    for caller in [rekeyed, rebound] {
+        let s = sup.status(&caller);
+        assert!(
+            !s.owned_by_caller && s.link_id.is_none() && s.forward_pid.is_none(),
+            "{caller:?}"
+        );
+    }
+    assert!(sup.status(&owner()).owned_by_caller);
+    sup.shutdown().await;
 }

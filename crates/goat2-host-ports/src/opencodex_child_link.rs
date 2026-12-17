@@ -87,16 +87,20 @@ pub fn verified_owner(links: &Arc<PenLinks>, node_id: &str, noise_pub: &str) -> 
 }
 
 /// The owner check the supervisor runs before each forward restart and while attached: still a full peer, still the
-/// same bound member with the same key. It holds the host until the supervisor stops (host shutdown).
+/// same bound member with the same key, read from the host's current Pen session each time (each Pen run makes a new
+/// access handle). It holds the host until the supervisor stops (host shutdown).
 struct HostOwnerCheck {
     host: Arc<dyn WsHost>,
-    access: Arc<PeerAccess>,
 }
 
 impl OwnerCheck for HostOwnerCheck {
     fn still_owner(&self, owner: &LinkOwner) -> bool {
-        self.access
-            .peer_may(&owner.node_id, PeerCapability::RemoteUpdate)
+        let full_peer = self
+            .host
+            .memory()
+            .and_then(|memory| memory.peer_access())
+            .is_some_and(|access| access.peer_may(&owner.node_id, PeerCapability::RemoteUpdate));
+        full_peer
             && self
                 .host
                 .pen_links()
@@ -110,7 +114,12 @@ impl OwnerCheck for HostOwnerCheck {
 fn programs(supervisor: &ChildLinkSupervisor) -> Option<ChildLinkPrograms> {
     let node = goat2_host_peer::pen::pen_node(supervisor.data_dir()?);
     let user_home = goat2_engine_api::home::host_home();
-    let home = user_home.clone().unwrap_or_default();
+    // The OpenCodex home as ocx-child resolves it: $HOME first (OpenCodex platform.rs), then the profile.
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| user_home.clone())
+        .unwrap_or_default();
     Some(ChildLinkPrograms {
         pen: crate::pen_links::pen_binary(node.channel),
         pen_home_env: node.channel.home_env(),
@@ -139,12 +148,11 @@ pub async fn serve(
         .opencodex_child_link()
         .ok_or_else(|| refusal(Refusal::ShuttingDown))?;
     if let OpenCodexChildLinkRequest::Status {} = request {
-        return Ok(supervisor.status(&peer.node_id));
+        return Ok(supervisor.status(&owner));
     }
     let programs = programs(&supervisor).ok_or_else(|| refusal(Refusal::RecordUnwritable))?;
     let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck {
         host: Arc::clone(&host),
-        access: Arc::clone(access),
     });
     supervisor.restore_once(&programs, Arc::clone(&check)).await;
     match request {
@@ -162,12 +170,14 @@ pub async fn serve(
                 tunnel_port,
                 home_listener_port,
             };
-            supervisor.attach(owner, request, &programs, check).await
+            supervisor
+                .attach(owner.clone(), request, &programs, check)
+                .await
         }
         OpenCodexChildLinkRequest::Detach { link_id } => {
             supervisor.detach(&owner, &link_id, &programs).await
         }
-        OpenCodexChildLinkRequest::Status {} => Ok(supervisor.status(&peer.node_id)),
+        OpenCodexChildLinkRequest::Status {} => Ok(supervisor.status(&owner)),
     }
     .map_err(refusal)
 }
@@ -200,7 +210,7 @@ pub async fn serve_rpc(
 
 /// When this host starts serving its Pen peers: once this machine's Pen links know their members (at most two
 /// minutes), the supervised link is picked up again (its forward restarted). Runs once per host.
-pub fn restore_when_ready(host: Arc<dyn WsHost>, access: Arc<PeerAccess>) {
+pub fn restore_when_ready(host: Arc<dyn WsHost>) {
     let Some(supervisor) = host.opencodex_child_link() else {
         return;
     };
@@ -219,7 +229,7 @@ pub fn restore_when_ready(host: Arc<dyn WsHost>, access: Arc<PeerAccess>) {
         {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck { host, access });
+        let check: Arc<dyn OwnerCheck> = Arc::new(HostOwnerCheck { host });
         supervisor.restore_once(&programs, check).await;
     });
 }
