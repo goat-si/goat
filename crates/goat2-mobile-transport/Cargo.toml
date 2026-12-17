@@ -34,11 +34,16 @@ ed25519-dalek = { version = "2.2", default-features = false, features = ["fast",
 futures-util.workspace = true
 getrandom = "0.4"
 hmac.workspace = true
+# The phone's HTTP side of Pen (src/svc): HTTP/1.1 client sessions over Pen streams and the loopback media proxy.
+http-body-util = "0.1.5"
+hyper = { version = "1.13", default-features = false, features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
 quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle = "2.6"
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true

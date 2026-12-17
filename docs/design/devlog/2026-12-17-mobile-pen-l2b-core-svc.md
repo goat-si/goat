@@ -142,6 +142,34 @@ on aarch64-apple-ios, -ios-sim, -darwin (none of these pull ring/aws-lc/quinn).
 - 2026-12-17 lead: the test node is Rust (raw HTTP on relay sessions, no Noise): it proves tunnel, fallback, pool and proxy
   against the real relay; Noise over these sessions is already proven by the L1-D harness.
 
+- 2026-12-17 Astra 6.3 plan review round 1 (FAIL, 4 P1) and the amendments now part of the plan:
+  - P1 receive queue (CONTRACT.md "Receive queue", `pen/internal/relay/conn.go:47-68`): every tunnel session and v1
+    socket inbox starts at 1 MiB; `RelayConn::set_queue_limit` lets the caller raise it to 16 MiB after its handshake
+    confirms (kind 0x04 keeps 1 MiB). Overflow closes only that session (tunnel: CLOSE 4408 on its SID; socket: 4408).
+  - P1 retry (`http_tunnel.go:914-917`, `session_pool.go:764-768`): a request is retried once on a fresh dial only when
+    (a) it is GET or HEAD, on a reused session, and no response byte arrived, or (b) hyper hands the request back unsent
+    (never written). Never after a timeout or cancellation, never PUT/POST/PATCH after a write was attempted.
+  - P1 owner fences (`session_pool.go:157-168,403-425,733-755,925-933`, `media_proxy.go:159-178`): the generation is
+    checked under the pool lock at acquire; after every wait (acquire hand-over, busy grace, idle-close wait); in the
+    dialer right before the network and again before the session is handed out (`DialFence::is_canceled`); right before
+    the first byte of every attempt including the retry; a dial that completes for a retired generation is closed and
+    never handed over or kept idle. The `OwnerTag` (and its op registration) lives in the `PooledResponse` body until
+    EOF or drop, so a sweep cancels a body still streaming.
+  - P1 media proxy cancellation (`media_proxy.go:395-411,530-552`, `owner_retire_test.go:638-703`): each player
+    connection runs under its own cancel; a request's enrolment, its stream permit and its cancel hook live in the
+    response body object, so they are released when the body ends or is dropped. Sweep, `unregister_route` (cancels that
+    route's streams) and `shutdown` cancel the request, which drops the hyper connection future: the socket closes and a
+    write blocked on a player that stopped reading ends at once. Port of the Go test: two non-reading players of a
+    retired owner hold both slots; after the sweep an untagged route still plays.
+  - P2 taken: tunnel tests for an upgrade shared by several dials whose creator is cancelled (others still get the
+    tunnel), orphan tunnel idle close, a 404 after cached support (falls back to v1 and marks unsupported), and v1/v2
+    upgrade counters (`Tunnels::stats`) so the ON/OFF gate counts real sockets. Pool tests for a hand-over to a waiter
+    cancelled at that moment (session goes back to idle), a close that stalls (slot stays counted until it returns), stray
+    bytes on an idle session (dropped, never read as the next response) and an eviction that lands during a dial. Proxy:
+    route paths validated like requests; file names sanitized (Go `sanitizeProxyFileName`); `Host` must be exactly one
+    header equal to `127.0.0.1:<port>`; tests prove rejected requests cause zero upstream dials, no error or `Debug`
+    output contains the token or a route id, and the first body bytes reach the player before the upstream ends.
+
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
