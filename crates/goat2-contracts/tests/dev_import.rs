@@ -58,6 +58,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
         codex_hooks: false,
         board_ws: false,
         board_ws_v2: false,
+        board_resolve: false,
         remote_board: false,
         remote_skills: false,
         remote_projects: false,

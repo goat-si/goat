@@ -114,8 +114,12 @@ fn check_epoch(key: &BoardScopeKey, epoch: &str) -> Result<(), BoardRejection> {
     }
 }
 
-/// Why an event needs someone, before resolution is considered.
+/// Why an event needs the person, before resolution is considered. The person's own posts never ask
+/// for the person (the web board's `attentionItems` rule).
 pub(super) fn attention_kind(event: &BoardEventRecord) -> Option<BoardAttentionKind> {
+    if event.author == BoardAuthor::Person {
+        return None;
+    }
     match event.kind {
         BoardEventKind::Emergency => Some(BoardAttentionKind::Emergency),
         BoardEventKind::Blocked => Some(BoardAttentionKind::Blocked),
@@ -450,8 +454,12 @@ impl ScopeState {
             Some(BoardSystemNote::Tombstoned) => self.tombstoned = true,
             None => {}
         }
+        // Replies that settle what they answer, as on the web board: an answer, a done report or a
+        // decision reference.
         let reply_target = match event.kind {
-            BoardEventKind::Answer => event.reply_to.clone(),
+            BoardEventKind::Answer | BoardEventKind::Done | BoardEventKind::DecisionRef => {
+                event.reply_to.clone()
+            }
             _ => None,
         };
         self.events.insert(seq, Tracked { value: event, rev });
