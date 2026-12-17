@@ -189,6 +189,8 @@ async fn require_peer_capability(
 
 /// The peer router (only ever served by [serve_peers]).
 pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOptions) -> Router {
+    // The supervised OpenCodex Child link comes back once Pen knows its Home again.
+    goat2_host_ports::opencodex_child_link::restore_when_ready(host.clone());
     let mut router = Router::new()
         .route(PEER_CARDS_PATH, axum::routing::get(upgrade))
         .route(PEER_THREAD_PATH, axum::routing::get(upgrade_thread))

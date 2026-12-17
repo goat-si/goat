@@ -280,6 +280,10 @@ async fn board_events(
     epoch: &BoardEpoch,
 ) -> Vec<goat2_contracts::BoardEvent> {
     let input = BoardReadInput {
+        tail: None,
+        seqs: Vec::new(),
+        channel: None,
+        compact: false,
         board_id: BoardId::for_owner(owner),
         after_seq: Some(0),
         epoch: Some(epoch.clone()),
@@ -351,6 +355,8 @@ async fn online_hub_move_carries_a_busy_board_and_fences_the_old_hub() {
     // This upload never appears in a chat input or turn item.
     let attachment = upload_plan(&b.host, &owner).await;
     let post = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board.board_id.clone(),
         kind: BoardEventKind::Instruction,
         text: "ship the plan".into(),

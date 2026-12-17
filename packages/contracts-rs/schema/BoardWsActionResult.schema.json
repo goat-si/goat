@@ -15,6 +15,73 @@
       "description": "A pre-admitted attachment handle (`att_<id>`). Never a filesystem path.",
       "type": "string"
     },
+    "BoardChannel": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "subscribers": {
+          "items": {
+            "$ref": "#/$defs/BoardMemberId"
+          },
+          "type": "array"
+        },
+        "topic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "archived",
+        "subscribers",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "BoardChannelResult": {
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardChannel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/BoardChannel"
+          },
+          "type": "array"
+        },
+        "channelsRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "boardId",
+        "channelsRevision",
+        "channels"
+      ],
+      "type": "object"
+    },
     "BoardDeliveryReceipt": {
       "description": "One recipient's delivery of one event.",
       "properties": {
@@ -93,6 +160,12 @@
           "description": "An `@all` broadcast to every active member.",
           "type": "boolean"
         },
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "clientRequestId": {
           "type": [
             "string",
@@ -124,6 +197,12 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "outcomeId": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "provenance": {
           "$ref": "#/$defs/BoardProvenance"
@@ -276,14 +355,35 @@
       "description": "One membership of a thread on a board (`bmb_<uuid>`).",
       "type": "string"
     },
+    "BoardMemberStatus": {
+      "enum": [
+        "working",
+        "waiting",
+        "done",
+        "muted"
+      ],
+      "type": "string"
+    },
     "BoardMembersResult": {
       "properties": {
         "boardId": {
           "$ref": "#/$defs/BoardId"
         },
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/BoardChannel"
+          },
+          "type": "array"
+        },
         "members": {
           "items": {
             "$ref": "#/$defs/BoardMembership"
+          },
+          "type": "array"
+        },
+        "roster": {
+          "items": {
+            "$ref": "#/$defs/BoardRosterEntry"
           },
           "type": "array"
         }
@@ -300,12 +400,39 @@
         "active": {
           "type": "boolean"
         },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hostName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "joinedAtSeq": {
           "description": "First sequence this membership may see.",
           "format": "uint64",
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "lastPostSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "lastReadSeq": {
           "format": "uint64",
@@ -323,8 +450,21 @@
           "minimum": 0,
           "type": "integer"
         },
+        "muted": {
+          "type": "boolean"
+        },
         "origin": {
           "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardMemberStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "threadKey": {
           "$ref": "#/$defs/ThreadId"
@@ -369,8 +509,20 @@
       "additionalProperties": false,
       "description": "One declared outcome. Outcomes carry no status: progress lives in events and receipts.",
       "properties": {
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "text": {
           "type": "string"
@@ -454,6 +606,12 @@
         "replayed": {
           "description": "The request id was seen before with the same payload; nothing new was written.",
           "type": "boolean"
+        },
+        "unwoken": {
+          "items": {
+            "$ref": "#/$defs/BoardMemberId"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -579,6 +737,15 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "unavailableSeqs": {
+          "items": {
+            "format": "uint64",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -589,6 +756,68 @@
         "retainedFromSeq",
         "nextAfterSeq",
         "more"
+      ],
+      "type": "object"
+    },
+    "BoardRosterEntry": {
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hostName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastPostSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lastReadSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/BoardMemberStatus"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "status",
+        "muted",
+        "channels",
+        "lastReadSeq",
+        "active"
       ],
       "type": "object"
     },
@@ -603,6 +832,12 @@
         },
         "boardId": {
           "$ref": "#/$defs/BoardId"
+        },
+        "channelsRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "epoch": {
           "$ref": "#/$defs/BoardEpoch"
@@ -740,7 +975,7 @@
           "$ref": "#/$defs/ThreadId"
         },
         "truncated": {
-          "description": "More than [BOARD_WS_LIST_MAX] boards matched; the rest were left out.",
+          "description": "More than [super::BOARD_WS_LIST_MAX] boards matched; the rest were left out.",
           "type": "boolean"
         }
       },
@@ -766,6 +1001,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.",
   "oneOf": [
+    {
+      "properties": {
+        "action": {
+          "const": "channel",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardChannelResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
     {
       "properties": {
         "action": {

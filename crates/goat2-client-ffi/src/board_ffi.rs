@@ -9,17 +9,20 @@
 //! refusal changes nothing. A poisoned lock refuses every later call with `FfiBoardRejection::Poisoned` (build a new
 //! handle and reset the open scopes). Decode errors never carry values or unknown keys (board text stays out of logs).
 
+#[path = "board_ffi_wire.rs"]
+mod wire_decode;
+
 use goat2_client_core::projection::board::{
-    BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardDeliveryState, BoardEventKind,
-    BoardEventRecord, BoardGoalRecord, BoardIgnoreReason, BoardMemberRecord, BoardMembershipOrigin,
-    BoardOutcomeRecord, BoardPatch, BoardPlanRecord, BoardProjector, BoardReceiptRecord,
-    BoardRejection, BoardScopeKey, BoardSnapshot, BoardSummaryRecord, BoardSystemNote,
-    BoardTrustPartition, BoardUpdateInput, ProjectedBoardAttention, ProjectedBoardAttentionEntry,
-    ProjectedBoardOutcome, ProjectedBoardSummary,
+    BoardApplyOutcome, BoardAttentionKind, BoardAuthor, BoardChannelRecord, BoardDeliveryState,
+    BoardEventKind, BoardEventRecord, BoardIgnoreReason, BoardMemberRecord, BoardMemberStatus,
+    BoardMembershipOrigin, BoardOutcomeStatus, BoardPatch, BoardProjector, BoardReceiptRecord,
+    BoardRejection, BoardScopeKey, BoardSystemNote, BoardTrustPartition, ProjectedBoardAttention,
+    ProjectedBoardAttentionEntry, ProjectedBoardOutcome, ProjectedBoardSummary,
 };
 use goat2_contracts::board as wire;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex, MutexGuard};
+use wire_decode::{BoardSnapshotJson, snapshot_from_wire, update_from_wire};
 
 /// Most bytes of one snapshot JSON (the host's frame cap).
 pub const MAX_BOARD_SNAPSHOT_JSON_BYTES: usize = 8 * 1024 * 1024;
@@ -295,6 +298,12 @@ impl From<BoardIgnoreReason> for FfiBoardIgnoreReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBoardMemberRow {
+    pub alias: Option<String>,
+    pub host_name: Option<String>,
+    pub channels: Vec<String>,
+    pub status: Option<String>,
+    pub muted: bool,
+    pub last_post_seq: Option<u64>,
     pub member_id: String,
     pub thread_key: String,
     pub origin: FfiBoardMembershipOrigin,
@@ -309,6 +318,20 @@ impl From<BoardMemberRecord> for FfiBoardMemberRow {
     fn from(member: BoardMemberRecord) -> Self {
         Self {
             member_id: member.member_id,
+            alias: member.alias,
+            host_name: member.host_name,
+            channels: member.channels,
+            muted: member.muted,
+            last_post_seq: member.last_post_seq,
+            status: member.status.map(|s| {
+                match s {
+                    BoardMemberStatus::Working => "working",
+                    BoardMemberStatus::Waiting => "waiting",
+                    BoardMemberStatus::Done => "done",
+                    BoardMemberStatus::Muted => "muted",
+                }
+                .to_owned()
+            }),
             thread_key: member.thread_key,
             origin: match member.origin {
                 BoardMembershipOrigin::Owner => FfiBoardMembershipOrigin::Owner,
@@ -343,6 +366,8 @@ pub enum FfiBoardSystemNote {
 /// One board event (its board and epoch are the scope's).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBoardEventRow {
+    pub channel: Option<String>,
+    pub outcome_id: Option<String>,
     pub seq: u64,
     pub event_id: String,
     pub author: FfiBoardAuthor,
@@ -366,6 +391,8 @@ impl From<BoardEventRecord> for FfiBoardEventRow {
     fn from(event: BoardEventRecord) -> Self {
         Self {
             seq: event.seq,
+            channel: event.channel,
+            outcome_id: event.outcome_id,
             event_id: event.event_id,
             author: event.author.into(),
             kind: event.kind.into(),
@@ -419,6 +446,11 @@ impl From<BoardReceiptRecord> for FfiBoardReceiptRow {
 /// One plan outcome at its position.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBoardOutcome {
+    pub status: String,
+    pub latest_seq: Option<u64>,
+    pub channel: Option<String>,
+    pub members: Vec<String>,
+    pub host_names: Vec<String>,
     pub id: String,
     pub text: String,
     pub index: u32,
@@ -430,6 +462,17 @@ impl From<ProjectedBoardOutcome> for FfiBoardOutcome {
             id: outcome.id,
             text: outcome.text,
             index: outcome.index,
+            latest_seq: outcome.latest_seq,
+            channel: outcome.channel,
+            members: outcome.members,
+            host_names: outcome.host_names,
+            status: match outcome.status {
+                BoardOutcomeStatus::NeedsYou => "needs_you",
+                BoardOutcomeStatus::Working => "working",
+                BoardOutcomeStatus::Done => "done",
+                BoardOutcomeStatus::Waiting => "waiting",
+            }
+            .to_owned(),
         }
     }
 }
@@ -484,6 +527,7 @@ pub struct FfiBoardGoal {
 /// The scope header, whole in every patch (see the core's `ProjectedBoardSummary`).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBoardSummary {
+    pub channels_revision: u64,
     pub revision: u64,
     pub board_id: String,
     pub epoch: String,
@@ -512,6 +556,7 @@ impl From<ProjectedBoardSummary> for FfiBoardSummary {
     fn from(summary: ProjectedBoardSummary) -> Self {
         Self {
             revision: summary.revision,
+            channels_revision: summary.channels_revision,
             board_id: summary.board_id,
             epoch: summary.epoch,
             owner_thread_id: summary.owner_thread_id,
@@ -542,7 +587,35 @@ impl From<ProjectedBoardSummary> for FfiBoardSummary {
 /// What changed after `from_revision` (everything when `full`). Apply removals first, then upserts; receipts of a
 /// removed event go with it.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FfiBoardChannelRow {
+    pub name: String,
+    pub topic: Option<String>,
+    pub archived: bool,
+    pub subscribers: Vec<String>,
+    pub created_at: String,
+    pub event_count: u64,
+    pub unread_count: u64,
+    pub attention_count: u64,
+}
+impl From<BoardChannelRecord> for FfiBoardChannelRow {
+    fn from(c: BoardChannelRecord) -> Self {
+        Self {
+            name: c.name,
+            topic: c.topic,
+            archived: c.archived,
+            subscribers: c.subscribers,
+            created_at: c.created_at,
+            event_count: c.event_count,
+            unread_count: c.unread_count,
+            attention_count: c.attention_count,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBoardPatch {
+    pub channels: Vec<FfiBoardChannelRow>,
+    pub removed_channel_names: Vec<String>,
     pub scope: FfiBoardScope,
     pub from_revision: u64,
     pub revision: u64,
@@ -567,6 +640,8 @@ impl From<BoardPatch> for FfiBoardPatch {
     fn from(patch: BoardPatch) -> Self {
         Self {
             scope: patch.scope.into(),
+            channels: convert(patch.channels),
+            removed_channel_names: patch.removed_channel_names,
             from_revision: patch.from_revision,
             revision: patch.revision,
             full: patch.full,
@@ -607,229 +682,6 @@ impl From<BoardApplyOutcome> for FfiBoardApplyResult {
             },
         }
     }
-}
-
-/// What `reset_snapshot_json` takes: one board read plus what the client fetched with it.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct BoardSnapshotJson {
-    read: wire::BoardReadResult,
-    #[serde(default)]
-    members: Option<wire::BoardMembersResult>,
-    #[serde(default)]
-    plan: Option<wire::BoardPlanReadResult>,
-    #[serde(default)]
-    summary: Option<wire::BoardSummary>,
-    #[serde(default)]
-    receipts: Vec<wire::BoardDeliveryReceipt>,
-    #[serde(default)]
-    viewer_member_id: Option<String>,
-    #[serde(default)]
-    last_read_seq: u64,
-}
-
-fn kind_from_wire(kind: wire::BoardEventKind) -> BoardEventKind {
-    match kind {
-        wire::BoardEventKind::Instruction => BoardEventKind::Instruction,
-        wire::BoardEventKind::Ask => BoardEventKind::Ask,
-        wire::BoardEventKind::Answer => BoardEventKind::Answer,
-        wire::BoardEventKind::Progress => BoardEventKind::Progress,
-        wire::BoardEventKind::Done => BoardEventKind::Done,
-        wire::BoardEventKind::Blocked => BoardEventKind::Blocked,
-        wire::BoardEventKind::Emergency => BoardEventKind::Emergency,
-        wire::BoardEventKind::DecisionRef => BoardEventKind::DecisionRef,
-        wire::BoardEventKind::System => BoardEventKind::System,
-        wire::BoardEventKind::Unknown(name) => BoardEventKind::Other(name),
-    }
-}
-
-fn member_from_wire(member: wire::BoardMembership) -> BoardMemberRecord {
-    BoardMemberRecord {
-        member_id: member.member_id.0,
-        thread_key: member.thread_key.as_str().to_owned(),
-        origin: match member.origin {
-            wire::BoardMembershipOrigin::Owner => BoardMembershipOrigin::Owner,
-            wire::BoardMembershipOrigin::ImplicitChild => BoardMembershipOrigin::ImplicitChild,
-            wire::BoardMembershipOrigin::ExplicitJoin => BoardMembershipOrigin::ExplicitJoin,
-        },
-        membership_generation: member.membership_generation,
-        joined_at_seq: member.joined_at_seq,
-        active: member.active,
-        last_read_seq: member.last_read_seq,
-        trust_partition: match member.trust_partition {
-            wire::BoardTrustPartition::Personal => BoardTrustPartition::Personal,
-            wire::BoardTrustPartition::External => BoardTrustPartition::External,
-        },
-    }
-}
-
-fn event_from_wire(event: wire::BoardEvent) -> BoardEventRecord {
-    BoardEventRecord {
-        board_id: event.board_id.0,
-        epoch: event.epoch.0,
-        seq: event.seq,
-        event_id: event.event_id.0,
-        author: match event.author {
-            wire::BoardPrincipal::Person => BoardAuthor::Person,
-            wire::BoardPrincipal::Member { member_id } => BoardAuthor::Member {
-                member_id: member_id.0,
-            },
-            wire::BoardPrincipal::System => BoardAuthor::System,
-        },
-        kind: kind_from_wire(event.kind),
-        text: event.text,
-        to: event.to.into_iter().map(|id| id.0).collect(),
-        broadcast: event.broadcast,
-        reply_to: event.reply_to.map(|id| id.0),
-        root_event_id: event.root_event_id.0,
-        hop: event.hop,
-        membership_generation: event.membership_generation,
-        urgent: event.urgent,
-        attachment_ids: event.attachment_ids.into_iter().map(|id| id.0).collect(),
-        untrusted_source: match event.provenance {
-            wire::BoardProvenance::Trusted => None,
-            wire::BoardProvenance::UntrustedData { source } => Some(source),
-        },
-        created_at: event.created_at,
-        system: event.system.map(|change| match change {
-            wire::BoardSystemChange::MemberJoined { membership } => BoardSystemNote::MemberJoined {
-                member: member_from_wire(membership),
-            },
-            wire::BoardSystemChange::MemberLeft {
-                member_id,
-                membership_generation,
-            } => BoardSystemNote::MemberLeft {
-                member_id: member_id.0,
-                membership_generation,
-            },
-            wire::BoardSystemChange::Tombstoned => BoardSystemNote::Tombstoned,
-        }),
-    }
-}
-
-fn plan_from_wire(plan: wire::BoardPlan) -> BoardPlanRecord {
-    BoardPlanRecord {
-        board_id: plan.board_id.0,
-        revision: plan.revision,
-        goal: plan.goal.map(|goal| BoardGoalRecord {
-            title: goal.title,
-            line: goal.line,
-        }),
-        outcomes: plan
-            .outcomes
-            .into_iter()
-            .map(|outcome| BoardOutcomeRecord {
-                id: outcome.id,
-                text: outcome.text,
-            })
-            .collect(),
-        updated_at: plan.updated_at,
-    }
-}
-
-fn summary_from_wire(summary: wire::BoardSummary) -> BoardSummaryRecord {
-    BoardSummaryRecord {
-        board_id: summary.board_id.0,
-        owner_thread_id: summary.owner_thread_id.as_str().to_owned(),
-        epoch: summary.epoch.0,
-        high_water: summary.high_water,
-        retained_from_seq: summary.retained_from_seq,
-        active_member_count: summary.active_member_count,
-        plan_revision: summary.plan_revision,
-        last_event_at: summary.last_event_at,
-        tombstoned: summary.tombstoned,
-        read_only: summary.read_only,
-    }
-}
-
-fn receipt_from_wire(receipt: wire::BoardDeliveryReceipt) -> BoardReceiptRecord {
-    BoardReceiptRecord {
-        event_id: receipt.event_id.0,
-        member_id: receipt.member_id.0,
-        state: match receipt.state {
-            wire::BoardDeliveryState::Posted => BoardDeliveryState::Posted,
-            wire::BoardDeliveryState::Queued => BoardDeliveryState::Queued,
-            wire::BoardDeliveryState::Accepted => BoardDeliveryState::Accepted,
-            wire::BoardDeliveryState::Read => BoardDeliveryState::Read,
-            wire::BoardDeliveryState::Resolved => BoardDeliveryState::Resolved,
-        },
-        updated_at: receipt.updated_at,
-    }
-}
-
-fn update_from_wire(
-    scope: &BoardScopeKey,
-    update: wire::BoardUpdate,
-) -> Result<BoardUpdateInput, FfiBoardRejection> {
-    Ok(match update {
-        wire::BoardUpdate::Event { event } => {
-            BoardUpdateInput::Event(Box::new(event_from_wire(*event)))
-        }
-        wire::BoardUpdate::Member { membership } => {
-            BoardUpdateInput::Member(member_from_wire(membership))
-        }
-        wire::BoardUpdate::Receipt { board_id, receipt } => BoardUpdateInput::Receipt {
-            board_id: board_id.0,
-            receipt: receipt_from_wire(receipt),
-        },
-        wire::BoardUpdate::Plan { plan } => BoardUpdateInput::Plan(plan_from_wire(plan)),
-        wire::BoardUpdate::Summary { summary } => {
-            BoardUpdateInput::Summary(summary_from_wire(summary))
-        }
-        wire::BoardUpdate::Resync { board_id, error } => {
-            if board_id.as_str() != scope.board_id {
-                return Err(FfiBoardRejection::BoardMismatch {
-                    expected: scope.board_id.clone(),
-                    got: board_id.0,
-                });
-            }
-            let code = serde_json::to_value(error.code)
-                .ok()
-                .and_then(|value| value.as_str().map(str::to_owned))
-                .unwrap_or_else(|| "resync".to_owned());
-            return Err(FfiBoardRejection::ResyncRequired {
-                code,
-                retained_from_seq: error.retained_from_seq,
-                current_epoch: error.current_epoch.map(|epoch| epoch.0),
-            });
-        }
-    })
-}
-
-fn snapshot_from_wire(
-    scope: &BoardScopeKey,
-    snapshot: BoardSnapshotJson,
-) -> Result<BoardSnapshot, FfiBoardRejection> {
-    if let Some(members) = &snapshot.members
-        && members.board_id.as_str() != scope.board_id
-    {
-        return Err(FfiBoardRejection::BoardMismatch {
-            expected: scope.board_id.clone(),
-            got: members.board_id.0.clone(),
-        });
-    }
-    let read = snapshot.read;
-    Ok(BoardSnapshot {
-        board_id: read.board_id.0,
-        epoch: read.epoch.0,
-        high_water: read.high_water,
-        retained_from_seq: read.retained_from_seq,
-        next_after_seq: read.next_after_seq,
-        more: read.more,
-        events: read.events.into_iter().map(event_from_wire).collect(),
-        members: snapshot
-            .members
-            .map(|members| members.members.into_iter().map(member_from_wire).collect()),
-        plan: snapshot.plan.map(|plan| plan_from_wire(plan.plan)),
-        summary: snapshot.summary.map(summary_from_wire),
-        receipts: snapshot
-            .receipts
-            .into_iter()
-            .map(receipt_from_wire)
-            .collect(),
-        viewer_member_id: snapshot.viewer_member_id,
-        last_read_seq: snapshot.last_read_seq,
-    })
 }
 
 /// Every open board scope of one host connection. Safe to share across threads: each call runs under one lock.

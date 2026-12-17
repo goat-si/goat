@@ -22,8 +22,13 @@ import (
 const (
 	// directCacheTTL is how long a node's answer stays usable without a new one.
 	directCacheTTL = 7 * 24 * time.Hour
-	// directCacheMaxNodes bounds the cache; the entry fetched longest ago leaves first.
-	directCacheMaxNodes = 32
+	// directCacheMaxNodes bounds the in-memory cache; the entry fetched longest ago leaves first.
+	directCacheMaxNodes = 256
+	// directCachePersistMaxNodes bounds the durable v1 file so older 32-cap readers never evict
+	// surplus entries in memory only (which could resurrect a forgotten node across a rollback/upgrade).
+	directCachePersistMaxNodes = 32
+	// Only a successful, authenticated empty answer earns this longer gap.
+	directEmptyCooldown = 5 * time.Minute
 	// directRefreshGap is the least time between two asks of one node (a burst of opens asks once).
 	directRefreshGap = 30 * time.Second
 	// directRefreshAge is the age after which a session that won directly asks again (addresses may have grown).
@@ -86,7 +91,7 @@ func fetchDirectAnswer(id *Identity, node *Node, timeoutMs int) ([]string, []str
 
 // DirectAddrCache keeps, per paired node, the direct candidates the node itself told this phone (FetchDirectAddrs),
 // so the next dial can race them beside LAN discovery's hints and the relays. Entries are bound to the node's Noise
-// key, live at most 7 days, are at most 32, and stay on this phone (optionally in one file).
+// key, live at most 7 days, are at most 256, and stay on this phone (optionally in one file).
 //
 // Observe drives it after every dial: a session a relay won although cached candidates were in the race drops the
 // node's entry (they were stale) and asks the node again in the background; a refusal from the node (4401: this phone
@@ -104,7 +109,7 @@ type DirectAddrCache struct {
 	entries  map[string]directEntry
 	epoch    int64 // raised by Forget and Clear: a dial or ask started before is not taken
 	inflight map[string]askHold
-	lastAsk  map[string]time.Time
+	lastAsk  map[string]askHistory
 	askSeq   uint64 // numbers each refresh reservation (askHold.seq)
 	// Per-node generations for the dial tokens other transports hold (DialToken): clearGen is raised by Clear,
 	// nodeGen[node] by every forget of that node (unpair or refusal). Unlike epoch, forgetting one node leaves the
@@ -130,6 +135,16 @@ type DirectAddrCache struct {
 	persists sync.WaitGroup
 	// loaded is closed once the file has been read; writes wait for it, so they never replace a file not yet read.
 	loaded chan struct{}
+}
+
+// Negative hints live only in the bounded, in-memory refresh history.
+type askHistory struct {
+	at                   time.Time
+	emptyKey, emptyPhone string
+}
+
+func (h askHistory) cooling(now time.Time, key, phone string) bool {
+	return h.emptyKey != "" && h.emptyKey == key && h.emptyPhone == phone && now.Sub(h.at) < directEmptyCooldown
 }
 
 type directEntry struct {
@@ -197,7 +212,7 @@ func LoadDirectAddrCache(path string) *DirectAddrCache {
 
 func newDirectAddrCache(path string) *DirectAddrCache {
 	return &DirectAddrCache{path: path, now: time.Now, writeFile: writeDirectFile, fetchAnswer: fetchDirectAnswer,
-		entries: map[string]directEntry{}, inflight: map[string]askHold{}, lastAsk: map[string]time.Time{},
+		entries: map[string]directEntry{}, inflight: map[string]askHold{}, lastAsk: map[string]askHistory{},
 		nodeGen: map[string]int64{}, inc: cacheIncarnations.Add(1), loaded: make(chan struct{})}
 }
 
@@ -315,16 +330,29 @@ func (c *DirectAddrCache) touchLocked(nodeID string) {
 }
 
 // encodeLocked is the file's content for the entries (nil: remove the file).
+// Durable v1 files keep at most directCachePersistMaxNodes newest entries for rollback safety.
 func (c *DirectAddrCache) encodeLocked() ([]byte, error) {
 	if len(c.entries) == 0 {
 		return nil, nil
 	}
-	f := directFile{V: 1}
+	nodes := make([]directEntry, 0, len(c.entries))
 	for _, e := range c.entries {
-		f.Nodes = append(f.Nodes, e)
+		nodes = append(nodes, e)
 	}
-	slices.SortFunc(f.Nodes, func(a, b directEntry) int { return strings.Compare(a.Node, b.Node) })
-	return json.Marshal(f)
+	if len(nodes) > directCachePersistMaxNodes {
+		slices.SortFunc(nodes, func(a, b directEntry) int {
+			if a.At != b.At {
+				if a.At > b.At {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Node, b.Node)
+		})
+		nodes = nodes[:directCachePersistMaxNodes]
+	}
+	slices.SortFunc(nodes, func(a, b directEntry) int { return strings.Compare(a.Node, b.Node) })
+	return json.Marshal(directFile{V: 1, Nodes: nodes})
 }
 
 // evictAndMarkLocked drops expired entries and returns the change for the file when that dropped anything.
@@ -474,6 +502,9 @@ func (c *DirectAddrCache) Clear() {
 	c.mu.Lock()
 	c.epoch++
 	c.clearGen++
+	for node, h := range c.lastAsk {
+		c.lastAsk[node] = askHistory{at: h.at}
+	}
 	c.nodeGen = map[string]int64{}
 	c.entries = map[string]directEntry{}
 	if c.loading {
@@ -541,6 +572,14 @@ func (c *DirectAddrCache) observeDial(epoch, dialAt int64, id *Identity, node *N
 		direct, _ := node.paths()
 		if !c.dropRaced(epoch, node.nodeID, direct) {
 			return
+		}
+		if id != nil {
+			c.mu.Lock()
+			cooling := c.lastAsk[node.nodeID].cooling(c.now(), key, id.NoisePub())
+			c.mu.Unlock()
+			if cooling {
+				return
+			}
 		}
 	}
 	if id != nil {
@@ -628,6 +667,9 @@ func (c *DirectAddrCache) storeAnswer(epoch int64, seq uint64, dialAt int64, nod
 // earlier for the same key, with their own age; an answer without candidates and relays drops the node's entry.
 func (c *DirectAddrCache) applyAnswerLocked(nodeID, key, phone string, dialAt int64, addrs, offered []string) uint64 {
 	now := c.now()
+	if len(addrs) == 0 {
+		c.lastAsk[nodeID] = askHistory{at: now, emptyKey: key, emptyPhone: phone}
+	}
 	relaysAt := now.UnixMilli()
 	if offered = relays.Allowed(offered); len(offered) == 0 {
 		// No relays in this answer: keep what the node told earlier, with its own age.
@@ -663,21 +705,21 @@ func (c *DirectAddrCache) wait() {
 // maxAskTimes bounds lastAsk.
 const maxAskTimes = 4 * directCacheMaxNodes
 
-// pruneAsksLocked keeps lastAsk under its bound before one more node is added: asks older than the gap go first (they
+// pruneAsksLocked keeps lastAsk under its bound before one more node is added: asks past their respective gaps go first (they
 // no longer hold anything back), then, only if more than maxAskTimes nodes were asked within one gap, the oldest.
 func (c *DirectAddrCache) pruneAsksLocked(now time.Time) {
 	if len(c.lastAsk) < maxAskTimes {
 		return
 	}
 	for k, t := range c.lastAsk {
-		if now.Sub(t) >= directRefreshGap {
+		if now.Sub(t.at) >= directRefreshGap && (t.emptyKey == "" || now.Sub(t.at) >= directEmptyCooldown) {
 			delete(c.lastAsk, k)
 		}
 	}
 	for len(c.lastAsk) >= maxAskTimes {
 		oldest := ""
 		for k, t := range c.lastAsk {
-			if oldest == "" || t.Before(c.lastAsk[oldest]) {
+			if oldest == "" || t.at.Before(c.lastAsk[oldest].at) {
 				oldest = k
 			}
 		}

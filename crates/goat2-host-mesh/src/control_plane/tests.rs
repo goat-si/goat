@@ -1578,3 +1578,61 @@ async fn auto_hub_cold_start_has_relay_budget_before_pen_reports_paths() {
     assert_eq!(cp.recommended_timings(), ControlTimings::relay());
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn policy_6212_refuses_join_before_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&dir, "A"))
+        .await
+        .unwrap();
+    await_home(&cp, "A").await;
+    let node = cp.node().unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&node.lineage().id, "B");
+    cp.set_auto_peer_policy(|_| None);
+    let result = tokio::time::timeout(Duration::from_secs(2), cp.add_learner(id, "B")).await;
+    assert!(
+        node.metrics_view().learners.is_empty(),
+        "unauthorized learner appended"
+    );
+    assert!(
+        result
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("automatic Raft peer not authorized")
+    );
+    cp.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_6212_join_still_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&dir, "A"))
+        .await
+        .unwrap();
+    await_home(&cp, "A").await;
+    let node = cp.node().unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&node.lineage().id, "B");
+    let wait = node.raft().wait(Some(Duration::from_secs(5)));
+    tokio::select! {
+        result = cp.add_learner(id, "B") => panic!("unexpected join: {result:?}"),
+        result = wait.metrics(|m| m.committed_membership_config.membership().get_node(&id).is_some(),
+            "committed learner") => { result.unwrap(); }
+    }
+    assert!(
+        node.raft()
+            .wait(Some(Duration::from_secs(28)))
+            .metrics(
+                |m| m
+                    .committed_membership_config
+                    .membership()
+                    .get_node(&id)
+                    .is_none(),
+                "rolled back"
+            )
+            .await
+            .is_ok(),
+        "cancelled join left committed learner"
+    );
+    cp.shutdown().await;
+}

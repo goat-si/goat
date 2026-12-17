@@ -13,6 +13,8 @@ use goat2_contracts::*;
 
 fn post() -> BoardPostInput {
     BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: BoardId::new("brd_1"),
         kind: BoardEventKind::Ask,
         text: "text".into(),
@@ -26,6 +28,8 @@ fn post() -> BoardPostInput {
 }
 fn event() -> BoardEvent {
     BoardEvent {
+        channel: None,
+        outcome_id: None,
         board_id: BoardId::new("brd_1"),
         epoch: BoardEpoch::new("epoch"),
         seq: 1,

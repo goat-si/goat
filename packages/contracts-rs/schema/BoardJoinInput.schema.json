@@ -9,8 +9,20 @@
   "additionalProperties": false,
   "description": "`board.join`: the calling thread joins; it sees only what is posted from now on.",
   "properties": {
+    "alias": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "boardId": {
       "$ref": "#/$defs/BoardId"
+    },
+    "channels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

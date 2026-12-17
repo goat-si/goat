@@ -42,6 +42,11 @@ pub fn validate_post(
             "event kind is host-only or unknown".into(),
         ));
     }
+    if input.outcome_id.as_deref().is_some_and(|id| {
+        id.trim().is_empty() || id.chars().count() > 64 || id.chars().any(char::is_control)
+    }) {
+        return Err(BoardError::InvalidInput("invalid outcome id".into()));
+    }
     if (input.broadcast && !input.to.is_empty())
         || input.to.iter().collect::<HashSet<_>>().len() != input.to.len()
     {
@@ -91,10 +96,18 @@ pub fn validate_plan(input: &BoardPlanUpdateInput) -> BoardResult<()> {
     }
     let mut ids = HashSet::new();
     if input.outcomes.len() > BOARD_PLAN_MAX_OUTCOMES
-        || input
-            .outcomes
-            .iter()
-            .any(|o| !valid(&o.id, 64) || o.text.chars().count() > 500 || !ids.insert(&o.id))
+        || input.outcomes.iter().any(|o| {
+            !valid(&o.id, 64)
+                || o.text.chars().count() > 500
+                || !ids.insert(&o.id)
+                || o.channel
+                    .as_deref()
+                    .is_some_and(|ch| channel_name(ch).is_err())
+                || o.members.len() > 32
+                || o.members
+                    .iter()
+                    .any(|m| !valid(m, 128) || m.chars().any(char::is_control))
+        })
     {
         return Err(BoardError::InvalidInput("invalid outcomes".into()));
     }
@@ -104,3 +117,38 @@ pub fn validate_plan(input: &BoardPlanUpdateInput) -> BoardResult<()> {
 #[cfg(test)]
 #[path = "validate_tests.rs"]
 mod tests;
+
+fn slug(raw: &str) -> BoardResult<String> {
+    if raw.len() > 32
+        || !raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(BoardError::InvalidInput("invalid channel or alias".into()));
+    }
+    Ok(raw.to_ascii_lowercase())
+}
+
+pub(crate) fn channel_name(raw: &str) -> BoardResult<String> {
+    let name = slug(
+        raw.strip_prefix("@#")
+            .or_else(|| raw.strip_prefix('#'))
+            .unwrap_or(raw),
+    )?;
+    if name == "all" {
+        return Err(BoardError::InvalidInput("reserved channel".into()));
+    }
+    Ok(name)
+}
+
+pub(crate) fn alias_name(raw: &str) -> BoardResult<String> {
+    let name = slug(raw.strip_prefix('@').unwrap_or(raw))?;
+    if matches!(
+        name.as_str(),
+        "owner" | "all" | "main" | "person" | "system"
+    ) {
+        return Err(BoardError::InvalidInput("reserved alias".into()));
+    }
+    Ok(name)
+}

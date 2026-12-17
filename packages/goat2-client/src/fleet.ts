@@ -56,14 +56,25 @@ export function fleetMachineOfSummary(summary: FleetMachineSummary): FleetMachin
   };
 }
 
-/** Mutable backing store for the fleet summary/delta subscription reducer. */
+/**
+ * Mutable backing store for the fleet summary/delta subscription reducer.
+ * `byNode` holds the wire summaries; `machineByNode` and `machines` cache their projection, so a delta projects only
+ * the machines it names and every other machine keeps its `FleetMachine` object. The reducer owns all four fields:
+ * a caller reads them and never writes them.
+ */
 export interface FleetSummaryState {
   readonly byNode: Map<string, FleetMachineSummary>;
+  /** The projected `FleetMachine` of each summary in `byNode`, by `machine.nodeId`. */
+  readonly machineByNode: Map<string, FleetMachine>;
+  /** The keys of `byNode`, sorted in code-unit order. */
+  nodeIds: ReadonlyArray<string>;
+  /** The projected fleet in `nodeIds` order: the list last published. */
+  machines: ReadonlyArray<FleetMachine>;
 }
 
 /** Creates an empty fleet summary/delta reducer state. */
 export function createFleetSummaryState(): FleetSummaryState {
-  return { byNode: new Map() };
+  return { byNode: new Map(), machineByNode: new Map(), nodeIds: [], machines: [] };
 }
 
 /** Frames consumed by `applyFleetSummaryFrame`. */
@@ -83,17 +94,44 @@ export interface FleetSummaryTransition {
   readonly machines: ReadonlyArray<FleetMachine>;
 }
 
-function projectSortedFleet(byNode: ReadonlyMap<string, FleetMachineSummary>): ReadonlyArray<FleetMachine> {
-  return [...byNode.values()]
-    .sort((a, b) => (a.machine.nodeId < b.machine.nodeId ? -1 : a.machine.nodeId > b.machine.nodeId ? 1 : 0))
-    .map(fleetMachineOfSummary);
+/** Sorts the node ids once and lists their cached machines in that order. */
+function publishSortedFleet(state: FleetSummaryState): ReadonlyArray<FleetMachine> {
+  const nodeIds = [...state.machineByNode.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const machines: FleetMachine[] = [];
+  for (const nodeId of nodeIds) {
+    const machine = state.machineByNode.get(nodeId);
+    if (machine !== undefined) machines.push(machine);
+  }
+  state.nodeIds = nodeIds;
+  state.machines = machines;
+  return machines;
+}
+
+/**
+ * Lists the fleet after a delta that added no machine: the order is the one already sorted, so the prior list is
+ * walked once, a removed machine is dropped and a machine not named by the delta keeps its object.
+ */
+function publishSameOrderFleet(state: FleetSummaryState, removedAny: boolean): ReadonlyArray<FleetMachine> {
+  const nodeIds: string[] = [];
+  const machines: FleetMachine[] = [];
+  for (const nodeId of state.nodeIds) {
+    const machine = state.machineByNode.get(nodeId);
+    if (machine === undefined) continue;
+    if (removedAny) nodeIds.push(nodeId);
+    machines.push(machine);
+  }
+  if (removedAny) state.nodeIds = nodeIds;
+  state.machines = machines;
+  return machines;
 }
 
 /**
  * Applies a `fleet_summary` or `fleet_delta` frame to `state`, preserving exact wire semantics:
  * - `fleet_summary`: replaces the map, marks `answered: true`, and publishes the sorted list.
  * - `fleet_delta`: applies `updated` before `removed`, keeps `answered: false`, and always publishes
- *   (even when both arrays are empty or omitted).
+ *   (even when both arrays are empty or omitted). Only the machines in `updated` are projected again: every other
+ *   machine is the same `FleetMachine` object as in the list published before, and the list is sorted again only
+ *   when the delta added a machine.
  * - Any other frame returns `null`.
  */
 export function applyFleetSummaryFrame(
@@ -103,20 +141,34 @@ export function applyFleetSummaryFrame(
   if (frame.type === "fleet_summary") {
     const summaryFrame = frame as Extract<FleetSummaryFrame, { readonly type: "fleet_summary" }>;
     state.byNode.clear();
+    state.machineByNode.clear();
     for (const machine of summaryFrame.machines) {
       state.byNode.set(machine.machine.nodeId, machine);
     }
-    return { answered: true, machines: projectSortedFleet(state.byNode) };
+    // Projected from the map, so a node id listed twice is projected once (its last summary).
+    for (const [nodeId, machine] of state.byNode) {
+      state.machineByNode.set(nodeId, fleetMachineOfSummary(machine));
+    }
+    return { answered: true, machines: publishSortedFleet(state) };
   }
   if (frame.type === "fleet_delta") {
     const deltaFrame = frame as Extract<FleetSummaryFrame, { readonly type: "fleet_delta" }>;
+    let added = false;
+    let removedAny = false;
     for (const machine of deltaFrame.updated ?? []) {
-      state.byNode.set(machine.machine.nodeId, machine);
+      const nodeId = machine.machine.nodeId;
+      if (!state.byNode.has(nodeId)) added = true;
+      state.byNode.set(nodeId, machine);
+      state.machineByNode.set(nodeId, fleetMachineOfSummary(machine));
     }
     for (const nodeId of deltaFrame.removed ?? []) {
-      state.byNode.delete(nodeId);
+      if (state.byNode.delete(nodeId)) removedAny = true;
+      state.machineByNode.delete(nodeId);
     }
-    return { answered: false, machines: projectSortedFleet(state.byNode) };
+    return {
+      answered: false,
+      machines: added ? publishSortedFleet(state) : publishSameOrderFleet(state, removedAny),
+    };
   }
   return null;
 }

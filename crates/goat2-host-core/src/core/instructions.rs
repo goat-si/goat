@@ -468,6 +468,7 @@ pub fn harness_label(driver: &str) -> String {
         "fx" => "fx",
         "pi" => "Pi",
         "omo" => "OmO",
+        "mhc" => "mhc",
         "cursor" => "Cursor",
         "muse" => "Muse",
         "opencode" | "opencode2" => "OpenCode",

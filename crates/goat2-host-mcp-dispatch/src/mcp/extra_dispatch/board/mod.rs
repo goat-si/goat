@@ -64,8 +64,11 @@ pub(crate) async fn handle(host: &Host, caller: &Caller, path: &str, args: Value
     };
     // Admission covers lazy creation and enrolment as well as the post itself. A worker
     // posting to a bot's board needs the same guard as a remote child on that board. A join
-    // writes a membership and may create the owner's board (#6220), so it is admitted too.
-    let write = if matches!(tool, BoardTool::Post | BoardTool::Join) {
+    // writes a membership and may create the owner's board (#6220), and channel mutations write
+    // metadata, so all three are admitted through the Hub write guard.
+    let write = if matches!(tool, BoardTool::Post | BoardTool::Join)
+        || (tool == BoardTool::Channel && args["op"] != "list")
+    {
         match host.begin_board_write(&board_id).await {
             Ok(guard) => guard,
             Err(reason) => {
@@ -181,8 +184,12 @@ async fn run(
         // interleave with another join or leave.
         BoardTool::Join => {
             let _membership = MEMBERSHIP.lock().await;
+            let input = serde_json::from_value(args)
+                .map_err(|e| BoardError::InvalidInput(format!("board.join: {e}")))?;
             access.prepare_join(host, caller).await?;
-            dispatch_tool(service.as_ref(), &access.principal, tool, args).await?
+            let mut result = service.join(&access.principal, input).await?;
+            access.decorate(host, &mut result.membership).await?;
+            serde_json::to_value(result).map_err(|e| BoardError::Io(e.to_string()))?
         }
         BoardTool::Leave => {
             let _membership = MEMBERSHIP.lock().await;
@@ -192,6 +199,16 @@ async fn run(
             {
                 let _membership = MEMBERSHIP.lock().await;
                 access.ensure_tree_membership(host).await?;
+            }
+            if tool == BoardTool::Members {
+                return goat2_host_ports::board::live_members(
+                    host,
+                    service.as_ref(),
+                    &access.principal,
+                    args,
+                    access.partition == goat2_contracts::BoardTrustPartition::External,
+                )
+                .await;
             }
             // A bot's post is a hand-off of this run: the wakes it causes are checked against the
             // run's bot-to-bot flow, so the host records the run before the post commits, and takes

@@ -391,6 +391,8 @@ impl Mesh {
     /// The owner posts on its own board on A.
     async fn post(&self, key: &str) {
         let post = BoardPostInput {
+            channel: None,
+            outcome_id: None,
             board_id: self.id(),
             kind: BoardEventKind::Instruction,
             text: format!("next step {key}"),
@@ -438,6 +440,12 @@ async fn rpc(from: &Host, to: &str, body: PeerRpcBody) -> PeerRpcResponse {
     let svc = from.remote_dispatch();
     let mut client = open_and_handshake_peer_rpc(&svc, to).await.unwrap();
     assert!(client.capabilities.iter().any(|c| c == MESH_CAP_BOARD));
+    assert!(
+        client
+            .capabilities
+            .iter()
+            .any(|c| c == goat2_host_peer::peer::MESH_CAP_BOARD_V2)
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     rpc_round_trip(&mut client, body, deadline).await.unwrap()
 }
@@ -480,6 +488,16 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
         include_inactive: false,
     });
     let listed = done(mesh.call(&mesh.child, members.clone()).await);
+    let remote = listed["roster"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["threadKey"] == mesh.child.as_str())
+        .unwrap();
+    assert_eq!(remote["hostName"], "peer-b");
+    let call: BoardPeerCall = serde_json::from_value(serde_json::json!({"tool":"channel","input":{"boardId":mesh.id(),"op":"create","channel":"release"}})).unwrap();
+    let created = done(mesh.call(&mesh.child, call).await);
+    assert_eq!(created["channel"]["name"], "release");
     assert!(
         listed["members"]
             .as_array()
@@ -488,6 +506,8 @@ async fn board_calls_and_push_wakes_cross_machines_over_board_1() {
             .any(|m| m["threadKey"] == mesh.child.as_str())
     );
     let post = BoardPeerCall::Post(BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: mesh.id(),
         kind: BoardEventKind::Progress,
         text: "half done".into(),
@@ -639,6 +659,8 @@ async fn a_peer_without_board_1_is_never_sent_a_board_frame() {
         BoardWaitResult::Parked { .. }
     ));
     let post = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board.board_id.clone(),
         kind: BoardEventKind::Instruction,
         text: "go".into(),
@@ -1011,6 +1033,10 @@ async fn remote_board_mcp_post_and_read() {
         .read(
             &BoardCaller::Person,
             goat2_contracts::BoardReadInput {
+                tail: None,
+                seqs: Vec::new(),
+                channel: None,
+                compact: false,
                 board_id: mesh.id(),
                 after_seq: None,
                 epoch: None,
@@ -1050,17 +1076,22 @@ async fn remote_board_mcp_post_and_read() {
     mesh.b.close().await;
 }
 
-struct BoardlessOrigin {
+struct OlderOrigin {
+    board_v1: bool,
     closed: Mutex<Option<tokio::sync::oneshot::Sender<usize>>>,
 }
 
 #[async_trait]
-impl PeerDialer for BoardlessOrigin {
+impl PeerDialer for OlderOrigin {
     async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         use futures_util::{SinkExt, StreamExt};
         use goat2_contracts::{HostFrame, MeshHello};
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
+        let mut capabilities = vec!["remote_dispatch/1".into()];
+        if self.board_v1 {
+            capabilities.push(MESH_CAP_BOARD.into());
+        }
         let done = self.closed.lock().unwrap().take().unwrap();
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
@@ -1068,7 +1099,7 @@ impl PeerDialer for BoardlessOrigin {
                 hello: MeshHello {
                     protocol_version: 1,
                     min_protocol_version: 1,
-                    capabilities: vec!["remote_dispatch/1".into()],
+                    capabilities,
                     host_version: "older".into(),
                 },
                 machine: serde_json::from_value(
@@ -1102,7 +1133,8 @@ async fn remote_board_mcp_refuses_peer_without_board_capability() {
     let grant = remote_worker_grant(&mesh).await;
     let before = mesh.high_water().await;
     let (done, closed) = tokio::sync::oneshot::channel();
-    mesh.b.host.set_peer_dialer(Arc::new(BoardlessOrigin {
+    mesh.b.host.set_peer_dialer(Arc::new(OlderOrigin {
+        board_v1: false,
         closed: Mutex::new(Some(done)),
     }));
     let post = serde_json::json!({"boardId":mesh.id(), "kind":"progress", "text":"must not arrive", "clientRequestId":"unsupported-peer"});
@@ -1159,6 +1191,42 @@ async fn remote_board_mcp_refuses_synchronous_wait_before_dial() {
     match result {
         SurfaceResult::Error { error } => assert_eq!(error.reason, "invalid_params"),
         other => panic!("expected a local synchronous wait refusal: {other:?}"),
+    }
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v1_only_origin_never_receives_channel_calls_or_precise_reads() {
+    let mesh = Mesh::new().await;
+    let grant = remote_worker_grant(&mesh).await;
+    for (path, args) in [
+        (
+            "board.channel",
+            serde_json::json!({"boardId":mesh.id(),"op":"list"}),
+        ),
+        (
+            "board.read",
+            serde_json::json!({"boardId":mesh.id(),"tail":2,"compact":true}),
+        ),
+    ] {
+        let (done, closed) = tokio::sync::oneshot::channel();
+        mesh.b.host.set_peer_dialer(Arc::new(OlderOrigin {
+            board_v1: true,
+            closed: Mutex::new(Some(done)),
+        }));
+        let result = remote_mcp_call(&mesh, grant.clone(), path, args).await;
+        assert!(
+            matches!(result,SurfaceResult::Error{ref error} if error.reason=="unsupported_peer" && !error.retryable),
+            "{result:?}"
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), closed)
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
     }
     mesh.a.close().await;
     mesh.b.close().await;

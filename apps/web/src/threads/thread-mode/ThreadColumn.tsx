@@ -17,6 +17,8 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../../host
 import { threadKey } from "../../host/threadIdentity.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { botChatRows } from "../../bot-home/botChatRows.ts";
+import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
+import { useHubThreadSend } from "./useHubThreadSend.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
@@ -270,6 +272,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const usage = useProviderUsage(displayedSelection, usageMachine);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
+  const hubSend = useHubThreadSend(client, card, setError, locale);
   const navigate = useNavigate();
   const diskFull = useHostDiskCritical(client);
   // Stable banner actions: useNavigate's shim returns a new function each render, which made the compiler-memoized
@@ -356,15 +359,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || !card || fenced) return;
-    if (dock.active !== null || editing !== null || modelChangePending(card.id)) {
-      setComposerDraftFromTimeline(text);
+    // While the thread cannot take it (an open request, a queued message being edited, a model change, a Hub that does
+    // not hold this bot conversation) the prompt joins what is already typed, as Bot Home's does (BotChat.tsx).
+    const target = dock.active !== null || editing !== null || modelChangePending(card.id) ? null : hubSend.resolve(card);
+    if (!target) {
+      const draft = (inputRef.current?.getValue() ?? "").trimEnd();
+      const joined = draft ? `${draft}\n${text}` : text;
+      if (editing !== null) {
+        setEditingDraft(joined);
+        requestAnimationFrame(() => inputRef.current?.focusAtEnd());
+      } else setComposerDraftFromTimeline(joined);
       return;
     }
-    client.sendMessage(
-      { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) },
-      text,
-      followUpModeOf(card, { followUpBehavior, running }),
-    );
+    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
   });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
@@ -382,11 +389,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
     if (modelChangePending(target.id)) return false;
+    // #6208: the Hub tuple is pinned before an open approval is declined; if it moved meanwhile (another generation,
+    // roster or Hub), nothing goes out.
+    const pinned = hubSend.resolve(target);
+    if (!pinned) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
+    if (!hubSend.confirm(target, pinned)) return false;
     setError(null);
     client.sendMessage(
-      { threadId: target.id, ...(target.machine ? { machine: target.machine } : {}) },
+      pinned,
       text,
       followUpModeOf(target, {
         followUpBehavior,
@@ -653,7 +665,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     : dock.active !== null ? webT("context.answerRequest", undefined, locale)
     : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
-  const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
+  // /compact is a send too: a Hub bot conversation's goes out under the same fence (#6208).
+  const compactTarget = card ? threadSendTarget(client, card) : null;
+  const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, ...(compactTarget ? { target: compactTarget } : {}), canSend: () => !card || hubSend.resolve(card) !== null, provider: engineProvider, disabledReason: compactDisabledReason });
   const handleClearSession = async () => {
     if (!card || fenced) return;
     const res = await run({

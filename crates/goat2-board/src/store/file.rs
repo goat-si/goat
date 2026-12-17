@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_contracts::{
-    BoardAckInput, BoardAckResult, BoardDeliveryReceipt, BoardEventId, BoardId, BoardJoinInput,
-    BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMemberId, BoardMembersInput,
-    BoardMembersResult, BoardMembership, BoardMembershipOrigin, BoardPlanReadInput,
-    BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
-    BoardPrincipal, BoardReadInput, BoardReadResult, BoardSummary, BoardTrustPartition,
-    BoardWaitInput, BoardWaitResult, BoardWaiterView, ThreadId,
+    BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardDeliveryReceipt,
+    BoardEventId, BoardId, BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult,
+    BoardMemberId, BoardMembersInput, BoardMembersResult, BoardMembership, BoardMembershipOrigin,
+    BoardPlanReadInput, BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult,
+    BoardPostInput, BoardPrincipal, BoardReadInput, BoardReadResult, BoardSummary,
+    BoardTrustPartition, BoardWaitInput, BoardWaitResult, BoardWaiterView, ThreadId,
 };
 
 use crate::clock::Clock;
@@ -47,6 +47,44 @@ fn poisoned<T>(_: T) -> BoardError {
 }
 
 impl FileBoardStore {
+    /// Trusted host metadata for an active membership.
+    pub fn set_member_alias(
+        &self,
+        board: &BoardId,
+        id: &BoardMemberId,
+        alias: Option<String>,
+    ) -> BoardResult<()> {
+        self.with_board(board, |handle| {
+            handle.set_alias(id, alias, self.clock.now_ms())
+        })
+    }
+
+    pub fn set_member_host(
+        &self,
+        board: &BoardId,
+        id: &BoardMemberId,
+        host_name: Option<String>,
+    ) -> BoardResult<()> {
+        self.with_board(board, |handle| {
+            handle.ensure_writable()?;
+            let member = handle
+                .state
+                .members
+                .get(id)
+                .filter(|m| m.active)
+                .ok_or(BoardError::NotMember)?;
+            if member.host_name != host_name {
+                handle.commit(RecordBody::Channel {
+                    delta: super::records::ChannelDelta::SetHostName {
+                        member_id: id.clone(),
+                        host_name,
+                    },
+                })?;
+            }
+            Ok(())
+        })
+    }
+
     /// The seq of a retained or compacted event by id, from the board's event index (the host reads
     /// who posted a delivery's event without scanning the journal). None: no such event.
     pub fn event_seq(&self, board: &BoardId, event_id: &BoardEventId) -> BoardResult<Option<u64>> {
@@ -450,7 +488,16 @@ impl BoardStore for FileBoardStore {
         // (close_waiter), so a crossed wait is still refused while the thread is blocked.
         self.with_board(&input.board_id, |board| {
             let (now, at) = self.now();
-            board.post(caller, input, admission, now, at, &self.stats)
+            let before = board.state.high_water;
+            let result = board.post(caller, input, admission, now, at, &self.stats);
+            if input.kind == goat2_contracts::BoardEventKind::Done
+                && let Some(thread) = caller.thread_key()
+                && thread != &board.owner
+                && board.state.high_water > before
+            {
+                self.graph()?.remove_on_board(thread, &board.board_id);
+            }
+            result
         })
     }
 
@@ -478,7 +525,7 @@ impl BoardStore for FileBoardStore {
         input: &BoardJoinInput,
     ) -> BoardResult<BoardJoinResult> {
         let (now, at) = self.now();
-        self.with_board(&input.board_id, |board| board.join(caller, now, at))
+        self.with_board(&input.board_id, |board| board.join(input, caller, now, at))
     }
 
     fn leave(
@@ -497,6 +544,15 @@ impl BoardStore for FileBoardStore {
         })
     }
 
+    fn channel(
+        &self,
+        caller: &AuthenticatedPrincipal,
+        input: &BoardChannelInput,
+    ) -> BoardResult<BoardChannelResult> {
+        self.with_board(&input.board_id, |board| {
+            board.channel(caller, input, self.now().1)
+        })
+    }
     fn members(
         &self,
         caller: &AuthenticatedPrincipal,

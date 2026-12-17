@@ -2,9 +2,9 @@
 //! wake policy is not changed.
 
 use goat2_contracts::{
-    BOARD_CLIENT_REQUEST_ID_MAX_BYTES, BOARD_TEXT_MAX_BYTES, BoardEvent, BoardEventId,
-    BoardEventKind, BoardId, BoardMemberId, BoardPostInput, BoardWaiterView, ChildResultStatus,
-    ParentWakePolicy, ThreadId,
+    BOARD_CLIENT_REQUEST_ID_MAX_BYTES, BOARD_DEFAULT_CHANNEL, BOARD_TEXT_MAX_BYTES, BoardEvent,
+    BoardEventId, BoardEventKind, BoardId, BoardMemberId, BoardPostInput, BoardPrincipal,
+    BoardWaitScope, BoardWaiterView, ChildResultStatus, ParentWakePolicy, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -96,6 +96,58 @@ pub fn fast_path(event: &BoardEvent) -> bool {
         || (event.urgent && matches!(event.kind, BoardEventKind::Blocked | BoardEventKind::Ask))
 }
 
+/// Live post, immediate wait and recovery use the same frozen filter.
+pub(crate) fn matches_waiter(
+    waiter: &BoardWaiterView,
+    event: &BoardEvent,
+    member: &BoardMemberId,
+    owner: Option<&BoardMemberId>,
+) -> bool {
+    if event.seq <= waiter.after_seq
+        || matches!(&event.author, BoardPrincipal::Member { member_id } if member_id == member)
+    {
+        return false;
+    }
+    let f = &waiter.filter;
+    let direct = event.to.contains(member);
+    let authority = event.author == BoardPrincipal::Person
+        || matches!(&event.author, BoardPrincipal::Member {member_id} if Some(member_id) == owner);
+    let scope = f.scope.unwrap_or(if f.addressed_to_me {
+        BoardWaitScope::Mentions
+    } else {
+        BoardWaitScope::Doorbell
+    });
+    if let Some(ask) = &waiter.until_answer_to {
+        return event.kind == BoardEventKind::Answer
+            && event.reply_to.as_ref() == Some(ask)
+            && (scope != BoardWaitScope::Authority || (direct && authority));
+    }
+    if (!f.kinds.is_empty() && !f.kinds.contains(&event.kind)) || (f.urgent_only && !event.urgent) {
+        return false;
+    }
+    let emergency = event.kind == BoardEventKind::Emergency;
+    let channel = event.channel.as_deref().unwrap_or(BOARD_DEFAULT_CHANNEL);
+    let main = channel == BOARD_DEFAULT_CHANNEL;
+    let subscribed =
+        f.channels.iter().any(|s| s == "*" || s == channel) || (main && f.channels.is_empty());
+    if !(subscribed || direct || emergency) {
+        return false;
+    }
+    let mentions = direct || event.broadcast || (!main && subscribed) || fast_path(event);
+    match scope {
+        BoardWaitScope::All => true,
+        BoardWaitScope::Authority => emergency || (direct && authority),
+        BoardWaitScope::Mentions => mentions,
+        BoardWaitScope::Doorbell => {
+            mentions
+                || (main
+                    && (authority
+                        || event.author == BoardPrincipal::System
+                        || Some(member) == owner))
+        }
+    }
+}
+
 /// The post that records a routed child result on the owner's board. It names no recipient, so it
 /// queues no delivery and wakes nobody; the owner reads it from the board. `key` is the result's
 /// wake key, so a retry after a crash is answered from the board's idempotency record.
@@ -115,6 +167,8 @@ pub fn child_result_post(
         format!("child:{:x}", Sha256::digest(key.as_bytes()))
     };
     BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board_id.clone(),
         kind: if *status == ChildResultStatus::Completed {
             BoardEventKind::Done

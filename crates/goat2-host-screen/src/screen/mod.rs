@@ -1,4 +1,5 @@
 //! Host-side screen and code cell process management.
+pub mod admission;
 pub mod app_port;
 pub mod audit_error;
 pub mod binding_hints;

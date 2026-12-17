@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "已保存密钥",
   "mediaGen.providers.manage": "设置提供方",
   "mediaGen.providers.noneActive": "暂无已启用模型",
+  "mediaGen.providers.notInstalled": "未安装",
   "mediaGen.providers.notSignedIn": "未登录",
   "mediaGen.providers.replaceKeyPlaceholder": "替换已保存的密钥",
   "mediaGen.providers.routeLocalCli": "本地订阅",

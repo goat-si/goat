@@ -50,6 +50,18 @@ crate::open_enum! {
 }
 
 crate::open_enum! {
+    /// Install and sign-in state of a subscription CLI route (`byos_cli`) on the host.
+    pub enum MediaCliAuthState {
+        /// The CLI program is not installed or not on the host's PATH.
+        NotInstalled => "not_installed",
+        /// The CLI is installed but has no signed-in account.
+        NotSignedIn => "not_signed_in",
+        /// The CLI is installed and signed in.
+        SignedIn => "signed_in",
+    }
+}
+
+crate::open_enum! {
     /// Caller-selectable provider route for media generation.
     pub enum MediaProviderChoice {
         Auto => "auto",
@@ -451,6 +463,11 @@ pub struct MediaProviderStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub circuit: Option<MediaProviderCircuitStatus>,
+    /// Install and sign-in state for subscription CLI providers (absent for BYOK providers and
+    /// from hosts older than this field, where `detected` alone tells signed in or not).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cli_auth: Option<MediaCliAuthState>,
 }
 
 /// Body of `PATCH /api/media-gen/providers/{provider}` toggling a provider ON or OFF.

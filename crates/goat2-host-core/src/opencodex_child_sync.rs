@@ -57,14 +57,12 @@ impl ChildSyncer for PeerChildSyncer {
             return ChildSyncAnswer::Unreachable("this host is shutting down".to_owned());
         };
         let host = Host { inner };
-        let links = host.inner.mesh.pen_links();
-        let member = links.is_some_and(|links| {
-            links
-                .bound_members()
-                .iter()
-                .any(|(_, device_id, _)| device_id == &child.id)
-        });
-        if !member {
+        if !host
+            .inner
+            .mesh
+            .pen_links()
+            .is_some_and(|links| links.has_bound_member(&child.id))
+        {
             return ChildSyncAnswer::NotMember;
         }
         crate::mcp::remote_dispatch::opencodex_child_sync_rpc(&host, &child.id, link_id, deadline)
@@ -97,17 +95,9 @@ impl PeerMemberReader {
         let links = host.inner.mesh.pen_links();
         // Membership: this host's Pen links, else (an in-process mesh without Pen) its dialer's bound peers.
         match links {
-            Some(links) => {
-                let node = links
-                    .bound_members()
-                    .into_iter()
-                    .find(|(_, device_id, _)| device_id == &target.id)
-                    .map(|(node, _, _)| node);
-                let relayed = node.as_deref().is_some_and(|node| {
-                    links.active_path_for_node(node) == Some(goat2_contracts::MachinePath::Relay)
-                });
-                (node.is_some(), relayed)
-            }
+            Some(links) => links
+                .bound_member_relayed(&target.id)
+                .map_or((false, false), |relayed| (true, relayed)),
             None => (
                 host.inner
                     .mesh

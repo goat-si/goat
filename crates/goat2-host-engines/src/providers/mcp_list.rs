@@ -451,6 +451,16 @@ fn project_model(
     row
 }
 
+#[test]
+fn projects_native_audio_limits_without_modalities() {
+    let audio = json!({"maxBytes":10,"maxTotalBytes":20,"mimeTypes":["audio/wav"]});
+    let caps = serde_json::from_value(json!({"audioInput":audio})).unwrap();
+    assert_eq!(
+        project_model_capabilities(&caps, &|_| None).unwrap()["audioInput"],
+        audio
+    );
+}
+
 fn project_model_capabilities(
     caps: &ModelCapabilities,
     safe_opt: &impl Fn(Option<&str>) -> Option<String>,
@@ -467,6 +477,9 @@ fn project_model_capabilities(
     }
     if let Some(outputs) = caps.output_modalities.as_ref().filter(|m| !m.is_empty()) {
         map.insert("outputModalities".into(), json!(outputs));
+    }
+    if let Some(audio) = caps.audio_input.as_ref() {
+        map.insert("audioInput".into(), json!(audio));
     }
     if let Some(video) = caps.video_input.as_ref() {
         map.insert("videoInput".into(), json!(video));

@@ -132,6 +132,7 @@
   "files.readError.restricted": "对此路径的访问受到限制。",
   "files.readError.sensitive": "对凭据和密钥文件的访问受到限制。",
   "files.readError.tooLarge": "此文件过大，无法在此处显示。",
+  "files.readError.unsupportedMedia": "此文件为空、格式 GOAT 无法显示，或其内容与扩展名不符。",
   "files.readError.workspaceAccess": "无法访问工作区文件夹。",
   "files.rootSwitcher.chooseFolder": "选择文件夹…",
   "files.rootSwitcher.currentCustom": "正在浏览自定义文件夹",

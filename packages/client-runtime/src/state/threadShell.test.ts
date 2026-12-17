@@ -649,17 +649,51 @@ describe("v2 thread shell lists", () => {
       );
       expect(listNotifications).toBe(3);
 
+      // A GOAT 2 card that is unread carries its updatedAt as the unread mark, so the mark ticks with the run:
+      // its time alone changes nothing a row shows.
+      const beforeUnreadTick = harness.registry.get(quietAtom);
+      setThread(
+        {
+          ...running,
+          updatedAt: at(5),
+          lastVisitedAt: at(5),
+          latestUserMessageAt: at(2),
+          markedUnreadCompletionAt: at(5),
+          wokeAt: at(4),
+          itemCount: 9,
+        },
+        6,
+      );
+      expect(harness.registry.get(quietAtom)).toBe(beforeUnreadTick);
+      expect(listNotifications).toBe(3);
+      // Marked read during the run: the mark is gone, and that reaches the row.
+      setThread(
+        {
+          ...running,
+          updatedAt: at(6),
+          lastVisitedAt: at(6),
+          latestUserMessageAt: at(2),
+          markedUnreadCompletionAt: null,
+          wokeAt: at(4),
+          itemCount: 10,
+        },
+        7,
+      );
+      expect(harness.registry.get(quietAtom)).not.toBe(beforeUnreadTick);
+      expect(harness.registry.get(quietAtom)?.source.markedUnreadCompletionAt).toBeNull();
+      expect(listNotifications).toBe(4);
+
       // Once the run stops, latestAnswerExcerpt and lastVisitedAt reflect the final state.
       setThread(
         {
           ...running,
           activeRunId: null,
           status: "completed",
-          updatedAt: at(5),
-          lastVisitedAt: at(5),
+          updatedAt: at(7),
+          lastVisitedAt: at(7),
           latestAnswerExcerpt: "Final answer",
         },
-        6,
+        8,
       );
       expect(harness.registry.get(quietAtom)?.source.latestAnswerExcerpt).toBe("Final answer");
     } finally {
@@ -672,6 +706,68 @@ describe("v2 thread shell lists", () => {
 });
 
 describe("child thread requests", () => {
+  it("indexes subagent children once per snapshot, however many rows are mounted", () => {
+    const { registry, threads, snapshotAtom } = makeHarness();
+    let parentIdReads = 0;
+    const rows = 10;
+    const parents = Array.from({ length: rows }, (_, index) => ({
+      ...v2ThreadShell,
+      id: ThreadId.make(`parent-${index}`),
+    }));
+    const children = parents.map((parent, index) => ({
+      ...v2ThreadShell,
+      id: ThreadId.make(`child-${index}`),
+      creationSource: "mcp" as const,
+      activityRunStatus: "running" as const,
+      lineage: {
+        rootThreadId: parent.id,
+        relationshipToParent: "subagent" as const,
+        get parentThreadId() {
+          parentIdReads++;
+          return parent.id;
+        },
+      },
+      // Only the first child asks; the others are plain running subagents.
+      pendingRuntimeRequest:
+        index === 0
+          ? {
+              id: RuntimeRequestId.make("question"),
+              kind: "user_input" as const,
+              createdAt: DateTime.makeUnsafe("2026-10-12T01:00:00Z"),
+              userOnly: true,
+            }
+          : null,
+    }));
+    const inputs = parents.map((parent) =>
+      threads.childThreadInputsAtom({ environmentId, threadId: parent.id }),
+    );
+    const disposers = inputs.map((atom) => registry.mount(atom));
+    const snapshot = { ...v2ShellSnapshot, threads: [...parents, ...children] };
+    registry.set(snapshotAtom(environmentId), snapshot);
+    expect(inputs.map((atom) => registry.get(atom).map((thread) => thread.id))).toEqual([
+      [ThreadId.make("child-0")],
+      ...Array.from({ length: rows - 1 }, () => []),
+    ]);
+    // One walk over the children builds the index for all ten rows (each row walking them all read it 100 times).
+    expect(parentIdReads).toBeLessThanOrEqual(3 * rows);
+
+    parentIdReads = 0;
+    registry.set(snapshotAtom(environmentId), {
+      ...snapshot,
+      threads: [
+        ...parents.map((parent, index) => (index === 0 ? { ...parent, title: "Renamed" } : parent)),
+        ...children,
+      ],
+    });
+    expect(inputs.map((atom) => registry.get(atom).length)).toEqual([
+      1,
+      ...Array.from({ length: rows - 1 }, () => 0),
+    ]);
+    expect(parentIdReads).toBeLessThanOrEqual(3 * rows);
+    for (const dispose of disposers) dispose();
+    registry.dispose();
+  });
+
   it("lists a delegated child's questions and approvals on its parent", () => {
     const { registry, threads, snapshotAtom } = makeHarness();
     const root = v2ThreadShell;

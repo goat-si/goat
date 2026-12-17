@@ -56,6 +56,8 @@ export const DRIVER_TO_USAGE_KIND: ReadonlyMap<string, UsageProviderKind> = new 
   ["antigravity", "antigravity"],
   ["pi", "pi"],
   ["omo", "omo"],
+  // mhc writes its sessions under ~/.omo/agent/sessions, which the ledger scans as OmO.
+  ["mhc", "omo"],
   ["muse", "muse"],
 ]);
 
@@ -84,6 +86,7 @@ export function inferDriverFromInstanceId(instanceId: string): string {
   if (lower === "pi" || lower.startsWith("pi-") || lower.startsWith("pi:")) return "pi";
   if (lower === "muse" || lower.startsWith("muse")) return "muse";
   if (lower === "omo" || lower.startsWith("omo")) return "omo";
+  if (lower === "mhc" || lower.startsWith("mhc")) return "mhc";
   if (lower.startsWith("acp")) return "acpRegistry";
   return instanceId;
 }

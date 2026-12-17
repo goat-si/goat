@@ -379,6 +379,8 @@ export abstract class FakeHostScenes extends FakeHostState {
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
       boardWs: true,
+      boardWsV2: true,
+      remoteBoard: true,
       ...(this.world.botHomeNodeId ? {
         remoteBots: true, remotePanels: true, remoteThreadCommands: true,
         poolMain: { nodeId: this.world.botHomeNodeId, botId: "main" },

@@ -312,6 +312,7 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
 
   const isInActiveDemand = (environmentId: EnvironmentId) =>
     currentActiveDemandIds.pipe(Effect.map((ids) => ids === null || ids.has(environmentId)));
+  const boundedDemand = options.maxConcurrentConnections !== undefined;
 
   const getEntry = Effect.fn("EnvironmentRegistry.getEntry")(function* (
     environmentId: EnvironmentId,
@@ -513,6 +514,10 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
       next.set(target.environmentId, entry);
       return next;
     });
+    // Under bounded demand a machine outside the demand set is not dialed, so it needs no supervisor yet: the first
+    // reader (acquireSupervisor) or the demand that reaches it (setActiveDemand) creates one, as `start` leaves it.
+    // Read after the entry is stored, because the demand set is computed from the entries.
+    if (boundedDemand && !(yield* isInActiveDemand(target.environmentId))) return;
     yield* createServiceScope(entry);
   });
 
@@ -1301,7 +1306,11 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
             Effect.gen(function* () {
               const lease = (yield* SubscriptionRef.get(serviceScopes)).get(environmentId);
               if (lease !== undefined) {
+                // On a supervisor that is already not wanted this signals nothing (supervisor.ts `disconnect`).
                 yield* lease.supervisor.disconnect;
+                // No session to release: every machine outside the demand set is evicted again on each demand
+                // change, and almost all of them were disconnected long ago.
+                if (Option.isNone(yield* SubscriptionRef.get(lease.supervisor.session))) return;
                 // Wait briefly for the evicted supervisor to release its session before
                 // connecting the newly demanded environment so we do not race socket caps.
                 yield* Stream.concat(

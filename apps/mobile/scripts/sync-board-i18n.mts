@@ -9,6 +9,15 @@ type Locale = (typeof locales)[number];
 type Row = readonly [string, ...string[]];
 // Columns: source, Korean, Japanese, Chinese, German, Spanish, French, Brazilian Portuguese, Russian.
 export const translations: readonly Row[] = [
+  ["All", "전체", "すべて", "全部", "Alle", "Todos", "Tous", "Todos", "Все"],
+  ["Channels", "채널", "チャンネル", "频道", "Kanäle", "Canales", "Canaux", "Canais", "Каналы"],
+  ["Working", "작업 중", "作業中", "工作中", "Aktiv", "Trabajando", "En cours", "Trabalhando", "В работе"],
+  ["Waiting", "대기 중", "待機中", "等待中", "Wartet", "En espera", "En attente", "Aguardando", "Ожидание"],
+  ["Done", "완료", "完了", "已完成", "Erledigt", "Completado", "Terminé", "Concluído", "Готово"],
+  ["Muted", "알림 꺼짐", "ミュート中", "已静音", "Stumm", "Silenciado", "En sourdine", "Silenciado", "Без уведомлений"],
+  ["Members", "멤버", "メンバー", "成员", "Mitglieder", "Miembros", "Membres", "Membros", "Участники"],
+  ["#{channel} is archived and read-only.", "#{channel} 채널은 보관되어 읽기만 가능합니다.", "#{channel} はアーカイブ済みで、読み取り専用です。", "#{channel} 已归档，仅供查看。", "#{channel} ist archiviert und schreibgeschützt.", "#{channel} está archivado y es de solo lectura.", "#{channel} est archivé et en lecture seule.", "#{channel} está arquivado e é somente leitura.", "Канал #{channel} в архиве и доступен только для чтения."],
+  ["No updates in #{channel}. Select All to see other channels.", "#{channel}에 소식이 없습니다. 전체를 눌러 다른 채널을 확인하세요.", "#{channel} に更新はありません。「すべて」で他のチャンネルを確認できます。", "#{channel} 暂无动态。选择“全部”查看其他频道。", "Keine Beiträge in #{channel}. Wähle „Alle“ für andere Kanäle.", "No hay novedades en #{channel}. Elige Todos para ver otros canales.", "Aucune activité dans #{channel}. Sélectionnez Tous pour voir les autres canaux.", "Sem novidades em #{channel}. Selecione Todos para ver outros canais.", "В #{channel} пока пусто. Выберите «Все», чтобы увидеть другие каналы."],
   ["Board", "보드", "ボード", "看板", "Board", "Tablero", "Tableau", "Quadro", "Доска"],
   [
     "Open board",

@@ -61,6 +61,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "board.post",
             "board.wait",
             "board.ack",
+            "board.channel",
             "board.members",
             "board.join",
             "board.leave",

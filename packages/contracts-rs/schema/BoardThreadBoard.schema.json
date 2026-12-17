@@ -12,11 +12,38 @@
       "description": "One membership of a thread on a board (`bmb_<uuid>`).",
       "type": "string"
     },
+    "BoardMemberStatus": {
+      "enum": [
+        "working",
+        "waiting",
+        "done",
+        "muted"
+      ],
+      "type": "string"
+    },
     "BoardMembership": {
       "description": "One thread's membership on a board.",
       "properties": {
         "active": {
           "type": "boolean"
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hostName": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "joinedAtSeq": {
           "description": "First sequence this membership may see.",
@@ -24,6 +51,15 @@
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
+        },
+        "lastPostSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "lastReadSeq": {
           "format": "uint64",
@@ -41,8 +77,21 @@
           "minimum": 0,
           "type": "integer"
         },
+        "muted": {
+          "type": "boolean"
+        },
         "origin": {
           "$ref": "#/$defs/BoardMembershipOrigin"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardMemberStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "threadKey": {
           "$ref": "#/$defs/ThreadId"
@@ -94,6 +143,12 @@
         },
         "boardId": {
           "$ref": "#/$defs/BoardId"
+        },
+        "channelsRevision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "epoch": {
           "$ref": "#/$defs/BoardEpoch"

@@ -3,7 +3,7 @@ import { MAX_ACTIVE_MOBILE_SOCKETS } from "./mobile-socket-governor";
 
 export { QUIET_RESUME_MS };
 export const MOBILE_LONG_BACKGROUND_AFTER_MS = 10_000;
-export const FOREGROUND_WAKE_WATCH_INTERVAL_MS = 2_000;
+export const FOREGROUND_WAKE_WATCH_INTERVAL_MS = 5_000;
 export const FOREGROUND_CLOCK_JUMP_THRESHOLD_MS = 10_000;
 /**
  * Deferrable housekeeping on a return to the foreground (retrying held-back cache writes) waits this long, so the

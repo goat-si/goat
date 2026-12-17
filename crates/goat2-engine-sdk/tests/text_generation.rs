@@ -46,7 +46,7 @@ fn request(cwd: &Path, model: &str, timeout: Duration) -> TextGenerationRequest 
 }
 
 const FAKE_PI_SCRIPT: &str = r#"#!/bin/sh
-printf '%s\n' "$@" > "$FAKE_DIR/args"
+printf '%s\0' "$@" > "$FAKE_DIR/args"
 printf '%s' "$(pwd)" > "$FAKE_DIR/cwd"
 printf '%s' "$$" > "$FAKE_DIR/pid.tmp" && mv "$FAKE_DIR/pid.tmp" "$FAKE_DIR/pid"
 while IFS= read -r line; do
@@ -101,6 +101,7 @@ fn fake_pi(profile: PiProfile, mode: &str) -> (PiFactory, PathBuf, ProviderTarge
         instance_id: ProviderInstanceId::new(match profile {
             PiProfile::Pi => "pi",
             PiProfile::Omo => "omo",
+            PiProfile::Mhc => "mhc",
         }),
         launch: Some(LaunchSpec {
             binary: None,
@@ -138,9 +139,10 @@ async fn pi_and_omo_generate_text_disable_tools_and_extensions_and_handle_errors
             answer,
             serde_json::json!({"title": "Pi Generated Title", "needsRefinement": false})
         );
+        // NUL-terminated, so an argument that spans lines stays one.
         let args: Vec<String> = std::fs::read_to_string(dir.join("args"))
             .unwrap()
-            .lines()
+            .split_terminator('\0')
             .map(String::from)
             .collect();
         assert!(args.windows(2).any(|w| w == ["--mode", "rpc"]));

@@ -99,6 +99,7 @@ export const BUILTIN_SKILL_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
   "opencode",
   "pi",
   "omo",
+  "mhc",
 ]);
 
 export const BuiltInSkillActivationInput = Schema.Struct({

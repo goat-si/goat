@@ -677,6 +677,10 @@ fn registry_schema_fields_match_structs() {
                 e,
                 goat2_contracts::codegen::schema_value::<goat2_contracts::BoardAckInput>(),
             ),
+            "board.channel" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::BoardChannelInput>(),
+            ),
             "board.members" => contract_fields(
                 e,
                 goat2_contracts::codegen::schema_value::<goat2_contracts::BoardMembersInput>(),

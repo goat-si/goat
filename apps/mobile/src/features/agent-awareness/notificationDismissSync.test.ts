@@ -961,4 +961,102 @@ describe("createMobileNotificationDismissCoordinator", () => {
     expect(accepted).toBe(true);
     expect(fake.badgeHistory).toEqual([1]);
   });
+
+  it("fails closed on WS request_resolved(threadOpenAsks=0) and silent push sweeps after invalidateAuthoritative until fresh sync runs", async () => {
+    const fake = createFakeNotifications([
+      fcmNotification("notif-B", {
+        environmentId: "env-1",
+        threadId: "thr-1",
+        requestId: "req-B",
+        kind: "needs_you",
+      }),
+    ]);
+    const coordinator = createMobileNotificationDismissCoordinator({
+      platform: "ios",
+      notifications: fake.port,
+    });
+
+    await coordinator.setPairedEnvironments(["env-1"]);
+    const epoch = coordinator.resetEnvironmentSession("env-1");
+    coordinator.setEnvironmentConnected("env-1", true);
+
+    // Initial authoritative snapshot only knows req-A.
+    await coordinator.syncAuthoritativeState({
+      connectedEnvironmentIds: ["env-1"],
+      summaryBadgeCount: 1,
+      allConnectedFeedsLoaded: true,
+      environments: new Map([
+        [
+          "env-1",
+          {
+            feedLoaded: true,
+            shellsLoaded: true,
+            openAskThreadIds: new Set(["thr-1"]),
+            openRequestIds: new Set(["req-A"]),
+            threads: new Map(),
+          },
+        ],
+      ]),
+    });
+
+    // Re-add notif-B (representing a fresh notification arriving right as req-A is replaced by req-B).
+    fake.add(
+      fcmNotification("notif-B", {
+        environmentId: "env-1",
+        threadId: "thr-1",
+        requestId: "req-B",
+        kind: "needs_you",
+      }),
+    );
+
+    // Runtime synchronously marks authoritative state dirty on feed change (before 250 ms coalesced sync).
+    coordinator.invalidateAuthoritative();
+
+    // Immediate WS request_resolved(req-A, threadOpenAsks=0) MUST NOT dismiss still-open notif-B.
+    await coordinator.handleWsDismissal(
+      "env-1",
+      {
+        sequence: 1,
+        threadId: "thr-1",
+        requestId: "req-A",
+        reason: "request_resolved",
+        threadOpenAsks: 0,
+        badgeCount: 0,
+      },
+      epoch,
+    );
+    expect(fake.presented.has("notif-B")).toBe(true);
+
+    // Immediate thread-wide silent push MUST NOT dismiss still-open notif-B either.
+    const pushHandled = await coordinator.handleSilentDismissPush({
+      v: 1,
+      kind: "dismiss",
+      eventId: "ev-dirty-1",
+      environmentId: "env-1",
+      threadId: "thr-1",
+      sequence: 1,
+    });
+    expect(pushHandled).toBe(true);
+    expect(fake.presented.has("notif-B")).toBe(true);
+
+    // Fresh authoritative sync clears dirty and keeps notif-B open.
+    await coordinator.syncAuthoritativeState({
+      connectedEnvironmentIds: ["env-1"],
+      summaryBadgeCount: 1,
+      allConnectedFeedsLoaded: true,
+      environments: new Map([
+        [
+          "env-1",
+          {
+            feedLoaded: true,
+            shellsLoaded: true,
+            openAskThreadIds: new Set(["thr-1"]),
+            openRequestIds: new Set(["req-B"]),
+            threads: new Map(),
+          },
+        ],
+      ]),
+    });
+    expect(fake.presented.has("notif-B")).toBe(true);
+  });
 });

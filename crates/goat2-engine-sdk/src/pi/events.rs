@@ -500,9 +500,12 @@ impl Translator {
 }
 
 #[cfg(test)]
+mod mhc_permission_tests;
+#[cfg(test)]
 mod no_raw_text_tests;
 mod redact;
 mod requests;
 #[cfg(test)]
 mod retry_tests;
+pub(super) use requests::{MHC_ALLOW_ONCE, MHC_DENY};
 mod translate;

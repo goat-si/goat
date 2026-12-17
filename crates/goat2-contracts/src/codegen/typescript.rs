@@ -428,6 +428,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CompactMediaGenRef>(&cfg)?;
         export::<MediaGenerationResult>(&cfg)?;
         export::<MediaModelCapability>(&cfg)?;
+        export::<MediaCliAuthState>(&cfg)?;
         export::<MediaProviderCircuitState>(&cfg)?;
         export::<MediaProviderCircuitStatus>(&cfg)?;
         export::<MediaProviderStatus>(&cfg)?;
@@ -537,6 +538,13 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BoardErrorBody>(&cfg)?;
         export::<BoardReadInput>(&cfg)?;
         export::<BoardReadResult>(&cfg)?;
+        export::<BoardMemberStatus>(&cfg)?;
+        export::<BoardWaitScope>(&cfg)?;
+        export::<BoardChannelOp>(&cfg)?;
+        export::<BoardChannel>(&cfg)?;
+        export::<BoardChannelInput>(&cfg)?;
+        export::<BoardChannelResult>(&cfg)?;
+        export::<BoardRosterEntry>(&cfg)?;
         export::<BoardPostInput>(&cfg)?;
         export::<BoardPostResult>(&cfg)?;
         export::<BoardWaitInput>(&cfg)?;

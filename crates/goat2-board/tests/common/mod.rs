@@ -80,6 +80,8 @@ impl Fixture {
 
     pub fn input(&self, kind: BoardEventKind, text: &str, request: &str) -> BoardPostInput {
         BoardPostInput {
+            channel: None,
+            outcome_id: None,
             board_id: self.board.clone(),
             kind,
             text: text.into(),
@@ -105,6 +107,10 @@ impl Fixture {
             .read(
                 caller,
                 &BoardReadInput {
+                    tail: None,
+                    seqs: vec![],
+                    channel: None,
+                    compact: false,
                     board_id: self.board.clone(),
                     after_seq: None,
                     epoch: None,
@@ -124,6 +130,10 @@ impl Fixture {
         self.store.read(
             caller,
             &BoardReadInput {
+                tail: None,
+                seqs: vec![],
+                channel: None,
+                compact: false,
                 board_id: self.board.clone(),
                 after_seq: Some(after),
                 epoch: Some(epoch),

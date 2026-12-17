@@ -7,7 +7,8 @@ import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSu
 // Started-thread adaptation of v1 ChatView.tsx:1016-1026, ThreadDetailsPanel.tsx:159-278 and
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
-import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { deferredSurface } from "../deferredSurface.ts";
 import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
@@ -28,7 +29,7 @@ import { ComputerUseHistorySection } from "../components/chat/ComputerUseHistory
 import { ThreadDetailsTelemetryStrip } from "../components/chat/ThreadDetailsTelemetry";
 import { resolveThreadDetailsQuota } from "./threadDetailsQuota.ts";
 import { useFleetUsageFeed } from "../usage/useFleetUsageFeed.ts";
-import { ThreadAutomationsPanel } from "../components/chat/ThreadAutomationsPanel";
+import type { ThreadAutomationsPanelProps } from "../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../components/ui/popover";
 import { Toggle } from "../components/ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
@@ -53,12 +54,25 @@ import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightP
 import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsControl";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
-import { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
+import type { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
 import { threadOffersWorktreeHandoff, useWorktreeHandoffFeedback, WorktreeHandoff } from "../threads/WorktreeHandoff";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
+
+const DeferredThreadAutomationsPanel = deferredSurface<ThreadAutomationsPanelProps>(
+  () => import("../components/chat/ThreadAutomationsPanel").then((m) => m.ThreadAutomationsPanel),
+  { failed: () => null },
+);
+
+const DeferredRemoteWorktreeRemove = deferredSurface<ComponentProps<typeof RemoteWorktreeRemove>>(
+  () => import("./RemoteWorktreeRemove").then((m) => m.RemoteWorktreeRemove),
+  {
+    pending: ({ children }) => <>{children({ action: null, notice: null })}</>,
+    failed: ({ children }) => <>{children({ action: null, notice: null })}</>,
+  },
+);
 
 interface StartedThreadDetailsContextValue {
   readonly anchor: RefObject<Element | null>;
@@ -209,7 +223,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title={t("details.workspace")} separated={false} showHeading={false}>
       {density === "full" ? (card.machine ? (
         worktreePath && client
-          ? <RemoteWorktreeRemove client={client} threadId={card.id} machine={card.machine} path={worktreePath}>{({ action, notice }) => remoteRow(action, notice)}</RemoteWorktreeRemove>
+          ? <DeferredRemoteWorktreeRemove client={client} threadId={card.id} machine={card.machine} path={worktreePath}>{({ action, notice }) => remoteRow(action, notice)}</DeferredRemoteWorktreeRemove>
           : remoteRow()
       ) : project ? <BranchToolbar layout="panel" panelSection="workspace" {...toolbar} /> :
         <div><div className={`${THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS} flex h-auto items-center break-all`}><FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" aria-hidden />{workspacePath || writable.disabledReason || t("details.workspaceUnavailable")}</div><div className="mx-2 my-2 text-xs text-muted-foreground">{projectsUnavailable ? t("details.projectUnavailableWithReason", { reason: projectsUnavailable }) : t("details.projectUnavailable")}</div></div>) : null}
@@ -267,7 +281,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     <ComputerUseHistorySection environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} hideWithoutPermission /></>}
     {/* PRD part3/sidebar.md: Workspace -> Version Control -> usage -> input history -> Agents -> Automations. */}
     {density === "full" ? agents : null}
-    {density === "full" ? <ThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
+    {density === "full" ? <DeferredThreadAutomationsPanel environmentId={GOAT2_ENVIRONMENT_ID} threadId={id} /> : null}
     {stamp ? <div className="mx-2 my-2 select-text overflow-x-auto text-xs text-muted-foreground" data-thread-build-info="">{stamp}</div> : null}
   </>;
 }

@@ -1,0 +1,40 @@
+{
+  "$defs": {
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "archived": {
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "subscribers": {
+      "items": {
+        "$ref": "#/$defs/BoardMemberId"
+      },
+      "type": "array"
+    },
+    "topic": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "archived",
+    "subscribers",
+    "createdAt"
+  ],
+  "title": "BoardChannel",
+  "type": "object"
+}

@@ -1,11 +1,35 @@
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
+import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import {
   enqueueThreadOutboxMessage,
   flushThreadOutbox,
   threadOutboxManager,
 } from "./thread-outbox";
+import { publishPoolReading } from "./mobilePoolReadings";
 import { expoThreadOutboxStorage } from "./thread-outbox-storage";
+
+it("captures only uncaptured hydration entries, preserving an explicit empty tap reading", async () => {
+  const environmentId = EnvironmentId.make("hydrating");
+  const owner = { clusterId: "cluster", nodeId: environmentId, generation: "2", rosterRevision: "3" };
+  publishPoolReading(environmentId, {
+    session: Symbol(),
+    value: { owner: { ...owner, v: 1, phase: "ready", roster: { "a/goat": "mapped" } } },
+  });
+  using enqueue = vi.spyOn(threadOutboxManager, "enqueue").mockResolvedValue(undefined);
+  const message = {
+    environmentId, threadId: ThreadId.make("thread"), messageId: MessageId.make("hydrating"),
+    commandId: CommandId.make("command"), text: "message", attachments: [],
+    createdAt: "2026-06-08T10:00:00.000Z",
+  };
+  await enqueueThreadOutboxMessage(message);
+  expect(enqueue).toHaveBeenLastCalledWith({ ...message, poolOwnerAtEnqueue: owner, classificationUnknown: true });
+  const captured = { ...message, poolOwnerAtEnqueue: undefined, classificationUnknown: true };
+  await enqueueThreadOutboxMessage(captured);
+  expect(enqueue).toHaveBeenLastCalledWith(captured);
+  const creation = { projectId: ProjectId.make("project"), workspaceMode: "local" as const, branch: null, worktreePath: null };
+  await enqueueThreadOutboxMessage({ ...message, creation });
+  expect(enqueue).toHaveBeenLastCalledWith({ ...message, creation, botSession: false });
+});
 
 it("rejects update flush when a queued outbox write fails (#3830)", async () => {
   const write = Promise.withResolvers<void>();

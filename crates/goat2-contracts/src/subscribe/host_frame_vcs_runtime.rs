@@ -447,6 +447,16 @@ macro_rules! host_frame_vcs_runtime {
             BoardUpdate {
                 board_id: crate::BoardId,
                 update: crate::BoardUpdate,
+                /// The board's machine when the watch was forwarded there (`subscribe_board` with
+                /// `machine`); omitted for this host's own boards.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
             },
         }
     };

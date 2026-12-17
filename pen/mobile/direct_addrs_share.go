@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 )
 
 // The cache shared with another transport in this process (the phone's Rust Pen transport, through the native
@@ -51,7 +52,7 @@ func (c *DirectAddrCache) reserveAskLocked(nodeID string, now time.Time) (uint64
 	if h, ok := c.inflight[nodeID]; ok && now.Sub(h.at) < askHoldFor {
 		return 0, false
 	}
-	if now.Sub(c.lastAsk[nodeID]) < directRefreshGap {
+	if now.Sub(c.lastAsk[nodeID].at) < directRefreshGap {
 		return 0, false
 	}
 	c.pruneAsksLocked(now)
@@ -64,7 +65,7 @@ func (c *DirectAddrCache) reserveAskLocked(nodeID string, now time.Time) (uint64
 	}
 	c.askSeq++
 	c.inflight[nodeID] = askHold{at: now, seq: c.askSeq}
-	c.lastAsk[nodeID] = now
+	c.lastAsk[nodeID] = askHistory{at: now}
 	return c.askSeq, true
 }
 
@@ -79,6 +80,9 @@ func (c *DirectAddrCache) releaseAskLocked(nodeID string, seq uint64) bool {
 
 // bumpNodeLocked raises nodeID's generation (its outstanding tokens go stale).
 func (c *DirectAddrCache) bumpNodeLocked(nodeID string) {
+	if h, ok := c.lastAsk[nodeID]; ok {
+		c.lastAsk[nodeID] = askHistory{at: h.at}
+	}
 	if _, ok := c.nodeGen[nodeID]; !ok && len(c.nodeGen) >= maxNodeGens {
 		c.clearGen++
 		c.nodeGen = map[string]int64{}
@@ -156,7 +160,7 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 		c.persistLater(change)
 		if current && has && e.Key == key {
 			for _, a := range e.Addrs {
-				if bare, ok := strings.CutPrefix(a, "ws://"); ok {
+				if bare, ok := phoneoracle.SharedDirect(a); ok {
 					out.Direct = append(out.Direct, bare)
 				}
 			}
@@ -173,7 +177,7 @@ func (c *DirectAddrCache) SharedHints(token, nodeID, noisePub string) string {
 // (4401 other than "unregistered"). With a stale token it changes nothing. A refusal forgets the node only when its
 // entry is for noisePub and was learned through phone (or does not say); with no entry it changes nothing. A relay
 // win drops the entry's candidates that lost the race (only an entry stored no later than the token was issued) and
-// asks again; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
+// asks again unless a recent answer had no candidates; a direct win asks only when the entry is missing, for another key or older than directRefreshAge. The
 // caller asks the node itself under the reservation and must call CompleteShared with it.
 func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, raced string, refused bool) string {
 	key, ok := canonicalKey(noisePub)
@@ -209,6 +213,11 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, 
 			c.touchLocked(nodeID)
 			change = c.markLocked()
 		}
+		if c.lastAsk[nodeID].cooling(now, key, phone) {
+			c.mu.Unlock()
+			c.persistLater(change)
+			return ""
+		}
 	case winner == SharedWinnerDirect:
 		if has && e.Key == key && now.Sub(time.UnixMilli(e.At)) < directRefreshAge {
 			c.mu.Unlock()
@@ -239,7 +248,7 @@ func refusalMayForget(e directEntry, has bool, key, phone string) bool {
 // relays, newline-separated) under noisePub, as learned through phone, with the rules of the cache's own asks:
 // canonical dialable candidates, at most maxDirectCandidates, allowlisted relays, earlier relays kept with their age
 // when the answer has none, an empty answer drops the entry. Anything else only releases the reservation it still owns.
-func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, phone string, answered bool, direct, relayLines string) {
+func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, phone string, answered bool, direct, relays string) {
 	incPart, seqPart, found := strings.Cut(reservation, ".")
 	inc, err1 := strconv.ParseUint(incPart, 10, 64)
 	seq, err2 := strconv.ParseUint(seqPart, 10, 64)
@@ -252,7 +261,7 @@ func (c *DirectAddrCache) CompleteShared(reservation, token, nodeID, noisePub, p
 	var change uint64
 	if c.releaseAskLocked(nodeID, seq) && answered && keyOK {
 		if t, current := c.tokenCurrentLocked(token, nodeID); current {
-			change = c.applyAnswerLocked(nodeID, key, phone, t.issuedMs, canonicalLines(direct), parseLines(relayLines))
+			change = c.applyAnswerLocked(nodeID, key, phone, t.issuedMs, canonicalLines(direct), parseLines(relays))
 		}
 	}
 	c.mu.Unlock()
@@ -314,17 +323,7 @@ func (c *DirectAddrCache) ObserveDialResultFenced(epoch int64, token string, id 
 // canonicalLines parses newline-separated direct candidates into the cache's canonical form, dropping undialable
 // ones and duplicates and keeping at most maxDirectCandidates.
 func canonicalLines(raw string) []string {
-	var out []string
-	for _, line := range parseLines(raw) {
-		canon, err := parseDirectCandidate(line)
-		if err != nil || slices.Contains(out, canon) {
-			continue
-		}
-		if out = append(out, canon); len(out) == maxDirectCandidates {
-			break
-		}
-	}
-	return out
+	return phoneoracle.CanonicalDirectLines(raw, allowLoopbackDirect.Load())
 }
 
 func rangeContainsAny(have, want []string) bool {

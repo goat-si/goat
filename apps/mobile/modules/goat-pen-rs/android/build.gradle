@@ -18,9 +18,8 @@ android {
 }
 dependencies {
   implementation project(':expo-modules-core')
-  // NativeFrameSink and NativeSuspension (expo.modules.goatpen): goat-pen's autolinked project, named after its
-  // package.json name @goat/mobile-pen-native.
-  implementation project(':goat-mobile-pen-native')
+  // Shared frame ingress, lifecycle and direct hint ownership.
+  implementation project(':goat-native-controls')
   // FeedReducerBackend and FeedReducerRegistry (expo.modules.goatthreadfeed): goat-thread-feed's autolinked project.
   implementation project(':goat-mobile-thread-feed-native')
   // The UniFFI Kotlin bindings call the Rust library through JNA (5.17.0: 16 KB-aligned libjnidispatch.so).

@@ -3,4 +3,4 @@
 /**
  * One declared outcome. Outcomes carry no status: progress lives in events and receipts.
  */
-export type BoardOutcome = { id: string, text: string, };
+export type BoardOutcome = { id: string, text: string, channel?: string, members?: Array<string>, };

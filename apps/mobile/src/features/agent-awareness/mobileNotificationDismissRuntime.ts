@@ -27,6 +27,7 @@ import {
 export interface MobilePresenceViewState {
   readonly threadOnScreen: string | null;
   readonly onInboxScreen: boolean;
+  readonly liveEnvironmentId?: EnvironmentId | undefined;
 }
 
 type DynamicNotificationsClient = Record<
@@ -100,15 +101,26 @@ function collectFeedOpenState(feed: DecisionFeed): {
  * - Reconciles presented notifications and OS app icon badge fail-closed against loaded `decisionInbox` feeds and
  *   live thread shells on connect, feed/shell updates, and `AppState` resume.
  */
+const AUTHORITATIVE_SYNC_COALESCE_MS = 250;
+
 export function startMobileNotificationDismissSync(
   registry: AtomRegistry.AtomRegistry,
   readViewState: () => MobilePresenceViewState,
 ): () => void {
   let disposed = false;
+  let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelScheduledSync = () => {
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer);
+      syncTimer = null;
+    }
+  };
 
   const readPresenceInput = (environmentId: EnvironmentId, appActive: boolean): Goat2MobilePresenceInput => {
     const view = readViewState();
     return buildMobilePresencePayload({
+      liveEnvironmentId: view.liveEnvironmentId,
       environmentId,
       appActive,
       threadOnScreen: view.threadOnScreen,
@@ -148,8 +160,8 @@ export function startMobileNotificationDismissSync(
       const feed = registry.get(serverEnvironment.decisionFeed(envId));
       const feedLoaded = isFeedComplete(feed);
       if (!feedLoaded) allConnectedFeedsLoaded = false;
-      const shellState = registry.get(environmentShell.stateValueAtom(envId));
-      const shellsLoaded = shellState.status === "live";
+      const shellStatus = registry.get(environmentShell.statusAtom(envId));
+      const shellsLoaded = shellStatus === "live";
       const openState =
         feed !== null
           ? collectFeedOpenState(feed)
@@ -174,6 +186,18 @@ export function startMobileNotificationDismissSync(
       environments,
       activeThreadOnScreen: parsedActive,
     });
+  };
+
+  // Invalidate any in-flight native scan synchronously on state changes so a superseded
+  // snapshot can never dismiss a newly opened request, while coalescing native IPC calls.
+  const scheduleAuthoritativeSync = () => {
+    if (disposed) return;
+    coordinator.invalidateAuthoritative();
+    if (syncTimer !== null) return;
+    syncTimer = setTimeout(() => {
+      syncTimer = null;
+      syncAuthoritativeNow();
+    }, AUTHORITATIVE_SYNC_COALESCE_MS);
   };
 
   const coordinator = createMobileNotificationDismissCoordinator({
@@ -261,19 +285,7 @@ export function startMobileNotificationDismissSync(
       ),
     );
     const release = registry.mount(atom);
-    const releaseFeed = registry.subscribe(
-      serverEnvironment.decisionFeed(environmentId),
-      () => syncAuthoritativeNow(),
-      { immediate: false },
-    );
-    const releaseShell = registry.subscribe(
-      environmentShell.stateValueAtom(environmentId),
-      () => syncAuthoritativeNow(),
-      { immediate: false },
-    );
     return () => {
-      releaseShell();
-      releaseFeed();
       release();
       coordinator.setEnvironmentConnected(environmentId, false);
     };
@@ -296,14 +308,47 @@ export function startMobileNotificationDismissSync(
           sessionWatchers.set(id, startWatchingEnvironment(id));
         }
       }
-      syncAuthoritativeNow();
+      scheduleAuthoritativeSync();
     },
     { immediate: true },
   );
 
+  // Track feed identity/completeness and shell status ONLY for connected environments
+  // (bounded by MAX_ACTIVE_MOBILE_SOCKETS), preserving array identity when unchanged so
+  // streaming shell updates do not trigger redundant 250 ms invalidation/rescan churn.
+  type ConnectedInputTuple = {
+    readonly envId: EnvironmentId;
+    readonly feed: DecisionFeed | null;
+    readonly shellStatus: string;
+  };
+  let prevConnectedInputs: ReadonlyArray<ConnectedInputTuple> = [];
+  const connectedAuthoritativeInputsAtom = Atom.make((get) => {
+    const connectedIds = get(connectedEnvironmentIdsAtom);
+    const next: Array<ConnectedInputTuple> = connectedIds.map((envId) => ({
+      envId,
+      feed: get(serverEnvironment.decisionFeed(envId)),
+      shellStatus: get(environmentShell.statusAtom(envId)),
+    }));
+    if (
+      next.length === prevConnectedInputs.length &&
+      next.every((entry, index) => {
+        const prev = prevConnectedInputs[index];
+        return (
+          prev !== undefined &&
+          prev.envId === entry.envId &&
+          prev.feed === entry.feed &&
+          prev.shellStatus === entry.shellStatus
+        );
+      })
+    ) {
+      return prevConnectedInputs;
+    }
+    prevConnectedInputs = next;
+    return next;
+  });
   const unsubscribeConnected = registry.subscribe(
-    connectedEnvironmentIdsAtom,
-    () => syncAuthoritativeNow(),
+    connectedAuthoritativeInputsAtom,
+    () => scheduleAuthoritativeSync(),
     { immediate: false },
   );
 
@@ -314,7 +359,7 @@ export function startMobileNotificationDismissSync(
   });
   const unsubscribeSummary = registry.subscribe(
     summaryMountAtom,
-    () => syncAuthoritativeNow(),
+    () => scheduleAuthoritativeSync(),
     { immediate: true },
   );
 
@@ -327,12 +372,14 @@ export function startMobileNotificationDismissSync(
 
   const appStateSub = AppState.addEventListener("change", (nextState) => {
     if (nextState === "active") {
+      cancelScheduledSync();
       syncAuthoritativeNow();
     }
   });
 
   return () => {
     disposed = true;
+    cancelScheduledSync();
     appStateSub.remove();
     receivedSub.remove();
     unsubscribeSummary();

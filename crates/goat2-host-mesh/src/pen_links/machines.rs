@@ -163,6 +163,11 @@ impl PenLinks {
         self.bindings.node_of(device_id).is_some()
     }
 
+    /// An unreadable cache cannot establish that a binding is absent.
+    pub fn bindings_readable(&self) -> bool {
+        self.bindings.readable()
+    }
+
     /// The persisted switch state, or None for an unknown device.
     pub fn machine_enabled(&self, device_id: &str) -> Option<bool> {
         self.bindings.machine_enabled(device_id)
@@ -713,6 +718,24 @@ impl PenLinks {
         }
         out.sort_by(|a, b| a.1.cmp(&b.1));
         out
+    }
+
+    /// Whether `device_id` is bound to a member of this machine's Pen view (one of [Self::bound_members]).
+    pub fn has_bound_member(&self, device_id: &str) -> bool {
+        self.bound_members()
+            .iter()
+            .any(|(_, device, _)| device == device_id)
+    }
+
+    /// For a device bound to a member of this machine's Pen view: whether its active link runs through a relay (None
+    /// when it is not a bound member).
+    pub fn bound_member_relayed(&self, device_id: &str) -> Option<bool> {
+        let node = self
+            .bound_members()
+            .into_iter()
+            .find(|(_, device, _)| device == device_id)
+            .map(|(node, _, _)| node)?;
+        Some(self.active_path_for_node(&node) == Some(goat2_contracts::MachinePath::Relay))
     }
 
     /// Return the last cached [PeerHostStatus] for a bound device id, if any.

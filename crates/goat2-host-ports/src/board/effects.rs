@@ -182,6 +182,10 @@ impl BoardEffectHub {
 }
 
 impl BoardEffects for BoardEffectHub {
+    fn channels_changed(&self, board_id: &BoardId) {
+        self.each("channel", |listener| listener.channels_changed(board_id));
+    }
+
     fn waiter_parked(&self, board_id: &BoardId, expires_at_ms: u64) {
         self.schedule_check(board_id, expires_at_ms, false);
     }

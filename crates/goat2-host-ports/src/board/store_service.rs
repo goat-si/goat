@@ -10,11 +10,11 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use goat2_board::store::{BoardStore, PostOutcome, TombstoneOutcome};
 use goat2_contracts::{
-    BoardAckInput, BoardAckResult, BoardErrorCode, BoardId, BoardJoinInput, BoardJoinResult,
-    BoardLeaveInput, BoardLeaveResult, BoardMembersInput, BoardMembersResult, BoardPlanReadInput,
-    BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
-    BoardPostResult, BoardReadInput, BoardReadResult, BoardSummary, BoardWaitInput,
-    BoardWaitResult,
+    BoardAckInput, BoardAckResult, BoardChannelInput, BoardChannelResult, BoardErrorCode, BoardId,
+    BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMembersInput,
+    BoardMembersResult, BoardPlanReadInput, BoardPlanReadResult, BoardPlanUpdateInput,
+    BoardPlanUpdateResult, BoardPostInput, BoardPostResult, BoardReadInput, BoardReadResult,
+    BoardSummary, BoardWaitInput, BoardWaitResult,
 };
 
 use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, BoardServiceResult};
@@ -22,6 +22,7 @@ use super::{BoardAttachments, BoardCaller, BoardService, BoardServiceError, Boar
 /// The host side of committed board changes. Called after the change is durable; a failed hand-off is
 /// recovered from the store's pending lists, so implementations need not retry inline.
 pub trait BoardEffects: Send + Sync + 'static {
+    fn channels_changed(&self, _board_id: &BoardId) {}
     /// A new (not replayed) post committed: hand `outcome.deliveries` to the recipients' mailboxes, wake
     /// `outcome.woken` threads and, when `outcome.wake_owner`, the owner.
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome);
@@ -174,6 +175,23 @@ impl<S: BoardStore + 'static> BoardService for StoreBoardService<S> {
     ) -> BoardServiceResult<BoardAckResult> {
         let caller = caller.clone();
         self.run(move |store| store.ack(&caller, &input)).await
+    }
+
+    async fn channel(
+        &self,
+        caller: &BoardCaller,
+        input: BoardChannelInput,
+    ) -> BoardServiceResult<BoardChannelResult> {
+        let caller = caller.clone();
+        let effects = self.effects.clone();
+        self.run(move |store| {
+            let result = store.channel(&caller, &input)?;
+            if input.op != goat2_contracts::BoardChannelOp::List {
+                effects.channels_changed(&input.board_id);
+            }
+            Ok(result)
+        })
+        .await
     }
 
     async fn members(

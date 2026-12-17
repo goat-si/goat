@@ -19,6 +19,9 @@ use goat2_contracts::{ChatAttachment, ChatAttachmentType, ThreadId};
 use goat2_engine_api::EngineInput;
 
 use crate::protocol::client::UserInput;
+#[path = "attachments_audio.rs"]
+mod audio;
+pub(crate) use audio::{append_codex_audio_inputs, has_audio_candidate};
 
 /// A saved attachment the host found: where it is (named in the text) and, when the driver asked
 /// for them, its bytes, read by the host from its own store.

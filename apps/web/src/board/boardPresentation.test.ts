@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BoardEvent, BoardMembership, ThreadCard } from "@goat2/contracts-rs";
 import type { ShownAttention } from "../features/board/index.ts";
 import {
+  boardHasMultipleHosts, projectChannelTabs, projectOutcomeSummaries, resolveMemberStatus, resolveMemberAlias,
   formatMemberFallback,
   partitionAttentionItems,
   resolveMemberCard,
@@ -116,4 +117,34 @@ describe("boardPresentation", () => {
       "m4",
     ]);
   });
+});
+
+it("keeps explicit links isolated and derives status and hosts without interpreting text", () => {
+  const agent = { ...makeMember("m", "thread"), alias: "qa", hostName: "linux", status: "working" as const };
+  const blocked = { ...makeEvent(1, "m"), outcomeId: "a", channel: "bugs" };
+  const done = { ...makeEvent(2, "m"), kind: "done" as const, channel: "bugs" };
+  const summaries = projectOutcomeSummaries([
+    { id: "a", text: "a", members: ["@qa"] },
+    { id: "b", text: "b", channel: "#bugs", members: ["thread"] },
+    { id: "c", text: "c", members: ["m"] }, { id: "d", text: "working" },
+  ], [blocked, done], [{ ...makeItem(1, "m"), event: blocked }], [agent], {});
+  expect(summaries.map(s => s.status)).toEqual(["needs_you", "done", "working", "waiting"]);
+  expect(summaries[0]).toMatchObject({ latestSeq: 1, isBlocked: true, hostNames: ["linux"] });
+  expect(summaries[1]).toMatchObject({ latestSeq: 2, isBlocked: false, channel: "bugs" });
+  expect(boardHasMultipleHosts([agent], [])).toBe(true);
+  expect(boardHasMultipleHosts([makeMember("m", "t")], [])).toBe(false);
+  expect(resolveMemberAlias(agent)).toBe("@qa");
+  expect(resolveMemberAlias({ ...agent, origin: "owner" })).toBe("@owner");
+  const card = { activeRunId: "r" } as ThreadCard;
+  expect(resolveMemberStatus({ ...agent, muted: true }, undefined, card)).toBe("muted");
+  expect(resolveMemberStatus({ ...agent, status: "done", muted: true }, undefined, card)).toBe("done");
+});
+
+it("orders channels by creation and partitions frozen unread and urgent counts", () => {
+  const ch = { name: "bugs", archived: true, subscribers: [], createdAt: "2026-12-02" };
+  const event = { ...makeEvent(2, "m"), channel: "bugs" };
+  const tabs = projectChannelTabs([ch, { ...ch, name: "release", createdAt: "2026-12-01" }], [makeEvent(1, "m"), event], [{ ...makeItem(2, "m"), event }], 1);
+  expect(tabs.map(tab => tab.label)).toEqual(["All", "#main", "#release", "#bugs"]);
+  expect(tabs[1]).toMatchObject({ eventCount: 1, unreadCount: 0, attentionCount: 0 });
+  expect(tabs[3]).toMatchObject({ archived: true, eventCount: 1, unreadCount: 1, attentionCount: 1, hasDanger: true });
 });

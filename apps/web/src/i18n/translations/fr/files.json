@@ -132,6 +132,7 @@
   "files.readError.restricted": "L’accès à ce chemin est restreint.",
   "files.readError.sensitive": "L’accès aux fichiers d’identifiants et de secrets est restreint.",
   "files.readError.tooLarge": "Ce fichier est trop volumineux pour être affiché ici.",
+  "files.readError.unsupportedMedia": "Ce fichier est vide, dans un format que GOAT ne peut pas afficher, ou son contenu ne correspond pas à son extension.",
   "files.readError.workspaceAccess": "Impossible d’accéder au dossier de l’espace de travail.",
   "files.rootSwitcher.chooseFolder": "Choisir un dossier…",
   "files.rootSwitcher.currentCustom": "Navigation dans un dossier personnalisé",

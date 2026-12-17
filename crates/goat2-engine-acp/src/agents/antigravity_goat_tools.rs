@@ -50,6 +50,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_attachment_prepare_upload",
     "goat_background_wait",
     "goat_board_ack",
+    "goat_board_channel",
     "goat_board_join",
     "goat_board_leave",
     "goat_board_members",

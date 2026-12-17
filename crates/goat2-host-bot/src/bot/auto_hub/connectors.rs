@@ -68,10 +68,19 @@ fn view(host: &Host) -> Result<View> {
         {
             return None;
         }
+        // With no other member there is no remote copy to acknowledge.
+        // Keep the live lease and the exact ingress fence requirements.
+        let solo = metrics.leading
+            && metrics.voters == [me.as_str()]
+            && metrics.learners.is_empty()
+            && h.owner == me
+            && h.grant.is_none()
+            && h.clean.is_none()
+            && h.dirty.as_ref().is_some_and(|d| d.replicas.is_empty());
         Some(View {
             me,
             roster: h.roster.clone(),
-            sealed: h.dirty.is_none(),
+            sealed: h.dirty.is_none() || solo,
             fence: Fence {
                 cluster: s.lineage.id.clone(),
                 generation: h.generation,
@@ -612,6 +621,11 @@ pub(super) fn start(host: &Host) {
     });
     host.track(&task);
 }
+#[cfg(test)]
+pub(super) fn test_confirmation(host: &Host) -> Result<()> {
+    confirm_input(host, &view(host)?.fence)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -132,6 +132,7 @@
   "files.readError.restricted": "このパスへのアクセスは制限されています。",
   "files.readError.sensitive": "認証情報およびシークレットファイルへのアクセスは制限されています。",
   "files.readError.tooLarge": "このファイルは大きすぎてここに表示できません。",
+  "files.readError.unsupportedMedia": "このファイルは空か、GOAT で表示できない形式か、内容が拡張子と一致しません。",
   "files.readError.workspaceAccess": "ワークスペースフォルダーにアクセスできませんでした。",
   "files.rootSwitcher.chooseFolder": "フォルダを選択…",
   "files.rootSwitcher.currentCustom": "カスタムフォルダを参照中",

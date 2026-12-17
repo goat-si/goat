@@ -41,6 +41,7 @@ const BOARD_FULL_PATCH = `${BOARD_BRIDGE}; answers the board's full projected pa
 // Both OS bridges mirror the same synchronous UniFFI surface. Keep the reviewed
 // names explicit so an added export or a move to another queue fails the guard.
 const PEN_TRANSPORT_CALLS = {
+  claimDirectHints: "Claims the process registry and starts a background load. The JS thread never waits for cache contents.",
   penTransportAvailable: "Returns a constant without constructing a transport.",
   penNewIdentity: "Generates one ephemeral key pair locally and encodes fixed-size keys. No storage or network operations.",
   penOpenSocket: "Validates options, reserves one of 16 slots and starts the lazy worker runtime. DNS, TLS, Noise and WebSocket work run on the worker.",
@@ -59,9 +60,14 @@ const PEN_TRANSPORT_CALLS = {
 };
 
 function reviewedPenTransport(platform: "android" | "ios"): Record<string, string> {
-  return Object.fromEntries(Object.entries(PEN_TRANSPORT_CALLS).map(([name, why]) => [
+  const entries = Object.fromEntries(Object.entries(PEN_TRANSPORT_CALLS).map(([name, why]) => [
     `goat-pen-rs/${platform} sync ${name}`, why,
   ]));
+  for (const name of ["Ready", "Forget", "ForgetStoredBefore", "Clear", "NetworkChanged"]) {
+    entries[`goat-pen-rs/${platform} async-own-queue directHints${name}`] =
+      "The serial direct hint queue handles bounded load waits, manager invalidation and durable storage off Expo's shared queue.";
+  }
+  return entries;
 }
 
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
@@ -134,7 +140,7 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   ...reviewedPenTransport("ios"),
   "goat-pen-rs/android sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/android sync decodeClientWsZstd": Z1_DECODE,
-  "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the Rust library loads here, never at launch); builds the socket's engine and starts its bridge worker`,
+  "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table; builds the socket's engine and starts its bridge worker`,
   "goat-pen-rs/android sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge worker`,
   "goat-pen-rs/android sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/android sync unrouteSubscription": CLIENT_CORE_SOCKETS,
@@ -146,7 +152,7 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-pen-rs/android sync detachBoard": BOARD_BRIDGE,
   "goat-pen-rs/ios sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/ios sync decodeClientWsZstd": Z1_DECODE,
-  "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the first Rust call happens here, never at launch); builds the socket's engine and subscribes its bridge`,
+  "goat-pen-rs/ios sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table; builds the socket's engine and subscribes its bridge`,
   "goat-pen-rs/ios sync detachSocket": `${CLIENT_CORE_SOCKETS}: the flush and close run on the bridge queue`,
   "goat-pen-rs/ios sync routeSubscription": CLIENT_CORE_SOCKETS,
   "goat-pen-rs/ios sync unrouteSubscription": CLIENT_CORE_SOCKETS,

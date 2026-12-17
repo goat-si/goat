@@ -194,6 +194,22 @@ describe("native foreground relay startup", () => {
     expect(activity).not.toContain("createApplicationLifecycleListeners");
   });
 
+  it("installs a lazy owner before Go uses hints and leaves file opening to first use", () => {
+    const swift = read("./ios/GoatPenModule.swift");
+    const kotlin = read(android + "GoatPenModule.kt");
+    expect(swift).toMatch(/OnCreate \{\s*GoatPenDirectHints\.install\(\)/);
+    expect(kotlin).toMatch(/lifecycleExecutor\.execute [^]*?installDirectAddrOwner\(\)/);
+    expect(kotlin).toMatch(/fun target\([^]*?installDirectAddrOwner\(\)[^]*?Penbridge\.nodeWithDirectHints/);
+    for (const name of ["forgetDirectAddrs", "clearDirectAddrs", "forgetDirectAddrsStoredBefore"]) {
+      expect(asyncFunctions(kotlin).get(name)).toContain("installDirectAddrOwner()");
+    }
+    for (const adapter of [read("./ios/GoatPenDirectHints.swift"), read(android + "GoatPenDirectHints.kt")]) {
+      expect(adapter).toMatch(/[sS]etDirectAddrOwner/);
+      expect(adapter).toContain("resolveForGo()");
+      expect(adapter).not.toMatch(/[sS]etDirectAddrCacheFile/);
+    }
+  });
+
   it("shares one pure list loader per platform and keeps the peek memory-only", () => {
     for (const [hook, module] of [
       [subscriber, read("./ios/GoatPenModule.swift")],

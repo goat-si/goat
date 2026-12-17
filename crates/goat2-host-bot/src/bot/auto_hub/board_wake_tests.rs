@@ -93,6 +93,8 @@ async fn one_post_that_mentions_a_waiting_remote_member_is_one_push_wake() {
     };
     dispatched(&host, &owner);
     let mention = BoardPostInput {
+        channel: None,
+        outcome_id: None,
         board_id: board.clone(),
         kind: BoardEventKind::Instruction,
         text: "ship it".into(),

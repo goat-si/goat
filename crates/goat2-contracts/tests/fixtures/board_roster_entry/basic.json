@@ -1,0 +1,13 @@
+{
+  "memberId": "bmb_a",
+  "threadKey": "thr_a",
+  "status": "waiting",
+  "channels": [
+    "main",
+    "build"
+  ],
+  "muted": false,
+  "lastReadSeq": 7,
+  "lastPostSeq": 4,
+  "active": true
+}

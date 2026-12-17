@@ -23,8 +23,7 @@ pub(super) async fn receive(
             call,
         } => {
             let origin = launch_origin(ledger().persisted.dispatched.values(), node, &t);
-            let launched = origin.is_some();
-            let full = may(PeerCapability::ControlThreads);
+            let (launched, full) = (origin.is_some(), may(PeerCapability::ControlThreads));
             let owner = call.board_id().owner_thread_id();
             let membership = matches!(call, BoardPeerCall::Join(_) | BoardPeerCall::Leave(_));
             let mine = |o: &ThreadId| dispatch && !membership && Some(o) == owner.as_ref();
@@ -34,12 +33,10 @@ pub(super) async fn receive(
                 let done = host.board().enrol_remote_child(o, child, parts).await;
                 let _ = done.inspect_err(|e| tracing::debug!(%e, "remote child not enrolled"));
             });
-            let bot = owner
-                .and_then(|t| host.inner.store.card(&t))
-                .and_then(|c| c.bot_id);
+            let bot = owner.and_then(|t| host.inner.store.card(&t)?.bot_id);
             let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));
             let (service, checks) = (host.board().service_dyn(), (dispatch, launched, full));
-            serve_board_call(service.as_ref(), t, call, checks, hub_write, enrol).await
+            serve_board_call(host, service.as_ref(), t, call, checks, hub_write, enrol).await
         }
         PeerRpcBody::BoardPushWake { wake } => {
             let thread = wake.thread_id.clone();

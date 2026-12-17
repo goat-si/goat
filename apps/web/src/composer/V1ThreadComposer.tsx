@@ -16,7 +16,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { resolveModelVideoInput } from "@goat2/client";
+import { resolveModelAudioInput, resolveModelVideoInput } from "@goat2/client";
 import type { RuntimeMode } from "@goat2/contracts";
 import { selectUsage, type UsageSelection } from "../agents/usageSelection.ts";
 import { deriveComposerUsageThreshold } from "./usageThreshold.ts";
@@ -239,6 +239,10 @@ export function V1ThreadComposer(props: {
 
   const activeModelId = activeEngineMeta.modelId;
   const activeVideoInput = resolveModelVideoInput(
+    activeProviderEntry?.probe.models,
+    activeModelId,
+  );
+  const activeAudioInput = resolveModelAudioInput(
     activeProviderEntry?.probe.models,
     activeModelId,
   );
@@ -561,6 +565,8 @@ export function V1ThreadComposer(props: {
                               onRetry={uploads.retry}
                               videoInput={activeVideoInput}
                               showVideoDeliveryHint={activeProviderEntry !== null}
+                              audioInput={activeAudioInput}
+                              showAudioDeliveryHint={activeProviderEntry !== null}
                             />
                           ) : null;
                         })()}

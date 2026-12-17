@@ -51,6 +51,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { mcpAppEnvironment } from "../../state/mcpApps";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
+import { captureThreadPoolOwner } from "../../state/mobilePoolReadings";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -527,12 +528,22 @@ export function ThreadMcpApp(props: {
           }
         },
         sendMessage: async (text) => {
+          // MCP bypasses the composer. Bind its destination and reading before confirmation.
+          const { environmentId, conversationThreadId } = latest.current.props;
+          const poolOwnerAtEnqueue = captureThreadPoolOwner(environmentId);
           if (!(await confirm(`Send this message from ${app.server}?`, text, "Send"))) {
             throw new McpAppHostRefusal("Declined by the user.");
           }
+          if (currentHost.current !== documentHost ||
+              latest.current.props.environmentId !== environmentId ||
+              latest.current.props.conversationThreadId !== conversationThreadId) {
+            throw new McpAppHostRefusal("The conversation changed. Try again.");
+          }
           await enqueueThreadOutboxMessage({
-            environmentId: latest.current.props.environmentId,
-            threadId: latest.current.props.conversationThreadId,
+            environmentId,
+            threadId: conversationThreadId,
+            poolOwnerAtEnqueue,
+            classificationUnknown: true,
             messageId: MessageId.make(uuidv4()),
             commandId: CommandId.make(uuidv4()),
             text,

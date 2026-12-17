@@ -18,7 +18,7 @@ use goat2_host_kit::lightweight_model::{self as light, AutoCandidate, AutoChoice
 
 /// v1 TEXT_GENERATION_FALLBACK_DRIVERS: default instances (instance id = driver) in this order, then every other
 /// instance of these drivers.
-const FALLBACK_DRIVERS: [&str; 9] = [
+const FALLBACK_DRIVERS: [&str; 10] = [
     "codex",
     "claudeAgent",
     "cursor",
@@ -26,6 +26,7 @@ const FALLBACK_DRIVERS: [&str; 9] = [
     "muse",
     "pi",
     "omo",
+    "mhc",
     "opencode",
     "antigravity",
 ];

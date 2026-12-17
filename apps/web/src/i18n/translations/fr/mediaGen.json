@@ -94,6 +94,7 @@
   "mediaGen.providers.keySaved": "Clé enregistrée",
   "mediaGen.providers.manage": "Configurer les fournisseurs",
   "mediaGen.providers.noneActive": "Aucun modèle actif",
+  "mediaGen.providers.notInstalled": "Non installé",
   "mediaGen.providers.notSignedIn": "Non connecté",
   "mediaGen.providers.replaceKeyPlaceholder": "Remplacer la clé enregistrée",
   "mediaGen.providers.routeLocalCli": "Abonnement local",

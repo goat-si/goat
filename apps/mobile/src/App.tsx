@@ -1,6 +1,6 @@
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
-import { requireNativeModule } from "expo";
+import { requireNativeModule, requireOptionalNativeModule } from "expo";
 import { createElement, useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { AppState, Platform, StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -94,6 +94,7 @@ import { AdaptiveLayoutProvider } from "./native/AdaptiveLayoutProvider";
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { installMobilePerfHarness } from "./perf/perfHarness";
+import { claimPenDirectHintOwner, type PenDirectHintNative } from "./connection/penDirectAddrs";
 import { penTransportLaunch } from "./connection/penTransportSwitch";
 import "../global.css";
 
@@ -109,6 +110,7 @@ void hydrateWorkspaceSelections();
 installMobilePerfHarness();
 // Resolve machine-socket crash recovery before the first connection.
 penTransportLaunch();
+claimPenDirectHintOwner(() => requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs"), AppState.currentState === "active");
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({

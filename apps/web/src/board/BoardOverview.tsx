@@ -6,7 +6,8 @@
 import "../i18n/groups/board.ts";
 import "./board.css";
 import { useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import type { BoardEvent, BoardMembership } from "@goat2/contracts-rs";
+import { threadKey } from "../host/threadIdentity.ts";
+import type { MachineRef, BoardEvent, BoardMembership } from "@goat2/contracts-rs";
 import { PlusIcon } from "../components/solar/index.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -16,7 +17,7 @@ import { BoardTimeline } from "./BoardTimeline.tsx";
 import { LiveRescueMenu } from "./LiveRescueMenu.tsx";
 import { OutcomeCard } from "./OutcomeCard.tsx";
 import { QuickSteerPopover } from "./QuickSteerPopover.tsx";
-import { formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
+import { boardHasMultipleHosts, eventChannel, projectChannelTabs, projectOutcomeSummaries, resolveMemberAlias, resolveMemberStatus, formatMemberFallback, resolveMemberCard, resolveMemberLabel, sortBoardMembers } from "./boardPresentation.ts";
 import {
   boardStoreOfThread,
   useBoard,
@@ -33,26 +34,32 @@ const OUTCOMES_SHOWN = 6;
 export interface BoardOverviewProps {
   readonly client: BoardHostClient;
   readonly threadId: string;
+  readonly machine?: MachineRef | null | undefined;
   /** The Board tab is showing (the panel is open on it). Hiding it marks the board seen and releases attention holds. */
   readonly visible: boolean;
   readonly onOpenThread: (key: string) => void;
 }
 
-function MemberRow({ client, store, member, steering, onSteer, onOpenThread }: {
+function MemberRow({ client, machine, store, member, showHost, steering, onSteer, onOpenThread }: {
   readonly client: BoardHostClient;
   readonly store: BoardStore;
+  readonly machine?: MachineRef | null | undefined;
   readonly member: BoardMembership;
+  readonly showHost: boolean;
   readonly steering: boolean;
   readonly onSteer: (memberId: string | null) => void;
   readonly onOpenThread: (key: string) => void;
 }) {
   const t = useWebT();
-  const card = useMemberCard(client, member.threadKey);
+  const key = threadKey(member.threadKey, machine);
+  const card = useMemberCard(client, key);
   const title = card?.title?.trim();
   const compact = formatMemberFallback(member.threadKey);
   const name = title || compact;
   const isFallbackId = !title && compact !== member.threadKey;
-  const isWorking = Boolean(card?.activeRunId);
+  const status = resolveMemberStatus(member, undefined, card);
+  const alias = resolveMemberAlias(member);
+  const isWorking = status === "working";
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   // Closing the popover (Escape, or after a send) puts focus back on its button, so the next Escape reaches the board.
   const closeSteer = () => {
@@ -65,17 +72,23 @@ function MemberRow({ client, store, member, steering, onSteer, onOpenThread }: {
         className={isWorking ? "board-member__dot board-member__dot--live" : "board-member__dot"}
         aria-hidden="true"
       />
-      <span
-        className={isFallbackId ? "board-member__name board-member__name--id" : "board-member__name"}
-        data-raw-id={isFallbackId ? member.threadKey : undefined}
-      >
-        {name}
-      </span>
-      {isWorking ? (
-        <span className="board-member__live" data-board-member-live="">{t("board.kind.progress")}</span>
-      ) : member.origin === "owner" ? (
-        <span className="board-member__role">{t("board.ownerRole")}</span>
-      ) : null}
+      <div className="board-member__details">
+        <div className="board-meta">
+          {alias ? <span className="board-chip">{alias}</span> : null}
+          <span
+            className={isFallbackId ? "board-member__name board-member__name--id" : "board-member__name"}
+            data-raw-id={isFallbackId ? member.threadKey : undefined}
+          >
+            {name}
+          </span>
+          <span className={isWorking ? "board-member__live" : "board-member__role"} data-board-member-live={isWorking ? "" : undefined} data-board-status-label={status}>{t(`board.${status}`)}</span>
+        </div>
+        <div className="board-meta">
+          {showHost && member.hostName ? <span className="board-chip">@{member.hostName}</span> : null}
+          {member.channels?.map(name => <span className="board-chip" key={name}>#{name}</span>)}
+          {member.lastReadSeq > 0 ? <span>r#{member.lastReadSeq}</span> : null}
+        </div>
+      </div>
       <span className="board-member__actions">
         {member.origin !== "owner" ? (
           <button
@@ -89,7 +102,7 @@ function MemberRow({ client, store, member, steering, onSteer, onOpenThread }: {
             {t("board.steer")}
           </button>
         ) : null}
-        <LiveRescueMenu client={client} threadKey={member.threadKey} title={name} onOpenThread={onOpenThread} />
+        <LiveRescueMenu client={client} threadKey={key} title={name} onOpenThread={onOpenThread} />
       </span>
       {steering ? <QuickSteerPopover store={store} member={member} name={name} onClose={closeSteer} /> : null}
     </li>
@@ -175,7 +188,7 @@ function PlanEditor({ store, readOnly }: { readonly store: BoardStore; readonly 
   );
 }
 
-function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
+function Overview({ client, machine, store, visible, onOpenThread }: Omit<BoardOverviewProps, "threadId"> & { readonly store: BoardStore }) {
   const t = useWebT();
   const snapshot = useBoard(store);
   const attention = useBoardAttention(store);
@@ -188,7 +201,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       const allCards = client.getSnapshot().state.cards;
       return view.members
         .map((member) => {
-          const card = resolveMemberCard(allCards, member.threadKey);
+          const card = resolveMemberCard(allCards, threadKey(member.threadKey, machine));
           return `${member.memberId}:${card?.title ?? ""}:${card?.activeRunId ? "1" : "0"}`;
         })
         .join("|");
@@ -206,6 +219,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   }
   if (frozenSeq === undefined && view.status === "ready") setFrozenSeq(store.entrySeq());
   const [allOutcomes, setAllOutcomes] = useState(false);
+  const [channel, setChannel] = useState("all");
   const [timelineOpen, setTimelineOpen] = useState(true);
   const [highlight, setHighlight] = useState<number | null>(null);
   const [steering, setSteering] = useState<string | null>(null);
@@ -225,8 +239,14 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   const outcomes = plan?.outcomes ?? [];
   const shownOutcomes = allOutcomes ? outcomes : outcomes.slice(0, OUTCOMES_SHOWN);
   const editing = snapshot.plan.draft !== null;
-  const sortedMembers = sortBoardMembers(view.members, cards);
-  const workingCount = view.members.filter((member) => Boolean(resolveMemberCard(cards, member.threadKey)?.activeRunId)).length;
+  const roster = new Map(view.roster.map(row => [row.memberId, row]));
+  const members = view.members.map(member => ({ ...member, ...roster.get(member.memberId) }));
+  const sortedMembers = sortBoardMembers(members, cards, machine);
+  const showHost = boardHasMultipleHosts(members, view.roster);
+  const workingCount = members.filter(member => resolveMemberStatus(member, undefined, resolveMemberCard(cards, threadKey(member.threadKey, machine))) === "working").length;
+  const summaries = projectOutcomeSummaries(shownOutcomes, view.events, snapshot.attention, members, cards, machine);
+  const tabs = projectChannelTabs(view.channels, view.events, snapshot.attention, frozenSeq ?? null);
+  const selected = tabs.length > 2 && tabs.some(tab => tab.id === channel) ? channel : "all";
   const activeAttentionCount = attention.items.filter((item) => !item.held).length;
   const hasDangerAttention = attention.items.some((item) => !item.held && (item.reason === "emergency" || item.reason === "blocked"));
 
@@ -243,7 +263,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       const compact = formatMemberFallback(memberId);
       return { label: compact, rawTitle: compact !== memberId ? memberId : undefined, isFallbackId: compact !== memberId };
     }
-    return resolveMemberLabel(cards, member);
+    return resolveMemberLabel(cards, member, machine);
   };
   const nameOf = (author: BoardEvent["author"]): AuthorDisplay =>
     author.kind === "person"
@@ -252,6 +272,8 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
         ? { label: t("board.system") }
         : memberDisplay(author.memberId);
   const jump = (seq: number) => {
+    const target = store.getSnapshot().view.events.find(event => event.seq === seq);
+    if (selected !== "all" && target && eventChannel(target) !== selected) setChannel("all");
     setTimelineOpen(true);
     setHighlight(seq);
     // The row exists once the timeline renders open; scroll after this frame.
@@ -269,9 +291,9 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
       <div ref={visible ? whileVisible : undefined} className="board-overview__body">
         {view.status === "loading" ? <p className="board-note" role="status" aria-busy="true">{t("board.loading")}</p> : null}
         {view.status === "missing" ? <p className="board-note" role="status" data-board-missing="">{t("board.noBoard")}</p> : null}
-        {view.status === "error" ? (
+        {view.status === "error" || view.error === "not_available" || view.error === "remote_outdated" ? (
           <div className="board-note board-note--error" role="alert" data-board-error={view.error ?? ""}>
-            <span>{t("board.loadFailed")}</span>
+            <span>{view.error === "not_available" ? t("board.peerUnavailable") : view.error === "remote_outdated" ? t("board.peerOutdated") : t("board.loadFailed")}</span>
             <button type="button" className="board-button board-button--quiet" onClick={() => store.retry()}>{t("board.retry")}</button>
           </div>
         ) : null}
@@ -321,6 +343,27 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
                 </div>
               ) : null}
             </section>
+            {tabs.length > 2 ? (
+              <div role="tablist" aria-label={t("board.channels")} className="board-tabs" data-board-channel-tabs="">
+                {tabs.map((tab, index) => (
+                  <button type="button" key={tab.id} role="tab" aria-selected={tab.id === selected}
+                    tabIndex={tab.id === selected ? 0 : -1} data-board-channel={tab.id}
+                    onKeyDown={event => {
+                      const next = event.key === "ArrowLeft" ? index - 1 : event.key === "ArrowRight" ? index + 1 :
+                        event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : null;
+                      if (next === null) return;
+                      event.preventDefault();
+                      const button = event.currentTarget.parentElement?.querySelectorAll("button")[(next + tabs.length) % tabs.length];
+                      button?.focus();
+                      button?.click();
+                    }}
+                    onClick={() => { setChannel(tab.id); setTimelineOpen(true); }}>
+                    {tab.id === "all" ? t("board.all") : tab.label}
+                    <span className="board-section__pill" data-signal={tab.attentionCount ? tab.hasDanger ? "danger" : "needs" : undefined}>{tab.eventCount}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <AttentionStrip
               items={attention.items}
               held={attention.held}
@@ -344,7 +387,10 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
                   ) : null}
                 </div>
                 <ol className="board-outcomes">
-                  {shownOutcomes.map((outcome, index) => <OutcomeCard key={outcome.id} outcome={outcome} index={index} />)}
+                  {shownOutcomes.map((outcome, index) => {
+                    const summary = summaries[index];
+                    return summary && <OutcomeCard key={outcome.id} outcome={outcome} index={index} summary={summary} store={store} onJump={jump} />;
+                  })}
                 </ol>
               </section>
             ) : null}
@@ -359,10 +405,12 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
                 <ul className="board-members">
                   {sortedMembers.map((member) => (
                     <MemberRow
+                      machine={machine}
                       key={member.memberId}
                       client={client}
                       store={store}
                       member={member}
+                      showHost={showHost}
                       steering={steering === member.memberId}
                       onSteer={setSteering}
                       onOpenThread={onOpenThread}
@@ -373,6 +421,8 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
             ) : null}
             <BoardTimeline
               view={view}
+              channel={selected}
+              members={members}
               frozenSeq={frozenSeq ?? null}
               highlight={highlight}
               store={store}
@@ -388,7 +438,7 @@ function Overview({ client, store, visible, onOpenThread }: Omit<BoardOverviewPr
   );
 }
 
-export function BoardOverview({ client, threadId, visible, onOpenThread }: BoardOverviewProps) {
-  const store = boardStoreOfThread(client, threadId);
-  return store ? <Overview key={threadId} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
+export function BoardOverview({ client, machine, threadId, visible, onOpenThread }: BoardOverviewProps) {
+  const store = boardStoreOfThread(client, threadId, null, machine);
+  return store ? <Overview key={threadKey(threadId, machine)} machine={machine} client={client} store={store} visible={visible} onOpenThread={onOpenThread} /> : null;
 }

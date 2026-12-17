@@ -1246,6 +1246,10 @@ pub(crate) async fn admit_board_wake(
                 let page = match store.read(
                     &AuthenticatedPrincipal::Person,
                     &BoardReadInput {
+                        tail: None,
+                        seqs: Vec::new(),
+                        channel: None,
+                        compact: false,
                         board_id: board.clone(),
                         after_seq: Some(seq.saturating_sub(1)),
                         epoch: Some(epoch),

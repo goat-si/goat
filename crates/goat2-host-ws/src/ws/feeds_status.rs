@@ -358,6 +358,7 @@ pub(super) async fn host_status(
                         remote_usage_ledger: true,
                         // Settings > Memory for another machine (its files, history, dreams, maintenance).
                         remote_memory: true,
+                        remote_board: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).
                         remote_bots: true,
                         // Settings > Security & System > Secrets for another machine (its vault).
@@ -409,6 +410,7 @@ pub(super) async fn host_status(
                         // Codex lifecycle hook discovery and trust review (ws/codex_hooks.rs).
                         codex_hooks: host.codex_hooks_served(),
                         board_ws: host.board().is_some(),
+                        board_ws_v2: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),
                         // C5-47: true when this host runs the real computer-use engine.

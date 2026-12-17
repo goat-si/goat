@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enum": [
+    "working",
+    "waiting",
+    "done",
+    "muted"
+  ],
+  "title": "BoardMemberStatus",
+  "type": "string"
+}

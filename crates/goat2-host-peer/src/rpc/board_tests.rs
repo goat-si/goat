@@ -23,6 +23,10 @@ fn board_frames_round_trip_with_their_op_names() {
     let call = PeerRpcBody::BoardCall {
         caller_thread_id: ThreadId::new("thr_child"),
         call: BoardPeerCall::Read(BoardReadInput {
+            tail: None,
+            seqs: Vec::new(),
+            channel: None,
+            compact: false,
             board_id: BoardId::new("brd_thr_owner"),
             after_seq: Some(2),
             epoch: Some(BoardEpoch::new("e1")),
@@ -154,4 +158,59 @@ fn refusals_say_whether_to_retry() {
     );
     assert_eq!(remote_partition(false), BoardTrustPartition::External);
     assert_eq!(remote_partition(true), BoardTrustPartition::Personal);
+}
+
+#[test]
+fn v2_calls_keep_their_parameters_and_gate_on_peer_support() {
+    assert!(MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_BOARD_V2));
+    for (tool, mut args, v2, writes) in [
+        ("read", json!({}), false, false),
+        ("read", json!({"compact":true}), true, false),
+        ("channel", json!({"op":"list"}), true, false),
+        (
+            "channel",
+            json!({"op":"create","channel":"release"}),
+            true,
+            true,
+        ),
+        ("join", json!({"alias":"worker"}), true, true),
+        (
+            "wait",
+            json!({"epoch":"e","afterSeq":1,"filter":{"mentionsOnly":false}}),
+            true,
+            true,
+        ),
+        (
+            "post",
+            json!({"kind":"progress","text":"update","to":["@owner"],"clientRequestId":"key"}),
+            true,
+            true,
+        ),
+    ] {
+        args["boardId"] = json!("brd_thr_owner");
+        let call: BoardPeerCall =
+            serde_json::from_value(json!({"tool":tool,"input":args})).unwrap();
+        assert_eq!(call.requires_v2(), v2);
+        assert_eq!(
+            call.check_capabilities(&[MESH_CAP_BOARD.into()]),
+            if v2 {
+                Err(BoardPeerError::UnsupportedPeer)
+            } else {
+                Ok(())
+            }
+        );
+        assert!(
+            call.check_capabilities(&[
+                MESH_CAP_BOARD.into(),
+                crate::peer::MESH_CAP_BOARD_V2.into()
+            ])
+            .is_ok()
+        );
+        assert_eq!(call.writes(), writes);
+        let (path, input) = call.into_args().unwrap();
+        assert_eq!(path, format!("board.{tool}"));
+        for (k, v) in args.as_object().unwrap() {
+            assert_eq!(&input[k], v);
+        }
+    }
 }

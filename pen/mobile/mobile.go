@@ -9,12 +9,10 @@ package mobile
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/pathrace"
+	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relays"
 	"github.com/goat-si/goat/apps/pen/internal/session"
@@ -65,13 +64,7 @@ func (i *Identity) Secret() []byte {
 // one (GOAT 1's pairingFlow stores just that key). A phone is known to a node only by its Noise key: Pair and Dial
 // never use the signing half, so it is derived from the Noise key and the same key always gives the same identity.
 func IdentityFromNoiseKey(noisePriv []byte) (*Identity, error) {
-	if len(noisePriv) != 32 {
-		return nil, errors.New("mobile: a Noise private key is 32 bytes")
-	}
-	h := sha256.New()
-	h.Write([]byte("goat2-pen mobile signing seed v1\x00"))
-	h.Write(noisePriv)
-	id, err := ident.FromSeeds(h.Sum(nil), noisePriv)
+	id, err := phoneoracle.IdentityFromNoiseKey(noisePriv)
 	if err != nil {
 		return nil, err
 	}
@@ -96,12 +89,9 @@ var fallbackRelays = relays.List
 // -X for a symbol that does not exist, so a Dev bind checks this after binding instead of trusting its flag.
 func Channel() string { return state.Channel }
 
-const maxDirectCandidates = 16
+const maxDirectCandidates = phoneoracle.MaxDirectCandidates
 
 var (
-	// Shared overlay / CGNAT IPv4 (RFC 6598) and overlay IPv6 ULA prefixes.
-	overlayV4 = netip.MustParsePrefix("100.64.0.0/10")
-	overlayV6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
 	// allowLoopbackDirect lets tests exercise direct path racing on loopback.
 	allowLoopbackDirect atomic.Bool
 	// afterHandshakeHook, when non-nil (tests only), runs after InitiateHandshake before Confirm.
@@ -160,15 +150,7 @@ func NewNodeWithDirect(nodeID, noisePub, directAddrs, relays string) (*Node, err
 	return &Node{nodeID: nodeID, noisePub: key, relays: urls, direct: direct}, nil
 }
 
-func parseLines(raw string) []string {
-	var out []string
-	for _, u := range strings.Split(raw, "\n") {
-		if u = strings.TrimSpace(u); u != "" {
-			out = append(out, u)
-		}
-	}
-	return out
-}
+func parseLines(raw string) []string { return phoneoracle.Lines(raw) }
 
 // NodeFromHints describes a node with its relays (newline-separated) and newline-separated direct candidates that are
 // hints, such as addresses the phone found by LAN discovery or read from a pairing QR: a hint that is not a dialable
@@ -210,50 +192,14 @@ func NodeFromHints(nodeID, noisePub, directHints, relays string) (*Node, error) 
 	return n, nil
 }
 
+// isDialableDirectIP is phoneoracle.DialableDirectIP, with loopback only for tests (allowLoopbackDirect).
 func isDialableDirectIP(ip netip.Addr) bool {
-	if ip.IsLoopback() {
-		return allowLoopbackDirect.Load()
-	}
-	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsMulticast() {
-		return false
-	}
-	// Strictly allow private LAN (RFC 1918 and IPv6 ULA fc00::/7, including fd7a:115c:a1e0::/48)
-	// and shared CGNAT overlay (100.64.0.0/10); reject public unicast direct candidates.
-	return ip.IsPrivate() || overlayV4.Contains(ip) || overlayV6.Contains(ip)
+	return phoneoracle.DialableDirectIP(ip, allowLoopbackDirect.Load())
 }
 
+// parseDirectCandidate is phoneoracle.DirectCandidate, with loopback only for tests (allowLoopbackDirect).
 func parseDirectCandidate(raw string) (string, error) {
-	scheme := "ws"
-	hostPort := raw
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", fmt.Errorf("mobile: bad direct address %q: %v", raw, err)
-		}
-		switch strings.ToLower(u.Scheme) {
-		case "ws", "wss":
-			scheme = strings.ToLower(u.Scheme)
-		default:
-			return "", fmt.Errorf("mobile: unsupported direct address scheme %q", u.Scheme)
-		}
-		if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return "", fmt.Errorf("mobile: direct address %q must be scheme://host:port only", raw)
-		}
-		hostPort = u.Host
-	}
-	ap, err := netip.ParseAddrPort(hostPort)
-	if err != nil || ap.Port() == 0 {
-		return "", fmt.Errorf("mobile: bad direct address %q", raw)
-	}
-	if ap.Addr().Zone() != "" {
-		return "", fmt.Errorf("mobile: direct address %q must not include a zone", raw)
-	}
-	ip := ap.Addr().Unmap()
-	if !isDialableDirectIP(ip) {
-		return "", fmt.Errorf("mobile: direct address %q is not a dialable unicast endpoint", raw)
-	}
-	return scheme + "://" + netip.AddrPortFrom(ip, ap.Port()).String(), nil
+	return phoneoracle.DirectCandidate(raw, allowLoopbackDirect.Load())
 }
 
 func parseDirectAddrs(raw string) ([]string, error) {
@@ -336,8 +282,7 @@ func Pair(id *Identity, node *Node, service string, inviteSecret []byte, timeout
 	if err != nil {
 		return nil, err
 	}
-	p := session.Payload{V: 1, Stream: "service-pair", Invite: session.ServiceInviteID(inviteSecret), Name: service}
-	s, err := open(context.Background(), id, node, session.KindJoin, psk, p, timeoutMs)
+	s, err := open(context.Background(), id, node, session.KindJoin, psk, phoneoracle.PairPayload(inviteSecret, service), timeoutMs)
 	if err != nil {
 		return nil, err
 	}
@@ -395,7 +340,7 @@ func (a *DialAttempt) Dial(id *Identity, node *Node, service string, timeoutMs i
 }
 
 func dial(ctx context.Context, id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
-	return open(ctx, id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service, Refusal: 1}, timeoutMs)
+	return open(ctx, id, node, session.KindSession, nil, phoneoracle.ServicePayload(service), timeoutMs)
 }
 
 // phoneTunnels carries the phone's relay sessions on multiplexed tunnels where a relay offers them (contract

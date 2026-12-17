@@ -105,9 +105,17 @@ export const VideoInputCapabilities = Schema.Struct({
 });
 export type VideoInputCapabilities = typeof VideoInputCapabilities.Type;
 
+export const AudioInputCapabilities = Schema.Struct({
+  maxBytes: Schema.Number,
+  maxTotalBytes: Schema.Number,
+  mimeTypes: Schema.Array(TrimmedNonEmptyString),
+});
+export type AudioInputCapabilities = typeof AudioInputCapabilities.Type;
+
 export const ModelCapabilities = Schema.Struct({
   optionDescriptors: Schema.optional(Schema.Array(ProviderOptionDescriptor)),
   videoInput: Schema.optional(VideoInputCapabilities),
+  audioInput: Schema.optional(AudioInputCapabilities),
 });
 export type ModelCapabilities = typeof ModelCapabilities.Type;
 
@@ -173,6 +181,8 @@ export const DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER: Partial<
   [OPENCODE_DRIVER_KIND]: "opencode/big-pickle",
   // OmO's text generation keeps the model OmO is configured with.
   [ProviderDriverKind.make("omo")]: "default",
+  // mhc, like OmO, keeps the model it is configured with.
+  [ProviderDriverKind.make("mhc")]: "default",
 };
 
 export const MODEL_SLUG_ALIASES_BY_PROVIDER: Partial<

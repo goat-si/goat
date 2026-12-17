@@ -79,6 +79,8 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "rescan_global_skills",
     // ui_remote_settings.codex_hooks/1: thread-scoped Codex hooks (the owner ignores any cwd).
     "codex_hooks",
+    // The person closed a Browser tab of the thread (its host-served live view) on another machine.
+    "live_view_close_tab",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiThreadPanel`: accepts only thread-scoped panel frames
@@ -198,7 +200,8 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::LiveViewTakeControl { thread_id, .. }
         | ClientFrame::LiveViewReleaseControl { thread_id, .. }
         | ClientFrame::LiveViewInput { thread_id, .. }
-        | ClientFrame::LiveViewNavigate { thread_id, .. } => Some(thread_id),
+        | ClientFrame::LiveViewNavigate { thread_id, .. }
+        | ClientFrame::LiveViewCloseTab { thread_id, .. } => Some(thread_id),
         _ => None,
     }
 }
@@ -287,7 +290,8 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::LiveViewTakeControl { machine, .. }
         | ClientFrame::LiveViewReleaseControl { machine, .. }
         | ClientFrame::LiveViewInput { machine, .. }
-        | ClientFrame::LiveViewNavigate { machine, .. } => machine.as_ref(),
+        | ClientFrame::LiveViewNavigate { machine, .. }
+        | ClientFrame::LiveViewCloseTab { machine, .. } => machine.as_ref(),
         _ => None,
     }
 }

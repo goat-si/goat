@@ -1,15 +1,18 @@
 //! Single-flight live route probing & 15s TTL capability cache across BYOK Vault,
 //! `codex` CLI, `agy` CLI, and `grok` CLI.
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    MediaCapabilitiesResponse, MediaProviderCircuitStatus, MediaProviderStatus, MediaRouteKind,
+    MediaCapabilitiesResponse, MediaCliAuthState, MediaProviderCircuitStatus, MediaProviderStatus,
+    MediaRouteKind,
 };
 use tokio::sync::Mutex;
 
+use crate::byos::grok_launch::{self, GrokCliLaunch};
 use crate::byos::{
     ByosCliRunner, SystemByosCliRunner, antigravity_cli, codex_cli, grok_cli, grok_cli_video,
 };
@@ -30,6 +33,9 @@ pub struct ByosRuntime {
     pub cli_runner: Arc<dyn ByosCliRunner>,
     pub codex_home: Option<PathBuf>,
     pub agy_brain_dir: Option<PathBuf>,
+    /// The `grok` CLI's own home when no GOAT Grok slot is signed in (None: an inherited
+    /// `GROK_HOME`, else `~/.grok`).
+    pub grok_home: Option<PathBuf>,
     /// When false, skips probing host CLIs (used by pure BYOK tests).
     pub enable_live_probes: bool,
 }
@@ -40,6 +46,7 @@ impl Default for ByosRuntime {
             cli_runner: Arc::new(SystemByosCliRunner),
             codex_home: None,
             agy_brain_dir: None,
+            grok_home: None,
             enable_live_probes: true,
         }
     }
@@ -55,12 +62,37 @@ impl ByosRuntime {
     }
 }
 
-/// Snapshot of live non-BYOK route availability.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Snapshot of live non-BYOK route availability (install and sign-in state per CLI).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveRoutesSnapshot {
-    pub codex_cli_logged_in: bool,
-    pub antigravity_cli_logged_in: bool,
-    pub grok_cli_logged_in: bool,
+    pub codex_cli: MediaCliAuthState,
+    pub antigravity_cli: MediaCliAuthState,
+    pub grok_cli: MediaCliAuthState,
+}
+
+impl Default for LiveRoutesSnapshot {
+    /// Nothing probed: no CLI route detected.
+    fn default() -> Self {
+        Self {
+            codex_cli: MediaCliAuthState::NotInstalled,
+            antigravity_cli: MediaCliAuthState::NotInstalled,
+            grok_cli: MediaCliAuthState::NotInstalled,
+        }
+    }
+}
+
+impl LiveRoutesSnapshot {
+    pub fn codex_cli_logged_in(&self) -> bool {
+        self.codex_cli == MediaCliAuthState::SignedIn
+    }
+
+    pub fn antigravity_cli_logged_in(&self) -> bool {
+        self.antigravity_cli == MediaCliAuthState::SignedIn
+    }
+
+    pub fn grok_cli_logged_in(&self) -> bool {
+        self.grok_cli == MediaCliAuthState::SignedIn
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +111,8 @@ pub struct LiveProbeCache {
 }
 
 impl LiveProbeCache {
-    pub async fn get_or_probe(&self, runtime: &ByosRuntime) -> LiveRoutesSnapshot {
+    /// The cached snapshot, or a fresh probe; `data_dir` picks GOAT's Grok provider slot.
+    pub async fn get_or_probe(&self, runtime: &ByosRuntime, data_dir: &Path) -> LiveRoutesSnapshot {
         if !runtime.enable_live_probes {
             return LiveRoutesSnapshot::default();
         }
@@ -89,7 +122,7 @@ impl LiveProbeCache {
         {
             return entry.snapshot.clone();
         }
-        let snapshot = probe_live_routes(runtime).await;
+        let snapshot = probe_live_routes(runtime, data_dir).await;
         *guard = Some(CacheEntry {
             captured_at: Instant::now(),
             snapshot: snapshot.clone(),
@@ -104,21 +137,23 @@ impl LiveProbeCache {
     }
 }
 
-/// Run parallel bounded probes across `codex` CLI, `agy` CLI, and `grok` CLI (<2.5s).
-pub async fn probe_live_routes(runtime: &ByosRuntime) -> LiveRoutesSnapshot {
+/// Run parallel bounded probes across `codex` CLI, `agy` CLI, and `grok` CLI (<2.5s). The `grok`
+/// probe runs with the launch [GrokCliLaunch] resolves for `data_dir`.
+pub async fn probe_live_routes(runtime: &ByosRuntime, data_dir: &Path) -> LiveRoutesSnapshot {
     if !runtime.enable_live_probes {
         return LiveRoutesSnapshot::default();
     }
+    let grok_launch = GrokCliLaunch::resolve(data_dir, runtime.grok_home.as_deref());
     let fut = async {
-        let (codex_ok, agy_ok, grok_ok) = tokio::join!(
+        let (codex_cli, antigravity_cli, grok_cli) = tokio::join!(
             codex_cli::probe(runtime.cli_runner.as_ref()),
             antigravity_cli::probe(runtime.cli_runner.as_ref()),
-            grok_cli::probe(runtime.cli_runner.as_ref()),
+            grok_launch::probe(runtime.cli_runner.as_ref(), &grok_launch),
         );
         LiveRoutesSnapshot {
-            codex_cli_logged_in: codex_ok,
-            antigravity_cli_logged_in: agy_ok,
-            grok_cli_logged_in: grok_ok,
+            codex_cli,
+            antigravity_cli,
+            grok_cli,
         }
     };
     tokio::time::timeout(TOTAL_PROBE_BUDGET, fut)
@@ -153,13 +188,13 @@ pub fn merge_capabilities_with_circuits(
         }
     }
     models.push(codex_cli::capability(
-        live.codex_cli_logged_in && prefs.is_enabled(codex_cli::CODEX_CLI_PROVIDER),
+        live.codex_cli_logged_in() && prefs.is_enabled(codex_cli::CODEX_CLI_PROVIDER),
     ));
     models.push(antigravity_cli::capability(
-        live.antigravity_cli_logged_in
+        live.antigravity_cli_logged_in()
             && prefs.is_enabled(antigravity_cli::ANTIGRAVITY_CLI_PROVIDER),
     ));
-    let grok_ready = live.grok_cli_logged_in && prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
+    let grok_ready = live.grok_cli_logged_in() && prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
     models.push(grok_cli::capability(grok_ready));
     models.push(grok_cli_video::capability(grok_ready));
 
@@ -169,39 +204,42 @@ pub fn merge_capabilities_with_circuits(
         provider: codex_cli::CODEX_CLI_PROVIDER.to_owned(),
         display_name: "Codex (ChatGPT)".to_owned(),
         route_kind: MediaRouteKind::ByosCli,
-        detected: live.codex_cli_logged_in,
+        detected: live.codex_cli_logged_in(),
         enabled: codex_enabled,
-        ready: live.codex_cli_logged_in && codex_enabled,
+        ready: live.codex_cli_logged_in() && codex_enabled,
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("codex CLI".to_owned()),
         circuit: None,
+        cli_auth: Some(live.codex_cli.clone()),
     });
     let agy_enabled = prefs.is_enabled(antigravity_cli::ANTIGRAVITY_CLI_PROVIDER);
     providers.push(MediaProviderStatus {
         provider: antigravity_cli::ANTIGRAVITY_CLI_PROVIDER.to_owned(),
         display_name: "Antigravity (Gemini)".to_owned(),
         route_kind: MediaRouteKind::ByosCli,
-        detected: live.antigravity_cli_logged_in,
+        detected: live.antigravity_cli_logged_in(),
         enabled: agy_enabled,
-        ready: live.antigravity_cli_logged_in && agy_enabled,
+        ready: live.antigravity_cli_logged_in() && agy_enabled,
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("agy CLI".to_owned()),
         circuit: None,
+        cli_auth: Some(live.antigravity_cli.clone()),
     });
     let grok_enabled = prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
     providers.push(MediaProviderStatus {
         provider: grok_cli::GROK_CLI_PROVIDER.to_owned(),
         display_name: "Grok".to_owned(),
         route_kind: MediaRouteKind::ByosCli,
-        detected: live.grok_cli_logged_in,
+        detected: live.grok_cli_logged_in(),
         enabled: grok_enabled,
-        ready: live.grok_cli_logged_in && grok_enabled,
+        ready: live.grok_cli_logged_in() && grok_enabled,
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("grok CLI".to_owned()),
         circuit: None,
+        cli_auth: Some(live.grok_cli.clone()),
     });
     for (prov, display, secret) in [
         ("openai", "OpenAI", SECRET_OPENAI_API_KEY),
@@ -221,6 +259,7 @@ pub fn merge_capabilities_with_circuits(
             has_stored_key: has_vault_secret(secret),
             route_detail: Some(secret.to_owned()),
             circuit: circuit_status(prov),
+            cli_auth: None,
         });
     }
 

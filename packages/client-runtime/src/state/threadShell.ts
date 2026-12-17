@@ -119,11 +119,14 @@ const STREAMING_SHELL_IGNORED_KEYS: ReadonlySet<string> = new Set([
   "itemCount",
   "visibleItemCount",
   "latestVisibleMessage",
+  // A GOAT 2 card that is unread carries its own updatedAt here (goat2/shellProjection.ts), so it ticks with the run.
+  "markedUnreadCompletionAt",
 ]);
 
 // While a run streams, the server bumps the shell's timestamps, item counts and
 // latest message several times a second. Only the zero crossing of the counts
-// says anything (whether the thread has started). Once the run stops every
+// says anything (whether the thread has started), and of the unread mark only
+// whether it is set (marked unread or read during the run). Once the run stops every
 // field counts again, so snooze wakes and failure times read the current value.
 function sameApartFromStreaming(
   previous: EnvironmentThreadShell,
@@ -141,6 +144,7 @@ function sameApartFromStreaming(
   return (
     before.itemCount > 0 === after.itemCount > 0 &&
     before.visibleItemCount > 0 === after.visibleItemCount > 0 &&
+    (before.markedUnreadCompletionAt == null) === (after.markedUnreadCompletionAt == null) &&
     sameObjectIgnoringKeys(before, after, STREAMING_SHELL_IGNORED_KEYS)
   );
 }
@@ -239,15 +243,16 @@ export function createEnvironmentThreadShellAtoms(input: {
   const environmentThreadRefsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ScopedThreadRef> = [];
     return Atom.make((get) => {
-      const next = get(environmentThreadsAtom(environmentId)).map((thread) => ({
-        environmentId,
-        threadId: thread.id,
-      }));
-      if (threadRefsEqual(previous, next)) {
+      const threads = get(environmentThreadsAtom(environmentId));
+      // The same ids in the same order (every streaming tick): answered before a ref per thread is made.
+      if (
+        previous.length === threads.length &&
+        threads.every((thread, index) => previous[index]?.threadId === thread.id)
+      ) {
         return previous;
       }
-      previous = next;
-      return next;
+      previous = threads.map((thread) => ({ environmentId, threadId: thread.id }));
+      return previous;
     }).pipe(Atom.withLabel(`environment-thread-refs:${environmentId}`));
   });
 
@@ -329,6 +334,22 @@ export function createEnvironmentThreadShellAtoms(input: {
     ),
   );
 
+  // The subagent children of every parent, built once per environment and snapshot: each mounted row reads it,
+  // where each row used to walk every thread to build its own. Read only while some child asks (hasChildInputsAtom).
+  const subagentChildrenByParentAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2ThreadShell>> => {
+      const children = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
+      for (const thread of get(environmentThreadsAtom(environmentId))) {
+        const parent = thread.lineage.parentThreadId;
+        if (parent === null || thread.lineage.relationshipToParent !== "subagent") continue;
+        const siblings = children.get(parent);
+        if (siblings) siblings.push(thread);
+        else children.set(parent, [thread]);
+      }
+      return children;
+    }).pipe(Atom.withLabel(`environment-subagent-children:${environmentId}`)),
+  );
+
   // Child approvals and questions are hidden with their sidebar rows. Read their
   // shell summaries, without subscribing to every child transcript.
   const childThreadInputsAtomFamily = Atom.family((key: string) => {
@@ -339,14 +360,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         if (previous.length !== 0) previous = [];
         return previous;
       }
-      const children = new Map<ThreadId, OrchestrationV2ThreadShell[]>();
-      for (const thread of get(environmentThreadsAtom(ref.environmentId))) {
-        const parent = thread.lineage.parentThreadId;
-        if (parent === null || thread.lineage.relationshipToParent !== "subagent") continue;
-        const siblings = children.get(parent);
-        if (siblings) siblings.push(thread);
-        else children.set(parent, [thread]);
-      }
+      const children = get(subagentChildrenByParentAtom(ref.environmentId));
       const subagentRequests = get(pendingSubagentRequestsAtom(ref.environmentId));
       const seen = new Set<ThreadId>([ref.threadId]);
       const pending = [ref.threadId];

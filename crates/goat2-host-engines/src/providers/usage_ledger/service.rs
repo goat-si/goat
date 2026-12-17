@@ -555,6 +555,7 @@ impl UsageLedgerService {
                 | "grok"
                 | "pi"
                 | "omo"
+                | "mhc"
                 | "muse"
                 | "replay"
                 | "mock"

@@ -17,4 +17,4 @@ limit?: number,
 /**
  * Case-insensitive text filter within what the caller may see.
  */
-query?: string, };
+query?: string, tail?: number, seqs?: Array<number>, channel?: string, compact?: boolean, };

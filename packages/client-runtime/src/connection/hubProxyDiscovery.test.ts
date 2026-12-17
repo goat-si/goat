@@ -36,6 +36,7 @@ import {
   BearerConnectionTarget,
   ConnectionBlockedError,
   ConnectionTransientError,
+  Goat2PenConnectionTarget,
   HubProxyConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -787,6 +788,70 @@ describe("hub proxy discovery coordinator", () => {
       yield* Deferred.await(second);
       expect(attached.get(HUB)).toBe(1);
       expect(attached.get(addedId)).toBe(1);
+      yield* Fiber.interrupt(work);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("watches only entries with a primary, bearer or relay route: a Pen machine or a hub device gets no watcher", () =>
+    Effect.gen(function* () {
+      const h = yield* makeRegistry;
+      const penId = EnvironmentId.make("pen-machine");
+      const pen: ConnectionCatalogEntry = {
+        target: new Goat2PenConnectionTarget({ environmentId: penId, label: "Pen machine", connectionId: "pen:node-1", nodeId: "node-1", noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "ref" }),
+        profile: Option.none(),
+        enabled: true,
+      };
+      const hubDevice: ConnectionCatalogEntry = { ...node, enabled: true };
+      yield* SubscriptionRef.set(h.entries, new Map([[HUB, hub], [NODE, hubDevice], [penId, pen]]));
+      const attached: EnvironmentId[] = [];
+      const released: EnvironmentId[] = [];
+      const hubAttached = yield* Deferred.make<void>();
+      const penAttached = yield* Deferred.make<void>();
+      const penReleased = yield* Deferred.make<void>();
+      const registry = EnvironmentRegistry.of({
+        ...h.registry,
+        followStream: (id: EnvironmentId) =>
+          Stream.fromEffect(
+            Effect.gen(function* () {
+              attached.push(id);
+              yield* Deferred.succeed(id === HUB ? hubAttached : penAttached, undefined);
+            }),
+          ).pipe(
+            Stream.flatMap(() => Stream.never),
+            Stream.ensuring(
+              Effect.gen(function* () {
+                released.push(id);
+                if (id === penId) yield* Deferred.succeed(penReleased, undefined);
+              }),
+            ),
+          ),
+      } as unknown as EnvironmentRegistry["Service"]);
+      const work = yield* watchConnectedHubProxyDiscovery.pipe(
+        Effect.provideService(EnvironmentRegistry, registry),
+        Effect.provideService(
+          ConnectionCredentialStore,
+          ConnectionCredentialStore.of({ get: () => Effect.succeedNone, put: () => Effect.void, remove: () => Effect.void }),
+        ),
+        Effect.provide(layerRemoteHttpClient((() => Promise.reject(new Error("Unexpected request"))) satisfies typeof fetch)),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(hubAttached);
+      expect(attached).toEqual([HUB]);
+
+      // The Pen machine learns a bearer route: it can be a hub now, so its watcher starts (once).
+      const bearer = {
+        target: new BearerConnectionTarget({ environmentId: penId, label: "Pen machine", connectionId: "lan" }),
+        profile: Option.none(),
+      };
+      yield* SubscriptionRef.set(h.entries, new Map([[HUB, hub], [NODE, hubDevice], [penId, { ...pen, alternateRoutes: [bearer] }]]));
+      yield* Deferred.await(penAttached);
+      expect(attached).toEqual([HUB, penId]);
+
+      // It loses that route again: the watcher stops, and the hub's own watcher is untouched.
+      yield* SubscriptionRef.set(h.entries, new Map([[HUB, hub], [NODE, hubDevice], [penId, pen]]));
+      yield* Deferred.await(penReleased);
+      expect(released).toEqual([penId]);
+      expect(attached).toEqual([HUB, penId]);
       yield* Fiber.interrupt(work);
     }).pipe(Effect.scoped),
   );

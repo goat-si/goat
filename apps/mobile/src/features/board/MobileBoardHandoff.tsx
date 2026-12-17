@@ -1,3 +1,4 @@
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId } from "@goat2/client";
 import { useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
@@ -17,6 +18,8 @@ export function MobileBoardHandoff(props: {
   readonly onOpenThread: (thread: { environmentId: EnvironmentId; id: ThreadId }) => void;
 }) {
   const gt = useSafeGT();
+  const nodeId = decodeRemoteMachineThreadId(props.boardThreadId)?.nodeId;
+  const memberKey = (id: string) => nodeId ? encodeRemoteMachineThreadId(nodeId, id) : id;
   const shells = useQuietThreadShells(true);
   const peek = useMobileBoardPeek({
     environmentId: props.environmentId,
@@ -100,7 +103,7 @@ export function MobileBoardHandoff(props: {
                     shells.find(
                       (shell) =>
                         shell.environmentId === props.environmentId &&
-                        shell.id === member.threadKey,
+                        shell.id === memberKey(member.threadKey),
                     )?.title,
                   )}
                 </Text>
@@ -118,7 +121,8 @@ export function MobileBoardHandoff(props: {
               <Text className="text-xs text-foreground-muted">{gt("This board is read-only.")}</Text>
             ) : props.canOperate &&
               peek.summary &&
-              !peek.members.some((member) => member.active && member.threadKey === props.threadId) ? (
+              decodeRemoteMachineThreadId(props.threadId)?.nodeId === nodeId &&
+              !peek.members.some((member) => member.active && memberKey(member.threadKey) === props.threadId) ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={joining}

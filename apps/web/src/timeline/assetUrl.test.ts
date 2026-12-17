@@ -856,3 +856,50 @@ it("shows a safe local image failure reason and replaces it on retry", async () 
   expect(host.querySelector("img")?.getAttribute("src")).toContain("/api/assets/image");
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
+
+it("tells a missing, restricted, oversized and non-image local file apart (#6025)", async () => {
+  const reasons = ["deleted_on_disk", "workspace_path_outside_root", "too_large", "unsupported_media"];
+  const snapshot = { connection: "open", state: emptyState() };
+  const workspaceAssetUrl = vi.fn();
+  for (const reason of reasons) {
+    workspaceAssetUrl.mockResolvedValueOnce({ ok: false, error: { reason, message: "private detail" } });
+  }
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    setDocumentHidden: () => {},
+    workspaceAssetUrl,
+  } as unknown as HostClient;
+  const host = render(createElement(
+    HostProvider,
+    { value: { client, now: () => new Date(0), desktop: false, build: null } } as Parameters<typeof HostProvider>[0],
+    createElement(ChatMarkdownAssetImage, {
+      environmentId: EnvironmentId.make("goat2-local"),
+      // Outside the workspace: minted by absolute path (host media), where these refusals come from.
+      resource: { _tag: "media-file", threadId: ThreadId.make("local"), path: "/Users/me/Desktop/photo.png" },
+      alt: "Photo",
+      workspaceRoot: "/work",
+    }),
+  ));
+  await act(async () => {});
+  const shown: string[] = [];
+  for (const reason of reasons) {
+    const alert = host.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain("Image unavailable: Photo");
+    expect(alert.textContent).toContain(formatWorkspaceFileReadError(reason));
+    expect(alert.textContent).not.toContain("private detail");
+    expect(alert.textContent).not.toContain(reason);
+    shown.push(alert.textContent ?? "");
+    await act(async () => host.querySelector("button")!.click());
+  }
+  for (const [cwd, path] of workspaceAssetUrl.mock.calls) {
+    expect([cwd, path]).toEqual(["/work", "/Users/me/Desktop/photo.png"]);
+  }
+  // One mint per reason, plus the retry after the last one.
+  expect(workspaceAssetUrl.mock.calls.length).toBeGreaterThanOrEqual(reasons.length);
+  expect(new Set(shown).size).toBe(reasons.length);
+  expect(formatWorkspaceFileReadError("too_large")).toBe("This file is too large to display here.");
+  expect(formatWorkspaceFileReadError("unsupported_media")).toBe(
+    "This file is empty, in a format GOAT cannot show, or its contents do not match its extension.",
+  );
+});

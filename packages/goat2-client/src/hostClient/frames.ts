@@ -13,7 +13,7 @@ import { unsupportedCommandResult } from "../unsupportedCommand.ts";
 import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.ts";
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
-import { threadKeyParts } from "../threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../threadIdentity.ts";
 import { VcsBusyError } from "../vcsReadGate.ts";
 
 export abstract class HostClientFrames extends HostClientConnection {
@@ -476,7 +476,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "board_update") {
-      this.boardListeners.get(frame.boardId)?.(frame.update);
+      this.boardListeners.get(threadKey(frame.boardId, frame.machine))?.(frame.update);
       return;
     }
     if (frame.type === "temporary_web_session_alert") {

@@ -18,6 +18,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { closeHostBrowserTabs } from "../browser/hostBrowserTabClose.ts";
 import { worktreeNotReadyReason } from "../host/threadCwd.ts";
 import { useWebT } from "../i18n/index.ts";
 import { browserRecoveryRoute, LazyRouteBoundary, LazyRouteLoaded } from "../components/LazyRouteBoundary.tsx";
@@ -124,7 +125,7 @@ function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, {
     return <p data-unavailable-surface="files" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.files}</p>;
   }
   if (surface.kind === "board") {
-    // A Board tab kept for a thread whose host no longer serves boards, or that is on another machine.
+    // A Board tab kept for a thread whose host no longer serves boards, or stopped forwarding them.
     return <p data-unavailable-surface="board" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{webT("boardTab.notServedHere")}</p>;
   }
   if (surface.kind === "diff") {
@@ -174,7 +175,7 @@ export interface V1ThreadRightPanelProps {
   readonly agentsCount?: number | undefined;
   readonly agentsSurface?: ((selectedAgentKey: string | undefined, selectionRevision: number | undefined) => ReactNode) | undefined;
   /** The thread's Board tab page (the lazy board, Cycle 06); visible is false while the panel is closed or closing. Absent
-   * when the host serves no boards or the thread is on another machine: the launcher then offers no Board. */
+   * when the host cannot serve boards for this thread: the launcher then offers no Board. */
   readonly boardSurface?: ((visible: boolean) => ReactNode) | undefined;
   /** The Board tab's needs-you count (lazy); id is the element the tab names in aria-describedby. */
   readonly boardBadge?: ((id: string) => ReactNode) | undefined;
@@ -757,7 +758,8 @@ function PresentRightPanel(
       },
     );
   };
-  const closes = terminalSurfaceCloses(ref, terminals);
+  // A person's close of a Browser tab whose page lives in a host's browser closes that tab there too.
+  const closes = terminalSurfaceCloses(ref, terminals, (closed) => void closeHostBrowserTabs(client, ref, closed));
   // The registered closer calls the latest committed closes.
   const closesRef = useLatestRef(closes);
   useEffect(

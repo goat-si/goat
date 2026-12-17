@@ -33,6 +33,7 @@ import {
   type EnvironmentThreadShell,
 } from "@goat2/client-runtime/state/shell";
 import { threadFamilyRead, type ThreadFamilyRead } from "@goat2/client-runtime/state/threads";
+import { BOT_CHAT_UNAVAILABLE } from "@goat2/client-runtime/goatBot";
 import { deriveThreadTitleSeed } from "@goat2/client-runtime/operations";
 import {
   AuthOrchestrationOperateScope,
@@ -360,11 +361,18 @@ export function createThreadOutboxDelivery(): {
       settings,
       currentConfig.providers,
     );
+    // Even a worker-looking shell can be replaced during upload or compaction.
+    // startTurn checks the live card, but must use the original reading if it is a chat.
+    const queuedBotChat = {
+      owner: queuedMessage.poolOwnerAtEnqueue,
+      botSession: queuedMessage.botSession === true || thread.source?.botSession === true,
+    };
     if (queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return true;
       markSending(queuedMessage);
       const compactionResult = await runDeliveryCommand(threadEnvironment.startTurn, {
         environmentId: queuedMessage.environmentId,
+        queuedBotChat,
         input: {
           commandId: settingsCommandId(queuedMessage, "compact"),
           creationSource: "mobile",
@@ -406,6 +414,7 @@ export function createThreadOutboxDelivery(): {
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
+      queuedBotChat,
       input: {
         commandId: queuedMessage.commandId,
         creationSource: "mobile",
@@ -967,6 +976,9 @@ export function createThreadOutboxDelivery(): {
           if (liveDeliveryAction !== "send") {
             return true;
           }
+        }
+        if (deliveryAction === "remove" && (nextQueuedMessage.botSession || nextQueuedMessage.classificationUnknown)) {
+          return restoreQueuedMessage(nextQueuedMessage, BOT_CHAT_UNAVAILABLE);
         }
         return deliveryAction === "remove"
           ? creation !== undefined

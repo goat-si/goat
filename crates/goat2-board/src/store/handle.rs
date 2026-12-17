@@ -7,8 +7,9 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::atomic::Ordering;
 
 use goat2_contracts::{
-    BoardDeliveryReceipt, BoardDeliveryState, BoardEpoch, BoardEvent, BoardMemberId, BoardPlan,
-    BoardPrincipal, BoardSummary, BoardSystemChange, BoardTrustPartition, BoardWaiterId, ThreadId,
+    BoardDeliveryReceipt, BoardDeliveryState, BoardEpoch, BoardEvent, BoardEventKind,
+    BoardMemberId, BoardPlan, BoardPrincipal, BoardSummary, BoardSystemChange, BoardTrustPartition,
+    BoardWaiterId, ThreadId,
 };
 
 use crate::broadcast::BroadcastGuard;
@@ -344,10 +345,19 @@ impl BoardHandle {
     /// Append one record, fsync it, then apply it. On a failed append the file is cut back to the last
     /// committed byte so a partial line never precedes a later record.
     pub(super) fn commit(&mut self, body: RecordBody) -> BoardResult<Record> {
+        self.commit_at(body, None)
+    }
+
+    pub(super) fn commit_at(
+        &mut self,
+        body: RecordBody,
+        alias_at_ms: Option<u64>,
+    ) -> BoardResult<Record> {
         if let Some(reason) = &self.read_only {
             return Err(BoardError::ReadOnly(reason.clone()));
         }
         let record = Record {
+            alias_at_ms,
             v: FORMAT_VERSION,
             pos: self.next_pos,
             body,
@@ -395,6 +405,9 @@ impl BoardHandle {
                 self.sync_waiters.remove(waiter_id);
                 self.woken_waiters.remove(waiter_id);
             }
+            RecordBody::Channel { delta } => self
+                .state
+                .apply_channel(delta, record.alias_at_ms.unwrap_or(self.last_at_ms)),
             RecordBody::Plan { plan } => self.plan = plan.clone(),
             RecordBody::WakePolicy { policy, thread_key } => match thread_key {
                 Some(thread) => _ = self.thread_wake.insert(thread.clone(), *policy),
@@ -410,6 +423,7 @@ impl BoardHandle {
             principal_key,
             client_request_id,
             payload_hash,
+            auto_mute,
             event,
         } = body
         else {
@@ -433,24 +447,74 @@ impl BoardHandle {
                 membership.membership_generation,
             );
         }
-        let mut recipients: Vec<BoardMemberId> = if event.broadcast {
+        if let Some(id) = &author_member {
+            self.state.last_post_seq_by_member.insert(id.clone(), seq);
+            if *auto_mute
+                && event.kind == BoardEventKind::Done
+                && Some(id) != self.owner_member.as_ref()
+            {
+                self.state.done_members.insert(id.clone());
+                self.state.muted_members.insert(id.clone());
+                // A crash between the event and its close records must not revive the wait.
+                if let Some(ids) = self.state.waiters_by_member.get(id).cloned() {
+                    for id in ids {
+                        self.state.close_waiter(&id);
+                        self.sync_waiters.remove(&id);
+                        self.woken_waiters.remove(&id);
+                    }
+                }
+            } else if event.kind != BoardEventKind::System && event.kind != BoardEventKind::Done {
+                self.state.revive(id);
+            }
+        }
+        if event.author == BoardPrincipal::Person
+            || event.kind == BoardEventKind::Emergency
+            || (author_member.is_some() && author_member == self.owner_member)
+        {
+            for id in &event.to {
+                self.state.revive(id);
+            }
+            if event.kind == BoardEventKind::Emergency
+                && let Some(owner) = &self.owner_member
+            {
+                self.state.revive(owner);
+            }
+        }
+        let eligible = |id: &&BoardMemberId| {
+            Some(*id) != author_member.as_ref() && !self.state.muted_members.contains(*id)
+        };
+        let mut recipients: Vec<_> = if let Some(name) = &event.channel
+            && (event.broadcast || event.to.is_empty())
+        {
+            self.state
+                .channels
+                .get(name)
+                .into_iter()
+                .flat_map(|ch| &ch.subscribers)
+                .filter(eligible)
+                .filter(|id| {
+                    self.state.active_members.contains(*id)
+                        && (event.broadcast
+                            || Some(*id) != self.owner_member.as_ref()
+                            || crate::wake::fast_path(event))
+                })
+                .cloned()
+                .collect()
+        } else if event.broadcast {
             self.state
                 .active_members
                 .iter()
-                .filter(|member| Some(*member) != author_member.as_ref())
+                .filter(eligible)
                 .cloned()
                 .collect()
         } else {
             event.to.clone()
         };
-        // A wake of the owner is a delivery to the owner, so it is durable and listed until handed over.
-        if let Some(owner) = self.owner_member.clone()
-            && event.system.is_none()
-            && author_member.as_ref() != Some(&owner)
-            && !recipients.contains(&owner)
-            && self.wake_policy().wakes_owner(event, &owner)
+        if let Some(owner) = &self.owner_member
+            && self.wakes_owner(event, owner)
+            && !recipients.contains(owner)
         {
-            recipients.push(owner);
+            recipients.push(owner.clone());
         }
         let tombstone = matches!(event.system, Some(BoardSystemChange::Tombstoned));
         // A routine post to the owner of a board_only board is written to the board, not queued: the
@@ -459,7 +523,9 @@ impl BoardHandle {
             .filter(|_| !self.wake_policy().queues_addressed_owner(event));
         self.state.apply_event(event.as_ref().clone());
         for member_id in recipients {
-            let state = match quiet_owner.as_ref() == Some(&member_id) {
+            let state = match quiet_owner.as_ref() == Some(&member_id)
+                || self.state.muted_members.contains(&member_id)
+            {
                 true => BoardDeliveryState::Posted,
                 false => BoardDeliveryState::Queued,
             };
@@ -481,6 +547,12 @@ impl BoardHandle {
                 (principal_key.clone(), request.clone()),
                 IdempotencyEntry {
                     payload_hash: hash.clone(),
+                    unwoken: event
+                        .to
+                        .iter()
+                        .filter(|id| self.state.muted_members.contains(*id))
+                        .cloned()
+                        .collect(),
                     event_id: event.event_id.clone(),
                     seq,
                     at_ms,
@@ -506,12 +578,41 @@ impl BoardHandle {
         self.last_event_at = Some(event.created_at.clone());
     }
 
+    pub(super) fn wakes_owner(&self, event: &BoardEvent, owner: &BoardMemberId) -> bool {
+        event.system.is_none()
+            && !matches!(&event.author, BoardPrincipal::Member { member_id } if member_id == owner)
+            && (!self.state.muted_members.contains(owner) || crate::wake::fast_path(event))
+            && (event.channel.is_none()
+                || event.to.contains(owner)
+                || crate::wake::fast_path(event)
+                || (event.broadcast
+                    && self.state.members.get(owner).is_some_and(|m| {
+                        event
+                            .channel
+                            .as_ref()
+                            .is_some_and(|ch| m.channels.contains(ch))
+                    })))
+            && self.wake_policy().wakes_owner(event, owner)
+    }
+
+    pub(super) fn mark_read(&mut self, member: &BoardMemberId, seq: u64) {
+        let cursor = self.state.read_cursors.entry(member.clone()).or_default();
+        if seq > *cursor {
+            *cursor = seq;
+            // Flush on close even if this was a read-only session.
+            self.records_since_snapshot = self.records_since_snapshot.max(1);
+        }
+    }
+
     /// Write state.json (and drop idempotency entries older than the window).
     pub(super) fn write_snapshot(&mut self) -> BoardResult<()> {
         if self.read_only.is_some() {
             return Ok(());
         }
         self.prune_idempotency(self.last_at_ms);
+        self.state.released_aliases.retain(|_, at| {
+            self.last_at_ms.saturating_sub(*at) < crate::limits::IDEMPOTENCY_WINDOW_MS
+        });
         let snapshot = Snapshot {
             v: FORMAT_VERSION,
             journal_id: self.header.journal_id.clone(),
@@ -677,6 +778,7 @@ impl BoardHandle {
             retained_from_seq: self.header.retained_from_seq,
             active_member_count: u32::try_from(self.state.active_members.len()).unwrap_or(u32::MAX),
             plan_revision: self.plan.revision,
+            channels_revision: self.state.channels_revision,
             last_event_at: self.last_event_at.clone(),
             tombstoned: self.state.tombstoned,
             read_only: self.read_only.is_some(),
@@ -719,12 +821,20 @@ impl BoardHandle {
                         ),
                         None => ("system".to_owned(), None, None, 0),
                     };
+                let auto_mute = event.kind == BoardEventKind::Done
+                    && matches!(
+                        &event.author,
+                        BoardPrincipal::Member { member_id }
+                            if Some(member_id) != self.owner_member.as_ref()
+                                && self.state.done_members.contains(member_id)
+                    );
                 kept_bodies.push(RecordBody::Event {
                     seq: event.seq,
                     at_ms,
                     principal_key,
                     client_request_id,
                     payload_hash,
+                    auto_mute,
                     event: Box::new(event),
                 });
             }
@@ -755,6 +865,7 @@ impl BoardHandle {
                 let record = Record {
                     v: FORMAT_VERSION,
                     pos: next_pos,
+                    alias_at_ms: None,
                     body,
                 };
                 end = journal::append(&mut next, &record)?;

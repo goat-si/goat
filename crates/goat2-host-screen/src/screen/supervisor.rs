@@ -317,7 +317,7 @@ fn clean_bundle_id(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-fn clean_tab_id(raw: Option<&str>) -> Option<String> {
+pub(crate) fn clean_tab_id(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty() {
         return None;

@@ -323,6 +323,11 @@ export function withRemoteProjectScripts(w: FakeWorld, owner: "current" | "outda
   withProjectScripts(w);
   const thread = w.threads["t-copy"];
   if (thread) thread.card = { ...thread.card, machine: REMOTE_SCRIPTS_MACHINE, projectId: "web-dashboard" };
+  // The same scene exercises Studio Mac's populated board and member navigation.
+  for (const id of ["t-review-7712", "t-fix-empty", "t-review-7709"]) {
+    const member = w.threads[id];
+    if (member) member.card = { ...member.card, machine: REMOTE_SCRIPTS_MACHINE };
+  }
   const project = (id: string, scripts: Project["scripts"]): Project => ({
     id, title: id, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
     createdAt: at(9, 0), updatedAt: at(9, 0), deletedAt: null,
@@ -516,21 +521,20 @@ export function withLiveCommand(w: FakeWorld): FakeWorld {
   return w;
 }
 
-/** Verification scene "v1-html-render" (P3-R): the billing thread's first run ends with the agent publishing an HTML
+/** Verification scene "v1-html-render" (P3-R): the billing thread's active run includes the agent publishing an HTML
  * page (goat_call html.render, logged as the Codex driver logs it: target input, output omitted, outputMeta naming the kept page), so v1's html-render
  * row loading the page through create_asset_url into its sandboxed frame is checked end to end (e2e/htmlrender.spec.ts). */
 export const HTML_RENDER_PAGE = "<!doctype html><html><body><h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p></body></html>";
 export function withHtmlRender(w: FakeWorld): FakeWorld {
   const t = billingThread(w);
-  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
-  const at = (t.lines[i] as { at?: string }).at;
-  const page = line(0, at ?? "2026-11-28T15:34:11Z", { type: "item.completed", runId: "run-b1", engineLocator: null,
+  // Settled-turn replay folds earlier tool calls, so publish the page in the latest run.
+  const publishedAt = at(15, 40, 41);
+  const page = line(t.lines.length + 1, publishedAt, { type: "item.completed", runId: "run-b2", engineLocator: null,
     // As the Codex driver logs a GOAT MCP call (lane B 13b): the goat_call target as input, output omitted, its
     // compact metadata in outputMeta.
-    item: item("t-billing", "run-b1", "b1-html", at ?? "2026-11-28T15:34:11Z", { type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "html.render" },
+    item: item("t-billing", "run-b2", "b2-html", publishedAt, { type: "dynamic_tool", toolName: "goat.goat_call", input: { path: "html.render" },
       outputOmitted: true, outputMeta: { htmlRender: { attachmentId: "page-flicker", title: "Sidebar flicker report", height: 240 } } } as never) });
-  t.lines.splice(i, 0, page);
-  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.lines.push(page);
   t.assets = { "page-flicker": { mime: "text/html", body: HTML_RENDER_PAGE } };
   return w;
 }

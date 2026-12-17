@@ -23,6 +23,18 @@ pub(super) struct PanelPeer<'a> {
     pub(super) app: &'a PeerApp,
     pub(super) peer: &'a Arc<Peer>,
     pub(super) device_id: &'a str,
+    pub(super) serves_boards: bool,
+}
+
+impl PanelPeer<'_> {
+    // A settings grant alone must never keep a board reply in flight after revocation.
+    pub(super) fn allowed(&self) -> bool {
+        if self.serves_boards {
+            panel_peer_allowed(self.app, self.peer, self.device_id)
+        } else {
+            panel_stream_allowed(self.app, self.peer, self.device_id)
+        }
+    }
 }
 
 pub(super) enum PeerTerminalInput {
@@ -259,13 +271,13 @@ pub(super) async fn write_panel_frame(
             biased;
             () = &mut gate_closed => return false,
             changed = members.changed() => {
-                if changed.is_err() || !panel_stream_allowed(target.app, target.peer, target.device_id) {
+                if changed.is_err() || !target.allowed() {
                     return false;
                 }
             }
             _ = &mut deadline => return false,
             _ = timer.tick() => {
-                if !panel_stream_allowed(target.app, target.peer, target.device_id)
+                if !target.allowed()
                     || last_seen.elapsed() >= target.app.options.ping_interval.saturating_mul(3)
                 {
                     return false;
@@ -544,6 +556,7 @@ pub(super) async fn handle_peer_git_run_action(
         app,
         peer,
         device_id,
+        ..
     } = *target;
     let (req_id, tid, cwd_str, action) = match &frame {
         ClientFrame::GitRunAction {

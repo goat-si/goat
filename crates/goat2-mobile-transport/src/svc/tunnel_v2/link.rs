@@ -1,0 +1,422 @@
+//! WebSocket plumbing shared by tunnels and v1 sockets: the upgrade, the receive queue and the reader/writer tasks.
+
+use super::*;
+use std::collections::VecDeque;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+pub(crate) type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub(crate) enum UpgradeError {
+    Status(u16),
+    Other(String),
+}
+
+impl UpgradeError {
+    pub(crate) fn into_error(self) -> TunnelError {
+        match self {
+            Self::Status(s) => TunnelError::Transport(format!("relay answered HTTP {s}")),
+            Self::Other(e) => TunnelError::Transport(e),
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+pub(crate) fn tls_connector() -> Result<Connector, String> {
+    let mut builder = native_tls::TlsConnector::builder();
+    builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+    builder
+        .build()
+        .map(Connector::NativeTls)
+        .map_err(|e| format!("Apple TLS: {e}"))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) fn tls_connector() -> Result<Connector, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| format!("rustls versions: {e}"))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
+pub(crate) async fn upgrade(url: &str, max_message: usize) -> Result<Ws, UpgradeError> {
+    let req = url
+        .into_client_request()
+        .map_err(|e| UpgradeError::Other(format!("invalid ws url: {e}")))?;
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(max_message);
+    cfg.max_frame_size = Some(max_message);
+    let connector = if url.starts_with("wss://") {
+        Some(tls_connector().map_err(UpgradeError::Other)?)
+    } else {
+        Some(Connector::Plain)
+    };
+    match tokio_tungstenite::connect_async_tls_with_config(req, Some(cfg), true, connector).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+            Err(UpgradeError::Status(resp.status().as_u16()))
+        }
+        Err(e) => Err(UpgradeError::Other(format!("ws upgrade failed: {e}"))),
+    }
+}
+
+/// Bytes of session data a socket queues for its writer before a sender waits (backpressure).
+pub(crate) const WRITE_WINDOW: usize = 1 << 20;
+/// What every received message costs against a receive queue on top of its length: an empty message is never free.
+pub(crate) const MESSAGE_COST: usize = 64;
+
+/// The receive queue of one session: bounded in bytes (each message costs its length plus [MESSAGE_COST]) by a limit
+/// the caller may raise. A message that does not fit drops the whole backlog at once and ends the queue with 4408.
+pub(crate) struct Inbox(Arc<InboxShared>);
+
+pub(crate) struct InboxRx(Arc<InboxShared>);
+
+struct InboxShared {
+    state: Mutex<InboxState>,
+    notify: Notify,
+}
+
+struct InboxState {
+    msgs: VecDeque<Vec<u8>>,
+    bytes: usize,
+    limit: usize,
+    end: Option<TunnelError>,
+}
+
+pub(crate) fn inbox() -> (Inbox, InboxRx) {
+    let shared = Arc::new(InboxShared {
+        state: Mutex::new(InboxState {
+            msgs: VecDeque::new(),
+            bytes: 0,
+            limit: PRE_CONFIRM_RECV_QUEUE_BYTES,
+            end: None,
+        }),
+        notify: Notify::new(),
+    });
+    (Inbox(Arc::clone(&shared)), InboxRx(shared))
+}
+
+impl Inbox {
+    /// Queues one message; false when it did not fit (the queue ended 4408 and the session must end).
+    pub(crate) fn push(&self, msg: Vec<u8>) -> bool {
+        let mut st = lock(&self.0.state);
+        if st.end.is_some() {
+            return true;
+        }
+        let cost = msg.len() + MESSAGE_COST;
+        if st.bytes.saturating_add(cost) > st.limit {
+            st.msgs.clear();
+            st.bytes = 0;
+            st.end = Some(TunnelError::Closed(close_code::TIMEOUT));
+            drop(st);
+            self.0.notify.notify_one();
+            return false;
+        }
+        st.bytes += cost;
+        st.msgs.push_back(msg);
+        drop(st);
+        self.0.notify.notify_one();
+        true
+    }
+
+    /// Ends the queue after the messages already in it (the first end wins).
+    pub(crate) fn end(&self, err: TunnelError) {
+        let mut st = lock(&self.0.state);
+        if st.end.is_none() {
+            st.end = Some(err);
+        }
+        drop(st);
+        self.0.notify.notify_one();
+    }
+}
+
+impl InboxRx {
+    pub(crate) async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
+        loop {
+            let notified = self.0.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut st = lock(&self.0.state);
+                if let Some(m) = st.msgs.pop_front() {
+                    st.bytes -= m.len() + MESSAGE_COST;
+                    return Ok(m);
+                }
+                if let Some(e) = &st.end {
+                    return Err(e.clone());
+                }
+            }
+            notified.await;
+        }
+    }
+
+    pub(crate) fn set_limit(&self, bytes: usize) {
+        lock(&self.0.state).limit = bytes;
+    }
+}
+
+/// Control messages waiting for the writer, coalesced: one pong, the latest acknowledgement, one ping.
+#[derive(Default)]
+struct CtrlState {
+    pong: bool,
+    ping: bool,
+    ack: Option<String>,
+}
+
+struct Ctrl {
+    state: Mutex<CtrlState>,
+    notify: Notify,
+}
+
+struct Outgoing {
+    msg: Message,
+    /// Held until the write finished: a session's data waits while the socket's window is full.
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+/// A running WebSocket: one writer task and one reader task. Every frame (OPEN, DATA, CLOSE, the socket's close) goes
+/// through one FIFO, so a session's CLOSE never overtakes its OPEN or DATA; session data waits for room in a 1 MiB
+/// window that a finished write frees. Control text (pong, acknowledgements, a probe's ping) is coalesced and sent
+/// first; a ping goes out every interval; every write is bounded, and a stalled one ends the socket with 4408.
+/// Cancelling `stop` ends both tasks after the writer flushed a queued close (bounded).
+#[derive(Clone)]
+pub(crate) struct Link {
+    fifo: mpsc::UnboundedSender<Outgoing>,
+    window: Arc<Semaphore>,
+    ctrl: Arc<Ctrl>,
+    pub(crate) stop: Cancel,
+}
+
+pub(crate) enum LinkEvent {
+    Binary(Vec<u8>),
+    /// The exact text `pong`.
+    Pong,
+    /// Any other control text: it only proves the socket is alive.
+    Alive,
+    /// The socket ended: the relay's close code (mapped), 1006 for a drop, 4408 for silence or a stalled write.
+    End(u16),
+}
+
+impl Link {
+    /// Starts the tasks. `on_event` runs on the reader task; returning false ends the socket.
+    pub(crate) fn start(
+        ws: Ws,
+        cfg: &TunnelConfig,
+        mut on_event: impl FnMut(LinkEvent) -> bool + Send + 'static,
+    ) -> Link {
+        let (mut sink, mut stream) = ws.split();
+        let (fifo, mut fifo_rx) = mpsc::unbounded_channel::<Outgoing>();
+        let window = Arc::new(Semaphore::new(WRITE_WINDOW));
+        let ctrl = Arc::new(Ctrl {
+            state: Mutex::new(CtrlState::default()),
+            notify: Notify::new(),
+        });
+        let stop = Cancel::new();
+        let (ping_every, write_timeout, silence) =
+            (cfg.ping_interval, cfg.write_timeout, cfg.inbound_silence);
+        // The writer reports a stalled or failed write to the reader's handler through this slot.
+        let write_fail: Arc<OnceLock<u16>> = Arc::new(OnceLock::new());
+        let wf = Arc::clone(&write_fail);
+        let (stop_w, ctrl_w, window_w) = (stop.clone(), Arc::clone(&ctrl), Arc::clone(&window));
+        tokio::spawn(async move {
+            let mut ping =
+                tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
+            ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            'run: loop {
+                let mut batch: Vec<Outgoing> = Vec::new();
+                tokio::select! {
+                    biased;
+                    _ = stop_w.canceled() => {
+                        // Let a close already queued reach the peer (bounded), so it sees the code, not a reset.
+                        while let Ok(o) = fifo_rx.try_recv() {
+                            if matches!(o.msg, Message::Close(_)) {
+                                let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(o.msg)).await;
+                                break;
+                            }
+                        }
+                        break 'run;
+                    }
+                    _ = ctrl_w.notify.notified() => {
+                        let st = std::mem::take(&mut *lock(&ctrl_w.state));
+                        if st.pong {
+                            batch.push(Outgoing { msg: Message::Text("pong".into()), _permit: None });
+                        }
+                        if let Some(a) = st.ack {
+                            batch.push(Outgoing { msg: Message::Text(a.into()), _permit: None });
+                        }
+                        if st.ping {
+                            batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None });
+                        }
+                    }
+                    _ = ping.tick() => batch.push(Outgoing { msg: Message::Text("ping".into()), _permit: None }),
+                    o = fifo_rx.recv() => match o { Some(o) => batch.push(o), None => break 'run },
+                }
+                for o in batch {
+                    let closing = matches!(o.msg, Message::Close(_));
+                    match tokio::time::timeout(write_timeout, sink.send(o.msg)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(_)) => {
+                            let _ = wf.set(close_code::ABNORMAL);
+                            break 'run;
+                        }
+                        Err(_) => {
+                            let _ = wf.set(close_code::TIMEOUT);
+                            break 'run;
+                        }
+                    }
+                    if closing {
+                        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
+                        break 'run;
+                    }
+                }
+            }
+            // Whatever ended the writer ends the socket; senders waiting for room give up.
+            window_w.close();
+            stop_w.cancel();
+        });
+        let (stop_r, ctrl_r) = (stop.clone(), Arc::clone(&ctrl));
+        tokio::spawn(async move {
+            let mut acks = RelayAckTracker::default();
+            let code = loop {
+                let next = tokio::select! {
+                    biased;
+                    _ = stop_r.canceled() => break *write_fail.get().unwrap_or(&close_code::NORMAL),
+                    n = tokio::time::timeout(silence, stream.next()) => n,
+                };
+                let item = match next {
+                    Err(_) => break close_code::TIMEOUT,
+                    Ok(None) => break close_code::ABNORMAL,
+                    Ok(Some(Err(_))) => break close_code::ABNORMAL,
+                    Ok(Some(Ok(item))) => item,
+                };
+                match item {
+                    Message::Binary(b) => {
+                        if let Some(ack) = acks.on_binary_received(b.len() as u64) {
+                            lock(&ctrl_r.state).ack = Some(ack);
+                            ctrl_r.notify.notify_one();
+                        }
+                        if !on_event(LinkEvent::Binary(b.to_vec())) {
+                            break close_code::RELAY_PROTOCOL;
+                        }
+                    }
+                    Message::Text(t) => match t.as_str() {
+                        "ping" => {
+                            lock(&ctrl_r.state).pong = true;
+                            ctrl_r.notify.notify_one();
+                            on_event(LinkEvent::Alive);
+                        }
+                        "pong" => {
+                            on_event(LinkEvent::Pong);
+                        }
+                        _ => {
+                            on_event(LinkEvent::Alive);
+                        }
+                    },
+                    Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                    Message::Close(frame) => {
+                        break match frame {
+                            Some(f) => effective_relay_close_code(u16::from(f.code), &f.reason),
+                            None => close_code::ABNORMAL,
+                        };
+                    }
+                }
+            };
+            on_event(LinkEvent::End(code));
+            stop_r.cancel();
+        });
+        Link {
+            fifo,
+            window,
+            ctrl,
+            stop,
+        }
+    }
+
+    /// Queues one frame of session data in order, waiting while the socket's write window is full.
+    pub(crate) async fn send_data(&self, msg: Message, len: usize) -> Result<(), ()> {
+        // Every queued frame costs its overhead too, so many small sends cannot queue without bound.
+        let permits = u32::try_from((len + MESSAGE_COST).min(WRITE_WINDOW)).map_err(|_| ())?;
+        let permit = tokio::select! {
+            biased;
+            _ = self.stop.canceled() => return Err(()),
+            p = Arc::clone(&self.window).acquire_many_owned(permits) => p.map_err(|_| ())?,
+        };
+        self.fifo
+            .send(Outgoing {
+                msg,
+                _permit: Some(permit),
+            })
+            .map_err(|_| ())
+    }
+
+    /// Queues one frame in order without waiting (OPEN and CLOSE frames, which are small and must never be skipped).
+    pub(crate) fn send_frame(&self, msg: Message) -> bool {
+        self.fifo.send(Outgoing { msg, _permit: None }).is_ok()
+    }
+
+    /// Asks the writer to send one text `ping` (a probe).
+    pub(crate) fn ping(&self) {
+        lock(&self.ctrl.state).ping = true;
+        self.ctrl.notify.notify_one();
+    }
+
+    /// Closes the socket with `code` after the frames already queued.
+    pub(crate) fn close(&self, code: u16) {
+        self.send_frame(Message::Close(Some(CloseFrame {
+            code: CloseCode::from(code),
+            reason: "".into(),
+        })));
+        // A peer that answers nothing (a path that died in the background) never holds the socket open.
+        let stop = self.stop.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                stop.cancel();
+            });
+        } else {
+            stop.cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_messages_cost_room_and_an_overflow_drops_the_backlog() {
+        let (tx, mut rx) = inbox();
+        let mut taken = 0usize;
+        while tx.push(Vec::new()) {
+            taken += 1;
+            assert!(
+                taken <= PRE_CONFIRM_RECV_QUEUE_BYTES,
+                "empty messages must not be free"
+            );
+        }
+        assert_eq!(taken, PRE_CONFIRM_RECV_QUEUE_BYTES / MESSAGE_COST);
+        // The backlog was dropped at once: the next read is the end, not 16384 queued messages.
+        assert_eq!(
+            rx.recv().await,
+            Err(TunnelError::Closed(close_code::TIMEOUT))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_raised_limit_takes_more_and_an_end_follows_the_backlog() {
+        let (tx, mut rx) = inbox();
+        rx.set_limit(16 << 20);
+        assert!(tx.push(vec![1u8; 2 << 20]), "16 MiB after confirmation");
+        tx.end(TunnelError::Closed(close_code::NORMAL));
+        assert_eq!(rx.recv().await.unwrap().len(), 2 << 20);
+        assert_eq!(
+            rx.recv().await,
+            Err(TunnelError::Closed(close_code::NORMAL))
+        );
+    }
+}

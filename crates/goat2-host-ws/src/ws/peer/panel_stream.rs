@@ -2,6 +2,7 @@
 //! pull request, VCS branch), live previews and their control, settings and git actions.
 
 use super::*;
+use crate::ws::board;
 
 pub(super) async fn panel_stream_connection(
     socket: WebSocket,
@@ -96,19 +97,22 @@ pub(super) async fn panel_stream_connection(
             queue.release_thread_now(&removed_tid, removed_surface, None);
         }
     };
-    let panel_peer = PanelPeer {
+    let mut board_hub = None;
+    let mut boards = board::BoardConn::default();
+    let mut panel_peer = PanelPeer {
+        serves_boards: false,
         app: &app,
         peer: &peer,
         device_id: &device_id,
     };
     loop {
-        if !panel_stream_allowed(&app, &peer, &device_id) {
+        if !panel_peer.allowed() {
             break;
         }
         tokio::select! {
             biased;
             changed = members.changed() => {
-                if changed.is_err() || !panel_stream_allowed(&app, &peer, &device_id) { break; }
+                if changed.is_err() || !panel_peer.allowed() { break; }
                 if !panel_peer_allowed(&app, &peer, &device_id) {
                     peer_live_view_queue.revoke_all_thread_tokens();
                     live_control_guard.revoke_and_rotate();
@@ -148,6 +152,24 @@ pub(super) async fn panel_stream_connection(
                 last_seen = Instant::now();
                 match msg {
                     Message::Text(text) => match serde_json::from_str::<ClientFrame>(&text) {
+                        Ok(ClientFrame::SubscribeBoard { req_id, machine, .. }
+                            | ClientFrame::UnsubscribeBoard { req_id, machine, .. }
+                            | ClientFrame::BoardAction { req_id, machine, .. })
+                            if !panel_peer_allowed(&app, &peer, &device_id) || machine.is_some() => {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(
+                                    crate::api::Reason::NotAllowed, "Peer cannot access or forward this board on this machine")));
+                        }
+                        Ok(frame @ (ClientFrame::SubscribeBoard { .. }
+                            | ClientFrame::UnsubscribeBoard { .. }
+                            | ClientFrame::BoardAction { .. })) => {
+                            if board_hub.is_none() {
+                                board_hub = app.host.board().map(board::BoardHub::new);
+                            }
+                            panel_peer.serves_boards = board_hub.is_some();
+                            if let Ok(taken) = board::take_frame(frame) {
+                                board::serve(board_hub.as_ref(), app.host.clone(), &tx, &mut boards, taken, 0);
+                            }
+                        }
                         Ok(ClientFrame::SubscribeArtifacts { sub_id, machine: None }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access artifacts on this machine");
@@ -846,6 +868,8 @@ pub(super) async fn panel_stream_connection(
             }
         }
     }
+    drop(boards);
+    drop(board_hub);
     drop(subs);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), sink.close()).await;
 }

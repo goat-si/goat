@@ -1,0 +1,343 @@
+//! Board WebSocket action/update types and Board v2 channel/roster types.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{
+    BoardAckInput, BoardAckResult, BoardDeliveryReceipt, BoardErrorBody, BoardEvent, BoardId,
+    BoardJoinInput, BoardJoinResult, BoardLeaveInput, BoardLeaveResult, BoardMemberId,
+    BoardMembersInput, BoardMembersResult, BoardMembership, BoardPlan, BoardPlanReadInput,
+    BoardPlanReadResult, BoardPlanUpdateInput, BoardPlanUpdateResult, BoardPostInput,
+    BoardPostResult, BoardReadInput, BoardReadResult, BoardSummary,
+};
+use crate::ids::ThreadId;
+
+/// A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.
+///
+/// The WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,
+/// `join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the
+/// person's explicit hand-off of one thread onto a board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BoardWsAction {
+    Channel {
+        input: BoardChannelInput,
+    },
+    Post {
+        input: BoardPostInput,
+    },
+    Ack {
+        input: BoardAckInput,
+    },
+    Join {
+        input: BoardJoinInput,
+    },
+    Leave {
+        input: BoardLeaveInput,
+    },
+    PlanUpdate {
+        input: BoardPlanUpdateInput,
+    },
+    /// `board.read` as the person: every event, members' pre-join history included.
+    Read {
+        input: BoardReadInput,
+    },
+    Members {
+        input: BoardMembersInput,
+    },
+    PlanRead {
+        input: BoardPlanReadInput,
+    },
+    /// The board's summary, or none when the owner never created one (nothing is created).
+    Summary {
+        board_id: BoardId,
+    },
+    /// The boards a thread owns or is an active member of.
+    ListForThread {
+        thread_id: ThreadId,
+    },
+    /// The person enrols `threadId` on the board as an explicit member: it sees only what is posted
+    /// from its join on (`joinedAtSeq = highWater + 1`). Both threads must exist on this host and share
+    /// a trust partition; the owner's board is created when it has none yet. Moving a thread under
+    /// another never enrols it by itself.
+    JoinThread {
+        board_id: BoardId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        alias: Option<String>,
+        thread_id: ThreadId,
+    },
+}
+
+impl BoardWsAction {
+    /// The board the action names, when it names one.
+    pub fn board_id(&self) -> Option<&BoardId> {
+        match self {
+            Self::Channel { input } => Some(&input.board_id),
+            Self::Post { input } => Some(&input.board_id),
+            Self::Ack { input } => Some(&input.board_id),
+            Self::Join { input } => Some(&input.board_id),
+            Self::Leave { input } => Some(&input.board_id),
+            Self::PlanUpdate { input } => Some(&input.board_id),
+            Self::Read { input } => Some(&input.board_id),
+            Self::Members { input } => Some(&input.board_id),
+            Self::PlanRead { input } => Some(&input.board_id),
+            Self::Summary { board_id } | Self::JoinThread { board_id, .. } => Some(board_id),
+            Self::ListForThread { .. } => None,
+        }
+    }
+
+    /// Whether the action changes a board (a paired phone needs its operate scope for it).
+    pub fn is_mutation(&self) -> bool {
+        if let Self::Channel { input } = self {
+            return input.op != BoardChannelOp::List;
+        }
+        matches!(
+            self,
+            Self::Post { .. }
+                | Self::Ack { .. }
+                | Self::Join { .. }
+                | Self::Leave { .. }
+                | Self::PlanUpdate { .. }
+                | Self::JoinThread { .. }
+        )
+    }
+}
+
+/// One board a thread belongs to, as `list_for_thread` returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardThreadBoard {
+    pub summary: BoardSummary,
+    pub membership: BoardMembership,
+}
+
+/// Answer to `list_for_thread`: the thread's own board first, then the boards it joined, by board id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardThreadBoards {
+    pub thread_id: ThreadId,
+    pub boards: Vec<BoardThreadBoard>,
+    /// More than [super::BOARD_WS_LIST_MAX] boards matched; the rest were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub truncated: bool,
+}
+
+/// Answer to a `board_action` (`commandResult.value.boardAction`), tagged like the action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "action",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum BoardWsActionResult {
+    Channel {
+        result: Box<BoardChannelResult>,
+    },
+    Post {
+        result: Box<BoardPostResult>,
+    },
+    Ack {
+        result: Box<BoardAckResult>,
+    },
+    Join {
+        result: Box<BoardJoinResult>,
+    },
+    Leave {
+        result: Box<BoardLeaveResult>,
+    },
+    PlanUpdate {
+        result: Box<BoardPlanUpdateResult>,
+    },
+    Read {
+        result: Box<BoardReadResult>,
+    },
+    Members {
+        result: Box<BoardMembersResult>,
+    },
+    PlanRead {
+        result: Box<BoardPlanReadResult>,
+    },
+    Summary {
+        board_id: BoardId,
+        /// Absent when the owner never created a board.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<Box<BoardSummary>>,
+    },
+    ListForThread {
+        result: Box<BoardThreadBoards>,
+    },
+    JoinThread {
+        result: Box<BoardJoinResult>,
+    },
+}
+
+/// Answer to `subscribe_board` (`commandResult.value.boardSubscription`). `board_update` frames for
+/// the board follow it, each after `afterSeq`; a failed subscribe answers a `command_result` error whose
+/// `reason` is the board error code and whose `details` is the [BoardErrorBody].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSubscription {
+    pub board_id: BoardId,
+    /// Absent when the owner has not created the board yet (nothing is created); updates start once it
+    /// exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<BoardSummary>,
+    /// Events after this sequence (and the given epoch) arrive as `board_update` frames: the
+    /// subscribe's `afterSeq`, or the board's high water when none was given.
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub after_seq: u64,
+}
+
+/// A change the host pushes to clients watching a board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum BoardUpdate {
+    Channels {
+        board_id: BoardId,
+        #[serde(with = "crate::serde_util::safe_u64")]
+        #[ts(as = "u64")]
+        #[schemars(with = "u64")]
+        revision: u64,
+        channels: Vec<BoardChannel>,
+    },
+    Event {
+        event: Box<BoardEvent>,
+    },
+    Member {
+        membership: BoardMembership,
+    },
+    Receipt {
+        board_id: BoardId,
+        receipt: BoardDeliveryReceipt,
+    },
+    Plan {
+        plan: BoardPlan,
+    },
+    Summary {
+        summary: BoardSummary,
+    },
+    /// The live view lost its place (history compacted past it, or the board's epoch changed). No
+    /// more updates follow on this subscription: read again and subscribe with a new cursor.
+    Resync {
+        board_id: BoardId,
+        error: BoardErrorBody,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardMemberStatus {
+    Working,
+    Waiting,
+    Done,
+    Muted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardWaitScope {
+    Doorbell,
+    Mentions,
+    Authority,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardChannelOp {
+    Create,
+    Subscribe,
+    Unsubscribe,
+    List,
+    Archive,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardChannel {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub topic: Option<String>,
+    pub archived: bool,
+    pub subscribers: Vec<BoardMemberId>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardChannelInput {
+    pub board_id: BoardId,
+    pub op: BoardChannelOp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub topic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub include_archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardChannelResult {
+    pub board_id: BoardId,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub channels_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub channel: Option<BoardChannel>,
+    pub channels: Vec<BoardChannel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardRosterEntry {
+    pub member_id: BoardMemberId,
+    pub thread_key: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host_name: Option<String>,
+    pub status: BoardMemberStatus,
+    pub muted: bool,
+    pub channels: Vec<String>,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub last_read_seq: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "Option<u64>")]
+    pub last_post_seq: Option<u64>,
+    pub active: bool,
+}

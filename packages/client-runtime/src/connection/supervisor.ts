@@ -430,16 +430,19 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (Option.isSome(current)) retirePenSession(current.value);
       return Option.some(next);
     });
-  const clearLease = Effect.all(
-    [
-      SubscriptionRef.update(session, (current) => {
+  // A supervisor that is not wanted, offline or suspended clears on every signal it wakes for, and a write of none
+  // over none still notifies every subscriber of both refs: each ref is written only while it holds a value.
+  const clearLease = Effect.gen(function* () {
+    if (Option.isSome(yield* SubscriptionRef.get(session))) {
+      yield* SubscriptionRef.update(session, (current) => {
         if (Option.isSome(current)) retirePenSession(current.value);
         return Option.none<RpcSession.RpcSession>();
-      }),
-      SubscriptionRef.set(prepared, Option.none()),
-    ],
-    { discard: true },
-  );
+      });
+    }
+    if (Option.isSome(yield* SubscriptionRef.get(prepared))) {
+      yield* SubscriptionRef.set(prepared, Option.none());
+    }
+  });
   /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
   const handingOver = yield* Ref.make(false);
   const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
@@ -494,6 +497,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         );
       }
     }
+    // A supervisor nobody wants has no attempt a wakeup could resume, and its loop would only clear and publish the
+    // same available state again: the flags above are kept and the signal is not queued. Network changes still are,
+    // since the available state shows the network.
+    if (next._tag === "Wakeup" && !(yield* Ref.get(intent)).desired) return;
     // Delayed signals may target an attempt that their replacement already superseded.
     const targetedAttempt = yield* Ref.get(attemptSequence);
     yield* Queue.offer(signals, { ...next, attemptSequence: targetedAttempt });
@@ -1536,11 +1543,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.connect"),
   );
 
-  const disconnect = Ref.update(intent, (current) => ({
-    ...current,
-    desired: false,
-  })).pipe(
-    Effect.andThen(signal({ _tag: "DisconnectRequested" })),
+  // Only the change from wanted to not wanted is signalled: a supervisor already not wanted has no attempt to end
+  // (the request that turned it off signalled that), so a repeated disconnect does not wake its loop.
+  const disconnect = Ref.modify(intent, (current) => [
+    current.desired,
+    current.desired ? { ...current, desired: false } : current,
+  ] as const).pipe(
+    Effect.flatMap((wasDesired) =>
+      wasDesired ? signal({ _tag: "DisconnectRequested" }) : Effect.void,
+    ),
     Effect.withSpan("EnvironmentSupervisor.disconnect"),
   );
 

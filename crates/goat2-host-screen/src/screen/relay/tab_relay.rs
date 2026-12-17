@@ -645,6 +645,7 @@ impl TabRelay {
                     written: false,
                     tab,
                     receipt_for: receipt_for.unwrap_or_else(|| id.as_str().to_owned()),
+                    grant: super::super::admission::current(),
                 },
             );
             let gate = WriteGate {

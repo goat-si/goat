@@ -18,12 +18,16 @@ const NOW_MS: u64 = 1_765_000_000_000;
 /// ran (the hand-off happens after commit).
 #[derive(Default)]
 struct Recorder {
+    channels: AtomicUsize,
     posts: Mutex<Vec<(BoardId, String, bool)>>,
     tombstones: Mutex<Vec<BoardId>>,
     journal: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl BoardEffects for Recorder {
+    fn channels_changed(&self, _: &BoardId) {
+        self.channels.fetch_add(1, Ordering::Relaxed);
+    }
     fn post_committed(&self, board_id: &BoardId, outcome: &PostOutcome) {
         let committed = self
             .journal
@@ -582,4 +586,25 @@ async fn a_remote_child_is_enrolled_once_on_its_launchers_board_and_never_after_
     let members = roster(&runtime).unwrap().members;
     let worker = members.iter().find(|m| m.thread_key == outsider).unwrap();
     assert_eq!(worker.trust_partition, external);
+}
+
+#[tokio::test]
+async fn only_channel_writes_notify_listeners() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = runtime(dir.path());
+    let board = owner_board(&runtime, "thr_owner").await;
+    let listener = Arc::new(Recorder::default());
+    let _id = runtime.effects().register(listener.clone());
+    for op in ["create", "list"] {
+        let result = dispatch_tool(
+            runtime.service().as_ref(),
+            &BoardCaller::Person,
+            BoardTool::Channel,
+            json!({"boardId":board,"op":op,"channel":"release"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["channelsRevision"], 1);
+        assert_eq!(listener.channels.load(Ordering::Relaxed), 1);
+    }
 }

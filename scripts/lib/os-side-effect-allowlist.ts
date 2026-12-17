@@ -69,4 +69,5 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "pen/internal/mdns/discovery.go": { maxMatches: 1, rules: "OS-LOCALNET", reason: "person-enabled (pen-lan-off): Pen's one mDNS implementation runs only with the direct listener; never on Windows" },
   "pen/internal/mdns/wire.go": { maxMatches: 2, rules: "OS-LOCALNET", reason: "mDNS group address constants used by discovery.go" },
   "pen/internal/netsim/netsim.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "network simulator for Pen tests, not linked into goat2-pen" },
+  "pen/internal/phoneoracle/responder.go": { maxMatches: 1, rules: "OS-LISTEN", reason: "reference Go responder for Go/Rust interop tests (pen/internal/interoptest): 127.0.0.1 only, not linked into goat2-pen" },
 };

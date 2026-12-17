@@ -932,19 +932,50 @@ pub async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> Su
             Err(res) => return res,
         };
 
+    forget_authorized(
+        host,
+        &args.node_id,
+        crate::control::command_key(caller, PATH, &args.client_request_id),
+    )
+    .await
+}
+
+pub(super) async fn forget_authorized(
+    host: &Host,
+    node_id: &str,
+    client_request_id: String,
+) -> SurfaceResult {
     let frame = ClientFrame::ForgetMachine {
         req_id: "mcp".to_owned(),
-        client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
-        node_id: args.node_id.clone(),
+        client_request_id,
+        node_id: node_id.to_owned(),
     };
     if let Err(error) = WsHost::command(host, frame).await {
-        return crate::control::command_error_to_surface(host, error);
+        // A retry after the binding was durably forgotten must still be
+        // able to retire the control record. Never mask a failed write.
+        let absent = error.reason == "machine_not_found"
+            && host.mesh_state().with_pen_links(|links| {
+                links.is_some_and(|links| {
+                    links.bindings_readable() && !links.is_bound_device(node_id)
+                })
+            });
+        if !absent {
+            return crate::control::command_error_to_surface(host, error);
+        }
     }
 
+    let record = super::decommission::forget_control(host, node_id, true).await;
     let mut out = json!({
+        "controlRecord": record,
+        "controlRecordRemoved": matches!(record, "removed" | "not_member"),
         "forgotten": true,
-        "nodeId": args.node_id,
+        "nodeId": node_id,
     });
+    if record == "error" {
+        out["retryHint"] = json!(
+            "The binding was forgotten. Retry machine.forget when the control leader is available."
+        );
+    }
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
 }

@@ -1,4 +1,4 @@
-//! Thread boards over MCP (board W2 C02-MCP): the nine `board.*` paths are reached only through the
+//! Thread boards over MCP (board W2 C02-MCP): the ten `board.*` paths are reached only through the
 //! meta tools (`goat_describe`, `goat_call`, `goat_run`) and never grow `tools/list`; the host resolves
 //! the caller and its trust partition; the owner and its direct children share the owner's tree board;
 //! a thread moved under the owner only in the sidebar (#6059 `organizedParentThreadId`) sees nothing
@@ -29,11 +29,12 @@ use goat2_host_ports::board::BoardStore as _;
 use goat2_host_ports::board::{BoardEffects, PostOutcome, TombstoneOutcome};
 use serde_json::{Value, json};
 
-const BOARD_PATHS: [&str; 9] = [
+const BOARD_PATHS: [&str; 10] = [
     "board.read",
     "board.post",
     "board.wait",
     "board.ack",
+    "board.channel",
     "board.members",
     "board.join",
     "board.leave",
@@ -80,10 +81,17 @@ fn board_of(owner: &Agent) -> String {
 
 /// Stands in for the actor-wake lane's listener: records the threads a committed post wakes.
 #[derive(Default)]
-struct Wakes(std::sync::Mutex<Vec<ThreadId>>);
+struct Wakes(
+    std::sync::Mutex<Vec<ThreadId>>,
+    std::sync::Mutex<Vec<ThreadId>>,
+);
 
 impl BoardEffects for Wakes {
     fn post_committed(&self, _: &BoardId, outcome: &PostOutcome) {
+        self.1
+            .lock()
+            .unwrap()
+            .extend(outcome.deliveries.iter().map(|d| d.thread_key.clone()));
         self.0
             .lock()
             .unwrap()
@@ -847,6 +855,26 @@ async fn cross_partition_threads_cannot_open_join_or_use_a_personal_board() {
         Some(&owner.id),
         ThreadKind::Worker,
     );
+    let ext_board = BoardId::for_owner(&external.thread_id);
+    let ext_child = rig.create_thread(
+        "external_child",
+        Some(&external.thread_id),
+        ThreadKind::Worker,
+    );
+    let SurfaceResult::Ok { value, .. } = rig
+        .direct(&ext_child, "board.members", json!({"boardId":ext_board}))
+        .await
+    else {
+        panic!("external tree must have its own board");
+    };
+    for table in ["members", "roster"] {
+        let rows = value[table].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row.get("hostName").is_none() && row.get("alias").is_none())
+        );
+    }
     // Its first use cannot create the personal owner's board.
     let refused = rig
         .direct(&external, "board.read", json!({"boardId": board}))
@@ -1096,7 +1124,7 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
         "tools/list mentions a board path: {names:?}"
     );
 
-    // goat_describe finds all nine with their schemas.
+    // goat_describe finds all ten with their schemas.
     let described = tool(
         &client,
         &url,
@@ -1137,7 +1165,7 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
     )
     .await;
     let epoch = read["value"]["epoch"].as_str().unwrap().to_owned();
-    let calls: [(&str, Value, &str); 9] = [
+    let calls: [(&str, Value, &str); 10] = [
         ("board.read", json!({"boardId": board}), "ok"),
         (
             "board.post",
@@ -1154,6 +1182,11 @@ async fn board_paths_ride_the_meta_tools_without_growing_tools_list() {
             "board.ack",
             json!({"boardId": board, "eventId": event_id, "state": "read"}),
             "invalid_input",
+        ),
+        (
+            "board.channel",
+            json!({"boardId": board, "op":"list"}),
+            "ok",
         ),
         ("board.members", json!({"boardId": board}), "ok"),
         ("board.join", json!({"boardId": board}), "ok"),
@@ -1343,6 +1376,31 @@ async fn hub_freeze_refuses_worker_mcp_post_before_commit() {
     let rig = Rig::new().await;
     let (worker, board, post) = frozen_board(&rig).await;
     let before = rig.host.board().store().summary(&board).unwrap();
+    let create = rig
+        .direct(
+            &worker,
+            "board.channel",
+            json!({"boardId":board,"op":"create","channel":"blocked"}),
+        )
+        .await;
+    assert_eq!(reason(&create), "board_frozen");
+    let join_frozen = rig
+        .direct(
+            &worker,
+            "board.join",
+            json!({"boardId":board,"alias":"late-joiner","channels":["blocked"]}),
+        )
+        .await;
+    assert_eq!(reason(&join_frozen), "board_frozen");
+    assert!(matches!(
+        rig.direct(
+            &worker,
+            "board.channel",
+            json!({"boardId":board,"op":"list"})
+        )
+        .await,
+        SurfaceResult::Ok { .. }
+    ));
     let result = rig.direct(&worker, "board.post", post.clone()).await;
     assert_eq!(reason(&result), "board_frozen");
     assert!(matches!(result, SurfaceResult::Error { error } if error.retryable));
@@ -1388,13 +1446,33 @@ async fn hub_freeze_refuses_person_ws_post_before_commit() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let rig = Rig::new().await;
-    let (_, board, post) = frozen_board(&rig).await;
+    let (worker, board, post) = frozen_board(&rig).await;
     let before = rig.host.board().store().summary(&board).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/ws?token=ui-token", listener.local_addr().unwrap());
     let app = goat2_host::ws::router(Arc::new(rig.host.clone()));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let join_frame = json!({"type":"board_action","reqId":"join-frozen","clientRequestId":"join-frozen",
+        "action":{"action":"join_thread","boardId":board,"threadId":worker.thread_id,"alias":"frozen-alias"}});
+    ws.send(Message::text(join_frame.to_string()))
+        .await
+        .unwrap();
+    let join_reply = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if let Message::Text(text) = msg {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["reqId"] == "join-frozen" {
+                    return value;
+                }
+            }
+        }
+        panic!("connection closed");
+    })
+    .await
+    .unwrap();
+    assert_eq!(join_reply["ok"], false, "{join_reply}");
+    assert_eq!(join_reply["error"]["retryable"], true, "{join_reply}");
     let frame = json!({"type":"board_action","reqId":"post","clientRequestId":"post",
         "action":{"action":"post","input":post}});
     ws.send(Message::text(frame.to_string())).await.unwrap();
@@ -1470,4 +1548,195 @@ fn review_wait_cancelled_mcp_call_keeps_hub_admission_until_commit() {
         .await
         .expect("post commits and releases the Hub ticket");
     });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn channels_mentions_precise_reads_and_live_roster_through_mcp() {
+    let rig = Rig::new().await;
+    let wakes = Arc::new(Wakes::default());
+    rig.host
+        .board()
+        .effects()
+        .register_wake_listener(wakes.clone());
+    let owner = rig.start("owner", None).await;
+    let release = rig.start("release", Some(&owner)).await;
+    let bugs = rig.start("bugs", Some(&owner)).await;
+    let board = board_of(&owner);
+    let idle = rig.create_thread("idle_worker", Some(&owner.id), ThreadKind::Worker);
+    assert!(matches!(
+        rig.direct(&idle, "board.read", json!({"boardId":board}))
+            .await,
+        SurfaceResult::Ok { .. }
+    ));
+    for (agent, name, alias) in [(&release, "release", "shipper"), (&bugs, "bugs", "triage")] {
+        rig.ok(
+            &owner,
+            "board.channel",
+            json!({"boardId":board,"op":"create","channel":name}),
+        )
+        .await;
+        rig.ok(agent, "board.join", json!({"boardId":board,"alias":alias}))
+            .await;
+        rig.ok(
+            agent,
+            "board.channel",
+            json!({"boardId":board,"op":"subscribe","channel":name}),
+        )
+        .await;
+    }
+    let list = rig
+        .ok(
+            &owner,
+            "board.channel",
+            json!({"boardId":board,"op":"list"}),
+        )
+        .await;
+    assert_eq!(list["channels"].as_array().unwrap().len(), 2);
+    let (high, epoch) = rig.high_water(&owner, &board).await;
+    for (agent, filter) in [
+        (&release, json!({"scope":"doorbell"})),
+        (
+            &bugs,
+            json!({"channels":["#BUGS","triage"], "scope":"doorbell"}),
+        ),
+    ] {
+        let parked = rig
+            .ok(
+                agent,
+                "board.wait",
+                json!({"boardId":board,"epoch":epoch,"afterSeq":high,"filter":filter}),
+            )
+            .await;
+        assert_eq!(parked["status"], "parked");
+        if agent.id == bugs.id {
+            assert_eq!(
+                parked["waiter"]["filter"]["channels"],
+                json!(["bugs", "triage"])
+            );
+        }
+    }
+    let sent = rig.ok(&owner,"board.post",json!({"boardId":board,"kind":"progress","to":["#release"],"outcomeId":"o1","text":"ship","clientRequestId":"post1"})).await;
+    assert_eq!(sent["event"]["channel"], "release");
+    assert_eq!(*wakes.0.lock().unwrap(), std::slice::from_ref(&release.id));
+    let seq = &sent["event"]["seq"];
+    let tail = rig
+        .ok(
+            &owner,
+            "board.read",
+            json!({"boardId":board,"tail":1,"channel":"release"}),
+        )
+        .await;
+    assert_eq!(tail["events"], json!([sent["event"]]));
+    let exact = rig
+        .ok(&owner, "board.read", json!({"boardId":board,"seqs":[seq]}))
+        .await;
+    assert_eq!(exact["events"], tail["events"]);
+    let compact = rig
+        .ok(
+            &owner,
+            "board.read",
+            json!({"boardId":board,"compact":true,"channel":"release"}),
+        )
+        .await;
+    assert_eq!(compact["events"][0]["outcomeId"], "o1");
+    assert!(compact.to_string().len() <= 8192);
+    let roster = rig
+        .ok(&owner, "board.members", json!({"boardId":board}))
+        .await;
+    let find = |alias: &str| {
+        roster["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["alias"] == alias)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(find("idle-worker")["status"], "waiting");
+    assert_eq!(find("shipper")["status"], "working");
+    assert!(find("shipper")["hostName"].is_string());
+    // A manually muted roster row from the store must survive the live-card overlay,
+    // even while its engine is running. Done auto-muting is exercised below.
+    let mut muted: goat2_contracts::BoardMembersResult =
+        serde_json::from_value(roster.clone()).unwrap();
+    let slot = muted
+        .members
+        .iter()
+        .position(|m| m.thread_key == release.id)
+        .unwrap();
+    muted.members[slot].muted = true;
+    muted.members[slot].status = Some(goat2_contracts::BoardMemberStatus::Muted);
+    muted.roster[slot].muted = true;
+    muted.roster[slot].status = goat2_contracts::BoardMemberStatus::Muted;
+    goat2_host_ports::board::enrich_members(&rig.host, &mut muted, true);
+    assert_eq!(
+        muted.members[slot].status,
+        Some(goat2_contracts::BoardMemberStatus::Muted)
+    );
+    assert_eq!(
+        muted.roster[slot].status,
+        goat2_contracts::BoardMemberStatus::Muted
+    );
+    assert!(muted.members.iter().all(|m| m.host_name.is_none()));
+    assert!(muted.roster.iter().all(|m| m.host_name.is_none()));
+    let direct=rig.ok(&owner,"board.post",json!({"boardId":board,"kind":"instruction","text":"confirm","to":["@shipper"],"clientRequestId":"post2"})).await;
+    assert_eq!(direct["event"]["to"][0], find("shipper")["memberId"]);
+    let done = rig.ok(&release,"board.post",json!({"boardId":board,"kind":"done","text":"ready","to":["@owner"],"clientRequestId":"post3"})).await;
+    let owner_row = roster["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["origin"] == "owner")
+        .unwrap();
+    assert_eq!(done["event"]["to"][0], owner_row["memberId"]);
+    wakes.1.lock().unwrap().clear();
+    rig.ok(&owner,"board.post",json!({"boardId":board,"kind":"progress","channel":"release","text":"next","clientRequestId":"post4"})).await;
+    assert!(wakes.1.lock().unwrap().is_empty());
+    assert_eq!(*wakes.0.lock().unwrap(), std::slice::from_ref(&release.id));
+    let result = rig
+        .ok(&owner, "board.members", json!({"boardId":board}))
+        .await;
+    for table in ["roster", "members"] {
+        let row = result[table]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["alias"] == "shipper")
+            .unwrap();
+        assert_eq!(row["status"], "done");
+        assert_eq!(row["muted"], true);
+        assert_eq!(row["lastPostSeq"], done["event"]["seq"]);
+    }
+    rig.ok(&owner,"board.post",json!({"boardId":board,"kind":"progress","channel":"bugs","text":"verify","clientRequestId":"post5"})).await;
+    assert_eq!(
+        *wakes.0.lock().unwrap(),
+        [release.id.clone(), bugs.id.clone()]
+    );
+    rig.ok(
+        &release,
+        "board.channel",
+        json!({"boardId":board,"op":"unsubscribe","channel":"release"}),
+    )
+    .await;
+    rig.ok(
+        &owner,
+        "board.channel",
+        json!({"boardId":board,"op":"archive","channel":"release"}),
+    )
+    .await;
+    let list = rig
+        .ok(
+            &owner,
+            "board.channel",
+            json!({"boardId":board,"op":"list","includeArchived":true}),
+        )
+        .await;
+    let archived = list["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ch| ch["name"] == "release")
+        .unwrap();
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["subscribers"], json!([]));
 }

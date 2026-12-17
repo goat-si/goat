@@ -16,6 +16,7 @@ interface RecordV1 {
   readonly v: 1;
   readonly configured: Backend;
   readonly pendingActivation: boolean;
+  readonly hintInitPending?: boolean;
   readonly crashes: number;
   readonly rolledBackAtMs: number | null;
 }
@@ -26,6 +27,8 @@ interface LaunchState {
   readonly rolledBack: boolean;
   readonly rolledBackAtMs: number | null;
   readonly fellBackToGo: boolean;
+  /** Only explicit absence of durable storage permits an unmarked foreground hint claim. */
+  readonly nonDurable?: boolean;
 }
 
 interface Dependencies {
@@ -41,6 +44,7 @@ interface Launch {
   state: LaunchState;
   phase: "idle" | "background" | "armed" | "healthy";
   timer: ReturnType<typeof setTimeout> | null;
+  hintClearPending: boolean;
 }
 
 // The native adapter and all supervisors must agree even when JS modules are re-evaluated.
@@ -56,15 +60,16 @@ function read(kv: HotShellKvStore): RecordV1 | null {
     if (raw === null) return fresh;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const { v, configured, pendingActivation, crashes, rolledBackAtMs } = value as Partial<RecordV1>;
+    const { v, configured, pendingActivation, hintInitPending, crashes, rolledBackAtMs } = value as Partial<RecordV1>;
     if (v !== 1 || (configured !== "rust" && configured !== "go") ||
+      (hintInitPending !== undefined && typeof hintInitPending !== "boolean") ||
       typeof pendingActivation !== "boolean" || typeof crashes !== "number" ||
       !Number.isSafeInteger(crashes) || crashes < 0 ||
       (rolledBackAtMs !== null && (typeof rolledBackAtMs !== "number" || !Number.isFinite(rolledBackAtMs)))) {
       return null;
     }
     // A legacy Go preference has no crash marker. An actual rollback stays latched.
-    return { v, configured: rolledBackAtMs === null ? "rust" : "go", pendingActivation, crashes, rolledBackAtMs };
+    return { v, configured: rolledBackAtMs === null ? "rust" : "go", pendingActivation, hintInitPending, crashes, rolledBackAtMs };
   } catch {
     return null;
   }
@@ -85,7 +90,8 @@ function choose(deps: Dependencies): LaunchState {
   };
   let stored: RecordV1 | null;
   try {
-    stored = deps.isDurable() ? read(deps.kv) : null;
+    if (!deps.isDurable()) return { ...fallback, nonDurable: true };
+    stored = read(deps.kv);
   } catch {
     return fallback;
   }
@@ -93,7 +99,7 @@ function choose(deps: Dependencies): LaunchState {
   if (stored.rolledBackAtMs !== null) {
     return { ...fallback, rolledBackAtMs: stored.rolledBackAtMs, rolledBack: true, fellBackToGo: false };
   }
-  if (stored.pendingActivation) {
+  if (stored.pendingActivation || stored.hintInitPending) {
     const crashes = stored.crashes + 1;
     if (crashes >= PEN_TRANSPORT_CRASH_LIMIT) {
       const rolledBackAtMs = deps.now();
@@ -117,8 +123,35 @@ export function penTransportLaunch(overrides?: Partial<Dependencies>): LaunchSta
     ...overrides,
   };
   const state = choose(deps);
-  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, phase: "idle", timer: null };
+  slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, phase: "idle", timer: null, hintClearPending: false };
   return state;
+}
+
+/** Keep the loader and socket markers independent. A failed open has no loader to wait for. */
+export function armPenHintInit(): (() => void) | "non-durable" | "failed" {
+  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (rt?.state.nonDurable) return "non-durable";
+  if (!rt || rt.state.active !== "rust") return "failed";
+  const { kv } = rt.deps;
+  const stored = read(kv);
+  if (stored?.configured !== "rust" || !write(kv, { ...stored, hintInitPending: true })) return "failed";
+  return () => {
+    if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__ !== rt) return;
+    rt.hintClearPending = true;
+    retryHintClear(rt);
+  };
+}
+
+// Only a completed (or declined) open can request this retry. Never clear a live loader's marker.
+function retryHintClear(rt: Launch): void {
+  if (!rt.hintClearPending) return;
+  const latest = read(rt.deps.kv);
+  if (!latest) return;
+  if (!latest.hintInitPending || write(rt.deps.kv, {
+    ...latest, hintInitPending: false, crashes: rt.phase === "healthy" ? 0 : latest.crashes,
+  })) {
+    rt.hintClearPending = false;
+  }
 }
 
 /** Only a launch that has never submitted a Rust machine open may change its backend. */
@@ -161,17 +194,21 @@ export function markPenTransportRustActivated(foreground = true): boolean {
 
 export function markPenTransportRustHealthy(): void {
   const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (rt) retryHintClear(rt);
   if (rt?.phase !== "armed") return;
   if (rt.timer !== null) rt.deps.clearTimer(rt.timer);
   rt.timer = null;
   const stored = read(rt.deps.kv);
-  if (stored?.configured === "rust" && stored.pendingActivation && write(rt.deps.kv, fresh)) {
+  if (stored?.configured === "rust" && stored.pendingActivation && write(rt.deps.kv, {
+    ...fresh, hintInitPending: stored.hintInitPending, crashes: stored.hintInitPending ? stored.crashes : 0,
+  })) {
     rt.phase = "healthy";
   }
 }
 
 export function notifyPenTransportAppForegrounded(): void {
   const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (rt) retryHintClear(rt);
   if (rt?.phase === "background") {
     markPenTransportRustActivated();
   } else if (rt?.phase === "armed" && rt.timer === null) {

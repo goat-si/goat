@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "BoardChannelOp": {
+      "enum": [
+        "create",
+        "subscribe",
+        "unsubscribe",
+        "list",
+        "archive"
+      ],
+      "type": "string"
+    },
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "includeArchived": {
+      "type": "boolean"
+    },
+    "memberId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "op": {
+      "$ref": "#/$defs/BoardChannelOp"
+    },
+    "topic": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "boardId",
+    "op"
+  ],
+  "title": "BoardChannelInput",
+  "type": "object"
+}

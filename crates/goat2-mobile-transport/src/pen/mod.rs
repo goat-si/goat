@@ -14,6 +14,7 @@
 
 pub mod account;
 pub mod client;
+pub mod direct_hints;
 pub mod failback;
 pub mod identity;
 pub mod login;

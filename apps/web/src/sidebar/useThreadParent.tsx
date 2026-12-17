@@ -46,12 +46,12 @@ export function useThreadParent(
         return;
       }
       // A move never joins a board by itself: when the host serves boards (board_ws/1, checked in the lazy offer) and
-      // the new parent has one, the person is offered Join. Boards are this host's: a local thread under a local parent.
-      if (target && !source.machine && !target.machine) {
+      // the new parent has one, the person is offered Join.
+      if (target && source.machine?.nodeId === target.machine?.nodeId) {
         // The move succeeded either way: a failed offer (chunk load, host refusal) shows nothing.
         void loadJoinBoardOffer()
           .then((offer) => offer({
-            source: client, parentThreadId: target.id, parentTitle: target.title, threadId: source.id,
+            source: client, ...(target.machine && { machine: target.machine }), parentThreadId: target.id, parentTitle: target.title, threadId: source.id,
             // Rows are keyed by environment-scoped keys; opening a thread and its panel takes the thread's own key.
             ...(onOpenThread ? { openBoard: () => { const parent = threadKey(target.id, target.machine); openThreadBoard(parent); onOpenThread(parent); } } : {}),
           }))

@@ -132,6 +132,7 @@
   "files.readError.restricted": "Доступ к этому пути ограничен.",
   "files.readError.sensitive": "Доступ к файлам учётных данных и секретов ограничен.",
   "files.readError.tooLarge": "Этот файл слишком велик для отображения здесь.",
+  "files.readError.unsupportedMedia": "Этот файл пуст, имеет формат, который GOAT не может показать, либо его содержимое не соответствует расширению.",
   "files.readError.workspaceAccess": "Не удалось получить доступ к папке рабочего пространства.",
   "files.rootSwitcher.chooseFolder": "Выбрать папку…",
   "files.rootSwitcher.currentCustom": "Просмотр другой папки",

@@ -10,8 +10,8 @@ use goat2_host_assets::assets::AssetService;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::byos::CliCommandOutput;
 use crate::byos::probe::ByosRuntime;
+use crate::byos::{CliCommandOutput, CliCommandSpec};
 use crate::providers::ProviderEndpoints;
 use crate::service::{MediaExecutionContext, MediaGenService};
 
@@ -56,14 +56,18 @@ impl ByosCliRunner for MockGrokVideoRunner {
     }
 
     async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
-        if spec.args.first().map(String::as_str) == Some("whoami") {
+        assert!(
+            !spec.args.iter().any(|a| a == "whoami"),
+            "Media Studio must never run `grok whoami` (#6207)"
+        );
+        if spec.args.first().map(String::as_str) == Some("models") {
             let logged_in = self.state.lock().await.logged_in;
             return Ok(CliCommandOutput {
-                exit_code: Some(if logged_in { 0 } else { 1 }),
+                exit_code: Some(0),
                 stdout: if logged_in {
-                    "Logged in as user@example.com\n".into()
+                    "You are logged in as user@example.com\n".into()
                 } else {
-                    "Not logged in\n".into()
+                    "You are not logged in.\n".into()
                 },
                 stderr: String::new(),
             });
@@ -154,6 +158,7 @@ fn make_service(
             cli_runner: runner,
             codex_home: None,
             agy_brain_dir: None,
+            grok_home: None,
             enable_live_probes: true,
         },
     );

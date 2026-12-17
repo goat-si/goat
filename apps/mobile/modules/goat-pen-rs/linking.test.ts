@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 // goat-pen-rs is linked through files that only a native iOS or Android build reads together; these checks keep them
-// consistent with each other, with the JS that looks the modules up, and with the default launch (no Rust at launch).
+// consistent with each other, with the JS that looks the modules up, and with Expo module creation.
 const MODULE_DIR = import.meta.dirname;
 const MOBILE_ROOT = NodePath.resolve(MODULE_DIR, "../..");
 const KOTLIN_DIR = NodePath.join(MODULE_DIR, "android/src/main/java/expo/modules/goatpenrs");
@@ -38,7 +38,7 @@ function onCreateBodies(source: string): Array<string> {
 }
 
 const RUST_ENTRY =
-  /\b(GoatClientCoreSockets|ClientCoreEngine|ConversationCache|GoatConversationCacheHost|CardIndexes|FeedReducerHandle|RowProjectorHandle|GoatFeedReducerBridge)\s*\(|\bdefault(Engine|ConversationCache)Config\s*\(/;
+  /\b(GoatClientCoreSockets|ClientCoreEngine|ConversationCache|GoatConversationCacheHost|CardIndexes|FeedReducerHandle|RowProjectorHandle|GoatFeedReducerBridge|penDirectHintCacheOpen|GoatPenRustHintProvider)\s*\(|\bdefault(Engine|ConversationCache)Config\s*\(/;
 
 const scratch: Array<string> = [];
 afterEach(() => {
@@ -89,6 +89,13 @@ function autolinkedAndroidProject(packageName: string): string | undefined {
 }
 
 describe("goat-pen-rs linking", () => {
+  it("keeps the Go cache file behind the native owner decision", () => {
+    const bridge = NodePath.join(MODULE_DIR, "../goat-pen/go");
+    for (const name of NodeFS.readdirSync(bridge).filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))) {
+      expect(read(bridge, name), name).not.toMatch(/^func SetDirectAddrCacheFile\(/m);
+    }
+  });
+
   it("registers module classes that exist, under the names JS looks up", () => {
     expect(config.apple.modules).toEqual(["GoatPenRsModule", "GoatConversationCacheModule"]);
     for (const name of config.apple.modules) {
@@ -99,8 +106,8 @@ describe("goat-pen-rs linking", () => {
       const name = qualified.split(".").pop()!;
       expect(kotlinSource(name)).toMatch(new RegExp("^class " + name + " : Module\\(\\)", "m"));
     }
-    // The JS lookups: goat-pen's heartbeat subscription and the conversation cache persistence.
-    expect(read(MODULE_DIR, "../goat-pen/index.ts")).toContain('requireOptionalNativeModule<NativePenRs>("GoatPenRs")');
+    // The JS lookups for the launch claim and conversation cache persistence.
+    expect(read(MOBILE_ROOT, "src/App.tsx")).toContain('requireOptionalNativeModule<PenDirectHintNative>("GoatPenRs")');
     expect(read(MOBILE_ROOT, "src/connection/conversation-cache.ts")).toContain('const NATIVE_MODULE = "GoatConversationCache";');
     for (const name of ["GoatPenRs", "GoatConversationCache"]) {
       expect(swiftSources.join("\n")).toContain('Name("' + name + '")');
@@ -111,7 +118,8 @@ describe("goat-pen-rs linking", () => {
   it("depends on the pods and the Gradle project that provide NativeFrameSink and NativeSuspension", () => {
     const podspec = read(MODULE_DIR, config.apple.podspecPath);
     const podName = (file: string) => /s\.name\s*=\s*'([^']+)'/.exec(read(file))?.[1];
-    expect(podspec).toContain("s.dependency '" + podName(NodePath.join(MODULE_DIR, "../goat-pen/GoatPenNative.podspec")) + "'");
+    expect(podspec).not.toContain("GoatPenNative");
+    expect(swiftSources.join("\n")).not.toContain("GoatPenNative");
     expect(podspec).toContain(
       "s.dependency '" + podName(NodePath.join(MODULE_DIR, "../goat-native-controls/ios/GoatNativeControls.podspec")) + "'",
     );
@@ -122,9 +130,14 @@ describe("goat-pen-rs linking", () => {
     const appTarget = /deploymentTarget:\s*"([\d.]+)"/.exec(read(MOBILE_ROOT, "app.config.ts"))?.[1];
     expect(podspec).toContain(":ios => '" + appTarget + "'");
 
-    const goatPenProject = autolinkedAndroidProject("@goat/mobile-pen-native");
-    expect(goatPenProject).toBeDefined();
-    expect(read(MODULE_DIR, "android/build.gradle")).toContain("implementation project(':" + goatPenProject + "')");
+    const controlsProject = autolinkedAndroidProject("goat-native-controls");
+    expect(controlsProject).toBeDefined();
+    const gradle = read(MODULE_DIR, "android/build.gradle");
+    expect(gradle).toContain("implementation project(':" + controlsProject + "')");
+    expect(gradle).not.toContain("goat-mobile-pen-native");
+    for (const file of NodeFS.readdirSync(KOTLIN_DIR).filter((name) => name.endsWith(".kt"))) {
+      expect(read(KOTLIN_DIR, file)).not.toContain("import expo.modules.goatpen.");
+    }
 
     const threadFeedProject = autolinkedAndroidProject("@goat/mobile-thread-feed-native");
     expect(threadFeedProject).toBeDefined();
@@ -173,7 +186,27 @@ describe("goat-pen-rs linking", () => {
     expect(check().status).toBe(0);
   });
 
-  it("runs no Rust code at launch: module creation builds no engine, cache or config", () => {
+  it("uses the same serial queue and fences both kinds of cached state before durable cleanup", () => {
+    for (const source of [read(MODULE_DIR, "ios/GoatPenRsModule.swift"), kotlinSource("GoatPenRsModule")]) {
+      expect(source).toContain('Function("claimDirectHints")');
+      expect(source).toMatch(/forgetDirectAddrs\([^]*?forgetNodeRelayWinner\(/);
+      for (const name of ["Ready", "Forget", "ForgetStoredBefore", "Clear", "NetworkChanged"]) {
+        const body = source.split('AsyncFunction("directHints' + name + '")')[1]?.split(/\b(?:Async)?Function\("/)[0] ?? "";
+        expect(body).toContain(".runOnQueue(GoatPenRustHintProvider.queue)");
+        expect(body).not.toContain("ensureTransport");
+        if (name.startsWith("Forget")) {
+          const batch = name === "Forget" ? "forgetNodes" : "forgetNodesStoredBefore";
+          expect(body).toMatch(/nodeIds: (?:\[String\]|List<String>)/);
+          expect(body).toMatch(/for nodeId in nodeIds \{ self\.fenceDirectHints\(nodeId\) \}|nodeIds\.forEach\(::fenceDirectHints\)/);
+          expect(body.indexOf(`claimed().cache.${batch}(`)).toBeGreaterThan(body.indexOf("fenceDirectHints"));
+          expect(body.match(/claimed\(\)\.cache\.forget/g)).toHaveLength(1);
+        }
+        if (name === "Clear") expect(body).toMatch(/clearDirectAddrs\(\)[^]*?forgetRelayWinners\(\)[^]*?claimed\(\)\.clear/);
+      }
+    }
+  });
+
+  it("runs no Rust code at module creation and builds no engine, cache or config there", () => {
     const sources = [
       ...swiftSources.filter((source) => /: Module\b/.test(source)),
       kotlinSource("GoatPenRsModule"),

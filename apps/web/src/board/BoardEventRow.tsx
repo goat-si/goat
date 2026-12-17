@@ -34,8 +34,9 @@ export function BoardText({ text, store, onJump }: { readonly text: string; read
   );
 }
 
-export function BoardEventRow({ event, delivery, highlighted, store, onJump }: {
+export function BoardEventRow({ event, aliases, delivery, highlighted, store, onJump }: {
   readonly event: BoardEvent;
+  readonly aliases?: ReadonlyMap<string, string | null>;
   readonly delivery: BoardDeliveryState | null;
   readonly highlighted: boolean;
   readonly store: BoardStore;
@@ -44,11 +45,13 @@ export function BoardEventRow({ event, delivery, highlighted, store, onJump }: {
   const t = useWebT();
   const kindKey = kindLabelKey(event);
   const external = event.provenance.kind === "untrusted_data" ? event.provenance.source : null;
-  const signal = event.urgent ? "needs" : SIGNAL[event.kind];
+  const signal = SIGNAL[event.kind] ?? (event.urgent ? "needs" : undefined);
   return (
     <li className="board-event" data-board-seq={event.seq} data-board-kind={event.kind} data-highlighted={highlighted ? "true" : undefined}>
       <div className="board-event__meta">
-        <span className="board-event__seq">#{event.seq}</span>
+        <span className="board-event__seq"><BoardSeqLink seq={event.seq} store={store} onJump={onJump} /></span>
+        {event.channel && event.channel !== "main" ? <span className="board-chip">#{event.channel}</span> : null}
+        {event.to.map(id => <span key={id} className="board-chip">→ {aliases?.get(id) ?? id}</span>)}
         {kindKey ? <span className="board-event__kind" data-signal={signal}>{t(kindKey)}</span> : null}
         {external !== null ? (
           <span className="board-badge" data-board-external="">{t("board.external")}<span className="board-badge__source">{external}</span></span>

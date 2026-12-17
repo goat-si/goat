@@ -32,6 +32,7 @@ export interface HostStatusFlags {
   readonly remoteComputerUse: boolean;
   /** host_status.remoteDevices: Settings > Devices on another machine. */
   readonly remoteDevices: boolean;
+  readonly remoteBoard: boolean;
   /** host_status.remoteMemory: Settings > Memory on another machine. */
   readonly remoteMemory: boolean;
   /** host_status.remoteSecrets: Settings > Security & System > Secrets on another machine. */
@@ -114,6 +115,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteSourceControl: caps?.remoteSourceControl === true,
     remoteComputerUse: caps?.remoteComputerUse === true,
     remoteDevices: caps?.remoteDevices === true,
+    remoteBoard: caps?.remoteBoard === true,
     remoteMemory: caps?.remoteMemory === true,
     remoteSecrets: caps?.remoteSecrets === true,
     remoteArtifacts: caps?.remoteArtifacts === true,
@@ -162,7 +164,7 @@ export const HOST_STATUS_FLAG_STAGES: ReadonlyArray<ReadonlyArray<keyof HostStat
   const panels: Array<keyof HostStatusFlags> = ["workspaceFilesThreadScope", "remoteCaps", "vcsLiveStatusSupported", "remotePanelsSupported", "remotePanels"];
   const storage: Array<keyof HostStatusFlags> = ["remoteSettingsSupported", "remoteSettings", "remoteProviderSetup", "remoteStorageSupported"];
   const settings: Array<keyof HostStatusFlags> = ["remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-    "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting"];
+    "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting"];
   const outbox: Array<keyof HostStatusFlags> = ["decisionFreeTextSupported", "remoteThreadContextSupported", "botModelPolicySupported"];
   const staged = new Set([...panels, ...storage, ...settings, ...outbox]);
   const rest = (Object.keys(UNKNOWN_HOST_STATUS_FLAGS) as Array<keyof HostStatusFlags>).filter((key) => !staged.has(key));

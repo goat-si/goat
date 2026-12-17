@@ -67,12 +67,21 @@ function isImmediateFlushPhase(phase: AgentActivityPhase): boolean {
 }
 
 /**
- * Returns true when a snapshot must bypass the >= 2s progress coalesce window and flush at 0ms:
- * any approval/input request, failure, completion, or transition to zero active agents.
+ * Returns true when a snapshot carries an approval/input request, failure, completion, or zero active agents.
  */
 export function requiresImmediateLiveActivityFlush(snapshot: AgentActivityProps): boolean {
   if (snapshot.activeCount <= 0) return true;
   return snapshot.activities.some((row) => isImmediateFlushPhase(row.phase));
+}
+
+function urgentTransitionKey(snapshot: AgentActivityProps): string {
+  const parts: Array<string> = [snapshot.activeCount <= 0 ? "zero" : "active"];
+  for (const row of snapshot.activities) {
+    if (isImmediateFlushPhase(row.phase)) {
+      parts.push(`${row.environmentId}\0${row.threadId}\0${row.phase}\0${row.status}`);
+    }
+  }
+  return parts.join("\n");
 }
 
 function snapshotSignature(snapshot: AgentActivityProps): string {
@@ -132,6 +141,9 @@ export function createPenLiveActivityBridge(
   let inFlightCount = 0;
   let lastFlushedAtMs: number | null = null;
   let lastFlushedSignature: string | null = null;
+  let lastFlushedUrgentKey: string | null = null;
+  let lastSubmittedUrgentKey: string | null = null;
+  let hasKnownActivity = false;
   let pendingSnapshot: AgentActivityProps | null = null;
   let pendingTimer: unknown = null;
   let opQueue: Promise<void> = Promise.resolve();
@@ -159,8 +171,9 @@ export function createPenLiveActivityBridge(
 
   const currentCoalesceMs = () => (isLowPowerMode() ? lowPowerCoalesceMs : baseCoalesceMs);
 
-  const commitSnapshot = (snapshot: AgentActivityProps, targetGeneration: number): Promise<void> =>
-    enqueueOp(async () => {
+  const commitSnapshot = (snapshot: AgentActivityProps, targetGeneration: number): Promise<void> => {
+    lastSubmittedUrgentKey = urgentTransitionKey(snapshot);
+    return enqueueOp(async () => {
       if (disposed || targetGeneration !== generation || !isSupported() || !isEnabled()) return;
       const signature = snapshotSignature(snapshot);
       if (signature === lastFlushedSignature) return;
@@ -179,21 +192,27 @@ export function createPenLiveActivityBridge(
 
       const staleDate = new Date(now() + staleAfterMs);
       if (primary === null) {
+        hasKnownActivity = false;
         if (snapshot.activeCount <= 0 && snapshot.activities.length === 0) return;
         const started = startActivity(snapshot, staleDate);
         if (started !== null && !disposed) {
+          hasKnownActivity = true;
           lastFlushedAtMs = now();
           lastFlushedSignature = signature;
+          lastFlushedUrgentKey = urgentTransitionKey(snapshot);
         }
         return;
       }
 
+      hasKnownActivity = true;
       await updateActivity(primary, snapshot, staleDate);
       if (!disposed) {
         lastFlushedAtMs = now();
         lastFlushedSignature = signature;
+        lastFlushedUrgentKey = urgentTransitionKey(snapshot);
       }
     });
+  };
 
   const flush = (): Promise<void> => {
     cancelPendingTimer();
@@ -211,11 +230,16 @@ export function createPenLiveActivityBridge(
       return Promise.resolve();
     }
 
-    const existing = getActivities();
+    const nextUrgentKey = urgentTransitionKey(snapshot);
+    const baselineUrgentKey = inFlightCount > 0 ? lastSubmittedUrgentKey : lastFlushedUrgentKey;
+    const hasNewUrgentTransition =
+      requiresImmediateLiveActivityFlush(snapshot) && nextUrgentKey !== baselineUrgentKey;
+    // Only query native getActivities() when we don't already hold a known started activity,
+    // avoiding synchronous ActivityKit IPC on every coalesced progress tick.
     if (
-      existing.length === 0 ||
       lastFlushedAtMs === null ||
-      requiresImmediateLiveActivityFlush(snapshot)
+      hasNewUrgentTransition ||
+      (!hasKnownActivity && getActivities().length === 0)
     ) {
       cancelPendingTimer();
       pendingSnapshot = null;
@@ -251,11 +275,15 @@ export function createPenLiveActivityBridge(
   const clear = (dismissalPolicy: LiveActivityDismissalPolicy = "immediate"): Promise<void> => {
     cancelPendingTimer();
     pendingSnapshot = null;
+    lastSubmittedUrgentKey = null;
     const targetGeneration = ++generation;
     return enqueueOp(async () => {
       if (targetGeneration !== generation) return;
       lastFlushedSignature = null;
+      lastFlushedUrgentKey = null;
+      lastSubmittedUrgentKey = null;
       lastFlushedAtMs = null;
+      hasKnownActivity = false;
       if (!isSupported()) return;
       const existing = getActivities();
       for (const activity of existing) {

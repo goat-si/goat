@@ -36,6 +36,7 @@ export function createCoalescedCursorKvStore(
   const supersededDuringAsync = new Map<string, string | null>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightFlush: Promise<void> | null = null;
+  let clearEpoch = 0;
 
   const cancelTimer = () => {
     if (flushTimer !== null) {
@@ -45,6 +46,15 @@ export function createCoalescedCursorKvStore(
   };
 
   const applySync = (entries: ReadonlyArray<readonly [string, string | null]>) => {
+    if (entries.length === 0) return;
+    if (store.flushBatchSync !== undefined) {
+      try {
+        store.flushBatchSync(entries);
+        return;
+      } catch {
+        // Fall back to best-effort per-key writes below.
+      }
+    }
     for (const [key, value] of entries) {
       try {
         if (value === null) store.deleteKeySync(key);
@@ -74,6 +84,7 @@ export function createCoalescedCursorKvStore(
     for (const [key, value] of batch) {
       inFlight.set(key, value);
     }
+    const startClearEpoch = clearEpoch;
     const run = (async () => {
       try {
         if (store.flushBatchAsync !== undefined) {
@@ -82,6 +93,7 @@ export function createCoalescedCursorKvStore(
           applySync(batch);
         }
       } catch {
+        if (clearEpoch !== startClearEpoch) return;
         // Fall back to best-effort sync write only if keys have not already been superseded.
         const remaining = batch.filter(
           ([key]) => !dirty.has(key) && !supersededDuringAsync.has(key),
@@ -95,7 +107,7 @@ export function createCoalescedCursorKvStore(
     } finally {
       inFlight.clear();
       if (inFlightFlush === run) inFlightFlush = null;
-      if (supersededDuringAsync.size > 0) {
+      if (clearEpoch === startClearEpoch && supersededDuringAsync.size > 0) {
         const reapply = Array.from(supersededDuringAsync.entries()).filter(
           ([key]) => !dirty.has(key),
         );
@@ -139,8 +151,10 @@ export function createCoalescedCursorKvStore(
     flushAsync,
     flushSync,
     clearPending: () => {
+      clearEpoch += 1;
       cancelTimer();
       dirty.clear();
+      inFlight.clear();
       supersededDuringAsync.clear();
     },
     pendingCount: () => dirty.size,
@@ -162,9 +176,20 @@ export function createCoalescedHotShellKvStore(
       coalesced.clearPending();
       underlying.clearAllSync();
     },
-    ...(underlying.flushBatchAsync !== undefined
-      ? { flushBatchAsync: (entries) => underlying.flushBatchAsync!(entries) }
-      : {}),
+    flushBatchSync: (entries) => {
+      for (const [key, value] of entries) {
+        if (value === null) coalesced.deleteKey(key);
+        else coalesced.setString(key, value);
+      }
+      coalesced.flushSync();
+    },
+    flushBatchAsync: async (entries) => {
+      for (const [key, value] of entries) {
+        if (value === null) coalesced.deleteKey(key);
+        else coalesced.setString(key, value);
+      }
+      await coalesced.flushAsync();
+    },
   };
 }
 

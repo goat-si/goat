@@ -216,13 +216,26 @@ fn relay_connector() -> Result<Connector, PenClientError> {
 
 #[cfg(not(target_vendor = "apple"))]
 fn relay_connector() -> Result<Connector, PenClientError> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls_connector(roots)
+    let build = || {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        rustls_config(roots)
+    };
+    #[cfg(target_os = "android")]
+    let config = {
+        static TLS: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, PenClientError>> =
+            std::sync::OnceLock::new();
+        TLS.get_or_init(build).clone()?
+    };
+    #[cfg(not(target_os = "android"))]
+    let config = build()?;
+    Ok(Connector::Rustls(config))
 }
 
 #[cfg(not(target_vendor = "apple"))]
-fn rustls_connector(roots: rustls::RootCertStore) -> Result<Connector, PenClientError> {
+fn rustls_config(
+    roots: rustls::RootCertStore,
+) -> Result<Arc<rustls::ClientConfig>, PenClientError> {
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -230,10 +243,22 @@ fn rustls_connector(roots: rustls::RootCertStore) -> Result<Connector, PenClient
     .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
     .with_root_certificates(roots)
     .with_no_client_auth();
-    Ok(Connector::Rustls(Arc::new(config)))
+    Ok(Arc::new(config))
 }
 
 // ---- Outer relay/direct WebSocket link ----
+
+// relayserver.go room.onText resets the 90s idle deadline only for text
+// "ping". Even a busy binary stream must ping. Align all links on one
+// monotonic grid and skip missed ticks after a suspended phone wakes.
+fn outer_ping_interval(anchor: tokio::time::Instant) -> tokio::time::Interval {
+    let elapsed = tokio::time::Instant::now().saturating_duration_since(anchor);
+    let periods = elapsed.as_secs() / PING_INTERVAL.as_secs() + 1;
+    let next = anchor + Duration::from_secs(periods * PING_INTERVAL.as_secs());
+    let mut tick = tokio::time::interval_at(next, PING_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    tick
+}
 
 pub struct OuterLink {
     // A link is the sole owner of both halves, including during handshake and race cancellation.
@@ -375,8 +400,8 @@ async fn dial_outer_ws(
 
     // Writer task: serializes binary frames, text control (`ping` / `a:<bytes>`), and close frames.
     workers.spawn(async move {
-        let mut ping_tick = tokio::time::interval(PING_INTERVAL);
-        ping_tick.tick().await;
+        static GRID: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
+        let mut ping_tick = outer_ping_interval(*GRID.get_or_init(tokio::time::Instant::now));
         loop {
             tokio::select! {
                 _ = ping_tick.tick() => {
@@ -1042,13 +1067,15 @@ async fn dial_session_inner(
 }
 
 /// Ask the paired node over a separate authenticated kind-1 control session.
-/// Only the caller holding the pre-dial epoch can publish its result.
+/// Reuse the opening session's race history. Only the caller holding the
+/// pre-dial epoch can publish its result.
 pub async fn refresh_direct_addrs(
     cache: &DirectAddrCache,
     epoch: (u64, u64),
     opts: &PenDialOptions,
     identity: &PenIdentity,
     path: WinningPathKind,
+    winners: &RelayWinnerCache,
 ) {
     let node = &opts.node_id;
     let key = opts.remote_noise_pub;
@@ -1057,7 +1084,7 @@ pub async fn refresh_direct_addrs(
     }
     let (direct, relays) = cache.hints(node, key);
     if let Some((direct, offered)) =
-        fetch_direct_answer(opts, identity, &CachedHints { direct, relays }).await
+        fetch_direct_answer(opts, identity, &CachedHints { direct, relays }, winners).await
     {
         cache.store_if_current(
             node,
@@ -1076,11 +1103,13 @@ pub async fn fetch_direct_answer(
     opts: &PenDialOptions,
     identity: &PenIdentity,
     cached: &CachedHints,
+    winners: &RelayWinnerCache,
 ) -> Option<(Vec<String>, Vec<String>)> {
     let fetch = async {
         let spec = PenSession::Addrs
             .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
             .ok()?;
+        let readonly_winners = winners.snapshot();
         let PenDialed {
             mut link,
             mut session,
@@ -1088,7 +1117,7 @@ pub async fn fetch_direct_answer(
         } = dial_session_inner(
             opts,
             identity,
-            &RelayWinnerCache::new(),
+            &readonly_winners,
             cached,
             &AtomicBool::new(false),
             spec,
@@ -2293,12 +2322,19 @@ fn dns_question_end(pkt: &[u8], query: &[u8]) -> Option<usize> {
     Some(off + 4)
 }
 
-fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<Vec<IpAddr>> {
+#[derive(Debug, PartialEq, Eq)]
+enum DnsAnswer {
+    Addresses(Vec<IpAddr>),
+    OutsideTailnet,
+}
+
+fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<DnsAnswer> {
     let mut off = dns_question_end(pkt, query)?;
     if pkt[2] & 2 != 0 || pkt[3] & 15 != 0 {
         return None;
     }
     let mut ips = Vec::new();
+    let mut class_mismatch = false;
     let split = query.len() - 4;
     for _ in 0..u16::from_be_bytes([pkt[6], pkt[7]]) {
         let owner = dns_name(pkt, &mut off)?;
@@ -2313,17 +2349,24 @@ fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<Vec<IpAddr>> {
             _ => continue,
         };
         // Even an unrelated address poisons the whole result if outside the tailnet.
-        if !crate::pen::pathrace::is_tailscale_ip(ip) || hdr[2..4] != [0, 1] {
-            return None;
+        if !crate::pen::pathrace::is_tailscale_ip(ip) {
+            return Some(DnsAnswer::OutsideTailnet);
+        }
+        if hdr[2..4] != [0, 1] {
+            class_mismatch = true;
+            continue;
         }
         if owner.eq_ignore_ascii_case(&query[12..split]) && hdr[..2] == query[split..split + 2] {
             ips.push(ip);
         }
     }
-    Some(ips)
+    if class_mismatch {
+        return None;
+    }
+    Some(DnsAnswer::Addresses(ips))
 }
 
-async fn query_dns_once(server: SocketAddr, host: &str, qtype: u16) -> Option<Vec<IpAddr>> {
+async fn query_dns_once(server: SocketAddr, host: &str, qtype: u16) -> Option<DnsAnswer> {
     let mut id = [0; 2];
     crate::pen::identity::fill_random(&mut id).ok()?;
     let query = build_dns_query(u16::from_be_bytes(id), host, qtype)?;
@@ -2359,16 +2402,18 @@ pub async fn resolve_magicdns_quad100(
     dns_server: SocketAddr,
     timeout: Duration,
 ) -> Option<Vec<IpAddr>> {
-    let (v4, v6) = tokio::time::timeout(timeout, async {
-        tokio::join!(
-            query_dns_once(dns_server, host, 1),
-            query_dns_once(dns_server, host, 28)
-        )
-    })
-    .await
-    .ok()?;
-    let mut ips = v4?;
-    ips.extend(v6?);
+    // A missing family (including a silent resolver) cannot erase its sibling.
+    // A concrete non-tailnet address still invalidates the entire answer.
+    let deadline = tokio::time::Instant::now() + timeout;
+    let query = |kind| tokio::time::timeout_at(deadline, query_dns_once(dns_server, host, kind));
+    let (v4, v6) = tokio::join!(query(1), query(28));
+    let mut ips = Vec::new();
+    for answer in [v4, v6].into_iter().filter_map(|a| a.ok().flatten()) {
+        match answer {
+            DnsAnswer::Addresses(family) => ips.extend(family),
+            DnsAnswer::OutsideTailnet => return None,
+        }
+    }
     validate_magicdns_answer(&ips)
 }
 
@@ -2448,7 +2493,7 @@ mod recovery_tests {
                 {
                     let mut roots = rustls::RootCertStore::empty();
                     roots.add(cert).expect("test root");
-                    rustls_connector(roots).expect("test TLS")
+                    Connector::Rustls(rustls_config(roots).expect("test TLS"))
                 }
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
@@ -2539,6 +2584,7 @@ mod recovery_tests {
                 if packet[n - 3] == 1 {
                     answer[7] = 1;
                     match fault {
+                        "v6-only" => answer[3] = 2,
                         "question" => answer[13] = b'x',
                         "type" => answer[n - 3] = 28,
                         "class" => answer[n - 1] = 2,
@@ -2553,6 +2599,17 @@ mod recovery_tests {
                     answer.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 100, 64, 1, 9]);
                 } else if fault == "family" {
                     answer[3] = 2;
+                } else if fault == "silent" {
+                    continue;
+                } else if matches!(fault, "v6-only" | "outside") {
+                    answer[7] = 1;
+                    answer.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+                    let ip = if fault == "outside" {
+                        Ipv6Addr::LOCALHOST
+                    } else {
+                        Ipv6Addr::new(0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1)
+                    };
+                    answer.extend_from_slice(&ip.octets());
                 }
                 sock.send_to(&answer, peer).await.expect("answer");
             }
@@ -2566,9 +2623,21 @@ mod recovery_tests {
 
     #[tokio::test]
     async fn dns_binds_question_owner_and_both_families() {
-        assert!(dns_case("valid").await.is_some());
+        for case in ["valid", "family", "silent"] {
+            assert_eq!(
+                dns_case(case).await,
+                Some(vec![IpAddr::V4(Ipv4Addr::new(100, 64, 1, 9))]),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            dns_case("v6-only").await,
+            Some(vec![IpAddr::V6(Ipv6Addr::new(
+                0xfd7a, 0x115c, 0xa1e0, 0, 0, 0, 0, 1
+            ))])
+        );
         let mut accepted = Vec::new();
-        for case in ["question", "type", "class", "owner", "truncated", "family"] {
+        for case in ["question", "type", "class", "owner", "truncated", "outside"] {
             if dns_case(case).await.is_some() {
                 accepted.push(case);
             }
@@ -2608,7 +2677,20 @@ mod recovery_tests {
         })
         .await
         .expect("TCP retry");
-        assert_eq!(res, Some(vec![IpAddr::V6(ip)]));
+        assert_eq!(res, Some(DnsAnswer::Addresses(vec![IpAddr::V6(ip)])));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn staggered_links_ping_on_the_same_grid() {
+        let anchor = tokio::time::Instant::now();
+        let mut first = outer_ping_interval(anchor);
+        tokio::time::advance(PING_INTERVAL / 3).await;
+        let mut second = outer_ping_interval(anchor);
+        for period in 1..=10 {
+            let expected = anchor + PING_INTERVAL * period;
+            assert_eq!(first.tick().await, expected);
+            assert_eq!(second.tick().await, expected);
+        }
     }
 
     #[tokio::test(start_paused = true)]

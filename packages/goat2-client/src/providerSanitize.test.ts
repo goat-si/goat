@@ -89,4 +89,51 @@ describe("providerSanitize", () => {
     expect(malformed?.capabilities?.videoInput).toBeUndefined();
     expect(malformedDropped).toContain("models.capabilities.videoInput");
   });
+
+  it("preserves valid audioInput capabilities and drops only malformed audioInput", () => {
+    const validDropped: DroppedProviderFields = [];
+    const valid = sanitizeProviderModel(
+      {
+        slug: "gpt-6.3-astra",
+        name: "GPT-6.3-Astra",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [],
+          audioInput: {
+            maxBytes: 50 * 1024 * 1024,
+            maxTotalBytes: 50 * 1024 * 1024,
+            mimeTypes: ["audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"],
+          },
+        },
+      },
+      validDropped,
+    );
+    expect(valid?.capabilities?.audioInput).toEqual({
+      maxBytes: 50 * 1024 * 1024,
+      maxTotalBytes: 50 * 1024 * 1024,
+      mimeTypes: ["audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg"],
+    });
+    expect(validDropped).toEqual([]);
+
+    const malformedDropped: DroppedProviderFields = [];
+    const malformed = sanitizeProviderModel(
+      {
+        slug: "gpt-6.3-astra",
+        name: "GPT-6.3-Astra",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [],
+          audioInput: {
+            maxBytes: 12.5,
+            maxTotalBytes: 100,
+            mimeTypes: ["audio/wav"],
+          },
+        },
+      },
+      malformedDropped,
+    );
+    expect(malformed?.slug).toBe("gpt-6.3-astra");
+    expect(malformed?.capabilities?.audioInput).toBeUndefined();
+    expect(malformedDropped).toContain("models.capabilities.audioInput");
+  });
 });

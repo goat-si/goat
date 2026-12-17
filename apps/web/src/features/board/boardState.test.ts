@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BoardEvent, BoardMembership, BoardUpdate, BoardWsAction } from "@goat2/contracts-rs";
 import type { BoardSource } from "./boardSource.ts";
-import { BoardStore } from "./boardState.ts";
+import { boardStoreFor, BoardStore } from "./boardState.ts";
 const boardId = "brd_owner", epoch = "ep";
 const summary = { boardId, ownerThreadId: "owner", epoch, highWater: 20, retainedFromSeq: 2, activeMemberCount: 1, planRevision: 1, tombstoned: false, readOnly: false };
 const member: BoardMembership = { memberId: "m", threadKey: "t", origin: "explicit_join", membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal" };
@@ -81,4 +81,71 @@ describe("BoardStore", () => {
     f.reads.push(ok("read", page([event(6)]))); expect(await store.lookupSeq(5)).toEqual({ state: "unavailable" }); expect(f.calls.at(-1)).toEqual({ action: "read", input: { boardId, afterSeq: 4, epoch, limit: 1 } });
     f.update({ type: "summary", summary: { ...summary, tombstoned: true } }); const count = f.calls.length; expect(await store.lookupSeq(7)).toEqual({ state: "unavailable" }); expect(f.calls).toHaveLength(count); stop();
   });
+});
+
+it("opts in on host status, reads archives, and updates membership on live activity", async () => {
+  const f = fake();
+  const channels = [{ name: "old", archived: true, createdAt: "2026-01-01", subscribers: [] }];
+  let done = false;
+  const original = f.source.boardAction;
+  Object.assign(f.source, {
+    watchHostStatus: (cb: (status: { boardWsV2: boolean }) => void) => { cb({ boardWsV2: true }); return () => {}; },
+    boardAction: async (a: BoardWsAction) => {
+      if (a.action === "channel") {
+        expect(a.input).toEqual({ boardId, op: "list", includeArchived: true });
+        return ok("channel", { channels, channelsRevision: 2 });
+      }
+      if (a.action === "members") return ok("members", { members: [{ ...member, status: done ? "done" : "waiting" }], channels: [] });
+      return original(a);
+    },
+  });
+  const { store, stop } = await started(f);
+  expect(f.watches).toEqual([{ v2: true }]);
+  expect(store.getSnapshot().view.channels).toEqual(channels);
+  done = true;
+  f.update({ type: "event", event: { ...event(3), author: { kind: "member", memberId: "m" }, kind: "done" } });
+  await flush();
+  expect(store.getSnapshot().view.members[0]?.status).toBe("done");
+  expect(store.getSnapshot().view.channels).toEqual(channels);
+  const assigned = { id: "a", text: "Before", channel: "old", members: ["m"] };
+  f.update({ type: "plan", plan: { boardId, revision: 2, outcomes: [assigned] } });
+  store.beginPlanEdit();
+  store.updatePlanDraft(draft => ({ ...draft, outcomes: [{ id: "a", text: "After" }] }));
+  await store.savePlan();
+  expect(f.calls.find(call => call.action === "plan_update")).toMatchObject({
+    input: { expectedRevision: 2, outcomes: [{ ...assigned, text: "After" }] },
+  });
+  stop();
+});
+
+it("extends the window only on a sequence click, leaving the resume cursor untouched", async () => {
+  const f = fake();
+  f.reads.push(ok("read", page([event(20)])), ok("read", page([{ ...event(5), channel: "release" }])));
+  const { store, stop } = await started(f);
+  await store.lookupSeq(5);
+  expect(store.getSnapshot().view.events.map(row => row.seq)).toEqual([20]);
+  expect(await store.revealSeq(5)).toBe(true);
+  expect(store.getSnapshot().view.events.map(row => row.seq)).toEqual([5, 20]);
+  f.connect("closed");
+  f.connect("open");
+  expect(f.watches.at(-1)).toEqual({ epoch, afterSeq: 20 });
+  stop();
+});
+
+it("resumes a retained remote board only when the reconnected host advertises forwarding", async () => {
+  const f = fake();
+  let status!: (value: { boardWs: boolean; remoteBoard?: boolean } | null) => void;
+  const ready = { boardWs: true, remoteBoard: true };
+  const store = boardStoreFor({
+    ...f.source, watchHostStatus: cb => { status = cb; cb(ready); return () => {}; },
+  }, { boardId, machine: { nodeId: "peer", name: "Studio" } }, { releaseGraceMs: 0 });
+  const stop = store.subscribe(() => {});
+  await flush();
+  expect(f.watches).toHaveLength(1);
+  status(null);
+  status({ boardWs: true });
+  expect(f.watches).toHaveLength(1);
+  status(ready);
+  expect(f.watches[1]).toEqual({ afterSeq: 2, epoch });
+  stop();
 });

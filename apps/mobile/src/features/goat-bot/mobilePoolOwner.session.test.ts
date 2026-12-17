@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vite-plus/test";
-import { Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
+import { Cause, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 import {
-  BotId, CHANNEL_GATEWAY_WS_METHODS as channels, EnvironmentId, ORCHESTRATION_V2_WS_METHODS as orchestration,
+  BotId, CommandId, MessageId, ThreadId, CHANNEL_GATEWAY_WS_METHODS as channels, EnvironmentId, ORCHESTRATION_V2_WS_METHODS as orchestration,
 } from "@goat2/contracts";
+import { startThreadTurn } from "@goat2/client-runtime/operations";
 import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { EnvironmentSupervisor, Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { ClientCapabilities } from "@goat2/client-runtime/platform";
@@ -14,7 +16,7 @@ import { awaitState, makeHarness } from "../../../../../packages/client-runtime/
 import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble";
 import * as RpcHttp from "../../../../../packages/client-runtime/src/rpc/http";
 import * as RpcSession from "../../../../../packages/client-runtime/src/rpc/session";
-import { expectedOwner, mobilePoolRoute, poolOwnerSnapshot, poolReadingsCurrent, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
+import { captureThreadPoolOwner, threadBotChat, expectedOwner, mobilePoolRoute, poolOwnerSnapshot, poolReadingsCurrent, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
 import { attachMobileProactiveSocket, hasActiveProactiveSocket } from "./proactiveClient";
 
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));
@@ -33,7 +35,7 @@ const owner = (generation: string) => ({
 
 // Only the transport is synthetic. Each dial gets the same tap as platform.ts.
 // TestClock and a fixed random draw put the upgrade at the first scheduled delay.
-const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = false) => Effect.gen(function* () {
+const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = false, withMember = false) => Effect.gen(function* () {
   const hosts: ReturnType<typeof makeHostDouble>[] = [];
   const pathRead = Promise.withResolvers<void>();
   const driver = yield* Driver.make.pipe(Effect.provide(Layer.mergeAll(
@@ -57,6 +59,11 @@ const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = fa
                 face: { shape: "circle", color: "gray", goat: true },
                 defaultModelSelection: { instanceId: "codex", model: "test" },
               } },
+              ...(withMember ? [{ type: "bot_changed" as const, bot: {
+                botId: "member", role: "member" as const, name: "Member", purpose: "", sessionThreadId: "desk",
+                chatTabs: [{ threadId: "tab" }], face: { shape: "circle", color: "gray", goat: true },
+                defaultModelSelection: { instanceId: "codex", model: "test" },
+              } }] : []),
               { type: "cards_caught_up", cursor: { epoch: "ep", cardSeq: 1 } },
             ],
             subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
@@ -309,3 +316,50 @@ it("previews only the current Hub's applied cards before the complete roster arr
     }
   })).pipe(Effect.provide(TestClock.layer())));
 });
+
+it.each(["home", "tab", "orphan", "changed", "unavailable", "worker", "standalone"])(
+  "generic thread turn checks the Hub owner for %s",
+  async (scenario) => {
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const { host, supervisor, session, subId, deny, refresh } = yield* connect("relay", false, false, true);
+      const standalone = scenario === "standalone";
+      const poolOwner = { ...owner("1"), roster: { "a/goat": "mapped", "a/member": "member" } };
+      host.push({ type: "host_status", subId, ...(standalone ? {} : { poolOwner }) });
+      yield* session.client[orchestration.subscribeShell]({}).pipe(Stream.runDrain, Effect.forkScoped);
+      yield* TestClock.adjust(1);
+      const expectedPoolOwner = expectedOwner(poolOwner);
+      const threadId = ThreadId.make(["changed", "unavailable", "standalone"].includes(scenario) ? "home" : scenario);
+      const captured = captureThreadPoolOwner(id);
+      if (scenario === "changed") refresh("2");
+      if (scenario === "unavailable") deny();
+      const turn = {
+        threadId, commandId: CommandId.make("turn"), creationSource: "mobile" as const,
+        message: { messageId: MessageId.make("message"), role: "user" as const, text: "question", attachments: [] },
+        runtimeMode: "full-access" as const, interactionMode: "default" as const,
+        dispatchMode: scenario === "tab" ? "queue" as const : "start" as const,
+        botChat: scenario === "worker" ? undefined : threadBotChat([entry], id, threadId, captured),
+      };
+      const outcome = yield* startThreadTurn(turn).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor), Effect.exit,
+      );
+      const sent = host.sent.filter(frame => frame.type === "send_input");
+      if (["changed", "unavailable", "orphan"].includes(scenario)) {
+        expect(sent).toEqual([]);
+        expect(outcome._tag).toBe("Failure");
+        if (outcome._tag === "Failure") {
+          expect(Cause.squash(outcome.cause)).toMatchObject({
+            message: "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.",
+          });
+        }
+      } else {
+        expect(outcome._tag).toBe("Success");
+        expect(sent).toHaveLength(1);
+        if (standalone || scenario === "worker") expect(sent[0]).not.toHaveProperty("expectedPoolOwner");
+        else expect(sent[0]?.expectedPoolOwner).toEqual(expectedPoolOwner);
+      }
+    })).pipe(
+      Effect.provide(TestClock.layer()),
+      Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(size => new Uint8Array(size))),
+    ));
+  },
+);

@@ -36,7 +36,7 @@ public enum AppLifecycleState: Sendable, Equatable {
 
 /// Drives every SuspensionParticipant from the app lifecycle (iOS hooks: GoatBackgroundGraceSubscriber and
 /// GoatBackgroundQuiesceModule). With no participant, the hooks only record the state.
-/// They queue no work and start no background task. Android twin: goat-pen's NativeSuspension.kt.
+/// They queue no work and start no background task. Android twin: NativeSuspension.kt.
 ///
 /// The background task starts at didEnterBackground only when a participant exists and ends only after every
 /// participant reports quiescent, or when background time expires, after the participants were told to close now

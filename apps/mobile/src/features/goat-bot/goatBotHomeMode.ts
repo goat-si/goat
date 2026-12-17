@@ -7,6 +7,7 @@ import {
   subscribePoolOwners,
   type MobilePoolRoute,
 } from "./mobilePoolOwner";
+export { threadBotChat } from "./mobilePoolOwner";
 export {
   expectedPoolOwner,
   poolOwnerSnapshot,

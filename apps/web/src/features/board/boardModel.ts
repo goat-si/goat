@@ -1,6 +1,7 @@
 // Thread board model (Cycle 06): pure helpers over the board_ws/1 contract types. Nothing here talks to a host or React;
 // boardState.ts feeds host answers and pushed updates through these functions and useBoard.ts reads the result.
 import type {
+  BoardChannel, BoardRosterEntry,
   BoardDeliveryReceipt,
   BoardDeliveryState,
   BoardEpoch,
@@ -34,6 +35,9 @@ export interface BoardView {
   readonly summary: BoardSummary | null;
   readonly plan: BoardPlan | null;
   /** Active members, by member id order of arrival. */
+  readonly channels: readonly BoardChannel[];
+  readonly channelsRevision: number;
+  readonly roster: readonly BoardRosterEntry[];
   readonly members: readonly BoardMembership[];
   /** Visible events, ascending by seq, one per seq. */
   readonly events: readonly BoardEvent[];
@@ -47,7 +51,7 @@ export interface BoardView {
 }
 
 export const emptyBoardView = (boardId: string): BoardView => ({
-  boardId, status: "loading", summary: null, plan: null, members: [], events: [], receipts: new Map(), epoch: null, lastSeq: 0, error: null,
+  boardId, status: "loading", summary: null, plan: null, members: [], channels: [], channelsRevision: 0, roster: [], events: [], receipts: new Map(), epoch: null, lastSeq: 0, error: null,
 });
 
 /** Merge events into an ascending, seq-unique list; events of another epoch are ignored. */
@@ -109,8 +113,11 @@ export function applyUpdate(view: BoardView, update: BoardUpdate): UpdateOutcome
         : view.members;
       return { view: { ...view, epoch: view.epoch ?? update.event.epoch, events, members, lastSeq: lastSeqOf(events, view.lastSeq), status: "ready" }, resync: false };
     }
+    case "channels":
+      if (update.boardId !== view.boardId || update.revision <= view.channelsRevision) return { view, resync: false };
+      return { view: { ...view, channels: update.channels, channelsRevision: update.revision }, resync: false };
     case "member":
-      return { view: { ...view, members: withMember(view.members, update.membership) }, resync: false };
+      return { view: { ...view, members: withMember(view.members, update.membership), roster: view.roster.filter(row => row.memberId !== update.membership.memberId) }, resync: false };
     case "receipt": {
       const receipts = withReceipt(view.receipts, update.receipt);
       return { view: receipts === view.receipts ? view : { ...view, receipts }, resync: false };

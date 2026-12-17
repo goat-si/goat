@@ -43,6 +43,11 @@ func TestAccountRoomSnapshotEvictsRemovedNodesAndCapsPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cached := sub.aead
+	if cached == nil {
+		t.Fatal("first presence frame did not cache its cipher")
+	}
+
 	// Authoritative snapshot drops node-stale, adds node-added, and carries an older timestamp for node-keep.
 	snapRaw, _ := json.Marshal(presenceWireMsg{
 		Type: "snapshot",
@@ -95,12 +100,26 @@ func TestAccountRoomSnapshotEvictsRemovedNodesAndCapsPresence(t *testing.T) {
 	if err := json.Unmarshal([]byte(sub.SnapshotJSON()), &out); err != nil {
 		t.Fatal(err)
 	}
+	if sub.aead != cached {
+		t.Fatal("a later presence frame replaced the subscription cipher")
+	}
 	if len(out.Nodes) > 512 {
 		t.Fatalf("presence map grew past cap: got %d, want <= 512", len(out.Nodes))
 	}
 }
 
 func TestAccountRoomEarlyFramesBufferCappedBeforePong(t *testing.T) {
+	testEarlyReplay(t, 257)
+}
+
+func TestAccountRoomEarlyReplayEmitsOnce(t *testing.T) {
+	for _, count := range []int{30, 100, 256} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) { testEarlyReplay(t, count) })
+	}
+}
+
+func testEarlyReplay(t *testing.T, count int) {
+	t.Helper()
 	phone, err := NewIdentity()
 	if err != nil {
 		t.Fatal(err)
@@ -112,10 +131,16 @@ func TestAccountRoomEarlyFramesBufferCappedBeforePong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	framePlain, _ := json.Marshal(presenceWireMsg{Type: "delta", Nodes: []NodePresence{{NodeID: "n1", Online: true, LastSeenMs: 1}}})
-	frameEnv, err := sealAccountRoomWithKey(accountID, encKey, framePlain)
-	if err != nil {
-		t.Fatal(err)
+	frames := make([][]byte, count)
+	for i := range frames {
+		plain, err := json.Marshal(presenceWireMsg{Type: "delta", Nodes: []NodePresence{{NodeID: fmt.Sprintf("node-%03d", i), Online: true, LastSeenMs: 1}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames[i], err = sealAccountRoomWithKey(accountID, encKey, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,14 +161,15 @@ func TestAccountRoomEarlyFramesBufferCappedBeforePong(t *testing.T) {
 		if _, _, err := ws.Read(ctx); err != nil {
 			return
 		}
-		// Flood 80 binary frames before sending "pong".
-		for i := 0; i < 80; i++ {
+		for _, frameEnv := range frames {
 			if err := ws.Write(ctx, websocket.MessageBinary, frameEnv); err != nil {
 				return
 			}
 		}
 		_ = ws.Write(ctx, websocket.MessageText, []byte("pong"))
-		<-ctx.Done()
+		// A bad live frame puts an error after all replay callbacks in the same FIFO.
+		_ = ws.Write(ctx, websocket.MessageBinary, []byte{0})
+		_, _, _ = ws.Read(ctx)
 	}))
 	defer srv.Close()
 
@@ -158,15 +184,30 @@ func TestAccountRoomEarlyFramesBufferCappedBeforePong(t *testing.T) {
 	for {
 		select {
 		case st := <-lis.states:
-			if st == "connected" {
-				t.Fatal("account room reached connected after buffering 80 pre-pong earlyFrames (expected fail-closed cap)")
+			if st == "connected" && count > 256 {
+				t.Fatal("account room reached connected after buffering 257 pre-pong earlyFrames (expected fail-closed cap)")
 			}
 		case msg := <-lis.errs:
-			if strings.Contains(msg, "early frame") {
+			if count > 256 && strings.Contains(msg, "early frame") {
 				return
 			}
+			if count > 256 || !strings.Contains(msg, "malformed account room envelope") {
+				t.Fatal(msg)
+			}
+			if got := len(lis.presence); got != 1 {
+				t.Fatalf("got %d replay snapshots, want one", got)
+			}
+			var snap presenceSnapshotOut
+			if err := json.Unmarshal([]byte(<-lis.presence), &snap); err != nil {
+				t.Fatal(err)
+			}
+			if len(snap.Nodes) != count {
+				t.Fatalf("got %d peers, want %d", len(snap.Nodes), count)
+			}
+			t.Logf("%d early frames, 1 snapshot with %d peers", count, len(snap.Nodes))
+			return
 		case <-deadline:
-			t.Fatal("timed out waiting for early frame limit error")
+			t.Fatal("timed out waiting for replay callback fence")
 		}
 	}
 }

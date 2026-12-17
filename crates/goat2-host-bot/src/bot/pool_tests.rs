@@ -219,31 +219,35 @@ async fn talk_on(host: &Host, thread: &goat2_contracts::ThreadId, text: &str) {
 
 async fn create_member(host: &Host, name: &str) -> BotProfile {
     let reply = host
-        .command(ClientFrame::CreateBot {
-            runtime_mode: None,
-            final_confirm: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: format!("create-{name}"),
-            name: name.into(),
-            purpose: "Test".into(),
-            face: goat2_contracts::BotFace {
-                shape: "circle".into(),
-                color: "#225588".into(),
-                goat: false,
-                image_url: None,
-                image_crop: None,
-            },
-            model_selection: goat2_contracts::ModelSelection {
-                instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
-                model: "gpt-5".into(),
-                options: None,
-            },
-            approved_fallbacks: None,
-        })
+        .command(create_member_frame(name))
         .await
         .expect("create member bot");
     host.bot(&reply.bot_id.unwrap()).unwrap()
+}
+
+fn create_member_frame(name: &str) -> ClientFrame {
+    ClientFrame::CreateBot {
+        runtime_mode: None,
+        final_confirm: None,
+        machine: None,
+        req_id: "r".into(),
+        client_request_id: format!("create-{name}"),
+        name: name.into(),
+        purpose: "Test".into(),
+        face: goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "#225588".into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        model_selection: goat2_contracts::ModelSelection {
+            instance_id: goat2_contracts::ProviderInstanceId::new("codex"),
+            model: "gpt-5".into(),
+            options: None,
+        },
+        approved_fallbacks: None,
+    }
 }
 
 /// A record whose main bot is already the founder's, with the founder's member "Ops".
@@ -1333,23 +1337,11 @@ async fn solo_hosts(
     Vec<tempfile::TempDir>,
     std::collections::BTreeMap<String, Host>,
 ) {
-    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
     let mut dirs = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
     for &name in names {
         let dir = tempfile::tempdir().unwrap();
-        let host = open_host_as(dir.path(), Some(true), Some(name)).await;
-        let cp = ControlPlaneHandle::start(ControlPlaneConfig {
-            mode: ControlPlaneMode::Auto,
-            ..ControlPlaneConfig::standalone(dir.path().to_owned(), name.into())
-        })
-        .await
-        .unwrap();
-        assert!(host.control_plane_slot().set(cp.clone()).is_ok());
-        eventually("solo Hub lease", || {
-            crate::bot::pool_brain::held(&host).is_some()
-        })
-        .await;
+        let host = solo_host(dir.path(), name).await;
         hosts.insert(name.to_owned(), host);
         dirs.push(dir);
     }
@@ -1541,4 +1533,159 @@ async fn issue_6135_multivoter_timer_claim_must_have_a_free_seal() {
         host.shutdown().await;
         host.control_plane().shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn timers_6212_ignore_non_hub_learner() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::ineligible_learner(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn prune_6212_keeps_bound_and_restores_solo_writes_after_forget() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::prune_forgotten(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+async fn solo_host(dir: &Path, name: &str) -> Host {
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle, ControlPlaneMode};
+
+    let host = open_host_as(dir, Some(true), Some(name)).await;
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig {
+        mode: ControlPlaneMode::Auto,
+        ..ControlPlaneConfig::standalone(dir.to_owned(), name.into())
+    })
+    .await
+    .unwrap();
+    assert!(host.control_plane_slot().set(cp.clone()).is_ok());
+    eventually("solo Hub lease", || {
+        crate::bot::pool_brain::held(&host).is_some()
+    })
+    .await;
+    host
+}
+
+#[tokio::test]
+async fn offline_6212_claims_during_write_and_reseals() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::offline_timers(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+async fn solo_edits(owner: &Host, name: &str) {
+    let bot = create_member(owner, name).await;
+    owner
+        .command(ClientFrame::ArchiveBot {
+            machine: None,
+            req_id: "archive".into(),
+            client_request_id: format!("archive-{name}"),
+            bot_id: bot.bot_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(owner.bot(&bot.bot_id).unwrap().archived_at.is_some());
+    owner
+        .command(ClientFrame::RestoreBot {
+            machine: None,
+            req_id: "restore".into(),
+            client_request_id: format!("restore-{name}"),
+            bot_id: bot.bot_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(owner.bot(&bot.bot_id).unwrap().archived_at.is_none());
+    crate::bot::auto_hub::tests::solo_ack(owner).await;
+}
+
+#[tokio::test]
+async fn clean_6212_last_replica_allows_roster_and_ack_after_restart() {
+    let (dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::remove_last(&hosts, false).await;
+    solo_edits(&hosts["first"], "Before").await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+    drop(hosts);
+    let owner = solo_host(dirs[0].path(), "first").await;
+    solo_edits(&owner, "After").await;
+    owner.shutdown().await;
+    owner.control_plane().shutdown().await;
+}
+
+#[tokio::test]
+async fn dirty_6212_last_replica_allows_ack_but_refuses_roster() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::remove_last(&hosts, true).await;
+    let owner = &hosts["first"];
+    crate::bot::auto_hub::tests::solo_ack(owner).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        owner.command(create_member_frame("Unavailable")),
+    )
+    .await
+    .unwrap();
+    let Err(err) = result else {
+        panic!("published unsealed roster")
+    };
+    assert_eq!(err.reason, "brain_fenced");
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+async fn prune_case(binding: Option<bool>, formatted: bool, delayed: bool) {
+    let (_dirs, hosts) = solo_hosts(&["first"]).await;
+    let owner = &hosts["first"];
+    crate::bot::auto_hub::tests::check_prune(owner, binding, formatted, delayed).await;
+    owner.shutdown().await;
+    owner.control_plane().shutdown().await;
+}
+
+#[tokio::test]
+async fn prune_6212_keeps_delayed_binding() {
+    prune_case(Some(false), true, true).await;
+}
+#[tokio::test]
+async fn prune_6212_keeps_broken_store() {
+    prune_case(None, false, false).await;
+}
+#[tokio::test]
+async fn prune_6212_removes_unbound_after_grace() {
+    prune_case(Some(false), true, false).await;
+}
+#[tokio::test]
+async fn prune_6212_removes_bound_stranded_join() {
+    prune_case(Some(true), false, false).await;
+}
+
+#[tokio::test]
+async fn prune_6212_never_matched_desktop_rejoins() {
+    let (_dirs, hosts) = solo_hosts(&["first", "lost"]).await;
+    crate::bot::auto_hub::tests::rejoin_after_prune(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn prune_6212_rechecks_binding_under_gate() {
+    let (_dirs, hosts) = solo_hosts(&["first"]).await;
+    let owner = &hosts["first"];
+    crate::bot::auto_hub::tests::rebind_during_prune(owner).await;
+    owner.shutdown().await;
+    owner.control_plane().shutdown().await;
 }

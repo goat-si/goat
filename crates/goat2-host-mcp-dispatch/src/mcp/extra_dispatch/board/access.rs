@@ -29,7 +29,7 @@ pub(super) struct Access {
     pub(super) board: BoardId,
     pub(super) owner: ThreadId,
     card: ThreadCard,
-    partition: BoardTrustPartition,
+    pub(super) partition: BoardTrustPartition,
 }
 
 /// The trust partition of a thread on this host
@@ -133,9 +133,55 @@ impl Access {
             return Ok(());
         }
         let (board, child, partition) = (self.board.clone(), self.thread().clone(), self.partition);
-        host.board()
+        let mut member = host
+            .board()
             .with_store(move |store| store.add_child(&board, &child, partition))
             .await?;
+        self.decorate(host, &mut member).await
+    }
+
+    pub(super) async fn decorate(
+        &self,
+        host: &Host,
+        member: &mut BoardMembership,
+    ) -> BoardServiceResult<()> {
+        if self.partition == BoardTrustPartition::External {
+            return Ok(());
+        }
+        let name = goat2_host_ports::board::local_board_host(host);
+        let alias = member
+            .alias
+            .is_none()
+            .then(|| {
+                self.card
+                    .title
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("-")
+                    .to_ascii_lowercase()
+            })
+            .filter(|s| s.len() <= 32 && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic));
+        let (board, id) = (self.board.clone(), member.member_id.clone());
+        let label = name.clone();
+        let assigned = host
+            .board()
+            .with_store(move |store| {
+                store.set_member_host(&board, &id, Some(label))?;
+                if alias.is_some() {
+                    match store.set_member_alias(&board, &id, alias.clone()) {
+                        // The title can be reserved, in use or recently released. An automatic alias is optional.
+                        Err(BoardError::InvalidInput(_)) => return Ok(None),
+                        result => result?,
+                    }
+                }
+                Ok(alias)
+            })
+            .await?;
+        member.host_name = Some(name);
+        if assigned.is_some() {
+            member.alias = assigned;
+        }
         Ok(())
     }
 

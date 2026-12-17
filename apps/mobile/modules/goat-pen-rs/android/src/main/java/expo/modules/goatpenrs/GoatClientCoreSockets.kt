@@ -1,8 +1,8 @@
 package expo.modules.goatpenrs
 
-import expo.modules.goatpen.NativeFrameDecision
-import expo.modules.goatpen.NativeFrameIngress
-import expo.modules.goatpen.NativeFrameSink
+import expo.modules.goatnativecontrols.NativeFrameDecision
+import expo.modules.goatnativecontrols.NativeFrameIngress
+import expo.modules.goatnativecontrols.NativeFrameSink
 import expo.modules.goatpenrs.core.ChangeBatch
 import expo.modules.goatpenrs.core.ClientCoreEngine
 import expo.modules.goatpenrs.core.EngineConfig
@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One Rust client core per open Pen socket (PRD Part 12 P12-9), fed by the socket's reader thread through
- * [NativeFrameIngress] (modules/goat-pen). Sockets never share an engine, a heartbeat or a route: every heartbeat carries
+ * [NativeFrameIngress] (modules/goat-native-controls). Sockets never share an engine, a heartbeat or a route: every heartbeat carries
  * the socket id it counts, so a streaming socket never keeps another socket's silence watchdog alive.
  *
  * An unattached socket delivers every frame to JavaScript. iOS twin: ios/GoatClientCoreSockets.swift.

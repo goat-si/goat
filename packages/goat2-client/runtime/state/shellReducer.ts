@@ -1,19 +1,30 @@
-import {
+import type {
   OrchestrationProjectShell,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
-  RepositoryIdentity,
-  ThreadPullRequestLink,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ShellStreamItem,
 } from "@goat2/contracts";
-import * as Schema from "effect/Schema";
 
-const sameThreadShell = Schema.toEquivalence(OrchestrationV2ThreadShell);
-const sameProjectShell = Schema.toEquivalence(OrchestrationProjectShell);
-const sameLinks = Schema.toEquivalence(Schema.UndefinedOr(Schema.Array(ThreadPullRequestLink)));
-const sameRepositoryIdentity = Schema.toEquivalence(
-  Schema.UndefinedOr(Schema.NullOr(RepositoryIdentity)),
-);
+import { sameData } from "./sameData.ts";
+
+// Decoded wire rows compare by content (sameData.ts): a schema equivalence validates every union member of both
+// rows on each call, and these run for every row of every shell snapshot and delta.
+const sameThreadShell: (
+  left: OrchestrationV2ThreadShell,
+  right: OrchestrationV2ThreadShell,
+) => boolean = sameData;
+const sameProjectShell: (
+  left: OrchestrationProjectShell,
+  right: OrchestrationProjectShell,
+) => boolean = sameData;
+const sameLinks: (
+  left: OrchestrationV2ThreadShell["pullRequests"],
+  right: OrchestrationV2ThreadShell["pullRequests"],
+) => boolean = sameData;
+const sameRepositoryIdentity: (
+  left: OrchestrationProjectShell["repositoryIdentity"],
+  right: OrchestrationProjectShell["repositoryIdentity"],
+) => boolean = sameData;
 
 export function sameThreadPullRequests(
   left: OrchestrationV2ThreadShell["pullRequests"],
