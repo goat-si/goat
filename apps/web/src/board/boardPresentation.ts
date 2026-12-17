@@ -8,7 +8,8 @@ import type { AttentionItem, ShownAttention } from "../features/board/index.ts";
 const eventAuthorKey = (event: BoardEvent): string =>
   event.author.kind === "member" ? `member:${event.author.memberId}` : event.author.kind;
 
-const RAW_THREAD_ID_RE = /^thr_[0-9a-f]{12,}$/i;
+/** A raw thread (`thr_`) or board member (`bmb_`) id: shown shortened, with the full id as a tooltip. */
+const RAW_THREAD_ID_RE = /^(thr|bmb)_[0-9a-f]{12,}$/i;
 const LEADING_OUTCOME_TAG_RE = /^\[([^\[\]]{1,28})\]\s+(.+)$/s;
 
 /** Maximum primary attention rows shown before the "Show N more" fold. */
@@ -27,7 +28,7 @@ export function resolveMemberCard(
   return undefined;
 }
 
-/** Compact a raw 36-char `thr_<hex>` identifier into `thr_04b1…4a64`; leave readable ids intact. */
+/** Compact a raw `thr_<hex>` or `bmb_<hex>` identifier into `thr_04b1…4a64`; leave readable ids intact. */
 export function formatMemberFallback(threadKey: string): string {
   if (!RAW_THREAD_ID_RE.test(threadKey)) return threadKey;
   return `${threadKey.slice(0, 8)}\u2026${threadKey.slice(-4)}`;
@@ -39,15 +40,20 @@ export interface ResolvedMemberLabel {
   readonly isFallbackId: boolean;
 }
 
-/** Human-readable display label for a board member with tooltip fallback when abbreviated. */
+/**
+ * Human-readable display label for a board member, a departed one included: the thread's title, then its board
+ * alias, then the shortened id (full id as a tooltip).
+ */
 export function resolveMemberLabel(
   cards: Readonly<Record<string, ThreadCard>>,
-  member: Pick<BoardMembership, "threadKey">,
+  member: Pick<BoardMembership, "threadKey"> & Partial<Pick<BoardMembership, "alias" | "origin">>,
   machine?: MachineRef | null,
 ): ResolvedMemberLabel {
   const card = resolveMemberCard(cards, threadKey(member.threadKey, machine));
   const title = card?.title?.trim();
   if (title) return { label: title, rawTitle: undefined, isFallbackId: false };
+  const alias = member.origin !== "owner" ? member.alias?.replace(/^@/, "").trim() : undefined;
+  if (alias) return { label: "@" + alias, rawTitle: member.threadKey, isFallbackId: false };
   const compact = formatMemberFallback(member.threadKey);
   const abbreviated = compact !== member.threadKey;
   return {

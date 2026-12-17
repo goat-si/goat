@@ -16,6 +16,10 @@ use crate::wake::BoardEffectiveWakePolicy;
 
 /// Current record and snapshot format.
 pub const FORMAT_VERSION: u64 = 1;
+/// The snapshot version once a board holds a person resolution ([RecordBody::PersonResolved]). A store
+/// that predates it refuses the snapshot (a future format: read-only) instead of skipping the record
+/// during recovery and then stopping its journal scans there, which would hide every later event.
+pub const SNAPSHOT_PERSON_RESOLVED_VERSION: u64 = 2;
 /// A snapshot is written after this many committed records.
 pub const SNAPSHOT_EVERY: u64 = 256;
 /// One sparse seq -> byte offset entry every this many events.
@@ -61,6 +65,14 @@ pub enum RecordBody {
     },
     /// A delivery moved forward.
     Receipt {
+        receipt: BoardDeliveryReceipt,
+    },
+    /// The person resolved an event (`board.ack` from the person), shown as the owner membership's
+    /// resolved receipt. Indexed apart from deliveries ([crate::state::EventIndex::person_resolved]) so
+    /// it never adds a recipient, a pending delivery or an `untilAnswerTo` target. Its own kind: a build
+    /// that predates it fails to decode the record and opens the board read-only, never replays it
+    /// as a member's delivery receipt.
+    PersonResolved {
         receipt: BoardDeliveryReceipt,
     },
     /// A waiter parked.

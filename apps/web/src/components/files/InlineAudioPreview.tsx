@@ -83,7 +83,7 @@ export function InlineAudioPreview(props: {
       data-inline-audio-preview=""
       data-audio-state={isLoading ? "loading" : unavailable ? "unavailable" : "ready"}
       data-markdown-copy={props.copyMarkdown}
-      className="my-1 flex w-full max-w-md flex-col gap-1.5 rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs text-foreground"
+      className="my-1 flex w-full max-w-md flex-col gap-1.5 rounded-xl border border-border/70 bg-card px-3 py-2 text-[length:max(12px,0.75rem)] text-foreground"
     >
       <span className="flex min-w-0 items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
@@ -98,7 +98,7 @@ export function InlineAudioPreview(props: {
           <button
             type="button"
             onClick={props.onOpen}
-            className="shrink-0 cursor-pointer rounded-sm text-2xs font-medium text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            className="shrink-0 cursor-pointer rounded-sm text-[length:max(12px,0.75rem)] font-medium text-muted-foreground underline-offset-2 transition-colors duration-[90ms] ease-out hover:duration-0 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
             {t("inbox.open")}
           </button>
@@ -106,9 +106,9 @@ export function InlineAudioPreview(props: {
       </span>
 
       {isLoading ? (
-        <span className="text-2xs text-muted-foreground">{t("files.loadingAudio")}</span>
+        <span className="text-[length:max(12px,0.75rem)] text-muted-foreground">{t("files.loadingAudio")}</span>
       ) : unavailable ? (
-        <span className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+        <span className="flex items-center justify-between gap-2 text-[length:max(12px,0.75rem)] text-muted-foreground">
           <span className="inline-flex min-w-0 items-center gap-1.5">
             <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-destructive" />
             <span className="truncate">{t("files.audioUnavailable")}</span>
@@ -118,7 +118,7 @@ export function InlineAudioPreview(props: {
               type="button"
               disabled={retrying}
               onClick={handleRetry}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-2xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm text-[length:max(12px,0.75rem)] font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-ring"
             >
               <RotateCwIcon aria-hidden="true" className="size-3" />
               <span>{retrying ? t("search.retrying") : t("status.action.retry")}</span>

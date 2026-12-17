@@ -732,6 +732,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "resolvedReceipts": {
+          "description": "Resolved receipts of the returned events, on the person's reads only (never on a thread's or a\n`compact` read): what a reloaded client needs so an item someone resolved does not ask again.",
+          "items": {
+            "$ref": "#/$defs/BoardDeliveryReceipt"
+          },
+          "type": "array"
+        },
         "retainedFromSeq": {
           "format": "uint64",
           "maximum": 9007199254740991,

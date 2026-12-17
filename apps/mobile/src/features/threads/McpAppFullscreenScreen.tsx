@@ -87,8 +87,8 @@ function McpAppUnavailable() {
 
 function McpAppHeader(props: { readonly title: string; readonly onClose: () => void }) {
   return (
-    <View className="h-11 flex-row items-center justify-between px-3">
-      <Text className="text-base font-semibold text-foreground" numberOfLines={1}>
+    <View className="min-h-[44px] flex-row items-center justify-between border-b border-border bg-screen pl-4 pr-1">
+      <Text className="min-w-0 flex-1 text-base font-semibold text-foreground" numberOfLines={1}>
         {props.title}
       </Text>
       <Pressable
@@ -96,8 +96,9 @@ function McpAppHeader(props: { readonly title: string; readonly onClose: () => v
         accessibilityLabel="Exit full screen"
         hitSlop={8}
         onPress={props.onClose}
+        className="min-h-[44px] min-w-[44px] items-center justify-center active:opacity-70"
       >
-        <SymbolView name="xmark" size={18} tintColor="gray" />
+        <SymbolView name="xmark" size={18} tintColorClassName="accent-icon" />
       </Pressable>
     </View>
   );

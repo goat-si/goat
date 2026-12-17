@@ -12,9 +12,10 @@ A running transform animation keeps a compositing layer per visible spinner.
 
 **GOAT 2.** `sidebarSpinner.ts` `observeSidebarSpinner` is the spinner's ref. One timer, armed only while a spinner is on
 screen (IntersectionObserver), the window is visible and motion is not reduced, writes the same `rotate` to every visible
-spinner at each 100 ms step boundary: `floor(now / 100 ms) mod 16` steps of 22.5 degrees, which is v1's steps(16, end)
-from start time 0. The spinner keeps v1's box (`display: block`, `contain: layout paint`) and is painted in the sidebar's
-own layer. With reduced motion it stays still, as v1's `motion-reduce:animate-none` did.
+spinner at each **1000 ms (1 Hz)** step boundary (`floor(now / 1000 ms) mod 8` steps of 45 degrees — deliberate Wave 3C
+Recessed Precision departure from v1's 100 ms / 16-step cadence so idle working indicators stay calm and keep main-thread
+repaint cost near zero). The spinner keeps v1's box (`display: block`, `contain: layout paint`) and is painted in the
+sidebar's own layer. With reduced motion it stays still, as v1's `motion-reduce:animate-none` did.
 
 **Why not a CSS custom-property animation.** `@property` with `transform: rotate(var(--angle))` drops the layers too,
 but Chromium services a main-thread animation every frame: 247 style recalculations in 4 s and 140 ms of main-thread
@@ -30,4 +31,4 @@ recalculates only the spinners, ten times a second.
   streams, the page paints every frame anyway.
 
 **Checked by** `apps/web/src/perf/threadsScreenSurfaces.browser.test.tsx`: the spinners run no CSS
-animation, turn together in 22.5 degree steps, and stop turning once off screen.
+animation, turn together in 45 degree steps (1 Hz / 1000 ms), and stop turning once off screen.

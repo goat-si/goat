@@ -15,7 +15,8 @@ const alertVariants = cva("relative rounded-[10px] border px-3.5 py-3 text-card-
       glass: "alert-glass",
     },
     variant: {
-      default: "bg-transparent dark:bg-input/32 [&_svg]:text-muted-foreground",
+      default:
+        "border-[var(--border-subtle)] bg-[var(--surface-code-well)] [&_svg]:text-muted-foreground",
       sidebar:
         "rounded-lg border-sidebar-border bg-sidebar-control-surface px-2.5 py-1.5 text-xs leading-4 [&_[data-slot=alert-description]]:block [&_[data-slot=alert-description]]:text-sidebar-muted-foreground",
       error:

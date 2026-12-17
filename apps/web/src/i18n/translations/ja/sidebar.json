@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "セッションをクリア",
   "sidebar.menu.copyThreadLink": "スレッドのリンク",
   "sidebar.menu.more": "その他",
+  "sidebar.menu.move": "移動",
   "sidebar.menu.newChatOnBranch": "{branch} で新しいチャット",
   "sidebar.move.dropTop": "ここにドロップして最上位に移動",
   "sidebar.move.failed": "スレッドを移動できませんでした",

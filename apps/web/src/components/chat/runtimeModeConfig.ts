@@ -5,7 +5,7 @@ import {
   LockIcon,
   PenLineIcon,
   ShieldAlertIcon,
-  SparklesIcon,
+  SlidersHorizontalIcon,
 } from "~/components/solar";
 
 export const runtimeModeConfig: Record<
@@ -25,7 +25,7 @@ export const runtimeModeConfig: Record<
   auto: {
     label: msg("Auto"),
     description: msg("Supported providers approve routine actions; others still ask."),
-    icon: SparklesIcon,
+    icon: SlidersHorizontalIcon,
   },
   "full-access": {
     label: msg("Full access"),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardDeliveryState, BoardEvent, BoardMembership } from "@goat2/contracts-rs";
-import { applyUpdate, attentionItems, deliveryOf, emptyBoardView, firstNewSeq, groupEvents, mergeEvents, splitSeqRefs } from "./boardModel.ts";
+import { actionableAttention, applyRead, applyUpdate, attentionItems, deliveryOf, emptyBoardView, firstNewSeq, groupEvents, mergeEvents, splitSeqRefs } from "./boardModel.ts";
 
 const event = (seq: number, extra: Partial<BoardEvent> = {}): BoardEvent => ({ boardId: "brd_a", epoch: "ep1", seq, eventId: `e${seq}`, author: { kind: "person" }, kind: "progress", text: `event ${seq}`, to: [], rootEventId: `e${seq}`, hop: 0, membershipGeneration: 1, urgent: false, attachmentIds: [], provenance: { kind: "trusted" }, createdAt: "2026-01-01T00:00:00Z", ...extra });
 const member: BoardMembership = { memberId: "m", threadKey: "t", origin: "explicit_join", membershipGeneration: 1, joinedAtSeq: 1, active: true, lastReadSeq: 0, trustPartition: "personal" };
@@ -56,4 +56,50 @@ it("ignores duplicate, regressive and foreign channel updates", () => {
   expect(view.channelsRevision).toBe(3);
   for (const revision of [2, 3]) expect(applyUpdate(view, { ...update, revision, channels: [] }).view).toBe(view);
   expect(applyUpdate(view, { ...update, revision: 4, boardId: "other" }).view).toBe(view);
+});
+
+describe("Needs-you resolution and stale items", () => {
+  const worker = (memberId: string, active = true): BoardMembership => ({ ...member, memberId, threadKey: "t_" + memberId, active });
+  const by = (memberId: string, seq: number, extra: Partial<BoardEvent> = {}) => event(seq, { author: { kind: "member", memberId }, ...extra });
+
+  it("rehydrates resolutions a read carries so a reload never asks again", () => {
+    const view = applyRead({ ...emptyBoardView("brd_a"), epoch: "ep1" }, {
+      boardId: "brd_a", epoch: "ep1", events: [by("w", 1, { kind: "blocked" })], highWater: 1, retainedFromSeq: 1, nextAfterSeq: 1, more: false,
+      resolvedReceipts: [{ eventId: "e1", memberId: "owner", state: "resolved", updatedAt: "2026-12-18T00:00:00Z" }],
+    });
+    expect(attentionItems(view)).toEqual([]);
+  });
+
+  it("marks items stale per event: a departed author or a later done, never an emergency or an unknown author", () => {
+    const events = [
+      by("gone", 1, { kind: "blocked" }),
+      by("done", 2, { kind: "ask" }),
+      by("done", 3, { kind: "done" }),
+      by("gone", 4, { kind: "emergency" }),
+      by("live", 5, { kind: "ask" }),
+      by("stranger", 6, { kind: "ask" }),
+    ];
+    const items = attentionItems({ events, receipts: new Map(), members: [worker("done"), worker("live")], formerMembers: [worker("gone", false)] });
+    const stale = Object.fromEntries(items.map(item => [item.rootEventId, item.stale]));
+    expect(stale).toEqual({ e1: true, e2: true, e4: false, e5: false, e6: false });
+    expect(actionableAttention(items).map(item => item.rootEventId)).toEqual(["e4", "e6", "e5"]);
+  });
+
+  it("keeps a conversation live while any of its events is live, and lists only stale ids for Clear all", () => {
+    const events = [by("gone", 1, { kind: "blocked" }), by("live", 2, { kind: "ask", rootEventId: "e1" })];
+    const [item] = attentionItems({ events, receipts: new Map(), members: [worker("live")], formerMembers: [worker("gone", false)] });
+    expect(item?.stale).toBe(false);
+    expect(item?.eventIds).toEqual(["e1", "e2"]);
+    expect(item?.staleEventIds).toEqual(["e1"]);
+  });
+
+  it("moves a member that left to the former members so its posts keep a name", () => {
+    let view = emptyBoardView("brd_a");
+    view = applyUpdate(view, { type: "event", event: event(1, { kind: "system", system: { type: "member_joined", membership: member } }) }).view;
+    view = applyUpdate(view, { type: "event", event: event(2, { kind: "system", system: { type: "member_left", memberId: "m", membershipGeneration: 1 } }) }).view;
+    expect(view.members).toEqual([]);
+    expect(view.formerMembers).toEqual([{ ...member, active: false }]);
+    view = applyUpdate(view, { type: "member", membership: member }).view;
+    expect(view.formerMembers).toEqual([]);
+  });
 });

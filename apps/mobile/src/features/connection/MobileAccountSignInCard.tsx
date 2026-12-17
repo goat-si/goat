@@ -37,7 +37,8 @@ import {
   mobileCloudSession,
   type MobileCloudMachineEntry,
 } from "../cloud/mobileCloudSession";
-import { loadDevice, loadPenNative } from "../../native/lazyNativeModules";
+import { loadDevice } from "../../native/lazyNativeModules";
+import { penPairingServices } from "../../connection/penPairingServices";
 import { MobileAppleSignInButton } from "./MobileAppleSignInButton";
 
 // Hermes does not inline process.env.APP_VARIANT; the embedded Expo config carries the scheme this build registered.
@@ -108,8 +109,7 @@ async function fetchAccountRoomKeyOverPen(
     readonly expectedMeshId: string;
   },
 ): Promise<{ readonly roomKey: string; readonly relayUrl?: string } | null> {
-  const penNative = await loadPenNative();
-  const res = await penNative.fetchAccountRoomKeyNative({
+  const res = await penPairingServices().fetchAccountRoomKey({
     noiseKey: opts.noiseKey,
     requestId: `rk-${Date.now()}`,
     nodeId: opts.nodeId,

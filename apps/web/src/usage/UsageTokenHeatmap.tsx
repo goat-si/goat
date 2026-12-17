@@ -103,7 +103,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
   const gridHeight = 7 * step - gap;
 
   return (
-    <div data-usage-heatmap="" className="relative flex flex-col gap-3 rounded-xl border border-border/60 bg-card/25 px-4 pt-3.5 pb-3">
+    <div data-usage-heatmap="" className="relative flex flex-col gap-3 rounded-xl border border-border bg-card px-4 pt-3.5 pb-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground tabular-nums">
         <span data-usage-heatmap-summary="">
           {t(heatmap.activeDays === 1 ? "usage.heatmap.activeDayOne" : "usage.heatmap.activeDayOther", { count: formatCount(heatmap.activeDays) })}
@@ -202,12 +202,12 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
           role="tooltip"
           data-usage-heatmap-tooltip={tipDay.date}
           className={cn(
-            "pointer-events-none absolute z-20 min-w-36 rounded-lg border border-border/80 bg-popover px-3 py-2 text-xs text-popover-foreground",
+            "pointer-events-none absolute z-20 min-w-36 rounded-xl border border-border bg-popover px-3 py-2 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md",
             tip.align === "center" ? "-translate-x-1/2" : tip.align === "end" ? "-translate-x-full" : "",
           )}
           style={{ left: tip.left, top: tip.top }}
         >
-          <div className="mb-1 font-medium text-foreground">{longDate(tipDay.date)}</div>
+          <div className="mb-1 font-semibold text-foreground">{longDate(tipDay.date)}</div>
           <div className="flex flex-col gap-0.5 tabular-nums">
             <span className="font-medium text-foreground">{valueText(tipDay)}</span>
             <span className="text-muted-foreground">

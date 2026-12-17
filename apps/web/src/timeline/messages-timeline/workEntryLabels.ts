@@ -1,6 +1,6 @@
 import { webT, type WebLocale } from "~/timeline/webI18n";
+import { parseCommandRowLabel } from "@goat2/client/work-log";
 import {
-  commandDisplayText,
   commandProgramName,
 } from "@goat2/client-runtime/work-log/command-label";
 import {
@@ -95,6 +95,64 @@ function commandLabel(status: ReturnType<typeof liveActivityToolStatus>, command
   return webT(key, { command }, locale);
 }
 
+function normalizeDirectoryPath(raw: string): string {
+  const slashes = raw.trim().replaceAll("\\", "/");
+  if (!slashes) return "";
+  if (/^\/+$/u.test(slashes)) return "/";
+  const trimmed = slashes.replace(/(?:\/+\.?)+$/u, "");
+  return trimmed || (slashes.startsWith("/") ? "/" : "");
+}
+
+function formatCommandDirectorySuffix(
+  directory: string | null,
+  workspaceRoot: string | undefined,
+): string | null {
+  if (!directory) return null;
+  const trimmed = normalizeDirectoryPath(directory);
+  if (!trimmed || trimmed === ".") return null;
+  if (workspaceRoot) {
+    const normalizedRoot = normalizeDirectoryPath(workspaceRoot);
+    if (normalizedRoot) {
+      if (trimmed === normalizedRoot) return null;
+      if (trimmed.startsWith(`${normalizedRoot}/`)) {
+        const relative = normalizeDirectoryPath(trimmed.slice(normalizedRoot.length + 1));
+        const cleanedRelative = relative.replace(/^(?:\.\/+)+/u, "");
+        return !cleanedRelative || cleanedRelative === "." ? null : cleanedRelative;
+      }
+    }
+  }
+  const stripped = trimmed.replace(/^(?:\.\/+)+/u, "");
+  return !stripped || stripped === "." ? null : stripped;
+}
+
+export interface WorkEntryCommandDisplayParts {
+  readonly text: string;
+  readonly directory: string | null;
+}
+
+export function workEntryCommandDisplayParts(
+  entry: WorkLogEntry,
+  workspaceRoot: string | undefined,
+  locale?: WebLocale,
+): WorkEntryCommandDisplayParts | null {
+  if (entry.itemType === "system_notice" || entry.itemType === "reasoning" || entry.tone === "thinking") {
+    return null;
+  }
+  if (resolveWorkEntryToolPresentation(entry) || workEntryCommandActions(entry)) {
+    return null;
+  }
+  if (!entry.command?.trim()) return null;
+  const parsed = parseCommandRowLabel(entry.command);
+  const text =
+    entry.itemType === "command_execution"
+      ? commandLabel(liveActivityToolStatus(entry.toolLifecycleStatus, false), parsed.command, locale)
+      : parsed.command;
+  return {
+    text,
+    directory: formatCommandDirectorySuffix(parsed.directory, workspaceRoot),
+  };
+}
+
 export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string | undefined) {
   if (entry.itemType === "system_notice") return entry.label;
   if (entry.itemType === "reasoning" || entry.tone === "thinking") {
@@ -109,11 +167,11 @@ export function workEntryDisplayLabel(entry: WorkLogEntry, workspaceRoot: string
       formatPath: (path) => formatWorkspaceRelativePath(path, workspaceRoot),
     });
   }
-  if (entry.command?.trim()) {
-    const command = commandDisplayText(entry.command);
-    return entry.itemType === "command_execution"
-      ? commandLabel(liveActivityToolStatus(entry.toolLifecycleStatus, false), command)
-      : command;
+  const commandParts = workEntryCommandDisplayParts(entry, workspaceRoot);
+  if (commandParts) {
+    return commandParts.directory
+      ? `${commandParts.text} in ${commandParts.directory}`
+      : commandParts.text;
   }
   const commandless = commandlessCommandLabel(
     entry,

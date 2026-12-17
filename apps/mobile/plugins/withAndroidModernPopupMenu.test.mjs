@@ -68,7 +68,7 @@ describe("withAndroidModernPopupMenu", () => {
     const { colorsLight, colorsNight, background } = await runPopupMenuPlugin();
 
     expect(colorsLight).toContain(
-      `<color name="popup_menu_background">${themeVariables.light["--color-card"]}</color>`,
+      `<color name="popup_menu_background">${themeVariables.light["--color-popover"]}</color>`,
     );
     expect(colorsLight).toContain(
       `<color name="popup_menu_item_text">${themeVariables.light["--color-foreground"]}</color>`,
@@ -78,7 +78,7 @@ describe("withAndroidModernPopupMenu", () => {
     );
 
     expect(colorsNight).toContain(
-      `<color name="popup_menu_background">${themeVariables.dark["--color-card"]}</color>`,
+      `<color name="popup_menu_background">${themeVariables.dark["--color-popover"]}</color>`,
     );
     expect(colorsNight).toContain(
       `<color name="popup_menu_item_text">${themeVariables.dark["--color-foreground"]}</color>`,

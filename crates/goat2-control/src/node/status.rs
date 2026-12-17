@@ -126,7 +126,69 @@ impl ControlNode {
     pub async fn shutdown(&self) {
         let _ = self.raft.shutdown().await;
     }
+
+    /// Leader only: waits, at most `within`, until every one of `peers` this leader heard from
+    /// within the answer window and that trails its log by at most [`SETTLE_MAX_GAP`] entries has
+    /// the whole log as of the call. A member counts as caught up only once its matched index reaches the
+    /// leader's last log index, so for a moment after every commit a healthy learner looks
+    /// offline; a leader that judges who is online right after its own write (#6215) waits here
+    /// for those entries instead. A silent or far-behind member is not waited for. Returns whether
+    /// every such member caught up (true on a follower, or with nothing to wait for).
+    pub async fn settle_followers(
+        &self,
+        peers: &std::collections::BTreeSet<NodeId>,
+        within: std::time::Duration,
+    ) -> bool {
+        let (raft, id, peers) = (self.raft.clone(), self.id, peers.clone());
+        // The heartbeat ages come from the node's own clock, as in [`Self::status`].
+        let settle = async move {
+            let m = raft.metrics().borrow_watched().clone();
+            let Some(last) = m.last_log_index.filter(|_| m.state == ServerState::Leader) else {
+                return true;
+            };
+            let window = answer_window(raft.config());
+            let matched = |m: &openraft::RaftMetrics<TypeConfig>, peer: &NodeId| {
+                m.replication
+                    .as_ref()
+                    .and_then(|r| r.get(peer).cloned().flatten())
+                    .map(|l| l.index())
+            };
+            let lagging: Vec<NodeId> = m
+                .replication
+                .iter()
+                .flat_map(|r| r.keys().copied())
+                .filter(|peer| *peer != id && peers.contains(peer))
+                .filter(|peer| {
+                    matched(&m, peer).is_some_and(|i| i < last && last - i <= SETTLE_MAX_GAP)
+                        && m.heartbeat
+                            .as_ref()
+                            .and_then(|h| h.get(peer).cloned().flatten())
+                            .is_some_and(|t| t.elapsed() < window)
+                })
+                .collect();
+            lagging.is_empty()
+                || raft
+                    .wait(Some(within))
+                    .metrics(
+                        |now| {
+                            now.state == ServerState::Leader
+                                && lagging
+                                    .iter()
+                                    .all(|peer| matched(now, peer).is_some_and(|i| i >= last))
+                        },
+                        "followers settle",
+                    )
+                    .await
+                    .is_ok()
+        };
+        self.rt.spawn(settle).await.unwrap_or(false)
+    }
 }
+
+/// The most entries a heard member may trail the leader by and still be waited for in
+/// [`ControlNode::settle_followers`]: the few a write just committed, not a learner still copying
+/// the log.
+pub const SETTLE_MAX_GAP: u64 = 32;
 
 /// What [`ControlNode::status`] reads, moved onto the node's runtime.
 struct StatusView {

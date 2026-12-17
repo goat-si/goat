@@ -53,7 +53,7 @@ export function PullRequestActorAvatar({
       aria-hidden
       data-pr-actor-avatar="fallback"
       className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted text-3xs font-medium text-muted-foreground",
+        "flex size-4 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted text-[length:max(12px,0.75rem)] leading-none font-medium text-muted-foreground",
         className,
       )}
     >
@@ -93,7 +93,7 @@ export function PullRequestLabelChip({
     <span
       data-pr-label-chip={label.name}
       className={cn(
-        "inline-flex max-w-36 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 text-2xs font-medium text-foreground/90",
+        "inline-flex max-w-36 shrink-0 items-center gap-1.5 rounded-full bg-muted/60 px-2 py-0.5 text-[length:max(12px,0.75rem)] font-medium text-foreground/90",
         className,
       )}
     >

@@ -67,6 +67,12 @@ export const SshHostAlias = TrimmedNonEmptyString.check(
 );
 export type SshHostAlias = typeof SshHostAlias.Type;
 
+/** MachineRef.nodeId, shared by the execution setting and a bot's work machine. */
+export const MachineNodeId = Schema.String.check(
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u),
+);
+
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 export const PortSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));

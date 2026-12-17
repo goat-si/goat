@@ -76,6 +76,9 @@ pub struct PoolReplica {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PoolReplicaProfile {
     pub name: String,
+    /// Sent only to a receiver advertising pool.replica.work-machine/1. Older profiles are closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_work_machine_id: Option<String>,
     #[serde(default)]
     pub purpose: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +185,12 @@ impl PoolReplica {
             return Err(PoolReplicaInvalid::Field("fence"));
         }
         let p = &self.profile;
+        if p.default_work_machine_id
+            .as_deref()
+            .is_some_and(|id| !crate::execution_machine::is_machine_node_id(id))
+        {
+            return Err(PoolReplicaInvalid::Field("profile.defaultWorkMachineId"));
+        }
         if p.name.trim().is_empty() {
             return Err(PoolReplicaInvalid::Field("profile.name"));
         }
@@ -246,6 +255,7 @@ mod tests {
             fence: 7,
             seq: 1,
             profile: PoolReplicaProfile {
+                default_work_machine_id: None,
                 name: "GOAT".into(),
                 purpose: String::new(),
                 instructions: None,
@@ -274,6 +284,12 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<PoolReplica>(json.clone()).unwrap(),
             r
+        );
+        let mut invalid = r;
+        invalid.profile.default_work_machine_id = Some("bad id".into());
+        assert_eq!(
+            invalid.validate(),
+            Err(PoolReplicaInvalid::Field("profile.defaultWorkMachineId"))
         );
         let mut extra = json;
         extra["surprise"] = serde_json::json!(1);

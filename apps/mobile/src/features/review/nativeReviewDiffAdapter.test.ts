@@ -354,8 +354,11 @@ describe("buildNativeReviewDiffData row bound", () => {
     );
     const iris = createNativeReviewDiffTheme("dark", "iris", appTheme("iris", "dark"));
 
-    expect(iris.background).not.toBe(standard.background);
-    expect(iris.hunkText).not.toBe(standard.hunkText);
+    // Recessed Precision shares the neutral #101114 dark code well and #f1f2f5 ink across palettes
+    // while varying surface/hunkBackground per palette.
+    expect(iris.background).toBe("#101114");
+    expect(standard.background).toBe("#101114");
+    expect(iris.hunkBackground).not.toBe(standard.hunkBackground);
     expect(iris.addBar).toBe(standard.addBar);
     expect(iris.deleteBar).toBe(standard.deleteBar);
   });

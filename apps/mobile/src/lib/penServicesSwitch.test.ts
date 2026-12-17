@@ -13,7 +13,11 @@ import {
   setPenServiceConfigured,
   settlePenServiceOperation,
   subscribePenServicesCounters,
+  isPenServiceActivationCurrent,
+  isPenServicesReloading,
+  subscribePenServiceLifecycle,
   type PenServiceGroup,
+  type PenServiceLifecycleEvent,
   type PenServicesDependencies,
   type PenServicesNative,
 } from "./penServicesSwitch";
@@ -697,5 +701,79 @@ describe("penServicesSwitch", () => {
     expect(again.penServicesLaunch({ ...h.deps, isDurable: () => false })).toBe(first);
     expect(again.beginPenServiceOperation("pairing").activationId).toBe(1);
     expect(again.settlePenServiceOperation(ticket, "ok")).toBe("processed");
+  });
+});
+
+describe("penServicesSwitch lifecycle (L2-A-wire)", () => {
+  afterEach(() => {
+    resetPenServicesSwitchForTests();
+    vi.restoreAllMocks();
+  });
+
+  function rustPairing(): Harness {
+    const h = harness();
+    seed(h.kv, { pairing: RUST });
+    penServicesLaunch(h.deps);
+    return h;
+  }
+
+  it("names every retirement of a current activation with its reason, after the state changed", () => {
+    const h = rustPairing();
+    const events: PenServiceLifecycleEvent[] = [];
+    subscribePenServiceLifecycle((event) => {
+      events.push(event);
+      // Called after the change: the retired activation is no longer current.
+      if (event.kind === "retired") expect(isPenServiceActivationCurrent(event.group, event.activationId)).toBe(false);
+    });
+    const first = beginPenServiceOperation("pairing");
+    expect(isPenServiceActivationCurrent("pairing", first.activationId)).toBe(true);
+    h.appState?.("background");
+    expect(events).toEqual([{ kind: "retired", group: "pairing", activationId: first.activationId, reason: "background" }]);
+    // No activation, nothing retired.
+    h.appState?.("background");
+    expect(events).toHaveLength(1);
+
+    h.appState?.("active");
+    const second = beginPenServiceOperation("pairing");
+    settlePenServiceOperation(second, "fatal");
+    expect(events.slice(1)).toEqual([
+      { kind: "active" },
+      { kind: "retired", group: "pairing", activationId: second.activationId, reason: "fatal" },
+    ]);
+    expect(isPenServiceActivationCurrent("pairing", second.activationId)).toBe(false);
+  });
+
+  it("tells a reload and its restore apart, and reports whether one is pending", () => {
+    rustPairing();
+    const events: PenServiceLifecycleEvent[] = [];
+    subscribePenServiceLifecycle((event) => events.push(event));
+    const ticket = beginPenServiceOperation("pairing");
+    const retirement = retirePenServicesForReload();
+    expect(isPenServicesReloading()).toBe(true);
+    expect(events).toEqual([
+      { kind: "reloading" },
+      { kind: "retired", group: "pairing", activationId: ticket.activationId, reason: "reload" },
+    ]);
+    retirement.restore();
+    retirement.restore();
+    expect(isPenServicesReloading()).toBe(false);
+    expect(events.slice(2)).toEqual([{ kind: "restored" }]);
+  });
+
+  it("never calls a removed lifecycle listener and reports a throwing one without stopping the others", () => {
+    const h = rustPairing();
+    const reportError = vi.fn();
+    resetPenServicesSwitchForTests();
+    penServicesLaunch({ ...h.deps, reportError });
+    const seen: string[] = [];
+    subscribePenServiceLifecycle(() => { throw new Error("listener"); });
+    const remove = subscribePenServiceLifecycle(() => seen.push("removed"));
+    subscribePenServiceLifecycle((event) => seen.push(event.kind));
+    remove();
+    beginPenServiceOperation("pairing");
+    h.appState?.("background");
+    expect(seen).toEqual(["retired"]);
+    expect(reportError).toHaveBeenCalledOnce();
+    expect(isPenServiceActivationCurrent("pairing", null)).toBe(false);
   });
 });

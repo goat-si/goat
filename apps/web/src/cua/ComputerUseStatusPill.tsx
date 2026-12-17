@@ -116,7 +116,7 @@ const ESC_HINT_STYLE: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
   gap: 4,
-  fontSize: 11,
+  fontSize: 12,
   fontWeight: 500,
   lineHeight: "16px",
   color: "var(--goat2-muted, #5D5D5D)",

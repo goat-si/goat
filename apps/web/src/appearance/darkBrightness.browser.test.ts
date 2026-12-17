@@ -48,9 +48,9 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
   document.body.append(boundary);
   localStorage.setItem("goat2:theme", "dark");
   initializeAppearance();
-  const ladder = () => ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-bevel-inner",
-    "--surface-popover", "--goat2-bot-bubble-user"].map((name) => color(name));
-  expect(ladder()).toEqual([[14, 17, 23], [17, 21, 28], [23, 27, 34], [31, 37, 47], [39, 45, 56], [47, 53, 64]]);
+  const ladder = () => ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-bevel-outer",
+    "--surface-bevel-inner", "--surface-popover", "--goat2-bot-bubble-user"].map((name) => color(name));
+  expect(ladder()).toEqual([[11, 11, 13], [16, 16, 19], [22, 23, 26], [36, 38, 44], [43, 46, 53], [54, 57, 64], [60, 62, 68]]);
   let previous = ladder().map(luminance);
   for (let level = 1; level <= 100; level++) {
     localStorage.setItem(key, String(level));
@@ -64,23 +64,36 @@ it("keeps the original dark ladder at zero and separates shell, sidebar, chat an
     previous = current;
     expect(color("--background", boundary)).toEqual(steps[2]);
     expect(color("--card", boundary)).toEqual(steps[3]);
-    expect(color("--goat2-composer")).toEqual(steps[3]);
-    expect(color("--surface-code-well")).toEqual([31, 37, 47]);
-    expect((luminance(color("--fg-faint")) + 0.05) / (current[3]! + 0.05)).toBeGreaterThanOrEqual(4.5);
+    expect(color("--goat2-composer")).toEqual(steps[4]);
+    expect(color("--surface-code-well")).toEqual([16, 17, 20]);
+    expect((luminance(color("--fg-faint")) + 0.05) / (current[4]! + 0.05)).toBeGreaterThanOrEqual(4.5);
+    // Danger text stays WCAG AA (>= 4.5:1) on the lifted popover at every brightness level.
+    expect((luminance(color("--goat2-danger")) + 0.05) / (current[5]! + 0.05), "danger on popover at " + level).toBeGreaterThanOrEqual(4.5);
+    // Lifted sidebar row states stay strictly ordered above the sidebar and well at every brightness level.
+    const rowHover = luminance(color("--surface-row-hover"));
+    const rowSelected = luminance(color("--surface-row-selected"));
+    const rowActive = luminance(color("--surface-row-active"));
+    expect(rowHover, "row-hover > sidebar at " + level).toBeGreaterThan(current[1]!);
+    expect(rowSelected, "row-selected > row-hover at " + level).toBeGreaterThan(rowHover);
+    expect(rowSelected, "row-selected > well at " + level).toBeGreaterThan(current[2]!);
+    expect(rowActive, "row-active > row-selected at " + level).toBeGreaterThan(rowSelected);
+    expect(color("--sidebar-row-hover", boundary)).toEqual(color("--surface-row-hover"));
+    expect(color("--sidebar-row-selected", boundary)).toEqual(color("--surface-row-selected"));
+    expect(color("--sidebar-row-active", boundary)).toEqual(color("--surface-row-active"));
     expect(color("--goat2-sidebar")).toEqual(steps[1]);
     expect(color("--muted-foreground", boundary)).toEqual(color("--fg-muted"));
     for (const token of ["--fg-primary", "--fg-muted", "--goat2-muted", "--goat2-input-border", "--border-strong"]) {
-      const ratio = (luminance(color(token, root, steps[5])) + 0.05) / (current[5]! + 0.05);
+      const ratio = (luminance(color(token, root, steps[6])) + 0.05) / (current[6]! + 0.05);
       expect(ratio, token + " at " + level).toBeGreaterThanOrEqual(token.includes("border") ? 3 : 4.5);
     }
   }
-  expect(ladder()).toEqual([[34, 37, 43], [41, 45, 52], [50, 54, 62], [61, 66, 75], [70, 75, 85], [80, 85, 95]]);
+  expect(ladder()).toEqual([[31, 31, 33], [38, 38, 43], [47, 49, 54], [60, 63, 71], [68, 72, 81], [80, 84, 93], [87, 90, 99]]);
   root.setAttribute("data-high-contrast", "true");
-  expect((luminance(color("--input", boundary, ladder()[5])) + 0.05) / (previous[5]! + 0.05)).toBeGreaterThanOrEqual(3);
+  expect((luminance(color("--input", boundary, ladder()[6])) + 0.05) / (previous[6]! + 0.05)).toBeGreaterThanOrEqual(3);
   localStorage.clear();
   window.dispatchEvent(new StorageEvent("storage"));
   expect(root.dataset.darkBrightness).toBeUndefined();
   // Storage clear also resets the mode to System. Select dark again to check its default.
   setTheme("dark");
-  expect(color("--surface-well")).toEqual([23, 27, 34]);
+  expect(color("--surface-well")).toEqual([22, 23, 26]);
 });

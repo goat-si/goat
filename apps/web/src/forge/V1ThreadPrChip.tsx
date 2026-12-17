@@ -570,16 +570,16 @@ export function V1ThreadPrChip({
                     role="status"
                     aria-label={webT("threadPr.loadingChecksAria")}
                     data-pr-checks-skeleton=""
-                    className="space-y-1.5 py-0.5"
+                    className="motion-safe:animate-skeleton space-y-1.5 py-0.5"
                   >
                     <span className="sr-only">{webT("threadPr.loadingChecks")}</span>
                     <div className="flex items-center gap-2">
-                      <span aria-hidden="true" className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 flex-1 animate-pulse rounded bg-muted" />
+                      <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
+                      <span aria-hidden="true" className="h-3 flex-1 rounded bg-muted" />
                     </div>
                     <div className="flex items-center gap-2">
-                      <span aria-hidden="true" className="size-3.5 shrink-0 animate-pulse rounded-full bg-muted" />
-                      <span aria-hidden="true" className="h-3 w-3/4 animate-pulse rounded bg-muted" />
+                      <span aria-hidden="true" className="size-3.5 shrink-0 rounded-full bg-muted" />
+                      <span aria-hidden="true" className="h-3 w-3/4 rounded bg-muted" />
                     </div>
                   </div>
                 ) : detailError ? (

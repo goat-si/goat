@@ -8,11 +8,10 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // the flow continues in Settings > Providers). The choice applies from the thread's next turn through change_thread
 // (docs/part2/provider-wire.md); a composer without a thread yet keeps it for start_thread.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
-import { effortStepFraction, findReasoningDescriptor, modelSelectionsEqual, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
+import { findReasoningDescriptor, modelSelectionsEqual, resolveEffortStepIndex, selectableProviderOptionChoices, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
@@ -26,7 +25,7 @@ import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { useProviderOrder } from "./providerOrder.ts";
-import { ComposerExtraOptions, ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
+import { ComposerExtraOptions, EffortSegmentedControl, ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./ModelCatalogBadges.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import { PersistenceToggle, type PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -192,8 +191,8 @@ type NeedsYou = NonNullable<ReturnType<typeof needsYou>>;
 
 /** v1 ProviderInstanceIcon statusDot: 8px, top-left, ringed in the surface colour behind it. The Providers screen's
  * colours: red for Needs repair, blue for a setup step (sign in, install; issue 4258). */
-function StatusDot({ ring, need }: { ring: string; need: NeedsYou }) {
-  return <span data-status-dot={need} aria-hidden="true" style={{ backgroundColor: DOT_COLOR[need === "repair" ? "red" : "blue"], borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
+function StatusDot({ ring, need, corner = "logo" }: { ring: string; need: NeedsYou; corner?: "logo" | "tile" }) {
+  return <span data-status-dot={need} aria-hidden="true" style={{ backgroundColor: DOT_COLOR[need === "repair" ? "red" : "blue"], borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 7, position: "absolute", width: 7, ...(corner === "tile" ? { right: 2, top: 2 } : { right: -3, top: -3 }) }} />;
 }
 
 /** Speed glyphs (proposal image): a bolt for Fast, a bolt with speed lines for Ultrafast. */
@@ -243,11 +242,10 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const entries = listed ?? [];
   const [open, setOpen] = useState(false);
   const [effortOpen, setEffortOpen] = useState(false);
-  const [effortHovered, setEffortHovered] = useState(false);
   const effortRef = useRef<HTMLButtonElement>(null);
-  const [focusEffortSlider] = useState(() => (input: HTMLInputElement | null) => {
-    if (input) queueMicrotask(() => {
-      if (input.isConnected && document.activeElement === effortRef.current) input.focus();
+  const [focusEffortControl] = useState(() => (button: HTMLButtonElement | null) => {
+    if (button) queueMicrotask(() => {
+      if (button.isConnected && document.activeElement === effortRef.current) button.focus();
     });
   });
   const effortPopupRef = useRef<HTMLDivElement>(null);
@@ -376,8 +374,9 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const effortText = translateTrait(effort ?? "", t);
   const hasComposerEffort = composer && Boolean(reasoning) && effortChoices.length > 1;
   const frame = composer
-    ? { alignItems: "center", backgroundColor: open ? bg : "transparent", borderRadius: 8, display: "flex", gap: 5, height: 28, paddingLeft: 6, paddingRight: hasComposerEffort ? 3 : 6 } as const
+    ? { alignItems: "center", ...(open ? { backgroundColor: bg } : {}), borderRadius: 8, display: "flex", gap: 5, height: 28, paddingLeft: 6, paddingRight: hasComposerEffort ? 3 : 6 } as const
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+  const { color: _effortIdleColor, ...effortIdleText } = text(13, MUTED);
   // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
   // speed hints switch off while the chip is locked.
   return (
@@ -396,16 +395,14 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
           <HintTooltip label={applying ? t("modelChip.effort.pending") : effortText || undefined} describe={applying === true}>
             <button ref={effortRef} type="button" data-model-effort="" aria-label={effortText ? t("providers.modelChip.effortAria", { label, effort: effortText }) : t("providers.modelChip.effortAriaEmpty", { label })} aria-haspopup="dialog" aria-expanded={effortOpen}
               disabled={off || applying}
-              onMouseEnter={() => setEffortHovered(true)}
-              onMouseLeave={() => setEffortHovered(false)}
               onClick={() => { setOpen(false); setEffortOpen((value) => !value); }}
-              style={{ all: "unset", ...text(13, effortOpen || effortHovered ? INK : MUTED), alignItems: "center", borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", paddingLeft: 3, paddingRight: 6, transition: "color 120ms ease", whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1 }}>
+              style={{ ...(effortOpen ? text(13, INK) : effortIdleText), alignItems: "center", appearance: "none", border: 0, borderRadius: 8, cursor: off || applying ? "default" : "pointer", display: "inline-flex", flexShrink: 0, gap: 4, height: 28, justifyContent: "center", margin: 0, paddingBlock: 0, paddingLeft: 5, paddingRight: 6, whiteSpace: "nowrap", opacity: off || applying ? 0.6 : 1, ...(effortOpen ? { backgroundColor: "var(--surface-row-selected, var(--goat2-selected-strong))" } : {}) }}>
               <svg data-model-effort-icon="" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ display: "none", flexShrink: 0 }}><path d="m12 14 4-4" /><path d="M3.34 19a10 10 0 1 1 17.32 0" /></svg>
               <span data-model-effort-label="">{effortText}</span>
             </button>
           </HintTooltip>
           {effortOpen && onChange ? <AnchoredPopup anchor={effortRef} popupRef={effortPopupRef} placement={{ side: "top", align: "end", gap: 8 }} zIndex={30} data-effort-popup="">
-            <ComposerEffortLayer persistence={deferredSelection ? undefined : persistence} selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusSlider={focusEffortSlider} onPick={handlePick} />
+            <ComposerEffortLayer persistence={deferredSelection ? undefined : persistence} selection={selection} model={model} reasoning={reasoning} disabled={off || applying === true} focusControl={focusEffortControl} onPick={handlePick} />
           </AnchoredPopup> : null}
         </>
       ) : null}
@@ -500,63 +497,45 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   );
 }
 
-// Adapted from GOAT 1 TraitsPicker.tsx:834-877 and parity commit 03da6becb52.
-function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
-  const keys: Record<string, Parameters<typeof webT>[0]> = {
-    minimal: "modelChip.effort.minimal", low: "modelChip.effort.low", medium: "modelChip.effort.medium",
-    normal: "modelChip.effort.normal", high: "modelChip.effort.high", xhigh: "modelChip.effort.xhigh", "x-high": "modelChip.effort.xhigh",
-    "extra high": "modelChip.effort.xhigh", standard: "modelChip.effort.standard", fast: "modelChip.effort.fast",
-    ultrafast: "modelChip.effort.ultrafast",
-  };
-  const key = keys[label.toLowerCase()];
-  return key ? t(key) : label;
-}
-
-function ComposerEffortLayer({ persistence, selection: given, model, reasoning, disabled, focusSlider, onPick }: {
-  persistence?: PersistenceChoice | undefined; selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusSlider: (input: HTMLInputElement | null) => void; onPick: (s: Selection) => void;
+function ComposerEffortLayer({ persistence, selection: given, model, reasoning, disabled, focusControl, onPick }: {
+  persistence?: PersistenceChoice | undefined; selection: Selection; model: ServerProviderModel | undefined; reasoning: SelectDescriptor; disabled: boolean; focusControl: (button: HTMLButtonElement | null) => void; onPick: (s: Selection) => void;
 }) {
   const t = useWebT();
   const selection = persisted(given, model);
   const steps = selectableProviderOptionChoices(reasoning);
   const current = optionValue(selection, reasoning);
   const selected = resolveEffortStepIndex(reasoning, typeof current === "string" ? current : null);
-  const [draft, setDraft] = useState<number | null>(null);
-  const index = draft ?? selected;
+  const selectedStep = steps[selected];
   const tier = descriptorsOf(model).find((d): d is SelectDescriptor => d.type === "select" && d.id === "serviceTier");
   const fast = descriptorsOf(model).find((d) => d.type === "boolean" && d.id === "fastMode");
-  const thumb = 32;
-  return <div role="dialog" aria-label={t("modelChip.effort.reasoning")} data-effort-layer="" style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 14, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 12, padding: 12, width: "min(256px, calc(100vw - 16px))" }}>
-    <div aria-live="polite" style={{ fontFamily: FONT, fontSize: 16, color: INK, fontWeight: 600, textAlign: "center" }}>{translateTrait(steps[index]?.label ?? "", t)}</div>
-    <SliderPrimitive.Root value={index} min={0} max={steps.length - 1} step={1} thumbAlignment="edge"
-      onValueChange={(value) => { if (!disabled) setDraft(value as number); }}
-      onValueCommitted={(value) => { const next = value as number; setDraft(null); if (!disabled && next !== selected && steps[next]) onPick(withOption(selection, reasoning.id, steps[next].id)); }} style={{ width: "100%" }}>
-      <SliderPrimitive.Control style={{ alignItems: "center", cursor: "pointer", display: "flex", height: 32, position: "relative", touchAction: "none", userSelect: "none", width: "100%" }}>
-        <SliderPrimitive.Track style={{ backgroundColor: "var(--goat2-effort-track, #0D0D0D14)", borderRadius: 99, height: 32, overflow: "hidden", position: "relative", width: "100%" }}>
-          <span aria-hidden="true" style={{ backgroundColor: INK, borderRadius: 99, bottom: 0, left: 0, position: "absolute", top: 0, width: `calc(${thumb}px + (100% - ${thumb}px) * ${effortStepFraction(index, steps.length)})` }} />
-          {steps.map((step, i) => <span key={step.id} aria-hidden="true" style={{ backgroundColor: i < index ? "var(--goat2-effort-dot-active, #FFFFFFB3)" : "var(--goat2-effort-dot-idle, #5D5D5D80)", borderRadius: 99, height: 4, left: `calc(16px + (100% - 32px) * ${effortStepFraction(i, steps.length)})`, position: "absolute", top: "50%", transform: "translate(-50%, -50%)", width: 4 }} />)}
-          <SliderPrimitive.Thumb inputRef={focusSlider} aria-disabled={disabled || undefined} getAriaLabel={() => t("modelChip.effort.reasoning")} getAriaValueText={(_f, value) => translateTrait(steps[value]?.label ?? "", t)} style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-effort-thumb)", height: thumb, width: thumb }} />
-        </SliderPrimitive.Track>
-      </SliderPrimitive.Control>
-    </SliderPrimitive.Root>
+  return <div role="dialog" aria-label={t("modelChip.effort.reasoning")} data-effort-layer="" style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 10, padding: 12, width: "min(296px, calc(100vw - 16px))" }}>
+    <div style={{ alignItems: "baseline", display: "flex", gap: 8, justifyContent: "space-between" }}>
+      <span style={text(12, MUTED, 500)}>{t("modelChip.effort.reasoning")}</span>
+      <span aria-live="polite" style={{ fontFamily: FONT, fontSize: 13, color: INK, fontWeight: 600 }}>{translateTrait(selectedStep?.label ?? "", t)}</span>
+    </div>
+    <EffortSegmentedControl
+      steps={steps}
+      selectedIndex={selected}
+      ariaLabel={t("modelChip.effort.reasoning")}
+      disabled={disabled}
+      activeButtonRef={focusControl}
+      onSelect={(id) => { if (!disabled && id !== current) onPick(withOption(selection, reasoning.id, id)); }}
+    />
+    {selectedStep?.description ? <div data-effort-description="" style={{ ...text(12, MUTED), lineHeight: "1.4" }}>{selectedStep.description}</div> : null}
     {persistence && <PersistenceToggle choice={persistence} panel />}
-    {tier && selectableProviderOptionChoices(tier).length > 1 ? <div><div style={text(12, MUTED, 500)}>{t("modelChip.effort.serviceTier")}</div><div role="group" aria-label={t("modelChip.effort.serviceTier")} style={{ backgroundColor: "var(--goat2-surface-muted, #ECECEC66)", borderRadius: 8, display: "flex", gap: 2, padding: 2 }}>
-      {selectableProviderOptionChoices(tier).map((choice) => <button key={choice.id} type="button" disabled={disabled} aria-pressed={optionValue(selection, tier) === choice.id} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, INK, 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", padding: 5, borderRadius: 6, ...(optionValue(selection, tier) === choice.id ? { backgroundColor: "var(--goat2-popover, #FFFFFF)", boxShadow: "var(--goat2-shadow-effort-thumb)" } : {}) }}>{translateTrait(choice.label, t)}</button>)}
+    {tier && selectableProviderOptionChoices(tier).length > 1 ? <div><div style={{ ...text(12, MUTED, 500), marginBottom: 4 }}>{t("modelChip.effort.serviceTier")}</div><div role="group" aria-label={t("modelChip.effort.serviceTier")} style={{ backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))", borderRadius: 8, display: "flex", gap: 2, padding: 3 }}>
+      {selectableProviderOptionChoices(tier).map((choice) => {
+        const active = optionValue(selection, tier) === choice.id;
+        return <button key={choice.id} type="button" disabled={disabled} aria-pressed={active} onClick={() => onPick(withOption(selection, tier.id, choice.id))} style={{ all: "unset", ...text(12, active ? INK : MUTED, active ? 600 : 500), cursor: disabled ? "default" : "pointer", flex: 1, textAlign: "center", paddingBlock: 4, paddingInline: 6, borderRadius: 6, ...(active ? { backgroundColor: "var(--surface-row-active, var(--goat2-seg-active))", boxShadow: "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)" } : {}) }}>{translateTrait(choice.label, t)}</button>;
+      })}
     </div></div> : null}
-    {fast ? <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between" }}><span style={text(12, MUTED, 500)}>{t("modelChip.effort.fastMode")}</span><button type="button" role="switch" aria-label={t("modelChip.effort.fastMode")} aria-checked={optionValue(selection, fast) === true} disabled={disabled} onClick={() => onPick(withOption(selection, fast.id, optionValue(selection, fast) !== true))} style={{ background: optionValue(selection, fast) === true ? INK : "var(--goat2-input-border, #DFDFDF)", border: 0, borderRadius: 99, height: 16, width: 26 }}><span style={{ background: "white", borderRadius: 99, display: "block", height: 12, width: 12, transform: optionValue(selection, fast) === true ? "translateX(10px)" : "none" }} /></button></div> : null}
+    {fast ? <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between" }}><span style={text(12, MUTED, 500)}>{t("modelChip.effort.fastMode")}</span><TraitSwitch on={optionValue(selection, fast) === true} label={t("modelChip.effort.fastMode")} disabled={disabled} onChange={(on) => { if (!disabled) onPick(withOption(selection, fast.id, on)); }} /></div> : null}
     <ComposerExtraOptions selection={selection} model={model} disabled={disabled} onPick={onPick} />
   </div>;
 }
 
-const EFFORT = 27; // track width and thumb size (proposal image at 2x: 54px)
-/** v1 effortStopPosition turned vertical: the dots sit under each thumb stop (edge-aligned thumb), from the bottom. */
-const stopPosition = (index: number, count: number) => `calc(${EFFORT / 2}px + (100% - ${EFFORT}px) * ${effortStepFraction(index, count)})`;
-
-/**
- * The effort column (picker v2): v1 ComposerTraitsPicker's reasoning slider (TraitsPicker.tsx:834-877 @916b5ccc1b2: base-ui
- * Slider, edge-aligned thumb, ink fill up to the thumb, a dot per step) turned vertical, the step name on top and
- * "Effort" under it. It follows the selected model and is absent when the model has no reasoning steps.
- */
-function EffortColumn({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
+/** Compact horizontal effort segmented strip in the ModelPicker footer stack (replaces 56px vertical black slider). */
+function EffortRow({ selection, model, onPick }: { selection: Selection; model: ServerProviderModel | undefined; onPick: (s: Selection) => void }) {
   const t = useWebT();
   const reasoning = reasoningOf(model);
   if (!reasoning) return null;
@@ -566,25 +545,17 @@ function EffortColumn({ selection, model, onPick }: { selection: Selection; mode
   const v = optionValue(sel, reasoning);
   const index = resolveEffortStepIndex(reasoning, typeof v === "string" ? v : null);
   return (
-    <div data-effort-column="" style={{ alignItems: "center", borderLeft: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, minWidth: 56, paddingInline: 6, paddingTop: 8 }}>
-      <div aria-live="polite" style={{ fontFamily: FONT, fontSize: 13, fontWeight: 600, lineHeight: "16px", color: INK, whiteSpace: "nowrap" }}>{steps[index]?.label}</div>
-      <SliderPrimitive.Root orientation="vertical" value={index} min={0} max={steps.length - 1} step={1} thumbAlignment="edge"
-        onValueChange={(value) => { const option = steps[value as number]; if (option && value !== index) onPick(withOption(sel, reasoning.id, option.id)); }}
-        style={{ height: 166, marginTop: 6 }}>
-        <SliderPrimitive.Control style={{ cursor: "pointer", display: "flex", height: "100%", justifyContent: "center", position: "relative", touchAction: "none", userSelect: "none", width: EFFORT }}>
-          <SliderPrimitive.Track style={{ backgroundColor: "var(--goat2-effort-track, #0D0D0D14)", borderRadius: 99, height: "100%", overflow: "hidden", position: "relative", width: EFFORT }}>
-            <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-effort-fill, #0D0D0D)", borderRadius: 99, bottom: 0, left: 0, position: "absolute", right: 0,
-              height: `calc(${EFFORT}px + (100% - ${EFFORT}px) * ${effortStepFraction(index, steps.length)})` }} />
-            {steps.map((option, i) => (
-              <span key={option.id} aria-hidden="true" style={{ backgroundColor: i < index ? "var(--goat2-effort-dot-active, #FFFFFFB3)" : "var(--goat2-effort-dot-idle, #5D5D5D80)", borderRadius: 99, bottom: stopPosition(i, steps.length), height: 4,
-                left: "50%", position: "absolute", transform: "translate(-50%, 50%)", width: 4 }} />
-            ))}
-            <SliderPrimitive.Thumb getAriaLabel={() => t("providers.modelChip.effort")} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
-              style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-effort-thumb)", height: EFFORT, width: EFFORT }} />
-          </SliderPrimitive.Track>
-        </SliderPrimitive.Control>
-      </SliderPrimitive.Root>
-      <div style={{ ...text(12, FAINT), marginTop: 6 }}>{t("providers.modelChip.effort")}</div>
+    <div data-effort-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, minHeight: 40, justifyContent: "space-between", paddingBlock: 6, paddingInline: 10 }}>
+      <span style={{ ...text(12, MUTED, 500), flexShrink: 0 }}>{t("providers.modelChip.effort")}</span>
+      <div style={{ display: "flex", flex: "1 1 auto", justifyContent: "flex-end", minWidth: 0 }}>
+        <EffortSegmentedControl
+          compact
+          steps={steps}
+          selectedIndex={index}
+          ariaLabel={t("providers.modelChip.effort")}
+          onSelect={(id) => { if (id !== v) onPick(withOption(sel, reasoning.id, id)); }}
+        />
+      </div>
     </div>
   );
 }
@@ -600,18 +571,18 @@ function SpeedRow({ selection, model, onPick }: { selection: Selection; model: S
   const sel = persisted(selection, model);
   const index = speedIndex(sel, model, speed);
   return (
-    <div data-speed-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, height: 42, justifyContent: "space-between", paddingLeft: 12, paddingRight: 6 }}>
-      <span style={text(12, FAINT)}>{t("providers.modelChip.speed")}</span>
-      <div role="group" aria-label={t("providers.modelChip.speed")} style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", gap: 2, padding: 1 }}>
+    <div data-speed-row="" style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, minHeight: 40, justifyContent: "space-between", paddingBlock: 6, paddingInline: 10 }}>
+      <span style={text(12, MUTED, 500)}>{t("providers.modelChip.speed")}</span>
+      <div role="group" aria-label={t("providers.modelChip.speed")} style={{ backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))", borderRadius: 8, display: "flex", gap: 2, padding: 3 }}>
         {speed.choices.map((c, i) => {
           const on = i === index;
           return (
             <HintTooltip key={c.key} label={c.description} describe>
               <button type="button" aria-pressed={on} onClick={() => { if (!on) onPick(withOption(sel, speed.id, c.value)); }}
-                style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", gap: 3, height: 20, paddingInline: 8,
-                  ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
+                style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", gap: 3, height: 22, paddingInline: 8,
+                  ...(on ? { backgroundColor: "var(--surface-row-active, var(--goat2-seg-active))", boxShadow: "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)" } : {}) }}>
                 {i > 0 ? <Bolt ultra={c.key === "ultrafast"} size={12} color={on ? INK : MUTED} /> : null}
-                <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{c.label}</span>
+                <span style={{ ...text(12, on ? INK : MUTED, on ? 600 : 500), whiteSpace: "nowrap" }}>{c.label}</span>
               </button>
             </HintTooltip>
           );
@@ -639,17 +610,17 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
   return (
     <>
       {ordered.map((d) => (
-        <div key={d.id} data-option-row={d.id} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 12, minHeight: 42, justifyContent: "space-between", paddingBlock: 6, paddingLeft: 12, paddingRight: 6 }}>
-          <span style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>{d.label}</span>
+        <div key={d.id} data-option-row={d.id} style={{ alignItems: "center", borderTop: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, minHeight: 40, justifyContent: "space-between", paddingBlock: 6, paddingInline: 10 }}>
+          <span style={{ ...text(12, MUTED, 500), whiteSpace: "nowrap" }}>{d.label}</span>
           {d.type === "select" ? (
-            <div role="group" aria-label={d.label} style={{ backgroundColor: "var(--goat2-seg-track, #F3F3F3)", borderRadius: 6, display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "flex-end", padding: 1 }}>
+            <div role="group" aria-label={d.label} style={{ backgroundColor: "var(--surface-bevel-outer, var(--goat2-seg-track))", borderRadius: 8, display: "flex", flexWrap: "wrap", gap: 2, justifyContent: "flex-end", padding: 3 }}>
               {selectableProviderOptionChoices(d).map((o) => {
                 const on = o.id === optionValue(sel, d);
                 return (
                   <HintTooltip key={o.id} label={o.description} describe>
                     <button type="button" aria-pressed={on} onClick={() => { if (!on) onPick(withOption(sel, d.id, o.id)); }}
-                      style={{ all: "unset", alignItems: "center", borderRadius: 5, cursor: "pointer", display: "flex", height: 20, paddingInline: 8, ...(on ? { backgroundColor: "var(--goat2-seg-active, #FFFFFF)", boxShadow: "var(--goat2-shadow-pill, #0000001F 0px 1px 2px)" } : {}) }}>
-                      <span style={{ ...text(12, on ? INK : MUTED, on ? 500 : undefined), whiteSpace: "nowrap" }}>{o.label}</span>
+                      style={{ all: "unset", alignItems: "center", borderRadius: 6, cursor: "pointer", display: "flex", height: 22, paddingInline: 8, ...(on ? { backgroundColor: "var(--surface-row-active, var(--goat2-seg-active))", boxShadow: "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)" } : {}) }}>
+                      <span style={{ ...text(12, on ? INK : MUTED, on ? 600 : 500), whiteSpace: "nowrap" }}>{o.label}</span>
                     </button>
                   </HintTooltip>
                 );
@@ -668,11 +639,11 @@ function OptionRows({ selection, model, onPick }: { selection: Selection; model:
  * v1 ui/switch.tsx size "sm" at the desktop breakpoint (--thumb-size 14px): 26 x 16 track with 2px padding, a 12px
  * thumb that moves 10px when on, ink (--primary) on, #DFDFDF (--input) off.
  */
-function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+function TraitSwitch({ on, label, disabled = false, onChange }: { on: boolean; label: string; disabled?: boolean; onChange: (on: boolean) => void }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "var(--goat2-toggle-off, #DFDFDF)", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
-        display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
+    <button type="button" role="switch" aria-checked={on} aria-label={label} aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onChange(!on); }}
+      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "var(--goat2-toggle-off, #DFDFDF)", borderRadius: 99, boxSizing: "border-box", cursor: disabled ? "default" : "pointer",
+        display: "inline-flex", flexShrink: 0, height: 16, opacity: disabled ? 0.55 : 1, padding: 2, transition: "background-color 200ms", width: 26 }}>
       <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-switch-thumb)", display: "block", height: 12,
         transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
     </button>
@@ -784,7 +755,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     if (isImeComposingEvent(e)) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    if ((e.target as HTMLElement | null)?.closest("[data-effort-column]")) return;
+    if ((e.target as HTMLElement | null)?.closest('[data-effort-row], [data-effort-column], [data-speed-row], [data-option-row], [role="radiogroup"]')) return;
     const buttons = [...(scroller.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
     if (buttons.length === 0) return;
     e.preventDefault();
@@ -804,93 +775,91 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
     onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
   };
-  const headerStyle = { ...text(11, FAINT, 500), letterSpacing: "0.04em", lineHeight: "15px", textTransform: "uppercase" } as const;
+  const headerStyle = { ...text(12, FAINT, 500), letterSpacing: "0.02em", lineHeight: "16px" } as const;
   return (
     <div role="dialog" aria-label={t("providers.modelChip.choose")} data-model-panel="" onKeyDown={onKeyDown} style={{ backgroundColor: "var(--goat2-popover, #FFFFFF)", borderRadius: 12, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px, var(--goat2-shadow-popover, #0000001A 0px 12px 32px)", display: "flex", height: 360, overflow: "clip", width }}>
-      <div role="group" aria-label={t("providers.sidebar.title")} style={{ alignItems: "center", borderRight: `1px solid ${LINE}`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 6, width: 40 }}>
-        <RailButton label={t("providers.modelChip.favorites")} active={!q && active === "favorites"} onClick={() => selectTab("favorites")}><Star filled size={12} /></RailButton>
-        <div style={{ backgroundColor: "var(--goat2-border, #ECECEC)", flexShrink: 0, height: 1, marginBlock: 0.5, width: 16 }} />
+      <div role="group" aria-label={t("providers.sidebar.title")} data-model-rail="" style={{ alignItems: "center", backgroundColor: "var(--surface-bevel-outer, var(--goat2-surface-muted))", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 4, overflowY: "auto", paddingBlock: 8, width: 44 }}>
+        <RailButton label={t("providers.modelChip.favorites")} active={!q && active === "favorites"} onClick={() => selectTab("favorites")}><Star filled size={13} /></RailButton>
+        <div style={{ backgroundColor: LINE, flexShrink: 0, height: 1, marginBlock: 2, width: 18 }} />
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} railId={p.instanceId} label={needsYou(p) ? t("providers.modelChip.needsYouLabel", { name: title(p) }) : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p, locked)}
             active={!q && active === p.instanceId} onClick={() => selectTab(p.instanceId)}
             need={needsYou(p)} lockedOut={!matchesProviderLock(p, locked)}
             description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p, locked) : undefined}>
-            <Logo icon={iconOf(p)} size={14} />
+            <Logo icon={iconOf(p)} size={15} />
           </RailButton>
         ))}
         <div style={{ flex: "1 1 0%" }} />
         {!remote && <RailButton label={t("providers.addProvider")} active={false} onClick={() => { onClose(); openProviders({ view: "add" }); }}>
-          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
+          <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke={MUTED} strokeWidth="2" strokeLinecap="round" /></svg>
         </RailButton>}
       </div>
       {/* On very short screens keep the list usable even when the options need their own scroll. */}
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflowY: "auto" }}>
-        <div style={{ display: "flex", flex: "1 1 0%", minHeight: "8rem" }}>
-          <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, padding: 7, paddingBottom: 0 }}>
-            <label style={{ alignItems: "center", backgroundColor: "var(--goat2-input-bg, #F3F3F3)", borderRadius: 6, display: "flex", flexShrink: 0, gap: 7, height: 27, paddingInline: 8 }}>
-              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2.2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2.2" strokeLinecap="round" /></svg>
-              <input aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
-                onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
-            </label>
-            <div ref={scroller} data-model-list=""
-              style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto", paddingBottom: 6, position: "relative" }}>
-              {sections.map((s) => (
-                <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
-                  <div style={{ paddingBottom: 1, paddingInline: 9, paddingTop: 9 }}>
-                    <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
-                      <div style={headerStyle}>{s.title}</div>
-                      {s.entry ? <ProviderLoginBadge entry={s.entry} /> : null}
+        <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: "6rem", minWidth: 0, padding: 8, paddingBottom: 0 }}>
+          <label style={{ alignItems: "center", backgroundColor: "var(--surface-bevel-outer, var(--goat2-input-bg))", borderRadius: 8, display: "flex", flexShrink: 0, gap: 7, height: 30, paddingInline: 9 }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.9" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="1.9" strokeLinecap="round" /></svg>
+            <input aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
+              onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} style={{ all: "unset", flex: 1, minWidth: 0, ...text(13) }} />
+          </label>
+          <div ref={scroller} data-model-list=""
+            style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "auto", paddingBottom: 6, position: "relative" }}>
+            {sections.map((s) => (
+              <div key={s.key} role="group" aria-label={s.title} data-model-section={s.key}>
+                <div style={{ paddingBottom: 3, paddingInline: 8, paddingTop: 9 }}>
+                  <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
+                    <div style={headerStyle}>{s.title}</div>
+                    {s.entry ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  </div>
+                  {s.handoffHint ? (
+                    <div data-handoff-hint="" style={{ ...text(12, FAINT), marginTop: 2 }}>
+                      {handoffHintText}
                     </div>
-                    {s.handoffHint ? (
-                      <div data-handoff-hint="" style={{ ...text(11, FAINT), marginTop: 1 }}>
-                        {handoffHintText}
-                      </div>
-                    ) : null}
-                  </div>
-                  {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>{t("providers.modelChip.remoteSetup")}</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
-                  <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.title })} style={{ display: "flex", flexDirection: "column" }}>
-                    {s.rows.map(({ entry, model }) => {
-                      const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
-                      const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
-                      const lockedOut = !matchesProviderLock(entry, locked);
-                      const blocked = lockedOut || needsYou(entry) !== null;
-                      const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
-                      return (
-                        <div key={`${entry.instanceId}/${model.slug}`} role="listitem"
-                          style={{ alignItems: "center", borderRadius: 6, display: "flex", flexShrink: 0, gap: 6, height: 27, paddingInline: 8, ...(selected ? { backgroundColor: "var(--goat2-popover-selected, #F3F3F3)" } : {}), opacity: blocked ? 0.5 : 1 }}>
-                          <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined} describe>
-                            <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
-                              style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK) }}>
-                              {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={12} /> : null}
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                {model.name}{s.key === "favorites" ? <span style={{ color: FAINT }}> · {title(entry)}</span> : null}
-                              </span>
-                            </button>
-                          </HintTooltip>
-                          <ModelCapabilityPills model={model} />
-                          <button type="button" aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
-                            onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
-                            style={{ all: "unset", alignItems: "center", cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", width: 18 }}>
-                            <Star filled={fav} size={11} />
-                          </button>
-                          <span style={{ alignItems: "center", display: "flex", flexShrink: 0, justifyContent: "center", width: 12 }}>{selected ? <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
-                        </div>
-                      );
-                    })}
-                    {s.rows.length === 0 && !s.need ? (
-                      <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>
-                        {s.key === "favorites" ? t("providers.modelChip.starHint") : t("providers.modelChip.noModelsYet")}
-                      </div>
-                    ) : null}
-                  </div>
+                  ) : null}
                 </div>
-              ))}
-              {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onClose={onClose} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
-            </div>
+                {s.need && s.entry ? remote ? <div style={{ ...text(12, MUTED), padding: 8 }}>{t("providers.modelChip.remoteSetup")}</div> : <NeedsYouPanel entry={s.entry} need={s.need} onDone={onClose} /> : null}
+                <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                  {s.rows.map(({ entry, model }) => {
+                    const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
+                    const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
+                    const lockedOut = !matchesProviderLock(entry, locked);
+                    const blocked = lockedOut || needsYou(entry) !== null;
+                    const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
+                    return (
+                      <div key={`${entry.instanceId}/${model.slug}`} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
+                        style={{ alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 8, ...(selected ? { backgroundColor: "var(--surface-row-selected, var(--goat2-popover-selected))" } : {}), opacity: blocked ? 0.5 : 1 }}>
+                        <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? t("providers.modelChip.needsYouFirst", { name: title(entry) }) : rowHandoffHint ? handoffHintText : undefined} describe>
+                          <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
+                            style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
+                            {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
+                            </span>
+                          </button>
+                        </HintTooltip>
+                        <ModelCapabilityPills model={model} />
+                        <button type="button" data-model-fav={fav ? "true" : "false"} aria-label={fav ? t("providers.modelChip.favRemove", { model: model.name }) : t("providers.modelChip.favAdd", { model: model.name })} aria-pressed={fav}
+                          onClick={() => toggleFavorite(favoriteKey(entry.instanceId, model.slug))}
+                          style={{ alignItems: "center", background: "transparent", border: 0, cursor: "pointer", display: "flex", flexShrink: 0, height: 22, justifyContent: "center", padding: 0, width: 18 }}>
+                          <Star filled={fav} size={12} />
+                        </button>
+                        <span style={{ alignItems: "center", display: "flex", flexShrink: 0, justifyContent: "center", width: 14 }}>{selected ? <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" fill="none" stroke={INK} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg> : null}</span>
+                      </div>
+                    );
+                  })}
+                  {s.rows.length === 0 && !s.need ? (
+                    <div style={{ ...text(12, FAINT), padding: "4px 9px" }}>
+                      {s.key === "favorites" ? t("providers.modelChip.starHint") : t("providers.modelChip.noModelsYet")}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+            {noProviders ? (loaded ? <NoProvidersPanel remote={remote} onClose={onClose} /> : <div data-providers-loading="" style={{ ...text(12, FAINT), padding: "8px 9px" }}>{t("providers.modelChip.loading")}</div>) : sections.length === 0 ? <div style={{ ...text(12, FAINT), padding: "8px 9px" }}>{q ? t("providers.modelChip.noMatch") : t("providers.modelChip.starHint")}</div> : null}
           </div>
-          <EffortColumn selection={selection} model={current} onPick={onPick} />
         </div>
+        <EffortRow selection={selection} model={current} onPick={onPick} />
         <SpeedRow selection={selection} model={current} onPick={onPick} />
         {persistence && <PersistenceToggle choice={persistence} panel />}
         <OptionRows selection={selection} model={current} onPick={onPick} />
@@ -971,17 +940,17 @@ function Star({ filled, size = 14 }: { filled: boolean; size?: number }) {
  */
 function RailButton({ children, label, active, need = null, lockedOut = false, description, railId, onClick }: { children: ReactNode; label: string; active: boolean; need?: NeedsYou | null; lockedOut?: boolean; description?: string | undefined; railId?: string; onClick: () => void }) {
   const needs = need !== null;
-  const bg = active ? "var(--goat2-popover-selected, #EDEDED)" : "var(--goat2-popover, #FFFFFF)";
+  const activeBg = "var(--surface-row-active, var(--goat2-popover-selected))";
+  const railBg = "var(--surface-bevel-outer, var(--goat2-surface-muted))";
+  const ring = active ? activeBg : railBg;
   const off = lockedOut && !needs;
   return (
     <HintTooltip label={description ? `${label}. ${description}` : label}>
-      <button type="button" aria-pressed={active} aria-label={label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
+      <button type="button" data-rail-btn="" aria-pressed={active} aria-label={label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined} data-rail-provider={railId}
         onClick={off ? undefined : onClick}
-        style={{ all: "unset", alignItems: "center", borderRadius: 7, display: "flex", flexShrink: 0, height: 27, justifyContent: "center", width: 27, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
-        <span style={{ display: "flex", height: 14, position: "relative", width: 14 }}>
-          <span style={{ display: "flex", ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
-          {need ? <StatusDot ring={bg} need={need} /> : null}
-        </span>
+        style={{ alignItems: "center", appearance: "none", border: 0, borderRadius: 8, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", margin: 0, padding: 0, position: "relative", width: 28, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: activeBg, boxShadow: "0 0 0 1px var(--border-bevel-inner, var(--goat2-border)) inset, 0 1px 2px var(--bevel-contact-shadow)" } : {}) }}>
+        <span style={{ alignItems: "center", display: "flex", height: 15, justifyContent: "center", width: 15, ...(needs ? { opacity: 0.55 } : {}) }}>{children}</span>
+        {need ? <StatusDot ring={ring} need={need} corner="tile" /> : null}
       </button>
     </HintTooltip>
   );

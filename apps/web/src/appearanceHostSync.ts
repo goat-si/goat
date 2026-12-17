@@ -13,13 +13,16 @@ import type {
   MachineColorRecord,
 } from "@goat2/contracts-rs";
 import type { AppearanceSettingsPatch, HostClient } from "./host/client.ts";
+import type {
+  ThemeAppearance,
+  ThemeColors,
+  ThemeDefinition,
+} from "@goat2/client/theme-palettes";
 import {
   BUILT_IN_THEMES,
-  type ThemeAppearance,
-  type ThemeColors,
-  type ThemeDefinition,
-} from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./lib/themePaletteColors.ts";
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "./lib/themePaletteColors.ts";
 import {
   applyMachineColorToDom,
   importedThemeToRecord,

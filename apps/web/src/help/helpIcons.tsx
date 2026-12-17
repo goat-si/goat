@@ -54,8 +54,8 @@ export function BotIcon(props: HelpIconProps) {
 export function BrainIcon(props: HelpIconProps) {
   return (
     <Svg {...props}>
-      <path d="M9.5 4.5a3 3 0 0 0-3 3v.5a3 3 0 0 0-2 2.8A3 3 0 0 0 6 13.5a3 3 0 0 0 3 3.5h.5V4.5z" />
-      <path d="M14.5 4.5a3 3 0 0 1 3 3v.5a3 3 0 0 1 2 2.8A3 3 0 0 1 18 13.5a3 3 0 0 1-3 3.5h-.5V4.5z" />
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.25" fill="currentColor" stroke="none" />
     </Svg>
   );
 }

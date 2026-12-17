@@ -20,7 +20,7 @@ import IconTool from "@tabler/icons-react-native/IconTool";
 import IconVolume from "@tabler/icons-react-native/IconVolume";
 import IconVolumeOff from "@tabler/icons-react-native/IconVolumeOff";
 import IconWorld from "@tabler/icons-react-native/IconWorld";
-import { useEffect } from "react";
+import { useEffect, useId } from "react";
 import { View } from "react-native";
 import Animated, {
   cancelAnimation,
@@ -28,12 +28,17 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
+  withSpring,
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Circle, Defs, LinearGradient, Path, RadialGradient, Stop } from "react-native-svg";
 import { useSafeGT } from "../../i18n/safeGT";
-import type { MobileThemeVariable } from "../../lib/mobileTheme";
+import {
+  isDarkThemeColor,
+  VELVET_SPHERE_MATERIAL,
+  type MobileThemeVariable,
+} from "../../lib/mobileTheme";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import type { LiveCall } from "../../state/liveCall";
 
@@ -141,12 +146,67 @@ export function useLiveStatus(state: LiveVisualState, needsYou: boolean) {
   }
 }
 
-const RING = new Set<LiveVisualState>(["connecting", "reconnecting", "thinking", "working"]);
-const FOLLOWS = new Set<LiveVisualState>(["user", "speaking"]);
+const ORBITAL_SWEEP_STATES = new Set<LiveVisualState>([
+  "connecting",
+  "reconnecting",
+  "thinking",
+  "working",
+]);
+const DIMMED_STATES = new Set<LiveVisualState>(["muted", "reconnecting"]);
+const RECESSED_STATES = new Set<LiveVisualState>([
+  "connecting",
+  "reconnecting",
+  "thinking",
+  "working",
+]);
+const ACOUSTIC_BAR_MULTIPLIERS = [0.58, 1, 0.82, 0.52] as const;
+
+function AcousticBar(props: {
+  readonly index: number;
+  readonly multiplier: number;
+  readonly size: number;
+  readonly color: string;
+  readonly level: SharedValue<number>;
+  readonly speakPhase: SharedValue<number>;
+  readonly animate: boolean;
+}) {
+  const { index, multiplier, size, color, level, speakPhase, animate } = props;
+  const barWidth = Math.max(2, Math.round(size * 0.055));
+  const maxHeight = Math.max(8, Math.round(size * 0.34));
+  const minHeight = Math.max(3, Math.round(size * 0.1));
+  const barStyle = useAnimatedStyle(() => {
+    const micEnergy = animate ? Math.min(1, Math.max(0, level.get())) : 0.35;
+    // Assistant playback may occur while local mic RMS is silent; combine an organic harmonic
+    // wave driven by `speakPhase` with any live meter energy so bars animate smoothly on speech.
+    const phase = animate ? speakPhase.get() : 0;
+    const wave = animate
+      ? 0.36 + 0.54 * (0.5 + 0.5 * Math.sin((phase * 2 + index * 0.35) * Math.PI))
+      : 0.45;
+    const energy = Math.max(micEnergy, wave);
+    const scaleY = Math.max(minHeight / maxHeight, Math.min(1, energy * multiplier));
+    return {
+      transform: [{ scaleY }],
+    };
+  });
+  return (
+    <Animated.View
+      style={[
+        {
+          width: barWidth,
+          height: maxHeight,
+          borderRadius: barWidth / 2,
+          backgroundColor: color,
+        },
+        barStyle,
+      ]}
+    />
+  );
+}
 
 /**
- * One ink disc. It moves only to report something: scale follows audio while someone speaks, a
- * thin ring turns while the call waits on the network or on work. In silence it is still.
+ * Sculpted Velvet Acoustic Sphere matching GOAT Bot's obsidian (Light) / porcelain (Dark) material
+ * across all 11 mobile Live states (docs/MOTION.md §3). Every repeat loop is strictly state-gated
+ * and cancelled on exit, reduced motion, backgrounding, or unmount.
  */
 export function LivePresenceOrb(props: {
   readonly size: number;
@@ -156,59 +216,198 @@ export function LivePresenceOrb(props: {
   readonly animate: boolean;
 }) {
   const { size, state, level, animate } = props;
+  const idPrefix = useId().replaceAll(":", "");
   const theme = useUniwindTheme();
+  const isDark = isDarkThemeColor(theme["--color-screen"] ?? "");
+  const material = isDark ? VELVET_SPHERE_MATERIAL.dark : VELVET_SPHERE_MATERIAL.light;
+
   const turn = useSharedValue(0);
-  const ring = animate && RING.has(state);
-  const follows = animate && FOLLOWS.has(state);
-  // The repeat runs on the UI thread; stop it as soon as the state no longer needs it.
+  const breath = useSharedValue(0);
+  const speakPhase = useSharedValue(0);
+  const interruptScale = useSharedValue(1);
+
+  const orbitalSweep = animate && ORBITAL_SWEEP_STATES.has(state);
+  const orbitalDurationMs = state === "reconnecting" ? 2200 : 1400;
+  const breathing = animate && state === "listening";
+  const userSpeaking = state === "user";
+  const assistantSpeaking = state === "speaking";
+  const speakingPulse = animate && assistantSpeaking;
+  const recessed = RECESSED_STATES.has(state);
+
+  // Transient orbital light sweep: strictly state-gated and cancelled on exit or animate=false.
   useEffect(() => {
-    if (!ring) {
+    if (!orbitalSweep) {
       turn.set(0);
       return;
     }
-    turn.set(withRepeat(withTiming(1, { duration: 1200, easing: Easing.linear }), -1, false));
+    turn.set(
+      withRepeat(withTiming(1, { duration: orbitalDurationMs, easing: Easing.linear }), -1, false),
+    );
     return () => cancelAnimation(turn);
-  }, [ring, turn]);
-  const disc = useAnimatedStyle(() => ({
-    transform: [{ scale: follows ? 0.92 + 0.16 * level.get() : 1 }],
+  }, [orbitalSweep, orbitalDurationMs, turn]);
+
+  // Calm listening breathing core (scale 1 -> 1.035 over 3.4s); stops immediately on exit or reduced motion.
+  useEffect(() => {
+    if (!breathing) {
+      breath.set(0);
+      return;
+    }
+    breath.set(withRepeat(withTiming(1, { duration: 1700, easing: Easing.linear }), -1, true));
+    return () => cancelAnimation(breath);
+  }, [breathing, breath]);
+
+  // Harmonic speaking phase for assistant playback (local mic RMS is typically silent during playback).
+  useEffect(() => {
+    if (!speakingPulse) {
+      speakPhase.set(0);
+      return;
+    }
+    speakPhase.set(withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear }), -1, false));
+    return () => cancelAnimation(speakPhase);
+  }, [speakingPulse, speakPhase]);
+
+  // Brief tactile contraction (scale 0.86) on interruption, settling smoothly via damped spring.
+  useEffect(() => {
+    if (state !== "interrupted" || !animate) {
+      interruptScale.set(1);
+      return;
+    }
+    interruptScale.set(0.86);
+    interruptScale.set(withSpring(1, { damping: 16, stiffness: 220 }));
+    return () => cancelAnimation(interruptScale);
+  }, [state, animate, interruptScale]);
+
+  const coreStyle = useAnimatedStyle(() => {
+    const energy = animate ? Math.min(1, Math.max(0, level.get())) : 0;
+    let scale = 1;
+    if (recessed) {
+      scale = 0.9;
+    } else if (state === "interrupted") {
+      scale = interruptScale.get();
+    } else if (userSpeaking) {
+      scale = 1 + 0.03 * energy;
+    } else if (assistantSpeaking) {
+      const voicePulse = animate
+        ? Math.max(energy, 0.35 + 0.35 * Math.sin(speakPhase.get() * Math.PI * 2))
+        : 0;
+      scale = 0.98 + 0.055 * voicePulse;
+    } else if (breathing) {
+      scale = 1 + 0.035 * breath.get();
+    }
+    return { transform: [{ scale }] };
+  });
+
+  const rippleStyle = useAnimatedStyle(() => {
+    const energy = animate && userSpeaking ? Math.min(1, Math.max(0, level.get())) : 0;
+    return {
+      opacity: userSpeaking ? 0.1 + 0.32 * energy : 0,
+      transform: [{ scale: 0.96 + 0.22 * energy }],
+    };
+  });
+
+  const spinStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: turn.get() * 360 + "deg" }],
   }));
-  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: turn.get() * 360 + "deg" }] }));
-  const ink = theme["--color-primary"];
-  const light = theme["--color-primary-foreground"];
+
   const glyph: LiveGlyphName | null =
     state === "muted" ? "micOff" : state === "error" ? "alert" : null;
+  const domeGradientId = `${idPrefix}-orb-dome`;
+  const sheenGradientId = `${idPrefix}-orb-sheen`;
+  const sweepGradientId = `${idPrefix}-orb-sweep`;
+  const showAcousticBars = assistantSpeaking && size >= 28;
+  const coreOpacity = state === "muted" ? 0.56 : state === "reconnecting" ? 0.64 : 1;
+
   return (
     <View
+      testID={`live-presence-orb-${state}`}
       pointerEvents="none"
-      style={{ width: size, height: size, opacity: state === "muted" ? 0.5 : 1 }}
+      style={{ width: size, height: size, opacity: DIMMED_STATES.has(state) ? coreOpacity : 1 }}
       className="items-center justify-center"
     >
-      <Animated.View style={disc}>
-        <Svg width={size} height={size} viewBox="0 0 100 100">
-          <Circle cx="50" cy="50" r="42" fill={ink} />
-          <Path
-            d="M14 49C15 26 40 9 61 17C79 24 84 42 72 49C52 62 31 32 14 49Z"
-            fill={light}
-            opacity={0.2}
-          />
-          <Path d="M15 54C34 29 57 72 85 48C78 78 36 103 15 54Z" fill={light} opacity={0.12} />
-        </Svg>
-      </Animated.View>
-      {ring ? (
-        <Animated.View style={[{ position: "absolute", width: size, height: size }, spin]}>
+      {userSpeaking ? (
+        <Animated.View
+          testID="live-presence-orb-ripple"
+          style={[{ position: "absolute", width: size, height: size }, rippleStyle]}
+        >
           <Svg width={size} height={size} viewBox="0 0 100 100">
             <Circle
               cx="50"
               cy="50"
-              r="48"
+              r="47"
               fill="none"
-              stroke={ink}
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeDasharray="70 232"
+              stroke={material.ripple}
+              strokeWidth={1.75}
+              opacity={0.42}
+            />
+            <Circle
+              cx="50"
+              cy="50"
+              r="42"
+              fill={material.ripple}
+              opacity={0.14}
             />
           </Svg>
         </Animated.View>
+      ) : null}
+      <Animated.View style={coreStyle}>
+        <Svg width={size} height={size} viewBox="0 0 100 100">
+          <Defs>
+            <RadialGradient id={domeGradientId} cx="34%" cy="26%" r="76%" fx="34%" fy="26%">
+              <Stop offset="0%" stopColor={material.velvetHi} />
+              <Stop offset="50%" stopColor={material.velvetMid} />
+              <Stop offset="100%" stopColor={material.velvetCore} />
+            </RadialGradient>
+            <RadialGradient id={sheenGradientId} cx="64%" cy="84%" r="54%">
+              <Stop offset="0%" stopColor={material.sheen} stopOpacity={material.sheenOpacity} />
+              <Stop offset="100%" stopColor={material.sheen} stopOpacity={0} />
+            </RadialGradient>
+          </Defs>
+          <Circle cx="50" cy="50" r="42" fill={`url(#${domeGradientId})`} />
+          <Circle cx="50" cy="50" r="42" fill={`url(#${sheenGradientId})`} />
+        </Svg>
+      </Animated.View>
+      {orbitalSweep ? (
+        <Animated.View
+          testID="live-presence-orb-sweep"
+          style={[{ position: "absolute", width: size, height: size }, spinStyle]}
+        >
+          <Svg width={size} height={size} viewBox="0 0 100 100">
+            <Defs>
+              <LinearGradient id={sweepGradientId} x1="0%" y1="0%" x2="100%" y2="0%">
+                <Stop offset="0%" stopColor={material.rimSweep} stopOpacity={0} />
+                <Stop offset="65%" stopColor={material.rimSweep} stopOpacity={0.65} />
+                <Stop offset="100%" stopColor={material.rimSweep} stopOpacity={0.95} />
+              </LinearGradient>
+            </Defs>
+            <Path
+              d="M 50 13.5 A 36.5 36.5 0 0 1 86.5 50"
+              fill="none"
+              stroke={`url(#${sweepGradientId})`}
+              strokeWidth={2.2}
+              strokeLinecap="round"
+            />
+          </Svg>
+        </Animated.View>
+      ) : null}
+      {showAcousticBars ? (
+        <View
+          testID="live-presence-orb-bars"
+          className="absolute flex-row items-center justify-center"
+          style={{ gap: Math.max(2, Math.round(size * 0.045)) }}
+        >
+          {ACOUSTIC_BAR_MULTIPLIERS.map((multiplier, index) => (
+            <AcousticBar
+              key={index}
+              index={index}
+              multiplier={multiplier}
+              size={size}
+              color={material.eye}
+              level={level}
+              speakPhase={speakPhase}
+              animate={animate}
+            />
+          ))}
+        </View>
       ) : null}
       {glyph && size >= 28 ? (
         <View className="absolute">

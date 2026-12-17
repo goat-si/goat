@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { BotProfile, ChannelPlatform, MachineRef } from "@goat2/contracts-rs";
 import { Face } from "../bot-home/Face.tsx";
 import { displayBotPurpose } from "../bot-home/copy.ts";
+import { BotWorkMachineCard } from "./bot/BotWorkMachineCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { useWelcomeBotModel } from "../bot-home/useWelcomeBotModel.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -85,7 +86,7 @@ export interface BotsChannelsSettingsMainProps {
   readonly botId: string | null;
   readonly channel: ChannelPlatform | string | null;
   readonly availableBots: ReadonlyArray<SlackBotOption>;
-  readonly onSelectBot: (botId: string | null) => void;
+  readonly onSelectBot: (botId: string | null, machineId?: string) => void;
   readonly onOpenChannel: (channel: ChannelPlatform | null) => void;
   readonly onOpenSettings: (path: string) => void;
   readonly onBotDeleted: (botId: string) => void;
@@ -126,6 +127,7 @@ function BotsChannelsInner({
 }: BotsChannelsSettingsMainProps) {
   const tr = useWebT();
   const remote = useRemoteBots();
+  const scope = useSettingsMachineScope();
   const localBots = useHostSelector((s) => s.state.bots, Object.is);
   const localCaughtUp = useHostSelector((s) => s.state.cardsCaughtUp, Object.is);
   const bots = remote ? remote.bots : localBots;
@@ -206,6 +208,7 @@ function BotsChannelsInner({
               setSent={updateDraft(bot.botId, "identitySent")}
             />
             <BotModelSection bot={bot} editable={editable} online={online} remoteMachine={remote?.machine ?? null} />
+            <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} machineName={remoteLabel} />
             <BotRuntimeModeCard bot={bot} editable={editable} />
             <InstructionsCard
               bot={bot}
@@ -349,10 +352,11 @@ function BotsChannelsInner({
 
       {creating ? (
         <NewBotDialog
+          {...(remote || scope?.selectedMachineId ? { scopedMachine: remote?.machine ?? null } : {})}
           onClose={() => setCreating(false)}
-          onCreated={(id) => {
+          onCreated={(id, machine) => {
             setCreating(false);
-            onSelectBot(id);
+            onSelectBot(id, machine?.nodeId);
           }}
         />
       ) : null}

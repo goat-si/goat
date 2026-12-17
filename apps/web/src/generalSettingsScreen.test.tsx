@@ -73,6 +73,7 @@ describe("GeneralSettingsScreen component integration", () => {
     const headings = [...container.querySelectorAll("h2")].map((el) => el.textContent?.trim());
     expect(headings).toEqual([
       "General",
+      "New work",
       "Composer",
       "Snooze",
       "Usage limits",
@@ -107,6 +108,7 @@ describe("GeneralSettingsScreen component integration", () => {
     const headings = [...container.querySelectorAll("h2")].map((el) => el.textContent?.trim());
     expect(headings).toEqual([
       "일반",
+      "새 작업",
       "입력창",
       "다시 알림",
       "사용량 한도",

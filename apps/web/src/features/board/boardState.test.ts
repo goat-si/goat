@@ -36,7 +36,7 @@ describe("BoardStore", () => {
   it("subscribes before the initial read, members and plan", async () => {
     const f = fake(); const store = new BoardStore(f.source, boardId, { releaseGraceMs: 0 }); const stop = store.subscribe(() => {});
     expect(f.watches).toEqual([undefined]); expect(f.calls).toEqual([]); await flush();
-    expect(f.calls).toEqual([{ action: "read", input: { boardId, limit: 50 } }, { action: "members", input: { boardId, includeInactive: false } }, { action: "plan_read", input: { boardId } }]);
+    expect(f.calls).toEqual([{ action: "read", input: { boardId, limit: 50 } }, { action: "members", input: { boardId, includeInactive: true } }, { action: "plan_read", input: { boardId } }]);
     expect(store.getSnapshot().view.status).toBe("ready"); stop();
   });
   it("loads after a missing board receives a summary", async () => {

@@ -1,6 +1,5 @@
 import {
   buildTraitsTriggerDisplay,
-  effortStepFraction,
   findReasoningDescriptor,
   resolveEffortStepIndex,
   getDescriptorStringValue,
@@ -26,8 +25,8 @@ import {
   normalizeModelSlug,
 } from "@goat2/shared/model";
 import { memo, useRef } from "react";
-import { Slider as SliderPrimitive } from "@base-ui/react/slider";
-import { BrainIcon, ChevronRightIcon, GaugeIcon } from "~/components/solar";
+import { ChevronRightIcon, GaugeIcon } from "~/components/solar";
+import { isImeComposingEvent } from "../../ui-state/ime";
 import {
   Menu,
   MenuGroup,
@@ -677,8 +676,7 @@ export const TraitsPicker = memo(function TraitsPicker({
                 size === "xs" ? "gap-1" : "gap-1.5",
               )}
             >
-              <ComposerControlIcon icon={BrainIcon} size={size} className="redesign:hidden" />
-              <ComposerControlIcon icon={GaugeIcon} size={size} className="hidden redesign:block" />
+              <ComposerControlIcon icon={GaugeIcon} size={size} />
               <span data-composer-control-label className="min-w-0 truncate">
                 {triggerLabel}
               </span>
@@ -686,8 +684,7 @@ export const TraitsPicker = memo(function TraitsPicker({
             </span>
           ) : (
             <>
-              <ComposerControlIcon icon={BrainIcon} size={size} className="redesign:hidden" />
-              <ComposerControlIcon icon={GaugeIcon} size={size} className="hidden redesign:block" />
+              <ComposerControlIcon icon={GaugeIcon} size={size} />
               <span data-composer-control-label>{triggerLabel}</span>
               <ComposerControlChevron size={size} />
             </>
@@ -714,18 +711,10 @@ export const TraitsPicker = memo(function TraitsPicker({
   );
 });
 
-const EFFORT_THUMB_SIZE = "2rem";
-
-/** The effort slider's dots sit under each thumb stop, so they share its edge-aligned math. */
-function effortStopPosition(index: number, stepCount: number): string {
-  const fraction = effortStepFraction(index, stepCount);
-  return `calc(${EFFORT_THUMB_SIZE} / 2 + (100% - ${EFFORT_THUMB_SIZE}) * ${fraction})`;
-}
-
 /**
  * The composer's reasoning control: a bare label that opens the current step, the model it
- * applies to, and a slider over the model's reasoning steps. Remaining traits (speed, context,
- * agent) stay reachable below the slider.
+ * applies to, and a segmented control over the model's reasoning steps. Remaining traits (speed,
+ * context, agent) stay reachable below the segmented control.
  */
 function ComposerTraitsPicker({
   traitsInput,
@@ -746,7 +735,8 @@ function ComposerTraitsPicker({
 }) {
   const composerFloatingLayerProps = useComposerMenuProps();
   const [open, setOpen] = useComposerMenuState(hidden || disabled);
-  const sliderInputRef = useRef<HTMLInputElement>(null);
+  const activeSegmentRef = useRef<HTMLButtonElement>(null);
+  const radioGroupRef = useRef<HTMLDivElement>(null);
   const controller = useTraitsController(traitsInput);
   const reasoningDescriptor = controller.modelIsUnavailable
     ? null
@@ -761,9 +751,10 @@ function ComposerTraitsPicker({
   const reasoningLocked = reasoningDescriptor
     ? controller.isSelectLocked(reasoningDescriptor)
     : false;
+  const selectedStep = steps[stepIndex];
   const heading = controller.ultrathinkPromptControlled
     ? triggerLabel
-    : (steps[stepIndex]?.label ?? triggerLabel);
+    : (selectedStep?.label ?? triggerLabel);
   const otherSelects = controller.modelIsUnavailable
     ? []
     : controller.selectDescriptors.filter((descriptor) => descriptor !== reasoningDescriptor);
@@ -774,6 +765,18 @@ function ComposerTraitsPicker({
     ? getTriggerDisplayModelName(modelEntry, traitsInput.provider)
     : (traitsInput.model ?? "");
   const fullModelLabel = modelEntry ? getDisplayModelName(modelEntry) : modelLabel;
+
+  const selectStepByIndex = (nextIndex: number) => {
+    if (!reasoningDescriptor || reasoningLocked || steps.length === 0) return;
+    const clamped = Math.max(0, Math.min(steps.length - 1, nextIndex));
+    const option = steps[clamped];
+    if (!option) return;
+    const radios = radioGroupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    radios?.[clamped]?.focus();
+    if (clamped !== stepIndex || controller.ultrathinkPromptControlled) {
+      controller.handleSelectChange(reasoningDescriptor, option.id);
+    }
+  };
 
   return (
     <Popover open={open} onOpenChange={(next) => setOpen(next && !disabled)}>
@@ -802,18 +805,23 @@ function ComposerTraitsPicker({
         align="end"
         padding="none"
         width="sm"
-        initialFocus={reasoningDescriptor && !reasoningLocked ? sliderInputRef : true}
+        initialFocus={reasoningDescriptor && !reasoningLocked ? activeSegmentRef : true}
       >
-        <div className="flex flex-col gap-3 p-3" data-chat-composer-traits-popover="true">
-          <div className="flex min-w-0 flex-col items-center gap-0.5">
-            <div className="font-semibold text-base text-primary leading-6" aria-live="polite">
-              {heading}
+        <div className="flex flex-col gap-2.5 p-3" data-chat-composer-traits-popover="true">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-medium text-(--fg-muted)">
+                {reasoningDescriptor?.label ?? "Reasoning"}
+              </span>
+              <div className="text-[13px] font-semibold leading-5 text-(--fg-primary)" aria-live="polite">
+                {heading}
+              </div>
             </div>
             {modelLabel ? (
               onOpenModelPicker ? (
                 <button
                   type="button"
-                  className="flex max-w-full cursor-pointer items-center gap-0.5 rounded-sm px-1 text-muted-foreground text-sm outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="flex max-w-full cursor-pointer items-center gap-0.5 self-start rounded-md text-xs text-(--fg-muted) outline-none hover:text-(--fg-primary) focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={`Change model, current ${fullModelLabel}`}
                   onClick={() => {
                     setOpen(false);
@@ -824,60 +832,77 @@ function ComposerTraitsPicker({
                   <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
                 </button>
               ) : (
-                <div className="max-w-full truncate text-muted-foreground text-sm">
+                <div className="max-w-full truncate text-xs text-(--fg-muted)">
                   {modelLabel}
                 </div>
               )
             ) : null}
           </div>
           {reasoningDescriptor ? (
-            <SliderPrimitive.Root
-              value={stepIndex}
-              min={0}
-              max={steps.length - 1}
-              step={1}
-              thumbAlignment="edge"
-              disabled={reasoningLocked}
-              onValueChange={(value) => {
-                const option = steps[value];
-                if (option && (value !== stepIndex || controller.ultrathinkPromptControlled)) {
-                  controller.handleSelectChange(reasoningDescriptor, option.id);
+            <div
+              ref={radioGroupRef}
+              role="radiogroup"
+              aria-label={reasoningDescriptor.label}
+              aria-disabled={reasoningLocked || undefined}
+              data-effort-segmented=""
+              onKeyDown={(event) => {
+                if (isImeComposingEvent(event) || reasoningLocked || steps.length === 0) return;
+                if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                  event.preventDefault();
+                  selectStepByIndex(stepIndex + 1);
+                } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  selectStepByIndex(stepIndex - 1);
+                } else if (event.key === "Home") {
+                  event.preventDefault();
+                  selectStepByIndex(0);
+                } else if (event.key === "End") {
+                  event.preventDefault();
+                  selectStepByIndex(steps.length - 1);
                 }
               }}
-              className="w-full data-disabled:opacity-64"
+              className={cn(
+                "flex w-full items-center gap-0.5 rounded-lg bg-(--surface-bevel-outer) p-[3px]",
+                reasoningLocked && "opacity-64",
+              )}
             >
-              <SliderPrimitive.Control className="relative flex h-8 w-full cursor-pointer touch-none select-none items-center data-disabled:cursor-not-allowed">
-                <SliderPrimitive.Track className="relative h-8 w-full overflow-hidden rounded-full bg-foreground/8">
-                  <span
-                    aria-hidden="true"
-                    className="absolute inset-y-0 start-0 rounded-full bg-primary"
-                    style={{
-                      width: `calc(${EFFORT_THUMB_SIZE} + (100% - ${EFFORT_THUMB_SIZE}) * ${effortStepFraction(stepIndex, steps.length)})`,
+              {steps.map((option, index) => {
+                const active = index === stepIndex;
+                return (
+                  <button
+                    key={option.id}
+                    ref={active ? activeSegmentRef : undefined}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    aria-disabled={reasoningLocked || undefined}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => {
+                      if (!reasoningLocked && (index !== stepIndex || controller.ultrathinkPromptControlled)) {
+                        controller.handleSelectChange(reasoningDescriptor, option.id);
+                      }
                     }}
-                  />
-                  {steps.map((option, index) => (
-                    <span
-                      key={option.id}
-                      aria-hidden="true"
-                      className={cn(
-                        "absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full",
-                        index < stepIndex ? "bg-primary-foreground/70" : "bg-muted-foreground/50",
-                      )}
-                      style={{ left: effortStopPosition(index, steps.length) }}
-                    />
-                  ))}
-                  <SliderPrimitive.Thumb
-                    inputRef={sliderInputRef}
-                    getAriaLabel={() => reasoningDescriptor.label}
-                    getAriaValueText={(_formatted, value) => steps[value]?.label ?? ""}
-                    className="size-8 rounded-full bg-white shadow-md ring-1 ring-black/8 outline-none has-focus-visible:ring-2 has-focus-visible:ring-inset has-focus-visible:ring-ring"
-                  />
-                </SliderPrimitive.Track>
-              </SliderPrimitive.Control>
-            </SliderPrimitive.Root>
+                    className={cn(
+                      "min-w-0 flex-1 cursor-pointer truncate rounded-[6px] px-2 py-1 text-center text-xs outline-none transition-[background-color,color] duration-90 ease-out hover:duration-0 focus-visible:ring-2 focus-visible:ring-ring",
+                      reasoningLocked && "cursor-not-allowed",
+                      active
+                        ? "bg-(--surface-row-active) font-semibold text-(--fg-primary) ring-1 ring-inset ring-(--border-bevel-inner) shadow-xs"
+                        : "font-medium text-(--fg-muted) hover:bg-(--surface-row-hover) hover:text-(--fg-primary)",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+          {selectedStep?.description && !reasoningLocked ? (
+            <div className="text-pretty text-xs leading-[1.4] text-(--fg-muted)">
+              {selectedStep.description}
+            </div>
           ) : null}
           {reasoningLocked ? (
-            <div className="text-pretty text-muted-foreground text-xs">
+            <div className="text-pretty text-xs leading-[1.4] text-(--fg-muted)">
               Your prompt contains &quot;ultrathink&quot; in the text. Remove it to change{" "}
               {reasoningDescriptor?.label.toLowerCase()}.
             </div>

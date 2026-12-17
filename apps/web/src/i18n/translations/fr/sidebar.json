@@ -66,6 +66,7 @@
   "sidebar.menu.clearSession": "Effacer la session",
   "sidebar.menu.copyThreadLink": "Lien du fil",
   "sidebar.menu.more": "Plus",
+  "sidebar.menu.move": "Déplacer",
   "sidebar.menu.newChatOnBranch": "Nouvelle discussion sur {branch}",
   "sidebar.move.dropTop": "Déposez ici pour remonter au premier niveau",
   "sidebar.move.failed": "Impossible de déplacer le fil",

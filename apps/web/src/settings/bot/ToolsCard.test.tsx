@@ -221,7 +221,22 @@ describe("Settings > Bots > Tools", () => {
       await flush();
       const tools = card(host)!;
       const rwBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-access="gmail:read_write"]');
+      const offBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-access="gmail:off"]');
       expect(rwBtn).not.toBeNull();
+      expect(rwBtn!.getAttribute("aria-checked")).toBe("true");
+      expect(rwBtn!.tabIndex).toBe(0);
+      expect(offBtn!.tabIndex).toBe(-1);
+
+      // ArrowLeft moves selection to read_only and updates roving tabIndex, then ArrowRight returns to read_write.
+      act(() => {
+        rwBtn!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      });
+      const roBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-access="gmail:read_only"]')!;
+      expect(roBtn.getAttribute("aria-checked")).toBe("true");
+      expect(roBtn.tabIndex).toBe(0);
+      act(() => {
+        roBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      });
       expect(rwBtn!.getAttribute("aria-checked")).toBe("true");
 
       // Clicking "personal" while "All accounts" is active narrows to ["work"] (excludes personal).

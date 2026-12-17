@@ -158,15 +158,27 @@ describe("appearance boot cache", () => {
     expect(themeColorMeta()?.getAttribute("content")).toBe("#1a1f29");
     fake.pushAppearance({ themeMode: "dark", customThemes: [] });
     await settle();
-    expect(themeColorMeta()?.getAttribute("content")).toBe("#0e1117");
+    expect(themeColorMeta()?.getAttribute("content")).toBe("#0b0b0d");
     fake.pushAppearance({ themeMode: "light", customThemes: [] });
     await settle();
-    expect(themeColorMeta()?.getAttribute("content")).toBe("#f5f5f5");
+    expect(themeColorMeta()?.getAttribute("content")).toBe("#f1f2f4");
   });
 
   it("reports an oklch palette background as #rrggbb, and leaves the theme colour alone in safe mode", async () => {
-    await connected(WITH_THEME);
-    setActiveThemePalette("ocean");
+    const oklchEnv: EnvironmentThemeRecord = {
+      id: "env-oklch",
+      label: "OKLCH Lab",
+      appearance: "dark",
+      colors: {
+        canvas: "oklch(0.242641 0.024125 250.573)",
+        chrome: "oklch(0.205 0.02 250.573)",
+        sidebar: "oklch(0.22 0.02 250.573)",
+        text: "oklch(0.96 0.004 250)",
+        accent: "oklch(0.76 0.11 241.5)",
+      },
+      updatedAt: "2026-12-17T00:00:00Z",
+    };
+    await connected({ themeMode: "dark", themeId: "env-oklch", customThemes: [], environmentTheme: oklchEnv });
     expect(root().style.getPropertyValue("--goat2-bg")).toMatch(/^oklch\(/);
     expect(themeColorMeta()?.getAttribute("content")).toMatch(/^#[0-9a-f]{6}$/);
     const reported = themeColorMeta()?.getAttribute("content");

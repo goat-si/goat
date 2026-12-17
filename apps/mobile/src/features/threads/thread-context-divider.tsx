@@ -24,7 +24,7 @@ export function ThreadContextDivider(props: {
             className="flex-none"
             textClassName="font-goat-medium"
             compact
-            icon="brain"
+            icon="thought"
             iconSubtleColor={props.iconColor}
             label={props.label}
             showIcon={false}

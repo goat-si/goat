@@ -1685,6 +1685,7 @@ name = "goat2-client-ffi"
 version = "0.0.0"
 dependencies = [
  "aes-gcm",
+ "base64 0.22.1",
  "camino",
  "futures-util",
  "getrandom 0.4.3",
@@ -1693,6 +1694,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-mobile-transport",
  "hmac 0.12.1",
+ "hyper",
  "libc",
  "rusqlite",
  "serde",
@@ -1703,6 +1705,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.28.0",
  "uniffi 0.33.0",
+ "url",
  "zeroize",
  "zstd",
 ]
@@ -3387,6 +3390,97 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-pen-cli"
+version = "0.0.0"
+dependencies = [
+ "goat2-engine-api",
+ "goat2-pen-discovery",
+ "goat2-pen-net",
+ "goat2-pen-proto",
+ "goat2-pen-store",
+ "libc",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-pen-discovery"
+version = "0.0.0"
+dependencies = [
+ "goat2-engine-api",
+ "goat2-pen-proto",
+ "libc",
+ "rand 0.9.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-roots 0.26.11",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "goat2-pen-net"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "goat2-engine-api",
+ "goat2-pen-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.9.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
+ "url",
+ "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "goat2-pen-proto"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake2",
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "goat2-engine-api",
+ "goat2-mobile-transport",
+ "hmac 0.12.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "unicode-general-category",
+ "url",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "goat2-pen-rs"
 version = "0.0.0"
 dependencies = [
@@ -3395,6 +3489,22 @@ dependencies = [
  "goat2-mobile-transport",
  "serde_json",
  "zstd",
+]
+
+[[package]]
+name = "goat2-pen-store"
+version = "0.0.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "goat2-engine-api",
+ "goat2-pen-proto",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

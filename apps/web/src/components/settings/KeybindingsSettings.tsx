@@ -478,11 +478,23 @@ function WhenExpressionBuilder({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button type="button" variant="outline" size="compact" onClick={addRootCondition}>
+          <Button
+            type="button"
+            variant="outline"
+            size="compact"
+            disabled={Boolean(parseError)}
+            onClick={addRootCondition}
+          >
             <PlusIcon className="size-3.5" />
             {gt("Condition")}
           </Button>
-          <Button type="button" variant="outline" size="compact" onClick={addRootGroup}>
+          <Button
+            type="button"
+            variant="outline"
+            size="compact"
+            disabled={Boolean(parseError)}
+            onClick={addRootGroup}
+          >
             <PlusIcon className="size-3.5" />
             {gt("Group")}
           </Button>
@@ -515,7 +527,15 @@ function WhenExpressionBuilder({
       </div>
 
       <div className="relative">
-        {value ? (
+        {parseError ? (
+          <div
+            role="status"
+            data-when-parse-error-mask=""
+            className="flex min-h-[68px] items-center justify-center rounded-lg border border-destructive/30 bg-popover p-4 text-center text-xs text-destructive"
+          >
+            {gt("Fix the expression above to continue editing visually.")}
+          </div>
+        ) : value ? (
           <WhenExpressionNodeEditor
             node={value}
             variables={variables}
@@ -536,11 +556,6 @@ function WhenExpressionBuilder({
             </div>
           </div>
         )}
-        {parseError ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg border border-destructive/30 bg-background/75 p-4 text-center text-xs text-destructive backdrop-blur-xs">
-            {gt("Fix the expression above to continue editing visually.")}
-          </div>
-        ) : null}
       </div>
     </div>
   );

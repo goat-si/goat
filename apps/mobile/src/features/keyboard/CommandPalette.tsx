@@ -91,7 +91,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   newTask: "square.and.pencil",
   newThread: "square.and.pencil",
   addProject: "folder.badge.plus",
-  memory: "brain",
+  memory: "book",
   settings: "gearshape",
   appearance: "paintbrush",
   environments: "desktopcomputer",

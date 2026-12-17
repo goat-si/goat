@@ -137,7 +137,7 @@ fn f16_snapshot_digest_future_version_and_lazy_path() {
             ReadOnlyReason::SnapshotCorrupt
         ))
     ));
-    altered["v"] = json!(2);
+    altered["v"] = json!(3);
     fs::write(&path, serde_json::to_vec(&altered).unwrap()).unwrap();
     assert!(matches!(
         snapshot::read::<serde_json::Value>(&path),

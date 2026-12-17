@@ -221,12 +221,14 @@ fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
         sub_id: "fs-1".into(),
         seq: 1,
         machines: vec![sample_machine_summary("node-a", "Node A", 2)],
+        home_node_id: Some("node-a".into()),
         alert_count: 1,
     };
     let summary_val = serde_json::to_value(&summary_frame).unwrap();
     assert_eq!(summary_val["type"], "fleet_summary");
     assert_eq!(summary_val["subId"], "fs-1");
     assert_eq!(summary_val["seq"], 1);
+    assert_eq!(summary_val["homeNodeId"], "node-a");
     assert_eq!(summary_val["alertCount"], 1);
     assert!(validator.is_valid(&summary_val));
     assert_eq!(
@@ -240,11 +242,13 @@ fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
         seq: 2,
         updated: vec![sample_machine_summary("node-a", "Node A", 4)],
         removed: vec!["node-z".into()],
+        home_node_id: Some(Some("node-b".into())),
         alert_count: Some(0),
     };
     let delta_val = serde_json::to_value(&full_delta).unwrap();
     assert_eq!(delta_val["type"], "fleet_delta");
     assert_eq!(delta_val["seq"], 2);
+    assert_eq!(delta_val["homeNodeId"], "node-b");
     assert_eq!(delta_val["removed"], json!(["node-z"]));
     assert_eq!(delta_val["alertCount"], 0);
     assert!(validator.is_valid(&delta_val));
@@ -259,9 +263,22 @@ fn host_frame_fleet_summary_and_delta_roundtrip_and_enforce_safe_u64() {
         seq: limits::MAX_SAFE_WIRE_INTEGER,
         updated: Vec::new(),
         removed: vec!["node-b".into()],
+        home_node_id: None,
         alert_count: None,
     };
     let sparse_val = serde_json::to_value(&sparse_delta).unwrap();
+    assert!(sparse_val.get("homeNodeId").is_none());
+    let clear = json!({"type":"fleet_delta","subId":"fs-1","seq":3,"homeNodeId":null});
+    assert!(validator.is_valid(&clear));
+    let frame: HostFrame = serde_json::from_value(clear.clone()).unwrap();
+    assert!(matches!(
+        frame,
+        HostFrame::FleetDelta {
+            home_node_id: Some(None),
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(frame).unwrap(), clear);
     assert!(sparse_val.get("updated").is_none());
     assert!(sparse_val.get("alertCount").is_none());
     assert!(validator.is_valid(&sparse_val));

@@ -49,6 +49,7 @@ import {
 } from "./DevicePreviewCard.tsx";
 import { isBrowserCardTakenOver } from "./surfaceStopControls.ts";
 import { useDesktopHolds } from "./desktopHolds.ts";
+import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
 import { usePreviewCardControls } from "./previewCardControls.ts";
 
 export interface PreviewCard {
@@ -85,9 +86,9 @@ export interface PreviewCard {
 export { resumePhysicalDevice } from "./previewCardControls.ts";
 
 const STATUS_TONE: Record<PreviewCard["status"], string> = {
-  working: "bg-emerald-500 animate-pulse",
-  waiting: "bg-amber-500",
-  paused: "bg-amber-500",
+  working: "border border-foreground bg-transparent motion-safe:animate-status-pulse",
+  waiting: "bg-warning",
+  paused: "bg-warning",
   stopped: "bg-muted-foreground/60",
 };
 
@@ -199,7 +200,7 @@ function DesktopSessionInfoButton({
                   data-card-session-info="desktop"
                   aria-label={accessibleLabel}
                   onClick={(event) => event.stopPropagation()}
-                  className="pointer-events-auto absolute top-2 left-2 flex size-6 shrink-0 items-center justify-center rounded-full bg-black/70 text-white/95 shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors outline-none hover:bg-black/85 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+                  className="pointer-events-auto absolute top-2 left-2 flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 />
               }
             />
@@ -210,7 +211,7 @@ function DesktopSessionInfoButton({
             <span
               aria-hidden="true"
               data-browser-engine-remote-dot=""
-              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-sky-400 ring-1 ring-black/70"
+              className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-foreground ring-1 ring-popover"
             />
           ) : null}
         </TooltipTrigger>
@@ -299,9 +300,11 @@ function CardPicture({ card, stopped, hidden = false, large, controls, agentCurs
 }
 
 const FROSTED_BASE =
-  "pointer-events-auto absolute flex items-center justify-center rounded-full bg-black/70 text-white/95 shadow-sm ring-1 ring-inset ring-white/15 backdrop-blur-md transition-colors outline-none hover:bg-black/85 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600";
-const FROSTED_CIRCLE = `${FROSTED_BASE} size-6`;
-const FROSTED_PILL = `${FROSTED_BASE} h-6 gap-1 px-2 text-xs leading-none`;
+  "pointer-events-auto absolute flex items-center justify-center rounded-full border border-border bg-popover text-popover-foreground shadow-sm transition-colors duration-[90ms] ease-out hover:duration-0 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+const FROSTED_HOVER = "hover:bg-accent hover:text-foreground";
+const FROSTED_CIRCLE = `${FROSTED_BASE} ${FROSTED_HOVER} size-6`;
+const FROSTED_STOP_CIRCLE = `${FROSTED_BASE} size-6 hover:border-destructive hover:bg-destructive hover:text-primary-foreground`;
+const FROSTED_PILL = `${FROSTED_BASE} ${FROSTED_HOVER} h-6 gap-1 px-2 text-[length:max(12px,0.75rem)] leading-none`;
 
 export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onStop, onTakeOver, onResume, threadId }: CardsProps) {
   const desktopHolds = useDesktopHolds((state) => state.held);
@@ -531,7 +534,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             {status !== "stopped" && status !== "paused" ? (
               <CardTooltip label={t("previewSessions.stopEsc")}>
                 <button
-                  className={`${FROSTED_CIRCLE} top-2 right-2 hover:bg-red-600/90`}
+                  className={`${FROSTED_STOP_CIRCLE} top-2 right-2`}
                   type="button"
                   aria-label={t("previewSessions.stop")}
                   onClick={() => onStop(card)}
@@ -595,7 +598,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             data-auto-dismissing={isAutoDismissing ? "true" : undefined}
             data-stack-interactive=""
             aria-label={`${target}: ${t(`previewSessions.${status}`)}`}
-            className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border bg-popover/95 p-0 text-popover-foreground shadow-md backdrop-blur-sm transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
+            className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-md transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
             style={{
               width: isDevice
                 ? large
@@ -606,7 +609,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                   : 240,
             }}
           >
-            <div className="relative flex h-[30px] items-center gap-1.5 border-b border-border/70 px-2.5">
+            <div className="relative flex h-[30px] items-center gap-1.5 bg-code px-2.5">
               <span
                 aria-hidden="true"
                 data-card-app-icon={card.kind}
@@ -624,10 +627,16 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
               </CardTooltip>
               <span className="sr-only">{`${card.thread} · ${statusLabel}`}</span>
               <span
+                ref={status === "working" ? observeVisibleAnimation : undefined}
                 role="img"
                 data-status-tone={status}
                 aria-label={statusLabel}
                 className={`size-1.5 shrink-0 rounded-full ${STATUS_TONE[status]}`}
+                style={
+                  status === "working"
+                    ? { animationPlayState: "var(--visible-animation-state, paused)" }
+                    : undefined
+                }
               />
               <CardTooltip label={t(isPinned ? "previewSessions.unpin" : "previewSessions.pin")}>
                 <button
@@ -656,7 +665,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             {card.handoffReason ? (
               <p
                 data-handoff-reason=""
-                className="truncate border-b border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-xs text-amber-700 dark:text-amber-300"
+                className="truncate border-b border-warning/20 bg-warning-surface px-2.5 py-1 text-[length:max(12px,0.75rem)] text-warning-foreground"
               >
                 {card.handoffReason}
               </p>

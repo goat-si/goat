@@ -420,6 +420,7 @@ fn read_memory(host: &Host, bot_id: &BotId) -> Result<(Option<String>, String), 
 fn profile_of(host: &Host, bot: &BotProfile) -> PoolReplicaProfile {
     let values = host.approval_values();
     PoolReplicaProfile {
+        default_work_machine_id: bot.default_work_machine_id.clone(),
         name: values.redact(&bot.name),
         purpose: values.redact(&bot.purpose),
         instructions: bot.instructions.as_deref().map(|t| values.redact(t)),

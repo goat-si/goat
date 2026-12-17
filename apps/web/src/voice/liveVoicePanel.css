@@ -872,6 +872,8 @@ button.goat2-live-card.goat2-live-act-row {
   box-shadow:
     inset 0 1px 0 var(--bevel-highlight),
     var(--goat2-shadow-popover);
+}
+.goat2-live-pill:has(.goat2-live-pill-main[data-dragging]) {
   will-change: transform;
 }
 .goat2-live-pill-main {

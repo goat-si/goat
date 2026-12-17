@@ -34,6 +34,9 @@ const makeItem = (seq: number, memberId: string): ShownAttention => ({
   reason: "blocked",
   event: makeEvent(seq, memberId),
   count: 1,
+  eventIds: [`e${seq}`],
+  staleEventIds: [],
+  stale: false,
   held: false,
 });
 

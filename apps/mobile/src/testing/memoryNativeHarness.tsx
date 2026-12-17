@@ -187,6 +187,7 @@ vi.mock("../persistence/namespaced-secure-store", () => ({
 vi.mock("expo-crypto", () => ({ randomUUID: () => globalThis.crypto.randomUUID(), getRandomBytes: (size: number) => globalThis.crypto.getRandomValues(new Uint8Array(size)) }));
 vi.mock("@react-navigation/native", async () => ({
   useIsFocused: () => true,
+  usePreventRemove: () => {},
   useFocusEffect: (callback: () => void | (() => void)) => {
     const { useEffect } = React;
     useEffect(() => {
@@ -303,8 +304,61 @@ vi.mock("../components/ui/ScreenScrollView", async () => {
 // The GOAT 2 Memory v2 screen has its own tests and pulls native-only UI (segmented control); the
 // legacy memory route suites render it as a stub.
 vi.mock("../features/settings/MemoryV2Screen", () => ({ MemoryV2Screen: () => null }));
+vi.mock("../lib/backHandler", () => ({
+  useHardwareBack: () => {},
+}));
+vi.mock("../components/ui/SheetHeader", () => ({
+  SheetHeader: ({
+    title,
+    onClose,
+    onBack,
+    accessibilityLabel,
+    backAccessibilityLabel,
+    trailing,
+  }: {
+    title?: string;
+    onClose?: () => void;
+    onBack?: () => void;
+    accessibilityLabel?: string;
+    backAccessibilityLabel?: string;
+    trailing?: ReactNode;
+  }) => (
+    <div data-sheet-header-title={title}>
+      {onBack ? (
+        <button type="button" aria-label={backAccessibilityLabel ?? "Back"} onClick={onBack}>
+          {backAccessibilityLabel ?? "Back"}
+        </button>
+      ) : null}
+      {onClose ? (
+        <button type="button" aria-label={accessibilityLabel ?? "Close"} onClick={onClose}>
+          {accessibilityLabel ?? "Close"}
+        </button>
+      ) : null}
+      {trailing}
+    </div>
+  ),
+}));
 vi.mock("../features/settings/components/SettingsScreen", () => ({
-  SettingsScreen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SettingsScreen: ({
+    title,
+    onBack,
+    backAccessibilityLabel,
+    children,
+  }: {
+    title?: string;
+    onBack?: () => void;
+    backAccessibilityLabel?: string;
+    children: ReactNode;
+  }) => (
+    <div data-settings-screen-title={title}>
+      {onBack ? (
+        <button type="button" aria-label={backAccessibilityLabel ?? "Back"} onClick={onBack}>
+          {backAccessibilityLabel ?? "Back"}
+        </button>
+      ) : null}
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../features/settings/components/SettingsSection", () => ({
   SettingsSection: ({ title, children }: { title: string; children: ReactNode }) => (

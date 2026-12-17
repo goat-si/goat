@@ -34,6 +34,7 @@ impl TurnRecallBackend for SlowSemanticBackend {
         _query: &'a str,
         _limit: usize,
         _include_legacy_notes: bool,
+        _search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecalledChunk>, BotNotesError>> + Send + 'a>> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -91,6 +92,7 @@ impl TurnRecallBackend for SemanticTestBackend {
         _project_key: Option<&'a str>,
         _thread_id: &'a ThreadId,
         _limit: usize,
+        _search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecallSearchHit>, MemoryError>> + Send + 'a>> {
         let hits = self.hits.clone();
         Box::pin(async move { Ok(hits) })
@@ -102,6 +104,7 @@ impl TurnRecallBackend for SemanticTestBackend {
         _query: &'a str,
         _limit: usize,
         _include_legacy_notes: bool,
+        _search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecalledChunk>, BotNotesError>> + Send + 'a>> {
         Box::pin(async { Ok(Vec::new()) })
     }

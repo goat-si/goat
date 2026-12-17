@@ -112,7 +112,7 @@ fn f16_snapshot_lagging_the_journal_is_caught_up_by_tail_replay() {
 fn f16_tampered_or_future_snapshot_opens_read_only_without_rewriting() {
     for (label, edit) in [
         ("digest", r#""highWater":1"# as &str),
-        ("future", r#""v":2"#),
+        ("future", r#""v":3"#),
     ] {
         let mut f = fixture();
         f.post(&AuthenticatedPrincipal::Person, "kept", "k")

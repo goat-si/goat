@@ -437,7 +437,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `ack`,\n`join` and `leave` act for the calling thread, so they are refused there. `join_thread` is the\nperson's explicit hand-off of one thread onto a board.",
+  "description": "A board action a client sends over the WebSocket. Same rules as the MCP tool of the same name.\n\nThe WebSocket caller is the person (a desktop window or a paired phone), never a thread: `join`\nand `leave` act for the calling thread, so they are refused there. `ack` from the person resolves\nan item that needs the person (`state: resolved` only, [crate::BOARD_RESOLVE_CAPABILITY]).\n`join_thread` is the person's explicit hand-off of one thread onto a board.",
   "oneOf": [
     {
       "additionalProperties": false,

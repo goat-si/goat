@@ -8,19 +8,37 @@ import { DOT_COLOR, type Dot } from "./view.ts";
 import "./focus.css";
 import { HintTooltip } from "../HintTooltip.tsx";
 
-export const FONT = '"SF Pro", system-ui, sans-serif';
-export const INK = "var(--goat2-ink, #0D0D0D)", MUTED = "var(--goat2-muted, #5D5D5D)", FAINT = "var(--goat2-faint, #8F8F8F)", LINE = "var(--goat2-line, #F0F0F0)";
-export const text = (size: 11 | 12 | 13 | 14 | 15 | 18 | 20, color = INK, weight?: 500 | 600): CSSProperties => ({
-  fontFamily: FONT, fontSize: size, color, lineHeight: { 11: "15px", 12: "17px", 13: "18px", 14: "20px", 15: "21px", 18: "25px", 20: "28px" }[size],
-  ...(weight ? { fontWeight: weight } : {}),
-});
+export const FONT =
+  'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';
+export const INK = "var(--goat2-ink, #0D0D0D)",
+  MUTED = "var(--goat2-muted, var(--fg-secondary))",
+  FAINT = "var(--goat2-faint, var(--fg-faint))",
+  LINE = "var(--goat2-line, var(--border-subtle))";
+const TEXT_LINE_HEIGHT: Record<12 | 13 | 14 | 15 | 18 | 20, string> = {
+  12: "17px",
+  13: "18px",
+  14: "20px",
+  15: "21px",
+  18: "25px",
+  20: "28px",
+};
+export const text = (size: 11 | 12 | 13 | 14 | 15 | 18 | 20, color = INK, weight?: 500 | 600): CSSProperties => {
+  const effectiveSize: 12 | 13 | 14 | 15 | 18 | 20 = size === 11 ? 12 : size;
+  return {
+    fontFamily: FONT,
+    fontSize: effectiveSize,
+    color,
+    lineHeight: TEXT_LINE_HEIGHT[effectiveSize],
+    ...(weight ? { fontWeight: weight } : {}),
+  };
+};
 
 export function Button({ children, primary, danger, actionId, onClick, disabled, title, label }: {
   children: ReactNode; primary?: boolean; danger?: boolean; actionId?: string; onClick?: () => void; disabled?: boolean; title?: string; label?: string;
 }) {
   const isDanger = Boolean(danger && !primary);
   const fg = primary
-    ? "var(--goat2-primary-ink, #FFFFFF)"
+    ? "var(--goat2-primary-ink, var(--fg-on-primary))"
     : isDanger
       ? "var(--goat2-danger, #D83A3A)"
       : INK;
@@ -33,7 +51,7 @@ export function Button({ children, primary, danger, actionId, onClick, disabled,
           opacity: disabled ? (isDanger ? 0.65 : 0.5) : 1, flexShrink: 0, color: fg,
           ...(primary
             ? { backgroundColor: INK }
-            : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" }) }}>
+            : { boxShadow: isDanger ? "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset" : "var(--goat2-border-strong, var(--border-strong)) 0px 0px 0px 1px inset" }) }}>
         <span style={{ ...text(13, fg, 500), display: "inline-flex", alignItems: "center", gap: 6, lineHeight: "16px", whiteSpace: "nowrap" }}>{children}</span>
       </button>
     </HintTooltip>
@@ -48,9 +66,11 @@ export function Toggle({ on, onChange, disabled, label, title }: { on: boolean; 
   return (
     <HintTooltip label={title} describe>
       <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange?.(!on)}
-        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: on ? "end" : "start", flexShrink: 0, height: 18, width: 30, padding: 2,
-          borderRadius: 99, backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
-        <span style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, height: 14, width: 14 }} />
+        data-settings-toggle=""
+        style={{ all: "unset", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "flex-start", flexShrink: 0, height: 18, width: 30, padding: 2,
+          borderRadius: 99, backgroundColor: on ? INK : "var(--goat2-toggle-off, var(--border-strong))", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1 }}>
+        <span data-settings-toggle-thumb="" style={{ backgroundColor: "var(--goat2-primary-ink, var(--fg-on-primary))", borderRadius: 99, height: 14, width: 14,
+          transform: on ? "translateX(12px)" : "translateX(0px)" }} />
       </button>
     </HintTooltip>
   );
@@ -166,7 +186,7 @@ export function Logo({ icon, tile, size = 16, dark }: { icon: { driver: string }
       ? <FallbackAgentGlyph size={size} color={fallbackColor} />
       : <ProviderGlyph driver={icon.driver} size={size} dark={dark} />;
   if (!tile) return <span style={{ display: "flex", flexShrink: 0, height: size, width: size, alignItems: "center", justifyContent: "center" }}>{mark}</span>;
-  return <span style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
+  return <span style={{ alignItems: "center", backgroundColor: "var(--surface-code-well, var(--goat2-surface-muted))", borderRadius: 8, display: "flex", flexShrink: 0, height: tile, width: tile, justifyContent: "center" }}>{mark}</span>;
 }
 
 export function Section({ title, children, last, label }: { title: string; children: ReactNode; last?: boolean; label?: string }) {
@@ -180,7 +200,7 @@ export function Section({ title, children, last, label }: { title: string; child
 
 export function Row({ label, children, actions }: { label: string; children: ReactNode; actions?: ReactNode }) {
   return (
-    <div data-settings-field="" style={{ alignItems: "center", display: "flex", gap: 12 }}>
+    <div data-settings-field="" style={{ alignItems: "center", display: "flex", gap: 12, minHeight: 44 }}>
       <div data-settings-field-label="" style={{ ...text(13, MUTED), flexShrink: 1, minWidth: 0, overflowWrap: "anywhere", width: 120 }}>{label}</div>
       <div data-settings-field-value="" style={{ flex: "1 1 0%", minWidth: 0, overflowWrap: "anywhere", ...text(13) }}>{children}</div>
       {actions ? <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>{actions}</div> : null}

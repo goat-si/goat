@@ -23,7 +23,7 @@ export function GoatBotModelAndroidMenu({ menu }: { readonly menu: GoatBotModelM
       {(open) => (
         <AndroidHeaderIconButton
           accessibilityLabel={menu.accessibilityLabel}
-          icon="sparkles"
+          icon="cpu"
           disabled={menu.disabled}
           onPress={open}
         />

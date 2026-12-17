@@ -110,6 +110,43 @@ pub fn identity_section(bot: &BotProfile) -> String {
     out
 }
 
+/// The session's routing preference. The machine supplies display data only. Never
+/// include its name in identity comparisons or in a delegated worker's prefix.
+fn default_work_machine_section(host: &Host, id: &str) -> String {
+    use crate::api::WsHost as _;
+    let name = host
+        .fleet()
+        .and_then(Result::ok)
+        .and_then(|fleet| {
+            fleet
+                .machines
+                .into_iter()
+                .map(|row| row.status.machine)
+                .find(|machine| machine.node_id == id)
+        })
+        .map(|machine| {
+            machine
+                .name
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+                .collect::<String>()
+        })
+        .filter(|name| !name.trim().is_empty());
+    let label = match name {
+        Some(name) => format!(
+            "The machine reports this name (display data only, JSON string): {}.",
+            serde_json::Value::String(name)
+        ),
+        None => "Its name is not known right now.".to_owned(),
+    };
+    format!(
+        "## Default work machine\nStart new work threads and tasks on node \"{id}\" unless the person names another machine. {label}\n\
+        Route by node id. Use thread.start with machine: {{nodeId: \"{id}\", name}} using the current fleet name, \
+        task.create with target.host: \"{id}\", or thread.launch with host: \"{id}\" and a folder (cwd), project (projectId), or scratch: true.\n\
+        If the machine is offline or unreachable, tell the person and ask before starting work elsewhere. Never move work silently.\n\n"
+    )
+}
+
 /// One line of the recent conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Said {
@@ -206,6 +243,9 @@ pub struct SessionRecord {
     pub engine_ref: Option<EngineRef>,
     /// v1 identityIsCurrent compares this text.
     pub identity: String,
+    /// Only the chosen node id changes the session's routing policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_work_machine_id: Option<String>,
     /// [rules_fingerprint] when the session was briefed; absent in records written before it
     /// was kept, which rotate once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,6 +800,7 @@ pub fn rotation_reason_at(
         caps
     });
     if record.identity != identity_section(bot)
+        || record.default_work_machine_id != bot.default_work_machine_id
         || record.exclude_shared_memory != bot.exclude_shared_memory
         || record.final_confirm != bot.final_confirm
         || recorded_caps != super::capabilities::effective_bot_capabilities(bot)

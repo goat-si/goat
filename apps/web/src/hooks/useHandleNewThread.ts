@@ -7,7 +7,7 @@ import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { latestOpenThreadOf } from "../addProject";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { localNewThreadProject, newThreadDraftSession, targetNewThread, targetNewThreadOnMachine, useNewThreadDraft } from "../newThreadDraft";
+import { beginNewThreadDraft, localNewThreadProject, newThreadDraftSession, remoteMachineForEnvironment, targetNewThread, useNewThreadDraft } from "../newThreadDraft";
 import { consumeCreatedProjectAlias, currentPalettePort, usePalettePort } from "../palette/palettePort";
 import { cardShell } from "../sidebar/cardShell";
 
@@ -30,20 +30,23 @@ const handleNewThread: NewThreadHandler = async (projectRef) => {
         return;
       }
     }
-    if (alias.machine) {
-      targetNewThreadOnMachine(alias.machine, alias.project);
-    } else {
-      targetNewThread(scopeProjectRef(remote ?? GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
-    }
-    port?.openNewThread();
+    const machine = alias.machine ?? remoteMachineForEnvironment(projectRef.environmentId);
+    const intent = machine ? { intent: "explicit", machine } as const : { intent: "default" } as const;
+    beginNewThreadDraft(intent, alias.project);
+    if (!machine) targetNewThread(scopeProjectRef(GOAT2_ENVIRONMENT_ID, ProjectId.make(alias.project.id)));
+    port?.openNewThread(intent);
     return;
   }
+  beginNewThreadDraft({ intent: "default" });
   targetNewThread(projectRef);
-  port?.openNewThread();
+  port?.openNewThread({ intent: "default" });
 };
 
-export function useNewThreadHandler(): NewThreadHandler {
-  return handleNewThread;
+// The hero's project picker edits the existing draft. It must not reopen it on the default machine.
+const changeDraftProject: NewThreadHandler = async projectRef => { targetNewThread(projectRef, null, true); };
+
+export function useNewThreadHandler(context?: "draft"): NewThreadHandler {
+  return context === "draft" ? changeDraftProject : handleNewThread;
 }
 
 export function useHandleNewThread(): {

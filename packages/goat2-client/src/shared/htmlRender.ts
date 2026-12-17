@@ -159,7 +159,7 @@ export interface HtmlRenderFonts {
 }
 
 export const HTML_RENDER_DEFAULT_FONTS: HtmlRenderFonts = {
-  sans: '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif',
+  sans: '-apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", system-ui, sans-serif',
   // Concrete names only: some engines alias `ui-monospace` to the proportional UI font.
   mono: '"SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace',
 };
@@ -218,6 +218,11 @@ export function htmlRenderTheme(
     variables: {
       "--background": colors.canvas,
       "--foreground": colors.text,
+      "--surface-canvas": colors.canvas,
+      "--surface-code-well": colors.codeBackground,
+      "--surface-card": colors.surface,
+      "--surface-card-raised": colors.surfaceRaised,
+      "--surface-overlay": colors.surfaceOverlay,
       "--muted": colors.muted,
       "--muted-foreground": colors.mutedForeground,
       "--card": colors.surface,

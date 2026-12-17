@@ -1,10 +1,8 @@
-import {
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-  type ThemeColors,
-} from "@goat2/shared/themePalettes";
+import type { ThemeColors } from "@goat2/shared/themePalettes";
 import {
   createMobileThemeVariables,
+  MOBILE_GOAT_DARK_THEME_COLORS,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
   type MobileThemeAppearance,
   type MobileThemeVariables,
 } from "./mobileTheme";
@@ -65,7 +63,7 @@ export function resolveHostThemeVariables(
     theme.variants?.[appearance] ?? (theme.appearance === appearance ? theme.colors : null);
   if (!source) return null;
   const colors: { -readonly [K in keyof ThemeColors]: ThemeColors[K] } = {
-    ...(appearance === "dark" ? GOAT_DARK_THEME_COLORS : GOAT_LIGHT_THEME_COLORS),
+    ...(appearance === "dark" ? MOBILE_GOAT_DARK_THEME_COLORS : MOBILE_GOAT_LIGHT_THEME_COLORS),
   };
   for (const [role, value] of Object.entries(source)) {
     if (Object.hasOwn(colors, role) && safeColor(value))

@@ -224,6 +224,8 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/interoptest/main.go",
             "pen/mobile/failback.go",
             "pen/conformance-vectors/01-noise-handshake.json",
+            # goat2-mobile-transport src/pen/wire.rs embeds the relay lists with include_str!.
+            "pen/internal/relays/release.txt",
         ):
             with self.subTest(path=path):
                 data = json.loads(self.run_cached("--changed-stdin", stdin_text=f"{path}\n").stdout)
@@ -233,6 +235,55 @@ class CiSelectRustCratesTests(unittest.TestCase):
         data = json.loads(self.run_cached("--changed-stdin", stdin_text="pen/internal/mdns/mdns.go\n").stdout)
         self.assertNotIn("goat2-client-ffi", data["touched"])
         self.assertIn("goat2-host-mesh", data["touched"])
+
+    PEN_RUST_CRATES = {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-discovery", "goat2-pen-cli"}
+
+    def test_pen_go_packages_select_the_rust_crates_that_port_them(self) -> None:
+        # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture": the crate that ports
+        # each Go package, plus goat2-pen-cli for Go compiled into the oracle binary its harness runs (D8).
+        cases = {
+            "pen/internal/wire/wire.go": {"goat2-pen-proto", "goat2-pen-cli"},
+            "pen/internal/session/pq.go": {"goat2-pen-proto", "goat2-pen-cli"},
+            "pen/internal/ident/ident.go": {"goat2-pen-proto", "goat2-pen-cli"},
+            "pen/internal/login/login.go": {"goat2-pen-proto", "goat2-pen-cli"},
+            "pen/internal/strictjson/strictjson.go": {"goat2-pen-proto", "goat2-pen-cli"},
+            "pen/internal/mesh/store.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
+            "pen/internal/state/lock_windows.go": {"goat2-pen-store", "goat2-pen-cli"},
+            "pen/internal/stream/stream.go": {"goat2-pen-proto", "goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/relay/uplink.go": {"goat2-pen-proto", "goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/traffic/meter.go": {"goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/pathrace/pathrace.go": {"goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/relayserver/relayserver.go": {"goat2-pen-net", "goat2-pen-cli"},
+            "pen/internal/daemon/control.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-cli",
+            },
+            "pen/internal/daemon/pending.go": {
+                "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-cli",
+            },
+            "pen/internal/mdns/wire.go": {"goat2-pen-discovery", "goat2-pen-cli"},
+            "pen/internal/magicdns/dial.go": {"goat2-pen-discovery", "goat2-pen-cli"},
+            "pen/internal/directaddrs/directaddrs.go": {"goat2-pen-discovery", "goat2-pen-cli"},
+            "pen/internal/cli/pqflag.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
+            "pen/main.go": {"goat2-pen-cli"},
+            "pen/conformance-vectors/04-pathrace-selection.json": {"goat2-pen-proto", "goat2-pen-net"},
+            "pen/protocol/vectors/mesh.json": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-net"},
+        }
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                data = json.loads(self.run_cached("--no-rdeps", "--changed-stdin", stdin_text=f"{path}\n").stdout)
+                self.assertEqual(data["mode"], "scoped")
+                self.assertEqual(set(data["touched"]) & self.PEN_RUST_CRATES, expected)
+                # The host consumers of the Go binary keep their selection.
+                self.assertLessEqual({"goat2-host-mesh", "goat2-host", "goat2-mesh"}, set(data["touched"]))
+
+    def test_the_host_vector_package_selects_only_the_crates_that_read_its_vectors(self) -> None:
+        # pen/conformance-vectors/host is test-only Go: the phone and host crates neither read nor build it.
+        data = json.loads(
+            self.run_cached("--changed-stdin", stdin_text="pen/conformance-vectors/host/flags_test.go\n").stdout
+        )
+        self.assertEqual(data["mode"], "scoped")
+        self.assertEqual(data["touched"], ["goat2-pen-discovery", "goat2-pen-net", "goat2-pen-proto", "goat2-pen-store"])
+        self.assertEqual(set(data["crates"]), self.PEN_RUST_CRATES)
 
     def test_deleted_or_unowned_crates_path_and_unknown_path_fail_open(self) -> None:
         for path in (
@@ -395,6 +446,23 @@ class PrRustTestShardTests(unittest.TestCase):
         self.assertEqual(self.plan("crates/goat2-mobile-transport/src/pen/failback.rs"), {
             "core": ["cargo test --locked --no-fail-fast -p goat2-client-ffi -p goat2-mobile-transport"],
         })
+
+    def test_a_host_vector_change_runs_the_pen_rust_crates_that_read_it(self) -> None:
+        self.assertEqual(self.plan("pen/conformance-vectors/host/doc.go"), {
+            "core": [
+                "cargo test --locked --no-fail-fast -p goat2-pen-discovery -p goat2-pen-net -p goat2-pen-proto"
+                " -p goat2-pen-store"
+            ],
+        })
+
+    def test_a_go_pq_flag_change_runs_the_crates_that_port_its_policy_and_marker(self) -> None:
+        # pen/internal/cli/pqflag.go: PQ policy (goat2-pen-proto), saved marker (goat2-pen-store), global flag
+        # (goat2-pen-cli); the phone and host crates keep their shards.
+        core = self.plan("pen/internal/cli/pqflag.go")["core"]
+        self.assertEqual(len(core), 1)
+        for crate in ("goat2-pen-cli", "goat2-pen-proto", "goat2-pen-store", "goat2-mobile-transport"):
+            self.assertRegex(core[0], rf"(?:^|\s)-p {crate}(?:\s|$)")
+        self.assertNotIn("goat2-pen-discovery", core[0])
 
     def test_lockfile_or_ci_only_changes_run_the_smoke_shard(self) -> None:
         for paths in (("Cargo.lock",), (".github/workflows/ci.yml",), ("rust-toolchain.toml", "docs/a.md")):

@@ -35,17 +35,25 @@ describe("dark mode surface tokens", () => {
     expect(darkBlockMatch).not.toBeNull();
     const darkBlock = darkBlockMatch![1] ?? "";
 
-    // Soft slate-charcoal hierarchy (DESIGN.md: Shell #0E1117 -> Sidebar #11151C -> Well #171B22, Composer #1F252F, Popover
-    // #272D38). Owner 2026-12-12: the #0D1117 well was too dark to read for long and barely lifted off the sidebar.
+    // Recessed Precision dark hierarchy (DESIGN.md §2.1-§2.2): Shell #0B0B0D -> Sidebar #101013 -> Well #16171A,
+    // Recessed Code Well #101114, Surface #24262C, Composer #2B2E35, 100% Opaque Overlay #363940.
     for (const token of [
-      "--goat2-bg: #0E1117;",
-      "--goat2-canvas: #171B22;",
-      "--goat2-rail: #0E1117;",
-      "--goat2-sidebar: #11151C;",
-      "--goat2-composer: #1F252F;",
-      "--goat2-popover: #272D38;",
-      "--goat2-ink: #F1F2F4;",
-      "--goat2-muted: #9EA3B0;",
+      "--surface-shell: #0B0B0D;",
+      "--surface-sidebar: #101013;",
+      "--surface-well: #16171A;",
+      "--surface-code-well: #101114;",
+      "--surface-bevel-outer: #24262C;",
+      "--surface-bevel-inner: #2B2E35;",
+      "--surface-popover: #363940;",
+      "--goat2-bg: #0B0B0D;",
+      "--goat2-canvas: #16171A;",
+      "--goat2-rail: #0B0B0D;",
+      "--goat2-sidebar: var(--surface-sidebar);",
+      "--goat2-composer: #2B2E35;",
+      "--goat2-popover: #363940;",
+      "--goat2-ink: #F1F2F5;",
+      "--goat2-muted: #BCC2CF;",
+      "--goat2-faint: #9BA3B3;",
     ]) {
       expect(darkBlock).toContain(token);
     }
@@ -73,18 +81,21 @@ describe("dark mode surface tokens", () => {
     };
     const contrast = (a: string, b: string) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number]; return (hi + 0.05) / (lo + 0.05); };
 
-    const ladder = ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-code-well", "--surface-popover", "--goat2-bot-bubble-user"].map((name) => [name, token(darkBlock, name)] as const);
+    const ladder = ["--surface-shell", "--surface-sidebar", "--surface-well", "--surface-bevel-outer", "--surface-bevel-inner", "--surface-popover", "--goat2-bot-bubble-user"].map((name) => [name, token(darkBlock, name)] as const);
     for (let i = 1; i < ladder.length; i++) {
       expect(luminance(ladder[i]![1]), `${ladder[i]![0]} above ${ladder[i - 1]![0]}`).toBeGreaterThan(luminance(ladder[i - 1]![1]));
     }
-    const surfaces = ladder.slice(2);
+    // Recessed code well (#101114) sits recessed below the #16171A workspace well while staying above the #0B0B0D shell.
+    expect(luminance(token(darkBlock, "--surface-code-well"))).toBeLessThan(luminance(token(darkBlock, "--surface-well")));
+    expect(luminance(token(darkBlock, "--surface-code-well"))).toBeGreaterThan(luminance(token(darkBlock, "--surface-shell")));
+    const surfaces = [...ladder.slice(2), ["--surface-code-well", token(darkBlock, "--surface-code-well")] as const];
     for (const [name, surface] of surfaces) {
-      expect(contrast(token(darkBlock, "--fg-primary"), surface), `primary on ${name}`).toBeGreaterThanOrEqual(11);
-      expect(contrast(token(darkBlock, "--fg-secondary"), surface), `secondary on ${name}`).toBeGreaterThanOrEqual(8);
+      expect(contrast(token(darkBlock, "--fg-primary"), surface), `primary on ${name}`).toBeGreaterThanOrEqual(9);
+      expect(contrast(token(darkBlock, "--fg-secondary"), surface), `secondary on ${name}`).toBeGreaterThanOrEqual(5.5);
       expect(contrast(token(darkBlock, "--fg-muted"), surface), `muted on ${name}`).toBeGreaterThanOrEqual(4.5);
     }
-    // Faint text is the composer placeholder: AA on the canvas and on the composer fill.
-    for (const name of ["--surface-well", "--goat2-composer"]) {
+    // Faint text (#9BA3B3): AA on the canvas, composer, and #363940 dark overlay (4.56:1 min).
+    for (const name of ["--surface-well", "--goat2-composer", "--surface-popover"]) {
       expect(contrast(token(darkBlock, "--fg-faint"), token(darkBlock, name)), `faint on ${name}`).toBeGreaterThanOrEqual(4.5);
     }
 

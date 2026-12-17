@@ -286,6 +286,14 @@ pub fn default_pen_transport_config() -> PenTransportConfig {
     PenTransportConfig::default()
 }
 
+/// The relays compiled into this build for `channel` (`pen/internal/relays/{release,dev}.txt`, the files Go's
+/// `relays.List` embeds), in file order. The phone's machine socket path reads them here instead of from the Go
+/// module (mobile Pen L1-E).
+#[uniffi::export]
+pub fn pen_compiled_relays(channel: PenChannel) -> Vec<String> {
+    goat2_mobile_transport::pen::wire::compiled_relays(channel.into())
+}
+
 #[uniffi::export]
 pub fn pen_new_identity() -> Result<PenIdentityKeys, PenTransportError> {
     guard_ffi(None, || {

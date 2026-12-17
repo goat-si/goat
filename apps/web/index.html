@@ -19,10 +19,10 @@
          specificity: app.css and a kept palette (theme-boot.js) win as soon as they apply. React reuses these classes. A page whose bundle never loads offers a reload
          after 15 s (CSS delay; nothing can localize it before the bundle, so it stays English). -->
     <style>
-      :where(html){background-color:#F5F5F5}
-      :where(html.dark){background-color:color-mix(in srgb,#0E1117,#22252B var(--dark-lift,0%))}
-      .goat-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;box-sizing:border-box;text-align:center;color:var(--goat2-ink,#111215);font:12px/17px "SF Pro",system-ui,-apple-system,"Segoe UI",sans-serif;cursor:default}
-      :where(.dark) .goat-boot{color:var(--goat2-ink,#F1F2F4)}
+      :where(html){background-color:#F1F2F4}
+      :where(html.dark){background-color:color-mix(in srgb,#0B0B0D,#1F1F21 var(--dark-lift,0%))}
+      .goat-boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;box-sizing:border-box;text-align:center;color:var(--goat2-ink,#15171B);font:12px/17px -apple-system,BlinkMacSystemFont,"Pretendard Variable","Pretendard","Apple SD Gothic Neo","Malgun Gothic","Segoe UI",system-ui,sans-serif;cursor:default}
+      :where(.dark) .goat-boot{color:var(--goat2-ink,#F1F2F5)}
       .goat-boot p{margin:0}
       .goat-boot::before{content:"";position:absolute;inset:0 0 auto;height:40px;-webkit-app-region:drag}
       .goat-boot-stage{display:flex;flex-direction:column;align-items:center;gap:18px;-webkit-user-select:none;user-select:none;animation:goat-boot-in .4s ease-out calc(.15s + var(--goat-boot-t,0s)) both}

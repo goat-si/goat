@@ -26,6 +26,7 @@ import { HOT_MAP_CONTEXT_READERS, MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS,
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
 import { ANDROID_EXPOVIEW_DESCRIPTION, ANDROID_EXPOVIEW_RATCHET_ID, measureAndroidExpoViewRatchet } from "./ratchet-android-expoview.ts";
+import { RECESSED_PRECISION_DESCRIPTION, RECESSED_PRECISION_RATCHET_ID, measureRecessedPrecisionRatchet } from "./ratchet-recessed-precision.ts";
 export { measureCrateLayers } from "./ratchet-crate-layers.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
@@ -67,6 +68,7 @@ export const RATCHET_IDS = [
   ...LATTICE_RATCHET_IDS,
   ...FEATURE_RATCHET_IDS,
   ANDROID_EXPOVIEW_RATCHET_ID,
+  RECESSED_PRECISION_RATCHET_ID,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -146,6 +148,7 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...LATTICE_DESCRIPTIONS,
   ...FEATURE_DESCRIPTIONS,
   [ANDROID_EXPOVIEW_RATCHET_ID]: ANDROID_EXPOVIEW_DESCRIPTION,
+  [RECESSED_PRECISION_RATCHET_ID]: RECESSED_PRECISION_DESCRIPTION,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -668,6 +671,7 @@ export function measureRepoRatchets(
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
   byRatchet[ANDROID_EXPOVIEW_RATCHET_ID].push(...measureAndroidExpoViewRatchet(repoRoot));
+  byRatchet[RECESSED_PRECISION_RATCHET_ID].push(...measureRecessedPrecisionRatchet(repoRoot));
   for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   byRatchet["mobile-unsafe-dynamic-imports"].push(...mobileLazyImportStaleFindings(MOBILE_LAZY_IMPORTS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));

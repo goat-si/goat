@@ -13,9 +13,9 @@ export function Frame({ top, rail, sidebar, main }: { top: ReactNode; rail: Reac
         {top}
         <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minHeight: '0px' }}>
           {rail}
-          <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--shell-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
+          <div data-card="" style={{ backgroundColor: 'var(--surface-sidebar)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--shell-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
             {sidebar}
-            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: '14px', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim)', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
+            <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', margin: '0px', minHeight: '0px', minWidth: '0px', overflow: 'clip' }}>
               {main}
             </div>
           </div>
@@ -196,7 +196,7 @@ export function Rail({ main, extra, home, more, nav, bottom }: { main: ReactNode
 /** 2R-1 0.0.1.0.0 */
 export function RailMainBot({ face, badge, button }: { face: ReactNode; badge: ReactNode; button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-surface-muted, #F3F3F3)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-selected)', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '17px', width: '17px' }}>
         {face}
       </div>
@@ -233,12 +233,14 @@ export function RailHome({ button }: { button: El }) {
 // @paper-parts-segment 14
 /** 2R-1 0.0.1.0.2 */
 export function RailMore({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-        <circle cx="12" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="19" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="5" cy="12" r="1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="1" fill="none" stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="19" cy="12" r="1" fill="none" stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="5" cy="12" r="1" fill="none" stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -247,11 +249,13 @@ export function RailMore({ button }: { button: El }) {
 // @paper-parts-segment 15
 /** 2R-1 0.0.1.0.5 */
 export function RailInbox({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -260,12 +264,14 @@ export function RailInbox({ button }: { button: El }) {
 // @paper-parts-segment 16
 /** 2R-1 0.0.1.0.6 */
 export function RailUsage({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M5 21v-6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M12 21V3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19 21V9" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M5 21v-6" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12 21V3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19 21V9" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -274,13 +280,15 @@ export function RailUsage({ button }: { button: El }) {
 // @paper-parts-segment 17
 /** 2R-1 0.0.1.0.7 */
 export function RailPulls({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <circle cx="18" cy="18" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="6" cy="6" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6" y1="9" y2="21" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="18" cy="18" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="6" cy="6" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M13 6h3a2 2 0 0 1 2 2v7" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6" y1="9" y2="21" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -289,17 +297,19 @@ export function RailPulls({ button }: { button: El }) {
 // @paper-parts-segment 18
 /** 2R-1 0.0.1.0.8 */
 export function RailMemory({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M12 18V5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M17.997 5.125a4 4 0 0 1 2.526 5.77" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M6 18a4 4 0 0 1-2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M6.003 5.125a4 4 0 0 0-2.526 5.77" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M12 18V5" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M17.997 5.125a4 4 0 0 1 2.526 5.77" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M6 18a4 4 0 0 1-2-7.464" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M6.003 5.125a4 4 0 0 0-2.526 5.77" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -308,15 +318,17 @@ export function RailMemory({ button }: { button: El }) {
 // @paper-parts-segment 19
 /** 2R-1 0.0.1.0.9 */
 export function RailRoutines({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M16 14v2.2l1.6 1" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M16 2v4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M3 10h5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M8 2v4" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="16" cy="16" r="6" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M16 14v2.2l1.6 1" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M16 2v4" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 10h5" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M8 2v4" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="16" cy="16" r="6" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -325,13 +337,15 @@ export function RailRoutines({ button }: { button: El }) {
 // @paper-parts-segment 20
 /** 2R-1 0.0.1.0.10 */
 export function RailMachines({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6.01" y1="6" y2="6" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <line x1="6" x2="6.01" y1="18" y2="18" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="20" height="8" x="2" y="2" rx="2" ry="2" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="20" height="8" x="2" y="14" rx="2" ry="2" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6.01" y1="6" y2="6" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <line x1="6" x2="6.01" y1="18" y2="18" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -353,11 +367,13 @@ export function RailSearch({ button }: { button: El }) {
 // @paper-parts-segment 22
 /** 2R-1 0.0.1.0.13 */
 export function RailSettings({ button }: { button: El }) {
+  const active = button["data-active"] === true || button["data-active"] === "true";
+  const stroke = active ? "var(--fg-primary)" : "var(--goat2-muted, #5D5D5D)";
   return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', ...(active ? { backgroundColor: 'var(--surface-row-selected)' } : {}), borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="12" cy="12" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="12" cy="12" r="3" fill="none" stroke={stroke} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -470,7 +486,7 @@ export function SectionHeader({ label }: { label: ReactNode }) {
 export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
@@ -493,7 +509,7 @@ export function BotRowNeeds({ face, dot, name, line, root }: { face: ReactNode; 
 export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: ReactNode; dot: ReactNode; name: ReactNode; line: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--goat2-selected-strong, #E8E8E8)', borderRadius: '6px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', backgroundColor: 'var(--surface-row-active)', border: '1px solid var(--border-bevel-inner)', borderRadius: '8px', boxShadow: 'var(--goat2-selected-shadow, #ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px)', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', overflow: 'visible', position: 'relative', width: '32px' }}>
           {face}
           {dot}
@@ -516,7 +532,7 @@ export function BotRowNeedsSelected({ face, dot, name, line, root }: { face: Rea
 export function BotRow({ face, name, line, time, root }: { face: ReactNode; name: ReactNode; line: ReactNode; time: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-      <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
+      <div {...root} style={{ alignItems: 'center', border: '1px solid transparent', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '54px', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '32px', width: '32px' }}>
           {face}
         </div>
@@ -548,7 +564,7 @@ export function RowDot() {
 /** 2R-1 0.0.1.1.0.3.0.0.1 */
 export function RowDotSelected() {
   return (
-    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--goat2-selected-strong, #E8E8E8) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
+    <div style={{ backgroundColor: 'var(--goat2-accent-blue, #0169CC)', borderRadius: 'calc(infinity * 1px)', boxShadow: 'var(--surface-row-active) 0px 0px 0px 2px', boxSizing: 'border-box', height: '9px', left: '24px', position: 'absolute', top: '-1px', width: '9px' }} />
   );
 }
 

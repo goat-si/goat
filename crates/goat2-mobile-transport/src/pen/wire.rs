@@ -667,8 +667,9 @@ const COMPILED_DEV_RELAYS: &str = include_str!("../../../../pen/internal/relays/
 
 fn parse_relay_list_file(text: &str) -> Vec<String> {
     text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        // As Go's relays.Parse: everything from the first '#' is a comment, then trim and skip empty lines.
+        .map(|line| line.split_once('#').map_or(line, |(kept, _)| kept).trim())
+        .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
         .collect()
 }
@@ -739,4 +740,33 @@ pub fn fallback_relays_for(
 /// Encode a pairing QR payload into a `<scheme>://pair?pen=<b64>` link.
 pub fn format_pairing_link(scheme: &str, payload: &[u8]) -> String {
     format!("{scheme}://pair?pen={}", encode_b64url(payload))
+}
+
+#[cfg(test)]
+mod compiled_relay_list_tests {
+    use super::{ChannelTag, compiled_relays, parse_relay_list_file};
+
+    #[test]
+    fn parses_like_go_relays_parse() {
+        let text = "# header\nhttps://a.example  # trailing note\n\n   \n  https://b.example\n#https://c.example\n";
+        assert_eq!(
+            parse_relay_list_file(text),
+            vec![
+                "https://a.example".to_string(),
+                "https://b.example".to_string()
+            ]
+        );
+    }
+
+    /// The phone reads this list from Rust while Go services (pairing, HTTP) still dial with it, and the two take
+    /// their channel from different places (the bundle id, the gomobile bind). That is safe only while both channels
+    /// list the same relays: a change that splits them must first make the phone's Go and Rust agree on the channel.
+    #[test]
+    fn dev_and_release_list_the_same_relays() {
+        assert_eq!(
+            compiled_relays(ChannelTag::Dev),
+            compiled_relays(ChannelTag::Release)
+        );
+        assert!(!compiled_relays(ChannelTag::Release).is_empty());
+    }
 }

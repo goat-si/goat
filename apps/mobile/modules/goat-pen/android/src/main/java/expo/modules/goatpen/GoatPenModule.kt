@@ -11,10 +11,11 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import expo.modules.goatnativecontrols.BackgroundQuiesce
 import expo.modules.goatnativecontrols.InboundBatcher
 import expo.modules.goatnativecontrols.NativeFrameIngress
 import expo.modules.goatnativecontrols.NativeFrameSink
+import expo.modules.goatnativecontrols.PenGoUse
+import expo.modules.goatnativecontrols.PenShell
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -82,16 +83,6 @@ class GoatPenModule : Module() {
   private val readers = Executors.newCachedThreadPool()
   private val ioExecutor = Executors.newCachedThreadPool()
   private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
-  // React Native pauses JS timers when the host pauses, so the JS background releases (10 s peer release, 30 s direct
-  // socket close) cannot fire while the app is in the background: these native marks run them (onBackgroundQuiesce).
-  private val backgroundQuiesce = BackgroundQuiesce(
-    schedule = { delay, work ->
-      val future = batchScheduler.schedule({ work() }, delay, TimeUnit.MILLISECONDS)
-      val cancel: () -> Unit = { future.cancel(false) }
-      cancel
-    },
-    emit = { elapsed -> emitAccountRoomEvent("onBackgroundQuiesce", mapOf("elapsedMs" to elapsed)) },
-  )
   // Inbound frame coalescing (2 ms window, 64 frames, 256 KiB); accessed exclusively on `batchScheduler`.
   private val batcher = InboundBatcher<String, String>(
     schedule = { delayNs, work ->
@@ -101,19 +92,9 @@ class GoatPenModule : Module() {
     },
     deliver = { id, texts -> if (!isDestroyed()) emitBatch(id, texts) },
   )
-  // LAN discovery of direct candidates (PenLanDiscovery); null without an Android context. A new direct address for a
-  // node makes JS run that machine's upgrade probe (debounced in LanDiscoveryCore).
-  private val lanDiscovery: PenLanDiscovery? by lazy {
-    appContext.reactContext?.let { context ->
-      PenLanDiscovery(context) { nodeId -> emitAccountRoomEvent("onLanCandidateResolved", mapOf("nodeId" to nodeId)) }
-    }
-  }
-  // Module startup (Go runtime load, the direct-address owner, LAN discovery, the network monitor) runs here,
-  // off the thread that creates the module during app start; OnDestroy's stop runs here too, so it always follows
-  // startup and nothing starts behind it. A dial needs no wait: target() installs the owner and starts discovery.
-  private val lifecycleExecutor = Executors.newSingleThreadExecutor()
-  // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
-  private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
+  // This module's listeners on the process-wide Go-free shell (PenShell: LAN discovery, the network path and the
+  // background marks), forwarded under GoatPen's legacy event names for older JS. The shell outlives this module.
+  private var shellTokens: Triple<Int, Int, Int>? = null
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
@@ -133,6 +114,7 @@ class GoatPenModule : Module() {
       check(!destroyed) { "module destroyed" }
       mediaProxy?.let { return it }
     }
+    PenGoUse.shared.note("mediaProxy", transport = true)
     val created = Penbridge.newMediaProxy()
     val winner = synchronized(lock) {
       if (destroyed) {
@@ -198,10 +180,14 @@ class GoatPenModule : Module() {
     }
     return result
   }
-  // The direct addresses nodes told this phone live in no-backup storage (hints for this device only). Called when the
-  // module is created and before each dial, since the React context may not exist yet at creation. Go resolves ownership on first use.
+  // The direct addresses nodes told this phone live in no-backup storage (hints for this device only). Installed before
+  // the first Go hint use (each dial's target() and the forget/clear exports), never at module creation: Expo creates
+  // this module on every launch, and a launch whose machine sockets run on Rust makes no Go call (mobile Pen L1-E). Go
+  // resolves ownership on first use. Without an application context the call fails: a hint use without the owner would
+  // read and write Go's temporary memory cache instead of the launch's owner.
   private fun installDirectAddrOwner() {
-    appContext.reactContext?.let { GoatPenDirectHints.install(it) }
+    val context = checkNotNull(appContext.reactContext) { "no application context for the Pen direct-address owner" }
+    GoatPenDirectHints.installOnce(context)
   }
   // The owner tag of a request made with a retirable phone key (devlog 2026-12-15-mobile-retired-media-routes.md):
   // "owner" (the key's reference, never key material) and "ownerGen" travel together or not at all.
@@ -217,56 +203,43 @@ class GoatPenModule : Module() {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
     installDirectAddrOwner()
+    // Every Go dial (socket, pairing, HTTP, media, account admission) builds its node here: the shell records that Go
+    // now holds transport state (relay winners, MagicDNS answers, sessions) a network change must clear.
+    PenGoUse.shared.note("dial", transport = true)
     // Direct candidates come from LAN discovery (the first call starts it), from the machine's pairing QR v2 (options
     // "direct", CONTRACT v1.7) and from what the node itself told this phone on an earlier session (penbridge's cache,
     // contract "Direct addresses"); Go drops any that cannot be dialed and the relays stay in the race. A machine paired
     // from a relay-less QR has no relays and only these.
-    val discovery = lanDiscovery
-    discovery?.start()
     val direct = (options["direct"] as? List<*>)?.filterIsInstance<String>().orEmpty()
-    val hints = (listOf(discovery?.candidates(nodeId) ?: "") + direct).joinToString("\n")
+    val hints = (listOf(PenShell.lanCandidates(nodeId)) + direct).joinToString("\n")
     val node = Penbridge.nodeWithDirectHints(nodeId, options["noisePub"] as String, hints, (options["relays"] as List<*>).joinToString("\n"))
     return Target(identity, node, options["service"] as String, (options["timeoutMs"] as Number).toLong())
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
     Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError", "onNetworkPathChanged", "onLanCandidateResolved", "onBackgroundQuiesce")
-    // Host pause and resume: the same moments React Native's AppState turns "background" and "active" on Android.
-    // mDNS browsing keeps the Wi-Fi radio busy with multicast: never in the background; a return opens a window again.
-    OnActivityEntersBackground {
-      backgroundQuiesce.background()
-      lanDiscovery?.pause()
-    }
-    OnActivityEntersForeground {
-      backgroundQuiesce.foreground()
-      lanDiscovery?.resume()
-    }
+    // Host pause and resume (the background marks, LAN browse windows) belong to GoatPenShell. Expo creates this module
+    // on every launch, before any JS: no Go call here. The legacy events forward the shell's for older JS.
     OnCreate {
-      lifecycleExecutor.execute {
-        if (!isDestroyed()) {
-          installDirectAddrOwner()
-          lanDiscovery?.startIfUsedBefore()
-          // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
-          // LAN discovery drops the old network's addresses and browses the new one.
-          networkPath?.start { summary, satisfied ->
-            lanDiscovery?.networkChanged(summary)
-            emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to summary, "satisfied" to satisfied))
-          }
-        }
+      appContext.reactContext?.let { PenShell.start(it) }
+      val path = PenShell.pathEvents.add { event ->
+        emitAccountRoomEvent("onNetworkPathChanged", mapOf("summary" to event.summary, "satisfied" to event.satisfied))
       }
+      val lan = PenShell.lanEvents.add { nodeId -> emitAccountRoomEvent("onLanCandidateResolved", mapOf("nodeId" to nodeId)) }
+      val quiesce = PenShell.quiesceEvents.add { elapsed -> emitAccountRoomEvent("onBackgroundQuiesce", mapOf("elapsedMs" to elapsed)) }
+      synchronized(lock) { shellTokens = Triple(path, lan, quiesce) }
     }
-    AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
+    AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { PenShell.pathSummary() } }
     Function("peekAllowedRelays") { peekPenRelays() }
     // What LAN discovery knows of a node (browse, resolution) for the Direct connection view.
     Function("lanCandidates") { nodeId: String ->
-      val discovery = lanDiscovery
-      discovery?.start()
-      discovery?.candidates(nodeId) ?: ""
+      PenShell.lanCandidates(nodeId)
     }
     AsyncFunction("lanDiscoveryStatus") { nodeId: String, promise: Promise ->
-      offModuleQueue(promise, "ERR_PEN_PATH") { lanDiscovery?.status(nodeId) ?: emptyMap<String, Any>() }
+      offModuleQueue(promise, "ERR_PEN_PATH") { PenShell.lanStatus(nodeId) }
     }
-    AsyncFunction("localTailnet") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.localTailnet() } }
+    // The Go-free check (PenTailnet), same rule as pen/mobile LocalTailnet.
+    AsyncFunction("localTailnet") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { PenShell.localTailnet() } }
     AsyncFunction("forgetRelayWinners") { promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { Penbridge.forgetRelayWinners(); null }
     }
@@ -911,13 +884,12 @@ class GoatPenModule : Module() {
     }
 
     OnDestroy {
-      backgroundQuiesce.destroy()
-      // Queued behind startup on the same thread (a shut-down executor still runs what it queued).
-      lifecycleExecutor.execute {
-        lanDiscovery?.stop()
-        networkPath?.stop()
+      // Only this module's listeners: LAN discovery, the path monitor and the marks belong to the shell.
+      synchronized(lock) { shellTokens.also { shellTokens = null } }?.let { (path, lan, quiesce) ->
+        PenShell.pathEvents.remove(path)
+        PenShell.lanEvents.remove(lan)
+        PenShell.quiesceEvents.remove(quiesce)
       }
-      lifecycleExecutor.shutdown()
       val all = synchronized(lock) {
         destroyed = true
         val pending = opens.values.toList()

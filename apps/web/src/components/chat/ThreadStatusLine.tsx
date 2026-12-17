@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { useClientSettings } from "../../hooks/useSettings";
 import { InlineButton } from "../ui/button";
 
 // Ported 1:1 from GOAT 1 apps/web/src/components/chat/ThreadStatusLine.tsx:1-34.
@@ -12,8 +11,6 @@ export function ThreadStatusLine(props: {
   // Set for clock-dependent labels to trigger updates.
   readonly clockMinute?: string;
 }) {
-  // Muted, the action blends into the status text; the New design gives it full color.
-  const redesign = useClientSettings((s) => s.redesignEnabled);
   return (
     <div
       data-chat-thread-status-line="true"
@@ -23,7 +20,7 @@ export function ThreadStatusLine(props: {
       <span className="min-w-0 truncate">{props.label}</span>
       <span aria-hidden="true">·</span>
       <InlineButton
-        tone={redesign ? "default" : "muted"}
+        tone="default"
         disabled={props.actionDisabled}
         onClick={props.onAction}
       >

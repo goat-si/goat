@@ -108,12 +108,12 @@ describe("cached boot colours", () => {
     localStorage.setItem("goat2:dark-brightness", "100");
     initializeAppearance();
     const chrome = () => document.querySelector('meta[name="theme-color"]')?.getAttribute("content");
-    expect(chrome()).toBe("#22252b");
+    expect(chrome()).toBe("#1f1f21");
     setActiveThemePalette("ocean");
     expect(root().dataset.darkBrightness).toBeUndefined();
     setActiveThemePalette("default");
     expect(root().dataset.darkBrightness).toBe("100");
-    expect(chrome()).toBe("#22252b");
+    expect(chrome()).toBe("#1f1f21");
     resetAppearanceModules();
     boot("?safeAppearance=1");
     initializeAppearance();

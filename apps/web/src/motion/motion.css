@@ -106,7 +106,7 @@ html[data-motion-rest="true"] .visible-animate-spin,
 html[data-motion-rest="true"] .visible-animate-status-pulse,
 html[data-motion-rest="true"] [class*="animate-status-pulse"],
 html[data-motion-rest="true"] [data-spin],
-html[data-motion-rest="true"] .live-tool-shine {
+html[data-motion-rest="true"] .fleet-graph * {
   animation-play-state: paused !important;
   will-change: auto !important;
 }
@@ -137,7 +137,8 @@ html[data-reduced-motion="true"] [data-goat-media-layer] {
 
 html[data-reduced-motion="true"] [data-goat-reveal-word],
 html[data-reduced-motion="true"] [data-goat-media-shimmer],
-html[data-reduced-motion="true"] [class*="animate-status-pulse"] {
+html[data-reduced-motion="true"] [class*="animate-status-pulse"],
+html[data-reduced-motion="true"] .fleet-graph * {
   animation: none !important;
   will-change: auto !important;
 }

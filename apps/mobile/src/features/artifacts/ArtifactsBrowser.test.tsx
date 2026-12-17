@@ -19,7 +19,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Share: { share: mocks.share },
-  ScrollView: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  ScrollView: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
   View: (props: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
     <div data-testid={props.testID} aria-label={props.accessibilityLabel}>
       {props.children}
@@ -689,5 +691,40 @@ describe("ArtifactsBrowser pin answers", () => {
     // The newer detail stays on screen.
     expect(q(host, "artifact-version-2")).not.toBeNull();
     unmount();
+  });
+
+  it("pins Back outside ScrollView in standalone viewer and omits duplicate back bar when useNativeHeader is set while preserving SourceBadge", async () => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ artifact: A, version: v(2), text: "Body" }));
+
+    const { host, unmount } = await render(true);
+    await click(q(host, "artifact-row-art_a"));
+    const pinnedHeader = q(host, "artifact-viewer-pinned-header");
+    const scroll = q(host, "artifact-viewer-scroll");
+    const backBtn = host.querySelector('[aria-label="Back to artifacts"]');
+    expect(pinnedHeader?.contains(backBtn!)).toBe(true);
+    expect(scroll?.contains(backBtn!)).toBe(false);
+    await unmount();
+
+    const nativeHost = document.createElement("div");
+    const nativeRoot = createRoot(nativeHost);
+    await act(async () => {
+      nativeRoot.render(
+        <ArtifactsBrowser
+          environmentId={ENV}
+          machineLabel="Mac Studio"
+          connected
+          searchQuery=""
+          initialArtifact={A}
+          useNativeHeader
+          onSelectThread={() => undefined}
+        />,
+      );
+    });
+    expect(q(nativeHost, "artifact-viewer-pinned-header")).toBeNull();
+    expect(nativeHost.querySelector('[aria-label="Back to artifacts"]')).toBeNull();
+    expect(q(nativeHost, "artifact-source-live")).not.toBeNull();
+    act(() => nativeRoot.unmount());
   });
 });

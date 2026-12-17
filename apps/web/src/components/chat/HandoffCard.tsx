@@ -226,11 +226,11 @@ function HandoffCardContent({
         "min-w-0 text-foreground",
         layout === "dock"
           ? "w-full px-3 py-2.5"
-          : "rounded-xl border border-border/70 bg-card/50 px-3.5 py-3 shadow-xs",
+          : "rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
       )}
     >
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground">
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-(--surface-row-hover) text-muted-foreground">
           {effectiveState === "completed" ? (
             <CheckIcon aria-hidden="true" className="size-3.5 text-success" />
           ) : (
@@ -239,19 +239,19 @@ function HandoffCardContent({
         </span>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="min-w-0 truncate text-sm font-medium text-foreground">
+            <h3 className="min-w-0 truncate text-sm font-semibold text-foreground">
               {handoff.title}
             </h3>
             <Badge size="sm" variant={statusVariant} data-handoff-status-badge="">
               {statusLabel}
             </Badge>
-            <span className="text-2xs text-muted-foreground">{kindLabel}</span>
+            <span className="text-xs text-muted-foreground">{kindLabel}</span>
           </div>
 
           {inherited ? (
             <p
               data-handoff-inherited=""
-              className="text-2xs text-muted-foreground"
+              className="text-xs text-muted-foreground"
             >
               {t("handoff.inherited")}
             </p>
@@ -280,7 +280,7 @@ function HandoffCardContent({
               {apps.map((app) => (
                 <span
                   key={app}
-                  className="rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-2xs text-muted-foreground"
+                  className="rounded-md bg-(--surface-row-hover) px-1.5 py-0.5 text-xs text-muted-foreground"
                 >
                   {app}
                 </span>

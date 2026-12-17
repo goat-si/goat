@@ -822,6 +822,7 @@ function BrowserUnavailableScreen({ onClose }: { readonly onClose: () => void })
       style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
     >
       <SheetHeader
+        presentation="inline"
         title={gt("Browser")}
         onClose={onClose}
         accessibilityLabel={gt("Close browser")}

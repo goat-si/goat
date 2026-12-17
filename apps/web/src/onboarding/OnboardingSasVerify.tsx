@@ -80,7 +80,7 @@ export function OnboardingSasVerify({
           style={{
             fontSize: 12,
             lineHeight: "16px",
-            fontWeight: 550,
+            fontWeight: 600,
             color: "var(--goat2-muted)",
           }}
         >

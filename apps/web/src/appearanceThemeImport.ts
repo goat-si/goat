@@ -6,12 +6,15 @@ import { isSafeAppearance } from "./appearanceSafeMode.ts";
 import { syncPaletteScope } from "./appearancePaletteScope.ts";
 import { DEFAULT_THEME_COLOR, paletteDeclarations, syncThemeColorMeta, toHexColor } from "./appearancePaletteTokens.ts";
 import {
-  BUILT_IN_THEMES,
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeDefinition,
 } from "@goat2/client/theme-palettes";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "./lib/themePaletteColors.ts";
+import {
+  BUILT_IN_THEMES,
+  GOAT_DARK_THEME_COLORS,
+  GOAT_LIGHT_THEME_COLORS,
+} from "./lib/themePaletteColors.ts";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";
 
@@ -74,6 +77,9 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--secondary-foreground",
   "--muted",
   "--muted-foreground",
+  "--placeholder",
+  "--secondary-label",
+  "--icon-muted",
   "--accent",
   "--accent-foreground",
   "--border",
@@ -82,6 +88,11 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--sidebar",
   "--sidebar-foreground",
   "--sidebar-border",
+  "--sidebar-row-hover",
+  "--sidebar-row-active",
+  "--sidebar-row-selected",
+  "--code-background",
+  "--code-foreground",
   // GOAT 2 shell chrome variables (apps/web/src/app.css)
   "--goat2-bg",
   "--goat2-canvas",
@@ -127,6 +138,8 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--surface-bevel-outer",
   "--surface-bevel-inner",
   "--surface-user-bubble",
+  "--surface-row-hover",
+  "--surface-row-active",
   "--surface-row-selected",
   "--surface-popover",
   "--border-subtle",
@@ -138,6 +151,9 @@ export const APPLIED_CSS_PROPERTIES: ReadonlyArray<string> = [
   "--fg-secondary",
   "--fg-muted",
   "--fg-faint",
+  "--signal-needs",
+  "--signal-danger",
+  "--signal-warning",
   "--goat-composer-fill",
   "--app-chrome-background",
   // Legacy palette mirror tokens
@@ -735,9 +751,9 @@ export function applyDarkBrightness(root: HTMLElement, dark: boolean): void {
   if (level) {
     root.dataset.darkBrightness = String(level);
     root.style.setProperty("--dark-lift", level + "%");
-    // Desktop keeps #rrggbb. Match the shell's 20-channel sRGB lift in app.css.
+    // Desktop keeps #rrggbb. Match the shell's 20-channel sRGB lift in app.css (#0B0B0D -> #1F1F21).
     const lift = 20 * level / 100;
-    syncThemeColorMeta(toHexColor({ r: (14 + lift) / 255, g: (17 + lift) / 255, b: (23 + lift) / 255 }));
+    syncThemeColorMeta(toHexColor({ r: (11 + lift) / 255, g: (11 + lift) / 255, b: (13 + lift) / 255 }));
   } else {
     root.removeAttribute("data-dark-brightness");
     root.style.removeProperty("--dark-lift");

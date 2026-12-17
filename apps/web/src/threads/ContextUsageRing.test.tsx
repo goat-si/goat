@@ -385,8 +385,8 @@ describe("threads danger CSS token discipline", () => {
     const darkHighContrastBlock =
       appCss.match(/html\.dark\[data-high-contrast="true"\]\s*\{([\s\S]*?)\}/)?.[1] ?? "";
 
-    expect(rootBlock).toContain("--goat2-danger: #D83A3A;");
-    expect(darkBlock).toContain("--goat2-danger: #F87171;");
+    expect(rootBlock).toContain("--goat2-danger: #B51D2B;");
+    expect(darkBlock).toContain("--goat2-danger: #FF7B86;");
     expect(darkHighContrastBlock).toContain("--goat2-danger: #FCA5A5;");
   });
 

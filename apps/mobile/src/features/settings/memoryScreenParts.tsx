@@ -35,7 +35,7 @@ export function Action(props: {
   readonly disabled?: boolean;
   readonly tone?: "danger";
 }) {
-  return <SettingsActionRow icon="brain" {...props} />;
+  return <SettingsActionRow {...props} />;
 }
 export function Field(props: {
   readonly label: string;

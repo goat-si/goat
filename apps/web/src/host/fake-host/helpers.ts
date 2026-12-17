@@ -1,7 +1,7 @@
 // FakeHost's module-level helpers: log line and card builders, frame redaction, demo defaults and shared counters.
 import type { ThreadWorkspace,WorkspaceStrategy } from "@goat2/contracts-rs";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
-import type { ClientFrame,DiffList,HostSettings,LogLine,ThreadCard,TurnItem } from "../wire.ts";
+import type { BotProfile,ClientFrame,DiffList,HostSettings,LogLine,ThreadCard,TurnItem } from "../wire.ts";
 import { type Ev } from "./types.ts";
 
 
@@ -178,6 +178,7 @@ export function defaultFakeHostSettings(overrides?: Partial<HostSettings>): Host
     sidebarAutoSettleOnMerge: true,
     sidebarAutoSettleKeepPullRequests: false,
     promptSuggestions: true,
+    defaultExecutionMachine: "last",
     keepAwakeWhileAgentsWork: true,
     computerUseEnabled: true,
     remoteLiveAccess: { devices: "control", desktop: "control", browser: "control" },
@@ -215,4 +216,20 @@ export function demoWorkspace(root: string, strategy: WorkspaceStrategy, threadI
     return { mode: "worktree", root, worktreePath: strategy.worktreePath, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: "ready" };
   }
   return { mode: "local", root, worktreePath: null, branch: strategy.branch ?? null, baseRef: null, managed: false, preparation: null };
+}
+
+export function updatedFakeBot(prev: BotProfile, frame: Extract<ClientFrame, { type: "update_bot" }>): BotProfile {
+  const bot: BotProfile = {
+    ...prev,
+    ...(frame.name !== undefined ? { name: frame.name } : {}),
+    ...(frame.purpose !== undefined ? { purpose: frame.purpose } : {}),
+    ...(frame.face !== undefined ? { face: frame.face } : {}),
+    ...(frame.defaultModelSelection !== undefined ? { defaultModelSelection: frame.defaultModelSelection } : {}),
+    ...(frame.runtimeMode !== undefined ? { runtimeMode: frame.runtimeMode } : {}),
+    ...(frame.finalConfirm !== undefined ? { finalConfirm: frame.finalConfirm } : {}),
+    ...(frame.instructions !== undefined ? { instructions: frame.instructions } : {}),
+  };
+  if (frame.defaultWorkMachineId === null) delete bot.defaultWorkMachineId;
+  else if (frame.defaultWorkMachineId !== undefined) bot.defaultWorkMachineId = frame.defaultWorkMachineId;
+  return bot;
 }

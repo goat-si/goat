@@ -145,7 +145,7 @@ export function MemoryProjectSettings({
             : gt("No repository binding available")}
       </Text>
       <SettingsActionRow
-        icon="brain"
+        icon="link"
         label={gt("Create shared project binding")}
         disabled={!allowed || !binding || busy}
         onPress={() => void save("setExplicit")}
@@ -175,13 +175,13 @@ export function MemoryProjectSettings({
         }}
       />
       <SettingsActionRow
-        icon="brain"
+        icon="folder"
         label={gt("Use repository binding")}
         disabled={!allowed || !binding || busy}
         onPress={() => void save("useRepository")}
       />
       <SettingsActionRow
-        icon="brain"
+        icon="arrow.clockwise"
         label={gt("Review latest project binding")}
         disabled={busy}
         onPress={() => void load()}

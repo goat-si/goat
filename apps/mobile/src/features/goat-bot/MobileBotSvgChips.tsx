@@ -15,7 +15,6 @@ export type MobileBotSvgIconName =
   | "server"
   | "cpu"
   | "clock"
-  | "sparkles"
   | "pencil"
   | "code"
   | "repeat"
@@ -65,10 +64,6 @@ export const ICON_PATHS: Readonly<Record<MobileBotSvgIconName, ReadonlyArray<str
     "M17 15h4",
   ],
   clock: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 7v5l3 2"],
-  sparkles: [
-    "M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z",
-    "M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z",
-  ],
   pencil: ["M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z", "M13.5 6.5l4 4"],
   code: ["M8 8l-4 4 4 4", "M16 8l4 4-4 4", "M14 5l-4 14"],
   repeat: [

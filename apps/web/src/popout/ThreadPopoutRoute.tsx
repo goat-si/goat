@@ -131,7 +131,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
                 color: "var(--fg-secondary)",
                 display: "inline-flex",
                 flexShrink: 0,
-                fontSize: 11.5,
+                fontSize: 12,
                 fontWeight: 500,
                 gap: 6,
                 height: 22,

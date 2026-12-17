@@ -6,6 +6,7 @@ import { beforeEach, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
   alert: vi.fn(),
+  current: true,
   members: null as null | Record<string, unknown>,
   manage: {
     canCreate: true,
@@ -64,10 +65,12 @@ const state = vi.hoisted(() => ({
   holdMenus: false,
   heldMenus: [] as Array<(measured: boolean) => void>,
 }));
+vi.mock("../../components/ui/SheetHeader", () => ({ SheetHeader: () => null }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ getState: () => state.navState, getParent: () => undefined }),
 }));
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   View: ({
     children,
     accessibilityLabel,
@@ -210,6 +213,16 @@ vi.mock("./MobileBotRosterView", () => ({
       </>
     );
   },
+}));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionCatalog: () => ({ machines: [] }),
+  useExecutionMachine: () => ({
+    isCurrent: () => state.current,
+    machines: [],
+    resolution: { kind: "local" },
+    primary: state.roster.environmentId,
+    environmentId: state.roster.environmentId,
+  }),
 }));
 vi.mock("./useMobileBotManage", () => ({ useMobileBotManage: () => state.manage }));
 vi.mock("./useMobileGoatBotMemberModel", () => ({
@@ -416,6 +429,20 @@ async function newBotRoster(options: { visible?: boolean; listed?: Array<object>
     unmount: () => act(async () => root.unmount()),
   };
 }
+
+it("opens the machine sheet instead of quick-creating when a new default arrives before render", async () => {
+  const view = await newBotRoster();
+  try {
+    state.sheet = null;
+    state.current = false;
+    await view.tap();
+    expect(state.manage.create).not.toHaveBeenCalled();
+    expect(state.sheet).toMatchObject({ mode: "create" });
+  } finally {
+    state.current = true;
+    await view.unmount();
+  }
+});
 
 it("creates a bot with one tap under the first free generated name, shows it creating, and ignores a second tap", async () => {
   const view = await newBotRoster({

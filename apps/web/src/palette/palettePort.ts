@@ -35,7 +35,7 @@ export interface PaletteHostPort {
   ) => Promise<{ readonly project: Project; readonly created: boolean } | { readonly error: string }>;
   readonly cards: () => Readonly<Record<string, ThreadCard>>;
   readonly openThread: (threadId: string) => void;
-  readonly openNewThread: () => void;
+  readonly openNewThread: (intent?: import("../newThreadDraft.ts").NewThreadIntent) => void;
   readonly openBot: (botId: string) => void;
   /** Open the previous (-1) or next (1) bot in the sidebar's order (#4246, bot.previous / bot.next). */
   readonly stepBot?: (direction: 1 | -1) => void;

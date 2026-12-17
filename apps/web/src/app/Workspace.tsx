@@ -4,6 +4,7 @@ import { startWorkspaceFocus } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { openThreadPatch } from "../notifications/openThreadPatch.ts";
 import { openPaletteProject } from "../surfaces.shell.ts";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -314,12 +315,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   };
   const stamp = build ? (
     <HintTooltip label={webT("app.buildStampTitle", { branch: build.branch, builtAt: build.builtAt })} describe>
-      <span data-build-stamp="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
+      <span data-build-stamp="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
         {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
       </span>
     </HintTooltip>
   ) : demo ? (
-    <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
+    <HintTooltip label={webT("app.demoTooltip")} describe><span data-demo-tag="" style={{ color: "var(--goat2-faint, #8F8F8F)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "var(--goat2-surface-muted, #F3F3F3)" }}>{import.meta.env.VITE_GOAT2_COMMIT ? webT("app.demoCommit", { commit: import.meta.env.VITE_GOAT2_COMMIT }) : webT("app.demo")}</span></HintTooltip>
   ) : null;
   // The workspace reads only the hosted gate fields; host lists, paths and lite threads re-render the hosted parts that show them.
   const hostedSnap = useHostedWorkspaceStore(useShallow((snapshot) => ({ active: snapshot.active, gate: snapshot.gate, mobileView: snapshot.mobileView })));
@@ -824,7 +825,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
         {splitDialog && <WithHostCards render={(cards) => <SplitThreadDialog cards={cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />} />}
-        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null, pinSuggestion: botId }); }}
+        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId, machine, threadId) => {
+          setNewBot(false);
+          // A peer's bot may not be on the Hub roster. Navigate by its machine-scoped session, never a bare bot id.
+          if (machine) {
+            setUi(threadId ? openThreadPatch(threadKey(threadId, machine), client.getSnapshot().state, poolMain)
+              : { mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId, scopeMachine: machine.nodeId } });
+          } else {
+            setUi({ mode: "bots", botId, panelThreadId: null, pinSuggestion: botId });
+          }
+        }}
           initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /><LazyRouteLoaded route="new-bot" /></Suspense></LazyRouteBoundary>}
       </>
     );

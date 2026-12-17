@@ -9,6 +9,7 @@ fn admission_takes_only_what_is_newer_than_every_fence_seen_here() {
         fence,
         seq,
         profile: PoolReplicaProfile {
+            default_work_machine_id: None,
             name: "GOAT".into(),
             purpose: String::new(),
             instructions: None,
@@ -155,6 +156,7 @@ async fn a_promoted_stand_in_replies_with_the_replicated_conversation_and_memory
     let standin = b.host.bot(&BotId::new(STANDIN_BOT_ID)).expect("a stand-in");
     assert_eq!(standin.role, BotRole::Main);
     assert!(standin.archived_at.is_none());
+    assert_eq!(standin.default_work_machine_id.as_deref(), Some("desk-2"));
     assert_eq!(standin.instructions.as_deref(), Some("Answer in Korean."));
     let thread = standin.session_thread_id.clone();
     assert_eq!(
@@ -446,6 +448,10 @@ async fn the_main_takes_back_what_its_stand_in_said_and_noted() {
     let (a, b, granted) = standing_in(&shared).await;
     let c = desk("m-c", &shared).await;
     let thread = standin_of(&b).session_thread_id;
+    registry::update_bot(&a.host, &BotId::new("goat"), |bot| {
+        bot.default_work_machine_id = Some("hub-choice".into());
+    })
+    .unwrap();
     say(&b, &thread, "sb-1", "I switched to coffee").await;
     bot_said(&b, &thread, "Noted: coffee now.");
     notes::append(
@@ -486,6 +492,10 @@ async fn the_main_takes_back_what_its_stand_in_said_and_noted() {
     )
     .await;
     assert_eq!(back.delivered, vec!["m-c".to_owned()], "{back:?}");
+    assert_eq!(
+        the_main_bot(&a.host).default_work_machine_id.as_deref(),
+        Some("hub-choice")
+    );
     let notes_now = notes_text(&a, "goat");
     assert!(
         notes_now.contains("Jun drinks coffee now") && notes_now.contains("Jun likes tea"),

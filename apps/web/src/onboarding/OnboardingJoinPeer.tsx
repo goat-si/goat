@@ -204,7 +204,7 @@ export function OnboardingJoinPeer({
                         style={{
                           fontSize: 13.5,
                           lineHeight: "18px",
-                          fontWeight: 550,
+                          fontWeight: 600,
                           color: "var(--goat2-ink)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -215,7 +215,7 @@ export function OnboardingJoinPeer({
                       </span>
                       <span
                         style={{
-                          fontSize: 11,
+                          fontSize: 12,
                           lineHeight: "16px",
                           fontWeight: 500,
                           color: "var(--goat2-muted)",
@@ -337,7 +337,7 @@ export function OnboardingJoinPeer({
               margin: 0,
               fontSize: 13.5,
               lineHeight: "19px",
-              fontWeight: 550,
+              fontWeight: 600,
               color: "var(--goat2-ink)",
             }}
           >
@@ -370,7 +370,7 @@ export function OnboardingJoinPeer({
                         style={{
                           fontSize: 13.5,
                           lineHeight: "18px",
-                          fontWeight: 550,
+                          fontWeight: 600,
                           color: "var(--goat2-ink)",
                           overflow: "hidden",
                           textOverflow: "ellipsis",

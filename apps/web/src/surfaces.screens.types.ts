@@ -105,7 +105,7 @@ export declare const V1BotFaceAt: ComponentType<{
   readonly main: boolean;
   readonly size: number;
   readonly place: "rail" | "list" | "header";
-  readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
+  readonly state: "idle" | "reading" | "working" | "connecting" | "waiting" | "failed" | "finished" | "sleeping";
   readonly title?: string | undefined;
   readonly seed?: string | null | undefined;
   readonly alwaysAnimate?: boolean | undefined;

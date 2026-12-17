@@ -187,6 +187,14 @@ finalConfirm?: boolean,
  */
 promptSuggestions?: boolean,
 /**
+ * Where a new thread, bot or terminal starts when a person opens one (#6216; persisted in
+ * settings.json): `"last"` (default: the machine that client last started new work on),
+ * `"hub"` (the fleet's Home machine) or a machine node id. A person's setting; clients resolve
+ * it and never start work on a Hub or pinned machine that cannot take it without asking.
+ * [crate::execution_machine].
+ */
+defaultExecutionMachine?: string,
+/**
  * Whether agents may use browser tabs on this host (default true; persisted in settings.json;
  * v1 `enableAgentBrowserAccess`, packages/v1/contracts/src/blockedBrowserHosts.ts:34). A
  * person's setting: when false, every agent tab call is refused `browser_disabled` before

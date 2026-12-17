@@ -43,6 +43,7 @@ const BOARD_FULL_PATCH = `${BOARD_BRIDGE}; answers the board's full projected pa
 const PEN_TRANSPORT_CALLS = {
   claimDirectHints: "Claims the process registry and starts a background load. The JS thread never waits for cache contents.",
   penTransportAvailable: "Returns a constant without constructing a transport.",
+  penCompiledRelays: "Parses the relay list compiled into the library (a few lines of static text). No storage or network operations.",
   penNewIdentity: "Generates one ephemeral key pair locally and encodes fixed-size keys. No storage or network operations.",
   penOpenSocket: "Validates options, reserves one of 16 slots and starts the lazy worker runtime. DNS, TLS, Noise and WebSocket work run on the worker.",
   penCancelOpen: "Checks the generation, removes the slot and signals cancellation without joining workers. Terminal event delivery holds no manager locks.",
@@ -67,6 +68,96 @@ function reviewedPenTransport(platform: "android" | "ios"): Record<string, strin
     entries[`goat-pen-rs/${platform} async-own-queue directHints${name}`] =
       "The serial direct hint queue handles bounded load waits, manager invalidation and durable storage off Expo's shared queue.";
   }
+  return entries;
+}
+
+const SLEEP_CONTROL =
+  "GoatPenRs.Sleep (L2-C-wire) on the group's serial control queue: one Rust call, CPU only (crypto on an envelope capped at 64 KiB, the registry or queue lock held for one operation), no network and no wait on another thread";
+const SLEEP_IO =
+  "GoatPenRs.Sleep (L2-C-wire) on the group's own I/O queue: waits on the relay, bounded by its timeout (at most 120 s), at most 4 in flight per module owner (Rust refuses a fifth) and aborted by stop or OnDestroy; never Expo's shared queue or the control queue";
+// The goat.mobile.pen_services.v1 group classes (GoatPenRs+<Group>.swift / GoatPenRs<Group>.kt).
+const SLEEP_CALLS: Readonly<Record<string, string>> = {
+  create: `${SLEEP_CONTROL}: generates one P-256 key`,
+  restore: `${SLEEP_CONTROL}: parses a state of at most 1 MiB`,
+  exportState: SLEEP_CONTROL,
+  setLeaseDuration: SLEEP_CONTROL,
+  releaseLease: SLEEP_CONTROL,
+  releaseDelivery: SLEEP_CONTROL,
+  pinSender: SLEEP_CONTROL,
+  setRequireAuth: SLEEP_CONTROL,
+  enqueue: SLEEP_CONTROL,
+  withdraw: SLEEP_CONTROL,
+  open: SLEEP_CONTROL,
+  drain: `${SLEEP_CONTROL}: opens at most 256 queued envelopes`,
+  settleDrain: SLEEP_CONTROL,
+  seal: SLEEP_CONTROL,
+  sealSigned: SLEEP_CONTROL,
+  stop: `${SLEEP_CONTROL}: cancels the handle's requests without joining them`,
+  pull: SLEEP_IO,
+  ack: SLEEP_IO,
+  post: SLEEP_IO,
+};
+
+/**
+ * A shared-queue entry that only reads its arguments and hands the Promise and the work to the module's own queue or a
+ * Rust runtime, then returns. The guard checks that every entry recorded with it takes a Promise.
+ */
+const HANDOFF = "hands off at once";
+const PAIRING_HANDOFF =
+  `${HANDOFF}: pairingCall gives the Promise to the pairing group's own concurrent queue (iOS pairingQueue, Android pairingExecutor), where the Rust pairing, login, room and push calls block`;
+const PAIRING_CALLS = [
+  "newIdentity", "identityFromNoiseKey", "compiledRelays", "pairOpen", "pairRequest", "pairClose", "pairProbe",
+  "readFirstFrame", "startDeviceLogin", "pollDeviceToken", "signInWithApple", "requestAccountPhoneAdmit",
+  "fetchAccountRoomKey", "subscribeAccountRoom", "updateAccountRoomNetworkState", "stopAccountRoom", "registerPushDevice",
+  "unregisterPushDevice",
+];
+const HTTP_MEDIA_HANDOFF =
+  `${HANDOFF}: parses the request JSON and spawns the transfer on the Rust HTTP service's own runtime (two Tokio workers, built by the first request), then returns; Rust settles the Promise through its completion`;
+const HTTP_MEDIA_SERVICE = "the process's one Rust HTTP service; creating it builds tables and no runtime";
+const HTTP_MEDIA_SYNC: Readonly<Record<string, string>> = {
+  started: "reads whether the Rust HTTP service exists, under one lock",
+  compiledRelays: "parses the relay list compiled into the library (a few lines of static text)",
+  ownerGeneration: `one owner-table read on ${HTTP_MEDIA_SERVICE}`,
+  unregisterMediaProxyRoute: "removes one route from an existing media proxy and signals its streams to stop; nothing without a service",
+  cancel: `one lookup under the operation table's lock and a cancel signal on ${HTTP_MEDIA_SERVICE}`,
+  evict: "one pass over the pool under its lock: drops idle sessions and signals pending setups, no wait",
+  commitOwnerRetirement: "signals the owner's live dials to stop and increments one atomic generation; nothing without a service",
+  sweepOwner: "signals the owner's older operations and each sweeper to stop them, no wait; nothing without a service",
+};
+
+const OUTBOX_RUST =
+  "GoatPenRs.Outbox (L2-D-wire): one synchronous call into the module's PenOutboxRegistry (built by the first call that needs it), CPU only, no I/O and no wait on another thread; the registry lock is held only to look a handle up, then one outbox lock for one operation; Rust caps every input before decoding it";
+const OUTBOX_SYNC: Readonly<Record<string, string>> = {
+  closeAll: `${OUTBOX_RUST}: drops the module's open outboxes (at most 64), zeroizing their keys; nothing before the registry exists`,
+  close: `${OUTBOX_RUST}: drops one outbox, zeroizing its keys; nothing before the registry exists`,
+  create: `${OUTBOX_RUST}: parses 4 KiB of options, derives the Ed25519 identity and draws or parses one P-256 key`,
+  restore: `${OUTBOX_RUST}: one AES-256-GCM open and JSON parse of a sealed state capped at 36 Mi characters (a full queue of 256 x 64 KiB measured 31 ms in a release build; a normal queue is a few small approvals)`,
+  recipientPublicKey: `${OUTBOX_RUST}: encodes one 65-byte public key`,
+  uplinkEpoch: `${OUTBOX_RUST}: reads one field`,
+  tombstone: `${OUTBOX_RUST}: copies the tombstone JSON`,
+  openDownlinkJson: `${OUTBOX_RUST}: one P-256 ECDH, one Ed25519 verify and one AES-256-GCM open of an envelope capped at 96 Ki characters`,
+  commitDownlink: `${OUTBOX_RUST}: one insert into a replay set capped at 4096`,
+  enqueueApproval: `${OUTBOX_RUST}: one HKDF, one AES-256-GCM seal and one Ed25519 signature over a payload capped at 64 KiB`,
+  leaseJson: `${OUTBOX_RUST}: one pass over at most 256 queued approvals, copying their envelopes into the lease JSON`,
+  ack: `${OUTBOX_RUST}: one pass over at most 256 queued approvals for at most 256 sequences`,
+  release: `${OUTBOX_RUST}: one pass over at most 256 queued approvals`,
+  purge: `${OUTBOX_RUST}: one pass over the queue and the answer records`,
+  pendingCount: `${OUTBOX_RUST}: reads the queue length`,
+  exportSealedState: `${OUTBOX_RUST}: one JSON encode and one AES-256-GCM seal of the state (a full queue of 256 x 64 KiB measured 103 ms in a release build; a normal queue is a few small approvals)`,
+  revoke: `${OUTBOX_RUST}: zeroizes the outbox's keys and queue and returns the tombstone JSON`,
+};
+
+function reviewedServiceGroups(platform: "android" | "ios"): Record<string, string> {
+  const entries: Record<string, string> = {
+    [`goat-pen-rs/${platform} sync version`]: "Returns the group's constant native version (penServicesSwitch.ts OTA gate).",
+  };
+  for (const [name, why] of Object.entries(SLEEP_CALLS)) entries[`goat-pen-rs/${platform} async-own-queue ${name}`] = why;
+  for (const name of PAIRING_CALLS) entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = PAIRING_HANDOFF;
+  for (const name of ["fetchToSink", "upload", "registerMediaProxyRoute"]) {
+    entries[`goat-pen-rs/${platform} async-shared-queue ${name}`] = HTTP_MEDIA_HANDOFF;
+  }
+  for (const [name, why] of Object.entries(HTTP_MEDIA_SYNC)) entries[`goat-pen-rs/${platform} sync ${name}`] = why;
+  for (const [name, why] of Object.entries(OUTBOX_SYNC)) entries[`goat-pen-rs/${platform} sync ${name}`] = why;
   return entries;
 }
 
@@ -134,10 +225,25 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios async-concurrent markShowcaseReady": SHOWCASE,
   "goat-native-controls/ios sync isLowPowerModeEnabled": "reads ProcessInfo.processInfo.isLowPowerModeEnabled, constant time with no I/O",
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
+  // GoatPenShell (mobile Pen L1-E): the Go-free network signals moved out of GoatPen, unchanged in how they run.
+  "goat-native-controls/ios sync lanCandidates": "one dictionary read under queue.sync on the LAN discovery queue, whose items are short in-memory NWBrowser updates; start() only posts a browse window (as GoatPen's lanCandidates did)",
+  "goat-native-controls/ios async-own-queue lanDiscoveryStatus": "the shell's own serial queue reads LAN discovery's in-memory state",
+  "goat-native-controls/ios async-own-queue networkPathSummary": "the shell's own serial queue reads the last path summary under a lock held only to read it",
+  "goat-native-controls/ios async-own-queue localTailnet": "the shell's own serial queue walks getifaddrs once (no network I/O)",
+  "goat-native-controls/ios sync goTransportUsed": "reads one flag under a lock held only to read or write the Go-use record",
+  "goat-native-controls/ios sync goNativeEntries": "copies a handful of entry names under a lock held only to read or write the Go-use record",
+  "goat-native-controls/android sync lanCandidates": "reads LAN discovery's published snapshot (a volatile field) and posts a browse window to the discovery thread, no I/O (as GoatPen's lanCandidates did)",
+  "goat-native-controls/android async-own-queue lanDiscoveryStatus": "the shell's own single-thread scope reads LAN discovery's published snapshot",
+  "goat-native-controls/android async-own-queue networkPathSummary": "the shell's own single-thread scope reads the last path summary under a monitor held only to read it",
+  "goat-native-controls/android async-own-queue localTailnet": "the shell's own single-thread scope enumerates NetworkInterface addresses once (no network I/O)",
+  "goat-native-controls/android sync goTransportUsed": "reads one flag under a monitor held only to read or write the Go-use record",
+  "goat-native-controls/android sync goNativeEntries": "copies a handful of entry names under a monitor held only to read or write the Go-use record",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   ...reviewedPenTransport("android"),
   ...reviewedPenTransport("ios"),
+  ...reviewedServiceGroups("android"),
+  ...reviewedServiceGroups("ios"),
   "goat-pen-rs/android sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/android sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table; builds the socket's engine and starts its bridge worker`,
@@ -258,6 +364,8 @@ interface NativeEntry {
   readonly key: string;
   readonly file: string;
   readonly line: number;
+  /** The entry's closure takes the Promise (checked for every `HANDOFF` entry). */
+  readonly takesPromise: boolean;
 }
 
 const SOURCE = /\.(?:swift|kt|mm|m|cpp)$/;
@@ -299,7 +407,7 @@ function nativeEntries(file: string, label: string): NativeEntry[] {
   const source = NodeFS.readFileSync(file, "utf8");
   const views = viewBlocks(source);
   const inView = (offset: number) => views.some(([start, end]) => offset > start && offset < end);
-  const starts = [...source.matchAll(/\b(AsyncFunction|Function)\("([A-Za-z0-9_]+)"\)|@JS(?:\([^)]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z0-9_]+)\(([^)]*)\)([^{]*)\{/g)];
+  const starts = [...source.matchAll(/\b(?:Static)?(AsyncFunction|Function)\("([A-Za-z0-9_]+)"\)|@JS(?:\([^)]*\))?\s+(?:@MainActor\s+)?func\s+([A-Za-z0-9_]+)\(([^)]*)\)([^{]*)\{/g)];
   return starts.map((match, index) => {
     const block = source.slice(match.index, starts[index + 1]?.index ?? source.length);
     let kind: string;
@@ -317,7 +425,8 @@ function nativeEntries(file: string, label: string): NativeEntry[] {
         kind = queue === undefined ? "async-shared-queue" : /^(\.main|Queues\.MAIN)$/.test(queue) ? "async-main" : "async-own-queue";
       }
     }
-    return { key: `${label} ${kind} ${name}`, file, line: lineOf(source, match.index) };
+    const takesPromise = /\bPromise\b/.test(block.split("\n")[0] ?? "");
+    return { key: `${label} ${kind} ${name}`, file, line: lineOf(source, match.index), takesPromise };
   });
 }
 
@@ -352,11 +461,15 @@ describe("mobile freeze guard", () => {
     expect(unreviewed, "Add each to REVIEWED_NATIVE_ENTRIES with why it cannot stall its thread; blocking work belongs on the module's own queue").toEqual([]);
     const keys = new Set(found.map((entry) => entry.key));
     expect(Object.keys(REVIEWED_NATIVE_ENTRIES).filter((key) => !keys.has(key))).toEqual([]);
+    const handOffWithoutPromise = found
+      .filter((entry) => REVIEWED_NATIVE_ENTRIES[entry.key]?.startsWith(HANDOFF) && !entry.takesPromise)
+      .map((entry) => `${entry.key} (${NodePath.relative(MODULES_ROOT, entry.file)}:${entry.line})`);
+    expect(handOffWithoutPromise, "a hand-off entry gives its Promise to another queue, so its closure takes one").toEqual([]);
   });
 
   it("a native entry on Expo's shared queue is a known, recorded exception", () => {
     const shared = Object.entries(REVIEWED_NATIVE_ENTRIES).filter(([key]) => key.includes(" async-shared-queue "));
-    expect(shared.filter(([, why]) => !why.startsWith(KNOWN_P2)).map(([key]) => key)).toEqual([]);
+    expect(shared.filter(([, why]) => !why.startsWith(KNOWN_P2) && !why.startsWith(HANDOFF)).map(([key]) => key)).toEqual([]);
   });
 
   it("no module source parks a thread on purpose", () => {

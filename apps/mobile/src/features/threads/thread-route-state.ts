@@ -1,5 +1,6 @@
 export type NewTaskDraftRouteParams = {
   readonly requestId?: string;
+  readonly defaultMachine?: boolean;
   readonly environmentId?: string | string[];
   readonly projectId?: string | string[];
   readonly branch?: string | null;
@@ -40,4 +41,12 @@ export function draftRouteIdentity(draft: NewTaskDraftRouteParams): string {
     draft.worktreePath ?? null,
     first(draft.incomingShareId),
   ]);
+}
+
+export function draftUsesDefaultMachine(route: NewTaskDraftRouteParams) {
+  return (
+    route.draftId === undefined &&
+    route.pendingTaskId === undefined &&
+    (route.defaultMachine === true || route.environmentId === undefined)
+  );
 }

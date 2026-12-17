@@ -528,7 +528,12 @@ fn registry_schema_fields_match_structs() {
             "bot.list" => fields::<control_extended::BotListArgs>(e),
             "bot.read" => fields::<control_extended::BotReadArgs>(e),
             "bot.create" => fields::<control_extended::BotCreateArgs>(e),
-            "bot.update" => fields::<control_extended::BotUpdateArgs>(e),
+            "bot.update" => {
+                // Absent leaves the destination unchanged and must not serialize as a clear.
+                let mut patch = e["examples"][0]["args"].clone();
+                patch["defaultWorkMachineId"] = json!("desk-a");
+                fields_of::<control_extended::BotUpdateArgs>(e, patch);
+            }
             "mcp_server.list" => fields::<control_extended::McpServerListArgs>(e),
             "mcp_server.status" => fields::<control_extended::McpServerStatusArgs>(e),
             "mcp.events" => fields::<control_extended::McpEventsArgs>(e),

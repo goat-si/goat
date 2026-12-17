@@ -35,4 +35,32 @@ describe("rail Pull Requests destination", () => {
     } as Parameters<typeof useRailDestinationMeta>[0]);
     expect(Object.keys(meta)).not.toContain("activity");
   });
+
+  it("marks Memory and Terminals rail items with active background and primary stroke when active", () => {
+    const memMeta = useRailDestinationMeta({
+      artifactsAvailable: false,
+      inbox: { count: 0 } as never,
+      locale: "en" as never,
+      setUi: vi.fn(),
+      ui: { mode: "settings", settingsPath: "/settings/memory" } as never,
+    } as Parameters<typeof useRailDestinationMeta>[0]);
+    const memHtml = renderToStaticMarkup(createElement("div", null, memMeta.memory.renderRailItem({})));
+    expect(memHtml).toContain('data-active="true"');
+    expect(memHtml).toContain('aria-current="page"');
+    expect(memHtml).toContain("background-color:var(--surface-row-selected)");
+    expect(memHtml).toContain('stroke="var(--fg-primary)"');
+
+    const termMeta = useRailDestinationMeta({
+      artifactsAvailable: false,
+      inbox: { count: 0 } as never,
+      locale: "en" as never,
+      setUi: vi.fn(),
+      ui: { mode: "terminals" } as never,
+    } as Parameters<typeof useRailDestinationMeta>[0]);
+    const termHtml = renderToStaticMarkup(createElement("div", null, termMeta.terminals.renderRailItem({})));
+    expect(termHtml).toContain('data-active="true"');
+    expect(termHtml).toContain('aria-current="page"');
+    expect(termHtml).toContain("background-color:var(--surface-row-selected)");
+    expect(termHtml).toContain('stroke="var(--fg-primary)"');
+  });
 });

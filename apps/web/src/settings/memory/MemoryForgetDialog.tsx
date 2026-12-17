@@ -241,12 +241,12 @@ export function MemoryForgetDialog({
               height: 28,
               paddingInline: 12,
               borderRadius: 8,
-              backgroundColor: "var(--goat2-danger, #D83A3A)",
+              backgroundColor: "var(--goat2-danger, var(--signal-danger))",
               cursor: busy ? "default" : "pointer",
               opacity: busy ? 0.6 : 1,
             }}
           >
-            <span style={{ ...text(13, "#FFFFFF", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
+            <span style={{ ...text(13, "var(--goat2-primary-ink, var(--fg-on-primary))", 500), lineHeight: "16px", whiteSpace: "nowrap" }}>
               {busy
                 ? webT("settings.memory.forget.busy")
                 : webT("settings.memory.forget.confirm")}

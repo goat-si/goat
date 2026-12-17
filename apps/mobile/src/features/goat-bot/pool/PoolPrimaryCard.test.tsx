@@ -109,12 +109,12 @@ it("names the awake primary computer once, and keeps two rows whenever the axes 
   expect(container.querySelector("[data-detail]")).toBeNull();
   render({ machine: "laptop", primary: "studio", answering: "laptop", failover: { id: "f", sleepingMachine: "studio", answeredBy: "laptop" } }, onSet);
   expect(rows()).toEqual([
-    ["brain", "Laptop", "Answering for the main bot now"],
+    ["cpu", "Laptop", "Answering for the main bot now"],
     ["moon", "Studio", "Primary computer · Asleep or offline"],
   ]);
   render({ machine: "laptop", primary: "studio", failover: { id: "f2", sleepingMachine: "studio" } }, onSet);
   expect(rows()).toEqual([
-    ["brain", "No computer is answering", "Messages wait until a computer that can answer is back"],
+    ["cpu", "No computer is answering", "Messages wait until a computer that can answer is back"],
     ["moon", "Studio", "Primary computer · Asleep or offline"],
   ]);
   render({ machine: "laptop" }, onSet);
@@ -122,7 +122,7 @@ it("names the awake primary computer once, and keeps two rows whenever the axes 
   // Another machine answers while the primary's state is unknown: both stay named.
   render({ machine: "laptop", primary: "studio", answering: "laptop" }, onSet);
   expect(rows()).toEqual([
-    ["brain", "Laptop", "Answering for the main bot now"],
+    ["cpu", "Laptop", "Answering for the main bot now"],
     ["desktopcomputer", "Studio", "Primary computer"],
   ]);
   expect(onSet).not.toHaveBeenCalled();
