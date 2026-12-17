@@ -96,6 +96,33 @@ reading code at that commit.
   states, and the update-needed message. They go into all 9 web locales (`pnpm check:i18n`) and the mobile board
   catalog (`pnpm --filter @goat/mobile sync:board-i18n`).
 
+## Plan review (gpt-6.3-astra, high, default tier) and revised decisions
+
+Round 1 answered `PLAN: CHANGES` with four P1s. Each was checked against the code and taken:
+
+- **P1, an owner receipt adds an answer target.** `crates/goat2-board/src/store/ops.rs` collects `untilAnswerTo` targets
+  for broadcast and channel asks from `index.receipts.keys()`, so a receipt the owner never had would make the owner
+  a target. **D1 revised:** the person's resolve is journaled as `RecordBody::Receipt { person: true }` and indexed
+  in `EventIndex::person_resolved`, apart from `receipts`. Deliveries, pending work and wait graphs never see it.
+  Clients still receive it as the owner membership's `resolved` receipt. The owner's own pending delivery is left
+  alone, so a resolve no longer drops it.
+- **P1, a reconnect misses resolutions of older events.** The web catch-up reads only after its cursor.
+  **Added:** after a reconnect, `BoardStore.recheckResolutions` reads the unresolved attention events again by
+  `seq` (at most 200) and applies their `resolvedReceipts`. On the host side, a live view whose receipt backlog
+  lagged ends with a `resync`.
+- **P1, staleness judged by the newest author.** **D6 revised:** each event is judged on its own. An item is stale
+  only when every unresolved event in it is stale, and Clear all resolves only the stale event ids. Authors the view
+  does not know stay actionable.
+- **P1, mobile settled differently.** The client-core projector settled only on `answer` replies and counted the
+  person's own asks. **Aligned with web:** `answer`, `done` and `decision_ref` replies settle, and person-authored
+  posts never ask (`crates/goat2-client-core/src/projection/board/scope.rs`).
+- P2s fixed: departed names fall back to title, then `@alias`, then a short id on both clients (the mobile timeline
+  already reads aliases from `patch.members`, which now holds departed rows). There are tests for operate scope and
+  for older-host fallback copy. Mobile gates Resolve on `canOperateThread` and a writable board.
+- P2 kept open: compaction rewrites only events, and the Hub archive replicates journal lines, so receipts
+  (member and person alike) survive a compaction only in the snapshot. This was already true for member receipts.
+  See Open Gaps.
+
 ## Surfaces touched
 | Layer | Files |
 |---|---|
@@ -123,12 +150,38 @@ reading code at that commit.
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/d8f31245` | local lead | full vertical fix | base `e7fea6aa2c8` (2026-12-18) |
+| `goat/d8f31245` | local lead | full vertical fix | base `e7fea6aa2c8`, tip see PR (2026-12-18) |
 
 ## Verification Proofs
-NOT RUN: everything (plan stage).
+All proofs are on branch `goat/d8f31245`. Each check names the commit it ran on.
+
+- Red first, store: `cargo test -p goat2-board --test store_person_resolve` on the contract-only change failed 4/4
+  (`Forbidden("only a member thread acknowledges")`, empty `resolvedReceipts`). After the fix, `cargo test -p
+  goat2-board` passed every suite (5/5 person-resolve tests, including restart, snapshot and no answer target after
+  reopen).
+- Red first, projector: `the_persons_posts_never_ask_and_done_or_decision_replies_settle_like_the_web` failed on the
+  old `scope.rs` (`left: 3`). After the fix, `cargo test -p goat2-client-core --test board_projection` passed 25/25.
+- Host: `cargo test -p goat2-host --test board_ws` passed 8/8. It covers a WS person resolve, `read` refused, a
+  live `receipt` pushed to another watcher, a reload carrying `resolvedReceipts`, and operate scope. `--test
+  remote_board` passed 11/11; a person resolve relayed to the owning machine is recorded there and pushed back.
+- Web: `vitest run src/board src/features/board src/host/fakeHost.boards.test.ts src/host/c52c.test.ts` passed 83/83.
+  `--project browser src/board/BoardNeedsYou.browser.test.tsx` passed 2/2 and failed on the base web files
+  (`expected … length of 1 but got 3`). The before and after captures come from that test.
+- Mobile: `vitest run src/features/board/ src/connection/board-core.test.ts scripts/sync-board-i18n.test.ts` passed
+  71/71. `node scripts/sync-board-i18n.mts --check` reported no changes.
+- Gates: workspace `cargo clippy --all-targets --locked -- -D warnings` reported 0 errors and 0 warnings, and
+  `cargo fmt --all -- --check` passed. The other gates all passed: `pnpm -r typecheck`, `pnpm check:i18n` (11,622
+  keys, 0 problems), `pnpm check:ratchets` (after dropping a native `title` tooltip it caught), `pnpm check:parity`
+  (0 findings), `pnpm --filter @goat2/web check:entry-bundle`, `pnpm lint:oxlint`, `node scripts/check-discipline.ts
+  origin/goat2 HEAD` (0 findings) and `git diff --check`.
+- NOT RUN: iOS Simulator Release Hermes QA (the coordinator runs it after the PR opens), Kotlin compile of the native
+  bridge (unchanged), full `lane=full` CI.
 
 ## Open Gaps
-1. Plan review (gpt-6.3-astra, high).
-2. Implementation, gates, independent code review, Draft PR.
-3. Mobile iOS Simulator QA (the coordinator runs it after the PR opens).
+1. Independent code review (gpt-6.3-astra, high).
+2. Draft PR and mobile simulator QA by the coordinator.
+3. P2, fix forward: Hub archive and transfer after a compaction replays journal lines only, so retained receipts
+   (member and person) live only in the snapshot. The next step is a compact-then-transfer regression in
+   `crates/goat2-host-bot` archive tests, and carrying receipts of retained events into the rewritten journal.
+4. P2, fix forward: mobile channel rows other than All and `#main` still take their attention count from the
+   projector, which includes stale items.
