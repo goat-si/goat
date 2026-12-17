@@ -542,12 +542,9 @@ async fn settle_followers_waits_for_a_learner_that_just_missed_the_leaders_newes
         .await
         .expect("initialize");
     leader_among(&[&first]).await;
+    record_format(&first).await;
     let second = start_node_with(&mesh, &clock, 2, timings).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while let Err(err) = first.add_learner(2, "m2").await {
-        assert!(tokio::time::Instant::now() < deadline, "{err}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    first.add_learner(2, "m2").await.expect("add learner");
     let learner_caught_up = async || {
         let status = first.status().await.expect("status");
         status
