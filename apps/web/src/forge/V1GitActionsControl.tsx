@@ -653,7 +653,7 @@ function LocalGitActionsControl({
         {isPanel && gitActionProgress ? (
           <GitActionElapsedTime
             startedAtMs={gitActionProgress.startedAtMs}
-            className="flex h-8 shrink-0 items-center self-start pe-2.5 text-2xs font-normal tabular-nums text-muted-foreground"
+            className="flex h-8 shrink-0 items-center self-start pe-2.5 text-xs font-normal tabular-nums text-muted-foreground"
           />
         ) : (
           <>

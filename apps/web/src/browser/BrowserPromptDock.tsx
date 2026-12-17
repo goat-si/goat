@@ -186,7 +186,7 @@ function BrowserPromptCard(props: {
       aria-label={t("browser.prompt.dockAria")}
       data-browser-prompt-dock=""
       onKeyDown={handleKeyDown}
-      className="fixed bottom-4 left-4 z-[51] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover/95 p-3 text-popover-foreground shadow-md backdrop-blur-sm"
+      className="fixed bottom-4 left-4 z-[51] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-md"
     >
       <form {...imeForm} onSubmit={handleSubmit} className="space-y-2.5">
         <div className="flex items-start gap-2">
@@ -195,14 +195,14 @@ function BrowserPromptCard(props: {
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-xs font-medium text-foreground">
+              <span className="truncate text-xs font-semibold text-foreground">
                 {t("browser.prompt.title")}
               </span>
               <div className="flex shrink-0 items-center gap-1">
                 {props.queueCount > 1 ? (
                   <span
                     data-prompt-queue-count=""
-                    className="text-[11px] tabular-nums text-muted-foreground"
+                    className="text-xs tabular-nums text-muted-foreground"
                   >
                     {`1 / ${props.queueCount}`}
                   </span>
@@ -212,7 +212,7 @@ function BrowserPromptCard(props: {
                   aria-label={t("browser.prompt.cancel")}
                   disabled={props.busy}
                   onClick={() => props.onRespond({ accepted: false })}
-                  className="flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50"
+                  className="flex size-5 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-accent hover:text-foreground disabled:opacity-50"
                 >
                   <XIcon aria-hidden="true" className="size-3.5" />
                 </button>
@@ -237,7 +237,7 @@ function BrowserPromptCard(props: {
           aria-label={t("browser.prompt.inputLabel")}
           placeholder={t("browser.prompt.inputPlaceholder")}
           onChange={(event) => setValue(event.target.value)}
-          className="h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50"
+          className="h-8 w-full rounded-lg border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-50"
         />
         <div className="flex items-center justify-end gap-1.5">
           <Button

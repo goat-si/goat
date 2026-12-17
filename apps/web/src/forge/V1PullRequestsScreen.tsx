@@ -873,7 +873,7 @@ function ScopedPullRequestsScreen({
                             ? webT(INVOLVEMENT_GROUP_LABEL_KEYS[group.involvement])
                             : group.label}
                         </h2>
-                        <Badge variant="secondary" size="sm">
+                        <Badge variant="secondary">
                           {group.entries.length}
                         </Badge>
                         <Separator className="min-w-2 flex-1" />

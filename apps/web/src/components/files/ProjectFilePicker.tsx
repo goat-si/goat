@@ -12,6 +12,7 @@ import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { FileIcon, LoaderCircleIcon, SearchIcon } from "../solar";
 import { cn } from "../../lib/utils";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../../environment";
 import { searchWorkspaceEntries } from "../../files/hostFiles.ts";
@@ -214,8 +215,9 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
         />
         {loading && (
           <LoaderCircleIcon
+            ref={observeVisibleAnimation}
             aria-label={t("files.searching")}
-            className="size-4 shrink-0 animate-spin text-muted-foreground"
+            className="size-4 shrink-0 motion-safe:visible-animate-spin text-muted-foreground"
           />
         )}
       </div>

@@ -92,7 +92,7 @@ export function OnboardingHomeChoice({
               style={{
                 fontSize: 13.5,
                 lineHeight: "19px",
-                fontWeight: 550,
+                fontWeight: 600,
                 color: "var(--goat2-ink)",
               }}
             >

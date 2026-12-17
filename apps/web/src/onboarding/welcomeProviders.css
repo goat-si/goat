@@ -216,9 +216,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--goat2-border);
-  background: var(--goat2-surface-subtle);
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle, var(--goat2-border));
+  background: var(--surface-code-well, var(--goat2-surface-subtle));
   min-width: 0;
 }
 
@@ -292,9 +292,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
   padding: 5px 8px;
-  border: 1px solid var(--goat2-border);
-  border-radius: 7px;
-  background: var(--goat2-surface);
+  border: 1px solid var(--border-subtle, var(--goat2-border));
+  border-radius: 8px;
+  background: var(--surface-well, var(--goat2-surface));
   color: var(--goat2-ink);
   font-family: var(--font-mono, "SF Mono", Menlo, Consolas, monospace);
   font-size: 12px;
@@ -310,7 +310,7 @@
 
 .welcome-provider-inline-link {
   align-self: flex-start;
-  color: var(--goat2-accent-blue);
+  color: var(--signal-needs, var(--goat2-accent-blue));
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
