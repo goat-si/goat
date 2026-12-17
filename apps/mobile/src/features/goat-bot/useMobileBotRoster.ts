@@ -20,7 +20,7 @@ import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
 import { isComputerReadable, useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 import { useKeptPoolRoster } from "./useKeptPoolRoster";
-import { useOwnerQualifiedRead, usePoolHomeRows } from "./poolHomeSummary";
+import { useLastPoolHome, useOwnerQualifiedRead, usePoolHomeRows } from "./poolHomeSummary";
 import { useReconnectGrace } from "../../state/reconnect-grace";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -214,10 +214,15 @@ function useMobileBotProfiles(botId?: string, rosterEnvironmentId?: string) {
     ? home.environments.find((entry) => entry.environmentId === (home.refusedId ?? home.pickedEnvironmentId) && entry.refused)
     : undefined;
   // The computer the phone chose as Home, kept while its Pool route waits or drops. Its kept
-  // roster is display data; every action still goes through the live route above.
-  const homeSourceId = poolRoute ? poolRoute.sourceId
+  // roster is display data; every action still goes through the live route above. With no computer
+  // picked, a Home resolves live only while it is connected, so a dropped Home falls back to the one
+  // whose rows were held last.
+  const lastPoolHome = useLastPoolHome();
+  const liveHomeSourceId = poolRoute ? poolRoute.sourceId
     : poolRoute === null ? ("source" in home ? home.source?.environmentId ?? null : null)
     : environmentId;
+  const homeSourceId = liveHomeSourceId ??
+    (home.botRef == null && home.pickedEnvironmentId == null ? lastPoolHome : null);
   const homeSource = homeSourceId === null ? undefined
     : home.environments.find((entry) => entry.environmentId === homeSourceId);
   return {

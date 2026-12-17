@@ -43,6 +43,9 @@ interface Held extends PoolHomeRows {
 // The rows live for this process only, per registry, so a remount, a tab switch, a dropped or
 // waiting route and a resumed session repaint in the same frame. Nothing is written to disk.
 const held = new WeakMap<Registry, Map<EnvironmentId, Held>>();
+// The Home computer whose rows were held last. When that computer drops and nothing connected or
+// picked resolves a Home, Bot Home still knows whose rows to show.
+const lastHome = new WeakMap<Registry, EnvironmentId>();
 // The last answer accepted per Home under one identity, so an older one cannot replace it and the
 // same one is not applied twice. Retiring a Home forgets it; the identity gate does the rest.
 interface Settlement {
@@ -143,6 +146,7 @@ function retireHeld(registry: Registry, homes: Iterable<EnvironmentId>) {
   for (const home of homes) {
     changed = (map?.delete(home) ?? false) || changed;
     accepted.get(registry)?.delete(home);
+    if (lastHome.get(registry) === home) lastHome.delete(registry);
   }
   if (changed) notify();
 }
@@ -278,12 +282,19 @@ export function rememberPoolHome(
   const targetLease = direct ? sourceLease : persistence.store.lease(destination);
   let map = held.get(registry);
   if (!map) held.set(registry, (map = new Map()));
+  lastHome.set(registry, sourceId);
   map.set(sourceId, {
     rows, readAt, destination, clusterId,
     account: registry.get(persistence.accountAtom), source, target, sourceRoute, targetRoute,
     current: () => persistence.store.isCurrent(sourceLease) && persistence.store.isCurrent(targetLease),
   });
   notify();
+}
+
+/** The Home computer whose Pool rows were held last in this process, for when no Home resolves live. */
+export function useLastPoolHome(): EnvironmentId | null {
+  const registry = useContext(RegistryContext);
+  return useSyncExternalStore(subscribe, () => lastHome.get(registry) ?? null);
 }
 
 const NO_ACCOUNT = Atom.make<string | null>(null);

@@ -112,6 +112,14 @@ reproduced by tests):
   Fix (the reviewer's suggested line): a pending read not proven to belong to the current identity is
   restarted before it is noted. A redundant second refresh after a stale remount (automatic
   revalidation plus this restart) is a P2 follow-up.
+- Release Hermes simulator QA on PR #6217 at ccd3199482 (reported by the origin thread, 2026-12-17):
+  with three paired computers (two offline) and no saved bot or picked computer, cutting the Home's
+  Pen showed the skeleton within 0.6-2.2 s, then only GOAT with a timeout, until reconnect. Cause
+  (inferred from code, reproduced by a test): on the drop the Pool reading closes, the Home re-resolves
+  through pickMobileGoatBotEnvironment, which only accepts connected computers, and the one-computer
+  fallback does not apply, so the Home source became null and the held rows were never looked up.
+  Fix: with no Home resolving live and none picked, Bot Home falls back to the Home whose Pool rows
+  were held last this process (display-only, same fences; cleared when those rows retire).
 - Kept as plain SQLite in the app database (like asks and thread caches, which hold more sensitive
   content); moving it into the sealed native roster store is a follow-up.
 
@@ -138,9 +146,11 @@ reproduced by tests):
   failing on 129498069d and passing on the next head (16 Pool Home tests). Round 3 added the remount
   orderings for both identity changes and a single-reader same-millisecond case (20 tests); the new
   failing cases fail on 3dbb46e0f1 and pass on the next head. Round 4 added the unnoted-read case for
-  both identity changes (22 tests); both fail on 92aafd3d12 and pass on the next head.
+  both identity changes (22 tests); both fail on 92aafd3d12 and pass on the next head. The simulator
+  finding added a drop on a phone paired to several computers (23 tests); it fails on ccd3199482 and
+  passes on the next head.
 - `pnpm exec vp test run src/features/goat-bot src/features/workspace src/state src/persistence
-  src/connection`: 3364 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
+  src/connection`: 3365 passed, 1 failed (`WorkspaceTabHeader.test.tsx` "44pt show-more face", which
   also fails at a0d476596e without this change).
 - `pnpm --filter @goat2/client-runtime test`: 5039 passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,

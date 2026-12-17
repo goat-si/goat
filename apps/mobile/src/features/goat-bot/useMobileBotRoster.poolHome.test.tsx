@@ -160,7 +160,10 @@ type Roster = ReturnType<typeof useMobileBotRoster>;
 const names = (roster: Roster) => roster.bots.map((row) => row.profile?.name);
 
 /** One app process. Disk outlives it; the registry, pool readings and React tree do not. */
-async function phone(disk: Map<string, string>, options: { readonly management?: boolean } = {}) {
+async function phone(
+  disk: Map<string, string>,
+  options: { readonly management?: boolean; readonly spare?: boolean } = {},
+) {
   const registry = AtomRegistry.make();
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
@@ -182,7 +185,12 @@ async function phone(disk: Map<string, string>, options: { readonly management?:
     },
   });
   const stopCatalog = followKeptPerComputerCatalog(registry);
-  registry.set(catalogAtom, { isReady: true, entries: new Map([[hub, { enabled: true }]]) });
+  // A second paired computer that stays offline, as on a phone paired to several machines.
+  const spare = EnvironmentId.make("spare");
+  registry.set(catalogAtom, {
+    isReady: true,
+    entries: new Map([[hub, { enabled: true }], ...(options.spare ? [[spare, { enabled: true }] as const] : [])]),
+  });
   const link = (phase: string) => {
     if (phase === "connected" && registry.get(pairing) === null) registry.set(pairing, "a");
     const previous = (registry.get(presentationsAtom) as Map<EnvironmentId, { serverConfig: unknown }>).get(hub);
@@ -191,7 +199,7 @@ async function phone(disk: Map<string, string>, options: { readonly management?:
       serverConfig: phase === "connected"
         ? { environment: { capabilities: { channelLedger: true, goatBotProfiles: true, goatBotMembers: true } } }
         : previous?.serverConfig ?? null,
-    }]]));
+    }], ...(options.spare ? [[spare, { connection: { phase: "offline" }, serverConfig: null }] as const] : [])]));
   };
   link("connecting");
   const seen = { grid: null as unknown as Roster, management: null as unknown as Roster };
@@ -549,6 +557,29 @@ it.each([
     await flush();
     await app.drop();
     expect(app.grid.bots).toEqual([]);
+  } finally {
+    await app.close();
+  }
+});
+
+it("keeps the roster through a drop on a phone paired to several computers with no Home picked", async () => {
+  const app = await phone(new Map(), { spare: true });
+  try {
+    await app.connect();
+    await app.answer(full);
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    await app.drop("reconnecting");
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    expect(app.grid.displayOnlyRefresh).toBe(true);
+    expect(app.grid.rosterPending).toBe(false);
+    expect(app.management.bots).toEqual([]);
+    await act(async () => app.link("offline"));
+    await act(async () => { vi.advanceTimersByTime(5_500); });
+    expect(app.grid.error).toBe("Could not reach the computer.");
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
+    // Back on line, the Pool route returns before its read answers: the kept rows stay.
+    await app.connect();
+    expect(names(app.grid)).toEqual(["GOAT", "Scout", "Echo"]);
   } finally {
     await app.close();
   }
