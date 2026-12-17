@@ -103,9 +103,10 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
    - Teardown runs without a ticket: `close()` (idempotent) only drops the Rust handle, and `revoke()` on a non-Rust
      ticket closes the handle instead of calling Rust, then rejects. A latched or backgrounded group must still be able to
      drop keys.
-   - `create` and `restore` take their ticket before reading the phone identity, so a group that is off never reads
-     it, and hold it across that read (a retirement meanwhile makes the result stale). A failed read is
-     `ERR_OFFLINE_IDENTITY`, never a lost key, so it cannot trigger a wipe.
+   - `create` and `restore` read the phone identity only when the group launched on Rust (otherwise they take and settle a
+     fallback ticket and reject without reading it), then take the ticket, call native and settle in one turn, so a
+     background, reload or latch during the read dispatches nothing. A failed read is `ERR_OFFLINE_IDENTITY`, never a
+     lost key, so it cannot trigger a wipe.
    - Native lookup is lazy (`requireOptionalNativeModule("GoatPenRs")?.Outbox`), so importing the module touches no
      native code and the startup module graph does not change.
 9. **`encrypted-approval-outbox.ts`** (the wrapper):
@@ -121,9 +122,12 @@ Baseline `origin/goat2` at `6c942b38b8` (2026-12-17, after #6243 L2-CD-core and 
    - One live wrapper per store and environment: `openEncryptedApprovalOutbox` and `adoptEncryptedApprovalOutbox` are
      serialized per environment, and each first stops the live wrapper from starting changes, waits for its change in
      flight (which still saves), closes it, and only then reads the disk. Two wrappers never overwrite each other's saved
-     state, and a superseded one never sends.
+     state, and a superseded one never sends. `deliver` runs the caller's `send` outside the change queue (lease in one
+     queued step, ack and save in another), so reopening the environment from inside `send` cannot wait on itself; a
+     wrapper superseded, revoked or closed during the send acks nothing and the lease runs out. A superseded wrapper's
+     `failClosed` revokes through the live one, so the live native keys go too.
    - An open wrapper reads only the existing data key (new `store.existingDek`); a key that vanished fails it closed with
-     `sealed-key-lost` before any change or send, instead of sealing the queue under a fresh key (`ensureDek` stays for
+     `sealed-key-lost` before any change or send (checked before the lease and again before the ack), instead of sealing the queue under a fresh key (`ensureDek` stays for
      adoption, which creates it). A failed adoption closes the native handle it was given.
 10. **Persistence cap.** `MAX_SEALED_STATE_CHARS` (`encrypted-offline-store.ts`) counts both encodings: the state JSON
     carries each uplink envelope (at most 66,112 bytes: 420-byte header with three 128-byte ids, signer, salt, nonce,
@@ -224,6 +228,14 @@ alone, the named test run red, then reverted (final tree green):
 | identity failure rethrown as is | identity test (the `ERR_SEALED_KEY_LOST`-coded read would wipe) |
 | identity read before admission | default-off test (identity called) and identity test |
 | empty payload kept in the downlink JSON | `downlink_json_omits_an_empty_payload_like_go` |
+| no key check before the lease | `a data key deleted before a delivery sends nothing` |
+| ack step without the superseded/closed check | reopen-inside-send test (old delivery acks) |
+| superseded `failClosed` not routed to the live wrapper | `a superseded wrapper's fail closed revokes through the live one` |
+| identity read whatever the launch backend | default-off test (identity called) |
+
+Shown red against the previous implementation (`e69fc7ab7d`) instead of by mutation, because the fix is structural: the
+reopen-inside-send test (the delivery never settles: deadlock) and the identity retirement test (create and closeAll
+dispatched after a background, a reload and a latch).
 
 Gates on the final tree:
 
@@ -235,7 +247,7 @@ Gates on the final tree:
   smoke prints `smoke: outbox ok` (Go vector grant, enqueue, lease, ack, sealed export and restore, Go sealed state with
   Go's tombstone bytes, `ERR_SEALED_KEY_LOST` for a wrong key, `ERR_OFFLINE_INVALID` for a bad identity).
 - vitest (`penOfflineOutbox`, `encrypted-approval-outbox`, `penServicesSwitch`, `serviceGroups`, `startupModuleGraph`,
-  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 259 tests passed.
+  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 263 tests passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2
   HEAD` (0 findings), `git diff --check`: clean.
 - Worst case on the JS thread (decision 2), release build on an M-series Mac Studio, 256 approvals of 64 KiB with
@@ -270,3 +282,10 @@ Gates on the final tree:
   (P1) open wrappers never make a data key, a vanished key fails closed; (P2) identity read after admission and
   normalized to `ERR_OFFLINE_IDENTITY`; (P2) `invalid` checked after the lease; (P2) native registry built lazily;
   (P3) empty downlink payload omitted as Go does.
+- 2026-12-18 Astra 6.3 code review round 2 at `e69fc7ab7d`: FAIL, 3 P1 and 1 P2. This was the last round (owner rule: at
+  most two); each finding was fixed with a regression test shown red first: (P1) the existing data key is checked
+  before the lease, so a vanished key sends nothing; (P1) `send` runs outside the change queue, so a reopen inside it
+  cannot deadlock, and the old delivery acks nothing; (P1) the identity is read before the ticket, and ticket, native
+  call and settlement share one turn, so a retirement during the read dispatches nothing; (P2) a superseded wrapper's
+  `failClosed` revokes through the live one. No third review round was run; the coordinator's QA and CI on the PR
+  head remain the gates before Ready.
