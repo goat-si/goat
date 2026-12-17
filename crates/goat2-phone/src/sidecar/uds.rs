@@ -257,10 +257,15 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
     let Some(err) = err else {
         return PhoneError::Transport("UDS error response missing error details".to_owned());
     };
-    match err.code.as_str() {
-        "unimplemented" | "method_not_found" => PhoneError::Unimplemented(err.message),
-        "device_not_found" => PhoneError::DeviceNotFound(err.message),
-        "invalid_argument" => PhoneError::InvalidArgument(err.message),
+    let code = err.code.trim().to_ascii_lowercase();
+    map_normalized_error(code, err.message)
+}
+
+fn map_normalized_error(code: String, message: String) -> PhoneError {
+    match code.as_str() {
+        "unimplemented" | "method_not_found" => PhoneError::Unimplemented(message),
+        "device_not_found" => PhoneError::DeviceNotFound(message),
+        "invalid_argument" => PhoneError::InvalidArgument(message),
         "stale_control_epoch" => PhoneError::StaleControlEpoch {
             expected: 0,
             current: 0,
@@ -271,7 +276,7 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
         | "emergency_stopped"
         | "missing_control_epoch"
         | "privacy_curtain_active"
-        | "wait_auth_pending" => PhoneError::ControlLocked(err.message),
+        | "wait_auth_pending" => PhoneError::ControlLocked(message),
         "policy_denied"
         | "blocked_bundle"
         | "hard_denied_app"
@@ -283,34 +288,34 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
         | "sensitive_notification_shade"
         | "secure_overlay_detected"
         | "surface_metadata_invalid" => PhoneError::PolicyDenied {
-            code: err.code,
-            reason: err.message,
+            code,
+            reason: message,
         },
         // Only a read can establish that accessibility contention had no side effects.
-        "accessibility_busy" => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
-        code if crate::refusal::transient_busy_code(code).is_some() => PhoneError::Busy {
-            code: crate::refusal::transient_busy_code(code)
-                .unwrap_or("device_busy")
-                .to_owned(),
-            reason: err.message,
-        },
+        "accessibility_busy" => PhoneError::Transport(format!("{code}: {message}")),
         "launch_rejected" => PhoneError::PolicyDenied {
             code: "launch_rejected".to_owned(),
             reason: "application launch rejected".to_owned(),
         },
         "tainted_session" => PhoneError::TaintedSession {
             call_id: 0,
-            reason: err.message,
+            reason: message,
         },
         "stale_snapshot" | "no_active_snapshot" | "element_not_found" | "stale_reference" => {
             PhoneError::StaleSnapshot {
                 expected: "fresh".to_owned(),
-                got: err.message,
+                got: message,
             }
         }
-        "secret_not_found" => PhoneError::SecretNotFound(err.message),
-        "secret_unavailable" => PhoneError::SecretUnavailable(err.message),
-        _ => PhoneError::Transport(format!("{}: {}", err.code, err.message)),
+        "secret_not_found" => PhoneError::SecretNotFound(message),
+        "secret_unavailable" => PhoneError::SecretUnavailable(message),
+        _ => match crate::refusal::normalized_busy_code(&code) {
+            Some(busy) => PhoneError::Busy {
+                code: busy.to_owned(),
+                reason: message,
+            },
+            None => PhoneError::Transport(format!("{code}: {message}")),
+        },
     }
 }
 
@@ -321,7 +326,8 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
     let Some(err) = err else {
         return map_uds_error(None);
     };
-    match err.code.as_str() {
+    let code = err.code.trim().to_ascii_lowercase();
+    match code.as_str() {
         "accessibility_busy"
         | "dex_not_bundled"
         | "screenshot_consent"
@@ -333,10 +339,10 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         | "coord_space_uncalibrated"
         | "window_offscreen_transition"
         | "uiautomation_connect_failed" => PhoneError::PolicyDenied {
-            code: err.code,
+            code,
             reason: err.message,
         },
-        _ => map_uds_error(Some(err)),
+        _ => map_normalized_error(code, err.message),
     }
 }
 
@@ -497,6 +503,30 @@ mod tests {
     use super::{map_observe_uds_error, map_uds_error};
     use crate::protocol::PhoneError;
     use crate::sidecar::UdsError;
+
+    #[test]
+    fn mixed_case_accessibility_busy_only_proves_nothing_sent_on_reads() {
+        let error = || {
+            Some(UdsError {
+                code: " Accessibility_Busy ".into(),
+                message: "occupied".into(),
+            })
+        };
+        let write = map_uds_error(error());
+        assert!(matches!(write, PhoneError::Transport(_)), "{write:?}");
+        assert_eq!(
+            crate::adapter_helpers::sidecar_error_receipt("act", &write, true).effect,
+            crate::ActionEffect::Unknown
+        );
+        let read = map_observe_uds_error(error());
+        assert!(
+            matches!(&read, PhoneError::PolicyDenied { code, .. } if code == "accessibility_busy")
+        );
+        assert_eq!(
+            crate::adapter_helpers::sidecar_error_receipt("observe", &read, false).effect,
+            crate::ActionEffect::NotSent
+        );
+    }
 
     #[test]
     fn android_observe_refusals_map_to_policy_denied_only_for_observe_rpcs() {

@@ -373,6 +373,7 @@ fn build_forwarded_input(
         // Only the live-control provider can attest to an active owner lease.
         "owner_input",
         "ownerInput",
+        "_input_origin",
         "settle",
         "waitForSettle",
         "fast",

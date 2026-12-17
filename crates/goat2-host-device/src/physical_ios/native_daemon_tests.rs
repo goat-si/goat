@@ -3257,3 +3257,50 @@ async fn native_stream_checks_device_video_support_from_daemon_discovery() {
         }
     }
 }
+
+#[tokio::test]
+async fn native_stream_rediscovers_video_after_peer_change() {
+    let old = FakeDaemon::start().await;
+    let backend = old.backend();
+    *old.state.video_support.lock().unwrap() = Some(false);
+    backend.list_devices().await.unwrap();
+    let new = FakeDaemon::start().await;
+    *new.state.video_support.lock().unwrap() = Some(true);
+    std::fs::rename(&new.socket, &old.socket).unwrap();
+    backend.adapter().sidecar_status().await.unwrap();
+    assert_eq!(
+        backend.adapter().supports_hevc_stream(NATIVE_UDID).await,
+        None
+    );
+    backend
+        .operator_stream_endpoint(NATIVE_UDID, "annexb")
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.adapter().supports_hevc_stream(NATIVE_UDID).await,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn native_stream_rediscovers_video_after_transport_error() {
+    let fake = FakeDaemon::start().await;
+    let backend = fake.backend();
+    *fake.state.video_support.lock().unwrap() = Some(true);
+    backend.list_devices().await.unwrap();
+    let parked = fake.socket.with_extension("parked");
+    std::fs::rename(&fake.socket, &parked).unwrap();
+    assert!(backend.list_devices().await.is_err());
+    *fake.state.video_support.lock().unwrap() = Some(false);
+    std::fs::rename(parked, &fake.socket).unwrap();
+    let err = backend
+        .operator_stream_endpoint(NATIVE_UDID, "annexb")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), "sidecar_unavailable");
+    assert_eq!(
+        backend.adapter().supports_hevc_stream(NATIVE_UDID).await,
+        Some(false)
+    );
+}

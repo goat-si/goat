@@ -234,7 +234,7 @@ impl NativeRustIosBackend {
         let Some(ep) = self.ws_endpoint().await? else {
             return Err(native_unavailable("live video"));
         };
-        let dev_id = self.resolve_device_id(&canonical).await;
+        let dev_id = self.resolve_stream_device_id(&canonical).await?;
         let hevc = self.adapter().supports_hevc_stream(&dev_id).await;
         if source == super::InputSource::Agent && self.pixel_epoch(&dev_id).is_none() {
             return Err(PhysicalIosError::ControlDisabled);

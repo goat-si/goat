@@ -426,6 +426,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 == crate::cua::driver::ToolParamSupport::Supported
         {
             args["owner_input"] = Value::Bool(true);
+            args["_input_origin"] = Value::String("human".into());
         }
         // Recheck revocation and lease ownership after both driver awaits.
         check_gates(&mut inner)?;
@@ -519,6 +520,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use driver disconnected.",
             ));
         } else if !person_stopped
+            && live_input_safety_code(&reply.envelope, None).is_none()
             && engine
                 .recover_dead_session_locked(&mut inner, &reply.envelope, Some(thread_id), deadline)
                 .await
@@ -558,24 +560,24 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Computer use is stopped.",
             ));
         }
-        if is_driver_call_timed_out(&reply.envelope)
-            || reply.envelope.get("error").is_some()
-            || reply.envelope.get("result").is_none()
+        // Examine both levels of a refusal before the generic timeout path. Diagnostics
+        // can contain the person's input, so all messages below are static.
+        let envelope = &reply.envelope;
+        let error = driver_error(envelope, Some(tool), None);
+        let safety = live_input_safety_code(envelope, error.as_ref().map(|e| e.code));
+        if safety.is_none()
+            && (is_driver_call_timed_out(envelope)
+                || envelope.get("error").is_some()
+                || envelope.get("result").is_none())
         {
             return Err(LiveViewControlError::new(
                 "input_timeout",
                 "Desktop app input timed out.",
             ));
         }
-        // Use the same effect/status precedence and terminal signals as agent input.
-        // Only return static messages: driver diagnostics may contain the person's input.
-        if let Some(error) = driver_error(&reply.envelope, Some(tool), None) {
-            let outer = reply.envelope["result"]["structuredContent"]["code"].as_str();
-            let code = match (error.code, outer) {
-                ("stopped_by_person" | "screen_locked", _) => error.code,
-                (_, Some(stop @ ("aborted_by_user" | "emergency_stopped"))) => stop,
-                _ => driver_refusal_code(&reply.envelope).unwrap_or(error.code),
-            };
+        if let Some(code) =
+            safety.or_else(|| error.map(|err| driver_refusal_code(envelope).unwrap_or(err.code)))
+        {
             return match code {
                 // Keep the lease and agent exclusion. Never retry rejected input.
                 "secure_input_active" | "private_mode" | "password_field_protected" => {
@@ -596,6 +598,13 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                     Err(LiveViewControlError::new(
                         "paused",
                         "The computer screen is locked.",
+                    ))
+                }
+                "permission_denied" | "accessibility_permission_denied" => {
+                    engine.live_control_state.revoke_thread(thread_id);
+                    Err(LiveViewControlError::new(
+                        "not_allowed",
+                        "Permission to control this app was denied.",
                     ))
                 }
                 "window_geometry_changed" | "window_gone" | "stale_reference" => Err(
@@ -649,4 +658,18 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 && elements.get(token).is_some_and(|elem| elem.editable)
         })
     }
+}
+
+fn live_input_safety_code<'a>(envelope: &'a Value, classified: Option<&'a str>) -> Option<&'a str> {
+    let rpc = &envelope["error"];
+    let structured = &envelope["result"]["structuredContent"];
+    crate::cua::driver::input_safety_code([
+        classified,
+        structured["code"].as_str(),
+        structured["refusal"]["code"].as_str(),
+        rpc["code"].as_str(),
+        rpc["refusal"]["code"].as_str(),
+        rpc["data"]["code"].as_str(),
+        rpc["data"]["refusal"]["code"].as_str(),
+    ])
 }

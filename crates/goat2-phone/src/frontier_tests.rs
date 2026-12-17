@@ -64,7 +64,7 @@ fn status_icons_require_chrome_geometry_and_no_sensitive_content() {
         let inspect = |entry| {
             detect_sensitive_surface_leak(
                 &guard,
-                &json!({"notificationShadeOpen":true, (key):[entry]}),
+                &json!({"notificationShadeOpen":false, (key):[entry]}),
             )
         };
         assert_eq!(inspect(icon.clone()), None, "{key}");
@@ -339,7 +339,9 @@ async fn uiautomation_busy_maps_to_not_sent_without_taint_and_never_consumes_ide
         }),
         "act" => {
             let n = act_calls_ref.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
+            if n == 2 {
+                json!({"ok":false, "error":{"code":" Accessibility_Busy ", "message":"occupied"}})
+            } else if n == 0 {
                 json!({
                     "ok": false,
                     "error": {
@@ -409,6 +411,16 @@ async fn uiautomation_busy_maps_to_not_sent_without_taint_and_never_consumes_ide
     );
     assert_eq!(act_calls.load(Ordering::SeqCst), 2);
 
+    let unknown = adapter
+        .act(
+            CommandTarget::with_epoch("dev-1", 1).with_command_id("op-new"),
+            PhoneCommand::Button {
+                button: "home".into(),
+            },
+        )
+        .await;
+    assert_eq!(unknown.effect, ActionEffect::Unknown);
+    assert!(adapter.is_tainted("dev-1").await.unwrap());
     server.abort();
 }
 
@@ -797,6 +809,56 @@ fn android_status_icon_metadata_never_overrides_surface_proof() {
             json!({"recentApps":[icon]}),
         ] {
             assert!(detect_sensitive_surface_leak(&guard, &detail).is_some());
+        }
+    }
+}
+
+#[test]
+fn status_icon_requires_safe_context_and_consistent_visible_area() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+    for key in ["windows", "notifications", "overlayBundles", "elements"] {
+        let mut icon = json!({"bundleId":crate::DEFAULT_SENSITIVE_PHONE_BUNDLES[0], "role":"icon",
+            "bounds":{"x":8,"y":4,"width":24,"height":24}, "visibleArea":576});
+        for marked in [true, false] {
+            if marked {
+                icon["isStatusBarIcon"] = json!(true);
+            } else {
+                icon.as_object_mut().unwrap().remove("isStatusBarIcon");
+            }
+            let check = |detail: Value| detect_sensitive_surface_leak(&guard, &detail);
+            assert_eq!(check(json!({"locked":false, (key):[icon]})), None);
+            for (field, value) in [
+                ("surface", json!("lockscreen")),
+                ("isLocked", json!(true)),
+                ("surface", json!("notification_shade")),
+                ("systemSurface", json!("Notification_Center")),
+                ("system_surface", json!("keyguard")),
+                ("notificationShadeOpen", json!(true)),
+                ("keyguardActive", json!(true)),
+                ("recentsActive", json!(true)),
+            ] {
+                assert!(
+                    check(json!({(field):value, (key):[icon]})).is_some(),
+                    "{key} payload {field}"
+                );
+                let mut entry = icon.clone();
+                entry[field] = value;
+                assert!(
+                    check(json!({(key):[entry]})).is_some(),
+                    "{key} entry {field}"
+                );
+            }
+            for (field, area) in [
+                ("visibleArea", json!(50000.0)),
+                ("visibleArea", json!(0.0)),
+                ("visibleArea", json!(-1.0)),
+                ("visible_area", json!(578)),
+                ("visibleArea", json!("invalid")),
+            ] {
+                let mut entry = icon.clone();
+                entry[field] = area;
+                assert!(check(json!({(key):[entry]})).is_some(), "{key} {field}");
+            }
         }
     }
 }

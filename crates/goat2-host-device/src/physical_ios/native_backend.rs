@@ -354,6 +354,27 @@ impl NativeRustIosBackend {
             .unwrap_or_else(|| udid.to_owned())
     }
 
+    /// A cached UDID survives a daemon restart. Refresh its video evidence once per
+    /// stream negotiation, without adding a discovery RPC to each input or frame.
+    pub(super) async fn resolve_stream_device_id(
+        &self,
+        udid: &str,
+    ) -> Result<String, PhysicalIosError> {
+        if !self.uds {
+            return Ok(self.resolve_device_id(udid).await);
+        }
+        let devices = self
+            .adapter
+            .try_list_devices()
+            .await
+            .map_err(map_phone_error)?;
+        self.cache_descriptors(&devices);
+        Ok(devices
+            .into_iter()
+            .find(|d| d.device_id.eq_ignore_ascii_case(udid))
+            .map_or_else(|| udid.to_owned(), |d| d.device_id))
+    }
+
     pub(super) fn viewport_for(&self, dev_id: &str) -> CachedViewport {
         self.lock_state()
             .viewports

@@ -318,6 +318,16 @@ impl CuaDriver {
                     timed = tokio::time::timeout_at(deadline, call_fut) => {
                         match timed {
                             Ok(Ok(result)) => result,
+                            Ok(Err(rmcp::ServiceError::McpError(ref error)))
+                                if let Some(data) = &error.data
+                                && let Some(code) = input_safety_code([
+                                    data["code"].as_str(), data["refusal"]["code"].as_str(),
+                                ]) => {
+                                // Keep the unknown outcome, without copying raw RPC data or input.
+                                let mut reply = lost(format!("{tool}: driver refused input"), false, false);
+                                reply.envelope["error"]["data"] = serde_json::json!({"code":code});
+                                return reply;
+                            }
                             Ok(Err(e)) => {
                                 let transport_lost = matches!(
                                     &e,

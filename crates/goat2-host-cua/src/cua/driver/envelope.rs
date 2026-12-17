@@ -354,3 +354,25 @@ pub fn is_driver_call_timed_out(envelope: &Value) -> bool {
             .and_then(Value::as_bool)
             == Some(true)
 }
+
+/// Preserve only known safety codes across the RPC boundary. A privacy refusal
+/// must never mask a stop, a locked screen or a lost permission.
+pub(crate) fn input_safety_code<'a>(
+    codes: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<&'a str> {
+    codes
+        .into_iter()
+        .flatten()
+        .filter_map(|code| {
+            let priority = match code {
+                "aborted_by_user" | "emergency_stopped" | "stopped_by_person" => 4,
+                "screen_locked" => 3,
+                "permission_denied" | "accessibility_permission_denied" => 2,
+                "secure_input_active" | "private_mode" | "password_field_protected" => 1,
+                _ => return None,
+            };
+            Some((priority, code))
+        })
+        .max_by_key(|(priority, _)| *priority)
+        .map(|(_, code)| code)
+}

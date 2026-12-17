@@ -256,14 +256,19 @@ impl SidecarInstanceKey {
     }
 }
 
+#[derive(Default)]
+struct PeerState {
+    identity: Option<UdsPeerIdentity>,
+    hevc_support: HashMap<String, bool>,
+}
+
 /// Supervised UDS NDJSON RPC transport to the standalone `agent-iphone` sidecar binary.
 pub struct SidecarTransport {
     config: SidecarConfig,
     spawned: Mutex<Option<SpawnedSidecar>>,
     next_id: AtomicU64,
     daemon_generation: AtomicU64,
-    last_peer_identity: StdMutex<Option<UdsPeerIdentity>>,
-    hevc_support: StdMutex<HashMap<String, bool>>,
+    peer: StdMutex<PeerState>,
     stderr_ring: StderrRingBuffer,
 }
 
@@ -321,8 +326,7 @@ impl SidecarTransport {
             spawned: Mutex::new(None),
             next_id: AtomicU64::new(1),
             daemon_generation: AtomicU64::new(1),
-            last_peer_identity: StdMutex::new(None),
-            hevc_support: StdMutex::default(),
+            peer: StdMutex::default(),
             stderr_ring: StderrRingBuffer::new(),
         }
     }
@@ -333,16 +337,14 @@ impl SidecarTransport {
         self.stderr_ring.snapshot()
     }
 
+    fn peer_state(&self) -> std::sync::MutexGuard<'_, PeerState> {
+        self.peer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn bump_daemon_generation(&self) {
-        self.hevc_support
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clear();
+        let mut peer = self.peer_state();
+        *peer = PeerState::default();
         self.daemon_generation.fetch_add(1, Ordering::SeqCst);
-        *self
-            .last_peer_identity
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Returns the current live sidecar instance key (generation + socket path/inode + peer PID).
@@ -356,10 +358,7 @@ impl SidecarTransport {
             (meta.dev(), meta.ino())
         };
         let peer_pid = {
-            let last = *self
-                .last_peer_identity
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let last = self.peer_state().identity;
             match last {
                 #[cfg(unix)]
                 Some(id) if id.socket_dev == socket_dev && id.socket_ino == socket_ino => {
@@ -563,16 +562,15 @@ impl SidecarTransport {
         let req = UdsRequest::new(self.alloc_id(), method, params);
         match uds_roundtrip(&socket_path, &req, timeout, expected_peer).await {
             Ok((resp, peer_id)) => {
-                let mut slot = self
-                    .last_peer_identity
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                if let Some(prev) = *slot
-                    && prev != peer_id
+                let mut peer = self.peer_state();
+                if peer
+                    .identity
+                    .replace(peer_id)
+                    .is_some_and(|prev| prev != peer_id)
                 {
+                    peer.hevc_support.clear();
                     self.daemon_generation.fetch_add(1, Ordering::SeqCst);
                 }
-                *slot = Some(peer_id);
                 Ok((resp, peer_id))
             }
             Err(err) => {
@@ -667,49 +665,73 @@ impl SidecarTransport {
         fallback_method: &str,
         fallback_params: Value,
     ) -> Result<Value, PhoneError> {
-        let resp = self.call_raw(primary_method, primary_params).await?;
-        if resp.ok {
-            return Ok(resp.result.unwrap_or(Value::Null));
-        }
-        if resp
-            .error
-            .as_ref()
-            .is_some_and(|e| e.code == "method_not_found")
+        self.call_with_fallback_peer(
+            primary_method,
+            primary_params,
+            fallback_method,
+            fallback_params,
+        )
+        .await
+        .map(|(value, _)| value)
+    }
+
+    async fn call_with_fallback_peer(
+        &self,
+        primary_method: &str,
+        primary_params: Value,
+        fallback_method: &str,
+        fallback_params: Value,
+    ) -> Result<(Value, UdsPeerIdentity), PhoneError> {
+        let (mut resp, mut peer) = self
+            .call_raw_with_identity(primary_method, primary_params)
+            .await?;
+        if !resp.ok
+            && resp
+                .error
+                .as_ref()
+                .is_some_and(|e| e.code == "method_not_found")
         {
-            return self.call_result(fallback_method, fallback_params).await;
+            (resp, peer) = self
+                .call_raw_with_identity(fallback_method, fallback_params)
+                .await?;
         }
-        Err(map_uds_error(resp.error))
+        if resp.ok {
+            Ok((resp.result.unwrap_or(Value::Null), peer))
+        } else {
+            Err(map_uds_error(resp.error))
+        }
     }
 
     pub(crate) fn cached_hevc_support(&self, device_id: &str) -> Option<bool> {
-        self.hevc_support
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(device_id)
-            .copied()
+        self.peer_state().hevc_support.get(device_id).copied()
     }
 
-    fn parse_device_list(
+    async fn device_list(
         &self,
-        val: Value,
         label: &str,
+        fallback: &str,
     ) -> Result<Vec<DeviceDescriptor>, PhoneError> {
+        let result = self
+            .call_with_fallback_peer(label, json!({}), fallback, json!({}))
+            .await;
+        let mut peer = self.peer_state();
+        let (val, identity) = result.inspect_err(|_| peer.hevc_support.clear())?;
+        if peer.identity != Some(identity) {
+            return Err(PhoneError::Transport(
+                "sidecar changed during discovery".into(),
+            ));
+        }
+        // Replace the entire snapshot, including on malformed or empty replies.
+        let support = &mut peer.hevc_support;
+        support.clear();
         let (rows, label) = match val.get("devices") {
             Some(devices) => (devices, "devices field".to_owned()),
             None if val.is_array() => (&val, format!("{label} response")),
-            None => {
-                self.hevc_support
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clear();
-                return Ok(Vec::new());
-            }
+            None => return Ok(Vec::new()),
         };
         let devices: Vec<DeviceDescriptor> = serde_json::from_value(rows.clone())
             .map_err(|e| PhoneError::Transport(format!("invalid {label}: {e}")))?;
         // Keep optional stream evidence outside the shared descriptor wire format.
-        let mut support = self.hevc_support.lock().unwrap_or_else(|p| p.into_inner());
-        support.clear();
         for (device, row) in devices.iter().zip(rows.as_array().into_iter().flatten()) {
             if let Some(value) = row
                 .get("supportsHevcStream")
@@ -723,17 +745,11 @@ impl SidecarTransport {
     }
 
     pub async fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        let val = self
-            .call_with_fallback("list_devices", json!({}), "describe", json!({}))
-            .await?;
-        self.parse_device_list(val, "list_devices")
+        self.device_list("list_devices", "describe").await
     }
 
     pub async fn refresh_devices(&self) -> Result<Vec<DeviceDescriptor>, PhoneError> {
-        let val = self
-            .call_with_fallback("refresh_devices", json!({}), "list_devices", json!({}))
-            .await?;
-        self.parse_device_list(val, "refresh_devices")
+        self.device_list("refresh_devices", "list_devices").await
     }
 
     pub async fn describe(&self, device_id: Option<&str>) -> Result<Value, PhoneError> {

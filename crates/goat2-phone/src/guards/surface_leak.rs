@@ -54,15 +54,19 @@ fn has_positive_visible_area(entry: &Value) -> bool {
     let Some(obj) = entry.as_object() else {
         return true;
     };
-    if let Some(area) = obj
-        .get("visibleArea")
-        .or_else(|| obj.get("visible_area"))
-        .or_else(|| obj.get("area"))
-        .and_then(Value::as_f64)
+    // A zero area cannot hide a positive box or another positive area alias.
+    // Missing geometry still means potentially visible.
+    let mut known = false;
+    for area in ["visibleArea", "visible_area", "area"]
+        .iter()
+        .filter_map(|key| obj.get(*key)?.as_f64())
     {
-        return area.is_finite() && area > 0.0;
+        if area > 0.0 {
+            return true;
+        }
+        known = true;
     }
-    if let Some(bounds) = obj.get("bounds").and_then(Value::as_object)
+    if let Some(bounds) = obj.get("bounds").or_else(|| obj.get("bbox"))
         && let (Some(w), Some(h)) = (
             bounds.get("width").and_then(Value::as_f64),
             bounds.get("height").and_then(Value::as_f64),
@@ -70,8 +74,7 @@ fn has_positive_visible_area(entry: &Value) -> bool {
     {
         return w > 0.0 && h > 0.0;
     }
-    // Fail closed when a visible-window record omits explicit geometry.
-    true
+    !known
 }
 
 fn entry_bundle_id(entry: &Value) -> Option<&str> {
@@ -111,7 +114,7 @@ fn entry_is_secure(entry: &Value) -> bool {
 
 // A bundle can own a status glyph without exposing its window. Size alone would
 // also exempt small previews. Require a chrome role and a complete top-band box.
-fn is_status_icon(entry: &Value, shade_open: bool) -> bool {
+fn is_status_icon(entry: &Value, protected_context: bool) -> bool {
     const BAND: f64 = 48.0;
     let Some(obj) = entry.as_object() else {
         return false;
@@ -122,22 +125,19 @@ fn is_status_icon(entry: &Value, shade_open: bool) -> bool {
             "status_bar_icon" | "status_bar" | "system_icon" | "icon"
         )
     };
-    // Android's explicit marker corroborates chrome, never substitutes for it.
-    for key in ["isStatusBarIcon", "is_status_bar_icon"] {
-        if let Some(marker) = obj.get(key)
-            && (marker.as_bool() != Some(true)
-                || shade_open
-                || is_recents_or_switcher_context(obj)
-                || notification_shade_open(obj)
-                || ["role", "type"]
-                    .iter()
-                    .filter_map(|key| obj.get(*key))
-                    .any(|v| !v.as_str().is_some_and(chrome_role)))
-        {
-            return false;
-        }
-    }
-    if !str_field(obj, &["role", "type"]).is_some_and(chrome_role)
+    // A marker may corroborate chrome, but cannot override context or a conflicting role.
+    if protected_context
+        || is_recents_or_switcher_context(obj)
+        || is_lockscreen_or_shade_context(obj)
+        || ["isStatusBarIcon", "is_status_bar_icon"]
+            .iter()
+            .filter_map(|key| obj.get(*key))
+            .any(|v| v.as_bool() != Some(true))
+        || !str_field(obj, &["role", "type"]).is_some_and(chrome_role)
+        || ["role", "type"]
+            .iter()
+            .filter_map(|key| obj.get(*key))
+            .any(|v| !v.as_str().is_some_and(chrome_role))
         || entry_is_secure(entry)
         || bool_field(
             obj,
@@ -168,7 +168,20 @@ fn is_status_icon(entry: &Value, shade_open: bool) -> bool {
     else {
         return false;
     };
-    x >= 0.0 && y >= 0.0 && w > 0.0 && w <= BAND && h > 0.0 && y + h <= BAND
+    x >= 0.0
+        && y >= 0.0
+        && w > 0.0
+        && w <= BAND
+        && h > 0.0
+        && y + h <= BAND
+        && ["visibleArea", "visible_area"]
+            .iter()
+            .filter_map(|key| obj.get(*key))
+            .all(|value| {
+                value.as_f64().is_some_and(|area| {
+                    area.is_finite() && area > 0.0 && area <= BAND * BAND && area <= w * h + 1.0
+                })
+            })
 }
 
 fn is_recents_or_switcher_context(obj: &serde_json::Map<String, Value>) -> bool {
@@ -187,13 +200,32 @@ fn is_recents_or_switcher_context(obj: &serde_json::Map<String, Value>) -> bool 
     ) {
         return true;
     }
-    if let Some(surface) = str_field(obj, &["surface", "systemSurface", "system_surface"]) {
-        let lower = surface.to_ascii_lowercase();
-        if lower.contains("recents") || lower.contains("switcher") || lower.contains("overview") {
-            return true;
-        }
-    }
-    false
+    surface_contains(obj, &["recents", "switcher", "overview"])
+}
+
+fn surface_contains(obj: &serde_json::Map<String, Value>, tokens: &[&str]) -> bool {
+    SURFACE_STRING_KEYS
+        .iter()
+        .filter_map(|k| obj.get(*k)?.as_str())
+        .any(|value| {
+            let lower = value.to_ascii_lowercase();
+            tokens.iter().any(|token| lower.contains(token))
+        })
+}
+
+fn is_lockscreen_or_shade_context(obj: &serde_json::Map<String, Value>) -> bool {
+    bool_field(
+        obj,
+        &[
+            "locked",
+            "isLocked",
+            "is_locked",
+            "keyguard",
+            "keyguardActive",
+            "keyguard_active",
+        ],
+    ) || surface_contains(obj, &["lockscreen", "keyguard"])
+        || notification_shade_open(obj)
 }
 
 fn notification_shade_open(obj: &serde_json::Map<String, Value>) -> bool {
@@ -209,7 +241,7 @@ fn notification_shade_open(obj: &serde_json::Map<String, Value>) -> bool {
             "notificationCenterActive",
             "notification_center_active",
         ],
-    )
+    ) || surface_contains(obj, &["shade", "notification"])
 }
 
 fn is_launcher_bundle(fg: Option<&str>) -> bool {
@@ -433,7 +465,8 @@ pub fn detect_sensitive_surface_leak(
         }
     }
 
-    let shade_open = notification_shade_open(obj) || is_system_ui_bundle(fg);
+    let locked_or_shaded = is_lockscreen_or_shade_context(obj) || is_system_ui_bundle(fg);
+    let protected_context = in_overview || locked_or_shaded;
     // 3. Multi-window / split-screen / PiP visible windows.
     for key in [
         "visibleWindows",
@@ -459,7 +492,7 @@ pub fn detect_sensitive_surface_leak(
                             reason: "a sensitive app card is visible in Recents or launcher overview",
                         });
                     }
-                    if is_status_icon(item, shade_open) {
+                    if is_status_icon(item, protected_context) {
                         continue;
                     }
                     return Some(SensitiveSurfaceLeak {
@@ -501,9 +534,9 @@ pub fn detect_sensitive_surface_leak(
                         .filter_map(|k| m.get(*k).and_then(Value::as_str))
                         .any(contains_sensitive_notification_text)
                 });
-                if (denied_bundle && (in_overview || !is_status_icon(item, shade_open)))
+                if (denied_bundle && !is_status_icon(item, protected_context))
                     || flagged_sensitive
-                    || (shade_open && sensitive_text)
+                    || (locked_or_shaded && sensitive_text)
                 {
                     return Some(SensitiveSurfaceLeak {
                         code: "sensitive_notification_shade",
@@ -514,19 +547,24 @@ pub fn detect_sensitive_surface_leak(
         }
     }
 
-    // Also inspect visible AX elements when SystemUI notification shade is foreground.
-    if shade_open && let Some(elements) = obj.get("elements").and_then(Value::as_array) {
+    // A lock screen can legitimately contain a passcode prompt. Only interpret AX
+    // text as notification content in a shade, but check denied bundles everywhere.
+    let shade_open = notification_shade_open(obj) || is_system_ui_bundle(fg);
+    if let Some(elements) = obj.get("elements").and_then(Value::as_array) {
         for el in elements {
             let Some(m) = el.as_object() else {
                 continue;
             };
             if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b))
-                && (in_overview || !is_status_icon(el, shade_open))
+                && !is_status_icon(el, protected_context)
             {
                 return Some(SensitiveSurfaceLeak {
                     code: "sensitive_notification_shade",
-                    reason: "notification shade contains an element from a sensitive app",
+                    reason: "a visible element belongs to a sensitive app",
                 });
+            }
+            if !shade_open && !notification_shade_open(m) {
+                continue;
             }
             let has_sensitive_text = ["label", "value"]
                 .iter()
