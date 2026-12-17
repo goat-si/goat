@@ -230,7 +230,7 @@ function AnchoredMenuOverlay(props: {
         ) : (
           <View
             // No entering animation: it freezes this frame before the Compose host reports its size.
-            className="absolute overflow-hidden border border-input-border bg-card-alt shadow-md"
+            className="absolute overflow-hidden border border-input-border bg-popover shadow-md"
             style={{
               left,
               width: menuWidth,

@@ -2,7 +2,10 @@ import { RunId, ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@goat
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { workRowSymbolName } from "../features/threads/thread-work-log-icons";
+import {
+  WORK_LOG_MICRO_GLYPH_KINDS,
+  workRowSymbolName,
+} from "../features/threads/thread-work-log-icons";
 import { buildThreadFeed } from "./threadActivity";
 import { itemIcon } from "./threadActivityIcons";
 
@@ -70,5 +73,27 @@ describe("mobile interruption presentation", () => {
         },
       }),
     ).toBe("alert");
+  });
+
+  it("maps work-log activities to the 6 clean Recessed Precision micro-glyphs without brain/sparkles clutter (INV-09)", () => {
+    expect(WORK_LOG_MICRO_GLYPH_KINDS).toEqual([
+      "command",
+      "thought",
+      "fanout",
+      "file",
+      "diff",
+      "search",
+    ]);
+    expect(workRowSymbolName("command")).toBe("command");
+    expect(workRowSymbolName("agent")).toBe("thought");
+    expect(workRowSymbolName("hammer")).toBe("fanout");
+    expect(workRowSymbolName("wrench")).toBe("fanout");
+    expect(workRowSymbolName("zap")).toBe("fanout");
+    expect(workRowSymbolName("eye")).toBe("file");
+    expect(workRowSymbolName("folder")).toBe("file");
+    expect(workRowSymbolName("code")).toBe("file");
+    expect(workRowSymbolName("edit")).toBe("diff");
+    expect(workRowSymbolName("search")).toBe("search");
+    expect(workRowSymbolName("globe")).toBe("search");
   });
 });

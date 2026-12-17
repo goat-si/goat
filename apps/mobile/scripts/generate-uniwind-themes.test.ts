@@ -32,10 +32,14 @@ describe("generate mobile Uniwind themes", () => {
 
     expect(variables.light).toEqual(readDefaultMobileThemeVariables("light"));
     expect(variables.dark).toEqual(readDefaultMobileThemeVariables("dark"));
-    expect(variables.light["--color-screen"]).toBe("#ffffff");
-    expect(variables.light["--color-drawer"]).toBe("#f7f7f7");
-    expect(variables.dark["--color-screen"]).toBe("#181818");
-    expect(variables.dark["--color-drawer"]).toBe("#141414");
+    expect(variables.light["--color-sheet-solid"]).toBe("#f1f2f4");
+    expect(variables.light["--color-screen"]).toBe("#fbfcfd");
+    expect(variables.light["--color-drawer"]).toBe("#f6f6f8");
+    expect(variables.light["--color-popover"]).toBe("#ffffff");
+    expect(variables.dark["--color-sheet-solid"]).toBe("#0b0b0d");
+    expect(variables.dark["--color-screen"]).toBe("#16171a");
+    expect(variables.dark["--color-drawer"]).toBe("#101013");
+    expect(variables.dark["--color-popover"]).toBe("#363940");
     expect(Object.keys(variables.light)).toEqual(Object.keys(variables.dark));
   });
 

@@ -2,9 +2,14 @@
 // must read as shapes on the dark canvas, including a pure-black (OLED) one, where a fixed text-on-canvas mix fades
 // to near-black (#010101 bubble, #060606 edge on #000000 before this floor).
 import { describe, expect, it } from "vite-plus/test";
-import { GOAT_LIGHT_THEME_COLORS, MOBILE_THEME_IDS } from "@goat2/shared/themePalettes";
+import { MOBILE_THEME_IDS } from "@goat2/shared/themePalettes";
 
-import { createMobileThemeVariables, getMobileThemeVariables, themeColorToNativeColor } from "./mobileTheme";
+import {
+  createMobileThemeVariables,
+  getMobileThemeVariables,
+  MOBILE_GOAT_LIGHT_THEME_COLORS,
+  themeColorToNativeColor,
+} from "./mobileTheme";
 
 function channels(color: string): [number, number, number] {
   const hex = themeColorToNativeColor(color);
@@ -43,18 +48,17 @@ describe("phone Bot chat bubbles in dark", () => {
 
   it("keeps all three visible on a pure-black OLED canvas", () => {
     const vars = createMobileThemeVariables(
-      { ...GOAT_LIGHT_THEME_COLORS, text: "#ececec", canvas: "#000000", mutedForeground: "#9a9a9a" },
+      { ...MOBILE_GOAT_LIGHT_THEME_COLORS, text: "#f1f2f5", canvas: "#000000", mutedForeground: "#9ba3b3" },
       "dark",
     ) as Record<string, string>;
     expect(vars["--color-screen"]).toBe("#000000");
     expectDistinctBubbles(vars);
   });
 
-  it("keeps the default dark palette Grok's: a #3c3c3c pill and a #222222 bubble on #181818", () => {
+  it("keeps the Recessed Precision dark palette bubbles distinct on #16171a", () => {
     const vars = getMobileThemeVariables("goat-code", "dark") as Record<string, string>;
-    expect(vars["--color-screen"]).toBe("#181818");
-    expect(vars["--color-goat-person-message"]).toBe("#3c3c3c");
-    expect(vars["--color-goat-bot-message"]).toBe("#222222");
+    expect(vars["--color-screen"]).toBe("#16171a");
+    expectDistinctBubbles(vars);
   });
 });
 
