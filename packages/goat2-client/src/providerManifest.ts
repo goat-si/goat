@@ -124,7 +124,7 @@ export function summarizeModelCapabilities(model: Pick<ServerProviderModel, "cap
     contextLabel: formatContextWindowTokens(caps?.contextWindowTokens),
     hasImage: caps?.inputModalities?.image === true,
     hasVideo: caps?.inputModalities?.video === true || caps?.videoInput !== undefined,
-    hasAudio: caps?.inputModalities?.audio === true,
+    hasAudio: caps?.inputModalities?.audio === true || caps?.audioInput !== undefined,
     hasPdf: caps?.inputModalities?.pdf === true,
     hasFast,
     hasReasoning,

@@ -272,6 +272,12 @@ pub enum UserInput {
     LocalImage {
         path: PathBuf,
     },
+    LocalAudio {
+        path: PathBuf,
+    },
+    Audio {
+        url: String,
+    },
     /// An image by URL.
     Image {
         url: String,

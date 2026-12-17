@@ -222,6 +222,13 @@ func (d *Daemon) soloMeshBlocker(startMesh string, hasHostPhones bool) string {
 		return "mesh_changed"
 	}
 	if len(v.Members) > 1 {
+		// A fleet of several machines that is bound to an account already gets its own blocker: the way on for an
+		// unbound one (have the account's fleet registration reset, then sign in again to bind it, issue #6233) would
+		// replace this binding, and unbinding (already_account_bound's advice) would change the whole fleet without
+		// ending the conflict. Leaving it is the way on.
+		if v.Account != nil {
+			return "multi_member_mesh_bound"
+		}
 		return "multi_member_mesh"
 	}
 	if len(v.Revoked) > 0 {
@@ -274,10 +281,15 @@ func (d *Daemon) siblingHostHasPairedPhones() bool {
 	return len(parsed.Phones) > 0
 }
 
-func soloMeshBlockerMessage(blocker string) string {
+// soloMeshBlockerMessage is the conflict's reason for blocker; targetMesh is the mesh the account is registered with.
+// The host keeps at most 240 characters of it (goat2-host-ws sanitize_pen_error), so every message fits in that.
+func soloMeshBlockerMessage(blocker, targetMesh string) string {
 	switch blocker {
 	case "multi_member_mesh":
-		return "This machine is already part of a multi-machine mesh. Leave that mesh first before joining another account fleet."
+		return fmt.Sprintf("Your account holds another fleet (%s). Leave this fleet to join it, "+
+			"or keep it: email GOAT support (%s) to reset the account's fleet, then sign in again.", targetMesh, login.FleetResetHelpURL)
+	case "multi_member_mesh_bound":
+		return "This machine's fleet has several machines and is bound to an account. Nothing was changed. To join another account's fleet, leave this fleet first."
 	case "prior_mesh_history":
 		return "This machine's mesh has prior membership history and was preserved rather than overwritten."
 	case "already_account_bound":
@@ -468,7 +480,7 @@ func (d *Daemon) startAccountJoinFlow(
 			TargetMeshID: targetMesh,
 			Fingerprint:  fp,
 			Blocker:      blocker,
-			Reason:       soloMeshBlockerMessage(blocker),
+			Reason:       soloMeshBlockerMessage(blocker, targetMesh),
 		}
 		d.setAccountJoinStatus(st)
 		res.Account = d.AccountStatus()
@@ -514,12 +526,13 @@ func (d *Daemon) startAccountJoinFlow(
 	if len(offer.Members) == 0 {
 		expMs := tokCopy.Assertion.A.Exp * 1000
 		st := &AccountMeshJoinStatus{
-			State:          "waiting_for_online_member",
-			MeshID:         startMesh,
-			TargetMeshID:   targetMesh,
-			Fingerprint:    fp,
-			ExpiresAt:      expMs,
-			Reason:         "Your account's fleet currently lists no machines. Bring an existing machine online or join via invite.",
+			State:        "waiting_for_online_member",
+			MeshID:       startMesh,
+			TargetMeshID: targetMesh,
+			Fingerprint:  fp,
+			ExpiresAt:    expMs,
+			Reason: fmt.Sprintf("Your account's fleet %s lists no machines. Sign in on one of its machines, or email GOAT support (%s) "+
+				"to reset the account's fleet, then sign in again.", targetMesh, login.FleetResetHelpURL),
 			CanRetry:       true,
 			RequiresSignIn: true,
 		}
@@ -809,7 +822,7 @@ func (d *Daemon) adoptStoreAndFinalizeJoinedMesh(
 			TargetMeshID: tok.Mesh.MeshID,
 			Fingerprint:  ident.Fingerprint(d.id.NoisePub),
 			Blocker:      blocker,
-			Reason:       soloMeshBlockerMessage(blocker),
+			Reason:       soloMeshBlockerMessage(blocker, tok.Mesh.MeshID),
 		})
 		return fmt.Errorf("non-solo mesh: %s", blocker)
 	}
@@ -974,7 +987,7 @@ func (d *Daemon) runPendingApprovalWorker(
 				TargetMeshID: targetMesh,
 				Fingerprint:  ident.Fingerprint(d.id.NoisePub),
 				Blocker:      blocker,
-				Reason:       soloMeshBlockerMessage(blocker),
+				Reason:       soloMeshBlockerMessage(blocker, targetMesh),
 			})
 			return
 		}
@@ -1037,7 +1050,7 @@ func (d *Daemon) runWaitingOnlineWorker(
 				TargetMeshID: targetMesh,
 				Fingerprint:  fp,
 				Blocker:      blocker,
-				Reason:       soloMeshBlockerMessage(blocker),
+				Reason:       soloMeshBlockerMessage(blocker, targetMesh),
 			})
 			return
 		}

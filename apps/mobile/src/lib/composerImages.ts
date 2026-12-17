@@ -19,6 +19,7 @@ import {
   isComposerAttachmentFileRetained,
   resolveOwnedComposerAttachmentFileUri,
 } from "./composerAttachmentFiles";
+import { audioMimeType } from "@goat2/client/audio-mime";
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { fitComposerImage, renderPhoto } from "./composerImageFit";
@@ -271,6 +272,10 @@ export function resolvePickedFileMimeType(
     if (normalizedVideo === "video/mov") return "video/quicktime";
     if (normalizedVideo === "video/avi") return "video/x-msvideo";
     return normalizedVideo;
+  }
+  const normalizedAudio = audioMimeType({ name, mimeType: probeMime });
+  if (normalizedAudio !== null) {
+    return normalizedAudio;
   }
   return trimmed.length > 0 ? trimmed : "application/octet-stream";
 }

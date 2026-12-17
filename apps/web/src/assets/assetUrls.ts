@@ -227,6 +227,8 @@ const FILE_FAILURES = new Set([
   "resolved_path_outside_root",
   "sensitive_path_blocked",
   "path_not_file",
+  "too_large",
+  "unsupported_media",
 ]);
 
 async function mintForCache(

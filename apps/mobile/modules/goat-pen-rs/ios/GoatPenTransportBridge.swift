@@ -1,6 +1,6 @@
 import Foundation
-#if canImport(GoatPenNative)
-import GoatPenNative
+#if canImport(GoatNativeControls)
+import GoatNativeControls
 #endif
 
 /// Bridge between Expo's `GoatPenRsModule` and Rust's sync-only `PenTransportManager` (Stage 4).
@@ -70,9 +70,12 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       throw PenTransportError.ShutDown
     }
     if let manager { return manager }
-    // The direct candidates and relay hints stay in the Go-owned cache (GoatPenDirectHintStore); installed once, here,
-    // before the manager is published.
-    let created = try PenTransportManager.newWithDirectHintStore(config: config, store: GoatPenDirectHintStore())
+    let created: PenTransportManager
+    if let provider = PenDirectHintOwnership.shared.rustProvider as? GoatPenRustHintProvider {
+      created = try PenTransportManager.newWithDirectHintCache(config: config, cache: provider.cache)
+    } else {
+      created = try PenTransportManager(config: config)
+    }
     manager = created
     return created
   }
@@ -160,6 +163,8 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       "totalFramesOut": Double(stats.totalFramesOut),
       "listenerFailures": Double(stats.listenerFailures),
       "panicsCaught": Double(stats.panicsCaught),
+      "directHintCache": stats.directHintCache,
+      "hintStoreUnowned": !stats.directHintCache,
       "runtimeStarted": stats.runtimeStarted,
       "shutdown": stats.shutdown,
     ]

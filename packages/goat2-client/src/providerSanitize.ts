@@ -466,6 +466,37 @@ function sanitizeVideoInputCapabilities(
   return { maxBytes, maxTotalBytes, mimeTypes };
 }
 
+function sanitizeAudioInputCapabilities(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): NonNullable<NonNullable<ServerProviderModel["capabilities"]>["audioInput"]> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isProviderRecord(raw)) {
+    dropped.push("models.capabilities.audioInput");
+    return undefined;
+  }
+  const maxBytes =
+    typeof raw.maxBytes === "number" && Number.isSafeInteger(raw.maxBytes) && raw.maxBytes > 0
+      ? raw.maxBytes
+      : undefined;
+  const maxTotalBytes =
+    typeof raw.maxTotalBytes === "number" &&
+    Number.isSafeInteger(raw.maxTotalBytes) &&
+    raw.maxTotalBytes > 0
+      ? raw.maxTotalBytes
+      : undefined;
+  const mimeTypes = sanitizeOptionalStringList(
+    raw.mimeTypes,
+    "models.capabilities.audioInput.mimeTypes",
+    dropped,
+  );
+  if (maxBytes === undefined || maxTotalBytes === undefined || mimeTypes === undefined || mimeTypes.length === 0) {
+    dropped.push("models.capabilities.audioInput");
+    return undefined;
+  }
+  return { maxBytes, maxTotalBytes, mimeTypes };
+}
+
 function sanitizeInputModalities(
   raw: unknown,
   dropped: DroppedProviderFields,
@@ -536,6 +567,7 @@ function sanitizeModelCapabilities(raw: unknown, dropped: DroppedProviderFields)
     return null;
   }
   const videoInput = sanitizeVideoInputCapabilities(raw.videoInput, dropped);
+  const audioInput = sanitizeAudioInputCapabilities(raw.audioInput, dropped);
   const contextWindowTokens = sanitizeOptionalPositiveInt(
     raw.contextWindowTokens,
     "models.capabilities.contextWindowTokens",
@@ -598,6 +630,7 @@ function sanitizeModelCapabilities(raw: unknown, dropped: DroppedProviderFields)
   return {
     ...(optionDescriptors !== undefined ? { optionDescriptors } : {}),
     ...(videoInput !== undefined ? { videoInput } : {}),
+    ...(audioInput !== undefined ? { audioInput } : {}),
     ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(inputModalities !== undefined ? { inputModalities } : {}),

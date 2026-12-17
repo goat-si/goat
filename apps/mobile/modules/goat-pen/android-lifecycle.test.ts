@@ -36,7 +36,7 @@ describe("GoatPen Android lifecycle", () => {
   const module = read(KOTLIN + "GoatPenModule.kt");
 
   it("marks the background at the JS release deadlines", () => {
-    const quiesce = read(KOTLIN + "BackgroundQuiesce.kt");
+    const quiesce = read("../goat-native-controls/android/src/main/java/expo/modules/goatnativecontrols/BackgroundQuiesce.kt");
     const constant = (name: string) =>
       Number(new RegExp("const val " + name + " = ([0-9_]+)L").exec(quiesce)![1]!.replaceAll("_", ""));
     expect(constant("PEER_RELEASE_MS")).toBe(MOBILE_BACKGROUND_PEER_RELEASE_MS);
@@ -83,32 +83,9 @@ describe("GoatPen Android lifecycle", () => {
     expect(discovery).not.toMatch(/\.get\(|submit\(/);
   });
 
-  it("feeds the process lifecycle to NativeSuspension from the main thread and stops on destroy (P12-15)", () => {
-    const observer = block(module, "private val suspensionObserver = LifecycleEventObserver { _, event ->");
-    expect(observer).toContain("Lifecycle.Event.ON_START -> NativeSuspension.shared.willEnterForeground()");
-    expect(observer).toContain("Lifecycle.Event.ON_RESUME -> NativeSuspension.shared.didBecomeActive()");
-    expect(observer).toContain("Lifecycle.Event.ON_PAUSE -> NativeSuspension.shared.willResignActive()");
-    expect(observer).toContain("Lifecycle.Event.ON_STOP -> NativeSuspension.shared.didEnterBackground()");
-    // Observers are added on the main thread, never after OnDestroy, and removed by it.
-    expect(block(module, "OnCreate {")).toContain(
-      "mainHandler.post { if (!isDestroyed()) ProcessLifecycleOwner.get().lifecycle.addObserver(suspensionObserver) }",
-    );
-    expect(block(module, "OnDestroy {")).toContain(
-      "mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }",
-    );
-    // The hooks only record the state; participants run on NativeSuspension's own thread, each call guarded so a
-    // participant that throws never stops it.
-    const suspension = read(KOTLIN + "NativeSuspension.kt");
-    expect(block(suspension, "private fun dispatch(")).toContain(
-      "executor.execute { current.forEach { participant -> guarded(what) { call(participant) } } }",
-    );
-    // A participant is caught up inside register, before it can run any work.
-    expect(block(suspension, "fun register(participant: SuspensionParticipant)")).toContain(
-      'AppLifecycleState.BACKGROUND -> guarded("didEnterBackground") { participant.didEnterBackground() }',
-    );
-    // The same lifecycle-process version the app already resolves through goat-agent-notifications.
-    const dependency = "androidx.lifecycle:lifecycle-process:2.9.3";
-    expect(read("./android/build.gradle")).toContain(dependency);
-    expect(read("../goat-agent-notifications/android/build.gradle")).toContain(dependency);
+  it("leaves process lifecycle ownership to the shared native controls", () => {
+    expect(module).not.toContain("ProcessLifecycleOwner");
+    expect(read("./android/build.gradle")).not.toContain("androidx.lifecycle:lifecycle-process");
+    expect(read("./android/build.gradle")).toContain("implementation project(':goat-native-controls')");
   });
 });

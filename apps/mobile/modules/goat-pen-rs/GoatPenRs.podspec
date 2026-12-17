@@ -37,9 +37,7 @@ Pod::Spec.new do |s|
   }
   s.user_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'x86_64' }
   s.dependency 'ExpoModulesCore'
-  # GoatClientCoreSockets implements GoatPenNative's NativeFrameSink.
-  s.dependency 'GoatPenNative'
-  # GoatConversationCacheHost joins GoatNativeControls' NativeSuspension.
+  # Shared frame ingress, lifecycle and direct hint ownership.
   s.dependency 'GoatNativeControls'
   # GoatFeedReducerBridge registers with GoatThreadFeedNative's FeedReducerRegistry.
   s.dependency 'GoatThreadFeedNative'

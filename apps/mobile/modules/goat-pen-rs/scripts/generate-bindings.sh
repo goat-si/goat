@@ -105,7 +105,9 @@ swiftc -swift-version 6 -parse-as-library \
   -Xcc -fmodule-map-file="$out/GoatClientCoreFFI.modulemap" -I "$out" \
   -L target/debug -lgoat2_client_ffi \
   "$out/GoatClientCore.swift" "$module_dir/ios/GoatClientCoreBridge.swift" \
-  "$module_dir/../goat-pen/ios/NativeFrameIngress.swift" "$module_dir/ios/GoatClientCoreSockets.swift" \
+  "$module_dir/../goat-native-controls/ios/NativeFrameIngress.swift" "$module_dir/ios/GoatClientCoreSockets.swift" \
+  "$module_dir/../goat-native-controls/ios/PenDirectHintOwnership.swift" "$module_dir/ios/GoatPenRustHintProvider.swift" \
+  "$module_dir/../goat-native-controls/ios/InboundBatcher.swift" "$module_dir/ios/GoatPenTransportBridge.swift" \
   "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift" \
   "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift" \
   "$module_dir/ios/GoatFeedReducerBridge.swift" "$module_dir/ios/GoatBoardBridge.swift" \

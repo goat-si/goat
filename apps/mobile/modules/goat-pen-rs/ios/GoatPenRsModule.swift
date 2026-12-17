@@ -1,7 +1,7 @@
 import ExpoModulesCore
 import Foundation
-#if canImport(GoatPenNative)
-import GoatPenNative
+#if canImport(GoatNativeControls)
+import GoatNativeControls
 #endif
 #if canImport(GoatThreadFeedNative)
 import GoatThreadFeedNative
@@ -17,13 +17,13 @@ private final class EventSink: @unchecked Sendable {
 }
 
 /// Expo entrypoint of the Rust client core (PRD Part 12). One engine per attached Pen socket
-/// (`GoatClientCoreSockets`), fed by the socket's reader thread through GoatPen's `NativeFrameIngress`; every
+/// (`GoatClientCoreSockets`), fed by the socket's reader thread through GoatNativeControls' `NativeFrameIngress`; every
 /// `onTransportActivity` event names the socket it counts, so JS touches only that socket's watchdog and lease. Linked
 /// only into builds whose Rust artifacts match the sources (plugins/withGoatPenRs.cjs).
 public final class GoatPenRsModule: Module {
   private let events = EventSink()
   private let lock = NSLock()
-  /// Built on the first attachSocket: a launch that never attaches runs no Rust code.
+  /// Built on the first attachSocket.
   /// Guarded by lock.
   private var sockets: GoatClientCoreSockets?
   /// Pairing, idle launches and recovery launches do not construct a transport.
@@ -54,6 +54,16 @@ public final class GoatPenRsModule: Module {
     return transport
   }
 
+  private var channel: PenChannel {
+    Bundle.main.bundleIdentifier?.hasPrefix("si.goat.goat2.mobile.dev") == true ? .dev : .release
+  }
+
+  private func fenceDirectHints(_ nodeId: String) {
+    let bridge = existingTransport()
+    bridge?.forgetDirectAddrs(nodeId: nodeId)
+    bridge?.forgetNodeRelayWinner(nodeId: nodeId)
+  }
+
   private func ensureTransport() throws -> GoatPenTransportBridge {
     lock.lock()
     defer { lock.unlock() }
@@ -62,9 +72,9 @@ public final class GoatPenRsModule: Module {
     }
     if let transport { return transport }
     let events = self.events
-    let isDevBuild = Bundle.main.bundleIdentifier?.hasPrefix("si.goat.goat2.mobile.dev") == true
+    let isDevBuild = channel == .dev
     var cfg = defaultPenTransportConfig()
-    cfg.channel = isDevBuild ? .dev : .release
+    cfg.channel = channel
     cfg.enforceRelayAllowlist = true
     let created = GoatPenTransportBridge(config: cfg, emit: { name, body in
       if isDevBuild && name == "onPenSocketOpen" {
@@ -129,6 +139,39 @@ public final class GoatPenRsModule: Module {
       transport?.destroy()
       sockets?.detachAll()
     }
+
+    Function("claimDirectHints") { () -> Bool in
+      PenDirectHintOwnership.shared.claimRust { try GoatPenRustHintProvider(channel: self.channel) } != nil
+    }
+
+    AsyncFunction("directHintsReady") { (timeoutMs: Int) throws -> Bool in
+      try GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs: UInt32(clamping: timeoutMs))
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsForget") { (nodeIds: [String]) throws in
+      for nodeId in nodeIds { self.fenceDirectHints(nodeId) }
+      try GoatPenRustHintProvider.claimed().cache.forgetNodes(nodeIds: nodeIds)
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsForgetStoredBefore") { (nodeIds: [String], atMs: Double) throws in
+      guard atMs.isFinite, atMs >= 0, atMs < Double(Int64.max) else {
+        throw NSError(domain: "GoatPenRs", code: 4, userInfo: [NSLocalizedDescriptionKey: "invalid direct hint cutoff"])
+      }
+      for nodeId in nodeIds { self.fenceDirectHints(nodeId) }
+      try GoatPenRustHintProvider.claimed().cache.forgetNodesStoredBefore(nodeIds: nodeIds, atMs: Int64(atMs))
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsClear") { () throws in
+      let bridge = self.existingTransport()
+      bridge?.clearDirectAddrs()
+      bridge?.forgetRelayWinners()
+      try GoatPenRustHintProvider.claimed().clear()
+    }.runOnQueue(GoatPenRustHintProvider.queue)
+
+    AsyncFunction("directHintsNetworkChanged") { () throws in
+      self.existingTransport()?.forgetRelayWinners()
+      try GoatPenRustHintProvider.claimed().noteNetworkChanged()
+    }.runOnQueue(GoatPenRustHintProvider.queue)
 
     // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
     Function("offerClientWsZstd") { (reqId: String) -> String in

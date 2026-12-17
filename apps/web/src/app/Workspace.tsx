@@ -837,7 +837,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     scene === "auth-gate-mesh-pending" ||
     scene === "auth-gate-mesh-pending-qr" ||
     scene === "auth-gate-mesh-waiting" ||
-    scene === "auth-gate-mesh-conflict";
+    scene === "auth-gate-mesh-conflict" ||
+    scene === "auth-gate-mesh-conflict-fleet";
   const isHostedQrFake = scene === "hosted-qr";
   const isHostedTempFake = scene === "hosted-temp-session";
   const isHostedLive = isHostedBrowserOrigin() && !isForcedAuthGate && !scene;

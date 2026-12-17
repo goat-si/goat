@@ -2,9 +2,14 @@ package expo.modules.goatnativecontrols
 
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.format.DateFormat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ProcessLifecycleOwner
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -13,12 +18,34 @@ import java.io.File
 import java.net.URI
 
 class GoatNativeControlsModule : Module() {
+  // PRD Part 12 P12-15: the process lifecycle drives NativeSuspension, which closes the conversation cache whenever the
+  // app leaves the foreground. ProcessLifecycleOwner calls on the main thread and replays the current state to a new
+  // observer; NativeSuspension only records the state there and runs the participants on its own thread.
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val suspensionObserver = LifecycleEventObserver { _, event ->
+    when (event) {
+      Lifecycle.Event.ON_START -> NativeSuspension.shared.willEnterForeground()
+      Lifecycle.Event.ON_RESUME -> NativeSuspension.shared.didBecomeActive()
+      Lifecycle.Event.ON_PAUSE -> NativeSuspension.shared.willResignActive()
+      Lifecycle.Event.ON_STOP -> NativeSuspension.shared.didEnterBackground()
+      else -> Unit
+    }
+  }
+  @Volatile private var destroyed = false
   private var filePreviewPromise: Promise? = null
   private val secureWindow = SecureWindowFlag()
 
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
   override fun definition() = ModuleDefinition {
     Name("GoatNativeControls")
+
+    OnCreate {
+      mainHandler.post { if (!destroyed) ProcessLifecycleOwner.get().lifecycle.addObserver(suspensionObserver) }
+    }
+    OnDestroy {
+      destroyed = true
+      mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }
+    }
 
     AsyncFunction("setSecureWindow") { active: Boolean, promise: Promise ->
       val activity = appContext.currentActivity

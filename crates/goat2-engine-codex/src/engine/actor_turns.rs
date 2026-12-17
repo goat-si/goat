@@ -195,6 +195,7 @@ impl Actor {
                         .and_then(|d| d.settings.run_id.clone());
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
+                        model: None,
                         turn_id: taken.clone(),
                         host_turn: taken.clone(),
                         hold: None,

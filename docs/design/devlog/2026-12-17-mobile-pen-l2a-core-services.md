@@ -333,3 +333,16 @@ Round 2 marked 8 of 9 round-1 items CLOSED; item 7 had a new P1:
 
 Per the lane brief (review rounds continue until 0 P0/P1) the P1 fix goes to the same reviewer for a confirmation check.
 - Load proof on the final code: both binaries, 50 runs each, `RUST_TEST_THREADS=4` + 8 busy cores: 0 failures.
+
+## Review result and merge with goat2
+
+- Astra 6.3 confirmation (continueFrom, high/default): PASS, round-2 P1 CLOSED, no P0/P1 left. Rounds: plan 2 (FAIL 3 P1 ->
+  PASS), code 2 + confirmation (FAIL 1 P1 / 6 P2 / 2 P3 -> FAIL 1 new P1 -> PASS). All P2/P3 were fixed in this PR.
+- `origin/goat2` moved while this lane ran (#6227 direct hints, #6243 L2-CD-core sleep/outbox). Merged once (no rebase):
+  `svc/mod.rs` keeps L2-CD's shared helpers and declares both lanes' modules (its "pure logic" sentence now scoped to
+  `sleep` and `outbox`); `Cargo.toml` keeps both lanes' dependencies (`aes-gcm` shared, `p256` from L2-CD); `Cargo.lock`
+  taken from goat2 with only this branch's edges added (6 lines). After the merge: `cargo test --locked -p
+  goat2-mobile-transport` all green (lib 133 including L2-CD's), clippy, fmt, `goat2-client-ffi` check.
+- Follow-up (P3, not in this PR): `svc/mod.rs` (L2-CD) and this lane each have a small zeroizing-JSON helper, an object-only
+  decoder and an HKDF-SHA256; a later cleanup can fold `to_zeroizing_json`/`json_object`/`SecretString` and the room's HKDF
+  into the shared ones.

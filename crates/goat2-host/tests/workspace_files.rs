@@ -180,17 +180,36 @@ async fn thread_media_asset_urls_enforce_ownership_through_ws_and_http() {
         assert_eq!(ranged.headers()["x-content-type-options"], "nosniff");
         assert_eq!(&ranged.bytes().await.unwrap()[..], &png[..4]);
     }
-    for (req, path, thread) in [
-        ("no-thread", brain.to_str().unwrap(), None),
-        ("passwd", "/etc/passwd", Some(id.as_str())),
-        ("other", other.to_str().unwrap(), Some(id.as_str())),
-        ("fake", fake.to_str().unwrap(), Some(id.as_str())),
+    // The thread's own folder with bytes that are not a PNG is refused as such (#6025); a path the
+    // thread may not read keeps the outside refusal.
+    for (req, path, thread, reason) in [
+        (
+            "no-thread",
+            brain.to_str().unwrap(),
+            None,
+            "workspace_path_outside_root",
+        ),
+        (
+            "passwd",
+            "/etc/passwd",
+            Some(id.as_str()),
+            "workspace_path_outside_root",
+        ),
+        (
+            "other",
+            other.to_str().unwrap(),
+            Some(id.as_str()),
+            "workspace_path_outside_root",
+        ),
+        (
+            "fake",
+            fake.to_str().unwrap(),
+            Some(id.as_str()),
+            "unsupported_media",
+        ),
     ] {
         let response = ask(req, path, thread).await;
-        assert_eq!(
-            response["error"]["reason"], "workspace_path_outside_root",
-            "{response}"
-        );
+        assert_eq!(response["error"]["reason"], reason, "{response}");
     }
     host.shutdown().await;
     server.abort();

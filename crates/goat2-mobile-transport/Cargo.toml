@@ -26,7 +26,8 @@ name = "quic_loopback"
 required-features = ["quic"]
 
 [dependencies]
-# The L2-A account room envelopes (src/svc/room.rs): AES-256-GCM on the same aead/cipher line as chacha20poly1305.
+# AES-256-GCM (src/svc: the account room envelopes, sleep ingress and the outbox), on the same aead/cipher line as
+# chacha20poly1305.
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
 blake2 = { version = "0.10.6", default-features = false }
@@ -42,6 +43,7 @@ http-body-util = "0.1.5"
 hyper = { version = "1.13", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh"] }
 quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 serde.workspace = true
 serde_json.workspace = true

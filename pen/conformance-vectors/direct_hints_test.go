@@ -101,3 +101,105 @@ func TestConformanceDirectHintHandoff(t *testing.T) {
 		}
 	}
 }
+
+// NewDirectAddrCache uses time.Now. Shift all timestamps together so the checked-in
+// clock remains meaningful regardless of when the test is run.
+type hintFile struct {
+	V     int `json:"v"`
+	Nodes []struct {
+		Node     string   `json:"node"`
+		Key      string   `json:"key"`
+		Addrs    []string `json:"addrs"`
+		Relays   []string `json:"relays,omitempty"`
+		At       int64    `json:"at"`
+		RelaysAt int64    `json:"relaysAt,omitempty"`
+		Phone    string   `json:"phone,omitempty"`
+	} `json:"nodes"`
+}
+
+func openHintFile(t *testing.T, f hintFile, now int64) (*mobile.DirectAddrCache, string) {
+	t.Helper()
+	delta := time.Now().UnixMilli() - now
+	for i := range f.Nodes {
+		n := &f.Nodes[i]
+		n.At += delta
+		if n.RelaysAt != 0 {
+			n.RelaysAt += delta
+		}
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "direct.json")
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return mobile.NewDirectAddrCache(path), path
+}
+
+func TestDirectHintFilesAndGoRollback(t *testing.T) {
+	var v struct {
+		NowMs    int64
+		GoFile   hintFile
+		Expected map[string]json.RawMessage
+	}
+	raw, err := os.ReadFile("06-direct-hint-handoff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	cache, _ := openHintFile(t, v.GoFile, v.NowMs)
+	if cache.Len() != len(v.Expected) || cache.Len() != 32 {
+		t.Fatalf("Go fixture yielded %d", cache.Len())
+	}
+	for _, n := range v.GoFile.Nodes {
+		want, ok := v.Expected[n.Node]
+		if !ok {
+			if cache.Hints(n.Node, n.Key) != "" || cache.RelayHints(n.Node, n.Key) != "" {
+				t.Fatalf("accepted %s", n.Node)
+			}
+			continue
+		}
+		compact, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cache.SharedHints(cache.DialToken(n.Node), n.Node, n.Key); got != string(compact) {
+			t.Fatalf("%s: %s, want %s", n.Node, got, compact)
+		}
+	}
+	var rust hintFile
+	b, err := os.ReadFile("06-rust-direct-file.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(b, &rust); err != nil {
+		t.Fatal(err)
+	}
+	rollback, path := openHintFile(t, rust, v.NowMs)
+	if len(rust.Nodes) != 32 || rollback.Len() != 32 {
+		t.Fatalf("rollback loaded %d", rollback.Len())
+	}
+	for _, n := range rust.Nodes {
+		if rollback.Hints(n.Node, n.Key) != strings.Join(n.Addrs, "\n") || rollback.RelayHints(n.Node, n.Key) != strings.Join(n.Relays, "\n") {
+			t.Fatalf("lost Rust entry %s", n.Node)
+		}
+	}
+	oldest := rust.Nodes[0]
+	rollback.Forget(oldest.Node)
+	if after := mobile.NewDirectAddrCache(path); after.Len() != 31 || after.Hints(oldest.Node, oldest.Key) != "" {
+		t.Fatal("resurrected unpaired node")
+	}
+	// The bytes Rust reloads are exactly the v1 file minus the oldest persisted entry.
+	rust.Nodes = rust.Nodes[1:]
+	want, err := json.Marshal(rust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(want) {
+		t.Fatalf("unexpected rollback file: %v", err)
+	}
+}

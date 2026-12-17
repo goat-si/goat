@@ -3,8 +3,6 @@ package expo.modules.goatpen
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -13,9 +11,10 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ProcessLifecycleOwner
+import expo.modules.goatnativecontrols.BackgroundQuiesce
+import expo.modules.goatnativecontrols.InboundBatcher
+import expo.modules.goatnativecontrols.NativeFrameIngress
+import expo.modules.goatnativecontrols.NativeFrameSink
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -109,23 +108,10 @@ class GoatPenModule : Module() {
       PenLanDiscovery(context) { nodeId -> emitAccountRoomEvent("onLanCandidateResolved", mapOf("nodeId" to nodeId)) }
     }
   }
-  // Module startup (Go runtime load, the direct-address cache path, LAN discovery, the network monitor) runs here,
+  // Module startup (Go runtime load, the direct-address owner, LAN discovery, the network monitor) runs here,
   // off the thread that creates the module during app start; OnDestroy's stop runs here too, so it always follows
-  // startup and nothing starts behind it. A dial needs no wait: target() sets the cache path and starts discovery.
+  // startup and nothing starts behind it. A dial needs no wait: target() installs the owner and starts discovery.
   private val lifecycleExecutor = Executors.newSingleThreadExecutor()
-  // PRD Part 12 P12-15: the process lifecycle drives NativeSuspension, which closes the conversation cache whenever the
-  // app leaves the foreground. ProcessLifecycleOwner calls on the main thread and replays the current state to a new
-  // observer; NativeSuspension only records the state there and runs the participants on its own thread.
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val suspensionObserver = LifecycleEventObserver { _, event ->
-    when (event) {
-      Lifecycle.Event.ON_START -> NativeSuspension.shared.willEnterForeground()
-      Lifecycle.Event.ON_RESUME -> NativeSuspension.shared.didBecomeActive()
-      Lifecycle.Event.ON_PAUSE -> NativeSuspension.shared.willResignActive()
-      Lifecycle.Event.ON_STOP -> NativeSuspension.shared.didEnterBackground()
-      else -> Unit
-    }
-  }
   // Network and VPN changes for the direct-versus-relay re-race (PenNetworkPath); null without an Android context.
   private val networkPath: PenNetworkPath? by lazy { appContext.reactContext?.let { PenNetworkPath(it) } }
   private var destroyed = false
@@ -213,10 +199,9 @@ class GoatPenModule : Module() {
     return result
   }
   // The direct addresses nodes told this phone live in no-backup storage (hints for this device only). Called when the
-  // module is created and before each dial, since the React context may not exist yet at creation; Go keeps the cache
-  // when the path is unchanged.
-  private fun useDirectAddrCacheFile() {
-    appContext.reactContext?.let { GoatPenDirectHints.useCacheFile(it) }
+  // module is created and before each dial, since the React context may not exist yet at creation. Go resolves ownership on first use.
+  private fun installDirectAddrOwner() {
+    appContext.reactContext?.let { GoatPenDirectHints.install(it) }
   }
   // The owner tag of a request made with a retirable phone key (devlog 2026-12-15-mobile-retired-media-routes.md):
   // "owner" (the key's reference, never key material) and "ownerGen" travel together or not at all.
@@ -231,7 +216,7 @@ class GoatPenModule : Module() {
   private fun target(options: Map<String, Any>): Target {
     val identity = makeIdentity(decode(options["noiseKey"] as String))
     val nodeId = options["nodeId"] as String
-    useDirectAddrCacheFile()
+    installDirectAddrOwner()
     // Direct candidates come from LAN discovery (the first call starts it), from the machine's pairing QR v2 (options
     // "direct", CONTRACT v1.7) and from what the node itself told this phone on an earlier session (penbridge's cache,
     // contract "Direct addresses"); Go drops any that cannot be dialed and the relays stay in the race. A machine paired
@@ -259,9 +244,7 @@ class GoatPenModule : Module() {
     OnCreate {
       lifecycleExecutor.execute {
         if (!isDestroyed()) {
-          useDirectAddrCacheFile()
-          // Lifecycle observers are added on the main thread; one added after OnDestroy would never be removed.
-          mainHandler.post { if (!isDestroyed()) ProcessLifecycleOwner.get().lifecycle.addObserver(suspensionObserver) }
+          installDirectAddrOwner()
           lanDiscovery?.startIfUsedBefore()
           // Part 8 TS-4: VPN and Tailscale changes for the direct-versus-relay re-race (JS debounces and bounds it).
           // LAN discovery drops the old network's addresses and browses the new one.
@@ -295,13 +278,18 @@ class GoatPenModule : Module() {
       offModuleQueue(promise, "ERR_PEN_RELAYS") { penRelayStartup.read() }
     }
     AsyncFunction("forgetDirectAddrs") { nodeId: String, promise: Promise ->
-      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrs(nodeId); null }
+      offModuleQueue(promise, "ERR_PEN_PATH") { installDirectAddrOwner(); Penbridge.forgetDirectAddrs(nodeId); null }
     }
     AsyncFunction("clearDirectAddrs") { promise: Promise ->
-      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.clearDirectAddrs(); null }
+      offModuleQueue(promise, "ERR_PEN_PATH") { installDirectAddrOwner(); Penbridge.clearDirectAddrs(); null }
     }
     AsyncFunction("forgetDirectAddrsStoredBefore") { nodeId: String, atMs: Double, promise: Promise ->
-      offModuleQueue(promise, "ERR_PEN_PATH") { useDirectAddrCacheFile(); Penbridge.forgetDirectAddrsStoredBefore(nodeId, atMs.toLong()); null }
+      offModuleQueue(promise, "ERR_PEN_PATH") {
+        require(atMs.isFinite() && atMs >= 0 && atMs < Long.MAX_VALUE.toDouble()) { "invalid direct hint cutoff" }
+        installDirectAddrOwner()
+        Penbridge.forgetDirectAddrsStoredBefore(nodeId, atMs.toLong())
+        null
+      }
     }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
@@ -924,7 +912,6 @@ class GoatPenModule : Module() {
 
     OnDestroy {
       backgroundQuiesce.destroy()
-      mainHandler.post { ProcessLifecycleOwner.get().lifecycle.removeObserver(suspensionObserver) }
       // Queued behind startup on the same thread (a shut-down executor still runs what it queued).
       lifecycleExecutor.execute {
         lanDiscovery?.stop()

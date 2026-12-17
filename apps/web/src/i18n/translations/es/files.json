@@ -132,6 +132,7 @@
   "files.readError.restricted": "El acceso a esta ruta está restringido.",
   "files.readError.sensitive": "El acceso a archivos de credenciales y secretos está restringido.",
   "files.readError.tooLarge": "Este archivo es demasiado grande para mostrarlo aquí.",
+  "files.readError.unsupportedMedia": "Este archivo está vacío, tiene un formato que GOAT no puede mostrar o su contenido no coincide con su extensión.",
   "files.readError.workspaceAccess": "No se pudo acceder a la carpeta del espacio de trabajo.",
   "files.rootSwitcher.chooseFolder": "Elegir carpeta…",
   "files.rootSwitcher.currentCustom": "Explorando carpeta personalizada",

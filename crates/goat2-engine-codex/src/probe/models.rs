@@ -141,31 +141,67 @@ pub(super) async fn all_models(
     read_catalog(conn, redact, None).await
 }
 
-/// Use the live session's own catalog for each opt-in. A missing, incomplete or
-/// ambiguous listing must never silently downgrade a requested turn.
-pub(crate) async fn supports_persistence(
+pub(crate) const CODEX_MAX_AUDIO_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const CODEX_MAX_INLINE_AUDIO_URL_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const CODEX_AUDIO_MIME_TYPES: [&str; 5] = [
+    "audio/wav",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/webm",
+    "audio/ogg",
+];
+
+fn codex_audio_input_capabilities() -> goat2_contracts::AudioInputCapabilities {
+    goat2_contracts::AudioInputCapabilities {
+        max_bytes: CODEX_MAX_AUDIO_ATTACHMENT_BYTES,
+        max_total_bytes: CODEX_MAX_AUDIO_ATTACHMENT_BYTES,
+        mime_types: CODEX_AUDIO_MIME_TYPES.map(str::to_owned).into(),
+    }
+}
+
+/// Persistence is an explicit opt-in. Audio is opportunistic and an inconclusive
+/// catalog must not poison the session cache with a permanent negative.
+pub(crate) async fn model_turn_capabilities(
     conn: &Connection,
     redact: &Redactor,
     slug: &str,
     deadline: Instant,
-) -> bool {
+    check_persistence: bool,
+    check_audio: bool,
+) -> (bool, Option<bool>) {
+    if !check_persistence && !check_audio {
+        return (true, None);
+    }
+    let unknown = (!check_persistence, None);
     let Ok(models) = read_catalog(conn, redact, Some(deadline)).await else {
-        return false;
+        return unknown;
     };
     let mut matching = models.iter().filter(|m| m.slug == slug);
     let Some(model) = matching.next() else {
-        return false;
+        return unknown;
     };
-    let descriptors = model
-        .capabilities
-        .as_ref()
-        .and_then(|caps| caps.option_descriptors.as_deref())
-        .unwrap_or_default();
-    matching.next().is_none()
-        && descriptors.iter().any(|descriptor| {
-            matches!(descriptor, ProviderOptionDescriptor::Boolean { id, .. }
-            if id == goat2_contracts::PERSISTENCE_MODE_OPTION)
-        })
+    if matching.next().is_some() {
+        return unknown;
+    }
+    let caps = model.capabilities.as_ref();
+    let persistent=!check_persistence || caps.and_then(|c|c.option_descriptors.as_deref()).unwrap_or_default().iter().any(|descriptor|{
+        matches!(descriptor,ProviderOptionDescriptor::Boolean{id,..} if id==goat2_contracts::PERSISTENCE_MODE_OPTION)
+    });
+    (
+        persistent,
+        check_audio.then(|| caps.is_some_and(|c| c.audio_input.is_some())),
+    )
+}
+
+pub(crate) async fn supports_audio_input(
+    conn: &Connection,
+    redact: &Redactor,
+    slug: &str,
+    deadline: Instant,
+) -> Option<bool> {
+    model_turn_capabilities(conn, redact, slug, deadline, false, true)
+        .await
+        .1
 }
 
 async fn read_catalog(
@@ -568,6 +604,10 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         capabilities: Some(ModelCapabilities {
             option_descriptors: Some(descriptors),
             video_input: None,
+            audio_input: input_modalities
+                .as_ref()
+                .filter(|m| m.audio == Some(true))
+                .map(|_| codex_audio_input_capabilities()),
             context_window_tokens,
             max_output_tokens,
             input_modalities,

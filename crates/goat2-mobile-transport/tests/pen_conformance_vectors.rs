@@ -5,6 +5,9 @@
 //! (`cargo test --locked -p goat2-mobile-transport --test pen_conformance_vectors`) MUST pass
 //! 100% identically against these exact checked-in files.
 
+use goat2_mobile_transport::pen::direct_hints::{
+    DirectHintStore, DirectHintStoreConfig, canonical_direct_candidate,
+};
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_key_32, encode_b64url, valid_node_id, valid_node_name, valid_x25519_public,
     verify_ed25519,
@@ -1570,6 +1573,12 @@ fn conformance_direct_hint_handoff() {
         }
     }
     for c in &v.rust_answer_to_go {
+        assert_eq!(
+            canonical_direct_candidate(&c.answer, false),
+            c.stored,
+            "{}",
+            c.answer
+        );
         if shared_direct_candidate(&c.answer, false).is_some() {
             assert!(
                 c.stored.is_some(),
@@ -1593,6 +1602,103 @@ fn conformance_direct_hint_handoff() {
             c.offered
         );
     }
+}
+
+#[test]
+fn conformance_direct_hint_files_and_rollback() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+    let v: serde_json::Value = read_vector_json("06-direct-hint-handoff.json");
+    let now = v["nowMs"].as_i64().unwrap();
+    let clock = Arc::new(AtomicI64::new(now));
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("conformance-direct.json");
+    let open = || {
+        let clock = clock.clone();
+        DirectHintStore::open(DirectHintStoreConfig {
+            path: Some(path.clone()),
+            channel: ChannelTag::Release,
+            allow_loopback: false,
+            now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
+        })
+    };
+    std::fs::write(&path, v["goFile"].to_string()).unwrap();
+    let store = open();
+    for entry in v["goFile"]["nodes"].as_array().unwrap() {
+        let id = entry["node"].as_str().unwrap();
+        let got = store.shared_hints(&store.dial_token(id), id, entry["key"].as_str().unwrap());
+        let expected = v["expected"]
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({"direct":[],"relays":[]}));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&got).unwrap(),
+            expected,
+            "{id}"
+        );
+    }
+    store.clear().unwrap();
+    let key = encode_b64url(&[1; 32]);
+    let mut ids = Vec::new();
+    for i in 0..34u8 {
+        let id = format!(
+            "{}{}{}",
+            "b".repeat(24),
+            char::from(b'a' + i / 26),
+            char::from(b'a' + i % 26)
+        );
+        clock.store(now + i64::from(i), Ordering::SeqCst);
+        let token = store.dial_token(&id);
+        let r = store.observe_shared(&token, &id, &key, &key, "relay", "", false);
+        assert_ne!(r, "");
+        let (direct, relay) = if i == 33 {
+            ("", "https://goat2-pen-relay.pos090001.workers.dev")
+        } else {
+            ("10.0.0.7:8\nwss://10.0.0.8:9", "")
+        };
+        store.complete_shared(&r, &token, &id, &key, &key, true, direct, relay);
+        ids.push(id);
+    }
+    store.forget("absent").unwrap();
+    assert_eq!(
+        store.snapshot(&store.dial_token(&ids[0]), &ids[0], &key).0,
+        ["10.0.0.7:8"]
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(
+        bytes,
+        std::fs::read(vector_path("06-rust-direct-file.json")).unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    // The Go test asserts Forget produces this exact set (with clocks shifted).
+    let mut file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let nodes = file["nodes"].as_array_mut().unwrap();
+    assert_eq!(nodes.len(), 32);
+    assert_eq!(nodes.remove(0)["node"], ids[2]);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let restart = open();
+    for (i, id) in ids.iter().enumerate() {
+        let (direct, relays) = restart.snapshot(&restart.dial_token(id), id, &key);
+        assert_eq!(!direct.is_empty() || !relays.is_empty(), i >= 3, "{id}");
+    }
+    restart.forget(&ids[3]).unwrap();
+    let again = open();
+    assert!(
+        again
+            .snapshot(&again.dial_token(&ids[3]), &ids[3], &key)
+            .0
+            .is_empty()
+    );
+    again.clear().unwrap();
+    assert!(!path.exists());
 }
 
 // ---- 01 + 03: the closed set of phone sessions (pen::session) ----

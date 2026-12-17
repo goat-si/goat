@@ -236,6 +236,10 @@
       "types": "./src/shared/video.ts",
       "import": "./src/shared/video.ts"
     },
+    "./audio-mime": {
+      "types": "./src/shared/audio.ts",
+      "import": "./src/shared/audio.ts"
+    },
     "./goat-connect": {
       "types": "./src/shared/goatConnect.ts",
       "import": "./src/shared/goatConnect.ts"

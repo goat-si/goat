@@ -376,6 +376,7 @@ pub fn normalize_models(
 /// v1 `AcpRegistryLiveConfiguration` (probe.ts:209-219).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LiveConfiguration {
+    pub prompt_audio: bool,
     pub models: Vec<ProbeModel>,
     pub current_model_id: Option<String>,
     pub config_options: Vec<ProviderOptionDescriptor>,
@@ -480,6 +481,7 @@ pub fn normalize_live_configuration(
         .collect();
     let current_model_id = bounded_current.filter(|c| models.iter().any(|m| &m.id == c));
     LiveConfiguration {
+        prompt_audio: false,
         models: if include_catalog { models } else { Vec::new() },
         current_model_id,
         model_option_ids: descriptors
@@ -645,6 +647,7 @@ pub fn apply_live_configuration(
             .collect();
         models_from_discovery(Some(&discovery), custom_models, &previous)
     };
+    apply_generic_acp_audio_capabilities(&mut next.models, configuration.prompt_audio);
     next
 }
 
@@ -729,9 +732,9 @@ pub fn with_learned_model_options(
                 return model.clone();
             }
             let mut next = model.clone();
-            next.capabilities = Some(create_model_capabilities(
-                current.into_iter().chain(missing).collect(),
-            ));
+            next.capabilities
+                .get_or_insert_with(Default::default)
+                .option_descriptors = Some(current.into_iter().chain(missing).collect());
             next
         })
         .collect()
@@ -770,200 +773,47 @@ pub fn is_cache_valid(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
+#[path = "probe_models_tests.rs"]
+mod tests;
 
-    fn select(id: &str, category: &str, values: &[&str], current: &str) -> Value {
-        json!({
-            "id": id, "name": id, "category": category, "type": "select", "currentValue": current,
-            "options": values.iter().map(|v| json!({"value": v, "name": v.to_uppercase()})).collect::<Vec<_>>()
-        })
+pub(crate) fn generic_acp_audio_input_capabilities() -> goat2_contracts::AudioInputCapabilities {
+    goat2_contracts::AudioInputCapabilities {
+        max_bytes: 20 * 1024 * 1024,
+        max_total_bytes: 30 * 1024 * 1024,
+        mime_types: [
+            "audio/wav",
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/webm",
+            "audio/ogg",
+            "audio/flac",
+            "audio/aac",
+            "audio/aiff",
+        ]
+        .map(str::to_owned)
+        .into(),
     }
+}
 
-    #[test]
-    fn descriptors_skip_model_options_and_mirror_modes_once() {
-        let options = vec![
-            select("model", "model", &["a", "b"], "a"),
-            select("effort", "thought_level", &["low", "high"], "high"),
-            json!({"id": "fast", "name": "Fast", "type": "boolean", "currentValue": true}),
-            select("empty", "other", &[], ""),
-        ];
-        let modes = ProbeModes {
-            current_mode_id: "ask".into(),
-            available: vec![
-                ("ask".into(), "Ask".into(), Some("Ask first".into())),
-                ("code".into(), "Code".into(), None),
-            ],
-        };
-        let descriptors = acp_provider_option_descriptors(&options, Some(&modes));
-        let ids: Vec<&str> = descriptors.iter().map(descriptor_id).collect();
-        assert_eq!(ids, ["effort", "fast", ACP_SESSION_MODE_OPTION_ID]);
-        assert!(is_reasoning_select(&descriptors[0]));
-        match &descriptors[2] {
-            ProviderOptionDescriptor::Select {
-                options,
-                current_value,
-                ..
-            } => {
-                assert_eq!(current_value.as_deref(), Some("ask"));
-                assert_eq!(options[0].description.as_deref(), Some("Ask first"));
+pub(super) fn apply_generic_acp_audio_capabilities(
+    models: &mut [ServerProviderModel],
+    prompt_audio: bool,
+) {
+    for model in models {
+        if prompt_audio {
+            let caps = model.capabilities.get_or_insert_with(Default::default);
+            caps.audio_input = Some(generic_acp_audio_input_capabilities());
+            caps.input_modalities
+                .get_or_insert_with(Default::default)
+                .audio = Some(true);
+        } else if let Some(caps) = &mut model.capabilities {
+            caps.audio_input = None;
+            if let Some(inputs) = &mut caps.input_modalities {
+                inputs.audio = None;
+                if inputs.is_empty() {
+                    caps.input_modalities = None;
+                }
             }
-            other => panic!("{other:?}"),
         }
-        // A thought-level option with the same choices as the modes stands for them.
-        let mirrored = vec![select("level", "thought_level", &["ask", "code"], "ask")];
-        assert_eq!(
-            acp_provider_option_descriptors(&mirrored, Some(&modes)).len(),
-            1
-        );
-        // The empty ACP choice gets GOAT's placeholder id.
-        let empty = vec![select("x", "other", &["", "y"], "")];
-        match &acp_provider_option_descriptors(&empty, None)[0] {
-            ProviderOptionDescriptor::Select { current_value, .. } => {
-                assert_eq!(current_value.as_deref(), Some(ACP_EMPTY_OPTION_VALUE))
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn live_configuration_reads_select_and_session_models() {
-        let options = vec![
-            select("model", "model", &["a", "b"], "b"),
-            select("effort", "thought_level", &["low", "high"], "low"),
-        ];
-        let live = normalize_live_configuration(&options, None, None, true);
-        assert_eq!(live.models.len(), 2);
-        assert_eq!(live.current_model_id.as_deref(), Some("b"));
-        assert!(live.models_from_model_select);
-        assert_eq!(live.model_option_ids, ["effort"]);
-        assert_eq!(live_catalog_key(&live), "select:a\0A\u{1f}b\0B");
-
-        let state = json!({"currentModelId": "m2", "availableModels": [
-            {"modelId": "m1", "name": "One", "_meta": {"supportsReasoningEffort": false}},
-            {"modelId": "m2", "name": "", "description": " Two ", "_meta": {"reasoningEfforts": [{"value": "low", "label": "Low"}, {"value": "max"}], "reasoningEffort": "max"}},
-            {"modelId": "m2", "name": "dup"}
-        ]});
-        let live = normalize_live_configuration(&options[1..], None, Some(&state), true);
-        assert!(!live.models_from_model_select);
-        assert_eq!(live.models.len(), 2);
-        assert_eq!(live.models[1].name, "m2");
-        assert_eq!(live.models[1].description.as_deref(), Some("Two"));
-        assert_eq!(live.models[0].reasoning_effort, Some(None));
-        match live.models[1].reasoning_effort.clone().flatten().unwrap() {
-            ProviderOptionDescriptor::Select {
-                options,
-                current_value,
-                ..
-            } => {
-                assert_eq!(options.len(), 2);
-                assert_eq!(current_value.as_deref(), Some("max"));
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(advertises_model_catalog(&[], Some(&state)));
-        assert!(!advertises_model_catalog(
-            &[select("model", "model", &["a"], "a")],
-            None
-        ));
-        let without = normalize_live_configuration(&options, None, None, false);
-        assert!(without.models.is_empty() && !without.models_from_model_select);
-    }
-
-    #[test]
-    fn discovery_models_carry_shared_and_model_options() {
-        let options = vec![
-            select("model", "model", &["a", "b"], "a"),
-            select("effort", "thought_level", &["low", "high"], "low"),
-            select("style", "other", &["x", "y"], "x"),
-        ];
-        let live = normalize_live_configuration(&options, None, None, true);
-        let models = models_from_discovery(Some(&live), &[CustomModel::Slug("c".into())], &[]);
-        assert_eq!(models.len(), 3);
-        assert_eq!(models[0].is_default, Some(true));
-        let ids = |m: &ServerProviderModel| -> Vec<String> {
-            m.capabilities
-                .as_ref()
-                .unwrap()
-                .option_descriptors
-                .as_ref()
-                .unwrap()
-                .iter()
-                .map(|d| descriptor_id(d).to_owned())
-                .collect()
-        };
-        // The current model has every option; others only the shared ones.
-        assert_eq!(ids(&models[0]), ["effort", "style"]);
-        assert_eq!(ids(&models[1]), ["style"]);
-        assert!(models[2].is_custom);
-        assert_eq!(ids(&models[2]), ["effort", "style"]);
-        // Without a catalog: GOAT's Default model.
-        let fallback = models_from_discovery(None, &[], &[]);
-        assert_eq!(fallback[0].slug, "default");
-        assert_eq!(fallback[0].capabilities, Some(empty_capabilities()));
-    }
-
-    #[test]
-    fn live_configuration_application_keeps_probed_list_for_lone_fallback() {
-        let mut a = built_in_model("a", "A");
-        a.is_default = Some(true);
-        let provider = ProviderProbeResult {
-            slash_commands: None,
-            skills: None,
-            installed: true,
-            version: None,
-            installed_version: None,
-            cli: None,
-            binary_path: None,
-            status: ServerProviderState::Warning,
-            auth: crate::probe::support::auth_status(
-                goat2_contracts::ServerProviderAuthStatus::Unknown,
-            ),
-            models: vec![a, built_in_model("b", "B")],
-            catalog_freshness: None,
-            catalog_fetched_at: None,
-            checked_at: "t".into(),
-            message: Some("old".into()),
-        };
-        let lone = LiveConfiguration {
-            models: vec![ProbeModel {
-                id: "b".into(),
-                name: "B".into(),
-                description: None,
-                reasoning_effort: None,
-            }],
-            current_model_id: Some("b".into()),
-            ..Default::default()
-        };
-        let next = apply_live_configuration(&provider, &lone, &[], None);
-        assert_eq!(next.status, ServerProviderState::Ready);
-        assert_eq!(next.message, None);
-        assert_eq!(next.models.len(), 2);
-        assert_eq!(next.models[1].is_default, Some(true));
-        assert_eq!(next.models[0].is_default, None);
-        assert_eq!(probe_ttl_ms(&next), PROBE_SUCCESS_TTL_MS);
-
-        let learned = BTreeMap::from([(
-            "a".to_owned(),
-            vec![ProviderOptionDescriptor::Boolean {
-                id: "fast".into(),
-                label: "Fast".into(),
-                description: None,
-                current_value: None,
-            }],
-        )]);
-        let with = with_learned_model_options(&next.models, &learned);
-        assert_eq!(
-            with[0]
-                .capabilities
-                .as_ref()
-                .unwrap()
-                .option_descriptors
-                .as_ref()
-                .unwrap()
-                .len(),
-            1
-        );
     }
 }

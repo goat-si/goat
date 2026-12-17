@@ -3,7 +3,13 @@ import { FilePreviewGallery, useFilePreviewGallery } from "./FilePreviewGallery"
 import { composerImageGallery } from "../lib/composerImageGallery";
 import { LEGACY_COMPOSER_PREVIEW_DIRECTORY } from "@goat2/contracts/legacyT3Names";
 import { SymbolView } from "./ui/AppSymbol";
-import { classifyVideoDelivery, type VideoInputCapabilitiesLike } from "@goat2/client";
+import {
+  classifyAudioDelivery,
+  classifyVideoDelivery,
+  type AudioInputCapabilitiesLike,
+  type VideoInputCapabilitiesLike,
+} from "@goat2/client";
+import { audioMimeType } from "@goat2/client/audio-mime";
 import { imageMimeType } from "@goat2/client/image-mime";
 import { videoMimeType } from "@goat2/client/video-mime";
 import { useEffect, useMemo, useState } from "react";
@@ -46,6 +52,8 @@ export interface ComposerAttachmentStripProps {
   readonly removeButtonPlacement?: "overlay" | "gutter";
   readonly videoInput?: VideoInputCapabilitiesLike | null;
   readonly showVideoDeliveryHint?: boolean;
+  readonly audioInput?: AudioInputCapabilitiesLike | null;
+  readonly showAudioDeliveryHint?: boolean;
 }
 
 type ComposerAttachmentThumbnailProps = {
@@ -62,6 +70,8 @@ type ComposerAttachmentThumbnailProps = {
   readonly onPressDocument?: (attachment: DraftComposerFileAttachment) => void;
   readonly videoInput?: VideoInputCapabilitiesLike | null;
   readonly showVideoDeliveryHint?: boolean;
+  readonly audioInput?: AudioInputCapabilitiesLike | null;
+  readonly showAudioDeliveryHint?: boolean;
 };
 
 export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailProps) {
@@ -69,6 +79,8 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
   const upload = useComposerAttachmentUploadState(props.environmentId, props.attachment.id);
   const videoMime =
     props.attachment.type === "file" ? videoMimeType(props.attachment) : null;
+  const audioMime =
+    props.attachment.type === "file" && videoMime === null ? audioMimeType(props.attachment) : null;
   const videoDelivery =
     props.showVideoDeliveryHint && !props.compact && videoMime !== null
       ? classifyVideoDelivery(props.videoInput ?? null, {
@@ -76,6 +88,15 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
           sizeBytes: props.attachment.sizeBytes,
         })
       : null;
+  const audioDelivery =
+    props.showAudioDeliveryHint && !props.compact && audioMime !== null
+      ? classifyAudioDelivery(props.audioInput ?? null, {
+          mimeType: audioMime,
+          sizeBytes: props.attachment.sizeBytes,
+        })
+      : null;
+  const showsPathOnlyBadge =
+    videoDelivery?.mode === "path-only" || audioDelivery?.mode === "path-only";
   return (
     <View style={{ width: props.size, height: props.size }}>
       <ComposerAttachmentContent {...props} />
@@ -117,7 +138,7 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
             </Text>
           ) : null}
         </Pressable>
-      ) : videoDelivery?.mode === "path-only" ? (
+      ) : showsPathOnlyBadge ? (
         <View
           pointerEvents="none"
           className="absolute bottom-0.5 left-0.5 rounded-full bg-black/70 px-1.5 py-0.5"
@@ -290,7 +311,17 @@ function ComposerFileAttachment(
   const sourceIdentifier = `draft-file:${attachment.id}`;
   const onPressDocument = props.onPressDocument;
   const upload = useComposerAttachmentUploadState(props.environmentId, attachment.id);
-  const showsUploadBadge = upload !== undefined && upload.status !== "ready";
+  const audioMime = audioMimeType(attachment);
+  const showsAudioPathOnly =
+    props.showAudioDeliveryHint &&
+    !props.compact &&
+    audioMime !== null &&
+    classifyAudioDelivery(props.audioInput ?? null, {
+      mimeType: audioMime,
+      sizeBytes: attachment.sizeBytes,
+    }).mode === "path-only";
+  const showsBottomBadge =
+    (upload !== undefined && upload.status !== "ready") || showsAudioPathOnly;
   return (
     <>
       <PresentationSource identifier={sourceIdentifier}>
@@ -311,7 +342,7 @@ function ComposerFileAttachment(
           className={
             props.compact
               ? "items-center justify-center bg-subtle"
-              : `items-center justify-center gap-1 bg-subtle px-2${showsUploadBadge ? " pb-4" : ""}`
+              : `items-center justify-center gap-1 bg-subtle px-2${showsBottomBadge ? " pb-4" : ""}`
           }
           style={style}
         >
@@ -403,6 +434,8 @@ export function ComposerAttachmentStrip(props: ComposerAttachmentStripProps) {
                 onPressDocument={props.onPressDocument}
                 videoInput={props.videoInput}
                 showVideoDeliveryHint={props.showVideoDeliveryHint}
+                audioInput={props.audioInput}
+                showAudioDeliveryHint={props.showAudioDeliveryHint}
               />
               <Pressable
                 accessibilityRole="button"

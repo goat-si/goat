@@ -3,7 +3,7 @@
 This folder holds the native side of the phone's Rust code. Expo autolinks it (`GoatPenRsModule` and
 `GoatConversationCacheModule`) into every build whose Rust artifacts match the sources, and leaves it out of every other
 build (see "Linking" below). Linked builds use the Rust client core and conversation cache automatically.
-The modules create their engine or cache on the first `attachSocket` or `start`.
+The modules create their socket engine or conversation cache on the first `attachSocket` or `start`.
 
 ## Machine connections
 
@@ -13,6 +13,18 @@ select Go on the next launch. Pairing, HTTP tunnels and OS discovery still use G
 A background-only open does not count as a failed start. Device permission checks, roster ownership
 and command replay policy are the same on both transports. The Dev variant emits a fixed message
 when the Rust transport opens a socket, without connection identifiers or message content.
+
+## Direct hints
+
+At bundle evaluation, JS synchronously asks the linked module to claim the direct hint file unless recovery selected Go.
+The shared registry in `goat-native-controls` serializes the claim with the first Go hint use. Rust starts a background
+load and shares the store with all dials, including pairing and HTTP. Foreground initialization leaves a crash marker
+until loading completes. Two interrupted starts latch rollback. An unlinked build, a failed open or a Go-first dial
+leaves the file to Go. In that case a Rust socket uses memory only (`directHintCache: false` in transport stats)
+and may need discovery or a QR address to reach a direct-only peer.
+
+Rust-owned forget and clear run on a serial native queue even before the first socket. They fence any existing manager
+and reject if the store cannot persist the change. Network changes also reset the empty-answer cooldown.
 
 ## Client core FFI (Part 12 P12-8)
 
@@ -42,7 +54,7 @@ staticlib.
 
 ## Socket ingress (Part 12 P12-9)
 
-Each Pen socket's reader thread (modules/goat-pen, Go Pen bridge) hands every inbound frame, as the text it read, to the
+Each Pen socket's reader thread hands every inbound frame, as the text it read, to the
 socket's native frame sink before queuing it for JavaScript. `GoatClientCoreSockets` (`ios/`, `android/`) is that sink: one
 `ClientCoreEngine` and bridge per socket id (`attach`, `route`, `unroute`, `detach`), and every heartbeat it forwards names
 its socket (`onTransportActivity { socketId, sequence, frames, bytes }`), so one host's stream never keeps another host's
@@ -54,7 +66,7 @@ decode in Rust and none in Swift or Kotlin (rules in `crates/goat2-client-ffi/sr
   JavaScript; only `text_append`, `thread_event`, `thread_event_batch`, `thread_reset` and `thread_caught_up` of a routed
   subscription (its machine and thread) can be taken.
 - A routed `text_append` of an item Rust saw start is `Consumed` (a reducer gap also returns the `resync_item` frame, which
-  goat-pen sends on the socket's send queue). An item that was streaming when the route was added stays JavaScript's until
+  the transport sends on the socket's send queue). An item that was streaming when the route was added stays JavaScript's until
   it ends. Log, reset and cursor frames are applied and still passed on.
 - A frame Rust cannot read, or that the core ignores, passes on; a failing engine detaches its socket, which then
   delivers every frame to JavaScript.
@@ -65,8 +77,8 @@ command and file-change output) as the change drainer, because that text no long
 (`state.streaming`, `state.toolOutput`) for items Rust owns, persisted cursor baselines included. JavaScript keeps the
 thread's structure and gets each item's committed text with its `item.completed` line.
 
-The pod depends on `GoatPenNative` and the Gradle project on `:goat-mobile-pen-native` (goat-pen's autolinked name), because
-`GoatClientCoreSockets` implements goat-pen's `NativeFrameSink`.
+The pod and Gradle project depend on `goat-native-controls`, which supplies `NativeFrameSink`,
+`NativeFrameIngress`, `NativeSuspension` and the direct hint registry. Neither requires the Go transport.
 
 Bindings are generated, never committed:
 
@@ -98,12 +110,12 @@ commits.
   once the phone locks), and excludes the directory from backups.
 - Lifecycle: `NativeSuspension` in goat-native-controls on iOS (fed by `GoatBackgroundGraceSubscriber` and
   `GoatBackgroundQuiesceModule`; it holds a background task from didEnterBackground until every participant has no open
-  connection) and in goat-pen on Android (`ProcessLifecycleOwner`). Both run participants on their own serial queue or
+  connection) and on Android (`ProcessLifecycleOwner`). Both run participants on their own serial queue or
   thread. Until a participant registers, the hooks only record the app state.
 - `GoatConversationCacheModule` (`start`, `loadBaseline`, `saveBaseline`, `removeScopes`, `listScopes`, `clear`,
   `status`): every call on the module's own serial queue. JS starts it on first use of thread persistence.
   Before then, `clear` deletes an earlier launch's files without opening SQLite.
-- The podspec depends on goat-native-controls (`NativeSuspension`) next to GoatPenNative. The library carries its own SQLite
+- The podspec depends on goat-native-controls (`NativeSuspension`). The library carries its own SQLite
   (rusqlite `bundled`); on iOS it is local to the prelinked object, so it neither clashes with nor binds to expo-sqlite's
   (see "Linking").
 
@@ -184,7 +196,6 @@ the granted mode and raw bytes to `zstd_bridge::decode_z1` before routing the re
 `goat2-pen-rs` (this folder's `Cargo.toml`) is a small, FFI-shaped API over `crates/goat2-mobile-transport` (the
 SchemaBinary codec with its 8 MiB cap, the S2 acknowledgements and the client's grant check). Every call takes and
 returns plain values, so it can join the FFI library above without glue. It builds and is tested in the Cargo
-workspace (`cargo test -p goat2-pen-rs`). Until it is linked, the phone uses the Go Pen bridge
-(`modules/goat-pen/go/socket.go`), which speaks the same SchemaBinary v1 frames, and
+workspace (`cargo test -p goat2-pen-rs`). Until it is linked, the phone uses the Go Pen bridge, which speaks the same SchemaBinary v1 frames, and
 `src/connection/transportNegotiation.ts` offers SchemaBinary only when the native module exposes `offerSchemaBinary`
 and `sendSchemaBinary`.

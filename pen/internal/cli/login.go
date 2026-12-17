@@ -188,10 +188,23 @@ func (l *loginRun) run(ctx context.Context) error {
 		}
 	}
 	if cur != nil && len(cur.View().Members) > 1 {
-		return fmt.Errorf("this machine is in mesh %s with %d members, and %s is registered with mesh %s; goat2-pen leave first",
-			cur.MeshID, len(cur.View().Members), safe(tok.Account.Email), tok.Mesh.MeshID)
+		return multiMemberRefusal(cur.MeshID, cur.View(), tok)
 	}
 	return l.join(ctx)
+}
+
+// multiMemberRefusal says why goat2-pen login leaves a mesh of several machines alone when the account is registered
+// with another mesh, and the ways on (issue #6233): leave it to join the account's mesh, or keep it by having the
+// account's fleet registration reset and signing in again, which then binds this mesh (foundAndBind). A mesh bound to
+// another Google account gets no reset advice: binding it to this one would replace that binding.
+func multiMemberRefusal(meshID string, v *mesh.View, tok *login.Token) error {
+	head := fmt.Sprintf("this machine is in mesh %s with %d members, and %s is registered with mesh %s (an account holds one mesh); "+
+		"to join that mesh, goat2-pen leave first", meshID, len(v.Members), safe(tok.Account.Email), tok.Mesh.MeshID)
+	if v.Account != nil && v.Account.Sub != tok.Account.Sub {
+		return fmt.Errorf("%s. Mesh %s is bound to another account", head, meshID)
+	}
+	return fmt.Errorf("%s. To keep this mesh instead, %s; after the reset, run goat2-pen login again here to bind this mesh",
+		head, login.FleetResetHelp(tok.Mesh.MeshID))
 }
 
 // account is the binding this sign-in vouches for.
@@ -610,8 +623,9 @@ func signOutDaemon(st *state.Store) (hadAccount, pending bool, err error) {
 const signOutAnswer = 2 * time.Second
 
 // noMembers explains the ways on when the account's mesh has no machine to join through: the
-// registry keeps one mesh per account, so founding another needs the account reset first.
+// registry keeps one mesh per account, so binding another needs the account's fleet registration reset first, and the
+// login service has no page for that (issue #6233).
 func (l *loginRun) noMembers(meshID, why string) error {
 	return fmt.Errorf("mesh %s %s. Run goat2-pen login on one of its machines to list it again and retry here, "+
-		"or reset the account at %s/device (after a Google sign-in) and run goat2-pen login here to found a new mesh", meshID, why, l.lc.URL)
+		"or %s; after the reset, run goat2-pen login here to bind this machine's mesh", meshID, why, login.FleetResetHelp(meshID))
 }

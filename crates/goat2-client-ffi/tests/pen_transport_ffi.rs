@@ -9,9 +9,9 @@
 //! - Active/pending socket caps, duplicate socket id rejection, `cancel_open`, and idempotent `shutdown()`.
 
 use goat2_client_ffi::{
-    PenChannel, PenCloseEvent, PenDirectHintStore, PenHintStoreError, PenListenerError,
-    PenOpenOptions, PenPathKind, PenPqMode, PenSocketListener, PenTransportConfig,
-    PenTransportError, PenTransportManager, default_pen_transport_config, pen_new_identity,
+    PenChannel, PenCloseEvent, PenListenerError, PenOpenOptions, PenPathKind, PenPqMode,
+    PenSocketListener, PenTransportConfig, PenTransportError, PenTransportManager,
+    default_pen_transport_config, pen_direct_hint_cache_open, pen_new_identity,
     pen_node_id_from_sign_pub, pen_noise_pub_from_key, pen_sign_pub_from_key,
 };
 use goat2_mobile_transport::pen::client::{
@@ -733,100 +733,6 @@ fn only_the_go_speech_route_accepts_unframed_pcm() {
     manager.shutdown();
 }
 
-// ---- Go-owned direct-hint store (pen_direct_hints_ffi.rs) ----
-
-#[derive(Default)]
-struct FakeGoStore {
-    snapshot: Mutex<String>,
-    reservation: Mutex<String>,
-    calls: Mutex<Vec<String>>,
-    observed: Mutex<Vec<(String, String, String, bool)>>,
-    phones: Mutex<Vec<String>>,
-    completed: Mutex<Vec<(bool, String)>>,
-    token_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    hints_gate: Mutex<Option<mpsc::Receiver<()>>>,
-    panic_hints: AtomicBool,
-}
-
-impl FakeGoStore {
-    fn with_snapshot(snapshot: &str) -> Arc<Self> {
-        let s = Arc::new(Self::default());
-        *s.snapshot.lock().unwrap() = snapshot.into();
-        *s.reservation.lock().unwrap() = "7".into();
-        s
-    }
-    fn called(&self, what: &str) -> bool {
-        self.calls.lock().unwrap().iter().any(|c| c == what)
-    }
-}
-
-impl PenDirectHintStore for FakeGoStore {
-    fn dial_token(&self, _node_id: String) -> Result<String, PenHintStoreError> {
-        self.calls.lock().unwrap().push("dial_token".into());
-        if let Some((entered, release)) = self.token_gate.lock().unwrap().take() {
-            let _ = entered.send(());
-            let _ = release.recv_timeout(Duration::from_secs(10));
-        }
-        Ok("v1.0.0.1".into())
-    }
-    fn hints(
-        &self,
-        token: String,
-        _node_id: String,
-        _key: String,
-    ) -> Result<String, PenHintStoreError> {
-        self.calls.lock().unwrap().push("hints".into());
-        assert_eq!(token, "v1.0.0.1");
-        if self.panic_hints.load(Ordering::Acquire) {
-            panic!("store panicked");
-        }
-        // A store stuck on storage: it answers only once the test releases it.
-        let gate = self.hints_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            let _ = gate.recv_timeout(Duration::from_secs(10));
-        }
-        Ok(self.snapshot.lock().unwrap().clone())
-    }
-    fn observe(
-        &self,
-        token: String,
-        _node_id: String,
-        key: String,
-        phone: String,
-        winner: String,
-        raced: String,
-        refused: bool,
-    ) -> Result<String, PenHintStoreError> {
-        assert_eq!(token, "v1.0.0.1");
-        self.phones.lock().unwrap().push(phone);
-        self.observed
-            .lock()
-            .unwrap()
-            .push((key, winner.clone(), raced, refused));
-        Ok(if winner.is_empty() {
-            String::new()
-        } else {
-            self.reservation.lock().unwrap().clone()
-        })
-    }
-    fn complete(
-        &self,
-        reservation: String,
-        token: String,
-        _node_id: String,
-        _key: String,
-        phone: String,
-        answered: bool,
-        direct: String,
-        _relays: String,
-    ) -> Result<(), PenHintStoreError> {
-        assert_eq!((reservation.as_str(), token.as_str()), ("7", "v1.0.0.1"));
-        self.phones.lock().unwrap().push(phone);
-        self.completed.lock().unwrap().push((answered, direct));
-        Ok(())
-    }
-}
-
 fn loopback_config() -> PenTransportConfig {
     PenTransportConfig {
         channel: PenChannel::Release,
@@ -839,33 +745,118 @@ fn loopback_config() -> PenTransportConfig {
     }
 }
 
-fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(v) = f() {
-            return v;
+// One process, one cache. Use the real store and Go responder, including
+// cleanup before any manager exists and a refusal under a known phone key.
+#[test]
+fn direct_hint_owner_survives_manager_recreation_and_fences_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("direct.json");
+    let open =
+        || pen_direct_hint_cache_open(path.to_str().unwrap().into(), PenChannel::Release).unwrap();
+    let cache = open();
+    assert!(Arc::ptr_eq(&cache, &open()));
+    assert!(pen_direct_hint_cache_open("other".into(), PenChannel::Release).is_err());
+    let go = GoResponder::spawn();
+    let mut opts = make_open_opts(&go, "unregistered", 1, "refuse-unregistered");
+    let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).unwrap();
+    let node = &go.node_id;
+    let key = &go.noise_pub_b64;
+    let token = cache.dial_token(node.clone());
+    let r = cache.observe_shared(
+        token.clone(),
+        node.clone(),
+        key.clone(),
+        phone.clone(),
+        "relay".into(),
+        "".into(),
+        false,
+    );
+    assert!(!r.is_empty());
+    cache.complete_shared(
+        r,
+        token.clone(),
+        node.clone(),
+        key.clone(),
+        phone,
+        true,
+        "wss://10.0.0.1:9".into(),
+        "".into(),
+    );
+    assert!(cache.forget_stored_before(node.clone(), -1).is_err());
+    cache.forget_stored_before(node.clone(), 0).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("wss://10.0.0.1:9")
+    );
+    let t = cache.dial_token(node.clone());
+    assert_ne!(t, token);
+    assert_eq!(
+        cache.shared_hints(t.clone(), node.clone(), key.clone()),
+        r#"{"direct":[],"relays":[]}"#
+    );
+    assert!(
+        !PenTransportManager::new(loopback_config())
+            .unwrap()
+            .stats()
+            .direct_hint_cache
+    );
+    for unlisted in [false, true] {
+        let mgr =
+            PenTransportManager::new_with_direct_hint_cache(loopback_config(), open()).unwrap();
+        assert!(mgr.stats().direct_hint_cache);
+        if unlisted {
+            opts.socket_id = "unlisted".into();
+            opts.service = "refuse-unlisted".into();
         }
-        // discipline-allow: test-wall-clock The deadline only bounds the poll; nothing asserts a duration.
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        // discipline-allow: test-fixed-sleep Bounded poll for a background report the store records.
-        std::thread::sleep(Duration::from_millis(10));
+        let (l, rx) = RecordingListener::new();
+        mgr.open_socket(opts.clone(), l).unwrap();
+        let RecordedEvent::Close(ev) = wait_for(&rx, Duration::from_secs(10), |e| {
+            matches!(e, RecordedEvent::Close(_))
+        }) else {
+            unreachable!()
+        };
+        assert_eq!(
+            ev.refusal_reason.as_deref(),
+            Some(if unlisted { "unlisted" } else { "unregistered" })
+        );
+        let after = cache.dial_token(node.clone());
+        assert_eq!(t.split('.').nth(3) != after.split('.').nth(3), unlisted);
+        mgr.shutdown();
     }
+    cache.forget("other".into()).unwrap();
+    assert!(!path.exists());
+    let mgr = PenTransportManager::new_with_direct_hint_cache(loopback_config(), open()).unwrap();
+    opts.socket_id = "nothing-cached".into();
+    opts.relays.clear();
+    let (l, rx) = RecordingListener::new();
+    mgr.open_socket(opts, l)
+        .expect("cache-only opens settle asynchronously");
+    let RecordedEvent::Close(ev) = wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(e, RecordedEvent::Close(_))
+    }) else {
+        unreachable!()
+    };
+    assert!(!ev.clean);
+    mgr.shutdown();
+    cache.note_network_changed();
+    cache.clear().unwrap();
 }
 
-// Go-to-Rust upgrade and restart: the Go-owned cache is the only place hints live. A Rust launch
-// reports its relay win, asks the node under Go's reservation and hands Go the authenticated answer;
-// the next launch (a fresh manager) dials those candidates alone, with no relay, and a launch whose
-// cache holds nothing closes asynchronously instead of failing open_socket.
 #[test]
-fn a_restart_dials_from_the_hints_the_go_cache_kept_without_a_relay() {
+fn relay_answer_persists_the_phone_key_and_alone_connects_a_restarted_manager() {
     let go = GoResponder::spawn();
-    let first = FakeGoStore::with_snapshot(r#"{"direct":[],"relays":[]}"#);
-    let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), first.clone())
-        .expect("manager");
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("learned.json");
+    let open = || goat2_client_ffi::PenDirectHintCache::open_loopback_for_test(path.clone());
+    let cache = open();
+    let mgr =
+        PenTransportManager::new_with_direct_hint_cache(loopback_config(), cache.clone()).unwrap();
     let mut opts = make_open_opts(&go, "learn", 1, "echo");
     opts.local_sign_key_b64.clear();
-    let (l, rx) = RecordingListener::new();
-    mgr.open_socket(opts.clone(), l).expect("open relay");
+    let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).unwrap();
+    let (listener, rx) = RecordingListener::new();
+    mgr.open_socket(opts.clone(), listener).unwrap();
     wait_for(&rx, Duration::from_secs(10), |e| {
         matches!(
             e,
@@ -875,37 +866,42 @@ fn a_restart_dials_from_the_hints_the_go_cache_kept_without_a_relay() {
             }
         )
     });
-    let learned = until("the completed ask", || {
-        first.completed.lock().unwrap().first().cloned()
-    });
-    assert!(
-        learned.0 && !learned.1.is_empty(),
-        "no authenticated answer reached Go: {learned:?}"
-    );
-    let (key, winner, _, refused) = first.observed.lock().unwrap()[0].clone();
-    assert_eq!((winner.as_str(), refused), ("relay", false));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let saved: serde_json::Value = loop {
+        match std::fs::read(&path) {
+            Ok(bytes) => break serde_json::from_slice(&bytes).unwrap(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    Instant::now() < deadline,
+                    "no authenticated direct answer persisted"
+                );
+                // discipline-allow: test-fixed-sleep Poll for atomic publication after responder READY and relay open.
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("read learned hints: {e}"),
+        }
+    };
+    let entry = &saved["nodes"][0];
+    assert_eq!(entry["node"], go.node_id);
+    assert_eq!(entry["key"], go.noise_pub_b64);
+    assert_eq!(entry["phone"], phone);
     assert_eq!(
-        key, go.noise_pub_b64,
-        "the key Go compares must be the canonical b64url"
-    );
-    let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).expect("phone pub");
-    assert!(
-        first.phones.lock().unwrap().iter().all(|p| *p == phone),
-        "Go must learn which phone key the dial used"
+        entry["addrs"],
+        serde_json::json!([format!("ws://{}", go.addr)])
     );
     mgr.shutdown();
+    drop(mgr);
+    drop(cache);
 
-    let direct: Vec<String> = learned.1.lines().map(String::from).collect();
-    let restarted = FakeGoStore::with_snapshot(
-        &serde_json::json!({ "direct": direct, "relays": [] }).to_string(),
-    );
-    let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), restarted.clone())
-        .expect("manager");
+    let reopened = open();
+    assert!(reopened.wait_loaded(10_000));
+    let mgr = PenTransportManager::new_with_direct_hint_cache(loopback_config(), reopened).unwrap();
     opts.socket_id = "after-restart".into();
     opts.relays.clear();
-    let (l, rx) = RecordingListener::new();
-    mgr.open_socket(opts.clone(), l)
-        .expect("a cache-only open is accepted");
+    assert!(opts.direct.is_empty() && opts.fallback_relays.is_empty());
+    let (listener, rx) = RecordingListener::new();
+    mgr.open_socket(opts, listener).unwrap();
     wait_for(&rx, Duration::from_secs(10), |e| {
         matches!(
             e,
@@ -915,121 +911,5 @@ fn a_restart_dials_from_the_hints_the_go_cache_kept_without_a_relay() {
             }
         )
     });
-    mgr.shutdown();
-
-    let empty = FakeGoStore::with_snapshot(r#"{"direct":[],"relays":[]}"#);
-    let mgr =
-        PenTransportManager::new_with_direct_hint_store(loopback_config(), empty).expect("manager");
-    opts.socket_id = "nothing-cached".into();
-    let (l, rx) = RecordingListener::new();
-    mgr.open_socket(opts, l)
-        .expect("accepted; the verdict comes from the task");
-    match wait_for(&rx, Duration::from_secs(10), |e| {
-        matches!(e, RecordedEvent::Close(_))
-    }) {
-        RecordedEvent::Close(ev) => assert!(!ev.clean),
-        _ => unreachable!(),
-    }
-    mgr.shutdown();
-}
-
-// An open accepted before an unpair, still waiting for its token when the phone forgets the node,
-// takes no hints and reports nothing afterwards (Rust's admission generation moved).
-#[test]
-fn a_forget_during_the_token_call_keeps_the_dial_off_the_hints() {
-    let go = GoResponder::spawn();
-    let store = FakeGoStore::with_snapshot(r#"{"direct":["127.0.0.1:9"],"relays":[]}"#);
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    *store.token_gate.lock().unwrap() = Some((entered_tx, release_rx));
-    let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), store.clone())
-        .expect("manager");
-    let mut opts = make_open_opts(&go, "queued", 1, "echo");
-    opts.local_sign_key_b64.clear();
-    let (l, rx) = RecordingListener::new();
-    mgr.open_socket(opts, l).expect("open");
-    entered_rx
-        .recv_timeout(Duration::from_secs(10))
-        .expect("token call entered");
-    mgr.forget_direct_addrs(go.node_id.clone());
-    release_tx.send(()).expect("release");
-    wait_for(&rx, Duration::from_secs(10), |e| {
-        matches!(
-            e,
-            RecordedEvent::Open {
-                path: PenPathKind::Relay,
-                ..
-            }
-        )
-    });
-    assert!(
-        !store.called("hints"),
-        "the dial read hints after the unpair"
-    );
-    assert!(store.observed.lock().unwrap().is_empty());
-    mgr.shutdown();
-}
-
-// A store stuck on storage or panicking only costs the dial its cached hints: the relay opens
-// while the store is still stuck (it is released only after the open), and the dial still
-// reports with its token.
-#[test]
-fn a_slow_or_panicking_store_costs_the_dial_only_its_hints() {
-    let go = GoResponder::spawn();
-    for (i, stuck) in [true, false].into_iter().enumerate() {
-        let store = FakeGoStore::with_snapshot(r#"{"direct":[],"relays":[]}"#);
-        let (release, gate) = mpsc::channel();
-        if stuck {
-            *store.hints_gate.lock().unwrap() = Some(gate);
-        }
-        store.panic_hints.store(!stuck, Ordering::Release);
-        let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), store.clone())
-            .expect("manager");
-        let mut opts = make_open_opts(&go, &format!("slow-{i}"), 1, "echo");
-        opts.local_sign_key_b64.clear();
-        let (l, rx) = RecordingListener::new();
-        mgr.open_socket(opts, l).expect("open");
-        wait_for(&rx, Duration::from_secs(10), |e| {
-            matches!(
-                e,
-                RecordedEvent::Open {
-                    path: PenPathKind::Relay,
-                    ..
-                }
-            )
-        });
-        let _ = release.send(());
-        until("the report", || {
-            store.observed.lock().unwrap().first().cloned()
-        });
-        mgr.shutdown();
-    }
-}
-
-// The node's refusal is reported for Go to forget under the token; its "unregistered" answer
-// (GOAT there restarting) is not.
-#[test]
-fn refusals_are_reported_but_unregistered_is_not() {
-    let go = GoResponder::spawn();
-    let store = FakeGoStore::with_snapshot(r#"{"direct":[],"relays":[]}"#);
-    let mgr = PenTransportManager::new_with_direct_hint_store(loopback_config(), store.clone())
-        .expect("manager");
-    for (i, service) in ["refuse-unregistered", "refuse-unlisted"]
-        .into_iter()
-        .enumerate()
-    {
-        let (l, rx) = RecordingListener::new();
-        mgr.open_socket(make_open_opts(&go, &format!("r-{i}"), 1, service), l)
-            .expect("open");
-        wait_for(&rx, Duration::from_secs(10), |e| {
-            matches!(e, RecordedEvent::Close(_))
-        });
-    }
-    until("the refusal report", || {
-        store.observed.lock().unwrap().first().cloned()
-    });
-    let observed = store.observed.lock().unwrap().clone();
-    assert_eq!(observed.len(), 1, "{observed:?}");
-    assert!(observed[0].3 && observed[0].1.is_empty());
     mgr.shutdown();
 }

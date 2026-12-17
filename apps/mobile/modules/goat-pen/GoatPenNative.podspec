@@ -8,10 +8,11 @@ Pod::Spec.new do |s|
   s.homepage = 'https://goat.si'
   s.license = { :type => 'UNLICENSED' }
   s.author = { 'GOAT 2' => 'hello@goat.si' }
-  s.platforms = { :ios => '16.1' }
+  s.platforms = { :ios => '18.0' }
   s.source = { :path => '.' }
   s.source_files = 'ios/*.swift'
   s.vendored_frameworks = 'ios/Vendor/GoatPen.xcframework'
   s.swift_version = '5.9'
   s.dependency 'ExpoModulesCore'
+  s.dependency 'GoatNativeControls'
 end

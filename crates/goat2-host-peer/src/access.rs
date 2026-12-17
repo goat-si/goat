@@ -466,6 +466,9 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // Fleet maintenance from this machine's OpenCodex Home, and another machine's Update dialog reading and
         // applying this machine's updates: owner-trusted full peers only.
         PeerRpcBody::OpencodexChildSync { .. }
+        // The Home attaching this machine's OpenCodex Child link: the same full-peer trust; the handler also requires
+        // a bound Pen member and binds the forward to that member alone.
+        | PeerRpcBody::OpencodexChildLink { .. }
         | PeerRpcBody::FleetUpdateReport { .. }
         | PeerRpcBody::FleetUpdateApply { .. } => PeerCapability::RemoteUpdate,
         // Agent-origin remote dispatch operations.
@@ -598,6 +601,21 @@ mod tests {
             }),
             PeerCapability::RemoteUpdate
         );
+        // The OpenCodex Child link: full peers only, never a worker, voter or phone.
+        let link = PeerRpcBody::OpencodexChildLink {
+            request: serde_json::from_value(json!({"action": "status"})).unwrap(),
+        };
+        assert_eq!(
+            required_peer_rpc_capability(&link),
+            PeerCapability::RemoteUpdate
+        );
+        assert!(access.peer_may("peer-node", PeerCapability::RemoteUpdate));
+        for denied in ["worker-node", "voter-node", "phone-node", "stranger-node"] {
+            assert!(
+                !access.peer_may(denied, PeerCapability::RemoteUpdate),
+                "{denied}"
+            );
+        }
         // #4264: another machine reads this machine's updates only as a full peer.
         assert_eq!(
             required_peer_rpc_capability(&PeerRpcBody::FleetUpdateReport {

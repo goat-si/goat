@@ -11,7 +11,7 @@ import {
   isDngOrSvgFile,
   isOnlyFileNames,
   isPastedImageFile,
-  isPastedVideoFile,
+  isPastedMediaFile,
   isSelectionInCodeBlock,
   tryDispatchPastedThreadLinks,
   UnkernedLongRunsExtension,
@@ -473,7 +473,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             // rich-text copies (Word/Pages/Excel/web) put a bitmap alongside text; never swallow prose text.
             if (files.length > 0 && cb.onPasteFiles && !(pasteAsPlainText && plainText.length > 0)) {
               const imageFiles = files.filter(isPastedImageFile);
-              const videoFiles = files.filter(isPastedVideoFile);
+              const mediaFiles = files.filter(isPastedMediaFile);
               const hasSpecialAttachFile = files.some(isDngOrSvgFile);
               const htmlImageContent = html ? clipboardHtmlImageContent(html) : "none";
               const attachOnly =
@@ -482,7 +482,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 isOnlyMacOsEphemeralTempPaths(plainText, files.map((file) => file.name)) ||
                 (imageFiles.length > 0 &&
                   (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files))) ||
-                (videoFiles.length > 0 && isOnlyFileNames(plainText, files));
+                (mediaFiles.length > 0 && isOnlyFileNames(plainText, files));
               if (attachOnly) {
                 event.preventDefault();
                 cb.onPasteFiles(files);

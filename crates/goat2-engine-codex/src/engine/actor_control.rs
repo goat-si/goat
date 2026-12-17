@@ -221,6 +221,7 @@ impl Actor {
                 // Codex's server-side `continue_if_idle()` -> `start_goal_turn_if_idle()` turn
                 // is adopted into this run instead of being killed as an unsolicited orphan.
                 self.owned = Some(Owned {
+                    model: None,
                     turn_id: host_turn.clone(),
                     host_turn: host_turn.clone(),
                     hold: Some((TurnOutcome::Done, far_future())),

@@ -232,6 +232,28 @@ pub enum ProviderOptionDescriptor {
     },
 }
 
+#[test]
+fn native_audio_limits_round_trip() {
+    let data = serde_json::json!({"audioInput":{"maxBytes":10,"maxTotalBytes":20,"mimeTypes":["audio/wav"]}});
+    let caps: ModelCapabilities = serde_json::from_value(data.clone()).unwrap();
+    assert_eq!(serde_json::to_value(caps).unwrap(), data);
+}
+
+/// Native audio limits for this model on its active runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInputCapabilities {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(type = "number")]
+    #[schemars(with = "u64")]
+    pub max_bytes: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(type = "number")]
+    #[schemars(with = "u64")]
+    pub max_total_bytes: u64,
+    pub mime_types: Vec<String>,
+}
+
 /// Native video input support advertised by a model on its active runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -315,6 +337,9 @@ pub struct ModelCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub video_input: Option<VideoInputCapabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub audio_input: Option<AudioInputCapabilities>,
     /// Maximum context window in tokens, when known.
     #[serde(
         default,
