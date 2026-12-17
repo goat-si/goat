@@ -1,0 +1,171 @@
+[
+  {
+    "argv": [
+      "version"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "--version"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "-v"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "help"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "--help"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "-h"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "unknown"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "a \"b\\ c"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "--require-pq",
+      "version"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "version",
+      "--require-pq"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "--require-pq"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "version"
+    ],
+    "env": {
+      "PQ": "bogus"
+    },
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "version"
+    ],
+    "env": {
+      "PQ": "require"
+    },
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  },
+  {
+    "argv": [
+      "a\u200bb\u00a0c\u0378d\ufdd0e\udb80\udc00"
+    ],
+    "env": {},
+    "channels": [
+      "release",
+      "dev"
+    ],
+    "comparison": "exact"
+  }
+]

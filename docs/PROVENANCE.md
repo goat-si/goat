@@ -2024,7 +2024,7 @@ v1 apps/desktop/src/preview/Manager.ts is split into TabLife.ts / Input.ts / Con
 | apps/web/src/components/preview/previewEmptyStateLogic.ts | apps/web/src/components/preview/previewEmptyStateLogic.ts:1-16 | verbatim (scripts/v1-lift.d/browser.txt): previewNavigationStatus used by the tab body (v1 PreviewView.tsx:193) |
 | apps/web/src/components/preview/BrowserMockup.tsx | apps/web/src/components/preview/BrowserMockup.tsx:1-23 | verbatim (scripts/v1-lift.d/browser.txt): favicon fallback icon of the address suggestions |
 | apps/web/src/components/preview/previewAddressError.ts | apps/web/src/components/preview/previewAddressError.ts:1-14 | verbatim (scripts/v1-lift.d/browser.txt): toast for an address that cannot be opened (v1 handleSubmitUrl) |
-| apps/web/src/components/ui/autocomplete.tsx | apps/web/src/components/ui/autocomplete.tsx:1-267 | verbatim (scripts/v1-lift.d/browser.txt): Base UI autocomplete the address bar is built on |
+| apps/web/src/components/ui/autocomplete.tsx | apps/web/src/components/ui/autocomplete.tsx:1-267 | adapted (Phase 18 INV-10): Base UI autocomplete the address bar is built on; removes `box-shadow` from `AutocompleteClear` transition list |
 | apps/web/src/browser/BrowserSurfaceSlot.tsx | apps/web/src/browser/BrowserSurfaceSlot.tsx:1-194 | verbatim (scripts/v1-lift.d/browser.txt): the page slot in the panel; presents the tab's rect to the host |
 | apps/web/src/popup/base-ui/portalRoot.ts (v1SheetPortalRoot, V1DialogPortalContainer), seam/base-ui/dialog.parts.ts, seam/goat2/rightPanel/V1ThreadRightPanel.tsx (sheet wrapper) | apps/web/src/components/ui/sheet.tsx (SheetPortal to <body>), apps/web/src/index.css:133-136 (sheets z 46, preview layer 47-49, popovers 50+), apps/web/src/browser/BrowserSurfaceSlot.tsx:51-57 (webview lifted to the sheet's z-index + 1) @916b5ccc1b2 | adapted (gap G32, lane P3-B): below 980 px the right panel sheet portals into a body-level [data-v1] root with display: contents instead of the z-index 1000 v1 portal root, so its z-sheet competes with the app-root webview layer as v1's <body> sheet does and the page shows inside the sheet; the lifted overlay above the webview also stops taking the pointer there. Dialogs opened from the panel still use the v1 portal root. Lifted sheet.tsx, RightPanelSheet.tsx and BrowserSurfaceSlot.tsx stay verbatim. |
 | apps/web/src/browser/browserSurfaceStore.ts | apps/web/src/browser/browserSurfaceStore.ts:1-231 | verbatim (scripts/v1-lift.d/browser.txt): slot leases, rects, background activity |
@@ -2641,7 +2641,7 @@ Lifted and adapted from `goat-si/goat` @ `0ef9f693032` (MIT) to plain Node/Elect
 
 | GOAT 2 | Source | How |
 |---|---|---|
-| `apps/web/src/components/CustomSnoozeDialog.tsx`, `components/ui/calendar.tsx` | same paths | verbatim (`scripts/v1-lift.d/coding_ui.txt`; `ui/label.tsx` and `hooks/useNowMinute.ts` were already lifted); `@daypicker/react` 10.0.1 added at v1's lock version for the calendar. |
+| `apps/web/src/components/CustomSnoozeDialog.tsx`, `components/ui/calendar.tsx` | same paths | adapted (Phase 18 INV-10): `CustomSnoozeDialog.tsx` verbatim (`scripts/v1-lift.d/coding_ui.txt`); `calendar.tsx` replaces `box-shadow` transition on `day_button` with `background-color,color`; `@daypicker/react` 10.0.1 added at v1's lock version for the calendar. |
 | `seam/goat2/sidebar/threadMenu.ts` Custom…, `ThreadSidebarList.tsx` | apps/web/src/components/Sidebar.tsx:2524-2534 (a "snooze:custom" pick awaits `requestCustomSnooze()`, then snoozes) | ported: the row menu's Snooze › Custom… is live (it was disabled with the later-update note); a chosen time goes out as the host's `snooze_thread`, Cancel sends nothing. `CustomSnoozeDialogHost` is mounted once with the list. "Edit snooze options" navigates to v1's `/settings/general#snooze-options` through the router seam. The router seam (`seam/npm/tanstack-react-router.tsx` useNavigate / Navigate) scrolls a navigation's hash target into view as TanStack Router does by default (`hashScrollIntoView`), so the link lands on the snooze section of General settings (P5-U fix forward after Neon 9e11500b1cf; `e2e/snooze-options-link.spec.ts` fails without it). |
 | `e2e/coding-ui.spec.ts` | none | written new: Custom… opens v1's dialog, Duration's default snoozes 2 hours ahead, Cancel sends nothing, the menu renders inside the v1 CSS scope; saves the renders for the side-by-side with v1's own render of the same dialog (v1 browser test at 916b5ccc1b2, 600 x 700). |
 
@@ -3323,7 +3323,7 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 
 | GOAT 2 path (relative to the former lift folder; see Lift lock graduated) | v1 source (`@916b5ccc1b2`) | How |
 |---|---|---|
-| `components/settings/KeybindingsSettings.tsx` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/KeybindingsSettings.tsx` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | adapted (Phase 18 INV-06): replaces translucent `backdrop-blur-xs` error overlay with opaque `bg-popover` status card and disables header `Condition`/`Group` actions while `When` expression has a parse error (deliberate delta vs v1: prevents clicking/tabbing hidden visual editor actions behind the opaque mask) |
 | `components/settings/KeybindingSettingsParts.tsx` | `apps/web/src/components/settings/KeybindingSettingsParts.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
 | `components/settings/KeybindingPill.tsx` | `apps/web/src/components/settings/KeybindingPill.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
 | `components/settings/keybindingsSearchEscape.ts` | `apps/web/src/components/settings/keybindingsSearchEscape.ts` | verbatim (`v1-lift.d/shortcuts.txt`) |
@@ -4903,3 +4903,9 @@ project roots and use the card stream's machine identity.
 matching and the diagnostic language from GOAT 1 `apps/server/src/vcs/gitRemoteParsing.ts:108-117`
 and `apps/server/src/vcs/GitVcsDriverCore.ts:481-494,4623-4725` at `bd37d35b333b`.
 The per-repository fetch queue, bounded backoff and transaction barrier test are new.
+
+### Recessed Precision Phase 18 — Lifted UI Invariant Adaptations (2026-12-18)
+
+| GOAT 2 path | Source | Treatment |
+|---|---|---|
+| `apps/web/src/components/ui/{tooltip.tsx,input-group.tsx,number-field.tsx,scroll-area.tsx}`, `apps/web/src/components/sidebar/SidebarThreadHeader.tsx`, `apps/web/src/components/diffs/StyledDiffCodeView.tsx`, `apps/web/src/components/chat/ComposerPrimaryActions.tsx` | Corresponding GOAT 1 lifted files (`apps/web/v1-lift-manifest.json`) | Adapted (INV-07 / INV-10): raised sub-12px literals (`tooltip.tsx`, `SidebarThreadHeader.tsx`, `StyledDiffCodeView.tsx` embedded CSS) to `12px` / `text-xs`, replaced `transition-shadow` with `transition-colors` (`input-group.tsx`, `number-field.tsx`, `scroll-area.tsx`), and narrowed `ComposerPrimaryActions.tsx` send-button `transition-all` to `transition-[background-color,color,opacity,scale]`. |

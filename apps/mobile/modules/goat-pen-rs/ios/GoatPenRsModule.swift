@@ -132,10 +132,12 @@ public final class GoatPenRsModule: Module {
 
     OnCreate {
       self.events.module = self
+      self.sleepModuleCreated()
       FeedReducerRegistry.shared.register(GoatFeedReducerBridge.make)
     }
 
     OnDestroy {
+      self.sleepModuleDestroyed()
       self.lock.lock()
       self.destroyed = true
       let sockets = self.sockets

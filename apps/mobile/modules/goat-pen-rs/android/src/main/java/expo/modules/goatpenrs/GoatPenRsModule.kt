@@ -135,9 +135,11 @@ class GoatPenRsModule : Module() {
 
     OnCreate {
       FeedReducerRegistry.register(GoatFeedReducerBridge::create)
+      sleepModuleCreated()
     }
 
     OnDestroy {
+      sleepModuleDestroyed()
       val (s, t) = takeForDestroy()
       pairingTeardown()
       t?.destroy()

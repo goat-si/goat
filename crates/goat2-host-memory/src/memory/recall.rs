@@ -61,8 +61,14 @@ const SHORT_MESSAGE_THRESHOLD_CHARS: usize = 40;
 /// Primary search slice inside the 120ms hard deadline before degrading to fast FTS5 fallback.
 const PRIMARY_SEARCH_BUDGET_NUM: u64 = 3;
 const PRIMARY_SEARCH_BUDGET_DEN: u64 = 5;
-/// Wall-clock budget handed to the primary hybrid search inside the per-turn deadline.
-const PRIMARY_SEARCH_TIME_BUDGET_MS: u64 = 60;
+/// Wall-clock budget handed to the primary hybrid search: half of the caller's per-turn deadline
+/// (60 ms of the 120 ms [MEMORY_RECALL_DEADLINE_MS]). It follows the deadline the caller gave
+/// recall, so a caller with more time does not get its single-term probes cut to a few ms: a probe
+/// cut short loses its FTS lane and its hits fall to a lower score scale than the probes that
+/// finished, which reorders the merged ranking by machine load.
+fn primary_search_time_budget(deadline: Duration) -> Duration {
+    deadline / 2
+}
 /// Minimum RRF-scaled score required for a `MemoryMatchKind::Semantic` hit when cosine metadata
 /// is absent (e.g., mock backends returning wire `MemorySearchHit`).
 const SEMANTIC_RECALL_MIN_SCORE: i64 = 2_000;
@@ -199,6 +205,7 @@ pub trait TurnRecallBackend: Send + Sync {
         project_key: Option<&'a str>,
         thread_id: &'a ThreadId,
         limit: usize,
+        _search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecallSearchHit>, MemoryError>> + Send + 'a>> {
         let fut = self.search_shared(query, project_key, thread_id, limit);
         Box::pin(async move {
@@ -220,6 +227,7 @@ pub trait TurnRecallBackend: Send + Sync {
         query: &'a str,
         limit: usize,
         include_legacy_notes: bool,
+        search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecalledChunk>, BotNotesError>> + Send + 'a>>;
 
     /// Fast single-shot FTS5 fallback invoked if `search_shared` does not finish within the
@@ -592,7 +600,13 @@ async fn fetch_candidates_with_fallback(
         }
         match tokio::time::timeout(
             primary_budget,
-            backend.search_shared_v2(query, project_key, thread_id, MEMORY_RECALL_MAX_HITS * 3),
+            backend.search_shared_v2(
+                query,
+                project_key,
+                thread_id,
+                MEMORY_RECALL_MAX_HITS * 3,
+                primary_search_time_budget(deadline),
+            ),
         )
         .await
         {
@@ -643,6 +657,7 @@ async fn fetch_candidates_with_fallback(
                 query,
                 MEMORY_RECALL_MAX_HITS * 2,
                 include_legacy_bot_notes,
+                primary_search_time_budget(deadline),
             ),
         )
         .await

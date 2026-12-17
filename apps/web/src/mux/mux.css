@@ -479,7 +479,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   color: var(--signal-danger-text);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
 }

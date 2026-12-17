@@ -9,6 +9,7 @@
 
 pub mod channel;
 pub mod control_client;
+mod isprint;
 pub mod pq_flag;
 pub mod usage;
 pub mod verbs;

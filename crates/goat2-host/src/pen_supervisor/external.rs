@@ -19,16 +19,20 @@ pub(super) fn external_service_installed(config: &SupervisorConfig) -> bool {
 pub(super) fn service_file(
     config: &SupervisorConfig,
 ) -> Option<(PathBuf, goat2_host_mesh::pen_node::ServiceFile)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = default_home(config, std::env::var_os("HOME").map(PathBuf::from))?;
+    let file = goat2_host_mesh::pen_node::service_file(config.channel, &home)?;
+    Some((home, file))
+}
+
+/// home when the node lives in this channel's default folder under it (~/.goat2/pen, ~/.goat2-dev/pen), the only one
+/// Pen gives a service.
+fn default_home(config: &SupervisorConfig, home: Option<PathBuf>) -> Option<PathBuf> {
+    let home = home?;
     let product = match config.channel {
         PenChannel::Release => ".goat2",
         PenChannel::Dev => ".goat2-dev",
     };
-    if config.pen_home != home.join(product).join("pen") {
-        return None;
-    }
-    let file = goat2_host_mesh::pen_node::service_file(config.channel, &home)?;
-    Some((home, file))
+    (config.pen_home == home.join(product).join("pen")).then_some(home)
 }
 
 /// Brings a running node that is behind the bundled goat2-pen onto it, at most once per supervisor, and reports the
@@ -81,16 +85,26 @@ pub(super) async fn catch_up_node(
     let done = match service {
         Some((home, file)) => {
             let commands = pen_node::SystemCommands;
-            let ready = ProbeReady {
-                probe,
-                timeout: config.health_probe_timeout,
-                old_pid: ext.pid,
+            let adapter = Adapter(probe);
+            let (timeout, old_pid) = (config.health_probe_timeout, ext.pid);
+            let ready = pen_node::ProbeReady {
+                probe: &adapter,
+                timeout,
+                old_pid,
             };
             pen_node::refresh_service(&file, &config.binary, &home, &commands, &ready)
                 .await
                 .map(|r| format!("{r:?}"))
         }
-        None => stop_unmanaged(config, probe, ext.pid).await,
+        None => {
+            pen_node::stop_unmanaged(
+                &Adapter(probe),
+                ext.pid,
+                config.health_probe_timeout,
+                config.graceful_stop_timeout,
+            )
+            .await
+        }
     };
     match done {
         Ok(done) => {
@@ -104,74 +118,64 @@ pub(super) async fn catch_up_node(
     }
 }
 
-/// A restarted service node is up once a node other than the old pid answers status, within 20 s.
-pub(super) struct ProbeReady<'a> {
-    probe: &'a dyn HealthProbe,
-    timeout: Duration,
-    old_pid: Option<u32>,
-}
+/// The supervisor's probe as goat2-host-mesh's switch and catch-up helpers ask it.
+pub(super) struct Adapter<'a>(pub(super) &'a dyn HealthProbe);
 
-impl goat2_host_mesh::pen_node::NodeReady for ProbeReady<'_> {
-    fn wait_ready<'b>(&'b self) -> BoxFuture<'b, bool> {
-        Box::pin(async move {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline {
-                let status = tokio::time::timeout(self.timeout, self.probe.status()).await;
-                if let Ok(Ok(s)) = status
-                    && (s.pid.is_none() || s.pid != self.old_pid)
-                {
-                    return true;
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-            false
-        })
+impl goat2_host_mesh::pen_node::SwitchProbe for Adapter<'_> {
+    fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
+        self.0.identify()
     }
-}
-
-/// Stops a node no service manager runs, so the supervisor starts the bundled goat2-pen; an error when it still
-/// answers after the graceful stop time.
-pub(super) async fn stop_unmanaged(
-    config: &SupervisorConfig,
-    probe: &dyn HealthProbe,
-    pid: Option<u32>,
-) -> Result<String, String> {
-    probe.stop_external(pid).await?;
-    let deadline = Instant::now() + config.graceful_stop_timeout;
-    while run_probe(probe, config.health_probe_timeout).await.is_ok() {
-        if Instant::now() >= deadline {
-            return Err("the node still answers after it was asked to stop".into());
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    fn yield_rust(&self) -> BoxFuture<'_, Result<(), String>> {
+        self.0.yield_rust()
     }
-    Ok("stopped it".into())
+    fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
+        self.0.stop_external(pid)
+    }
 }
 
 pub(super) async fn resolve_bundled_version(config: &SupervisorConfig) -> Option<String> {
-    if let Some(ref v) = config.bundled_version {
-        return Some(v.clone());
+    match &config.bundled_version {
+        Some(v) => Some(v.clone()),
+        None => goat2_host_mesh::pen_node::bundled_version(&config.binary).await,
     }
-    use goat2_engine_api::spawn_guard::NoConsoleWindow;
-    let mut cmd = tokio::process::Command::new(&config.binary);
-    cmd.no_console_window();
-    cmd.arg("version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
-    let out = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output())
-        .await
-        .ok()?
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let ver = String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    goat2_fleet::auto_update::compare_versions(&ver, &ver).map(|_| ver)
+}
+
+/// GOAT_PEN_IMPL's switch step for what answered (goat2_host_mesh::pen_node::switch_step).
+pub(super) async fn switch_step(
+    c: &SupervisorConfig,
+    probe: &dyn HealthProbe,
+    answer: NodeAnswer,
+    bundled: Option<&str>,
+) -> SwitchStep {
+    let report = |p| c.impl_report.as_ref().map_or((), |r| (r.0)(p));
+    let cx = goat2_host_mesh::pen_node::SwitchContext {
+        implementation: c.pen_impl,
+        pen_home: &c.pen_home,
+        probe_timeout: c.health_probe_timeout,
+        graceful: c.graceful_stop_timeout,
+        bundled,
+        report: &report,
+    };
+    let go_service = async { external_service_installed(c) || windows_task(c).await };
+    goat2_host_mesh::pen_node::switch_step(
+        &cx,
+        &Adapter(probe),
+        answer,
+        stop_marker_present(&c.pen_home),
+        go_service,
+    )
+    .await
+}
+
+/// The Go node's Windows logon task for this channel's default folder (rust row 6; never asked on the default path).
+async fn windows_task(c: &SupervisorConfig) -> bool {
+    use goat2_host_mesh::pen_node as pn;
+    let home = default_home(c, goat2_engine_api::home::host_home());
+    let (true, Some(_)) = (cfg!(windows), home) else {
+        return false;
+    };
+    let Some(account) = pn::windows_account(&pn::SystemCommands).await else {
+        return false;
+    };
+    pn::windows_task_installed(c.channel, &account, &pn::SystemCommands).await
 }

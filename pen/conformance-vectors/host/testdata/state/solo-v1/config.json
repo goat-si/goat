@@ -1,0 +1,9 @@
+{
+  "relay": "https://a.example",
+  "relays": [
+    "https://a.example",
+    "https://b.example"
+  ],
+  "name": "solo",
+  "downloadRelay": "https://a.example"
+}

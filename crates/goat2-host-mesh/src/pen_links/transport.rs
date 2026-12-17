@@ -7,25 +7,34 @@ use super::*;
 /// then PATH, then `~/.local/bin`. On Windows the file is `goat2-pen.exe` (pen/install/install.ps1 puts a
 /// standalone one in %LOCALAPPDATA%\Programs\goat2-pen, on PATH) and HOME is usually unset, so the name carries
 /// EXE_SUFFIX and the home comes from the native profile.
+///
+/// It follows `GOAT_PEN_IMPL` ([goat2_mesh::pen::impl_selection], D5): with `rust` it finds `goat2-pen-rust` in the same
+/// places and never Go instead, so all four consumers (supervisor, service transport, Raft dialer, child links) run
+/// one implementation; a missing Rust executable is None (no Pen), never a quiet Go.
 pub fn pen_binary(channel: PenChannel) -> Option<PathBuf> {
+    pen_binary_for(channel, goat2_mesh::pen::impl_selection())
+}
+
+/// [pen_binary] for an explicit selection.
+pub fn pen_binary_for(
+    channel: PenChannel,
+    selection: &goat2_mesh::pen::ImplSelection,
+) -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     resolve_pen_binary(
-        &pen_binary_name(channel),
+        &selection.binary_name(channel),
         exe_dir.as_deref(),
         std::env::var_os("PATH"),
         home_dir(),
     )
 }
 
-/// The Pen executable's file name for a channel (`goat2-pen`, `goat2-dev-pen`, plus `.exe` on Windows).
+/// The Pen executable's file name for a channel and this process's `GOAT_PEN_IMPL`: `goat2-pen`, `goat2-dev-pen` by
+/// default, `goat2-pen-rust`, `goat2-dev-pen-rust` with `rust`, plus `.exe` on Windows.
 pub fn pen_binary_name(channel: PenChannel) -> String {
-    let base = match channel {
-        PenChannel::Release => "goat2-pen",
-        PenChannel::Dev => "goat2-dev-pen",
-    };
-    format!("{base}{}", std::env::consts::EXE_SUFFIX)
+    goat2_mesh::pen::impl_selection().binary_name(channel)
 }
 
 /// [pen_binary] without the process environment, so tests can drive it.
@@ -53,6 +62,10 @@ pub(super) fn resolve_pen_binary(
 pub(super) fn home_dir() -> Option<PathBuf> {
     goat2_engine_api::home::host_home()
 }
+
+#[cfg(test)]
+#[path = "transport_impl_tests.rs"]
+mod impl_tests;
 
 /// Transport opening one authenticated Pen 2 service stream to a mesh member.
 /// Production uses [PenServiceTransport] (the Pen node's `service.dial`, else `goat2-pen pipe`); tests inject an

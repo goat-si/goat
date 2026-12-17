@@ -41,7 +41,9 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 # The HTTP side of Pen (src/pen_http_media_ffi.rs, L2-B-wire): request types of svc::http_pool, file:// URIs, upload
 # bodies in base64, zeroized request text. All already in the lockfile through goat2-mobile-transport. zeroize also
-# holds the pairing group's secrets (src/pen_pairing_ffi.rs, L2-A-wire).
+# holds the pairing group's secrets (src/pen_pairing_ffi.rs, L2-A-wire) and the sleep group's noise keys and decoded
+# state (src/pen_sleep_ffi.rs, L2-C-wire), and the outbox group's decoded keys, data keys and payloads
+# (src/pen_outbox_ffi.rs, L2-D-wire).
 base64.workspace = true
 hyper = { version = "1.13", default-features = false }
 url.workspace = true
@@ -65,6 +67,8 @@ goat2-mobile-transport = { path = "../goat2-mobile-transport", default-features 
 hmac.workspace = true
 sha2.workspace = true
 getrandom = "0.4"
+# tests/pen_outbox_ffi.rs: seals hand-made outbox states (sequence boundaries) as the core does.
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 
 # tests/conversation_cache_cycles.rs: the external lock probe (F_GETLK) and the descriptor scan.
 [target.'cfg(unix)'.dev-dependencies]

@@ -349,7 +349,7 @@ export function SpacesChip(props: SpacesChipProps) {
         if (hover.open) hover.closeImmediately();
         else hover.openImmediately();
       }}
-      className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full bg-background/95 px-2.5 text-xs font-medium text-foreground shadow-md backdrop-blur-sm transition-colors hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring"
+      className="pointer-events-auto inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 text-xs font-medium text-foreground shadow-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
     >
       <span className="flex items-center -space-x-1">
         {visibleIcons.length > 0 ? (
@@ -381,7 +381,7 @@ export function SpacesChip(props: SpacesChipProps) {
         />
       ) : null}
       {badgeText !== null ? (
-        <span data-spaces-status-badge="" className="tabular-nums text-[11px] text-muted-foreground">
+        <span data-spaces-status-badge="" className="tabular-nums text-xs text-muted-foreground">
           {badgeText}
         </span>
       ) : null}

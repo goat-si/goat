@@ -153,7 +153,7 @@ export function SidebarThreadHeader({
             <PlusIcon aria-hidden className="size-3.5 shrink-0 text-sidebar-foreground" />
             <span className="min-w-0 flex-1 truncate">{newChatLabel}</span>
             {newThreadShortcutLabel ? (
-              <kbd className="hidden shrink-0 font-sans text-[11px] font-normal text-sidebar-muted-foreground @[205px]/sidebar-header:inline">
+              <kbd className="hidden shrink-0 font-sans text-xs font-normal text-sidebar-muted-foreground @[205px]/sidebar-header:inline">
                 {newThreadShortcutLabel}
               </kbd>
             ) : null}

@@ -130,7 +130,7 @@ export function ComputerUseEscStopHistoryLine({
           data-cua-esc-timestamp=""
           style={{
             color: "var(--goat2-faint, #8F8F8F)",
-            fontSize: 11,
+            fontSize: 12,
             fontVariantNumeric: "tabular-nums",
             flexShrink: 0,
           }}
@@ -152,7 +152,7 @@ export function ComputerUseEscStopHistoryLine({
             border: "1px solid var(--goat2-border-strong, #DADADA)",
             backgroundColor: "var(--goat2-surface, #FFFFFF)",
             color: "var(--goat2-ink, #0D0D0D)",
-            fontSize: 11,
+            fontSize: 12,
             fontWeight: 500,
             cursor: resuming ? "default" : "pointer",
             opacity: resuming ? 0.55 : 1,

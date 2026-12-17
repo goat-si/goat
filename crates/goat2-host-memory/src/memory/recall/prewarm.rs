@@ -387,6 +387,7 @@ mod tests {
             _query: &'a str,
             _limit: usize,
             _include_legacy_notes: bool,
+            _search_budget: Duration,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<RecalledChunk>, BotNotesError>> + Send + 'a>>
         {
             Box::pin(async { Ok(Vec::new()) })

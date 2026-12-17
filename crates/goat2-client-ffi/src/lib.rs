@@ -28,7 +28,9 @@ mod fleet_ffi;
 mod indexes;
 mod listener;
 pub mod pen_http_media_ffi;
+mod pen_outbox_ffi;
 pub mod pen_pairing_ffi;
+mod pen_sleep_ffi;
 mod pen_transport_ffi;
 mod raw_ingress;
 mod records;
@@ -59,6 +61,8 @@ pub use error::ClientCoreError;
 pub use fleet_ffi::*;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
+pub use pen_outbox_ffi::*;
+pub use pen_sleep_ffi::*;
 pub use pen_transport_ffi::*;
 pub use raw_ingress::{MAX_JS_ITEMS, NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{

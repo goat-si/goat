@@ -649,7 +649,7 @@ export function V1ThreadComposer(props: {
                               aria-label={usageThreshold.detail}
                               onClick={handleUsageChipClick}
                               className={cn(
-                                "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                                "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-xs font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                                 usageThreshold.level === "exhausted"
                                   ? "border-destructive/35 bg-destructive/10 text-destructive hover:bg-destructive/15"
                                   : "border-warning/35 bg-warning/10 text-warning-foreground hover:bg-warning/15",

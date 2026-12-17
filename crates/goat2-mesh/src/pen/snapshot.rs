@@ -10,8 +10,9 @@ use tokio::io::AsyncBufReadExt as _;
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 
-use super::control::{ControlError, connect};
+use super::control::{ControlError, connect_with};
 use super::home::PenNode;
+use super::impl_select::{PenImpl, impl_selection, marked_rust};
 
 /// One snapshot line at most 1 MiB (snapshot.ts:5).
 pub const SNAPSHOT_LINE_CAP: usize = 1 << 20;
@@ -72,6 +73,9 @@ pub enum WatchStale {
     Line,
     /// This reader fell 16 lines behind, as the node itself would drop it (CONTRACT "Snapshot watch").
     Lagged,
+    /// A default-path (Go) host read a frame that carries the Rust implementation marker (`impl` other than go): the
+    /// node is a Rust leftover, the frame was not published, and the watch ended.
+    ImplMismatch,
 }
 
 fn is_id(v: &Value) -> Option<&str> {
@@ -184,11 +188,12 @@ impl Drop for SnapshotWatch {
 /// behind. Every snapshot is the whole state, so a consumer that is busy gets only the newest one when it reads again
 /// (lane D G1c: 200 members coming online while the host registered lagged the watch out).
 pub async fn watch_snapshots(node: &PenNode) -> Result<SnapshotWatch, ControlError> {
-    let stream = connect(node).await?;
+    let implementation = impl_selection().requested;
+    let (stream, _) = connect_with(node, implementation).await?;
     let (tx, snapshots) = mpsc::channel(16);
     let (stale_tx, stale) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
-        let reason = run_watch(stream, tx).await;
+        let reason = run_watch_as(stream, tx, implementation).await;
         let _ = stale_tx.send(reason);
     });
     Ok(SnapshotWatch {
@@ -198,7 +203,26 @@ pub async fn watch_snapshots(node: &PenNode) -> Result<SnapshotWatch, ControlErr
     })
 }
 
+#[cfg(test)]
 async fn run_watch<S>(stream: S, tx: mpsc::Sender<Snapshot>) -> WatchStale
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    run_watch_as(stream, tx, impl_selection().requested).await
+}
+
+/// True when a raw frame of a default-path watch carries the Rust marker at its top level. Frames without the bytes
+/// `"impl"` (every Go frame but one that names a member so) are not parsed a second time.
+fn frame_marked_rust(frame: &[u8]) -> bool {
+    frame.windows(6).any(|w| w == b"\"impl\"")
+        && serde_json::from_slice::<Value>(frame).is_ok_and(|v| marked_rust(&v))
+}
+
+async fn run_watch_as<S>(
+    stream: S,
+    tx: mpsc::Sender<Snapshot>,
+    implementation: PenImpl,
+) -> WatchStale
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
@@ -250,6 +274,11 @@ where
         if line.last() != Some(&b'\n') {
             return WatchStale::Closed; // EOF in the middle of a line
         }
+        // the marker is checked on the raw frame before it is parsed or published (the Snapshot struct stays as is); a
+        // Rust-selected watch runs on a connection that passed the check, where every frame carries it
+        if implementation == PenImpl::Go && frame_marked_rust(&line[..line.len() - 1]) {
+            return WatchStale::ImplMismatch;
+        }
         let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
         line.clear();
         let Some(snapshot) = parse_snapshot(&text) else {
@@ -282,6 +311,9 @@ where
 
 use tokio::io::AsyncReadExt as _;
 
+#[cfg(test)]
+#[path = "snapshot_impl_tests.rs"]
+mod impl_tests;
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
 mod tests;

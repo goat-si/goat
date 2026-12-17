@@ -401,7 +401,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       type={showResume ? "button" : "submit"}
       className={cn(
         composerRoundActionClassName,
-        "ms-[3px] isolate transition-all duration-90 enabled:cursor-pointer enabled:border enabled:border-(--border-bevel-inner) enabled:shadow-[inset_0_1px_0_var(--bevel-highlight),0_1px_2px_var(--bevel-contact-shadow)] active:scale-[0.97] active:shadow-none disabled:pointer-events-none disabled:opacity-64 disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none",
+        "ms-[3px] isolate transition-[background-color,color,opacity,scale] duration-90 enabled:cursor-pointer enabled:border enabled:border-(--border-bevel-inner) enabled:shadow-[inset_0_1px_0_var(--bevel-highlight),0_1px_2px_var(--bevel-contact-shadow)] active:scale-[0.97] active:shadow-none disabled:pointer-events-none disabled:opacity-64 disabled:bg-foreground/12 disabled:text-muted-foreground disabled:shadow-none",
         "bg-(--fg-primary) text-(--fg-on-primary) hover:opacity-90",
       )}
       {...pointerFocusProps}

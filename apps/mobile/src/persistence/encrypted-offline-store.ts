@@ -62,8 +62,14 @@ export interface OfflineKeyStore {
   readonly removeItem: (key: string) => Promise<void>;
 }
 
-/** 256 entries of 64 KiB plus envelope overhead, base64 encoded, plus room for the state around them. */
-export const MAX_SEALED_STATE_CHARS = Math.ceil((256 * (64 * 1024 + 1024) * 4) / 3) + 256 * 1024;
+/**
+ * The longest sealed state: the state JSON carries each of 256 uplink envelopes (at most 66,112 bytes: header with three
+ * 128-byte ids, signer, salt, nonce, 64 KiB payload, tag, signature) as standard base64 plus up to 1 KiB of fields, and
+ * 4 MiB for the replay and answer records; nonce and tag are added and the whole is unpadded base64url. Equal to
+ * `MAX_SEALED_STATE_CHARS` in crates/goat2-client-ffi/src/pen_outbox_ffi.rs.
+ */
+const MAX_STATE_JSON_BYTES = 256 * (Math.ceil(66_112 / 3) * 4 + 1024) + 4 * 1024 * 1024;
+export const MAX_SEALED_STATE_CHARS = Math.ceil(((MAX_STATE_JSON_BYTES + 12 + 16) * 4) / 3);
 
 const DEK_BYTES = 32;
 const DEK_PATTERN = /^[0-9a-f]{64}$/;
@@ -155,6 +161,11 @@ export interface EncryptedOfflineStore {
   readonly load: (environmentId: string) => Promise<OfflineStoreLoad>;
   /** The environment's data key (hex), made on first use. Refused while tombstoned. */
   readonly ensureDek: (environmentId: string) => Promise<string>;
+  /**
+   * The environment's existing data key (hex), or null when it is gone: an open outbox never makes a new one, because a
+   * vanished key means its sealed state can no longer be trusted (fail closed). Refused while tombstoned.
+   */
+  readonly existingDek: (environmentId: string) => Promise<string | null>;
   /** Saves the native outbox's sealed state (base64). Refused while tombstoned. */
   readonly save: (environmentId: string, sealed: string) => Promise<void>;
   /**
@@ -242,6 +253,11 @@ export function makeEncryptedOfflineStore(deps: {
       await keys.setItem(dekKeyName(environmentId), dek);
       return dek;
     },
+    existingDek: async (environmentId) => {
+      await refuseIfActive(environmentId);
+      const existing = await keys.getItem(dekKeyName(environmentId));
+      return existing !== null && DEK_PATTERN.test(existing) ? existing : null;
+    },
     save: async (environmentId, sealed) => {
       const record = await refuseIfActive(environmentId);
       if (sealed.length === 0 || sealed.length > MAX_SEALED_STATE_CHARS) {
@@ -286,6 +302,7 @@ export function makeEncryptedOfflineStore(deps: {
   return {
     load: (id) => exclusive(id, () => methods.load(id)),
     ensureDek: (id) => exclusive(id, () => methods.ensureDek(id)),
+    existingDek: (id) => exclusive(id, () => methods.existingDek(id)),
     save: (id, sealed) => exclusive(id, () => methods.save(id, sealed)),
     wipe: (id, reason, atMs, options) =>
       exclusive(id, () => methods.wipe(id, reason, atMs, options)),

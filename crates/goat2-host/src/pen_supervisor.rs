@@ -46,14 +46,9 @@ fn probe_scan(interval: Duration, wake: &Arc<Notify>) -> AdaptiveScanLoop {
 /// Boxed future alias used by [`HealthProbe`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Status returned by probing an external local Pen daemon over its control socket.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExternalPenStatus {
-    pub version: Option<String>,
-    pub pid: Option<u32>,
-    /// The status op's feature list (None from a node older than the list).
-    pub features: Option<Vec<String>>,
-}
+pub use goat2_host_mesh::pen_node::{NodeAnswer, SwitchStep};
+/// Status returned by probing an external local Pen daemon over its control socket (version, pid, features).
+pub use goat2_mesh::pen::NodeStatus as ExternalPenStatus;
 
 /// Probes whether the local Pen daemon is responsive (for example via its control socket).
 pub trait HealthProbe: Send + Sync {
@@ -69,6 +64,18 @@ pub trait HealthProbe: Send + Sync {
     fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
         let _ = pid;
         Box::pin(async { Ok(()) })
+    }
+    /// What answers, for GOAT_PEN_IMPL's rules (default: [Self::status] as a Go node, its failure as absent).
+    fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
+        Box::pin(async move {
+            self.status()
+                .await
+                .map_or_else(NodeAnswer::Absent, NodeAnswer::Go)
+        })
+    }
+    /// Sends the Rust-only impl.yield (the default host's rollback branch); it stops a Rust node with no down marker.
+    fn yield_rust(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Err("this probe cannot send impl.yield".into()) })
     }
 }
 
@@ -93,6 +100,9 @@ impl std::fmt::Debug for NodeReport {
         f.write_str("NodeReport(..)")
     }
 }
+
+/// Where the supervisor reports GOAT_PEN_IMPL problems (the host's diagnostics; None: none).
+pub type ImplReport = goat2_host_mesh::pen_node::Report<Option<String>>;
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
@@ -133,6 +143,9 @@ pub struct SupervisorConfig {
     pub bundled_version: Option<String>,
     /// Receives the external node's state against the bundled goat2-pen at every attach.
     pub node_report: Option<NodeReport>,
+    /// This process's GOAT_PEN_IMPL by default: with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
+    pub pen_impl: goat2_mesh::pen::PenImpl,
+    pub impl_report: Option<ImplReport>,
 }
 
 impl SupervisorConfig {
@@ -156,6 +169,8 @@ impl SupervisorConfig {
             external_service_managed: false,
             bundled_version: None,
             node_report: None,
+            pen_impl: goat2_mesh::pen::impl_selection().requested,
+            impl_report: None,
         }
     }
 
@@ -370,7 +385,7 @@ async fn run_supervisor_loop(
             uptime_ms: None,
         };
 
-    loop {
+    'run: loop {
         if *shutdown_rx.borrow() {
             publish(stopped_snap(restart_count, consecutive_failures, last_exit));
             return;
@@ -379,21 +394,41 @@ async fn run_supervisor_loop(
         // Before spawning a child process, check whether an external Pen daemon is already alive on the control
         // socket. Attach to one in step with the bundled goat2-pen (Pen continuity); bring one behind it onto it.
         if let Some(ref health_probe) = probe {
-            let external_status = tokio::select! {
+            let answer = tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                         return;
                     }
-                    None
+                    NodeAnswer::Absent(String::new())
                 }
                 res = tokio::time::timeout(
                     config.health_probe_timeout.max(Duration::from_millis(5)),
-                    health_probe.status(),
-                ) => res.ok().and_then(Result::ok),
+                    health_probe.identify(),
+                ) => res.unwrap_or_else(|_| NodeAnswer::Unverified("timed out".into())),
+            };
+            let external_status = match switch_step(
+                &config,
+                health_probe.as_ref(),
+                answer,
+                bundled_version.as_deref(),
+            )
+            .await
+            {
+                SwitchStep::Attach(status) => Some(status),
+                SwitchStep::Spawn => None,
+                SwitchStep::Standby => {
+                    publish(stopped_snap(restart_count, 0, last_exit.clone()));
+                    if wait_backoff_or_shutdown(probe_interval, &mut shutdown_rx).await {
+                        publish(stopped_snap(restart_count, 0, last_exit));
+                        return;
+                    }
+                    continue;
+                }
             };
             let mut external_alive = external_status.is_some();
             if let Some(ref ext) = external_status
+                && config.pen_impl == goat2_mesh::pen::PenImpl::Go
                 && catch_up_node(
                     &config,
                     health_probe.as_ref(),
@@ -432,7 +467,8 @@ async fn run_supervisor_loop(
                             }
                         }
                         () = ext_scan.next_pass() => {
-                            let ok = run_probe(health_probe.as_ref(), config.health_probe_timeout).await.is_ok();
+                            let answer = tokio::time::timeout(config.health_probe_timeout.max(Duration::from_millis(5)), health_probe.identify()).await.ok();
+                            let Some(ok) = goat2_host_mesh::pen_node::attached_check(config.pen_impl, &config.pen_home, answer) else { continue 'run }; // the other implementation took the socket
                             ext_scan.record(!ok);
                             if ok {
                                 ext_probe_failures = 0;
@@ -449,7 +485,9 @@ async fn run_supervisor_loop(
                             } else {
                                 ext_probe_failures = ext_probe_failures.saturating_add(1);
                                 if ext_probe_failures >= unhealthy_threshold {
-                                    // External daemon disappeared; fall through to spawn managed child.
+                                    // External daemon disappeared: by default fall through to spawn managed child; with
+                                    // Rust, the switch's rules decide again (rows 5 and 6 come before a spawn).
+                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust { continue 'run; }
                                     break;
                                 }
                             }

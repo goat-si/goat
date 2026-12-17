@@ -4,6 +4,7 @@
 mod control;
 mod dial;
 mod home;
+mod impl_select;
 mod invite;
 mod key;
 mod listener;
@@ -12,16 +13,21 @@ mod service;
 mod snapshot;
 
 pub use control::{
-    ControlError, ControlStream, DirectSetAnswer, InviteWas, OpError, Registration,
-    RegistrationEvent, ReportError, ServiceClientEntry, TrafficReport, connect, register,
-    register_on, relay_bytes_24h, report_traffic, set_code_join_relay, set_direct,
-    taken_list_answer,
+    ControlError, ControlStream, DirectSetAnswer, IMPL_CHECK_DEADLINE, InviteWas, NodeStatus,
+    OpError, Registration, RegistrationEvent, ReportError, ServiceClientEntry, TrafficReport,
+    check_impl, connect, connect_with, register, register_on, register_on_as, relay_bytes_24h,
+    report_traffic, set_code_join_relay, set_direct, taken_list_answer,
 };
 pub use dial::{
     DirectClass, OpenError, PATH_LINE_CAP, PathWatch, PenPath, READY_DEADLINE, ServiceStream,
     ServiceTarget, open_service, parse_path_line,
 };
 pub use home::{NodeError, PenChannel, PenNode, parse_founder_node_id_from_mesh_json};
+pub use impl_select::{
+    IMPL_CHECK_LINE, IMPL_MISMATCH_GO, IMPL_UNVERIFIED_CODE, IMPL_YIELD_LINE, ImplSelection,
+    PEN_IMPL_ENV, PenImpl, impl_selection, marked_rust, refused_unverified, report_rust_daemon,
+    rust_binary_missing, rust_daemon_reported,
+};
 pub use invite::{
     InviteSecret, PAIR_QR_MAX_DIRECT, PAIR_QR_VERSION, PAIR_QR_VERSION_DIRECT, PairQrError,
     invite_id, invite_psk, pair_code, pair_code_from_sas, pair_link, pair_qr, pair_qr_direct,

@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
+use std::time::Duration;
 
 use goat2_contracts::{MemoryMatchKind, MemorySearchHit, MemorySearchResult, ThreadId};
 use goat2_memory::paths::sanitize_slug;
@@ -14,8 +15,8 @@ use super::enrich::enrich_shared_hit;
 use super::render::chunk_section_hash;
 use super::terms::{extract_substantive_terms, pick_top_signal_terms};
 use super::{
-    PRIMARY_SEARCH_TIME_BUDGET_MS, RecallScopeTag, RecallSearchHit, RecalledChunk,
-    TurnRecallBackend, cosine_to_bps,
+    MEMORY_RECALL_DEADLINE_MS, RecallScopeTag, RecallSearchHit, RecalledChunk, TurnRecallBackend,
+    cosine_to_bps, primary_search_time_budget,
 };
 use crate::memory::bot_notes::{BotNotesError, bot_scope_key};
 use crate::memory::service::MemoryService;
@@ -44,7 +45,8 @@ impl TurnRecallBackend for MemoryService {
         thread_id: &'a ThreadId,
         limit: usize,
     ) -> Pin<Box<dyn Future<Output = Result<MemorySearchResult, MemoryError>> + Send + 'a>> {
-        let fut = self.search_shared_v2(query, project_key, thread_id, limit);
+        let budget = primary_search_time_budget(Duration::from_millis(MEMORY_RECALL_DEADLINE_MS));
+        let fut = self.search_shared_v2(query, project_key, thread_id, limit, budget);
         let query_owned = query.to_owned();
         Box::pin(async move {
             let hits = fut.await?.into_iter().map(|rh| rh.hit).collect();
@@ -64,6 +66,7 @@ impl TurnRecallBackend for MemoryService {
         project_key: Option<&'a str>,
         thread_id: &'a ThreadId,
         limit: usize,
+        search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecallSearchHit>, MemoryError>> + Send + 'a>> {
         let base = HybridSearchV2Request {
             project_key: project_key.map(ToOwned::to_owned),
@@ -74,7 +77,9 @@ impl TurnRecallBackend for MemoryService {
             ..HybridSearchV2Request::default()
         };
         let query_owned = query.to_owned();
-        Box::pin(async move { hybrid_multi_term_v2(self, base, &query_owned, limit).await })
+        Box::pin(async move {
+            hybrid_multi_term_v2(self, base, &query_owned, limit, search_budget).await
+        })
     }
 
     fn search_bot<'a>(
@@ -83,6 +88,7 @@ impl TurnRecallBackend for MemoryService {
         query: &'a str,
         limit: usize,
         include_legacy_notes: bool,
+        search_budget: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<RecalledChunk>, BotNotesError>> + Send + 'a>> {
         let bot_id_owned = bot_id.to_owned();
         let query_owned = query.to_owned();
@@ -102,12 +108,13 @@ impl TurnRecallBackend for MemoryService {
                 ..HybridSearchV2Request::default()
             };
             let bot_prefix = format!("bots/{}/", sanitize_slug(&bot_id_owned));
-            let hits: Vec<RecallSearchHit> = hybrid_multi_term_v2(self, base, &query_owned, limit)
-                .await
-                .map_err(|e| BotNotesError::Io(std::io::Error::other(e.to_string())))?
-                .into_iter()
-                .filter(|rh| rh.hit.path.starts_with(&bot_prefix))
-                .collect();
+            let hits: Vec<RecallSearchHit> =
+                hybrid_multi_term_v2(self, base, &query_owned, limit, search_budget)
+                    .await
+                    .map_err(|e| BotNotesError::Io(std::io::Error::other(e.to_string())))?
+                    .into_iter()
+                    .filter(|rh| rh.hit.path.starts_with(&bot_prefix))
+                    .collect();
             let scope_label = bot_scope_key(&bot_id_owned);
             if !hits.is_empty() {
                 let enriched = tokio::task::spawn_blocking(move || {
@@ -211,16 +218,34 @@ impl TurnRecallBackend for MemoryService {
     }
 }
 
+/// Each probe's wall-clock budget in ms: the joined query (first) gets two thirds of
+/// `search_budget`, the single-term probes share the last third (at least 5 ms each). With the
+/// 120 ms production deadline that is 40 ms and, for three more probes, 6 ms each.
+pub(super) fn probe_time_budgets_ms(search_budget: Duration, probe_count: usize) -> Vec<u64> {
+    let total = u64::try_from(search_budget.as_millis()).unwrap_or(u64::MAX);
+    let singles = u64::try_from(probe_count.saturating_sub(1)).unwrap_or(u64::MAX);
+    (0..probe_count)
+        .map(|idx| {
+            if idx == 0 || singles == 0 {
+                total.saturating_mul(2) / 3
+            } else {
+                (total / 3 / singles).max(5)
+            }
+        })
+        .collect()
+}
+
 /// Per-turn query plan over [`MemoryService::search_hybrid_batch`]: hybrid lanes AND all
 /// substantive tokens, so a conversational turn ("check alpha_codename deploy steps") is searched
 /// as the joined substantive query plus its two highest-signal single terms in one batched store
-/// call inside the `PRIMARY_SEARCH_TIME_BUDGET_MS` budget, keeping the best-scoring hit per file
+/// call inside `search_budget` (half the per-turn deadline), keeping the best-scoring hit per file
 /// while preserving Bekko semantic cosine similarity across probes.
 async fn hybrid_multi_term_v2(
     service: &MemoryService,
     base: HybridSearchV2Request,
     query: &str,
     limit: usize,
+    search_budget: Duration,
 ) -> Result<Vec<RecallSearchHit>, MemoryError> {
     let substantive = extract_substantive_terms(query);
     if substantive.is_empty() {
@@ -243,17 +268,13 @@ async fn hybrid_multi_term_v2(
 
     // The joined query gets most of the budget; single-term probes share the rest. All probes run
     // in one store call over one document load.
-    let probe_count = probes.len() as u64;
+    let budgets = probe_time_budgets_ms(search_budget, probes.len());
     let reqs: Vec<HybridSearchV2Request> = probes
         .into_iter()
-        .enumerate()
-        .map(|(idx, probe)| HybridSearchV2Request {
+        .zip(budgets)
+        .map(|(probe, budget_ms)| HybridSearchV2Request {
             query: probe,
-            time_budget_ms: Some(if idx == 0 || probe_count == 1 {
-                PRIMARY_SEARCH_TIME_BUDGET_MS * 2 / 3
-            } else {
-                (PRIMARY_SEARCH_TIME_BUDGET_MS / 3 / (probe_count - 1)).max(5)
-            }),
+            time_budget_ms: Some(budget_ms),
             ..base.clone()
         })
         .collect();

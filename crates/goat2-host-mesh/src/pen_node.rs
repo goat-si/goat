@@ -342,6 +342,9 @@ pub async fn refresh_service(
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
+    if let Some(why) = refresh_refused(goat2_mesh::pen::impl_selection()) {
+        return Err(why.into());
+    }
     let temporary = Temporary::of_this_process();
     refresh_service_with(file, bundled, home, &temporary, commands, ready).await
 }
@@ -544,6 +547,41 @@ fn uid() -> u32 {
 fn uid() -> u32 {
     0
 }
+
+#[cfg(test)]
+#[path = "pen_node_impl_tests.rs"]
+mod impl_tests;
+/// The first line of `<binary> version` when it is a comparable version (None: no answer within 2 s, a failure, or
+/// an unversioned build such as `pen dev`). Run once per supervisor (moved out of goat2-host's supervisor).
+pub async fn bundled_version(binary: &Path) -> Option<String> {
+    use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.no_console_window();
+    cmd.arg("version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let child = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn()).ok()?;
+    let out = tokio::time::timeout(Duration::from_secs(2), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    compare_versions(&ver, &ver).map(|_| ver)
+}
+
+#[path = "pen_node_switch.rs"]
+mod switch;
+pub use switch::*;
 
 #[cfg(test)]
 #[path = "pen_node_tests.rs"]

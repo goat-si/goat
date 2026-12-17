@@ -162,6 +162,11 @@ fn spawn_managed_until(
     tokio::spawn(async move {
         let lan = mesh.lan.clone();
         let diagnostics = mesh.diagnostics.clone();
+        let pen_impl =
+            goat2_host_mesh::pen_node::impl_start(pen_channel(&data_dir), diagnostics.as_ref());
+        if pen_impl.pen_off {
+            return stop_requested(&mut stopping).await; // GOAT_PEN_IMPL=rust without goat2-pen-rust: no Pen at all
+        }
         let wake = Arc::new(tokio::sync::Notify::new());
         // A Pen session that registers or ends makes the supervisor probe at once (Perf-R7 idle cadence).
         let pen_seen = Arc::new(tokio::sync::Notify::new());
@@ -203,6 +208,7 @@ fn spawn_managed_until(
                 config.node_report = diagnostics.clone().map(|d| {
                     crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
                 });
+                config.impl_report = pen_impl.report.clone();
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,

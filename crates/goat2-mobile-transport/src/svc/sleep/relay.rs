@@ -58,6 +58,8 @@ pub struct RelayBatch {
     /// Items skipped because a live or in-flight lease already holds them.
     pub leased: usize,
     pub last_error: Option<String>,
+    /// This delivery's id: [SleepIngressQueue::release_delivery] releases exactly the leases it made.
+    pub delivery: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,7 @@ pub(super) struct Lease {
     relay_id: String,
     until_ms: i64,
     acking: Option<u64>,
+    delivery: u64,
 }
 
 fn canonical(op: &str, fields: &[&str]) -> Vec<u8> {
@@ -210,6 +213,17 @@ impl SleepIngressQueue {
         .min(HARD_QUEUE_MAX_DEPTH)
     }
 
+    /// Whether a relay pull may run: the queue is live and at least one sender is pinned (Go refuses a pull before any
+    /// request otherwise). Read-only.
+    pub fn check_relay_ready(&self) -> Result<()> {
+        let inner = self.lock();
+        inner.active()?;
+        if inner.pins.is_empty() {
+            return Err(SleepError::AuthNotConfigured);
+        }
+        Ok(())
+    }
+
     /// Verifies, opens and leases a relay batch for `binding`. Refuses to run unless a sender is
     /// pinned. Per item: a bad id, a duplicate id, an oversized or undecodable envelope, a consumed
     /// digest (replay), a lease of another binding and an envelope that fails to open are rejected;
@@ -242,7 +256,12 @@ impl SleepIngressQueue {
         } else {
             inner.lease_ms
         };
-        let mut out = RelayBatch::default();
+        let delivery = inner.next_delivery;
+        inner.next_delivery = inner.next_delivery.wrapping_add(1);
+        let mut out = RelayBatch {
+            delivery,
+            ..RelayBatch::default()
+        };
         let mut seen_ids = HashSet::with_capacity(envelopes.len());
         let reject = |out: &mut RelayBatch, id: Option<&str>, err: String| {
             out.rejected += 1;
@@ -329,6 +348,7 @@ impl SleepIngressQueue {
                             relay_id: wire.id.clone(),
                             until_ms: now_ms.saturating_add(lease_ms),
                             acking: None,
+                            delivery,
                         },
                     );
                     out.items.push(RelayItem {
@@ -418,6 +438,22 @@ impl SleepIngressQueue {
             }
             _ => Err(SleepError::LeaseUnavailable),
         }
+    }
+
+    /// Makes every unacknowledged lease of one delivery redeliverable at once (undoes a pull whose result was retired).
+    /// A digest leased again by a later delivery, or under acknowledgement, is left alone. Returns how many leases it
+    /// released.
+    pub fn release_delivery(&self, delivery: u64) -> Result<usize> {
+        let mut inner = self.lock();
+        inner.active()?;
+        let mut released = 0;
+        for lease in inner.leases.values_mut() {
+            if lease.delivery == delivery && lease.acking.is_none() && lease.until_ms != i64::MIN {
+                lease.until_ms = i64::MIN;
+                released += 1;
+            }
+        }
+        Ok(released)
     }
 }
 

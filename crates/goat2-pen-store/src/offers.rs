@@ -1,4 +1,314 @@
-//! The `offers.json` codec (live invites and terminal bound-invite states).
+//! `offers.json`: live invites and the terminal states bound invites reached, plus cancel fences by mint id.
 //!
-//! Owner: lane P1-B (store + mesh). Ports: `pen/internal/mesh/invites.go`, `invitestatus.go`.
-//! Scaffolded by P1-0; the scope and gate are in `docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md`.
+//! A bound invite keeps its secret and expiry under `boundSecret`/`boundExpiresAt`, which a node older than bound
+//! invites does not read; an entry still in the earlier form (secret under `secret`) is moved to the current form as
+//! soon as the book is read, so a downgraded node never finds a secret it would use for any machine. Go writes the
+//! book from a map, so its order is random; this port keeps the order it read, one of the orders Go may write.
+//!
+//! Owner: lane P1-B (store + mesh). Ports: `pen/internal/mesh/invites.go` (`Invite`, `inviteFile`, `LoadInvites`,
+//! `commitLocked`), `invitestatus.go` (the states).
+
+use goat2_pen_proto::mesh::bound::Subject;
+use goat2_pen_proto::strictjson::{self, Fields, Value};
+
+use crate::dirs::Home;
+use crate::error::{Result, StoreError};
+
+/// The file name.
+pub const OFFERS_FILE: &str = "offers.json";
+
+pub const INVITE_LIVE: &str = "live";
+pub const INVITE_BURNED: &str = "burned";
+pub const INVITE_CANCELLED: &str = "cancelled";
+pub const INVITE_EXPIRED: &str = "expired";
+pub const INVITE_ABSENT: &str = "absent";
+
+/// `Invite`: an entry of offers.json. `secret` is `None` for Go's nil.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Invite {
+    pub id: String,
+    pub secret: Option<Vec<u8>>,
+    pub expires_at: i64,
+    pub subject: Option<Subject>,
+    pub mint_id: String,
+    pub state: String,
+    pub nonce: String,
+    pub at: i64,
+}
+
+/// `inviteFile`: the entry as stored.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct InviteFile {
+    pub id: String,
+    pub secret: Option<Vec<u8>>,
+    pub expires_at: i64,
+    pub subject: Option<Subject>,
+    pub mint_id: String,
+    pub bound_secret: Option<Vec<u8>>,
+    pub bound_expires_at: i64,
+    pub state: String,
+    pub nonce: String,
+    pub at: i64,
+}
+
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("id", &self.id)
+            .field("mint_id", &self.mint_id)
+            .field("state", &self.state)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for InviteFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteFile")
+            .field("id", &self.id)
+            .field("mint_id", &self.mint_id)
+            .finish_non_exhaustive()
+    }
+}
+
+const NAMES: &[&str] = &[
+    "id",
+    "secret",
+    "expiresAt",
+    "subject",
+    "mintId",
+    "boundSecret",
+    "boundExpiresAt",
+    "state",
+    "nonce",
+    "at",
+];
+
+fn bytes_nonempty(b: &Option<Vec<u8>>) -> Option<&[u8]> {
+    b.as_deref().filter(|b| !b.is_empty())
+}
+
+impl InviteFile {
+    /// Go's `json.Unmarshal` into `inviteFile` (the subject strictly, as `Subject.UnmarshalJSON` does).
+    pub fn from_value(v: &Value) -> Result<Self> {
+        let e = |x| StoreError::json(OFFERS_FILE, x);
+        let f = Fields::of(v, NAMES).map_err(e)?;
+        let mut subject = None;
+        for s in f.each("subject") {
+            subject = match s {
+                Value::Null => None,
+                s => Some(Subject::from_value(s).map_err(|x| StoreError::json(OFFERS_FILE, x))?),
+            };
+        }
+        Ok(InviteFile {
+            id: f.string("id").map_err(e)?,
+            secret: f.bytes("secret").map_err(e)?,
+            expires_at: f.i64("expiresAt").map_err(e)?,
+            subject,
+            mint_id: f.string("mintId").map_err(e)?,
+            bound_secret: f.bytes("boundSecret").map_err(e)?,
+            bound_expires_at: f.i64("boundExpiresAt").map_err(e)?,
+            state: f.string("state").map_err(e)?,
+            nonce: f.string("nonce").map_err(e)?,
+            at: f.i64("at").map_err(e)?,
+        })
+    }
+
+    /// The entry's JSON; every member is `omitempty`.
+    pub fn to_value(&self) -> Value {
+        let mut m = Vec::new();
+        let s = |m: &mut Vec<(String, Value)>, k: &str, v: &str| {
+            if !v.is_empty() {
+                m.push((k.into(), Value::str(v)));
+            }
+        };
+        let n = |m: &mut Vec<(String, Value)>, k: &str, v: i64| {
+            if v != 0 {
+                m.push((k.into(), Value::int(v)));
+            }
+        };
+        s(&mut m, "id", &self.id);
+        if let Some(b) = bytes_nonempty(&self.secret) {
+            m.push(("secret".into(), Value::bytes(Some(b))));
+        }
+        n(&mut m, "expiresAt", self.expires_at);
+        if let Some(sub) = &self.subject {
+            m.push(("subject".into(), sub.to_value()));
+        }
+        s(&mut m, "mintId", &self.mint_id);
+        if let Some(b) = bytes_nonempty(&self.bound_secret) {
+            m.push(("boundSecret".into(), Value::bytes(Some(b))));
+        }
+        n(&mut m, "boundExpiresAt", self.bound_expires_at);
+        s(&mut m, "state", &self.state);
+        s(&mut m, "nonce", &self.nonce);
+        n(&mut m, "at", self.at);
+        Value::Object(m)
+    }
+
+    /// `earlierForm`: a bound entry written before its secret moved to boundSecret.
+    pub fn earlier_form(&self) -> bool {
+        self.subject.is_some()
+            && self.bound_secret.is_none()
+            && self.bound_expires_at == 0
+            && (self.secret.is_some() || self.expires_at != 0)
+    }
+
+    /// `inviteFile.invite`.
+    pub fn invite(&self) -> Invite {
+        let mut x = Invite {
+            id: self.id.clone(),
+            secret: self.secret.clone(),
+            expires_at: self.expires_at,
+            subject: self.subject.clone(),
+            mint_id: self.mint_id.clone(),
+            state: self.state.clone(),
+            nonce: self.nonce.clone(),
+            at: self.at,
+        };
+        if self.subject.is_some() && !self.earlier_form() {
+            x.secret.clone_from(&self.bound_secret);
+            x.expires_at = self.bound_expires_at;
+        }
+        x
+    }
+}
+
+impl Invite {
+    /// `Invite.MarshalJSON`: a bound invite's secret and expiry go under boundSecret and boundExpiresAt.
+    pub fn file(&self) -> InviteFile {
+        let mut f = InviteFile {
+            id: self.id.clone(),
+            secret: self.secret.clone(),
+            expires_at: self.expires_at,
+            subject: self.subject.clone(),
+            mint_id: self.mint_id.clone(),
+            state: self.state.clone(),
+            nonce: self.nonce.clone(),
+            at: self.at,
+            ..InviteFile::default()
+        };
+        if self.subject.is_some() {
+            f.bound_secret = f.secret.take();
+            f.bound_expires_at = std::mem::take(&mut f.expires_at);
+        }
+        f
+    }
+
+    fn expired(&self, now_ms: i64) -> bool {
+        self.state.is_empty() && self.expires_at <= now_ms
+    }
+}
+
+/// The invite book as `LoadInvites` leaves it: entries by id, fences by mint id, each in the order read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub by_id: Vec<Invite>,
+    pub fences: Vec<Invite>,
+    /// The file still holds a bound entry in the earlier form; every save retries until one succeeds.
+    pub rewrite: bool,
+}
+
+impl Offers {
+    /// `LoadInvites`'s decode of the file's value.
+    pub fn from_value(v: &Value) -> Result<Self> {
+        let mut o = Offers::default();
+        let items = match v {
+            Value::Null => return Ok(o),
+            Value::Array(items) => items,
+            _ => {
+                return Err(StoreError::json(
+                    OFFERS_FILE,
+                    "cannot unmarshal into []inviteFile",
+                ));
+            }
+        };
+        for it in items {
+            let f = match it {
+                Value::Null => InviteFile::default(),
+                it => InviteFile::from_value(it)?,
+            };
+            o.rewrite = o.rewrite || f.earlier_form();
+            let x = f.invite();
+            if !x.id.is_empty() {
+                match o.by_id.iter_mut().find(|e| e.id == x.id) {
+                    Some(slot) => *slot = x,
+                    None => o.by_id.push(x),
+                }
+            } else if !x.mint_id.is_empty() && x.state == INVITE_CANCELLED {
+                match o.fences.iter_mut().find(|e| e.mint_id == x.mint_id) {
+                    Some(slot) => *slot = x,
+                    None => o.fences.push(x),
+                }
+            }
+        }
+        Ok(o)
+    }
+
+    /// `commitLocked`'s settling at `now_ms`: an expired ordinary invite is dropped, an expired bound one becomes an
+    /// expired entry; then the list Go writes (entries, then fences).
+    pub fn settle(&mut self, now_ms: i64) {
+        self.by_id
+            .retain(|x| !(x.expired(now_ms) && x.subject.is_none()));
+        for x in &mut self.by_id {
+            if x.expired(now_ms) {
+                *x = Invite {
+                    id: x.id.clone(),
+                    subject: x.subject.clone(),
+                    mint_id: x.mint_id.clone(),
+                    state: INVITE_EXPIRED.into(),
+                    at: x.expires_at,
+                    ..Invite::default()
+                };
+            }
+        }
+    }
+
+    /// The file's JSON: `[]Invite` through `Invite.MarshalJSON` (never null).
+    pub fn to_value(&self) -> Value {
+        Value::Array(
+            self.by_id
+                .iter()
+                .chain(&self.fences)
+                .map(|x| x.file().to_value())
+                .collect(),
+        )
+    }
+}
+
+impl Home {
+    /// `LoadInvites`: reads the book and moves an earlier-form bound entry to the current form at once (a failed write
+    /// keeps `rewrite` set for the next save). Run the D7a home check before this: it may write.
+    pub fn load_offers(&self) -> Result<Offers> {
+        let mut o = match self.read_json(OFFERS_FILE)? {
+            None => return Ok(Offers::default()),
+            Some(v) => Offers::from_value(&v)?,
+        };
+        if o.rewrite {
+            let mut moved = o.clone();
+            if self.save_offers(&mut moved, 0).is_ok() {
+                o = moved;
+            }
+        }
+        Ok(o)
+    }
+
+    /// `commitLocked` for the book as it is: settles at `now_ms` and writes offers.json under the state lock.
+    pub fn save_offers(&self, o: &mut Offers, now_ms: i64) -> Result<()> {
+        let mut next = o.clone();
+        next.settle(now_ms);
+        {
+            let _g = self.lock()?;
+            self.write_json(OFFERS_FILE, &next.to_value(), 0o600)?;
+        }
+        next.rewrite = false;
+        *o = next;
+        Ok(())
+    }
+}
+
+/// Bytes of the offers file as Go would read them, for tests and probes that compare entries as a set.
+pub fn decode_offers(b: &[u8]) -> Result<Offers> {
+    let v = strictjson::parse(b).map_err(|e| StoreError::json(OFFERS_FILE, e))?;
+    Offers::from_value(&v)
+}
