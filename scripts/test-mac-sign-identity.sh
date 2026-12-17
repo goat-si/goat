@@ -195,5 +195,14 @@ check "stable with an explicit identity of another team is refused" 1 \
 helper "$RELEASE" -- --channel nightly --ad-hoc
 check "nightly --ad-hoc is refused" 1 "--ad-hoc is dev-only"
 
+# The app ships only darwin-arm64. Exercise the architecture selected by the packager
+# with the pinned driver and the release identity, independent of the standalone default.
+app_arch="$(sed -n 's/^HELPER_SIGN_ARGS=(.*--arch \([a-z0-9_]*\)).*$/\1/p' "$ROOT/scripts/build-dev-app.sh")"
+expect "bundled helper matches darwin-arm64" "$app_arch" arm64
+if [[ -n "$app_arch" ]]; then
+  helper "$RELEASE" -- --channel nightly --arch "$app_arch"
+  check "nightly arm64 keeps the pinned driver and signer" 0 "arch=arm64" "driver_source=pinned" "identity_sha1=$H5"
+fi
+
 if [ "$FAILS" -gt 0 ]; then echo "test-mac-sign-identity: $FAILS failure(s)"; exit 1; fi
 echo "test-mac-sign-identity: all passed"

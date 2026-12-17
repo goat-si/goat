@@ -958,7 +958,9 @@ CUA_DRIVER_BIN="$("$REPO/scripts/fetch-cua-driver.sh")" \
 # unchanged helper keeps its signature across GOAT 2 (Dev) rebuilds. It runs in place from
 # Contents/Helpers and is never re-signed by the app signing below.
 echo "==> computer use helper"
-HELPER_SIGN_ARGS=(--channel "$CHANNEL")
+# Match the darwin-arm64 app. The helper builder thins the pinned driver and
+# cursor theme and compiles the launcher for this slice before signing.
+HELPER_SIGN_ARGS=(--channel "$CHANNEL" --arch arm64)
 if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
   HELPER_SIGN_ARGS+=(--ad-hoc)
 elif [[ -n "$SIGN_IDENTITY_ARG" && "$SIGN_IDENTITY_ARG" != "auto" ]]; then
