@@ -13,8 +13,8 @@ mod service;
 mod snapshot;
 
 pub use control::{
-    ControlError, ControlStream, DirectSetAnswer, IMPL_CHECK_DEADLINE, InviteWas, OpError,
-    Registration, RegistrationEvent, ReportError, NodeStatus, ServiceClientEntry, TrafficReport,
+    ControlError, ControlStream, DirectSetAnswer, IMPL_CHECK_DEADLINE, InviteWas, NodeStatus,
+    OpError, Registration, RegistrationEvent, ReportError, ServiceClientEntry, TrafficReport,
     check_impl, connect, connect_with, register, register_on, register_on_as, relay_bytes_24h,
     report_traffic, set_code_join_relay, set_direct, taken_list_answer,
 };
