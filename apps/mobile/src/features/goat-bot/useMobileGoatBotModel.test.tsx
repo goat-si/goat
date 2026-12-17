@@ -8,6 +8,7 @@ import {
   type ServerProvider,
   type ServerSettings,
 } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -324,9 +325,12 @@ it("saves explicit effort on the inherited model only after selection", async ()
   expect(harness.updateBot).toHaveBeenCalledWith({ environmentId: envId, input: { botId: "main", defaultModelSelection: selection } });
 });
 
+// An instance only the Hub has: this host's settings do not list it, the Hub's entry says it is enabled.
+const hubInstance = ProviderInstanceId.make("codex_hub");
 const hubProviders: ServerProvider[] = [
   {
     ...allProviders[0]!,
+    instanceId: hubInstance,
     models: [
       { slug: "hub-only", name: "Hub Only Model", isCustom: false, isDefault: true, capabilities: null },
       { slug: "hub-fast", name: "Hub Fast Model", isCustom: false, isDefault: false, capabilities: null },
@@ -339,7 +343,7 @@ it("through a secondary, lists the Hub's own models and sends the change with th
   harness.mayUpdateBot = false;
   harness.supportsBotModelEdit = false;
   harness.selection = null;
-  harness.mainDefaultModelSelection = { instanceId: codex, model: "hub-only" };
+  harness.mainDefaultModelSelection = { instanceId: hubInstance, model: "hub-only" };
   harness.updateBot.mockClear();
   harness.updateSettings.mockClear();
   harness.hubOwner = { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" };
@@ -350,21 +354,33 @@ it("through a secondary, lists the Hub's own models and sends the change with th
     expect(menu.disabled).toBe(false);
     expect(menu.label).toBe("Hub Only Model");
     const ids = menu.items.map((item) => item.id);
-    expect(ids).toContain("codex:hub-only");
+    expect(ids).toContain("codex_hub:hub-only");
     // The secondary's own providers are not offered: the bot runs on the Hub.
     expect(ids.some((id) => id.startsWith("claudeAgent:"))).toBe(false);
     expect(ids).not.toContain("automatic");
-    expect(ids).toContain("codex:hub-fast");
-    await act(async () => menu.select("codex:hub-fast"));
+    expect(ids).toContain("codex_hub:hub-fast");
+    // The settings sheet lists this host's providers, so through a secondary only the pill's list opens.
+    expect(menu.selectSelection).toBeUndefined();
+    await act(async () => menu.select("codex_hub:hub-fast"));
     expect(harness.updateBot).toHaveBeenLastCalledWith({
       environmentId: envId,
       input: {
         botId: "main",
-        defaultModelSelection: { instanceId: codex, model: "hub-fast" },
+        defaultModelSelection: { instanceId: hubInstance, model: "hub-fast" },
         expectedPoolOwner: { clusterId: "cluster", nodeId: "hub-node", generation: "7", rosterRevision: "4" },
       },
     });
     expect(harness.updateSettings).not.toHaveBeenCalled();
+
+    // A refusal keeps the host's words (an older Hub here).
+    harness.alert.mockClear();
+    const outdated = "Hub runs an older GOAT 2; update it to set up its bots and channels from this machine";
+    harness.updateBot.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail({ reason: "delivery_failed", deliverableProblem: outdated }),
+    } as never);
+    await act(async () => menu.select("codex_hub:hub-fast"));
+    expect(harness.alert).toHaveBeenCalledWith("Couldn't change GOAT Bot's model", outdated);
   } finally {
     harness.hubOwner = null;
     harness.hubProviders = null;

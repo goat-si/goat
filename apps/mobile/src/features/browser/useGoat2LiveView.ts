@@ -522,18 +522,19 @@ export function useGoat2LiveView(params: {
 
   // Opening an address needs the tab's lease (the screen offers it only while this phone is in
   // control). It runs beside the control queue, like input, so a slow page never holds up Release;
-  // a reply for an earlier target is dropped. A fallback Open answers with a new tab and moves the
-  // lease there, so the lease this hook gives back follows it.
+  // a reply after the target or the control changed (Release, Stop, another take) is dropped. A
+  // fallback Open answers with the new tab, which the screen follows; the host grants no lease there.
   const navigate = async (url: string): Promise<Goat2LiveViewNavigateResult> => {
     if (surface !== "browser" || !enabled || !canControl || controlKey === null) {
       return { ok: false, errorMessage: "This device cannot open an address here." };
     }
     const epoch = targetEpochRef.current;
+    const controlEpoch = controlEpochRef.current;
     const result = await navigateCmd({
       environmentId,
       input: { threadId, ...(tabId !== null ? { tabId } : {}), url },
     });
-    if (targetEpochRef.current !== epoch) return { ok: false };
+    if (targetEpochRef.current !== epoch || controlEpochRef.current !== controlEpoch) return { ok: false };
     if (AsyncResult.isFailure(result)) {
       const message = formatLiveViewActionError(result.cause, "Could not open this address.");
       setErrorState({ key: controlKey, message });
@@ -542,10 +543,6 @@ export function useGoat2LiveView(params: {
     setErrorState({ key: controlKey, message: null });
     const control = AsyncResult.isSuccess(result) ? result.value : null;
     const openedTabId = control?.tabId ?? tabId;
-    const lease = activeLeaseRef.current;
-    if (lease?.epoch === epoch && openedTabId !== lease.tabId) {
-      activeLeaseRef.current = { ...lease, tabId: openedTabId };
-    }
     if (control !== null && openedTabId === tabId) setControlState({ key: controlKey, control });
     return { ok: true, ...(openedTabId !== null && openedTabId !== tabId ? { openedTabId } : {}) };
   };

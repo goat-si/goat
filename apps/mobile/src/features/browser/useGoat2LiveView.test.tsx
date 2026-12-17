@@ -1431,7 +1431,8 @@ describe("useGoat2LiveView navigate (paired-phone address bar)", () => {
     });
     await act(async () => {
       resolveNavigate(AsyncResult.success(control("tab-a")));
-      expect(await pending).toEqual({ ok: true });
+      // Released meanwhile: the late answer is dropped.
+      expect(await pending).toEqual({ ok: false });
     });
     act(() => root.unmount());
   });
@@ -1479,9 +1480,9 @@ describe("useGoat2LiveView navigate (paired-phone address bar)", () => {
     act(() => root.unmount());
   });
 
-  it("follows a fallback Open to its new tab and gives that lease back", async () => {
+  it("reports a fallback Open's new tab without claiming a lease the host did not grant", async () => {
     const { observed, root } = await inControl("tab-gone");
-    mocks.navigateCmd.mockResolvedValue(AsyncResult.success(control("tab-new")));
+    mocks.navigateCmd.mockResolvedValue(AsyncResult.success({ ...control("tab-new"), controller: "agent" }));
     let outcome!: { readonly ok: boolean; readonly openedTabId?: string };
     await act(async () => {
       outcome = await observed.value!.navigate("https://example.com/");
@@ -1492,8 +1493,29 @@ describe("useGoat2LiveView navigate (paired-phone address bar)", () => {
     });
     expect(mocks.releaseCmd).toHaveBeenLastCalledWith({
       environmentId: "env-1",
-      input: { threadId: "thr-nav", surface: "browser", tabId: "tab-new" },
+      input: { threadId: "thr-nav", surface: "browser", tabId: "tab-gone" },
     });
+    act(() => root.unmount());
+  });
+
+  it("drops a same-tab answer that arrives after Release", async () => {
+    const { observed, root } = await inControl("tab-a");
+    let resolveNavigate!: (value: AsyncResult.AsyncResult<unknown, unknown>) => void;
+    mocks.navigateCmd.mockImplementation(() => new Promise((resolve) => (resolveNavigate = resolve)));
+    let pending!: Promise<{ readonly ok: boolean }>;
+    act(() => {
+      pending = observed.value!.navigate("https://example.com/");
+    });
+    mocks.releaseCmd.mockResolvedValue(AsyncResult.success({ ...control("tab-a"), controller: "agent", canOperate: false }));
+    await act(async () => {
+      await observed.value!.releaseControl();
+    });
+    expect(observed.value?.control?.controller).toBe("agent");
+    await act(async () => {
+      resolveNavigate(AsyncResult.success(control("tab-a")));
+      expect(await pending).toEqual({ ok: false });
+    });
+    expect(observed.value?.control?.controller).toBe("agent");
     act(() => root.unmount());
   });
 });

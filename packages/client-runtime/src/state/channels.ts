@@ -4,6 +4,7 @@ import {
   type ChannelBotRef,
   type BotId,
   type ChannelIngestInput,
+  type ChannelListBotsInput,
   type ChannelListBotThreadsInput,
   type ChannelQuestionId,
   type ChannelSubscribeTaskChangesInput,
@@ -193,12 +194,21 @@ export function createChannelEnvironmentAtoms<R, E>(
   });
   // The roster lists deleted members too; settings list only the others.
   const refreshBots = (
-    { environmentId }: { readonly environmentId: EnvironmentId },
+    { environmentId, input }: { readonly environmentId: EnvironmentId; readonly input?: unknown },
     registry: AtomRegistry.AtomRegistry,
   ) =>
     Effect.sync(() => {
       registry.refresh(listBots({ environmentId, input: {} }));
       registry.refresh(listBots({ environmentId, input: { includeDeleted: true } }));
+      // A Hub bot changed through this host: the Pool roster read keyed by the owner the client saw.
+      const owner = (input as { readonly expectedPoolOwner?: ChannelListBotsInput["expectedPoolOwner"] } | undefined)
+        ?.expectedPoolOwner;
+      if (owner) {
+        const { clusterId, generation, rosterRevision, nodeId } = owner;
+        const expectedPoolOwner = { clusterId, generation, rosterRevision, nodeId };
+        registry.refresh(listBots({ environmentId, input: { expectedPoolOwner } }));
+        registry.refresh(listBots({ environmentId, input: { includeDeleted: true, expectedPoolOwner } }));
+      }
     });
   const childWorkQuery = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:channel:list-child-work",

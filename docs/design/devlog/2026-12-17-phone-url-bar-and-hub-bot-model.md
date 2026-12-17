@@ -43,9 +43,10 @@ Baseline `origin/goat2` c4cd423907 (2026-12-17).
   `parseLiveViewAddress` uses `normalizePreviewUrl` (https:// for a bare host, http:// for loopback, only
   http and https) and the host's 8192-character bound. Host refusals show on the live view's error line.
 - `useGoat2LiveView.navigate` runs beside the control queue like input, so a slow page never holds up Release;
-  a reply for an earlier target is dropped, and a fallback Open's new tab is followed by the screen while the
-  tracked lease moves to it (review round 1 P2s). The hook's wire types and commands moved to
-  `liveViewCommands.ts` (re-exported) to stay under the mobile 1000-line ratchet.
+  a reply after the target or the control changed (Release, Stop, another take) is dropped, and a fallback
+  Open's new tab is followed by the screen without claiming a lease the host did not grant (review round 1
+  and 2). The hook's wire types and commands moved to `liveViewCommands.ts` (re-exported) to stay under the
+  mobile 1000-line ratchet.
 - Hub model change: `update_bot` gains optional `expectedPoolOwner` (contract regenerated). Only the phone
   path consumes it; anywhere else it is refused (`phone_roster::stray_expected_owner`, on the UI socket in
   `ws/connection.rs` and on the Hub's peer settings arm in `ws_remote/remote_settings.rs`), never accepted
@@ -82,8 +83,12 @@ Recorded on the lane machine (Linux) on the PR head; commands and results are in
 - Mobile header model picker (`apps/mobile/src/features/goat-bot/useMobileGoatBotModel.ts`, edit approved by the
   coordinator; the goat-bot lane confirmed no edits there): through a secondary it uses `state/hubBotModel.ts`,
   which requires the `hub_bot_model` phone capability and both scopes, lists the Hub's own providers read with
-  `get_machine_new_thread_options` naming the Hub (retried every 15 s after a failure), and saves with
-  `expectedPoolOwner`. client-runtime keeps the paired host's refusal words (an older Hub) as the problem.
+  `get_machine_new_thread_options` naming the Hub (retried every 15 s after a failure) with their own
+  enablement (this host's instance settings describe this host; review round 2 P1), and saves with
+  `expectedPoolOwner`. The pill's own list is the only picker there: the settings sheet
+  (`useGoatBotSettingsSheet.ts`, another lane's) builds its choices from this host's providers, so the menu
+  omits `selectSelection` on that route (review round 2 P1). A refusal alerts with the host's words, and
+  client-runtime `refreshBots` re-reads the owner-keyed Pool roster after the change.
 
 ## Open Gaps
 

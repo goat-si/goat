@@ -16,7 +16,8 @@ import {
   type ServerSettingsPatch,
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
-import { useState, useSyncExternalStore } from "react";
+import * as Cause from "effect/Cause";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Alert } from "react-native";
 
 import { channelEnvironment } from "../../state/channels";
@@ -33,6 +34,14 @@ import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 const NO_PERMISSION = Atom.make(false);
 
 type MainBotModelRef = Pick<BotProfile, "botId" | "defaultModelSelection">;
+
+/** The host's own words for a refused change (an older Hub, the Hub offline), when it gave them. */
+function refusalProblem(result: unknown): string | null {
+  const cause = (result as { readonly cause?: unknown } | null)?.cause;
+  if (!Cause.isCause(cause)) return null;
+  const problem = (Cause.squash(cause) as { readonly deliverableProblem?: unknown } | null)?.deliverableProblem;
+  return typeof problem === "string" && problem.trim().length > 0 ? problem : null;
+}
 
 function isGoatBotModelOnlyPatch(
   patch: ServerSettingsPatch,
@@ -65,19 +74,23 @@ export function useMobileGoatBotModel(
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const problem = useRef<string | null>(null);
   // Through a secondary the bot answers on the Hub: its models are the Hub's, and the change goes there.
   const readings = useSyncExternalStore(subscribePoolOwners, poolOwnerSnapshot, poolOwnerSnapshot);
   const viaHub = environmentId !== null && !localBotCommandsAllowed(environmentId);
   const hub = useHubBotModel(environmentId, viaHub ? readings.get(environmentId)?.value?.owner : null);
   if (environmentId === null || !config || (viaHub && (hub === null || !mainBot))) return null;
+  // On the Hub its own provider entries say what is enabled: this host's instance settings describe this host.
   const effectiveSettings =
-    (supportsBotModelUpdate || hub !== null) && mainBot !== undefined && mainBot !== null
-      ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
-      : config.settings;
+    hub !== null && mainBot
+      ? { ...config.settings, providerInstances: {}, goatBotModelSelection: mainBot.defaultModelSelection }
+      : supportsBotModelUpdate && mainBot !== undefined && mainBot !== null
+        ? { ...config.settings, goatBotModelSelection: mainBot.defaultModelSelection }
+        : config.settings;
   const state = deriveGoatBotModelSettings({
     settings: effectiveSettings,
     providers: hub?.providers ?? config.providers,
-    hostProviderEnablement: hub === null && config.environment?.capabilities?.hostProviderEnablement === true,
+    hostProviderEnablement: hub !== null || config.environment?.capabilities?.hostProviderEnablement === true,
   });
   const modelAllowed = (hub !== null || (supportsBotModelUpdate ? mayUpdateBot : canWrite)) && !saving;
   function save(patch: ServerSettingsPatch): Promise<boolean> {
@@ -91,6 +104,7 @@ export function useMobileGoatBotModel(
       }
       setSaving(true);
       setError(null);
+      problem.current = null;
       return updateBot({
         environmentId,
         input: {
@@ -99,7 +113,10 @@ export function useMobileGoatBotModel(
           ...(hub !== null ? { expectedPoolOwner: hub.route.expectedPoolOwner } : {}),
         },
       })
-        .then((result) => result._tag === "Success")
+        .then((result) => {
+          if (result._tag !== "Success") problem.current = refusalProblem(result);
+          return result._tag === "Success";
+        })
         .catch(() => false)
         .then((saved) => {
           setError(saved ? null : "Could not update GOAT Bot settings.");
@@ -127,6 +144,10 @@ export function useMobileGoatBotModel(
     allowed: canWrite && !saving,
     modelAllowed,
     supportsBotModelUpdate: supportsBotModelUpdate || hub !== null,
+    /** Through a secondary the change goes to the Hub with its own model list (no settings sheet of this host). */
+    viaHub: hub !== null,
+    /** Why the last change was refused, in the host's words, when it said. */
+    lastProblem: () => problem.current,
     save,
   };
 }
@@ -161,6 +182,8 @@ export function useMobileGoatBotModelMenu() {
     goatBotName(main),
     model.settings.providerInstances,
   );
+  const failed = () =>
+    Alert.alert(`Couldn't change ${goatBotName(main)}'s model`, model.lastProblem() ?? "Try again in a moment.");
   return {
     ...rawMenu,
     environmentId,
@@ -171,19 +194,23 @@ export function useMobileGoatBotModelMenu() {
       : rawMenu.items,
     disabled: !model.modelAllowed,
     saving: model.saving,
-    selectSelection: (selection: ModelSelection) => {
-      if (!model.modelAllowed) return;
-      void model.save({ goatBotModelSelection: selection }).then((saved) => {
-        if (!saved)
-          Alert.alert(`Couldn't change ${goatBotName(main)}'s model`, "Try again in a moment.");
-      });
-    },
+    // The settings sheet builds its choices from this host's providers; through a secondary the pill's own list
+    // (the Hub's models) is the only picker.
+    ...(model.viaHub
+      ? {}
+      : {
+          selectSelection: (selection: ModelSelection) => {
+            if (!model.modelAllowed) return;
+            void model.save({ goatBotModelSelection: selection }).then((saved) => {
+              if (!saved) failed();
+            });
+          },
+        }),
     select: (id: string) => {
       const patch = goatBotModelMenuPatch(model.state, id);
       if (patch === null || !model.modelAllowed) return;
       void model.save(patch).then((saved) => {
-        if (!saved)
-          Alert.alert(`Couldn't change ${goatBotName(main)}'s model`, "Try again in a moment.");
+        if (!saved) failed();
       });
     },
   };

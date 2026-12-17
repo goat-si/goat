@@ -48,9 +48,11 @@ export function hubBotModelRoute(input: {
   if (!input.capabilities.includes(GOAT2_PHONE_CAPABILITY_HUB_BOT_MODEL)) return null;
   if (!input.canWriteSettings || !input.canOperate) return null;
   const { clusterId, nodeId, generation, rosterRevision } = owner;
+  // In the order the Pool roster read keys its owner (features/goat-bot expectedOwner), so a refresh after the
+  // change reaches the same query.
   return {
     hub: { nodeId, name: nodeId },
-    expectedPoolOwner: { clusterId, nodeId, generation, rosterRevision },
+    expectedPoolOwner: { clusterId, generation, rosterRevision, nodeId },
   };
 }
 
