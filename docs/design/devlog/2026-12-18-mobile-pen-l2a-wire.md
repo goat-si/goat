@@ -1,0 +1,178 @@
+# Mobile Pen Phase 2 L2-A-wire: pairing, login, account room and push from JS through GoatPenRs.Pairing to Rust
+
+## Goal
+
+Wire the L2-A-core services (#6251, `crates/goat2-mobile-transport/src/svc/{pairing,login,room,push}.rs`) end to end:
+UniFFI (`crates/goat2-client-ffi/src/pen_pairing_ffi.rs`) -> `GoatPenRs.Pairing` (Swift and Kotlin, `version() = 1`) -> the
+mobile JS call sites, routed per operation by the `pairing` group of `apps/mobile/src/lib/penServicesSwitch.ts` (L2-S, #6253).
+The default stays Go (every group starts on its fallback), so users see no change until the group is configured `rust`.
+With the group on Rust, pairing, device and Apple login, account admission, the room key, the account room and push run
+without a single GoatPen (Go) call, which the JS tests prove.
+
+Class C4: authentication and account admission, secrets crossing the FFI (noise keys, invite secret, room key,
+entitlement, push token, device code, assertion), a new UniFFI surface (public contract), persisted switch rollback rules.
+
+## Baseline and audit evidence
+
+Baseline `origin/goat2` at `6c942b38b847` (#6253 L2-S on top of #6251 L2-A-core). Read at that commit:
+
+- Rust core API (`svc/pairing.rs`): `ServicePair::open(opts, identity, winners, cached, cancel, flag, service, invite)`,
+  `request(method, path, body, timeout)` (GET/POST, 8 MiB cap, a deadline or oversize closes the stream), `close()`,
+  `code()`, `sas_b64()`, `handshake_hash()`; `ListedProbe { opts, identity, winners, cached, service, ws_path }` implements
+  `PairProbe::probe() -> Issued | NotIssued` (dial listed + inner WebSocket upgrade + close 1000, 30 s bound).
+  `svc/login.rs`: `start_device_login`, `poll_device_token`, `sign_in_with_apple` (bridge JSON via `to_bridge_json`, same
+  shape as Go `encodeMobileDeviceTokenResult`), `account_phone_admit` (re-exported from `pen::account`).
+  `svc/room.rs`: `fetch_account_room_key` (+ `RoomKeyFetch::to_bridge_json`), `AccountRoomSub::subscribe(handle, identity,
+  account, key, relay, entitlement, listener, policy, timings)`, `update_network_state`, `stop` (no listener call after it
+  returns except the final "stopped"). `svc/push.rs`: `register_push_device`, `unregister_push_device`.
+  Credential policy: `RelayCredentialPolicy::production(channel)` (https + the channel's compiled allowlist).
+- Go bridge being replaced (`apps/mobile/modules/goat-pen/ios/GoatPenModule.swift`, `index.ts`): `pair` -> `{pairingId, code,
+  sas, handshakeHash}`, `pairRequest` -> `{status, body}` (rejects `ERR_PEN_PAIR_REQUEST`), `closePairing`,
+  `startMobileDeviceLogin`/`pollMobileDeviceToken` -> bridge JSON (rejects `ERR_PEN_ACCOUNT_LOGIN`),
+  `requestAccountPhoneAdmit`/`fetchAccountRoomKey` -> JSON (rejects through `openFailure`: `ERR_PEN_REFUSED` /
+  `ERR_PEN_OVER_CAP` / `ERR_PEN_OPEN`, with the `ERR_PEN_REFUSED: ERR_PEN_UNLISTED:` / `ERR_PEN_UNREGISTERED:` markers of
+  `go/refused.go`), `GoatPenAppleSignIn.exchange` (opaque `ERR_PEN_APPLE_SIGN_IN`), account room
+  subscribe/update/stop + `onAccountRoom{Presence,State,Error}` events, `registerPushDevice` -> `{deviceId, statusCode,
+  registered, registeredAtMs}`, `unregisterPushDevice`, `newIdentity`, `signPubFromKey`, `noisePubFromKey`.
+- JS call sites (the whole list, `rg` over `apps/mobile/src`):
+  `connection/penPairingPlatform.ts` (`createPenPairing({native})`: pair, pairRequest, closePairing, and the Checking probe
+  through `openSocket(purpose "pairing")` + `closeSocket` in `penPairing.ts`);
+  `features/cloud/mobileOAuth.ts` (start/poll device login), `features/cloud/mobileAppleSignIn.ts` (Apple exchange),
+  `features/cloud/mobileCloudSession.ts` (`MobileAccountRoomBridge`: newIdentity, signPubFromKey, subscribe, update, stop,
+  room events, requestAccountPhoneAdmit), `features/connection/MobileAccountSignInCard.tsx` and
+  `features/qr-approval/qrApprovalContext.ts` (room key fetch; the latter also `noisePubFromKey`),
+  `features/agent-awareness/penPushRuntime.ts` (register/unregister), `connection/platform.ts` (`runAccountRoomSync`
+  broadcasts network state to Go's active rooms).
+- `packages/pen-protocol/src/client/pairingFlow.ts` `checking`: a thrown probe counts as not issued (`.catch(() =>
+  ({issued: false}))`), so `ListedProbe`'s issued / not issued is a drop-in for the Go probe socket.
+- `encodeSilentBadgeSync`/`decodeSilentBadgeSync` and `publishAccountRoomPresence`/`accountRoomSnapshot` have no caller in
+  `apps/mobile/src`: wiring them would be built-but-unwired, so this slice leaves them out (Go keeps them; Phase 3 deletes
+  them with Go).
+- L2-S rules (`docs/design/devlog/2026-12-17-mobile-pen-services-switch.md`): a ticket is taken immediately before each
+  dispatch; Rust only for a `rust` ticket; `stale` results are dropped; `fatal` latches the group; group code edits only
+  its own Swift/Kotlin file; module state through a narrow helper (not needed here).
+- Expo modules core 58.0.22: `StaticAsyncFunction` exists in Swift (`runOnQueue`) and Kotlin (`.SuspendBody`); the module's
+  `channel` and event sink are `private` in `GoatPenRsModule.swift/.kt`, so the group derives the channel from the bundle /
+  package id itself and sends events with the module's public `sendEvent`.
+- Open #6258 (L1-E) edits `penPairing.ts` (type only), `penPairingPlatform.ts` (lazy Go bridge), `platform.ts`
+  (`runAccountRoomSync`) and `ios/tests/SmokeMain.swift`. This slice keeps its edits in those files to a few lines; the
+  routing lives in a new file.
+
+## Decisions
+
+1. **One UniFFI object** `PenPairingService` (constructor `new(config)`) in `pen_pairing_ffi.rs`, all exports synchronous
+   (the crate invariant: zero async UniFFI exports). It owns a lazy 2-worker Tokio runtime (`goat-pen-pairing`), one
+   `RelayWinnerCache`, a table of open pairing streams and a table of account rooms, ids from a counter (`pp-<n>`, `ar-<n>`).
+   Blocking methods `block_on` the runtime from the caller's thread (Swift dispatch queue / Kotlin IO dispatcher; never a
+   runtime thread). Every export runs under `catch_unwind`; a caught panic and an internal failure are the error code
+   `ERR_PEN_RS_FAULT`. `shutdown()` stops every room, closes every stream and shuts the runtime down (off-runtime thread).
+   Separate from `PenTransportManager`: pairing does not build the machine transport (the module comment already says
+   pairing never constructs one), and the two never share state.
+2. **Config** `PenPairingConfig { channel, pq_mode, enforce_relay_allowlist, allow_loopback }`; production: the app's
+   channel, PQ prefer, allowlist enforced, loopback false. `allow_loopback` (tests only) turns on loopback direct dials,
+   `LoginPolicy.allow_loopback_http` and `RelayCredentialPolicy.allow_loopback_http` together.
+3. **Exports** (inputs as strings/records; secrets decoded into `Zeroizing` right away and never logged or put in errors):
+   `pair_open(dial, invite_secret_b64) -> {pairing_id, code, sas_b64, handshake_hash_b64}`;
+   `pair_request(pairing_id, method, path, body, timeout_ms) -> {status, body}`; `pair_close(pairing_id)`;
+   `pair_probe(dial, ws_path) -> bool`;
+   `start_device_login(noise_key, login_url, provider, device_name, timeout_ms) -> json`;
+   `poll_device_token(noise_key, login_url, device_code, timeout_ms) -> json`;
+   `sign_in_with_apple(noise_key, login_url, device_name, identity_token, authorization_code, nonce, timeout_ms) -> json`;
+   `request_account_phone_admit(dial, assertion_json, device_name, platform) -> json`; `fetch_account_room_key(dial) -> json`;
+   `subscribe_account_room(noise_key, account_id, room_key_b64, relay_url, entitlement, events) -> room_id`;
+   `update_account_room_network_state(room_id, state)`; `stop_account_room(room_id)`;
+   `register_push_device(...) -> {device_id, status_code, registered, registered_at_ms}`; `unregister_push_device(...)`;
+   free functions `pen_pairing_new_identity()` and `pen_pairing_identity_from_noise_key(noise_key)` (node id, noise pub,
+   sign pub; the new one also the noise key). JSON answers are byte-for-byte the Go bridge shapes (`to_bridge_json`).
+   `dial = PenServiceDial { node_id, remote_noise_pub_b64, local_noise_key_b64, relays, direct, service, timeout_ms }`.
+   Room events go to a foreign trait `PenAccountRoomEvents { on_presence(room_id, json), on_state(room_id, state),
+   on_error(room_id, message) }`; a room whose sink errors or panics is not stopped by that (Go drops a failed emit).
+4. **Errors**: one `PenServiceError::Failed { code, message }` whose `code` is the JS code Go used, so Swift/Kotlin only
+   reject with it: dial failures map like `go/refused.go` (`ERR_PEN_REFUSED` + `ERR_PEN_UNLISTED:` / `ERR_PEN_UNREGISTERED:`
+   only from the authenticated refusal reason, `ERR_PEN_OVER_CAP`, else `ERR_PEN_OPEN`); `ERR_PEN_PAIR_REQUEST`,
+   `ERR_PEN_ACCOUNT_LOGIN`, `ERR_PEN_APPLE_SIGN_IN` (one opaque message), `ERR_PEN_ACCOUNT_ROOM`, `ERR_PEN_PUSH`,
+   `ERR_PEN_INVALID_ARGUMENT`, `ERR_PEN_RS_FAULT` (panic / internal), `ERR_PEN_RS_SHUT_DOWN`. Messages come from the core's
+   `Display`, which the core already keeps free of URLs, bodies, tokens and keys; FFI-made messages name no input value.
+5. **Native group files**: `GoatPenRs+Pairing.swift` / `GoatPenRsPairing.kt` raise `rustVersion` to 1 and declare the three
+   events `onPairingAccountRoomPresence|State|Error` in the group descriptor. Static async functions (`pairOpen`,
+   `pairRequest`, `pairClose`, `pairProbe`, `startDeviceLogin`, `pollDeviceToken`, `signInWithApple`,
+   `requestAccountPhoneAdmit`, `fetchAccountRoomKey`, `subscribeAccountRoom`, `updateAccountRoomNetworkState`,
+   `stopAccountRoom`, `registerPushDevice`, `unregisterPushDevice`, `newIdentity`, `identityFromNoiseKey`) on a concurrent
+   queue (Swift) / `Dispatchers.IO` (Kotlin), because `pairRequest` holds a 35 s long poll. The dictionary <-> record
+   mapping lives in a new Expo-free `ios/GoatPenPairingBridge.swift` (so the Swift 6 smoke can compile it) and in the Kotlin
+   group file. One service per module instance: the bridge keeps a process holder with a weak owner; a new module
+   instance (JS reload) shuts the previous service down before making its own, and an event for a module that is gone
+   stops that room.
+6. **JS facade** `apps/mobile/src/connection/penPairingServices.ts` (new): every call site goes through it. For each
+   operation it takes `beginPenServiceOperation("pairing")` immediately before dispatch: a non-`rust` ticket runs Go (loaded
+   lazily, only then); a `rust` ticket runs `GoatPenRs.Pairing` and settles `ok` / `error` (`fatal` for
+   `ERR_PEN_RS_FAULT` or a missing native function, which latches the group to Go for the rest of the run and the next
+   launches). A `stale` settlement drops the result: the facade releases what it opened (closes the stream, stops the room)
+   and rejects with `ERR_PEN_STALE`. Go is never loaded for a `rust` ticket.
+7. **Handles are bound to their activation** (N1): a Rust pairing stream remembers the activation it opened under; each
+   later `pairRequest` takes a ticket and, when that ticket is not `rust` or belongs to another activation, closes the
+   stream and rejects (`pairingFlow` then goes to Checking, which probes under a new ticket). Releasing (`closePairing`,
+   `stopAccountRoom`) never takes a ticket: it always reaches the backend that owns the handle, whatever the switch says.
+   The Checking probe: `openSocket` with purpose `pairing` routes to `pairProbe`; issued resolves a synthetic socket id
+   (`rs-probe-<n>`, already closed by Rust with 1000) whose `closeSocket` is a no-op; not issued rejects (counted as not
+   issued by `pairingFlow`). Other `openSocket` purposes never reach this facade.
+8. **Account rooms are virtual handles** `acct-room-<n>` mapped to the current backend room. Rust rooms suspend when the app
+   goes to the background (the facade's own AppState listener: stop the Rust room, keep the handle; the switch retires the
+   activation at the same edge) and restart when it returns to the foreground or on the next network update, each restart
+   under a fresh ticket, so it lands on Rust under the new activation or on Go after a latch (the failback). The facade keeps
+   the subscribe parameters only while the handle lives and drops them on `stopAccountRoom` (sign-out stops the room first).
+   Rust room events reach JS listeners only while that Rust room is the handle's current one and not suspended.
+   `updateActiveAccountRoomsNetworkState` broadcasts to the facade's rooms; `platform.ts` calls it next to the Go broadcast.
+9. **Call-site edits** are one-line swaps of the native source: `penPairingPlatform.ts` (`native: routedPairingNative`),
+   `mobileOAuth.ts` (default start/poll), `mobileAppleSignIn.ts` (`exchange`), `mobileCloudSession.ts` (default
+   `loadBridge`), `MobileAccountSignInCard.tsx` and `qrApprovalContext.ts` (room key; identity), `penPushRuntime.ts`
+   (`loadNative`), `platform.ts` (room network broadcast). Input validation stays where it is (the Go wrappers validate for
+   Go; the facade validates the same shapes before Rust, reusing the Go wrappers' rules).
+
+## Files
+
+- New: `crates/goat2-client-ffi/src/pen_pairing_ffi.rs` (+ its tests `crates/goat2-client-ffi/tests/pen_pairing_ffi.rs`),
+  `lib.rs` one line (`mod pen_pairing_ffi; pub use pen_pairing_ffi::*;`), `crates/goat2-client-ffi/Cargo.toml` only if a
+  dev-dependency is missing.
+- Native: `ios/GoatPenRs+Pairing.swift`, new `ios/GoatPenPairingBridge.swift`, `android/.../GoatPenRsPairing.kt`, new Swift
+  smoke `ios/tests/PairingSmoke.swift` (one call in `SmokeMain.swift`), `scripts/generate-bindings.sh` (compile the two new
+  Swift files in `--check`).
+- JS: new `apps/mobile/src/connection/penPairingServices.ts` + `penPairingServices.test.ts`; call-site lines above.
+- This devlog; `apps/mobile/modules/goat-pen-rs/README.md` one paragraph (Pairing group functions).
+
+## Tests (failure first)
+
+1. Rust (`cargo test -p goat2-client-ffi --test pen_pairing_ffi`, real servers where the core already has a harness):
+   pairing over a real goat2-pen daemon + relay (reuse `tests/pen_go_support` and the L2-A program adapter): `pair_open` ->
+   code equals the daemon's SAS, `pair_request` POST 202 / GET 200, `pair_close` fails a later request, `pair_probe` issued
+   for a listed key and false for an unlisted one, `fetch_account_room_key` JSON; error mapping (refused -> `ERR_PEN_REFUSED`,
+   unlisted marker only from the authenticated reason); in-process (no network): invalid base64 keys and short keys refused
+   without echoing the value, unknown pairing/room ids, `shutdown` refuses later calls, a panic in a room event sink does not
+   poison the service, identity helpers equal the core vector 05 identity, push against a loopback HTTP fake (allow_loopback)
+   returns the record and maps a 403 to `ERR_PEN_PUSH` without the token, login start/poll against a loopback fake, the room
+   subscribe/stop against the core's in-process WebSocket peer or the real relay. Each test calls the sync API from a plain
+   thread (never inside a runtime).
+2. Swift 6 smoke (`generate-bindings.sh --check`): the bindings compile with `GoatPenPairingBridge.swift`; identity helpers;
+   option-dictionary decoding refuses missing fields; an unknown pairing id rejects with its code; `version` is 1.
+3. JS (`penPairingServices.test.ts`, vitest, mocked native modules): default config -> every call reaches Go and
+   `GoatPenRs` is never touched; group `rust` + `version() = 1` -> pairing (pair, requests, close, probe), login start/poll,
+   Apple, admit, room key, room subscribe/update/events/stop and push register/unregister all reach Rust and the Go loader
+   is never called; `version() = 0` (OTA on an older binary) -> Go; a fatal Rust fault latches and the next call goes to Go;
+   two pending launches latch (switch rule) and the facade serves Go; N1: a background between dispatch and answer makes the
+   result stale (stream closed, room stopped, `ERR_PEN_STALE`), a pairing stream from a retired activation is closed on its
+   next request, a Rust room suspends on background and restarts under a new ticket on foreground (on Go when latched), and
+   events of a stopped Rust room are dropped. Plus the existing suites of every touched call site.
+
+## Verification floor
+
+`cargo test --locked -p goat2-client-ffi`; `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets --locked
+-- -D warnings`; `cargo fmt --all -- --check`; `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`
+(determinism, `check-apple-deps` x3, Swift 6 smoke); vitest for `penPairingServices.test.ts` and the touched call sites'
+suites (`penPairing`, `mobileCloudSession`, `mobileOAuth`, `mobileAppleSignIn`, `penPushRegistration`, `platform`,
+`penServicesSwitch`, `serviceGroups`); `pnpm --filter @goat/mobile typecheck`; `pnpm lint:oxlint`; `pnpm check:ratchets`;
+`node scripts/check-discipline.ts origin/goat2`; `git diff --check`. Astra 6.3 (high/default) plan review and code review,
+0 P0 / 0 P1.
+
+NOT RUN (planned, coordinator): iOS simulator QA (`GOAT Dev iPhone` Release Hermes with the group on Rust), Android Gradle
+compile and unit tests (no kotlinc / Android SDK on this lane machine), real-device login against the production login service.
+
