@@ -1640,6 +1640,27 @@ export async function resolvePenMediaStreamUrl(input: {
   });
 }
 
+function isTextResponse(
+  result: PenModule.FetchToSinkResult,
+  requestHeaders?: Record<string, string>,
+): boolean {
+  // A byte range may start or end inside a UTF-8 sequence. Keep encoded representations intact too.
+  const encoding = headerValueCaseInsensitive(result.headers, "content-encoding");
+  if (result.status === 206 || (encoding && encoding.toLowerCase() !== "identity")) return false;
+  const contentType = result.contentType?.trim() || headerValueCaseInsensitive(result.headers, "content-type");
+  const type = contentType || headerValueCaseInsensitive(requestHeaders, "accept");
+  if (!type || type.includes(",")) return false;
+  const mime = type.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/xml" ||
+    mime === "application/javascript" ||
+    mime.endsWith("+json") ||
+    mime.endsWith("+xml")
+  );
+}
+
 export async function penAwareFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
@@ -1727,8 +1748,16 @@ export async function penAwareFetch(
       });
     }
     const hasBody = result.bytesWritten > 0 || tempFile.exists;
-    const bytes = hasBody ? await tempFile.bytes() : null;
-    return new Response(bytes && bytes.byteLength > 0 ? bytes : null, {
+    // Mobile Response.text() maps buffer bytes directly to characters, including for json().
+    let body: string | Uint8Array<ArrayBuffer> | null = null;
+    if (hasBody && isTextResponse(result, headers)) {
+      body = typeof TextDecoder === "function"
+        ? new TextDecoder("utf-8").decode(await tempFile.bytes())
+        : await tempFile.text();
+    } else if (hasBody) {
+      body = await tempFile.bytes();
+    }
+    return new Response(body?.length ? body : null, {
       status: result.status,
       headers: result.headers,
     });

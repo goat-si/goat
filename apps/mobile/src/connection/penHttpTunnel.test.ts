@@ -1,7 +1,7 @@
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { EnvironmentId } from "@goat2/contracts";
 import * as Option from "effect/Option";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
   openSocket: vi.fn(),
@@ -100,6 +100,9 @@ vi.mock("expo-file-system", () => {
     async bytes(): Promise<Uint8Array> {
       return mocks.files.get(this.uri) ?? new Uint8Array();
     }
+    async text(): Promise<string> {
+      return Buffer.from(await this.bytes()).toString("utf8");
+    }
     write(content: Uint8Array | string): void {
       const bytes = typeof content === "string" ? new TextEncoder().encode(content) : new Uint8Array(content);
       mocks.files.set(this.uri, bytes);
@@ -146,6 +149,10 @@ vi.mock("../state/presentation", () => ({
   },
 }));
 
+vi.mock("./environment-owned-data-cleanup", () => ({ layerEnvironmentOwnedDataCleanup: {} }));
+vi.mock("../lib/runtime", () => ({ runtime: {} }));
+
+import { fetchMobileAccountStatus } from "../features/settings/goat2AccountClient";
 import {
   openPenSpeech,
   extractPenRequestPath,
@@ -214,6 +221,103 @@ beforeEach(() => {
     envId,
     Option.some({ target: penTarget, httpBaseUrl: "http://pen.invalid" }),
   );
+});
+
+describe("tunneled GET response bodies", () => {
+  // The mobile fetch polyfill reads a buffer as one character per byte, even for JSON.
+  class MobileResponse extends Response {
+    constructor(body?: BodyInit | null, init?: ResponseInit) {
+      super(body, init);
+      if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) {
+        this.text = async () => {
+          const bytes = new Uint8Array(await this.arrayBuffer());
+          return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+        };
+      }
+    }
+
+    override async json(): Promise<unknown> {
+      return JSON.parse(await this.text());
+    }
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("Response", MobileResponse);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function sink(bytes: Uint8Array, contentType: string, headers: Record<string, string> = {}, status = 200) {
+    mocks.fetchToSink.mockImplementationOnce(async ({ sinkPath }: { sinkPath: string }) => {
+      mocks.files.set(sinkPath, bytes);
+      return { status, headers, contentType, bytesWritten: bytes.length };
+    });
+  }
+
+  it.each(["김병준", "홍길동", "山田太郎", "李小龙", "별🌏"])("preserves account name %s", async (displayName) => {
+    const payload = { authenticated: true, account: { accountId: "account-1", displayName } };
+    sink(new TextEncoder().encode(JSON.stringify(payload)), "application/json");
+    const status = await fetchMobileAccountStatus(penTarget);
+    expect(status.account?.displayName).toBe(displayName);
+    expect(mocks.fetchToSink).toHaveBeenCalledWith(expect.objectContaining({ path: "/api/account/status" }));
+    expect(mocks.files.size).toBe(0);
+  });
+
+  const url = "http://pen.invalid/api/example";
+  const message = "김병준 홍길동 日本語 中文 🌏";
+  it.each(["text/plain", "application/xml", "application/example+xml", "application/javascript"])(
+    "reads %s from the headers as UTF-8",
+    async (type) => {
+      sink(new TextEncoder().encode(message), "", { "Content-Type": type + "; charset=utf-8" });
+      const response = await penAwareFetch(url, undefined, vi.fn(), { target: penTarget });
+      expect(await response.text()).toBe(message);
+    },
+  );
+
+  it("decodes structured JSON without a global decoder", async () => {
+    sink(new TextEncoder().encode(JSON.stringify({ message })), "Application/Problem+JSON; charset=UTF-8");
+    vi.stubGlobal("TextDecoder", undefined);
+    const response = await penAwareFetch(url, undefined, vi.fn(), { target: penTarget });
+    expect(await response.json()).toEqual({ message });
+  });
+
+  it("uses an explicit JSON request when the response omits its type", async () => {
+    sink(new TextEncoder().encode(JSON.stringify({ message })), "");
+    const response = await penAwareFetch(url, { headers: { Accept: "application/json" } }, vi.fn(), {
+      target: penTarget,
+    });
+    expect(await response.json()).toEqual({ message });
+  });
+
+  it("decodes JSON error messages and preserves the status", async () => {
+    sink(new TextEncoder().encode(JSON.stringify({ message })), "application/json", {}, 403);
+    await expect(fetchMobileAccountStatus(penTarget)).rejects.toThrow(message);
+  });
+
+  it.each([
+    [206, { "Content-Range": "bytes 0-1/3" }, [0xea, 0xb9]],
+    [200, { "Content-Encoding": "gzip" }, [0x1f, 0x8b, 0x08]],
+  ] as const)("preserves partial or encoded text bytes (%i)", async (status, headers, values) => {
+    const bytes = new Uint8Array(values);
+    sink(bytes, "text/plain", headers, status);
+    const response = await penAwareFetch(url, undefined, vi.fn(), { target: penTarget });
+    expect(response.status).toBe(status);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it.each([
+    ["image/png", [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+    ["application/zip", [0x50, 0x4b, 3, 4, 0, 0xff, 0x80]],
+    ["application/pdf", [0x25, 0x50, 0x44, 0x46, 0xff]],
+    ["", [0, 0xfe, 0xff]],
+  ] as const)("keeps %s bytes intact", async (type, values) => {
+    const bytes = new Uint8Array(values);
+    sink(bytes, type);
+    const init = type ? { headers: { Accept: "application/json" } } : undefined;
+    const response = await penAwareFetch(url, init, vi.fn(), { target: penTarget });
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
 });
 
 describe("penHttpTunnel", () => {
