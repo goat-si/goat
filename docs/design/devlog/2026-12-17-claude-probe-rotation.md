@@ -48,3 +48,19 @@ No credential store, persisted schema or public interface changed.
 - `pnpm check:ratchets` passed with the locked root and web dependencies. No ceilings changed.
 - NOT RUN: The two ignored live CLI tests require an installed CLI or a paid signed-in turn.
 - NOT RUN: Native macOS and Windows tests. The fake process tests ran on Linux.
+
+## Review follow-up
+
+The review of `ccafc0b68d1ef8a0f4fe1b351dcba74d8d89d3da` identified a race between
+logout and a detached refresh. All four delayed-save cases reproduced a successful
+logout before persistence on that revision. At `4b3fae1c98baf9fb9616d2132478935875b9b133`,
+`crates/goat2-engine-claude/src/auth.rs:894` waits for the home lock before stopping
+a sign-in, forgetting managed values or starting CLI logout. If the wait expires,
+the caller can retry. The extended tests check that the logout child cannot run
+before the save and that retry succeeds after it. The six focused cases and both
+inherited-setting cases passed again. The full suite again passed 351 tests with
+two ignored and zero failures.
+
+The reviewer also noted a liveness tradeoff. A descendant holding stdout open can
+prolong the lock even after its launcher exits. Forcing that group to exit could
+interrupt the very write being protected. Callers retain bounded waits.
