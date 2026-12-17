@@ -8,6 +8,10 @@
  * the machine (its arbiter refuses a second answer). A revoked machine or a lost data key fails
  * closed: the native outbox zeroes its keys, the store writes a tombstone and deletes the sealed
  * state, and an approval decided before the tombstone is refused if anything tries to queue it again.
+ *
+ * The native outbox runs in memory and the sealed state on disk is the truth: when a change (a queued answer, an ack)
+ * cannot be saved, the wrapper closes the native outbox and refuses every later call (`ERR_OFFLINE_CLOSED`), so an
+ * answer reported as failed is never delivered. The owner reopens it from disk (`openEncryptedApprovalOutbox`).
  */
 
 import {
@@ -39,6 +43,8 @@ export interface OfflineOutboxNative {
   readonly exportSealedState: (dekHex: string) => Promise<string>;
   /** Zeroes the keys and drops the queue; returns the tombstone JSON. */
   readonly revoke: (reason: string, nowMs: number) => Promise<string>;
+  /** Drops the native outbox and its keys (idempotent). */
+  readonly close?: () => Promise<void>;
 }
 
 export interface OfflineOutboxFactory {
@@ -67,6 +73,15 @@ export type OpenResult =
   | { readonly kind: "refused"; readonly tombstone: OfflineTombstone };
 
 /** The ERR_* code of a bridge error (CodedError.code, or the code that starts the message). */
+/** The outbox was disposed, or closed because a change could not be saved: reopen it from disk. */
+export class OfflineOutboxClosedError extends Error {
+  readonly code = "ERR_OFFLINE_CLOSED";
+  constructor() {
+    super("ERR_OFFLINE_CLOSED: the offline outbox was closed; reopen it from its saved state.");
+    this.name = "OfflineOutboxClosedError";
+  }
+}
+
 export function offlineErrorCode(error: unknown): string | null {
   if (typeof error !== "object" || error === null) return null;
   const { code, message } = error as { code?: unknown; message?: unknown };
@@ -114,6 +129,16 @@ export interface EncryptedApprovalOutbox {
   ) => Promise<number>;
   readonly pendingCount: () => Promise<number>;
   readonly failClosed: (reason: OfflineTombstoneReason) => Promise<OfflineTombstone>;
+  /** Closes the native outbox (idempotent); every later call is refused. The saved state stays. */
+  readonly dispose: () => Promise<void>;
+}
+
+async function closeNative(native: OfflineOutboxNative): Promise<void> {
+  try {
+    await native.close?.();
+  } catch {
+    // the native outbox is unreachable either way
+  }
 }
 
 function makeOutbox(deps: {
@@ -128,6 +153,14 @@ function makeOutbox(deps: {
   let fenced = false;
   let closing: Promise<OfflineTombstone> | null = null;
   let closed: OfflineTombstone | null = null;
+  // Set by dispose or by a change that could not be saved: the native state is no longer the saved one.
+  let invalid = false;
+  let closingNative: Promise<void> | null = null;
+  const invalidate = (): Promise<void> => {
+    invalid = true;
+    closingNative ??= closeNative(native);
+    return closingNative;
+  };
   // one change at a time: every change ends with the sealed state saved
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <A>(run: () => Promise<A>): Promise<A> => {
@@ -140,14 +173,21 @@ function makeOutbox(deps: {
     tombstone:
       closed ?? (await (closing ?? store.wipe(environmentId, "ws-4401", now(), { active: true }))),
   });
-  /** Saves the sealed state unless the outbox was fenced meanwhile (the store refuses a stale save too). */
-  const persist = async (): Promise<boolean> => {
-    if (fenced) return false;
-    const dek = await store.ensureDek(environmentId);
-    const sealed = await native.exportSealedState(dek);
-    if (fenced) return false;
-    await store.save(environmentId, sealed);
-    return true;
+  /**
+   * Saves the sealed state after a native change unless the outbox was fenced meanwhile (the store refuses a stale save
+   * too). A failure closes the native outbox before it is rethrown: its change exists only in memory.
+   */
+  const persist = async (dek: string): Promise<boolean> => {
+    try {
+      if (fenced) return false;
+      const sealed = await native.exportSealedState(dek);
+      if (fenced) return false;
+      await store.save(environmentId, sealed);
+      return true;
+    } catch (error) {
+      await invalidate();
+      throw error;
+    }
   };
   /**
    * Fences at once, writes the tombstone (deleting the sealed state and data key) without waiting for
@@ -156,16 +196,21 @@ function makeOutbox(deps: {
   const failClosed = (reason: OfflineTombstoneReason): Promise<OfflineTombstone> => {
     fenced = true;
     closing ??= (async () => {
-      const atMs = now();
-      closed = await store.wipe(environmentId, reason, atMs, {
-        active: reason !== "sealed-key-lost" && reason !== "environment-removed",
-      });
       try {
-        await native.revoke(reason, atMs);
-      } catch {
-        // the tombstone already refuses everything; the handle may be gone
+        const atMs = now();
+        closed = await store.wipe(environmentId, reason, atMs, {
+          active: reason !== "sealed-key-lost" && reason !== "environment-removed",
+        });
+        try {
+          await native.revoke(reason, atMs);
+        } catch {
+          // the tombstone already refuses everything; the handle may be gone
+        }
+        return closed;
+      } finally {
+        // the keys go even when the wipe or the revoke failed
+        await invalidate();
       }
-      return closed;
     })();
     return closing;
   };
@@ -173,10 +218,15 @@ function makeOutbox(deps: {
     answer: ({ requestId, payload, decidedAtMs, ttlMs = DEFAULT_APPROVAL_TTL_MS }) =>
       serial(async (): Promise<AnswerResult> => {
         if (fenced) return refused();
+        if (invalid) throw new OfflineOutboxClosedError();
         const tombstone = await store.tombstone(environmentId);
         if (tombstone?.active) return { kind: "refused", tombstone };
         if (decidedAtMs <= Math.max(deps.floorMs, tombstone?.atMs ?? 0)) return { kind: "stale" };
         if (payload.byteLength > MAX_OFFLINE_APPROVAL_BYTES) return { kind: "too-large" };
+        // read the data key before the native change, so the change and its save are not split by a Keychain wait
+        const dek = await store.ensureDek(environmentId);
+        if (fenced) return refused();
+        if (invalid) throw new OfflineOutboxClosedError();
         let sequence: number;
         try {
           sequence = await native.enqueueApproval(requestId, payload, ttlMs, now());
@@ -194,7 +244,7 @@ function makeOutbox(deps: {
           }
         }
         try {
-          if (!(await persist())) return refused();
+          if (!(await persist(dek))) return refused();
         } catch (error) {
           if (error instanceof OfflineStoreRefusedError)
             return { kind: "refused", tombstone: error.tombstone };
@@ -204,20 +254,23 @@ function makeOutbox(deps: {
       }),
     deliver: (send, max = MAX_OFFLINE_APPROVALS) =>
       serial(async () => {
-        if (fenced) return 0;
+        if (fenced || invalid) return 0;
         await native.purge(now());
         const lease = parseLease(await native.leaseJSON(max, DELIVERY_LEASE_MS, now()));
         if (lease.items.length === 0 || fenced) return 0;
         const leased = new Set(lease.items.map((item) => item.sequence));
         const taken = (await send(lease.items)).filter((sequence) => leased.has(sequence));
         // revoked while the send was out: nothing is acked or saved
-        if (taken.length === 0 || fenced) return 0;
+        if (taken.length === 0 || fenced || invalid) return 0;
+        const dek = await store.ensureDek(environmentId);
+        if (fenced || invalid) return 0;
         const acked = await native.ack(lease.token, taken.join(","), now());
-        await persist();
+        await persist(dek);
         return acked;
       }),
-    pendingCount: () => native.pendingCount(),
+    pendingCount: () => (invalid ? Promise.reject(new OfflineOutboxClosedError()) : native.pendingCount()),
     failClosed,
+    dispose: invalidate,
   };
 }
 
@@ -269,9 +322,15 @@ export async function adoptEncryptedApprovalOutbox(deps: {
   readonly native: OfflineOutboxNative;
   readonly now: () => number;
 }): Promise<EncryptedApprovalOutbox> {
-  const tombstone = await deps.store.tombstone(deps.environmentId);
-  if (tombstone?.active) throw new OfflineStoreRefusedError(tombstone);
-  const dek = await deps.store.ensureDek(deps.environmentId);
-  await deps.store.save(deps.environmentId, await deps.native.exportSealedState(dek));
-  return makeOutbox({ ...deps, floorMs: tombstone?.atMs ?? 0 });
+  // the caller hands the native outbox over: it is closed unless the wrapper takes it
+  try {
+    const tombstone = await deps.store.tombstone(deps.environmentId);
+    if (tombstone?.active) throw new OfflineStoreRefusedError(tombstone);
+    const dek = await deps.store.ensureDek(deps.environmentId);
+    await deps.store.save(deps.environmentId, await deps.native.exportSealedState(dek));
+    return makeOutbox({ ...deps, floorMs: tombstone?.atMs ?? 0 });
+  } catch (error) {
+    await closeNative(deps.native);
+    throw error;
+  }
 }

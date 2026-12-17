@@ -1,5 +1,5 @@
-//! L2-D-wire: the offline outbox v3 through the FFI surface (\`src/pen_outbox_ffi.rs\`), driven with the Go vectors of
-//! L2-CD-core (\`goat2-mobile-transport/tests/fixtures/svc_l2cd/go_vectors.json\`) and the real core.
+//! L2-D-wire: the offline outbox v3 through the FFI surface (`src/pen_outbox_ffi.rs`), driven with the Go vectors of
+//! L2-CD-core (`goat2-mobile-transport/tests/fixtures/svc_l2cd/go_vectors.json`) and the real core.
 //!
 
 use goat2_client_ffi::{MAX_SEALED_STATE_CHARS, PenOutboxError, PenOutboxRegistry};
@@ -212,7 +212,7 @@ fn go_sealed_state_restores_with_the_hex_key_and_fails_closed() {
     }
 }
 
-/// The signer field of an uplink envelope: \`header | signer(32) | salt(32) | nonce(12) | ct+tag | sig(64)\`.
+/// The signer field of an uplink envelope: `header | signer(32) | salt(32) | nonce(12) | ct+tag | sig(64)`.
 fn uplink_signer_and_check(env: &[u8], expected_signer: &[u8; 32]) {
     let mut at = 30;
     for _ in 0..3 {
@@ -654,7 +654,7 @@ fn a_downlink_sequence_beyond_2_pow_53_is_refused_before_the_core_opens_it() {
     );
 }
 
-/// Seals a hand-made state JSON as the core does (\`nonce | AES-256-GCM(json, aad)\`), unpadded base64url.
+/// Seals a hand-made state JSON as the core does (`nonce | AES-256-GCM(json, aad)`), unpadded base64url.
 fn seal_state(plain: &str, dek: &[u8]) -> String {
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(dek).expect("key");

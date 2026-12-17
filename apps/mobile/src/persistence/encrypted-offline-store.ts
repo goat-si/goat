@@ -62,8 +62,14 @@ export interface OfflineKeyStore {
   readonly removeItem: (key: string) => Promise<void>;
 }
 
-/** 256 entries of 64 KiB plus envelope overhead, base64 encoded, plus room for the state around them. */
-export const MAX_SEALED_STATE_CHARS = Math.ceil((256 * (64 * 1024 + 1024) * 4) / 3) + 256 * 1024;
+/**
+ * The longest sealed state: the state JSON carries each of 256 uplink envelopes (at most 66,112 bytes: header with three
+ * 128-byte ids, signer, salt, nonce, 64 KiB payload, tag, signature) as standard base64 plus up to 1 KiB of fields, and
+ * 4 MiB for the replay and answer records; nonce and tag are added and the whole is unpadded base64url. Equal to
+ * `MAX_SEALED_STATE_CHARS` in crates/goat2-client-ffi/src/pen_outbox_ffi.rs.
+ */
+const MAX_STATE_JSON_BYTES = 256 * (Math.ceil(66_112 / 3) * 4 + 1024) + 4 * 1024 * 1024;
+export const MAX_SEALED_STATE_CHARS = Math.ceil(((MAX_STATE_JSON_BYTES + 12 + 16) * 4) / 3);
 
 const DEK_BYTES = 32;
 const DEK_PATTERN = /^[0-9a-f]{64}$/;

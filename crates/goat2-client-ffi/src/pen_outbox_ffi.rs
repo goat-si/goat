@@ -519,7 +519,7 @@ impl PenOutboxRegistry {
         payload.zeroize();
         match out {
             // the next sequence would be 2^53: drop the in-memory change with the outbox, the saved state stays
-            Ok(seq) if seq >= MAX_SAFE_INTEGER => {
+            Ok(seq) if seq > MAX_SAFE_INTEGER => {
                 self.remove(handle);
                 Err(invalid("sequence space exhausted"))
             }

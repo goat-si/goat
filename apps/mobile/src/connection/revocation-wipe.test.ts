@@ -48,6 +48,7 @@ function fakeOutbox() {
     deliver: vi.fn(),
     pendingCount: vi.fn(),
     failClosed,
+    dispose: vi.fn(),
   };
   return { outbox, failClosed };
 }

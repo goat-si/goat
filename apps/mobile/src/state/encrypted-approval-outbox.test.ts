@@ -10,6 +10,7 @@ import {
   adoptEncryptedApprovalOutbox,
   MAX_OFFLINE_APPROVAL_BYTES,
   MAX_OFFLINE_APPROVALS,
+  OfflineOutboxClosedError,
   offlineErrorCode,
   type OfflineOutboxNative,
   openEncryptedApprovalOutbox,
@@ -391,5 +392,103 @@ describe("encrypted approval outbox", () => {
       kind: "refused",
       tombstone,
     });
+  });
+});
+
+describe("encrypted approval outbox lifecycle (L2-D-wire)", () => {
+  function closable(s: ReturnType<typeof setup>) {
+    const native = fakeNative(s.sealedKeys);
+    const close = vi.fn(async () => undefined);
+    return { native: Object.assign(native, { close }), close };
+  }
+
+  it("a change whose sealed state cannot be saved closes the native outbox; the rejected answer never goes out", async () => {
+    for (const failure of ["export", "save", "dek"] as const) {
+      const s = setup();
+      const { native, close } = closable(s);
+      const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+      const savedBefore = s.files.get(sealedFileName(ENV));
+      const lease = vi.spyOn(native, "leaseJSON");
+      if (failure === "export") {
+        vi.spyOn(native, "exportSealedState").mockRejectedValueOnce(new CodedError("ERR_OFFLINE_UNAVAILABLE"));
+      } else if (failure === "save") {
+        vi.spyOn(s.store, "save").mockRejectedValueOnce(new Error("disk full"));
+      } else {
+        vi.spyOn(s.store, "ensureDek").mockRejectedValueOnce(new Error("keychain locked"));
+      }
+      await expect(
+        outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() }),
+      ).rejects.toBeDefined();
+      // a failed data key read happens before any native change, so the outbox stays usable
+      if (failure === "dek") {
+        expect(close).not.toHaveBeenCalled();
+        continue;
+      }
+      expect(close).toHaveBeenCalledTimes(1);
+      await expect(
+        outbox.answer({ requestId: "req-2", payload: bytes("ok"), decidedAtMs: s.now() }),
+      ).rejects.toMatchObject({ code: "ERR_OFFLINE_CLOSED" });
+      expect(await outbox.deliver(async (items) => items.map((i) => i.sequence))).toBe(0);
+      expect(lease).not.toHaveBeenCalled();
+      expect(s.files.get(sealedFileName(ENV))).toBe(savedBefore);
+      // reopening from disk shows the truth: the rejected answer was never queued
+      const opened = await openEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, factory: s.factory, now: s.now });
+      if (opened.kind !== "open") throw new Error(opened.kind);
+      expect(await opened.outbox.pendingCount()).toBe(0);
+      expect(
+        await opened.outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() }),
+      ).toEqual({ kind: "queued", sequence: 1 });
+    }
+  });
+
+  it("an ack whose state cannot be saved closes the native outbox", async () => {
+    const s = setup();
+    const { native, close } = closable(s);
+    const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+    await outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() });
+    vi.spyOn(s.store, "save").mockRejectedValueOnce(new Error("disk full"));
+    await expect(outbox.deliver(async (items) => items.map((i) => i.sequence))).rejects.toThrow("disk full");
+    expect(close).toHaveBeenCalledTimes(1);
+    await expect(outbox.pendingCount()).rejects.toMatchObject({ code: "ERR_OFFLINE_CLOSED" });
+  });
+
+  it("fail closed drops the native keys even when the wipe or the revoke throws", async () => {
+    for (const failure of ["wipe", "revoke"] as const) {
+      const s = setup();
+      const { native, close } = closable(s);
+      const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+      if (failure === "wipe") vi.spyOn(s.store, "wipe").mockRejectedValueOnce(new Error("disk full"));
+      else vi.spyOn(native, "revoke").mockRejectedValueOnce(new Error("gone"));
+      const closing = outbox.failClosed("ws-4401");
+      if (failure === "wipe") await expect(closing).rejects.toThrow("disk full");
+      else expect((await closing).reason).toBe("ws-4401");
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("dispose is idempotent and refuses every later call", async () => {
+    const s = setup();
+    const { native, close } = closable(s);
+    const outbox = await adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now });
+    await outbox.dispose();
+    await outbox.dispose();
+    expect(close).toHaveBeenCalledTimes(1);
+    await expect(
+      outbox.answer({ requestId: "req-1", payload: bytes("accept"), decidedAtMs: s.now() }),
+    ).rejects.toBeInstanceOf(OfflineOutboxClosedError);
+    expect(await outbox.deliver(async () => [])).toBe(0);
+    await expect(outbox.pendingCount()).rejects.toMatchObject({ code: "ERR_OFFLINE_CLOSED" });
+  });
+
+  it("a failed adoption closes the native outbox it was handed", async () => {
+    for (let i = 0; i < 3; i += 1) {
+      const s = setup();
+      const { native, close } = closable(s);
+      vi.spyOn(s.store, "save").mockRejectedValueOnce(new Error("disk full"));
+      await expect(
+        adoptEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, native, now: s.now }),
+      ).rejects.toThrow("disk full");
+      expect(close).toHaveBeenCalledTimes(1);
+    }
   });
 });
