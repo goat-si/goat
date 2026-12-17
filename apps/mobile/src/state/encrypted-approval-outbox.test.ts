@@ -629,8 +629,12 @@ describe("encrypted approval outbox delivery edges (L2-D-wire review round 2)", 
       reopened = await openEncryptedApprovalOutbox({ environmentId: ENV, store: s.store, factory: s.factory, now: s.now });
       return items.map((i) => i.sequence);
     });
-    const timeout = new Promise<"deadlock">((resolve) => setTimeout(() => resolve("deadlock"), 1_000));
-    expect(await Promise.race([delivery, timeout])).toBe(0);
+    // the fakes settle through microtasks only: a delivery still pending after many turns waits on itself
+    const stalled = (async () => {
+      for (let turn = 0; turn < 1_000; turn += 1) await Promise.resolve();
+      return "deadlock" as const;
+    })();
+    expect(await Promise.race([delivery, stalled])).toBe(0);
     expect(reopened).toMatchObject({ kind: "open" });
     expect(ack).not.toHaveBeenCalled();
   });
