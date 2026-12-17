@@ -22,6 +22,11 @@ LAN addresses, signed `addrs`) stays with P2-F.
 - File ownership (lane brief): `crates/goat2-pen-discovery/**`, `pen/conformance-vectors/host/discovery_test.go` and this
   entry. `lib.rs` and `Cargo.toml` are unchanged (P1-0 owns the module list), so the modules grow sub-files under
   `src/mdns/`, `src/magicdns/` and `src/directaddrs/`.
+- One file outside that list: `scripts/lib/os-side-effect-allowlist.ts` gets two entries, because `pnpm check:ratchets`
+  (`os-side-effect-apis`) flags the new wildcard UDP binds and the multicast join, and
+  [`os-side-effects.md`](../os-side-effects.md) "How to add a call site" asks for an entry naming the rule and the
+  person action behind it (the same as the mobile transport's MagicDNS client entry). The file is in no lane's
+  forbidden list; another Phase 1 lane adding its own entry merges as adjacent lines.
 
 ## Decisions
 
@@ -77,6 +82,9 @@ LAN addresses, signed `addrs`) stays with P2-F.
 - Mutations caught by the vectors (each applied alone, then reverted): no HTML escape of `<`, goodbye hold 1.5 s,
   no U+212A folding, no TTL clamp in the parser, known-answer threshold TTL/2 + 1.
 - `cargo clippy -p goat2-pen-discovery --all-targets --locked -- -D warnings` and `cargo fmt --all -- --check`: clean.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings; `git diff --check origin/goat2...HEAD`: clean;
+  `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `--manifests`: ok, 0 violations;
+  `node scripts/check-ratchets.ts` (what `pnpm check:ratchets` runs): exit 0, no regression.
 - NOT RUN: live multicast on macOS (no macOS host in this lane); it is `#[ignore]` and opt-in on any Unix.
 - NOT RUN: a Windows build of `src/mdns/source.rs` (`GetAdaptersAddresses`): no Windows target with a C toolchain here
   (`ring`'s build script needs MinGW); the code follows windows-sys 0.61.2's signatures.
