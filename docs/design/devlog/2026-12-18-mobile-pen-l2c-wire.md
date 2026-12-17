@@ -231,7 +231,8 @@ Where the build differs from the Plan text above, this section wins.
 
 ## Verification
 
-Gates on `b5e14f759d` (all exit 0):
+Gates on `b5e14f759d` (all exit 0; rerun after each review fix, last on `40926a9cc8`: Rust suites, clippy, fmt and the bindings
+check on `b5a40b728a`, 8 mobile vitest files / 273 tests, typecheck, oxlint, ratchets, discipline and diff check on `40926a9cc8`):
 
 - `cargo test --locked -p goat2-mobile-transport`: 246 passed, 0 failed (14 suites, `svc_l2c_sleep_reserve` 10).
 - `cargo test --locked -p goat2-client-ffi`: 121 passed, 0 failed (15 suites, `pen_sleep_ffi` 15, `bindgen` unchanged and green).
@@ -314,3 +315,16 @@ NOT RUN: CI (no labels, per the lane brief).
   handle id for dispatch, result and undo. P2: an undo that fails (a refused withdraw) retires the handle before a waiting
   call can run on it; a stop whose native call failed is retried by the next stop. The task asks for a code review with
   0 P0 / 0 P1, so a focused round 3 verifies these fixes (one round beyond the repo's two-round default, by the lane brief).
+- 2026-12-18 Astra 6.3 code review round 3 (focused) at `40926a9cc8`: PASS, 0 P0 / 0 P1. The four round-2 repros fail before and
+  pass after; extra probes (late commit across background, reload and a new activation; options changed before dispatch and
+  during I/O; failed withdraw; stop retry; 200 queued enqueues) pass. P3, fix forward: stopped Rust handle records stay in
+  the per-runtime table (1,000 create/stop cycles keep 1,000 small records, no live handle); a disjoint Rust id namespace
+  would let a successful stop drop its record without routing the id to Go.
+
+## Open gaps
+
+- P3 above (record retention per JS runtime).
+- NOT RUN (coordinator): Expo pod Swift compile and iOS simulator QA with the Release Hermes build; Android Gradle compile
+  and unit tests; a device run against a live relay; CI labels.
+- No app screen calls the sleep ingress yet; future callers import `apps/mobile/src/connection/penSleepIngress.ts` (not
+  GoatPen's functions) so the services switch routes them.
