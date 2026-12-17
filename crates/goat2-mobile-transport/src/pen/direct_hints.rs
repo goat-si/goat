@@ -237,6 +237,9 @@ struct State {
     last_ask: HashMap<String, i64>,
     ask_seq: u64,
     empty: HashMap<(String, String), Cooldown>,
+    /// When the network path last changed (store clock): a dial token issued at or before it reports nothing, so a race
+    /// on the old path never drops hints, starts a cooldown or completes a refresh on the new one.
+    network_at: Option<i64>,
     loading: bool,
     touched: HashSet<String>,
     cleared: bool,
@@ -633,6 +636,10 @@ impl DirectHintStore {
             }
             return String::new();
         }
+        // A refusal is the node's own answer on any path; what a race learned about paths is not, after a path change.
+        if s.network_at.is_some_and(|t| issued <= t) {
+            return String::new();
+        }
         match winner {
             "relay" => {
                 if let Some(e) = entry.filter(|e| e.at <= issued) {
@@ -697,6 +704,9 @@ impl DirectHintStore {
         let Some(dial_at) = s.issued(self.0.inc, token, node) else {
             return;
         };
+        if s.network_at.is_some_and(|t| dial_at <= t || reserved_at <= t) {
+            return;
+        }
         let Some(key) = canonical_key(key_b64) else {
             return;
         };
@@ -779,7 +789,12 @@ impl DirectHintStore {
         self.barrier(State::clear)
     }
     pub fn note_network_changed(&self) {
-        self.0.lock().empty.clear();
+        let now = (self.0.cfg.now_ms)();
+        let mut s = self.0.lock();
+        s.empty.clear();
+        // A refresh reserved on the old path completes nothing; a new dial reserves its own.
+        s.inflight.clear();
+        s.network_at = Some(now);
     }
     /// Whether the file has been read (and merged), waiting at most `limit`.
     pub fn wait_loaded(&self, limit: Duration) -> bool {

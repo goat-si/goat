@@ -337,6 +337,9 @@ impl HttpPool {
             owners.register_sweeper(weak);
             let _ = inner.sweeper.set(sweeper);
         }
+        let mut all = lock(process_pools());
+        all.retain(|w| w.strong_count() > 0);
+        all.push(Arc::downgrade(&inner));
         Self { inner }
     }
 
@@ -379,6 +382,15 @@ impl HttpPool {
     /// that needs a phone slot of its own (the phone's WebSocket, a pairing, a media stream) calls it first.
     pub async fn close_idle_for_node(&self, phone_key: &str, node_id: &str) {
         self.inner.close_idle_for_node(phone_key, node_id).await
+    }
+
+    /// Idle sessions this pool holds now (tests and diagnostics).
+    pub fn idle_sessions(&self) -> usize {
+        lock(&self.inner.state)
+            .nodes
+            .values()
+            .map(|np| np.idle.len())
+            .sum()
     }
 
     /// Runs one request on a pooled session. A reused session that fails before the host sent a byte is replaced by a
@@ -983,6 +995,27 @@ impl PoolInner {
         })
         .await;
     }
+}
+
+/// Every [HttpPool] of the process (weakly), for [close_idle_everywhere].
+fn process_pools() -> &'static Mutex<Vec<std::sync::Weak<PoolInner>>> {
+    static ALL: std::sync::OnceLock<Mutex<Vec<std::sync::Weak<PoolInner>>>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// [HttpPool::close_idle_for_node] on every pool of the process at once, under one wait of at most the close-idle wait
+/// (Go `tunnelPool.closeIdleForNode` before a socket, pairing or media dial, `socket.go:293`, `pairing.go:43`): a dial
+/// that needs a phone slot of its own frees the slots that `phone_key`'s idle HTTP sessions hold at `node_id`. Other
+/// keys' sessions are left alone. Returns how many pools were asked.
+pub async fn close_idle_everywhere(phone_key: &str, node_id: &str) -> usize {
+    let pools: Vec<HttpPool> = lock(process_pools())
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .map(|inner| HttpPool { inner })
+        .collect();
+    let n = pools.len();
+    futures_util::future::join_all(pools.iter().map(|p| p.close_idle_for_node(phone_key, node_id))).await;
+    n
 }
 
 fn fail_waiters(np: &mut NodePool, err: PoolError) {

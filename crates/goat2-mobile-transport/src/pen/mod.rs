@@ -5,7 +5,9 @@
 //! - [noise]: `Noise_IK_25519_ChaChaPoly_BLAKE2s`, `Noise_IKpsk2`, ML-KEM-768 hybrid, `rekey:65536`, explained refusals.
 //! - [wire]: Close codes, 5-byte mux frames, relay origins, cumulative ACKs, v2 tunnels, Pairing QR v1/v2.
 //! - [stream]: Inner encrypted `DATA`/`FIN`/`CREDIT` byte-stream framing and 512 KiB flow control.
-//! - [pathrace]: Candidate deduplication, staggered head starts, `RelayWinnerCache`, MagicDNS Quad100 validation.
+//! - [pathrace]: Candidate deduplication, staggered head starts, `RelayWinnerCache`, MagicDNS Quad100 validation,
+//!   the process network path generation ([pathrace::forget_paths]).
+//! - [magicnames]: The process cache of MagicDNS names resolved through Quad100 (TTL, one lookup in flight).
 //! - [login]: Ed25519 login proofs and strict-JSON assertion verification.
 //! - [session]: The closed set of phone sessions (`Listed`, `ServicePair`, `Account`, `Addrs`) and their handshakes.
 //! - [failback]: Live failback of a relay socket to the node's primary relay (injectable clock, coalesced).
@@ -18,6 +20,7 @@ pub mod direct_hints;
 pub mod failback;
 pub mod identity;
 pub mod login;
+pub mod magicnames;
 pub mod noise;
 pub mod pathrace;
 pub mod session;

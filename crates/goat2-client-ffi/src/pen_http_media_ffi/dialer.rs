@@ -16,7 +16,8 @@
 
 use crate::PenDirectHintCache;
 use goat2_mobile_transport::pen::client::{
-    CachedHints, PenClientError, PenDialOptions, dial_session, listed_session, splice_pen_stream,
+    CachedHints, PenClientError, PenDialOptions, PenIo, dial_session_over, listed_session,
+    splice_pen_stream,
 };
 use goat2_mobile_transport::pen::identity::PenIdentity;
 use goat2_mobile_transport::pen::noise::PqMode;
@@ -26,9 +27,14 @@ use goat2_mobile_transport::svc::http_pool::{
     DialFence, PoolDialer, PoolError, PoolIo, PoolTarget,
 };
 use goat2_mobile_transport::svc::{BoxFuture, Cancel};
+use goat2_mobile_transport::svc::tunnel_v2::Tunnels;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::oneshot;
 
 /// Keys kept before dead weak entries are collected on insert.
 const COLLECT_AFTER_KEYS: usize = 64;
@@ -67,6 +73,8 @@ pub(super) struct DialShared {
     cfg: DialConfig,
     hints: Option<Arc<PenDirectHintCache>>,
     winners: RelayWinnerCache,
+    /// The relay tunnels this service's dials share; retired process-wide.
+    pub(super) tunnels: Tunnels,
     tables: Mutex<Tables>,
 }
 
@@ -90,6 +98,7 @@ impl DialShared {
             cfg,
             hints,
             winners: RelayWinnerCache::new(),
+            tunnels: Tunnels::default(),
             tables: Mutex::new(Tables::default()),
         })
     }
@@ -278,7 +287,7 @@ impl PoolDialer for PenPoolDialer {
             let cached = shared.cached_hints(&target).await;
             let opts = shared.options(&target, &ctx);
             let session = listed_session(&opts);
-            let dialed = dial_session(
+            let dialed = dial_session_over(
                 &opts,
                 &session,
                 &ctx.identity,
@@ -286,6 +295,7 @@ impl PoolDialer for PenPoolDialer {
                 &cached,
                 cancel.notifier(),
                 cancel.flag(),
+                Some(&shared.tunnels),
             )
             .await;
             match dialed {
@@ -294,8 +304,11 @@ impl PoolDialer for PenPoolDialer {
                         // Dropping the link closes it; the pool would close the session anyway.
                         return Err(fenced(&fence));
                     }
-                    let (io, _closed) = splice_pen_stream(d.link, d.session);
-                    Ok(Box::new(io) as Box<dyn PoolIo>)
+                    let (io, closed) = splice_pen_stream(d.link, d.session);
+                    Ok(Box::new(SplicedIo {
+                        io,
+                        closed: Some(closed),
+                    }) as Box<dyn PoolIo>)
                 }
                 Err(PenClientError::Canceled) => Err(fenced(&fence)),
                 Err(e) => Err(PoolError::Dial {
@@ -304,6 +317,46 @@ impl PoolDialer for PenPoolDialer {
                 }),
             }
         })
+    }
+}
+
+/// A pooled Pen stream whose shutdown ends only once the session's own close went out (the splice reports it): the
+/// pool's session close, and so `close_idle_for_node` before another dial, waits until the phone slot is on its way
+/// back (bounded by the pool's close bound, past which the pool aborts the connection).
+struct SplicedIo {
+    io: PenIo,
+    closed: Option<oneshot::Receiver<Option<u16>>>,
+}
+
+impl AsyncRead for SplicedIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for SplicedIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        // An error shutting the stream down still waits for the splice: it ends the session either way.
+        let _ = std::task::ready!(Pin::new(&mut self.io).poll_shutdown(cx));
+        if let Some(closed) = self.closed.as_mut() {
+            let _ = std::task::ready!(Pin::new(closed).poll(cx));
+            self.closed = None;
+        }
+        Poll::Ready(Ok(()))
     }
 }
 

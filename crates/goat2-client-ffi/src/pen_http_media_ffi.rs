@@ -54,7 +54,9 @@ use zeroize::{Zeroize, Zeroizing};
 pub const MAX_HTTP_MEDIA_REQUEST_JSON_BYTES: u64 = 176 * 1024 * 1024;
 const MAX_REQUEST_ID_LEN: usize = 128;
 const MAX_RELAYS: usize = 32;
-const MAX_DIRECT: usize = 16;
+/// Direct hint lines a request may carry (LAN discovery's and the QR's); the dial keeps Go's `NodeFromHints` rules: at
+/// most 2 MagicDNS names, at most 16 checked literals, the rest dropped.
+const MAX_DIRECT: usize = 64;
 /// Request ids cancelled before their request reached Rust (a cancel that overtook the queued start), kept so that
 /// start fails `canceled`. Ids are unique per JS runtime; the oldest are forgotten first.
 const MAX_EARLY_CANCELS: usize = 256;
@@ -343,6 +345,19 @@ struct UploadFields {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CloseIdleFields {
+    noise_key: String,
+    node_id: String,
+}
+
+impl Drop for CloseIdleFields {
+    fn drop(&mut self) {
+        self.noise_key.zeroize();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RouteFields {
     #[serde(flatten)]
     node: NodeFields,
@@ -402,7 +417,7 @@ fn prepare(n: &NodeFields) -> Result<Prepared, PenHttpFailure> {
         return Err(invalid("each relay is one non-empty line"));
     }
     if n.direct.len() > MAX_DIRECT || !n.direct.iter().all(|r| line_ok(r)) {
-        return Err(invalid("direct addresses are at most 16 lines"));
+        return Err(invalid("direct addresses are at most 64 lines"));
     }
     if n.relays.is_empty() && n.direct.is_empty() {
         return Err(invalid("at least one relay or direct address is required"));
@@ -703,6 +718,18 @@ impl PenHttpMedia {
     pub fn dial_contexts_of(&self, owner: &str) -> usize {
         self.inner.dialer.contexts_of(owner)
     }
+
+    /// Counters of this service's relay tunnels (tests and diagnostics).
+    #[doc(hidden)]
+    pub fn tunnel_stats(&self) -> goat2_mobile_transport::svc::tunnel_v2::TunnelStats {
+        self.inner.dialer.tunnels.stats()
+    }
+
+    /// Idle pooled sessions right now (tests and diagnostics).
+    #[doc(hidden)]
+    pub fn idle_sessions(&self) -> usize {
+        self.inner.pool.idle_sessions()
+    }
 }
 
 #[uniffi::export]
@@ -896,13 +923,37 @@ impl PenHttpMedia {
         .unwrap_or(false)
     }
 
-    /// Interrupts pending setup, closes idle sessions and keeps busy ones out of the pool. Returns the idle sessions
-    /// closed.
+    /// Interrupts pending setup, closes idle sessions and keeps busy ones out of the pool, and retires the process's relay
+    /// tunnels (Go `EvictTunnelSessions`). Returns the idle sessions closed.
     pub fn evict(&self) -> u32 {
         std::panic::catch_unwind(AssertUnwindSafe(|| {
+            goat2_mobile_transport::svc::tunnel_v2::retire_process_tunnels();
             u32::try_from(self.inner.pool.evict()).unwrap_or(u32::MAX)
         }))
         .unwrap_or(0)
+    }
+
+    /// Before a dial that needs a phone slot of its own on another transport (a Go socket or pairing): closes the idle
+    /// sessions that the request's phone key holds at its node in every Rust pool of the process, and completes with
+    /// `{"closed":true}` once they closed or the close-idle wait passed. Request JSON: `{noiseKey, nodeId}`.
+    pub fn close_idle_for_node(&self, request_json: String, completion: Arc<dyn PenHttpCompletion>) {
+        let inner = &self.inner;
+        inner.run(completion, |once| {
+            let req: CloseIdleFields = parse(request_json)?;
+            let mut key = decode_key_32(&req.noise_key).map_err(|_| invalid("invalid noiseKey"))?;
+            let identity = PenIdentity::from_phone_noise_key(key);
+            key.zeroize();
+            let phone_key = identity.map_err(|_| invalid("invalid noiseKey"))?.noise_pub_b64();
+            if !valid_node_id(&req.node_id) {
+                return Err(invalid("invalid nodeId"));
+            }
+            let node_id = req.node_id.clone();
+            inner.spawn(once, async move {
+                goat2_mobile_transport::svc::http_pool::close_idle_everywhere(&phone_key, &node_id)
+                    .await;
+                Ok(r#"{"closed":true}"#.to_owned())
+            })
+        });
     }
 
     /// The owner's current generation (1 or more), 0 for an invalid name or a full owner table. A map read.

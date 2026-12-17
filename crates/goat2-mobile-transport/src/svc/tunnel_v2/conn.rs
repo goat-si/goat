@@ -53,6 +53,10 @@ impl ClientSocket {
     }
 
     pub async fn send(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
+        self.send_inner(payload, false).await
+    }
+
+    async fn send_inner(&self, payload: Vec<u8>, flushed: bool) -> Result<(), TunnelError> {
         if payload.len() > MAX_SESSION_MESSAGE {
             return Err(TunnelError::MessageTooLarge);
         }
@@ -60,10 +64,13 @@ impl ClientSocket {
             return Err(TunnelError::Closed(close_code::ABNORMAL));
         }
         let len = payload.len();
-        self.link
-            .send_data(Message::Binary(payload.into()), len)
-            .await
-            .map_err(|_| TunnelError::Closed(close_code::ABNORMAL))
+        let msg = Message::Binary(payload.into());
+        let sent = if flushed {
+            self.link.send_data_flushed(msg, len).await
+        } else {
+            self.link.send_data(msg, len).await
+        };
+        sent.map_err(|_| TunnelError::Closed(close_code::ABNORMAL))
     }
 
     pub async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
@@ -76,7 +83,16 @@ impl ClientSocket {
 
     pub async fn close(mut self, code: u16) {
         self.closed = true;
+        self.rx.finish(TunnelError::Closed(code));
         self.link.close(code);
+    }
+
+    /// Closes the socket and returns once its close frame was written, the socket ended, or `bound` passed.
+    pub async fn close_flushed(mut self, code: u16, bound: Duration) {
+        self.closed = true;
+        self.rx.finish(TunnelError::Closed(code));
+        let written = self.link.close_reported(code);
+        let _ = tokio::time::timeout(bound, written).await;
     }
 }
 
@@ -84,6 +100,7 @@ impl Drop for ClientSocket {
     fn drop(&mut self) {
         if !self.closed {
             self.closed = true;
+            self.rx.finish(TunnelError::Closed(close_code::NORMAL));
             self.link.close(close_code::NORMAL);
         }
     }
@@ -109,6 +126,25 @@ impl RelayConn {
         }
     }
 
+    /// Sends one session message and returns once it was written to the socket.
+    pub async fn send_flushed(&self, payload: Vec<u8>) -> Result<(), TunnelError> {
+        match self {
+            Self::Tunnel(s) => s.send_flushed(payload).await,
+            Self::Socket(s) => s.send_inner(payload, true).await,
+        }
+    }
+
+    /// Splits off the receiving side, so one task can read while another writes. The conn keeps sending and closing
+    /// (dropping it still closes the session) and still sees the session's end for its send errors; only the returned
+    /// [RelayRecv] may read.
+    pub fn split(self) -> (RelayConn, RelayRecv) {
+        let rx = match &self {
+            Self::Tunnel(s) => s.rx.clone_handle(),
+            Self::Socket(s) => s.rx.clone_handle(),
+        };
+        (self, RelayRecv(rx))
+    }
+
     /// The next session message, or the session's end.
     pub async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
         match self {
@@ -130,6 +166,51 @@ impl RelayConn {
             Self::Tunnel(s) => s.close(code).await,
             Self::Socket(s) => s.close(code).await,
         }
+    }
+
+    /// Ends the session and returns once its close went out on the relay socket (or the socket ended, or `bound`
+    /// passed): a phone slot this session held is free once that close reaches the node.
+    pub async fn close_flushed(self, code: u16, bound: Duration) {
+        match self {
+            Self::Tunnel(s) => s.close_flushed(code, bound).await,
+            Self::Socket(s) => s.close_flushed(code, bound).await,
+        }
+    }
+}
+
+/// The receiving side of a split [RelayConn].
+pub struct RelayRecv(InboxRx);
+
+impl std::fmt::Debug for RelayRecv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayRecv").finish_non_exhaustive()
+    }
+}
+
+impl RelayRecv {
+    /// The next session message, or the session's end.
+    pub async fn recv(&mut self) -> Result<Vec<u8>, TunnelError> {
+        self.0.recv().await
+    }
+
+    /// A handle that changes this side's receive queue cap from anywhere (the race raises it after confirmation).
+    pub fn queue_limit(&self) -> RelayQueueLimit {
+        RelayQueueLimit(self.0.clone_handle())
+    }
+}
+
+/// Sets the receive queue cap of one relay session.
+pub struct RelayQueueLimit(InboxRx);
+
+impl Clone for RelayQueueLimit {
+    fn clone(&self) -> Self {
+        Self(self.0.clone_handle())
+    }
+}
+
+impl RelayQueueLimit {
+    pub fn set(&self, bytes: usize) {
+        self.0.set_limit(bytes);
     }
 }
 
