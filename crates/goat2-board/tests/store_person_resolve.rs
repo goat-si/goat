@@ -301,3 +301,16 @@ fn a_board_with_a_person_resolution_writes_a_snapshot_older_stores_refuse() {
     assert_eq!(resolved_ids(&read), std::slice::from_ref(&blocked.event_id));
     assert!(!f.store.summary(&f.board).unwrap().unwrap().read_only);
 }
+
+#[test]
+fn a_v2_plan_file_is_still_a_future_format() {
+    let mut f = fixture();
+    f.post(&Caller::Person, "kept", "k").unwrap();
+    f.store.flush().unwrap();
+    let path = f.dir.path().join("thr_owner/board/plan.json");
+    let mut plan: serde_json::Value = snapshot::read(&path).unwrap();
+    plan["v"] = serde_json::json!(2);
+    snapshot::write(&path, &plan).unwrap();
+    f.reopen();
+    assert!(f.store.summary(&f.board).unwrap().unwrap().read_only);
+}

@@ -159,6 +159,9 @@ Round 1 answered `PLAN: CHANGES` with four P1s. Each was checked against the cod
   regression `a_board_with_a_person_resolution_writes_a_snapshot_older_stores_refuse` checks `v` stays 1 before
   the resolve and becomes 2 after a resolve and a later post, and that this build reopens writable with the later
   event readable.
+- Close-out of that P1: **CODE: 0 P0 / 0 P1** at `8f340909154d` (no remaining writable recovery path). Its P2 is
+  fixed: `plan.json` keeps a version ceiling of 1 (`sync_plan_file`), tested by
+  `a_v2_plan_file_is_still_a_future_format`.
 
 ## Surfaces touched
 | Layer | Files |
@@ -223,8 +226,8 @@ All proofs are on branch `goat/d8f31245`. Each check names the commit it ran on.
   runs). The other 11 `board_mesh_hub` tests pass, Hub moves included.
 
 ## Open Gaps
-1. Independent code review (gpt-6.3-astra, high).
-2. Draft PR and mobile simulator QA by the coordinator.
+1. Mobile iOS Simulator Release Hermes QA with the paired GOAT Dev host (the coordinator runs it on the Draft PR).
+2. Opt-in CI labels and merge belong to the coordinator (this lane opens a Draft PR only).
 3. P2, fix forward: Hub archive and transfer after a compaction replays journal lines only, so retained receipts
    (member and person) live only in the snapshot. The next step is a compact-then-transfer regression in
    `crates/goat2-host-bot` archive tests, and carrying receipts of retained events into the rewritten journal.

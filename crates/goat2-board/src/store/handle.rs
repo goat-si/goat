@@ -666,6 +666,11 @@ impl BoardHandle {
     fn sync_plan_file(&mut self) -> BoardResult<()> {
         if self.layout.plan.exists() {
             match snapshot::read::<PlanFile>(&self.layout.plan) {
+                // The shared reader also accepts snapshot v2; plan.json itself is still only v1.
+                Ok(file) if file.v > FORMAT_VERSION => {
+                    self.read_only = Some(ReadOnlyReason::FutureFormat);
+                    return Ok(());
+                }
                 Ok(file) if file.plan == self.plan => return Ok(()),
                 Err(BoardError::ReadOnly(ReadOnlyReason::FutureFormat)) => {
                     self.read_only = Some(ReadOnlyReason::FutureFormat);
