@@ -2,7 +2,7 @@
 // roster lists bots only (no threads, no Now strip), each pinned bot once in the grid.
 import type { BotRowData } from "../host/store.ts";
 
-/** Tiles per row in the pinned grid: four 44 px faces fit the narrowest sidebar (200 px) with their gaps. */
+/** Most tiles per row in the pinned grid (the default sidebar); a narrower sidebar wraps to fewer whole tiles (botHome.css). */
 export const PINNED_COLUMNS = 4;
 /** Rows of tiles shown before Show more (A3: a bounded grid). */
 export const PINNED_ROWS = 2;

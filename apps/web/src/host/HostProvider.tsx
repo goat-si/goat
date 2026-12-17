@@ -12,7 +12,7 @@ import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
-import { hostStorageScope, onAccountBoundary } from "./hostIdentity.ts";
+import { hostStorageScope, hostUiScope, hostUiScopes, onAccountBoundary } from "./hostIdentity.ts";
 import { memoryStorage, localStorageOutbox } from "./outbox.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { OfflineTransport, WebSocketTransport, type Transport } from "./transport.ts";
@@ -93,6 +93,8 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
       demo: null,
     });
     if (storage) ownerStores.set(client, storage);
+    const uiScope = scope ? hostUiScope(desktop, endpoint.wsUrl, endpoint.token) : null;
+    if (uiScope) hostUiScopes.set(client, uiScope);
     return { client, transport, rawTransport: transport, now: () => new Date(), desktop, build: injected?.build ?? null };
   };
   const endpoint = () => desktopHostEndpoint(injected) ?? { wsUrl: url, token };
