@@ -37,6 +37,7 @@ func main() {
 		os.Exit(2)
 	}
 	r := phoneoracle.NewResponder(id)
+	r.ServeError = func(err error) { fmt.Fprintf(os.Stderr, "serve: %v\n", err) }
 	addr, err := r.Start()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "listen: %v\n", err)

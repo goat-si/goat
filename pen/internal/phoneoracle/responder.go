@@ -38,6 +38,8 @@ type Responder struct {
 	ID           *ident.Identity
 	InviteSecret []byte
 	AccountPhone bool
+	// ServeError, when set before Start, receives the error that ended serving (never http.ErrServerClosed).
+	ServeError func(error)
 
 	ln  net.Listener
 	srv *http.Server
@@ -57,7 +59,11 @@ func (r *Responder) Start() (string, error) {
 	mux.HandleFunc("/v1/direct/", r.handle(0))
 	mux.HandleFunc("/slow/v1/client/", r.handle(350*time.Millisecond))
 	r.ln, r.srv = ln, &http.Server{Handler: mux}
-	go func() { _ = r.srv.Serve(ln) }()
+	go func() {
+		if err := r.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && r.ServeError != nil {
+			r.ServeError(err)
+		}
+	}()
 	return ln.Addr().String(), nil
 }
 

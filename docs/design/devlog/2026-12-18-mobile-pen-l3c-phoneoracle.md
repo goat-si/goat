@@ -50,3 +50,13 @@ no edit under `apps/mobile/**` or `crates/goat2-mobile-transport/src/svc/**`.
 - Delete `pen/mobile` (with `conformance_direct_hints_test.go`) and `goat-pen/go`; nothing else in `pen/` needs editing.
 - Rust doc comments that cite `pen/mobile/*.go` line ranges (for example `goat2-mobile-transport` `pen/identity.rs`,
   `goat2-host-mesh` `offline_trust/envelope.rs`) should then point at `pen/internal/phoneoracle`.
+
+## Review
+- Round 1, Codex `gpt-6.3-astra` (high, default tier), exact head `2a1624519d`: APPROVE, 0 P0 / 0 P1. The reviewer also built
+  both packages for iOS and Android arm64, ran the oracle with `-race`, diffed `gobind -lang=go,java,objc` output of the app
+  module (identical) and replayed the base daemon tests against the head.
+- Fixed forward: P2, the daemon test no longer decodes `MembersJSON`, so `pen/mobile/signin_result_test.go` pins the
+  bindings' wrapper (members named and given this build's relays, unusable members dropped, `null` without a mesh, another
+  phone's assertion refused); P3, `interoptest` prints a serve error again (`Responder.ServeError`).
+- Accepted: P3, gobind exposes setters for exported vars, so an app that reassigned `ErrSleepEnvelopeInvalid` (or another
+  re-exported sentinel) would no longer match what the codec returns. No caller does; the sentinels are not meant to be set.
