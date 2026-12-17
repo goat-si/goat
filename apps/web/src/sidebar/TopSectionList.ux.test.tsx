@@ -115,7 +115,8 @@ it("orders section rows by the sidebar thread sort while the sections keep their
   setWebLocaleForTest("en");
   const cards = [
     makeCard("old", { createdAt: "2026-11-02T10:00:00.000Z", updatedAt: "2026-12-01T09:00:00.000Z" }),
-    makeCard("mid", { createdAt: "2026-11-03T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z" }),
+    makeCard("mid", { createdAt: "2026-11-03T10:00:00.000Z", updatedAt: "2026-12-01T10:00:00.000Z",
+      engine: { providerInstanceId: "claude", modelSelection: { instanceId: "claude", model: "opus" }, runtimeMode: "full-access", cwd: "/work/alpha" } }),
     makeCard("new", { createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-12-01T11:00:00.000Z" }),
     makeCard("hot", { createdAt: "2026-11-04T10:00:00.000Z", updatedAt: "2026-12-01T12:00:00.000Z" }),
   ];
@@ -129,22 +130,27 @@ it("orders section rows by the sidebar thread sort while the sections keep their
     { id: "ops", title: "Ops", collapsed: false, members: ["hot"] },
   ] }));
   const codex = { instanceId: "codex", driverKind: "codex", enabled: true, displayName: "Codex" } as SidebarProviderEntry;
-  const actions: ShortcutActions = { providers: new Map([["codex", codex]]), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn() };
+  const claude = { instanceId: "claude", driverKind: "claudeAgent", enabled: true, displayName: "Claude" } as SidebarProviderEntry;
+  const actions: ShortcutActions = { providers: new Map([["codex", codex], ["claude", claude]]), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn() };
   const props = { state: readTopSections(), ...shells(cards), keyOf, actions, active: null, sortOrder: "updated_at" as const };
   const { host, rerender } = mount(createElement(TopSectionList, props));
   const order = () => [...host.querySelectorAll("[data-top-section]")].map(section =>
     section.getAttribute("data-top-section") + ":" + [...section.querySelectorAll("[data-top-member]")].map(row => row.getAttribute("data-top-member")).join(","));
+  // Each row keeps its own thread's provider icon wherever the sort puts it.
+  const icons = () => [...host.querySelectorAll("[data-top-member]")].map(row =>
+    row.getAttribute("data-top-member") + "=" + row.querySelector('[role="img"]')?.getAttribute("aria-label"));
+  const expectedIcons = (ids: string) => ids.split(",").map(id => id + "=" + (id === "mid" ? "Claude" : "Codex"));
   expect(order()).toEqual(["rel:new,mid,old", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("new,mid,old,hot"));
 
   // A message in the bottom thread makes it the most recent: it moves to the top of its own section only.
   const sent = cards.map(card => card.id === "old" ? { ...card, updatedAt: "2026-12-01T12:30:00.000Z" } : card);
   rerender(createElement(TopSectionList, { ...props, ...shells(sent) }));
   expect(order()).toEqual(["rel:old,new,mid", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("old,new,mid,hot"));
 
   rerender(createElement(TopSectionList, { ...props, ...shells(sent), sortOrder: "created_at" }));
   expect(order()).toEqual(["rel:mid,old,new", "ops:hot"]);
+  expect(icons()).toEqual(expectedIcons("mid,old,new,hot"));
   expect(readTopSections().sections.map(section => section.members)).toEqual([["old", "mid", "new"], ["hot"]]);
-  for (const row of host.querySelectorAll("[data-top-member]")) {
-    expect(row.querySelector('[role="img"]')?.getAttribute("aria-label"), row.getAttribute("data-top-member")!).toContain("Codex");
-  }
 });
