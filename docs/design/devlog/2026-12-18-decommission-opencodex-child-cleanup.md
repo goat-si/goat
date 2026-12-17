@@ -283,3 +283,27 @@ No line in `goat2-host-core` (`host-core-src-lines` 91490 / 91495, as on the bas
   `a_stage_resumed_after_a_restart_mid_cleanup_never_looks_targets_up_again` (stage `running`, `attempts = 1`, no
   data or the marker, a replacement link attached and recorded: no call). Mutation proof: with the earlier rule
   (`from_stage_data` alone) that test FAILED (the replacement `lnk_…bb` was detached and revoked); restored, it passes.
+
+## Code review r4: APPROVE at `e21ccf7fe7` (0 P0 / 0 P1)
+
+- r3 P1 resolved: the marker and the running transition are one record write; `first_cleanup` is passed only after it
+  was saved; a resumed stage without kept targets runs no effect.
+- Open P3 (fix forward): the restart test builds the interrupted record by hand; it could also assert the on-disk
+  `running`, `attempts = 1` and marker while `ChildMode::Gate` holds the Child, to pin the production write.
+- After the approval, one test-only gate fix: the hanging fake revoke in the unit tests never ends instead of sleeping
+  (`check-discipline` `test-fixed-sleep`).
+
+## Final verification (head of this branch, merged with `origin/goat2` `b5c059e702`, macOS arm64)
+
+- `cargo test -p goat2-host --test pen_links_two_hosts`: 62 passed (13 OpenCodex cleanup tests, 12 existing decommission
+  tests); `-p goat2-host-ports --lib -- decommission opencodex_child_link` 17 passed; `-p goat2-host-service --lib --
+  opencodex fleet_updater decommission` 159 passed (1 ignored, existing); `-p goat2-host-control-runtime --lib` 12 passed
+  (`fleet_forget_6212_removes_learner_and_keeps_voter` ok); `-p goat2-fleet --lib decommission` 10 passed;
+  `-p goat2-contracts` all passed (generated TS and schema current); `-p goat2-host-core --lib opencodex_child_link` 1
+  passed; `pnpm -C packages/contracts-rs typecheck` exit 0.
+- clippy `--all-targets -D warnings` on goat2-contracts, goat2-fleet, goat2-host-service, goat2-host-ports,
+  goat2-host-control-runtime, goat2-host: clean; `cargo fmt --all --check`; `node scripts/check-ratchets.ts` exit 0
+  (`host-core-src-lines` 91492 / 91495, no host-core line from this change); `node scripts/check-discipline.ts
+  origin/goat2 HEAD` 0 findings; `git diff --check` clean.
+- NOT RUN: Windows and Linux; a live decommission with a real OpenCodex Home and an attached Child (the attach sender that
+  writes the ledger is the next PR); CI (opt-in labels are the coordinator's).
