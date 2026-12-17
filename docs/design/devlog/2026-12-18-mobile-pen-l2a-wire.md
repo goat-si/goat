@@ -353,3 +353,47 @@ facade (`5175cc247e18`, 9 of 9 run against it) and passes after:
 7. P2 the controller test now runs the production `readPhoneHello` on a protocol-versioned `phone_hello`. The active
    pairing screen's network observation (`penPairingPlatform.ts subscribePenNetworkPath`) still loads GoatPen until #6258's
    shell lands; merging this branch with #6258 keeps its shell lines.
+## Code review round 2 (Astra 6.3, continueFrom: PASS, 0 P0 / 0 P1) and fix-forward
+
+All four round-1 P1s and P2-5 CLOSED; the reviewer reran its 10 in-memory probes against the fixed facade, all passing.
+P2-6 had two gaps left, fixed here: `pen_pairing_identity_from_noise_key` wraps its key in `Zeroizing` first, and the
+admission request sits in an `AdmitRequestGuard` that zeroizes its assertion on drop, a panic's unwinding included. P2-7
+stays as stated (the pairing screen's network observation is #6258's shell after the merge below).
+
+Rounds: plan 3 (FAIL 5 P1 -> FAIL 2+1 P1 -> 1 closed, 2 narrowed and closed in code review round 1), code 2 (FAIL 4 P1 / 3 P2 ->
+PASS). Every P1 has a regression test that failed before its fix.
+
+## Merge with goat2
+
+`origin/goat2` moved to `5dceda2214` (#6258 L1-E landed among others). Merged once (no rebase): `penPairingPlatform.ts` keeps the
+facade's pairing native, relay provider and identity read (the facade loads GoatPen only for a fallback ticket or a Go
+room, which is what #6258's `lazyPairingNative` protected) and #6258's shell network observer; `platform.ts` keeps the
+facade broadcast in place of #6258's `penNativeRequested()`-gated Go call (the facade asks Go only for its Go rooms).
+`SmokeMain.swift`, `GoatPenRsModule.swift/.kt` and `penPairing.ts` merged cleanly. The route screen harness
+(`test-support/ConnectionsNewRouteScreen.harness.tsx`) mocks the facade's relay provider like it mocks `loadPenRelays`.
+
+## Check record (C) at 9f89272727
+
+- `cargo test --locked -p goat2-client-ffi`: every binary green, 115 tests (`pen_pairing_ffi` 6, lib 11 including the 3
+  pairing unit tests, `pen_go_interop` 10, ...). `cargo test --locked -p goat2-mobile-transport --test svc_l2a_interop`: 6
+  passed (moved harness).
+- `cargo clippy -p goat2-client-ffi -p goat2-mobile-transport --all-targets --locked -- -D warnings`: clean.
+  `cargo fmt --all -- --check`: clean.
+- `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: deterministic, `check-apple-deps` passed for
+  aarch64-apple-ios, -ios-sim and -darwin, Swift 6 smoke passed (with #6258's compiled relays smoke and `PairingSmoke`).
+- vitest over every touched or related suite (pairing, services switch, platform, penShell, penRelays, penSocket*,
+  penTransportSwitch, penDirect*, penHttpTunnel, cloud, push, QR approval, every features/connection suite, startup graph,
+  app updates, service groups, goat-pen module): 47 files, 850 tests passed. `hubEnvironment.test.ts` and
+  `useRetryEnvironment.test.tsx` fail to load (`reading 'config'`), and fail the same way with goat2's version of every
+  mobile file this branch changes: a base failure.
+- `pnpm --filter @goat/mobile typecheck`: one error, `src/features/goat-bot/goatBotFace3d.ts:159` (the `connecting` face state
+  #6249 added is missing from #6260's art table); that file is untouched here and the error is on `origin/goat2` itself.
+- `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2` (0 findings), `git diff --check`:
+  pass.
+- Load proof (AGENTS.md, lane Mac Studio, never the owner's laptop): `pen_pairing_ffi` and `svc_l2a_interop`, 50 runs each with
+  `RUST_TEST_THREADS=4` and 16 busy cores: 0 failures; every busy loop reaped by the script's trap.
+
+NOT RUN: the Expo Swift group file and all Kotlin are not compiled here (no Expo pod build, no kotlinc or Android SDK on this
+lane machine); iOS simulator QA with the group on Rust (Release Hermes, `GOAT Dev iPhone`) and its PR Evidence screenshot;
+Android Gradle `:goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest`; a sign-in against the production login service.
+The coordinator runs these.
