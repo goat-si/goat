@@ -197,12 +197,15 @@ fn a_phone_pairs_through_the_ffi_and_the_probe_and_identity_read_follow_its_list
 struct Fake {
     url: String,
     seen: mpsc::Receiver<(String, String)>,
+    /// Dropping the fake ends its thread and closes the connections it holds.
+    _stop: mpsc::Sender<()>,
 }
 
 fn fake(answers: Vec<(u16, &'static str)>) -> Fake {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (tx, seen) = mpsc::channel();
+    let (stop, stopped) = mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut held = Vec::new();
         for (status, body) in answers {
@@ -236,11 +239,15 @@ fn fake(answers: Vec<(u16, &'static str)>) -> Fake {
                 body.len()
             );
         }
-        // Keep held connections open until the test ends.
-        std::thread::sleep(Duration::from_secs(60));
+        // Held connections stay open until the test drops the fake.
+        let _ = stopped.recv();
         drop(held);
     });
-    Fake { url, seen }
+    Fake {
+        url,
+        seen,
+        _stop: stop,
+    }
 }
 
 const PHONE_KEY: [u8; 32] = [0x7a; 32];
@@ -473,6 +480,7 @@ fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ok() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        // discipline-allow: test-fixed-sleep the 20 ms step of a poll bounded by the 10 s deadline above
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -514,11 +522,16 @@ fn room_events_carry_their_room_id_survive_a_failing_sink_and_end_at_stop() {
     );
     svc.stop_account_room(room.clone());
     let after = sink.count();
-    std::thread::sleep(Duration::from_millis(300));
+    // The room's callback task ends right after its final "stopped": nothing can follow it.
+    wait_for("the final stopped", || {
+        sink.events.lock().unwrap()[after..]
+            .iter()
+            .any(|(_, k, v)| k == "state" && v == "stopped")
+    });
     let late: Vec<_> = sink.events.lock().unwrap()[after..].to_vec();
-    assert!(
-        late.iter().all(|(_, k, v)| k == "state" && v == "stopped"),
-        "only the final stopped: {late:?}"
+    assert_eq!(
+        late,
+        vec![(room.clone(), "state".to_owned(), "stopped".to_owned())]
     );
     assert_eq!(
         code(svc.update_account_room_network_state(room.clone(), "wifi".into())),

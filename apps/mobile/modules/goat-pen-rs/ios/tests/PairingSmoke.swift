@@ -76,6 +76,7 @@ enum PairingSmoke {
       seen.lock.lock()
       found = seen.events.contains { $0.0 == GoatPenPairingBridge.stateEvent && $0.1["roomId"] as? String == room }
       seen.lock.unlock()
+      // discipline-allow: test-fixed-sleep the 20 ms step of a poll bounded by the 10 s deadline above
       if !found { Thread.sleep(forTimeInterval: 0.02) }
     }
     expect(found, "a state event names room \(room)")

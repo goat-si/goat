@@ -28,6 +28,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+// discipline-allow: test-fixed-sleep a zero-delay macrotask flush, no deadline and no child process
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fault = () => Object.assign(new Error("ERR_PEN_RS_FAULT: panic"), { code: "ERR_PEN_RS_FAULT" });
 
@@ -127,6 +128,7 @@ function world(options: { rust?: boolean; version?: number; goForbidden?: boolea
     isForeground: () => w.active,
     subscribeAppState: (fn) => { w.appState.add(fn); return { remove: () => w.appState.delete(fn) }; },
     native: () => ({ Pairing: rust.native }) as unknown as PenServicesNative,
+    // discipline-allow: test-fixed-sleep the switch's injected timer (its 10 s health window), never awaited by a test
     setTimer: (cb, ms) => setTimeout(cb, ms),
     clearTimer: (t) => clearTimeout(t),
   });
@@ -467,6 +469,7 @@ describe("the pairing controller on Rust with GoatPen forbidden", () => {
       storage: items(new Map()), phoneKeys: items(keys),
       register: async (target) => { targets.push(target); },
       random: (n) => new Uint8Array(n).fill(4),
+      // discipline-allow: test-fixed-sleep pairingFlow's injected clock (Checking timers); the tests end before they fire
       clock: { now: Date.now, setTimer: (ms, fn) => { const t = setTimeout(fn, ms); return { cancel: () => clearTimeout(t) }; } },
       device: { name: "Phone", platform: "ios", appVersion: "1" },
       show: () => undefined, requestId: () => "r",
