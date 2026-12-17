@@ -627,3 +627,62 @@ async fn a_device_answering_on_another_pen_node_is_never_asked() {
     assert_eq!(oc["home"]["outcome"], "none", "{done}");
     assert_eq!(recorded(&fx), [LINK]);
 }
+
+/// A restart (or a lost save) after the cleanup's stage started, before its targets were kept: the resumed stage asks
+/// and changes nothing, even though a replacement link is attached and recorded by then.
+#[tokio::test]
+async fn a_stage_resumed_after_a_restart_mid_cleanup_never_looks_targets_up_again() {
+    for marker in [
+        None,
+        Some(goat2_host_ports::control::decommission_opencodex::attempt_started()),
+    ] {
+        let hooks = FakeHooks::new(false);
+        let fx = fixture(&hooks, true).await;
+        let mut busy = options();
+        busy.mode = MachineDecommissionMode::FailIfBusy;
+        let failed =
+            ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
+                .clone();
+        assert_eq!(failed["state"], "failed", "{failed}");
+        // As the record stood when the host stopped: the stage started once, nothing kept.
+        store_for_host(&fx.local)
+            .update(REMOTE_DEVICE_ID, |r| {
+                let mut next = r?.clone();
+                let receipt = next.stages.iter_mut().find(|s| {
+                    s.stage == goat2_contracts::MachineDecommissionStage::UninstallWipe
+                })?;
+                receipt.status = goat2_contracts::MachineDecommissionStageStatus::Running;
+                receipt.attempts = 1;
+                receipt.data = marker.clone().map(|m| json!({"opencodex": m}));
+                Some((next, ()))
+            })
+            .unwrap();
+        record_issued(&fx, NEWER, 2);
+        set(
+            &hooks,
+            ChildMode::Answer {
+                status: owned(NEWER),
+                detach: detached(),
+            },
+            home_status(&[(NEWER, 2)]),
+        );
+        finish_remote_run(&fx);
+        let done =
+            ok(run_decommission(&fx.local, request(busy, Some(REMOTE_DEVICE_ID))).await)["record"]
+                .clone();
+        assert_eq!(done["state"], "done", "{done}");
+        let oc = &stage(&done, "uninstall_wipe")["data"]["opencodex"];
+        assert_eq!(oc["child"]["outcome"], "not_run", "{done}");
+        assert_eq!(oc["child"]["reason"], "frozen_unreadable");
+        assert!(
+            hooks
+                .oc
+                .events()
+                .iter()
+                .all(|e| !e.starts_with("child") && !e.starts_with("home")),
+            "{:?}",
+            hooks.oc.events()
+        );
+        assert_eq!(recorded(&fx), [NEWER]);
+    }
+}

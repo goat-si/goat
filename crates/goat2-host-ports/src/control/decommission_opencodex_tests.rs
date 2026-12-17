@@ -431,3 +431,30 @@ fn frozen_targets_are_read_back_only_when_well_formed() {
         Previous::None
     );
 }
+
+#[test]
+fn only_the_first_start_of_the_stage_may_fix_targets() {
+    let started = with_summary(None, attempt_started());
+    // The call that started the stage (and wrote the marker) fixes the targets.
+    assert_eq!(Previous::for_attempt(true, Some(&started)), Previous::None);
+    // After a restart or a lost save: the marker, or no summary at all, lets nothing act.
+    assert_eq!(
+        Previous::for_attempt(false, Some(&started)),
+        Previous::Unreadable
+    );
+    assert_eq!(Previous::for_attempt(false, None), Previous::Unreadable);
+    assert_eq!(
+        Previous::for_attempt(false, Some(&json!({"phase": "failed"}))),
+        Previous::Unreadable
+    );
+    // Kept targets are acted on by every later call.
+    let frozen = Frozen::default();
+    let kept = with_summary(
+        None,
+        json!({"frozen": serde_json::to_value(&frozen).unwrap()}),
+    );
+    assert_eq!(
+        Previous::for_attempt(false, Some(&kept)),
+        Previous::Frozen(frozen)
+    );
+}

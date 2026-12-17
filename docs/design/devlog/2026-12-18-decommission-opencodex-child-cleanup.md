@@ -272,3 +272,14 @@ No line in `goat2-host-core` (`host-core-src-lines` 91490 / 91495, as on the bas
 - P2: the dry run reads the ledger on a blocking thread under `LEDGER_WAIT`; a ledger write the next read would refuse
   (over 256 KiB) is refused (`ledger_full`, test `a_write_the_next_read_would_refuse_is_refused`); a Home row whose id is
   not a link id makes the answer unreadable.
+
+## Code review r3 (REVISE: r2 fix verified; 1 P1) and disposition
+
+- P1 a restart or a lost save between the stage's start and the kept targets. The call that starts the cleanup's stage
+  for the first time (its receipt has `attempts == 0`; a resume resets `failed` to `pending` but never `attempts`)
+  writes the marker `opencodex.frozen = "unreadable"` in the same record write that marks the stage running; only that
+  call looks targets up (`Previous::for_attempt`). Every other call acts only on kept targets, and on nothing when there
+  are none (no summary, or the marker). Two-host test
+  `a_stage_resumed_after_a_restart_mid_cleanup_never_looks_targets_up_again` (stage `running`, `attempts = 1`, no
+  data or the marker, a replacement link attached and recorded: no call). Mutation proof: with the earlier rule
+  (`from_stage_data` alone) that test FAILED (the replacement `lnk_…bb` was detached and revoked); restored, it passes.

@@ -140,9 +140,15 @@ impl CleanupEffects for HubEffects<'_> {
 }
 
 /// Runs the cleanup at the start of `stage` (the record's [plan::opencodex_cleanup_stage]) and answers its summary.
-pub(super) async fn cleanup(host: &Host, rec: &MachineDecommissionRecord, stage: Stage) -> Value {
+/// `first`: this call started the stage for the first time (and marked that in the record).
+pub(super) async fn cleanup(
+    host: &Host,
+    rec: &MachineDecommissionRecord,
+    stage: Stage,
+    first: bool,
+) -> Value {
     let hooks = hooks_for(host);
-    let previous = Previous::from_stage_data(rec.stage(stage).and_then(|s| s.data.as_ref()));
+    let previous = Previous::for_attempt(first, rec.stage(stage).and_then(|s| s.data.as_ref()));
     let (child_budget, home_budget) = hooks.opencodex_budgets();
     let effects = HubEffects {
         host,

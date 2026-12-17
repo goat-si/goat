@@ -560,16 +560,34 @@ pub async fn drive(host: &Host, node_id: &str) {
             return;
         };
         let now = now_ms();
+        // The one call that starts the OpenCodex cleanup stage for the first time marks, in the same record write, that
+        // an attempt began; only that call may look its targets up. Any later call (a retry, or a resume after a
+        // restart or a lost save) acts only on targets an attempt kept, else on nothing.
         let running = store.update(node_id, |r| {
             let r = r?;
             if r.state == State::Aborted {
                 return None;
             }
             let mut next = r.clone();
+            let mut first_cleanup = false;
             if next
                 .stage(stage)
                 .is_some_and(|s| s.status != Status::Waiting)
             {
+                if plan::opencodex_cleanup_stage(&next) == Some(stage)
+                    && let Some(receipt) = next
+                        .stages
+                        .iter_mut()
+                        .find(|s| s.stage == stage && s.attempts == 0)
+                {
+                    first_cleanup = true;
+                    receipt.data = Some(
+                        goat2_host_ports::control::decommission_opencodex::with_summary(
+                            receipt.data.take(),
+                            goat2_host_ports::control::decommission_opencodex::attempt_started(),
+                        ),
+                    );
+                }
                 plan::set_stage(
                     &mut next,
                     stage,
@@ -578,17 +596,23 @@ pub async fn drive(host: &Host, node_id: &str) {
                     now,
                 );
             }
-            Some((next, ()))
+            Some((next, first_cleanup))
         });
-        match running {
-            Ok(Some(())) => {}
+        let first_cleanup = match running {
+            Ok(Some(first)) => first,
             Ok(None) => return,
             Err(e) => {
                 tracing::warn!(node = %node_id, %e, "decommission record could not be saved; stopping");
                 return;
             }
-        }
-        let outcome = run_stage(host, &store.get(node_id).unwrap_or(rec), stage).await;
+        };
+        let outcome = run_stage(
+            host,
+            &store.get(node_id).unwrap_or(rec),
+            stage,
+            first_cleanup,
+        )
+        .await;
         let waiting = outcome.status == Status::Waiting;
         let stop = outcome.status != Status::Done;
         let mut aborted = false;

@@ -134,7 +134,28 @@ pub enum Previous {
 /// What a summary keeps in `frozen` when there are no usable targets: never the damaged value itself.
 const UNREADABLE: &str = "unreadable";
 
+/// The summary the record holds from the moment the cleanup's stage first starts until its targets are kept: read
+/// back, it lets nothing act ([Previous::Unreadable]).
+#[must_use]
+pub fn attempt_started() -> Value {
+    json!({"frozen": UNREADABLE})
+}
+
 impl Previous {
+    /// What this call may act on. Only the call that started the cleanup's stage for the first time (`first`, which
+    /// marked that in the record with [attempt_started]) fixes new targets; any other call acts only on targets an
+    /// earlier attempt kept, and on nothing when there are none (a restart or a lost save after the stage started).
+    #[must_use]
+    pub fn for_attempt(first: bool, data: Option<&Value>) -> Self {
+        if first {
+            return Self::None;
+        }
+        match Self::from_stage_data(data) {
+            Self::None => Self::Unreadable,
+            known => known,
+        }
+    }
+
     #[must_use]
     pub fn from_stage_data(data: Option<&Value>) -> Self {
         let Some(summary) = data.and_then(|d| d.get("opencodex")) else {
