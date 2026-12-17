@@ -7,6 +7,98 @@ import { describe, expect, it } from "vitest";
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // Phase 09 + 10: work-log 14px/1.5px micro-glyphs, 3px mid-dot run dedupe, cd directory suffix, and trailing meta alignment.
+  ['import "./TimelineWorkLog.css";\n', ""],
+  ['import { workEntryCommandDisplayParts } from "../../timeline/messages-timeline/workEntryLabels";\n', ""],
+  ["  WORK_LOG_GLYPH_CLASS,\n  WorkLogMidDot,\n", ""],
+  ["  formatWorkLogDuration,\n  workEntryDurationMs,\n", ""],
+  ["  deduplicatedGlyph?: boolean | undefined;\n", ""],
+  [
+    `  const commandParts =
+    !isReasoning &&
+    !questionHeading &&
+    !screenPresentation?.title &&
+    !computerUse?.summary &&
+    displayLabel === undefined &&
+    workEntry.projectedItem?.item.type !== "file_change"
+      ? workEntryCommandDisplayParts(workEntry, workspaceRoot)
+      : null;
+  const commandDirectory = commandParts?.directory ?? null;
+`,
+    "",
+  ],
+  ["(commandParts?.text ?? workEntryDisplayLabel(workEntry, workspaceRoot))", "workEntryDisplayLabel(workEntry, workspaceRoot)"],
+  ["  const rowDuration = screenMeta ? null : formatWorkLogDuration(workEntryDurationMs(workEntry));\n", ""],
+  ["commandDirectory || auditLabel", "auditLabel"],
+  ["(commandDirectory ? `${previewText} in ${commandDirectory}` : previewText)", "previewText"],
+  [
+    `          ) : props.deduplicatedGlyph && !showWarningIndicator && !showDestructiveRowStyle ? (
+            <WorkLogMidDot />
+          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className={WORK_LOG_GLYPH_CLASS}
+              muted
+            />`,
+    `          ) : (
+            <ToolActivityIconView
+              icon={entryToolIcon}
+              fallbackName={entryIconName}
+              className="block size-[0.71875rem] shrink-0 stroke-2"
+              muted
+            />`,
+  ],
+  [
+    `            {commandDirectory ? (
+              <span data-work-command-dir className="work-log-dir-suffix min-w-0 shrink truncate">
+                in {commandDirectory}
+              </span>
+            ) : null}
+
+`,
+    "",
+  ],
+  [
+    `      trailing={
+        <span className="work-log-trailing">
+          {rowDuration ? (
+            <span data-work-duration className="work-log-duration">
+              {rowDuration}
+            </span>
+          ) : null}
+          {noticeMessage === null ? (
+            <TimelineRowTimestamp
+              createdAt={workEntry.createdAt}
+              timestampFormat={timestampFormat}
+              className="me-0"
+            />
+          ) : null}`,
+    `      trailing={
+        <>
+          {noticeMessage === null ? (
+            <TimelineRowTimestamp
+              createdAt={workEntry.createdAt}
+              timestampFormat={timestampFormat}
+            />
+          ) : null}`,
+  ],
+  [
+    `          {canExpandProjectedItem ? (
+            <span data-work-chevron className="work-log-chevron" aria-hidden>`,
+    `          {canExpandProjectedItem ? (
+            <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>`,
+  ],
+  [
+    `        </span>
+      }
+    >
+      <DisclosureFold`,
+    `        </>
+      }
+    >
+      <DisclosureFold`,
+  ],
   // #6056 bounds long failure messages while preserving the full text on expansion.
   ['import { CardPreview } from "../../CardPreview.tsx";\n', ""],
   ["<CardPreview text={failureItem.failure.message} />", "{failureItem.failure.message}"],
