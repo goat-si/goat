@@ -71,9 +71,74 @@ pub fn still_allowed() -> bool {
     ACTIVE.try_with(|authority| (authority.0)()).unwrap_or(true)
 }
 
+/// A settings RPC can outlive its socket. Pin both channel grants and the membership
+/// revision so revoking then restoring access cannot revive an old operation.
+pub async fn peer_channel<T>(
+    access: &Arc<goat2_host_peer::access::PeerAccess>,
+    node: &str,
+    action: impl Future<Output = Result<T, crate::api::CommandError>>,
+) -> Result<T, crate::api::CommandError> {
+    use goat2_host_peer::peer::PeerCapability::{ControlThreads, ManageSettings};
+    let access = access.clone();
+    let changes = access.subscribe_members();
+    let node = node.to_owned();
+    let outer = current();
+    let grant = CallerAuthority::new(move || {
+        outer.as_ref().is_none_or(|caller| (caller.0)())
+            && matches!(changes.has_changed(), Ok(false))
+            && access.peer_may(&node, ManageSettings)
+            && access.peer_may(&node, ControlThreads)
+    });
+    grant
+        .scope(async {
+            if !still_allowed() {
+                return Err(channel_denied());
+            }
+            let reply = action.await;
+            if !still_allowed() {
+                return Err(channel_denied());
+            }
+            reply
+        })
+        .await
+}
+
+fn channel_denied() -> crate::api::CommandError {
+    crate::api::command_error(crate::api::Reason::NotAllowed, "Channel access ended")
+}
+
+/// Check before starting and each time the channel operation resumes after a wait.
+/// Keep the outer Hub writer alive to finish any revision it already admitted.
+pub async fn channel_operation<T>(
+    action: impl Future<Output = Result<T, crate::api::CommandError>>,
+) -> Result<T, crate::api::CommandError> {
+    let mut action = std::pin::pin!(action);
+    std::future::poll_fn(|cx| {
+        if !still_allowed() {
+            return std::task::Poll::Ready(Err(channel_denied()));
+        }
+        action.as_mut().poll(cx)
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_reauthorized_peer_cannot_receive_an_old_channel_reply() {
+        let access = goat2_host_peer::access::PeerAccess::new("hub");
+        access.set_members(["secondary".to_owned()].into_iter().collect());
+        let result = peer_channel(&access, "secondary", async {
+            assert!(still_allowed());
+            access.revoke_member("secondary");
+            access.clear_revocation("secondary");
+            Ok(())
+        })
+        .await;
+        assert_eq!(result.unwrap_err().reason, "not_allowed");
+    }
 
     #[tokio::test]
     async fn the_callers_authority_follows_its_spawned_work() {

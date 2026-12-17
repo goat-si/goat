@@ -16,3 +16,11 @@ Base 54d21aee49435ae31f30254ea9dcaeaa8c7c5b51 (#6205). C4, destructive command.
 - The shared client, client-runtime and Web selections passed 66, 30 and 36 tests respectively. The generated, pool main status and remote settings contract tests passed 16. Workspace typecheck, Oxlint, format, layers and ratchets passed. Combining owner checks kept host-core at 91,491 of 91,495 lines. No ceiling changed.
 - Workspace Clippy with warnings denied found a duplicate argument type re-export on the base. 9c623e73ae names the two router functions explicitly and preserves the shared argument types and test exports. Clippy then passed.
 - NOT RUN: external chat provider sign-in, physical-machine UI and hosted CI. The integration fixture uses separate host data homes and authenticated loopback peer delivery.
+
+## Review follow-up
+
+Review of 4aca37cc12 reported two P1 findings. Both reproduced on that revision.
+
+- The Web confirmation retried a lost reply with a fresh request key. The dialog now keeps one key for its lifetime. The Web suite passed 36 tests, including two distinct transport calls with one confirmed key.
+- Revoking access while unlink waited on the memory send fence still advanced the policy generation from 0 to 1. The receiver now pins the membership revision and both grants, checks on each resumption of the channel operation inside the Hub writer, and checks the reply. The queued unlink test passed with the generation unchanged.
+- Full client and client-runtime suites passed 2,541 and 5,039 tests. The revised Web typecheck, lint, workspace Clippy, format and layer checks passed. The host-core ratchet fell to 91,487 of 91,495.

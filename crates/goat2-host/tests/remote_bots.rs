@@ -498,3 +498,51 @@ async fn bot_settings_require_both_peer_capabilities() {
     }
     hub.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn queued_unlink_rechecks_channel_access_before_changing_policy() {
+    use goat2_host::ws::peer::Peer;
+    use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcRequest};
+    let mesh = Mesh::with_b_options(|options| {
+        options.slack_runtime = Some(Arc::new(goat2_host_slack::SlackDispatch));
+    })
+    .await;
+    let host = &mesh.b.host;
+    let peer = Peer {
+        node_id: "node-a".into(),
+        name: "Secondary".into(),
+    };
+    let memory = host.memory_service();
+    let before = memory.policy_generation();
+    let hold = memory.send_fence_read().await;
+    let request = PeerRpcRequest {
+        req_id: "unlink".into(), brain_fence: None,
+        body: PeerRpcBody::UiSettings {
+            frame: serde_json::from_value(json!({
+                "type":"bot_channel", "reqId":"unlink", "clientRequestId":"unlink-key",
+                "request":{"op":"unlink_user","platform":"discord","connectionId":"test","externalUserId":"user"}
+            })).unwrap(),
+        },
+    };
+    let revoke = async {
+        // Tokio queues new readers behind the unlink writer. Refuse to release before it is waiting.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while memory.try_send_fence_read().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("unlink reached the memory fence");
+        mesh.access.revoke_member("node-a");
+        drop(hold);
+    };
+    let (reply, ()) = tokio::join!(
+        host.handle_peer_rpc_with_access(&peer, request, &mesh.access),
+        revoke
+    );
+    assert_eq!(memory.policy_generation(), before);
+    let result: Result<Value, goat2_contracts::CommandError> =
+        serde_json::from_value(reply.value.unwrap()).unwrap();
+    assert_eq!(result.unwrap_err().reason, "not_allowed");
+    mesh.close().await;
+}

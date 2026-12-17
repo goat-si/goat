@@ -43,7 +43,7 @@ function bot(botId: string, name: string, role: "main" | "member" = "member"): B
   } as unknown as BotProfile;
 }
 
-function makeHost(remoteBots: boolean) {
+function makeHost(remoteBots: boolean, loseResetReply = false) {
   const frameCbs = new Set<(frame: HostFrame) => void>();
   const stateCbs = new Set<(state: ConnectionState) => void>();
   const sent: ClientFrame[] = [];
@@ -80,7 +80,13 @@ function makeHost(remoteBots: boolean) {
       }
       if (machine?.nodeId !== MAC_B.nodeId) return;
       if (frame.type === "bot_channel") reply(reqId, { botChannel: { kind: "connections", connections: [] } });
-      if (frame.type === "reset_bot_memory") reply(reqId, { botMemoryReset: { botId: frame.botId } });
+      if (frame.type === "reset_bot_memory") {
+        if (loseResetReply) {
+          loseResetReply = false;
+          queueMicrotask(() => emit({ type: "command_result", reqId, ok: false,
+            error: { code: "unknown_outcome", reason: "unknown_outcome", message: "Reply lost", retryable: true } }));
+        } else reply(reqId, { botMemoryReset: { botId: frame.botId } });
+      }
       if (frame.type === "list_bots") reply(reqId, { bots: macB });
       if (frame.type === "update_bot") {
         const target = macB.find((b) => b.botId === (frame as { botId: string }).botId);
@@ -136,17 +142,22 @@ describe("Settings > Bots & Channels on another machine", () => {
     ]);
   });
 
-  it("confirms a reset for the selected Hub bot and owner", async () => {
-    const { client, transport, sent } = makeHost(true);
+  it("retries a lost reset reply with the original confirmation key and Hub owner", async () => {
+    const { client, transport, sent } = makeHost(true, true);
     const container = await mount(client, transport, "bot_b_scribe");
     const reset = [...container.querySelectorAll("button")].find((button) => /reset.*memory/i.test(button.textContent ?? ""));
     await act(async () => { reset!.click(); await flush(); });
     const dialog = document.querySelector('[data-reset-bot-memory-dialog="bot_b_scribe"]');
     expect(sent.some((f) => f.type === "reset_bot_memory")).toBe(false);
     await act(async () => { dialog!.querySelectorAll("button")[1]!.click(); await flush(); });
-    expect(sent.filter((f) => f.type === "reset_bot_memory")).toMatchObject([
-      { machine: MAC_B, botId: "bot_b_scribe", expectedPoolOwner: owner },
-    ]);
+    expect(dialog!.textContent).toContain("Reply lost");
+    await act(async () => { dialog!.querySelectorAll("button")[1]!.click(); await flush(); });
+    const resets = sent.filter((f) => f.type === "reset_bot_memory");
+    const expected = { machine: MAC_B, botId: "bot_b_scribe", expectedPoolOwner: owner };
+    expect(resets).toMatchObject([expected, expected]);
+    expect(resets[0]!.clientRequestId).toBeTruthy();
+    expect(resets[1]!.clientRequestId).toBe(resets[0]!.clientRequestId);
+    expect(resets[1]!.reqId).not.toBe(resets[0]!.reqId);
   });
 
   it("lists Mac B's bots from this window: they come from Mac B, not from this machine", async () => {

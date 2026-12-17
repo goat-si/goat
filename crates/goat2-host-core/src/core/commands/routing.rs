@@ -21,7 +21,9 @@ pub(super) fn box_bot_channel_command<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
     Box::pin(async move {
         let protected = bot_writes::protected(host, &frame)?;
-        bot_writes::run(host, protected, bot_channel_command(host, frame)).await
+        let action =
+            goat2_host_mesh::caller_authority::channel_operation(bot_channel_command(host, frame));
+        bot_writes::run(host, protected, action).await
     })
 }
 

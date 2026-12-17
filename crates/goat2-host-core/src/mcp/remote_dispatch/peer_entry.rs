@@ -21,49 +21,43 @@ pub(super) async fn handle_peer_rpc_ui_settings(
     req_id: String,
     frame: Box<goat2_contracts::ClientFrame>,
 ) -> PeerRpcResponse {
-    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings)) {
-        return PeerRpcResponse::err(
-            req_id,
+    let denied = |message: &str| {
+        PeerRpcResponse::err(
+            req_id.clone(),
             ErrorCode::PermissionDenied,
             "not_allowed",
-            "Peer is not permitted to manage settings on this machine",
+            message,
             false,
-        );
+        )
+    };
+    let Some(access) = access.filter(|a| a.peer_may(&peer.node_id, PeerCapability::ManageSettings))
+    else {
+        return denied("Peer is not permitted to manage settings on this machine");
+    };
+    if !access.peer_may(&peer.node_id, PeerCapability::ControlThreads) {
+        // Starting, cancelling or ending a GitHub sign-in changes this machine's credential.
+        if matches!(&*frame, goat2_contracts::ClientFrame::ForgeGithubApp { action, .. }
+            if *action != goat2_contracts::ForgeGithubAppAction::Status)
+        {
+            return denied("Peer is not permitted to sign in to GitHub on this machine");
+        }
+        if goat2_host_peer::remote_settings::needs_thread_control(&frame) {
+            return denied(
+                "Peer is not permitted to manage this machine's threads or what its agents control",
+            );
+        }
     }
-    // Starting, cancelling or ending a GitHub sign-in here changes this machine's credential: the
-    // same trust as starting a thread here (provider sign-in, UiProviderFlow), on top of settings.
-    if matches!(
-        &*frame,
-        goat2_contracts::ClientFrame::ForgeGithubApp { action, .. }
-            if *action != goat2_contracts::ForgeGithubAppAction::Status
-    ) && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
-    {
-        return PeerRpcResponse::err(
-            req_id,
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Peer is not permitted to sign in to GitHub on this machine",
-            false,
-        );
-    }
-    // A thread's always-allowed apps here: the same trust as starting a thread here.
-    if goat2_host_peer::remote_settings::needs_thread_control(&frame)
-        && !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads))
-    {
-        return PeerRpcResponse::err(
-            req_id,
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Peer is not permitted to manage this machine's threads or what its agents control",
-            false,
-        );
-    }
-    let reply = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
+    let channel = matches!(*frame, goat2_contracts::ClientFrame::BotChannel { .. });
+    let action = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
         host,
         frame,
         &peer.node_id,
-    ))
-    .await;
+    ));
+    let reply = if channel {
+        goat2_host_mesh::caller_authority::peer_channel(access, &peer.node_id, action).await
+    } else {
+        action.await
+    };
     match serde_json::to_value(reply) {
         Ok(value) => PeerRpcResponse::ok(req_id, value),
         Err(_) => PeerRpcResponse::err(
