@@ -29,3 +29,16 @@ it("reads the older 'in Component' stack form and leaves out what it cannot find
   expect(errorDetailsLocation("TypeError: boom\n    at render (file.tsx:4:2)")).toBe("at render");
   expect(errorDetailsLocation("Unknown render error")).toBe("");
 });
+
+it("names only real stack frames: no paths, URLs, prose or native trampolines", () => {
+  expect(errorDetailsLocation("TypeError: boom\n    at brokenScreen.tsx:42")).toBe("");
+  expect(errorDetailsLocation("TypeError: boom\n    at file:///app/main.jsbundle:1:123")).toBe("");
+  expect(errorDetailsLocation("TypeError: boom\nComponent stack:\nin this case the row broke\n    in SettingsRow")).toBe(
+    "in SettingsRow",
+  );
+  expect(
+    errorDetailsLocation(
+      "TypeError: Object is not a function\n    at map (native)\n    at forEach (native)\n    at buildRows (address at main.jsbundle:1:42)",
+    ),
+  ).toBe("at buildRows");
+});
