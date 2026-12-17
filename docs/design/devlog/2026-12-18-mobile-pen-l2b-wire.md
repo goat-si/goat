@@ -258,6 +258,10 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
   without the cleanup calls throw (`treats Rust HTTP as absent only when the binary certainly has none`). The resume
   eviction test no longer reads the wall clock (discipline).
 - 2026-12-18 Astra 6.3 code review round 4 at 672ac7f493: APPROVE, 0 P0 / 0 P1.
+- 2026-12-18 lead: merged `goat2` 5dceda2214 once (no rebase). Conflict in `penHttpTunnel.ts` with L1-E (#6258), which
+  evicts Go only after a Go dial in this process (`penShell.goTransportUsed`): Go eviction keeps that gate, Rust eviction
+  runs beside it when the Rust service exists. L1-E's Go-free shell also exposes LAN candidates, which a follow-up can
+  feed into the Rust HTTP dial (see Open Gaps).
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
@@ -265,7 +269,14 @@ compile and iOS simulator (no Xcode on this Linux lane; coordinator QA).
 | (this lane's branch) | L2-B-wire lead | FFI, native HttpMedia, JS routing | see PR |
 
 ## Verification Proofs
-Observed on this Linux lane machine at 672ac7f493 (base `origin/goat2` 6c942b38b8) unless a line names another commit:
+Observed on this Linux lane machine at 672ac7f493 (base `origin/goat2` 6c942b38b8) unless a line names another commit.
+Re-run after the `goat2` merge at b98c3cfe6e: `cargo test --locked -p goat2-client-ffi -p goat2-mobile-transport` 363 passed,
+0 failed; clippy `-D warnings` ok; `cargo fmt --check` ok; `generate-bindings.sh --check` ok; arm64 rebuild and
+`./gradlew :goat-pen-rs:compileDebugKotlin :goat-pen-rs:testDebugUnitTest` BUILD SUCCESSFUL; full `pnpm --filter @goat/mobile
+test` 1194 files, 11913 tests passed, 0 failed; oxlint, ratchets, discipline (0 findings), check-layers, `git diff --check`
+ok. `pnpm --filter @goat/mobile typecheck` reports one error, in `src/features/goat-bot/goatBotFace3d.ts:159` (missing
+`connecting` face state), from two upstream design PRs; this branch's copy of that file and of the bot-face types equals
+`origin/goat2`, so the base fails the same way; every file of this slice typechecks.
 
 - `cargo test --locked -p goat2-client-ffi -p goat2-mobile-transport`: 361 passed, 0 failed. goat2-client-ffi lib 22 incl. 14 new (request refusals carry no
   key or header value, `file://` decoding, Go error codes, panics -> `internal`, a throwing callback counted, a dropped
