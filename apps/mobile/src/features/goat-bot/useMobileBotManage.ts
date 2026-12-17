@@ -10,6 +10,8 @@ import {
   type EnvironmentId,
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
+import { rememberExecutionMachine } from "../../state/lastExecutionMachine";
+import { useSafeGT } from "../../i18n/safeGT";
 import { Alert } from "react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -23,7 +25,12 @@ const NO_PERMISSION = Atom.make(false);
  * Create, edit, hide, delete and restore bots on the GOAT Bot computer, with what to show on
  * failure. None of them is offered or sent while that computer is offline.
  */
-export function useMobileBotManage(environmentId: EnvironmentId | null, botName = "GOAT Bot") {
+export function useMobileBotManage(
+  environmentId: EnvironmentId | null,
+  botName = "GOAT Bot",
+  primary: EnvironmentId | null = environmentId,
+) {
+  const gt = useSafeGT();
   const connected = useGoatBotComputerConnected(environmentId);
   const mayCreate = useAtomValue(
     environmentId === null
@@ -62,6 +69,7 @@ export function useMobileBotManage(environmentId: EnvironmentId | null, botName 
       environmentId,
       input,
     });
+    if (result._tag === "Success") rememberExecutionMachine(primary, environmentId);
     return result._tag === "Success"
       ? result.value
       : botManageFailure(squashAtomCommandFailure(result));
@@ -99,7 +107,7 @@ export function useMobileBotManage(environmentId: EnvironmentId | null, botName 
     /** Resolves to null when saved, else the message to show in the sheet. A model is sent only when given. */
     update: async (
       bot: BotProfile,
-      changes: Partial<BotProfileValues>,
+      changes: Partial<BotProfileValues> & { readonly defaultWorkMachineId?: string | null },
       model?: BotProfile["defaultModelSelection"],
     ) => {
       if (environmentId === null || !goatBotComputerConnectedNow(environmentId)) return offline;
@@ -111,7 +119,27 @@ export function useMobileBotManage(environmentId: EnvironmentId | null, botName 
           ...(model === undefined ? {} : { defaultModelSelection: model }),
         },
       });
-      return result._tag === "Success" ? null : botManageFailure(squashAtomCommandFailure(result));
+      if (result._tag === "Failure") {
+        const error = squashAtomCommandFailure(result);
+        if (
+          changes.defaultWorkMachineId !== undefined &&
+          error &&
+          typeof error === "object" &&
+          "deliverableProblem" in error &&
+          typeof error.deliverableProblem === "string" &&
+          error.deliverableProblem.startsWith("Update ")
+        ) {
+          return gt("Update {machine} to choose a default machine.", { machine: environmentId });
+        }
+        return botManageFailure(error);
+      }
+      if (
+        changes.defaultWorkMachineId !== undefined &&
+        (result.value.bot.defaultWorkMachineId ?? null) !== changes.defaultWorkMachineId
+      ) {
+        return gt("Update {machine} to choose a default machine.", { machine: environmentId });
+      }
+      return null;
     },
     /**
      * Keeps the bot apart from shared memory (USER.md, the shared MEMORY.md) or lets it share again;

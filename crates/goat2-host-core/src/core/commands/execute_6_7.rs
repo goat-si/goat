@@ -210,6 +210,7 @@ pub(super) async fn execute_6(
         }
         Command::UpdateBot {
             bot_id,
+            default_work_machine_id,
             name,
             purpose,
             face,
@@ -227,6 +228,7 @@ pub(super) async fn execute_6(
             host,
             &bot_id,
             crate::bot::commands::BotChange {
+                default_work_machine_id,
                 name,
                 purpose,
                 face,

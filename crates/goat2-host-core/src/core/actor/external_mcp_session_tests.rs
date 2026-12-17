@@ -77,6 +77,7 @@ async fn revoke_vault(host: &Host, bot: &goat2_contracts::BotProfile) {
     let mut caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
     caps.personal_vaults = false;
     host.command(goat2_contracts::ClientFrame::UpdateBot {
+        default_work_machine_id: None,
         runtime_mode: None,
         final_confirm: None,
         machine: None,

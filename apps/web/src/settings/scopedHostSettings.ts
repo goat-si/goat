@@ -126,6 +126,9 @@ export async function saveScopedHostSettings(
     return result.ok ? { ok: true } : singleFailure(result.error, `Could not save this setting on ${scope.label}.`);
   }
 
+  if (patch.defaultExecutionMachine !== undefined) {
+    return { ok: false, error: "Choose one machine to change its default machine." };
+  }
   // "All environments": fan out across every online machine (local without `machine`, remotes with `machine`).
   const targets = scope.onlineMachines;
   if (targets.length === 0) {

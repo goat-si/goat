@@ -24,7 +24,9 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { MinimizeIcon as Minimize2Icon, XIcon } from "~/components/solar";
+import { MinimizeIcon as Minimize2Icon, ChevronRightIcon, XIcon } from "~/components/solar";
+import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
+import "./TimelineWorkLog.css";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -50,6 +52,7 @@ import {
 } from "./timelineRowContext";
 import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
 import {
+  WORK_LOG_GLYPH_CLASS,
   failedToolIconClassName,
   toolIconAcceptsTint,
   type WorkEntryIconName,
@@ -67,6 +70,8 @@ import {
 import {
   THINKING_PREVIEW_PLUGINS,
   THOUGHT_PREVIEW_PLUGINS,
+  computeDeduplicatedWorkEntryIds,
+  formatWorkLogDuration,
   sliceThoughtPreviewSource,
   toolGroupSummaryIconName,
   workEntryIconName,
@@ -89,6 +94,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 }) {
   const { workspaceRoot, routeThreadKey, onToggleWorkEntry, onWorkEntryContentReady } =
     use(TimelineRowCtx);
+  const decorations = use(ToolRowDecorationsContext);
   const nonEmptyEntries = groupedEntries.filter((entry) =>
     workEntryIsVisibleInGroup(entry, isExpandedToolGroup),
   );
@@ -110,6 +116,8 @@ export const WorkGroupSection = memo(function WorkGroupSection({
     );
   }
 
+  const deduplicatedIds = computeDeduplicatedWorkEntryIds(nonEmptyEntries, decorations);
+
   return (
     <section aria-label="Activity">
       {nonEmptyEntries.map((workEntry) => (
@@ -118,6 +126,7 @@ export const WorkGroupSection = memo(function WorkGroupSection({
           workEntry={workEntry}
           workspaceRoot={workspaceRoot}
           displayLabel={displayLabel}
+          deduplicatedGlyph={deduplicatedIds.has(workEntry.id)}
           onToggleEntry={(collapsed) =>
             onToggleWorkEntry(disclosureAnchorKey, collapsed, workEntry.id)
           }
@@ -201,6 +210,8 @@ function ExpandedWorkGroupEntries({
     onToggleWorkEntry,
     onWorkEntryContentReady,
   } = use(TimelineRowCtx);
+  const decorations = use(ToolRowDecorationsContext);
+  const [expandedRevision, setExpandedRevision] = useState(0);
   const [initialScrollIndex] = useState(() =>
     resolveWorkGroupScrollIndex(entries, viewState.scrollPositions.get(anchorKey)),
   );
@@ -220,12 +231,21 @@ function ExpandedWorkGroupEntries({
     });
   }
 
+  const deduplicatedIds = computeDeduplicatedWorkEntryIds(
+    entries,
+    decorations,
+    viewState.expandedEntries,
+  );
+  const listExtraData = `${workspaceRoot ?? ""}\0${expandedRevision}\0${[...deduplicatedIds].join("\0")}`;
+
   const viewedImages = useWorkGroupViewedImages(groupedEntries);
   const groupView = {
     state: viewState,
     viewedImages,
-    onToggleEntry: (collapsed: boolean, entryId: string) =>
-      onToggleWorkEntry(disclosureAnchorKey, collapsed, entryId),
+    onToggleEntry: (collapsed: boolean, entryId: string) => {
+      setExpandedRevision((value) => value + 1);
+      onToggleWorkEntry(disclosureAnchorKey, collapsed, entryId);
+    },
     onContentReady: (entryId: string) => onWorkEntryContentReady?.(disclosureAnchorKey, entryId),
   };
   const updateScrollFades = () => {
@@ -282,7 +302,12 @@ function ExpandedWorkGroupEntries({
   }, [updateScrollFades]);
 
   const renderEntry = ({ item }: { item: TimelineWorkEntry }) => (
-    <SimpleWorkEntryRow key={item.id} workEntry={item} workspaceRoot={workspaceRoot} />
+    <SimpleWorkEntryRow
+      key={item.id}
+      workEntry={item}
+      workspaceRoot={workspaceRoot}
+      deduplicatedGlyph={deduplicatedIds.has(item.id)}
+    />
   );
 
   const updateExpandedContentHeight = () => {
@@ -306,7 +331,7 @@ function ExpandedWorkGroupEntries({
         <LegendList
           ref={listRef}
           data={entries}
-          extraData={workspaceRoot}
+          extraData={listExtraData}
           keyExtractor={workEntryKey}
           renderItem={renderEntry}
           estimatedItemSize={compactWorkEntryHeight}
@@ -560,6 +585,7 @@ function LiveActivityContent({
                 : highlighted
                   ? "text-foreground"
                   : "text-icon-muted",
+              active && !failed && "work-log-active-glyph",
             )}
             role={announceFailure ? "img" : undefined}
             aria-label={announceFailure ? "Tool call failed" : undefined}
@@ -567,7 +593,7 @@ function LiveActivityContent({
             <ToolActivityIconView
               icon={toolIcon}
               fallbackName={iconName}
-              className="block size-[0.71875rem] shrink-0 stroke-2"
+              className={WORK_LOG_GLYPH_CLASS}
               muted={!highlighted}
             />
           </span>
@@ -578,7 +604,6 @@ function LiveActivityContent({
           className={cn(
             "block truncate",
             highlighted && "text-foreground",
-            active && "live-tool-shine",
           )}
         >
           {label}
@@ -646,7 +671,7 @@ export function LiveWorkEntryTimelineRow({
               <ToolActivityIconView
                 icon={undefined}
                 fallbackName="brain"
-                className="block size-[0.71875rem] shrink-0 stroke-2"
+                className={WORK_LOG_GLYPH_CLASS}
                 muted
               />
             </span>
@@ -720,6 +745,7 @@ export function WorkGroupToggleTimelineRow({
       toolIcon={row.toolIcon}
       failed={row.hasFailure}
       lineCounts={row.lineCounts}
+      durationMs={row.durationMs}
       expanded={row.expanded}
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}
@@ -735,12 +761,14 @@ function WorkGroupHeader(props: {
   failed?: boolean | undefined;
   active?: boolean | undefined;
   lineCounts?: WorkLogLineCounts | undefined;
+  durationMs?: number | undefined;
   expanded: boolean;
   createdAt: string;
   timestampFormat: TimestampFormat;
   onToggle: () => void;
 }) {
   const shimmerGranted = useWebWorkShimmerTurn(Boolean(props.active && !props.failed), 0);
+  const durationLabel = formatWorkLogDuration(props.durationMs);
   const accessibleLabel = props.lineCounts
     ? `${props.label}, ${lineCountsAccessibleText(props.lineCounts)}`
     : props.label;
@@ -751,12 +779,19 @@ function WorkGroupHeader(props: {
       aria-expanded={props.expanded}
       onClick={props.onToggle}
       icon={
-        <ToolActivityIconView
-          icon={props.toolIcon}
-          fallbackName={props.iconName}
-          className="size-[0.71875rem] shrink-0 stroke-2 text-icon-muted"
-          muted
-        />
+        <span
+          className={cn(
+            "flex size-4 items-center justify-center text-icon-muted",
+            shimmerGranted && "work-log-active-glyph",
+          )}
+        >
+          <ToolActivityIconView
+            icon={props.toolIcon}
+            fallbackName={props.iconName}
+            className={WORK_LOG_GLYPH_CLASS}
+            muted
+          />
+        </span>
       }
       label={
         props.lineCounts ? (
@@ -765,15 +800,33 @@ function WorkGroupHeader(props: {
             <WorkLogLineCountsLabel counts={props.lineCounts} />
           </span>
         ) : (
-          <span
-            className={cn("block truncate", shimmerGranted && "live-tool-shine")}
-          >
-            {props.label}
-          </span>
+          <span className="block truncate">{props.label}</span>
         )
       }
       trailing={
-        <TimelineRowTimestamp createdAt={props.createdAt} timestampFormat={props.timestampFormat} />
+        <span className="work-log-trailing">
+          {durationLabel ? (
+            <span data-work-duration className="work-log-duration">
+              {durationLabel}
+            </span>
+          ) : null}
+          <TimelineRowTimestamp
+            createdAt={props.createdAt}
+            timestampFormat={props.timestampFormat}
+            alwaysVisible
+            className="me-0"
+          />
+          <span data-work-chevron className="work-log-chevron" aria-hidden>
+            <ChevronRightIcon
+              className={cn(
+                "size-3 shrink-0 text-icon-muted transition-transform duration-200",
+                props.expanded
+                  ? "rotate-90 opacity-70"
+                  : "opacity-55 group-hover/timeline-row:opacity-85 group-focus-within/timeline-row:opacity-85",
+              )}
+            />
+          </span>
+        </span>
       }
     />
   );

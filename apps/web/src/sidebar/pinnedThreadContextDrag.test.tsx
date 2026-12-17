@@ -349,6 +349,11 @@ describe("sidebar display parents", () => {
     });
     // The fallback menu starts accepting pointer clicks on its first layout frame.
     await act(async () => { await new Promise(requestAnimationFrame); });
+    const move = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === "Move");
+    if (move) {
+      act(() => { move.dispatchEvent(new MouseEvent("mouseenter", { bubbles: false })); });
+      await act(async () => { await new Promise(requestAnimationFrame); });
+    }
     return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
   };
   const release = () => act(() => {

@@ -23,7 +23,21 @@ import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SHOT_DIR = "../../../../.vitest/live-voice-shots";
-const STATES: readonly LiveVoiceOrbVisualState[] = ["listening", "user_speaking", "assistant_speaking", "interrupted", "thinking", "working", "connecting", "reconnecting", "muted", "ended"];
+const STATES: readonly LiveVoiceOrbVisualState[] = [
+  "listening",
+  "user_speaking",
+  "assistant_speaking",
+  "connecting",
+  "thinking",
+  "working",
+  "reconnecting",
+  "switching",
+  "interrupted",
+  "muted",
+  "error",
+  "setup_needed",
+  "ended",
+];
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -54,36 +68,29 @@ const frames = (n: number) => new Promise<void>((resolve) => {
   requestAnimationFrame(step);
 });
 
-/** Alpha of the canvas pixel at distance r (CSS px) right of the orb's center. */
-function alphaAt(canvas: HTMLCanvasElement, r: number): number {
-  const ctx = canvas.getContext("2d")!;
-  const scale = canvas.width / canvas.clientWidth;
-  const c = canvas.width / 2;
-  return ctx.getImageData(Math.round(c + r * scale), Math.round(c), 1, 1).data[3] ?? 0;
+/** Scale factor currently applied to an orb's sculpted velvet sphere via inline compositor transform. */
+function sphereScale(state: LiveVoiceOrbVisualState): number {
+  const el = document.querySelector<HTMLElement>('[data-orb-state="' + state + '"] [data-orb-sphere]')!;
+  const m = el.style.transform.match(/scale\(([^)]+)\)/);
+  return m ? Number(m[1]) : 1;
 }
 
-/** The disc's edge along the center row, in CSS px from the center. */
-function discEdge(canvas: HTMLCanvasElement): number {
-  const ctx = canvas.getContext("2d")!;
-  const scale = canvas.width / canvas.clientWidth;
-  const c = Math.round(canvas.width / 2);
-  const row = ctx.getImageData(c, c, canvas.width - c, 1).data;
-  for (let x = 0; x < canvas.width - c; x += 1) if ((row[x * 4 + 3] ?? 0) < 128) return x / scale;
-  return (canvas.width - c) / scale;
+/** Opacity currently applied to an orb's concentric outward velvet ripple. */
+function rippleOpacity(state: LiveVoiceOrbVisualState): number {
+  const el = document.querySelector<HTMLElement>('[data-orb-state="' + state + '"] [data-orb-ripple]')!;
+  return Number(el.style.opacity || 0);
 }
-
-const orb = (state: LiveVoiceOrbVisualState) => document.querySelector<HTMLCanvasElement>('[data-orb-state="' + state + '"] canvas')!;
 
 for (const theme of ["light", "dark"] as const) {
-  it(theme + ": every orb state reads apart, by shape and motion only", async () => {
-    await page.viewport(900, 420);
+  it(theme + ": all 13 sculpted velvet orb states read apart by form, ripple, bars, orbital sweep, and glyphs", async () => {
+    await page.viewport(960, 520);
     document.documentElement.classList.toggle("dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
-    updateLiveVoiceAudioLevels(1, 0.3);
+    updateLiveVoiceAudioLevels(1, 0.75);
     mount(
       createElement(
         "div",
-        { style: { display: "grid", gridTemplateColumns: "repeat(5, 140px)", gap: "28px 12px" } },
+        { style: { display: "grid", gridTemplateColumns: "repeat(5, 160px)", gap: "24px 12px" } },
         ...STATES.map((state) =>
           createElement(
             "div",
@@ -95,62 +102,106 @@ for (const theme of ["light", "dark"] as const) {
       ),
     );
     await frames(45);
-    // The person speaking opens a halo outside the disc; GOAT speaking moves the disc and draws no halo.
-    expect(alphaAt(orb("user_speaking"), 35)).toBeGreaterThan(0);
-    expect(alphaAt(orb("assistant_speaking"), 35)).toBe(0);
-    // A barge-in contracts the disc below the resting orb.
-    expect(discEdge(orb("interrupted"))).toBeLessThan(discEdge(orb("listening")) - 1);
-    // Each waiting state has its own ring; listening and speaking have none.
-    for (const state of ["thinking", "working", "connecting", "reconnecting"] as const) {
-      expect(document.querySelector('[data-orb-state="' + state + '"]')?.getAttribute("data-orb-ring")).toBe(state);
+    // Zero dashed SVG rings anywhere; sculpted velvet spheres render cleanly on compositor layers.
+    expect(document.querySelectorAll("svg.goat2-live-orb-ring")).toHaveLength(0);
+    // user_speaking opens a soft outward velvet ripple; assistant_speaking shows inner harmonic bars and no ripple.
+    expect(rippleOpacity("user_speaking")).toBeGreaterThan(0.15);
+    expect(rippleOpacity("assistant_speaking")).toBe(0);
+    const barsWrap = document.querySelector<HTMLElement>('[data-orb-state="assistant_speaking"] [data-orb-bars]')!;
+    expect(Number(barsWrap.style.opacity)).toBeGreaterThan(0.5);
+    expect(document.querySelectorAll('[data-orb-state="assistant_speaking"] [data-orb-bar]')).toHaveLength(4);
+    // A barge-in contracts the sphere below the resting orb.
+    expect(sphereScale("interrupted")).toBeLessThan(sphereScale("listening") - 0.03);
+    // Every transient state renders the clean inner-rim orbital light sweep; listening & ended have none.
+    for (const state of ["connecting", "thinking", "working", "reconnecting", "switching"] as const) {
+      const rootEl = document.querySelector('[data-orb-state="' + state + '"]')!;
+      expect(rootEl.getAttribute("data-orb-ring")).toBe(state);
+      expect(rootEl.querySelector("[data-orb-ring-sweep]")).not.toBeNull();
     }
-    expect(document.querySelector('[data-orb-state="listening"] .goat2-live-orb-ring')).toBeNull();
+    expect(document.querySelector('[data-orb-state="listening"] [data-orb-ring-sweep]')).toBeNull();
+    expect(document.querySelector('[data-orb-state="ended"] [data-orb-ring-sweep]')).toBeNull();
+    // Muted, error, and setup_needed show crisp accessible glyphs.
+    expect(document.querySelector('[data-orb-state="muted"] [data-orb-glyph="micOff"]')).not.toBeNull();
+    expect(document.querySelector('[data-orb-state="error"] [data-orb-glyph="alert"]')).not.toBeNull();
+    expect(document.querySelector('[data-orb-state="setup_needed"] [data-orb-glyph="alert"]')).not.toBeNull();
     await page.screenshot({ path: SHOT_DIR + "/orb-states-" + theme + ".png" });
   });
 }
 
-it("eases into a louder reply over several frames instead of jumping in one", async () => {
+it("eases into a louder reply over several frames via damped spring instead of jumping in one", async () => {
   await page.viewport(400, 300);
   updateLiveVoiceAudioLevels(0, 0);
   mount(createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 120 }));
   await frames(20);
-  const canvas = orb("assistant_speaking");
-  const start = discEdge(canvas);
+  const start = sphereScale("assistant_speaking");
   updateLiveVoiceAudioLevels(0, 0.9);
-  const edges: number[] = [];
+  const scales: number[] = [];
   for (let i = 0; i < 40; i += 1) {
     await frames(1);
-    edges.push(discEdge(canvas));
+    scales.push(sphereScale("assistant_speaking"));
   }
-  const end = edges.at(-1)!;
-  expect(end - start).toBeGreaterThan(4);
+  const end = scales.at(-1)!;
+  expect(end - start).toBeGreaterThan(0.08);
   // No single frame carries more than a third of the move, and it gets there within 40 frames.
-  const steps = edges.map((edge, i) => Math.abs(edge - (i === 0 ? start : edges[i - 1]!)));
+  const steps = scales.map((s, i) => Math.abs(s - (i === 0 ? start : scales[i - 1]!)));
   expect(Math.max(...steps)).toBeLessThan((end - start) / 3);
 });
 
-it("under GOAT's reduced motion setting the waiting ring is a still dotted circle", async () => {
+it("under GOAT's reduced motion setting both listening breathing and transient orbital sweep hold still", async () => {
   document.documentElement.setAttribute("data-reduced-motion", "true");
-  mount(createElement(LiveVoiceOrbCanvas, { visualState: "working", muted: false, size: 72 }));
+  mount(
+    createElement(
+      "div",
+      null,
+      createElement(LiveVoiceOrbCanvas, { visualState: "working", muted: false, size: 72 }),
+      createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 72 }),
+    ),
+  );
   await frames(2);
-  const ring = document.querySelector<SVGElement>(".goat2-live-orb-ring")!;
-  expect(getComputedStyle(ring).animationName).toBe("none");
-  expect(getComputedStyle(ring.querySelector(".goat2-live-orb-ring-still")!).display).not.toBe("none");
-  expect(getComputedStyle(ring.querySelector("path")!).display).toBe("none");
+  const sweep = document.querySelector<HTMLElement>('[data-orb-state="working"] .goat2-live-orb-ring')!;
+  expect(getComputedStyle(sweep).animationName).toBe("none");
+  const core = document.querySelector<HTMLElement>('[data-orb-state="listening"] [data-orb-core]')!;
+  expect(getComputedStyle(core).animationName).toBe("none");
 });
 
-it("follows a state change after mount: a reply that starts moves the disc", async () => {
+it("follows a state change after mount: a reply that starts moves the sphere", async () => {
   await page.viewport(400, 300);
   updateLiveVoiceAudioLevels(0, 0.9);
   mount(createElement(LiveVoiceOrbCanvas, { visualState: "listening", muted: false, size: 120 }));
   await frames(30);
-  const resting = discEdge(orb("listening"));
+  const resting = sphereScale("listening");
   act(() => root?.render(createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 120 })));
   await frames(40);
-  // Before: the orb kept its listening pose, because the post-commit sync never ran again after mount.
-  expect(discEdge(orb("assistant_speaking"))).toBeGreaterThan(resting + 4);
+  expect(sphereScale("assistant_speaking")).toBeGreaterThan(resting + 0.06);
 });
 
+it("stops rAF after 450ms of silence in an audible state and wakes again when speech returns", async () => {
+  updateLiveVoiceAudioLevels(0, 0.8);
+  mount(createElement(LiveVoiceOrbCanvas, { visualState: "assistant_speaking", muted: false, size: 72 }));
+  await frames(15);
+  // Drop audio to silence and wait past SILENCE_STOP_MS (450ms) + spring settle.
+  updateLiveVoiceAudioLevels(0, 0);
+  // discipline-allow: test-fixed-sleep waits past real-time 450ms SILENCE_STOP_MS timer in Chromium
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  let requestedWhileSilent = 0;
+  const original = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (callback) => {
+    requestedWhileSilent += 1;
+    return original(callback);
+  };
+  try {
+    // discipline-allow: test-fixed-sleep measures 0 rAF requests across a real-time quiet window
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    expect(requestedWhileSilent).toBe(0);
+    // Sound returns -> 120ms wake poll restarts rAF.
+    updateLiveVoiceAudioLevels(0, 0.85);
+    // discipline-allow: test-fixed-sleep waits past real-time 120ms WAKE_CHECK_MS timer in Chromium
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    expect(requestedWhileSilent).toBeGreaterThan(0);
+  } finally {
+    window.requestAnimationFrame = original;
+  }
+});
 
 it("a re-render that changes nothing for a resting orb draws no frames", async () => {
   updateLiveVoiceAudioLevels(0, 0);
@@ -170,9 +221,8 @@ it("a re-render that changes nothing for a resting orb draws no frames", async (
       const step = () => (--left <= 0 ? resolve() : original(step));
       original(step);
     });
-    // Before: every parent render restarted the frame loop.
     expect(requested).toBe(0);
-    expect(view.querySelector("canvas")).not.toBeNull();
+    expect(view.querySelector("[data-orb-sphere]")).not.toBeNull();
   } finally {
     window.requestAnimationFrame = original;
   }

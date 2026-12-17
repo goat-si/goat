@@ -13,7 +13,9 @@ import { connectionAtomRuntime } from "./runtime";
 import { requestMobilePeerConnection } from "./one-hop-demand-instance";
 import { readPhoneHello } from "@goat2/client/phone-hello";
 import { createPenPairing, PenPairingBusyError, type PairingView, type PenIdentityTarget } from "./penPairing";
+import type { PenPairingNative } from "./penPairing";
 import { PenSocket } from "./penSocket";
+import { loadPenShell } from "./penShell";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 
 const registerPen = createRuntimeCommand(connectionAtomRuntime, {
@@ -45,11 +47,22 @@ async function readMachineIdentity(machine: PenIdentityTarget) {
   finally { socket.close(1000, ""); }
 }
 
+/**
+ * The pairing bridge loads the Go-linked GoatPen module on its first call: a controller made only to note a session or
+ * list the stored machines (getMobilePenMachines, the Direct connection section) never loads Go.
+ */
+const lazyPairingNative: PenPairingNative = {
+  pair: async (options) => (await loadPenNative()).pair(options),
+  pairRequest: async (id, method, path, body, timeoutMs) => (await loadPenNative()).pairRequest(id, method, path, body, timeoutMs),
+  closePairing: async (id) => (await loadPenNative()).closePairing(id),
+  openSocket: async (options) => (await loadPenNative()).openSocket(options),
+  closeSocket: async (id, code, reason) => (await loadPenNative()).closeSocket(id, code, reason),
+};
+
 /** Call once for a pairing UI controller; views are delivered to the caller. */
 export async function createMobilePenPairing(show: (view: PairingView) => void) {
-  const native = await loadPenNative();
   return createPenPairing({
-    native, storage: secureStore,
+    native: lazyPairingNative, storage: secureStore,
     // The raw keychain: platform.ts reads a machine's phoneKeyRef with nativeSecretStore.getItemAsync.
     phoneKeys: {
       getItem: (ref) => nativeSecretStore.getItemAsync(ref),
@@ -77,10 +90,10 @@ export function subscribePenNetworkPath(
 ): () => void {
   let disposed = false;
   let subscription: { remove: () => void } | null = null;
-  void loadPenNative()
-    .then((native) => {
-      if (disposed || typeof native.addNetworkPathListener !== "function") return;
-      subscription = native.addNetworkPathListener(listener);
+  void loadPenShell()
+    .then((shell) => {
+      if (disposed) return;
+      subscription = shell.addNetworkPathListener(listener);
     })
     .catch(() => undefined);
   return () => {

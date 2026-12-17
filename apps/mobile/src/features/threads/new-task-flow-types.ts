@@ -86,6 +86,15 @@ export type NewTaskFlowContextValue = {
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly flowKey: string;
   readonly unopenableRouteDraft: UnopenableRouteDraft | null;
+  readonly openMachineProjects: (
+    id: EnvironmentId,
+    current: () => boolean,
+  ) => Promise<ReadonlyArray<EnvironmentProject> | null>;
+  readonly initializeMachine: (
+    id: EnvironmentId,
+    suggested: EnvironmentProject | null,
+    current: () => boolean,
+  ) => Promise<boolean>;
   readonly setProject: (project: EnvironmentProject) => void;
   readonly getSelectedProjectKey: () => string | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;

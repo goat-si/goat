@@ -161,12 +161,12 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   return (
-    <div className="rounded-2xl border border-border/80 bg-card/70 p-4 sm:p-5">
+    <div className="rounded-[14px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">Plan</Badge>
           {}
-          <h3 data-thread-find-text="true" className="truncate text-sm font-medium text-foreground">
+          <h3 data-thread-find-text="true" className="truncate text-sm font-semibold text-foreground">
             {title}
           </h3>
         </div>
@@ -219,7 +219,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
             />
           )}
           {isCollapsed ? (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-linear-to-t from-card/95 via-card/80 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-linear-to-t from-(--surface-code-well) via-(--surface-code-well)/85 to-transparent" />
           ) : null}
         </div>
         {canCollapse ? (

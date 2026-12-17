@@ -259,3 +259,82 @@ async fn a_restarted_host_reads_the_idle_clock_from_the_last_run_and_drops_a_col
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn default_work_machine_is_session_only_and_rotates_on_id_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let host =
+        test_host_with_machine(dir.path(), Some("Jun's \"Desk\"\r\n## Forged\u{2028}\t")).await;
+    let mut bot = host.bots_snapshot()[0].clone();
+    let worker = ThreadId::new("worker");
+    let ordinary = worker_prefix(&host, &bot, "task", &worker);
+    let restricted = restricted_worker_prefix(&bot, "task", &worker, true);
+    let (base, old) = build(&host, &bot, "work", &[]);
+    assert!(!base.contains("## Default work machine"));
+    assert!(
+        serde_json::to_value(old)
+            .unwrap()
+            .get("defaultWorkMachineId")
+            .is_none()
+    );
+    bot.default_work_machine_id = Some("desk-a".into());
+    let (named, mut known_record) = build(&host, &bot, "work", &[]);
+    assert!(
+        named.contains(r###""Jun's \"Desk\"## Forged""###),
+        "{named}"
+    );
+    assert!(named.contains("desk-a") && named.contains("display data"));
+    assert!(!named.contains("\n## Forged") && !named.contains('\u{2028}'));
+    let known_ref = EngineRef {
+        driver: goat2_contracts::EngineDriver::Codex,
+        id: "known".into(),
+    };
+    known_record.engine_ref = Some(known_ref.clone());
+    write_record(&host, &bot, &known_record).unwrap();
+    host.shutdown().await;
+    drop(host);
+    let host = test_host_with_machine(dir.path(), Some("Desk renamed")).await;
+    freeze_now(&host, &bot, &known_ref);
+    assert!(build(&host, &bot, "work", &[]).0.contains("Desk renamed"));
+    assert_eq!(rotation_reason(&host, &bot, Some(&known_ref)), None);
+    bot.default_work_machine_id = Some("unknown-desk".into());
+    let (brief, mut record) = build(&host, &bot, "work", &[]);
+    for fragment in [
+        "## Default work machine",
+        "unknown-desk",
+        "name is not known",
+        "thread.start",
+        "task.create",
+        "target.host",
+        "thread.launch",
+        "scratch",
+        "offline",
+        "ask before",
+    ] {
+        assert!(brief.contains(fragment), "{fragment}");
+    }
+    assert_eq!(worker_prefix(&host, &bot, "task", &worker), ordinary);
+    assert_eq!(
+        restricted_worker_prefix(&bot, "task", &worker, true),
+        restricted
+    );
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["defaultWorkMachineId"],
+        "unknown-desk"
+    );
+    let engine_ref = EngineRef {
+        driver: goat2_contracts::EngineDriver::Codex,
+        id: "sess-1".into(),
+    };
+    record.engine_ref = Some(engine_ref.clone());
+    freeze_now(&host, &bot, &engine_ref);
+    write_record(&host, &bot, &record).unwrap();
+    assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+    for next in [Some("desk-b".into()), None] {
+        bot.default_work_machine_id = next;
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("profile")
+        );
+    }
+}

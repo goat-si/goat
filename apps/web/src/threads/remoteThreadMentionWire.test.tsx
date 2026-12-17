@@ -5,6 +5,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { ProvidersProvider } from "../providers/context.tsx";
@@ -584,6 +585,24 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
       await new Promise((r) => setTimeout(r, 20));
     });
 
+    // Until a settings frame arrives, neither Send nor Enter may start this draft locally.
+    const key = "goat2:last-execution-machine:v1";
+    localStorage.setItem(key, "prior");
+    const enter = () => textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await act(async () => { enter(); });
+    expect(transport.sent.some(f => f.type === "start_thread")).toBe(false);
+    expect(host.textContent).toContain("Finding your default machine");
+    const settings = transport.sent.find(f => f.type === "subscribe_settings")!;
+    const fleet = transport.sent.find(f => f.type === "subscribe_fleet")!;
+    act(() => {
+      transport.emit({ type: "fleet", subId: fleet.subId, snapshot: { machines: [] } });
+      transport.emit({ type: "settings", subId: settings.subId, settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: "gone" } });
+    });
+    await act(async () => { enter(); });
+    expect(transport.sent.some(f => f.type === "start_thread")).toBe(false);
+    expect(host.textContent).toContain("gone is no longer in your fleet.");
+    act(() => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "Use this machine")!.click());
+
     // 4. Press Enter to submit from the New-Thread Hero
     await act(async () => {
       textbox.dispatchEvent(
@@ -609,6 +628,9 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
         machine: remoteMachine,
       },
     ]);
+    expect(localStorage.getItem(key)).toBe("prior");
+    await act(async () => transport.emit({ type: "command_result", reqId: startFrame!.reqId, ok: true, value: { threadId: "sent" } }));
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it("forwards local and remote @thread contextRecords on /side commands from ThreadColumn", async () => {

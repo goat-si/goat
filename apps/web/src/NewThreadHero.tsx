@@ -48,5 +48,5 @@ export function useNewThreadTarget() {
   const project = newThreadProject(draft);
   const modelSelection = newThreadDefaultModel(draft);
   // start_thread projectId (C5-22, P5-W goat2 0f9c7ad; v1 thread.create projectId): a host project, never "No project".
-  return { machine: draft.machine, selectionMachineKey: (draft.machine?.nodeId ?? "") + ":" + draft.machineRevision, providers: draft.remoteProviders, cwd: newThreadCwd(draft), projectId: project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.id, projectTitle: project.title, modelSelection, modelKey: draft.machineRevision + "\n" + project.id + "\n" + JSON.stringify(modelSelection), workspaceStrategy: newThreadWorkspaceStrategy(draft) as WorkspaceStrategy | undefined };
+  return { blocked: draft.blocked !== null, generation: draft.generation, machine: draft.machine, selectionMachineKey: (draft.machine?.nodeId ?? "") + ":" + draft.machineRevision, providers: draft.remoteProviders, cwd: newThreadCwd(draft), projectId: project.id === GOAT2_SCRATCH_PROJECT_ID ? undefined : project.id, projectTitle: project.title, modelSelection, modelKey: draft.machineRevision + "\n" + project.id + "\n" + JSON.stringify(modelSelection), workspaceStrategy: newThreadWorkspaceStrategy(draft) as WorkspaceStrategy | undefined };
 }

@@ -4,6 +4,7 @@ import { startWorkspaceFocus } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { openThreadPatch } from "../notifications/openThreadPatch.ts";
 import { openPaletteProject } from "../surfaces.shell.ts";
 import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { mergeProps } from "@base-ui/react/merge-props";
@@ -824,7 +825,16 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       <>
         <P.Frame top={botTopBar} rail={rail} sidebar={sidebar} main={mainArea} />
         {splitDialog && <WithHostCards render={(cards) => <SplitThreadDialog cards={cards} currentThreadId={bot?.threadId ?? null} onClose={() => setSplitDialog(false)} onSelect={(id) => { setSplitDialog(false); setBotDiffThreadId(null); setUi({ splitThreadId: id, panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} />} />}
-        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId) => { setNewBot(false); setUi({ mode: "bots", botId, panelThreadId: null, pinSuggestion: botId }); }}
+        {newBot && <LazyRouteBoundary route="new-bot"><Suspense fallback={<RouteSuspenseFallback />}><NewBotDialog onClose={() => setNewBot(false)} onCreated={(botId, machine, threadId) => {
+          setNewBot(false);
+          // A peer's bot may not be on the Hub roster. Navigate by its machine-scoped session, never a bare bot id.
+          if (machine) {
+            setUi(threadId ? openThreadPatch(threadKey(threadId, machine), client.getSnapshot().state, poolMain)
+              : { mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId, scopeMachine: machine.nodeId } });
+          } else {
+            setUi({ mode: "bots", botId, panelThreadId: null, pinSuggestion: botId });
+          }
+        }}
           initial={scene === "2PU-1" ? { name: "Reviewer", purpose: "Reviews every PR before merge and asks me when unsure.", face: { shape: "squircle", color: "goat", goat: true } } : undefined} /><LazyRouteLoaded route="new-bot" /></Suspense></LazyRouteBoundary>}
       </>
     );

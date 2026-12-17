@@ -10,7 +10,9 @@ import {
   type MobileSocketRole,
   type MobileSocketRouteKind,
 } from "./mobile-socket-governor";
-import { dialPenRelays, loadPenRelays } from "./penRelays";
+import { dialPenRelays, loadPenRelays, rustDialRelays } from "./penRelays";
+import { loadPenShell } from "./penShell";
+import { loadPenNative } from "../native/lazyNativeModules";
 import { penFailureOf, penPaths } from "./penPaths";
 import { resolveRustPenAdapter } from "./penTransportBridge";
 import {
@@ -528,11 +530,12 @@ export class PenSocket implements Socket.WebSocketLike {
       if (this.readyState !== 0) return;
       let useRust = false;
       let Pen: typeof PenModule | undefined;
+      let rustAdapter: Awaited<ReturnType<typeof resolveRustPenAdapter>> = null;
       if (
         this.options.purpose !== "pairing" &&
         penTransportLaunch().effectiveBackend === "rust"
       ) {
-        const rustAdapter = await resolveRustPenAdapter();
+        rustAdapter = await resolveRustPenAdapter();
         if (this.readyState !== 0) return;
         if (rustAdapter !== null) {
           Pen = rustAdapter as unknown as typeof PenModule;
@@ -545,17 +548,26 @@ export class PenSocket implements Socket.WebSocketLike {
         }
       }
       const direct = [...(this.options.direct ?? [])];
-      const compiled = await loadPenRelays();
-      const native = await import("@goat/mobile-pen-native");
-      if (this.readyState !== 0) return;
-      Pen ??= native;
+      // A Rust dial takes everything from Rust and the Go-free native shell; only a Go dial loads the Go module.
+      let compiled: readonly string[];
+      let candidates = direct;
+      if (useRust && rustAdapter !== null) {
+        compiled = await rustDialRelays(rustAdapter);
+        // OS discovery is a live hint. Only Rust decides whether an empty route list
+        // has an authenticated, identity-bound cache entry from an earlier session.
+        const lan = await loadPenShell().then((shell) => shell.lanCandidates(this.options.nodeId), () => []);
+        if (this.readyState !== 0) return;
+        candidates = [...lan, ...direct];
+      } else {
+        compiled = await loadPenRelays();
+        Pen = await loadPenNative();
+        if (this.readyState !== 0) return;
+      }
+      if (Pen === undefined) throw new Error("no Pen transport for this dial");
       if (this.options.preferDirect === true) {
         await forgetRelayWinnerWithin(Pen, this.options.nodeId, FORGET_NODE_RELAY_WINNER_WAIT_MS);
         if (this.readyState !== 0) return;
       }
-      // OS discovery is a live hint. Only Rust decides whether an empty route list
-      // has an authenticated, identity-bound cache entry from an earlier session.
-      const candidates = useRust ? [...native.lanCandidates(this.options.nodeId), ...direct] : direct;
       let relays = dialPenRelays(compiled, this.options.relays, candidates, useRust);
       if (this.options.preferDirect === true && this.options.isForeground?.() === false) {
         throw new Error("upgrade dial skipped: the app is in the background");
@@ -565,7 +577,8 @@ export class PenSocket implements Socket.WebSocketLike {
           throw new Error("Rust Pen activation could not be recorded");
         }
         useRust = false;
-        Pen = native;
+        Pen = await loadPenNative();
+        if (this.readyState !== 0) return;
         relays = dialPenRelays(compiled, this.options.relays, direct);
       }
       const dialDirect = useRust ? candidates : direct;

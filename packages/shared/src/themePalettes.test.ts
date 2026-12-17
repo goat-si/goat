@@ -122,4 +122,13 @@ describe("persisted theme ids", () => {
       expect(normalizeThemeId(id)).toBe(id);
     }
   });
+
+  it("re-exports Recessed Precision Stock HEX palettes consistently from @goat2/client", () => {
+    expect(GOAT_LIGHT_THEME_COLORS.canvas).toBe("#fbfcfd");
+    expect(GOAT_LIGHT_THEME_COLORS.chrome).toBe("#f1f2f4");
+    expect(GOAT_LIGHT_THEME_COLORS.surfaceOverlay).toBe("#ffffff");
+    expect(GOAT_DARK_THEME_COLORS.canvas).toBe("#16171a");
+    expect(GOAT_DARK_THEME_COLORS.chrome).toBe("#0b0b0d");
+    expect(GOAT_DARK_THEME_COLORS.surfaceOverlay).toBe("#363940");
+  });
 });

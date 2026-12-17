@@ -26,6 +26,8 @@ vi.mock("../surfaces.ts", async (importOriginal) => {
 });
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
+import { newChatStarter } from "../mux/newChatTerminal.ts";
 import { ThreadColumn } from "./ThreadMode.tsx";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { HostClient } from "../host/client.ts";
@@ -209,6 +211,8 @@ function mountThreadColumn(opts: { storageScope?: string; providerHandoff?: true
   };
 
   renderCard(currentCard);
+  const settings = transport.sent.find(frame => frame.type === "subscribe_settings");
+  if (settings) act(() => transport.emit({ type: "settings", subId: settings.subId, settings: DEFAULT_HOST_SETTINGS }));
 
   const cardsSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards");
   if (!cardsSub) throw new Error("Expected subscribe_cards frame");
@@ -787,4 +791,25 @@ it("never shows the prior endpoint's same-id draft when ownership changes", () =
   cleanup?.();
   const { host } = mountThreadColumn({ card, storageScope: "owner-b" });
   expect(host.querySelector('[data-testid="composer-editor"]')?.textContent).not.toContain("Draft from A");
+});
+
+it("Cmd+J waits for the default and remembers this machine only on a confirmed new thread", async () => {
+  const { transport, host } = mountThreadColumn({ card: null });
+  selectCodexModel(host);
+  const settings = transport.sent.find(frame => frame.type === "subscribe_settings")!;
+  const key = "goat2:last-execution-machine:v1";
+  localStorage.setItem(key, "prior");
+  act(() => transport.emit({ type: "settings", subId: settings.subId, settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: "missing" } }));
+  expect(await newChatStarter()!()).toBeNull();
+  expect(transport.sent.some(frame => frame.type === "start_thread")).toBe(false);
+  act(() => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Use this machine")!.click());
+  await act(async () => {
+    const result = newChatStarter()!();
+    const start = transport.sent.find(frame => frame.type === "start_thread")!;
+    expect(start.machine).toBeUndefined();
+    expect(localStorage.getItem(key)).toBe("prior");
+    transport.emit({ type: "command_result", reqId: start.reqId, ok: true, value: { threadId: "chat-for-terminal" } });
+    expect(await result).toBe("chat-for-terminal");
+  });
+  expect(localStorage.getItem(key)).toBeNull();
 });

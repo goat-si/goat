@@ -3,6 +3,7 @@ import type { ThreadCard } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 import { knownRemoteThread, selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
+import { __resetNewThreadDraftForTests, beginNewThreadDraft, resetNewThreadWorkspace } from "../newThreadDraft.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 describe("remote new-thread selection", () => {
@@ -42,6 +43,26 @@ describe("remote new-thread selection", () => {
     expect(knownRemoteThread({ [threadKey("thread", { nodeId: "other" })]: { ...card, machine: { nodeId: "other", name: "Other" } } }, "thread", remote)).toBe(false);
     expect(knownRemoteThread({ thread: card }, "thread", remote)).toBe(false);
     expect(knownRemoteThread({ [threadKey("thread", remote)]: card }, "thread", remote)).toBe(true);
+  });
+
+  it("cancels a remote card wait when a newer draft opens after the accepted start reset", async () => {
+    vi.useFakeTimers();
+    try {
+      const machine = { nodeId: "studio", name: "Studio" };
+      beginNewThreadDraft({ intent: "explicit", machine });
+      resetNewThreadWorkspace();
+      const cards: Record<string, ThreadCard> = {};
+      const onReady = vi.fn();
+      const pending = waitForRemoteThread(() => cards, "thread", machine, () => true, onReady);
+      beginNewThreadDraft({ intent: "explicit", machine: null });
+      cards[threadKey("thread", machine)] = { machine } as ThreadCard;
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(pending).resolves.toBeNull();
+      expect(onReady).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      __resetNewThreadDraftForTests();
+    }
   });
 
   it("waits for a matching remote card and stops after eight seconds or unmount", async () => {

@@ -608,21 +608,20 @@
 }
 
 /* ============================================================================
-   GOAT 2 Elevated Precision Surfaces for Popups, Dialogs, Menus, Selects,
-   Tooltips, Toasts, and Command Palette (Light Carbon & OLED Dark).
-   Replaces legacy translucent frosted glass, 1px inner bevel pseudo-shadows,
-   and heavy drop shadows without modifying lifted ui/*.tsx files.
+   GOAT 2 Recessed Precision Surfaces for Popups, Dialogs, Menus, Selects,
+   Tooltips, Toasts, Alerts, and Command Palette (100% opaque defaults, INV-06).
+   Built-in palettes and dark brightness propagate via var(--surface-popover).
    ============================================================================ */
 
 [data-v1] {
-  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(255 255 255 / 96%));
-  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(255 255 255));
-  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(255 255 255));
-  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(255 255 255));
-  --v1-overlay-border: var(--goat2-overlay-border, rgb(0 0 0 / 8%));
-  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(0 0 0 / 9%));
-  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(0 0 0 / 6.5%));
-  --v1-overlay-shadow: var(--goat2-overlay-shadow, 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%));
+  --v1-overlay-surface: var(--surface-popover);
+  --v1-overlay-surface-solid: var(--surface-popover);
+  --v1-overlay-dialog-surface: var(--surface-popover);
+  --v1-overlay-tooltip-surface: var(--surface-popover);
+  --v1-overlay-border: var(--goat2-overlay-border, rgb(21 23 27 / 10%));
+  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(21 23 27 / 10%));
+  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(21 23 27 / 7%));
+  --v1-overlay-shadow: var(--shadow-popover, var(--goat2-overlay-shadow, 0 10px 28px -8px rgb(0 0 0 / 12%), 0 2px 6px -1px rgb(0 0 0 / 6%)));
   --v1-overlay-shadow-dialog: var(--goat2-overlay-shadow-dialog, 0 18px 48px -12px rgb(0 0 0 / 16%), 0 4px 12px -2px rgb(0 0 0 / 7%));
   --v1-overlay-shadow-tooltip: var(--goat2-overlay-shadow-tooltip, 0 4px 14px -3px rgb(0 0 0 / 12%), 0 1px 3px rgb(0 0 0 / 6%));
   --v1-overlay-shadow-toast: var(--goat2-overlay-shadow-toast, 0 10px 26px -8px rgb(0 0 0 / 13%), 0 2px 6px -1px rgb(0 0 0 / 6%));
@@ -635,18 +634,20 @@
   --v1-overlay-radius-popup: var(--goat2-overlay-radius-popup, 12px);
   --v1-overlay-radius-dialog: var(--goat2-overlay-radius-dialog, 14px);
   --v1-overlay-radius-tooltip: var(--goat2-overlay-radius-tooltip, 8px);
-  --v1-overlay-radius-item: var(--goat2-overlay-radius-item, 7px);
+  --v1-overlay-radius-item: var(--goat2-overlay-radius-item, 8px);
+  --v1-overlay-radius-item-compact: var(--goat2-overlay-radius-item-compact, 6px);
+  --v1-overlay-menu-padding: var(--goat2-overlay-menu-padding, 4px);
 }
 
 [data-v1]:is(.dark, .dark *) {
-  --v1-overlay-surface: var(--goat2-overlay-surface, rgb(32 32 35));
-  --v1-overlay-surface-solid: var(--goat2-overlay-surface-solid, rgb(32 32 35));
-  --v1-overlay-dialog-surface: var(--goat2-overlay-dialog-surface, rgb(27 27 30));
-  --v1-overlay-tooltip-surface: var(--goat2-overlay-tooltip-surface, rgb(39 39 43));
-  --v1-overlay-border: var(--goat2-overlay-border, rgb(255 255 255 / 10%));
-  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(255 255 255 / 10%));
-  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(255 255 255 / 7.5%));
-  --v1-overlay-shadow: var(--goat2-overlay-shadow, 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%));
+  --v1-overlay-surface: var(--surface-popover);
+  --v1-overlay-surface-solid: var(--surface-popover);
+  --v1-overlay-dialog-surface: var(--surface-popover);
+  --v1-overlay-tooltip-surface: var(--surface-popover);
+  --v1-overlay-border: var(--goat2-overlay-border, rgb(255 255 255 / 11%));
+  --v1-overlay-border-dialog: var(--goat2-overlay-border-dialog, rgb(255 255 255 / 11%));
+  --v1-overlay-divider: var(--goat2-overlay-divider, rgb(255 255 255 / 8%));
+  --v1-overlay-shadow: var(--shadow-popover, var(--goat2-overlay-shadow, 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%)));
   --v1-overlay-shadow-dialog: var(--goat2-overlay-shadow-dialog, 0 22px 56px -12px rgb(0 0 0 / 76%), 0 0 0 1px rgb(255 255 255 / 4.5%));
   --v1-overlay-shadow-tooltip: var(--goat2-overlay-shadow-tooltip, 0 8px 20px -6px rgb(0 0 0 / 58%), 0 0 0 1px rgb(255 255 255 / 4%));
   --v1-overlay-shadow-toast: var(--goat2-overlay-shadow-toast, 0 14px 36px -10px rgb(0 0 0 / 65%), 0 0 0 1px rgb(255 255 255 / 4%));
@@ -658,10 +659,25 @@
   --v1-overlay-footer-bg: var(--goat2-overlay-footer-bg, rgb(255 255 255 / 2.5%));
 }
 
+/* 100% opaque default for .alert-glass (CSS Cascade Level 5: @layer base !important outranks @layer utilities !important).
+   Preserves 4% semantic tint for error/info/success/warning banners without gradient washes or backdrop blur (INV-06). */
+@layer base {
+  [data-v1] .alert-glass {
+    background: var(--surface-popover) !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+
+  [data-v1] .alert-glass:is([data-variant="error"], [data-variant="info"], [data-variant="success"], [data-variant="warning"]) {
+    background: color-mix(in srgb, var(--alert-glass-tint) 4%, var(--surface-popover)) !important;
+  }
+}
+
 /* 1. Eliminate 1px inner bevel pseudo-shadows on all popup/dialog/overlay containers and controls inside them. */
 [data-v1] :is(
   [data-slot="popover-popup"],
   [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
   [data-slot="select-popup"],
   [data-slot="select-popup"] > .dropdown-glass,
   [data-slot="combobox-positioner"] > .dropdown-glass,
@@ -680,6 +696,7 @@
 [data-v1] :is(
   [data-slot="popover-popup"],
   [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
   [data-slot="select-popup"],
   [data-slot="dialog-popup"],
   [data-slot="alert-dialog-popup"],
@@ -703,6 +720,7 @@
 [data-v1] :is(
   [data-slot="popover-popup"],
   [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
   [data-slot="dialog-popup"],
   [data-slot="alert-dialog-popup"],
   [data-slot="command-dialog-popup"],
@@ -711,7 +729,7 @@
   --tw-inset-shadow: 0 0 transparent;
 }
 
-/* 2. Crisp Elevated Precision Surfaces for popovers, menus, selects, comboboxes, autocompletes, and context menus. */
+/* 2. Crisp 100% Opaque Elevated Surfaces for popovers, menus, selects, comboboxes, autocompletes, and context menus. */
 [data-v1] .dropdown-glass {
   background: var(--v1-overlay-surface);
   -webkit-backdrop-filter: none;
@@ -722,11 +740,13 @@
 
 [data-v1] :is(
   [data-slot="menu-popup"],
+  [data-slot="menu-sub-content"],
   [data-slot="popover-popup"].dropdown-glass,
   [data-slot="select-popup"] > .dropdown-glass,
   [data-slot="combobox-positioner"] > .dropdown-glass,
   [data-slot="autocomplete-positioner"] > span,
   [data-slot="preview-card-popup"],
+  [data-context-menu="true"],
   [data-context-menu="true"].dropdown-glass,
   [data-composer-trigger-menu="true"]
 ) {
@@ -774,7 +794,8 @@
   box-shadow: var(--v1-overlay-shadow-dialog);
 }
 
-/* Calm subtle backdrop scrim without heavy frosted fog (media lightboxes keep their dark backdrop). */
+/* Calm opaque-default backdrop scrim with zero blur at rest (Liquid Glass opt-in re-enables blur in popupPolish.css). */
+[data-v1] .dialog-backdrop,
 [data-v1] :is(
   [data-slot="dialog-backdrop"],
   [data-slot="alert-dialog-backdrop"],
@@ -782,8 +803,8 @@
 ).dialog-backdrop,
 [data-v1] [data-slot="sheet-backdrop"] {
   background: var(--v1-overlay-scrim);
-  -webkit-backdrop-filter: blur(2px);
-  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 /* Harmonized dialog & alert-dialog footers. */
@@ -797,13 +818,14 @@
   border-top-color: var(--v1-overlay-divider);
 }
 
-/* 3. Menu, Select, Combobox, Autocomplete & Command Palette Item Geometry. */
+/* 3. Unified Menu, Select, Combobox, Autocomplete, Context Fallback & Command Palette Item Geometry (INV-05, INV-07). */
 [data-v1] [data-slot="menu-popup"] > div,
+[data-v1] [data-slot="menu-sub-content"] > div,
 [data-v1] [data-slot="select-list"],
 [data-v1] [data-slot="combobox-list"]:not(:empty),
 [data-v1] [data-slot="autocomplete-list"]:not(:empty),
 [data-v1] [data-context-menu="true"] > div {
-  padding: 6px;
+  padding: var(--v1-overlay-menu-padding);
 }
 
 [data-v1] :is(
@@ -822,6 +844,22 @@
   transition-timing-function: ease-out;
 }
 
+@media (min-width: 640px) {
+  [data-v1] :is(
+    [data-slot="menu-item"]:not([data-density="touch"]),
+    [data-slot="menu-checkbox-item"],
+    [data-slot="menu-radio-item"]:not([data-rail-account-theme]),
+    [data-slot="menu-sub-trigger"]:not([data-density="touch"]),
+    [data-slot="select-item"],
+    [data-slot="combobox-item"],
+    [data-slot="autocomplete-item"]
+  ) {
+    min-height: 28px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+}
+
 [data-v1] :is(
   [data-slot="menu-item"],
   [data-slot="menu-checkbox-item"],
@@ -835,6 +873,21 @@
   background-color: var(--v1-overlay-item-hover);
   box-shadow: none;
   transition-duration: 0ms;
+}
+
+[data-v1] [data-context-menu="true"] :is(
+  [data-slot="menu-item"],
+  [data-slot="menu-radio-item"],
+  [data-slot="menu-sub-trigger"]
+):is(:hover, :focus, [data-popup-open]):not([data-disabled]):not(:disabled) {
+  background-color: var(--v1-overlay-item-hover);
+  box-shadow: none;
+  transition-duration: 0ms;
+}
+
+[data-v1] [data-context-menu="true"] [data-slot="menu-item"][data-variant="destructive"]:is(:hover, :focus):not([data-disabled]):not(:disabled) {
+  background-color: color-mix(in srgb, var(--signal-danger, var(--destructive)) 10%, transparent);
+  color: var(--signal-danger, var(--destructive-foreground));
 }
 
 [data-v1] :is(
@@ -867,14 +920,14 @@
   margin: 4px 6px;
 }
 
-/* Borderless subtle tint kbd shortcut pills (no chunky 3D keycaps). */
+/* Borderless subtle tint 12px kbd shortcut pills (no chunky 3D keycaps, INV-07 >= 12px floor). */
 [data-v1] [data-slot="kbd"] {
   background-color: var(--v1-overlay-kbd-bg);
   border: 0;
   border-radius: 5px;
   box-shadow: none;
   color: var(--v1-overlay-kbd-fg);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   height: 20px;
   min-width: 20px;
@@ -887,7 +940,7 @@
   border-radius: 5px;
   box-shadow: none;
   color: var(--v1-overlay-kbd-fg);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 16px;

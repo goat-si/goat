@@ -213,6 +213,7 @@ pub(super) async fn handle_bot_create(host: &Host, caller: &Caller, args: Value)
         // Creation and the optional instruction patch have independent receipts.
         // The latter must recheck membership and protect its own durable revision.
         let patch = ClientFrame::UpdateBot {
+            default_work_machine_id: None,
             machine: None,
             req_id: "mcp".to_owned(),
             client_request_id: crate::control::command_key(
@@ -436,6 +437,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
     }
 
     let frame = ClientFrame::UpdateBot {
+        default_work_machine_id: args.default_work_machine_id,
         machine: None,
         tools: None,
         connectors: None,

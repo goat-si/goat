@@ -114,6 +114,8 @@ type MessagesTimelineRowContent =
       toolIcon?: WorkLogEntry["toolIcon"];
       summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request";
       hasFailure: boolean;
+      /** Total elapsed milliseconds for the group, when measured; UI renders only when >= 5s. */
+      durationMs?: number;
       /** Total lines added and removed, for a group of edits that all reported counts. */
       lineCounts?: WorkLogLineCounts;
     }

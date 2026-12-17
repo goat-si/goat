@@ -94,6 +94,10 @@ vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: AtomRegistry.make(),
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {}, clearMobileResumeData: vi.fn() }));
+// App claims the Pen direct-hint owner at module evaluation; the real module reaches expo-secure-store.
+vi.mock("../../connection/penDirectAddrs", () => ({
+  claimPenDirectHintOwner: vi.fn(() => "go"),
+}));
 vi.mock("../../installDisplayCache", () => ({ installDisplayCache: () => () => {} }));
 vi.mock("../goat-bot/keptPerComputerStore", () => ({
   connectionRefusedAtom: vi.fn(),

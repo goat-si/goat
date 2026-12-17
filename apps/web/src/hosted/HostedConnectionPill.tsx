@@ -20,16 +20,16 @@ import {
 } from "./hostedRuntime.ts";
 import { reloadHostedWeb, useHostedVersionStore } from "./hostedVersion.ts";
 
-const FONT = '"SF Pro", system-ui, sans-serif';
-const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
-const INK = "var(--goat2-ink, #0D0D0D)";
-const MUTED = "var(--goat2-muted, #5D5D5D)";
-const BORDER = "var(--goat2-border, #ECECEC)";
-const INPUT_BORDER = "var(--goat2-input-border, #DFDFDF)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
-const SURFACE_SUBTLE = "var(--goat2-surface-subtle, #FAFAFA)";
-const READY = "var(--goat2-status-ready, #1F9D55)";
-const WARN = "var(--goat2-status-warn, #C27A0E)";
+const FONT = "var(--font-sans)";
+const MONO = "var(--font-mono)";
+const INK = "var(--fg-primary, var(--goat2-ink))";
+const MUTED = "var(--fg-muted, var(--goat2-muted))";
+const BORDER = "var(--border-subtle, var(--goat2-border))";
+const INPUT_BORDER = "var(--border-bevel-inner, var(--goat2-input-border))";
+const SURFACE = "var(--surface-popover, var(--goat2-surface))";
+const SURFACE_SUBTLE = "var(--surface-code-well, var(--goat2-surface-subtle))";
+const READY = "var(--signal-success, var(--goat2-status-ready))";
+const WARN = "var(--signal-warning, var(--goat2-status-warn))";
 
 const PILL_BTN: CSSProperties = {
   display: "inline-flex",
@@ -58,7 +58,7 @@ const POPOVER_STYLE: CSSProperties = {
   maxWidth: "calc(100vw - 24px)",
   backgroundColor: SURFACE,
   border: `1px solid ${BORDER}`,
-  borderRadius: 10,
+  borderRadius: 12,
   padding: 12,
   display: "flex",
   flexDirection: "column",

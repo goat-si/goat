@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from "react";
 import type { BotProfile, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { BotWorkMachineCard } from "../settings/bot/BotWorkMachineCard.tsx";
 import { NewBotDialog } from "../bot-home/NewBot.tsx";
 import { hasUnsavedDrafts, orderBots, resolveBot, updateBotDraft, type BotDrafts } from "../settings/bot/botSettingsModel.ts";
 import { BotPicker } from "../settings/bot/BotPicker.tsx";
@@ -150,6 +151,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
                 <IdentityCard bot={bot} editable={editable} draft={drafts[bot.botId]?.identity} setDraft={updateDraft(bot.botId, "identity")}
                   sent={drafts[bot.botId]?.identitySent} setSent={updateDraft(bot.botId, "identitySent")} />
                 <BotModelSection bot={bot} editable={editable} online={online} />
+                <BotWorkMachineCard botId={bot.botId} value={bot.defaultWorkMachineId} editable={editable} />
                 <BotRuntimeModeCard bot={bot} editable={editable} />
                 <InstructionsCard bot={bot} editable={editable} draft={drafts[bot.botId]?.instructions} setDraft={updateDraft(bot.botId, "instructions")}
                   sent={drafts[bot.botId]?.instructionsSent} setSent={updateDraft(bot.botId, "instructionsSent")} />
@@ -163,7 +165,7 @@ function BotSettingsPage({ botId, onSelectBot, onOpenSettings, onBotDeleted }: B
           </div>
         )}
       </div>
-      {creating ? <NewBotDialog onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); onSelectBot(id); }} /> : null}
+      {creating ? <NewBotDialog scopedMachine={null} onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); onSelectBot(id); }} /> : null}
     </div>
   );
 }

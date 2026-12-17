@@ -245,6 +245,12 @@ public final class GoatPenRsModule: Module {
       return true
     }
 
+    // The relays compiled into this build's channel (pen_compiled_relays): the machine socket path's list, read without
+    // the Go module (mobile Pen L1-E). Static data in this library; no I/O.
+    Function("penCompiledRelays") { () -> [String] in
+      penCompiledRelays(channel: self.channel)
+    }
+
     Function("penNewIdentity") { () throws -> [String: String] in
       let keys = try penNewIdentity()
       return [

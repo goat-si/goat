@@ -10,14 +10,13 @@ import {
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotAvatarSignal,
   goatBotFaceLabel,
-  goatBotHeadArt,
   type GoatBotAvatarSignal,
   type GoatBotAccent,
   type FaceMotion,
   type GoatBotFaceInput,
   type GoatBotFaceState,
 } from "@goat2/client-runtime/goatBot";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useState } from "react";
 import {
   Animated as NativeAnimated,
   Easing,
@@ -30,14 +29,24 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
-import Svg, { Path } from "react-native-svg";
-import { useResolveClassNames, withUniwind } from "uniwind";
+import Svg, { Defs, Ellipse, Path, RadialGradient, Stop } from "react-native-svg";
+import { useResolveClassNames } from "uniwind";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
+import { isDarkThemeColor } from "../../lib/mobileTheme";
 import { MOBILE_CHROME_MAX_FONT_SCALE } from "../../lib/typography";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
+import {
+  GOAT_BOT_3D_MATERIAL,
+  GOAT_BOT_EYE_LEFT_ORIGIN,
+  GOAT_BOT_EYE_RIGHT_ORIGIN,
+  GOAT_BOT_UNIFIED_CONTOUR,
+  goatBotSplitHeadArt,
+  projectSphericalEyeFrame,
+  type SingleEyeArt,
+} from "./goatBotFace3d";
 import { goatBotSleepingAccent } from "./goatBotSleepingAccent";
 import { MobileBotFacePreset, mobileBotShape } from "./MobileBotFacePreset";
 import { directMobileBotAvatarUri, hasMobileBotAvatarImage } from "./mobileBotAvatarPath";
@@ -47,11 +56,7 @@ const LazyMobileBotAvatarImageBridge = lazy(async () => ({
   default: (await import("./MobileBotAvatarImageBridge")).MobileBotAvatarImageBridge,
 }));
 
-const ThemedPath = withUniwind(Path);
 const FACE_ENTERING = FadeIn.duration(150).reduceMotion(ReduceMotion.System);
-const INK = "accent-icon";
-/** The eyes are cut from the head in the screen's colour, as web's are in its background. */
-const EYES = "accent-screen";
 /** The head spans 20 grid units of its viewBox. */
 const FACE_UNITS = 20;
 const STILL_FRAMES = [
@@ -63,14 +68,39 @@ const STILL_BODY_FRAMES = [
   { at: 1, tx: 0, ty: 0, rotateDeg: 0, scaleX: 1, scaleY: 1 },
 ] as const;
 
+function EyeLayerSvg(props: {
+  readonly size: number;
+  readonly eye: SingleEyeArt;
+  readonly eyeColor: string;
+}) {
+  if (props.eye.eyes === "" && props.eye.strokes === "") return null;
+  return (
+    <Svg width={props.size} height={props.size} viewBox={GOAT_BOT_HEAD_VIEWBOX}>
+      {props.eye.eyes === "" ? null : <Path d={props.eye.eyes} fill={props.eyeColor} />}
+      {props.eye.strokes === "" ? null : (
+        <Path
+          d={props.eye.strokes}
+          fill="none"
+          stroke={props.eyeColor}
+          strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </Svg>
+  );
+}
+
 /**
- * The bot's solid goat head with eyes that show what the bot is doing. The eyes are their own
- * view, so a moving face loops only that view's transform on React Native's native driver
- * (Reanimated's per-frame commits starve React's here; see docs/internals/performance-regressions.md).
+ * The bot's unified seamless 3D obsidian (Light) / porcelain (Dark) head with independent left/right
+ * eye layers driven by React Native's native driver (`useNativeDriver: true`, zero Reanimated infinite
+ * loops; see docs/MOTION.md §1–§2). `<= 20px` surfaces keep the crisp flat `GOAT_BOT_HEAD_PATH`.
  */
 export function GoatBotFace(props: {
   readonly state: GoatBotFaceState;
   readonly size: number;
+  /** The outer avatar slot size when wrapped, so hero ground contact triggers cleanly at >= 56px. */
+  readonly outerSize?: number | undefined;
   /** The eye motion this face runs now; null holds it still. */
   readonly motion?: FaceMotion | null;
 }) {
@@ -78,7 +108,18 @@ export function GoatBotFace(props: {
   const [firstState] = useState(props.state);
   const [changed, setChanged] = useState(false);
   if (!changed && props.state !== firstState) setChanged(true);
-  const art = goatBotHeadArt(props.state);
+  const idPrefix = useId().replaceAll(":", "");
+  const screenBg = useResolveClassNames("bg-screen")?.backgroundColor;
+  const isDark = typeof screenBg === "string" && isDarkThemeColor(screenBg);
+  const material = isDark ? GOAT_BOT_3D_MATERIAL.dark : GOAT_BOT_3D_MATERIAL.light;
+  const effectiveSize = props.outerSize ?? props.size;
+  const useFlatCompact = props.size <= 20;
+  const showHeroGround = !useFlatCompact && effectiveSize >= 56;
+  const domeGradientId = `${idPrefix}-g3d-dome`;
+  const sheenGradientId = `${idPrefix}-g3d-sheen`;
+  const groundGradientId = `${idPrefix}-g3d-ground`;
+
+  const art = goatBotSplitHeadArt(props.state);
   const motion = props.motion ?? null;
   const progress = useAnimatedValue(0);
   // oxlint-disable-next-line goat/react-effect-budget -- drives the eyes' native-driver loop while this face holds the motion
@@ -96,9 +137,28 @@ export function GoatBotFace(props: {
     loop.start();
     return () => loop.stop();
   }, [motion, progress]);
+
   const frames = motion?.frames ?? STILL_FRAMES;
   const inputRange = frames.map((frame) => frame.at);
-  const translateX = progress.interpolate({
+  const leftProjected = frames.map((frame) => projectSphericalEyeFrame(frame.x, -1, props.size));
+  const rightProjected = frames.map((frame) => projectSphericalEyeFrame(frame.x, 1, props.size));
+  const leftTranslateX = progress.interpolate({
+    inputRange,
+    outputRange: leftProjected.map((p) => p.translateX),
+  });
+  const leftScaleX = progress.interpolate({
+    inputRange,
+    outputRange: leftProjected.map((p) => p.scaleX),
+  });
+  const rightTranslateX = progress.interpolate({
+    inputRange,
+    outputRange: rightProjected.map((p) => p.translateX),
+  });
+  const rightScaleX = progress.interpolate({
+    inputRange,
+    outputRange: rightProjected.map((p) => p.scaleX),
+  });
+  const accentTranslateX = progress.interpolate({
     inputRange,
     outputRange: frames.map((frame) => (frame.x * props.size) / FACE_UNITS),
   });
@@ -132,9 +192,27 @@ export function GoatBotFace(props: {
     inputRange: bodyInput,
     outputRange: bodyFrames.map((frame) => frame.scaleY),
   });
+
   return (
     <Animated.View key={props.state} entering={changed ? FACE_ENTERING : undefined}>
       <View style={{ width: props.size, height: props.size }}>
+        {showHeroGround ? (
+          <Svg
+            pointerEvents="none"
+            style={StyleSheet.absoluteFill}
+            width={props.size}
+            height={props.size}
+            viewBox={GOAT_BOT_HEAD_VIEWBOX}
+          >
+            <Defs>
+              <RadialGradient id={groundGradientId} cx="50%" cy="50%" r="50%">
+                <Stop offset="0%" stopColor={material.ground} stopOpacity={material.groundOpacity} />
+                <Stop offset="100%" stopColor={material.ground} stopOpacity={0} />
+              </RadialGradient>
+            </Defs>
+            <Ellipse cx="12" cy="20.4" rx="5.8" ry="1.15" fill={`url(#${groundGradientId})`} />
+          </Svg>
+        ) : null}
         <NativeAnimated.View
           pointerEvents="none"
           style={[
@@ -158,54 +236,102 @@ export function GoatBotFace(props: {
             height={props.size}
             viewBox={GOAT_BOT_HEAD_VIEWBOX}
           >
-            <ThemedPath d={GOAT_BOT_HEAD_PATH} colorClassName={INK} fill="currentColor" />
+            {useFlatCompact ? (
+              <Path d={GOAT_BOT_HEAD_PATH} fill={material.flat} />
+            ) : (
+              <>
+                <Defs>
+                  <RadialGradient
+                    id={domeGradientId}
+                    cx="38%"
+                    cy="30%"
+                    r="68%"
+                    fx="36%"
+                    fy="26%"
+                  >
+                    <Stop offset="0%" stopColor={material.velvetHi} />
+                    <Stop offset="48%" stopColor={material.velvetMid} />
+                    <Stop offset="100%" stopColor={material.velvetCore} />
+                  </RadialGradient>
+                  <RadialGradient id={sheenGradientId} cx="62%" cy="86%" r="54%">
+                    <Stop offset="0%" stopColor={material.sheen} stopOpacity={material.sheenOpacity} />
+                    <Stop offset="100%" stopColor={material.sheen} stopOpacity={0} />
+                  </RadialGradient>
+                </Defs>
+                <Path d={GOAT_BOT_UNIFIED_CONTOUR} fill={`url(#${domeGradientId})`} />
+                <Path d={GOAT_BOT_UNIFIED_CONTOUR} fill={`url(#${sheenGradientId})`} />
+              </>
+            )}
             {art.sleepMark ? (
-              <ThemedPath
+              <Path
                 d={GOAT_BOT_HEAD_SLEEP_MARK_PATH}
-                colorClassName={INK}
                 fill="none"
-                stroke="currentColor"
+                stroke={material.flat}
                 strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH}
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             ) : null}
           </Svg>
-          {/* A blink scales around the eye line. */}
+          {/* Independent left & right eye compositor layers for spherical foreshortening (docs/MOTION.md §2.1). */}
           <NativeAnimated.View
+            testID="goat-bot-eye-l"
             pointerEvents="none"
             style={[
               StyleSheet.absoluteFill,
-              { transformOrigin: GOAT_BOT_HEAD_EYES_ORIGIN, transform: [{ translateX }, { translateY }, { scaleY }] },
+              {
+                transformOrigin: GOAT_BOT_EYE_LEFT_ORIGIN,
+                transform: [
+                  { translateX: leftTranslateX },
+                  { translateY },
+                  { scaleX: leftScaleX },
+                  { scaleY },
+                ],
+              },
             ]}
           >
-            <Svg width={props.size} height={props.size} viewBox={GOAT_BOT_HEAD_VIEWBOX}>
-              {art.eyes === "" ? null : (
-                <ThemedPath d={art.eyes} colorClassName={EYES} fill="currentColor" />
-              )}
-              {art.strokes === "" ? null : (
-                <ThemedPath
-                  d={art.strokes}
-                  colorClassName={EYES}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-              {art.accent ? (
-                <ThemedPath
+            <EyeLayerSvg size={props.size} eye={art.left} eyeColor={material.eye} />
+          </NativeAnimated.View>
+          <NativeAnimated.View
+            testID="goat-bot-eye-r"
+            pointerEvents="none"
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                transformOrigin: GOAT_BOT_EYE_RIGHT_ORIGIN,
+                transform: [
+                  { translateX: rightTranslateX },
+                  { translateY },
+                  { scaleX: rightScaleX },
+                  { scaleY },
+                ],
+              },
+            ]}
+          >
+            <EyeLayerSvg size={props.size} eye={art.right} eyeColor={material.eye} />
+          </NativeAnimated.View>
+          {art.accent ? (
+            <NativeAnimated.View
+              pointerEvents="none"
+              style={[
+                StyleSheet.absoluteFill,
+                {
+                  transformOrigin: GOAT_BOT_HEAD_EYES_ORIGIN,
+                  transform: [{ translateX: accentTranslateX }, { translateY }],
+                },
+              ]}
+            >
+              <Svg width={props.size} height={props.size} viewBox={GOAT_BOT_HEAD_VIEWBOX}>
+                <Path
                   d={art.accent}
-                  colorClassName={EYES}
                   fill="none"
-                  stroke="currentColor"
+                  stroke={material.eye}
                   strokeWidth={1.05}
                   strokeLinecap="round"
                 />
-              ) : null}
-            </Svg>
-          </NativeAnimated.View>
+              </Svg>
+            </NativeAnimated.View>
+          ) : null}
         </NativeAnimated.View>
       </View>
     </Animated.View>
@@ -346,6 +472,13 @@ function GoatBotFaceAvatarInner(props: {
   // it reads on every colour; the circle keeps its size.
   const inset = accent !== null && signal.ring !== null;
   const borderRadius = validImageUri !== null ? avatarCropRadius(props.imageCrop, props.size) : props.size / 2;
+  // Zero medallion backing behind drawn bot faces (docs/MOTION.md §1.1); keep circles only for image/emoji/initial avatars.
+  const isDrawnFace = validImageUri === null && picture === null;
+  const containerFillClass = inset
+    ? SURFACE_FILL[place]
+    : isDrawnFace
+      ? "bg-transparent"
+      : "bg-grouped-card";
   return (
     <View
       style={{
@@ -354,7 +487,7 @@ function GoatBotFaceAvatarInner(props: {
         borderRadius,
         ...(accent && !inset ? { backgroundColor: accent.background } : {}),
       }}
-      className={`items-center justify-center rounded-full border ${inset ? SURFACE_FILL[place] : "bg-grouped-card"} ${signal.ring === null ? "border-transparent" : RING[signal.ring]}`}
+      className={`items-center justify-center rounded-full border ${containerFillClass} ${signal.ring === null ? "border-transparent" : RING[signal.ring]}`}
     >
       {inset && accent ? (
         <View
@@ -398,7 +531,12 @@ function GoatBotFaceAvatarInner(props: {
           {picture}
         </Text>
       ) : (
-        <GoatBotFace state={props.state} size={props.size * 0.86} motion={props.motion ?? null} />
+        <GoatBotFace
+          state={props.state}
+          size={signal.ring !== null ? props.size * 0.86 : props.size}
+          outerSize={props.size}
+          motion={props.motion ?? null}
+        />
       )}
       {signal.waitingDot && !props.hideWaitingDot ? (
         <View

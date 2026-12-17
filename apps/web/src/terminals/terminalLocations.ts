@@ -51,8 +51,8 @@ export function locationMatches(location: TerminalLocation, query: string): bool
   return words.every((word) => haystack.includes(word));
 }
 
-/** Grouped for the picker: this machine first, then other machines by name; each group newest first. */
-export function groupLocations(locations: readonly TerminalLocation[], query: string): Array<{ readonly machineId: string; readonly machineName: string; readonly locations: readonly TerminalLocation[] }> {
+/** Keep the preferred machine first even when no thread there has a folder yet. */
+export function groupLocations(locations: readonly TerminalLocation[], query: string, preferred?: { machineId: string; machineName: string }): Array<{ readonly machineId: string; readonly machineName: string; readonly locations: readonly TerminalLocation[] }> {
   const groups = new Map<string, { machineId: string; machineName: string; locations: TerminalLocation[] }>();
   for (const location of locations) {
     if (!locationMatches(location, query)) continue;
@@ -60,5 +60,9 @@ export function groupLocations(locations: readonly TerminalLocation[], query: st
     group.locations.push(location);
     groups.set(location.machineId, group);
   }
-  return [...groups.values()].sort((a, b) => (a.machineId === "local" ? -1 : b.machineId === "local" ? 1 : a.machineName.localeCompare(b.machineName)));
+  if (preferred && !query.trim() && !groups.has(preferred.machineId)) {
+    groups.set(preferred.machineId, { ...preferred, locations: [] });
+  }
+  const rank = (id: string) => id === (preferred?.machineId ?? "local") ? 0 : id === "local" ? 1 : 2;
+  return [...groups.values()].sort((a, b) => rank(a.machineId) - rank(b.machineId) || a.machineName.localeCompare(b.machineName));
 }

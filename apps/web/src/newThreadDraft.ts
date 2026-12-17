@@ -4,6 +4,7 @@
 // "No project" is v1's scratch project (useScratchProject): GOAT 2's is the host's default folder, so a thread started
 // without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
 // useProjects (seam state/entities) lists them with the scratch project.
+import { executionMachineBlocksStart, type ResolvedExecutionMachine } from "@goat2/client";
 import { withoutPersistence } from "@goat2/client/persistence";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
@@ -146,7 +147,13 @@ export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
   environmentId: GOAT2_ENVIRONMENT_ID,
 };
 
+export type NewThreadIntent = { intent: "default" } | { intent: "explicit"; machine: MachineRef | null };
+const initialRouting = { intent: "default", generation: 0, blocked: { kind: "pending", source: null } } as const;
+
 interface NewThreadDraftState {
+  readonly intent: NewThreadIntent["intent"];
+  readonly generation: number;
+  readonly blocked: ResolvedExecutionMachine | null;
   readonly machine: MachineRef | null;
   readonly machineRevision: number;
   /** The chosen project; null = not chosen yet (the newest project, else no project). */
@@ -230,7 +237,7 @@ let localUnavailable: string | null = null;
 let localDraftTarget: { projectId: ProjectId | null; logicalProjectKey: string | null } | null = null;
 /** Pinned project just added on a remote machine while its options load (prevents flicker to No project). */
 let pinnedRemoteProject: { readonly nodeId: string; readonly project: WireProject } | null = null;
-let state: NewThreadDraftState = { machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
+let state: NewThreadDraftState = { ...initialRouting, machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -249,11 +256,41 @@ export function __resetNewThreadDraftForTests(): void {
   localProjects = []; localUnavailable = null; localDraftTarget = null;
   carriedProject = null;
   pinnedRemoteProject = null;
-  set({ machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+  set({ ...initialRouting, machine: null, machineRevision: 0, projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
+}
+
+type Routing = Pick<NewThreadDraftState, "intent" | "generation" | "blocked">;
+
+/** Choose the intent before navigation. A late settings or fleet reply cannot change a new draft. */
+export function beginNewThreadDraft(choice: NewThreadIntent, project?: WireProject | null) {
+  if (choice.intent === "explicit" && choice.machine && project) {
+    targetNewThreadOnMachine(choice.machine, project);
+    return;
+  }
+  switchMachine(choice.intent === "explicit" ? choice.machine : null, {
+    intent: choice.intent, generation: state.generation + 1,
+    blocked: choice.intent === "explicit" ? null : initialRouting.blocked,
+  });
+}
+
+export function applyNewThreadDefault(generation: number, resolved: ResolvedExecutionMachine) {
+  if (state.intent !== "default" || state.generation !== generation) return;
+  const machine = resolved.kind === "remote" ? { nodeId: resolved.nodeId, name: resolved.name } : null;
+  const blocked = executionMachineBlocksStart(resolved) ? resolved : null;
+  if (machine?.nodeId === state.machine?.nodeId && machine?.name === state.machine?.name &&
+      JSON.stringify(blocked) === JSON.stringify(state.blocked)) return;
+  switchMachine(machine, { intent: "default", generation, blocked });
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
-  if (state.machine?.nodeId === machine?.nodeId) return;
+  switchMachine(machine, { intent: "explicit", generation: state.generation, blocked: null });
+}
+
+function switchMachine(machine: MachineRef | null, routing: Routing) {
+  if (state.machine?.nodeId === machine?.nodeId) {
+    set({ ...state, ...routing, machine });
+    return;
+  }
   pinnedRemoteProject = null;
   // A carry still waiting for the previous machine's answer goes on to the next machine (the person switched again
   // before it answered); a project chosen by hand, or an answer without the project, has cleared it already.
@@ -263,7 +300,7 @@ export function targetNewThreadMachine(machine: MachineRef | null) {
   if (!state.machine && machine) localDraftTarget = { projectId: state.projectId, logicalProjectKey: state.logicalProjectKey };
   // Back on this machine, the same project here wins over the one chosen before leaving (GOAT 1 keeps the logical project).
   const localMatch = machine ? null : matchCarriedProject(carriedProject, localProjects);
-  const next = { ...state, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
+  const next = { ...state, ...routing, machine, machineRevision: state.machineRevision + 1, hostProjects: machine ? [] : localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: machine ? null : localUnavailable, projectId: machine ? GOAT2_SCRATCH_PROJECT_ID : (localMatch?.id as ProjectId | undefined) ?? localDraftTarget?.projectId ?? null, logicalProjectKey: machine ? null : localMatch ? null : localDraftTarget?.logicalProjectKey ?? null, workspace: LOCAL_WORKSPACE };
   if (machine) { set(next); return; }
   set({ ...next, workspace: localMatch ? carriedWorkspace(carriedProject, newThreadProject(next), true) : defaultWorkspaceForProject(newThreadProject(next)) });
   carriedProject = null;
@@ -302,6 +339,7 @@ export function targetNewThreadOnMachine(machine: MachineRef, project: WireProje
     : [project];
   const next: NewThreadDraftState = {
     ...state,
+    intent: "explicit", generation: state.generation + 1, blocked: null,
     machine,
     machineRevision: sameMachine ? state.machineRevision : state.machineRevision + 1,
     projectId: project.id as ProjectId,
@@ -506,8 +544,8 @@ export function resetNewThreadWorkspace() {
   if (!state.machine) writePersistedLastUsedProjectId(current.id);
   workspaceExplicit = false;
   const desired = defaultWorkspaceForProject(current);
-  if (state.machine !== null) targetNewThreadMachine(null);
-  else if (!sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
+  if (!state.machine && !sameWorkspace(state.workspace, desired)) set({ ...state, workspace: desired });
+  beginNewThreadDraft({ intent: "default" });
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
 export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {

@@ -1,7 +1,8 @@
-/* Presence orb of a Live call: a monochrome ink disc drawn on a canvas, a ring for each transient state and a glyph
-   for muted and error. Tokens only; the animations are compositor-only rotations and opacity. Each waiting state has
-   its own ring so they read apart without color: connecting and switching turn one arc, working turns two, thinking
-   turns a ring of dots, reconnecting pulses a dashed ring in place. Reduced motion shows one still dotted ring. */
+/* Sculpted Velvet Acoustic Sphere for Live Voice (docs/MOTION.md §3, Phase 14B):
+   Shares GOAT Bot's obsidian (Light) / porcelain (Dark) velvet tokens (--g3d-*). Zero outer border stroke,
+   zero CSS filter blur, zero box-shadow transitions, zero dashed SVG rings. Every continuous animation uses
+   GPU-compositor transform and opacity only; both OS and GOAT reduced motion hold every state still. */
+
 .goat2-live-orb {
   position: relative;
   display: inline-flex;
@@ -9,85 +10,211 @@
   align-items: center;
   justify-content: center;
   color: var(--fg-primary);
+  isolation: isolate;
 }
-.goat2-live-orb > canvas {
-  display: block;
-  transition: opacity 160ms ease-out;
-}
-.goat2-live-orb[data-orb-dim] > canvas {
-  opacity: 0.5;
-}
-.goat2-live-orb-ring {
-  position: absolute;
-  inset: -3px;
-  width: calc(100% + 6px);
-  height: calc(100% + 6px);
-  color: var(--fg-muted);
-  animation: goat2-live-orb-turn 1.2s linear infinite;
-  pointer-events: none;
-}
-.goat2-live-orb[data-orb-ring="working"] .goat2-live-orb-ring {
-  animation: goat2-live-orb-turn 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-.goat2-live-orb[data-orb-ring="thinking"] .goat2-live-orb-ring {
-  stroke-dasharray: 0.01 2;
-  animation: goat2-live-orb-turn 3.2s linear infinite;
-}
-.goat2-live-orb[data-orb-ring="reconnecting"] .goat2-live-orb-ring {
-  stroke-dasharray: 1.4 1;
-  animation: goat2-live-orb-pulse 1.6s ease-in-out infinite;
-}
-.goat2-live-orb-ring-still {
-  display: none;
-  stroke-dasharray: 0.01 2;
-}
-.goat2-live-orb-glyph {
+
+/* Soft outward concentric velvet ripple behind the sphere during user_speaking (compositor transform + opacity). */
+.goat2-live-orb-ripple {
   position: absolute;
   inset: 0;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    transparent 56%,
+    var(--g3d-velvet-hi, var(--fg-primary)) 76%,
+    transparent 100%
+  );
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.92);
+}
+
+/* Core wrapper: handles dim states and calm listening breathing (compositor-only, zero rAF at rest). */
+.goat2-live-orb-core {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--fg-on-primary);
+  width: 86%;
+  height: 86%;
+  border-radius: 9999px;
+  transition: opacity 160ms ease-out;
+}
+
+.goat2-live-orb[data-orb-dim] .goat2-live-orb-core {
+  opacity: 0.54;
+}
+
+.goat2-live-orb[data-orb-state="listening"] .goat2-live-orb-core {
+  animation: goat2-live-orb-breathe 3.4s ease-in-out infinite;
+}
+
+/* Sculpted Velvet Acoustic Sphere (FE-GRADIENT-02 Orb Exemption): static radial form-light, zero outer stroke. */
+.goat2-live-orb-sphere {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: radial-gradient(
+    115% 115% at 34% 26%,
+    var(--g3d-velvet-hi, var(--fg-primary)) 0%,
+    var(--g3d-velvet-mid, var(--fg-primary)) 48%,
+    var(--g3d-velvet-core, var(--fg-primary)) 100%
+  );
+  transform: scale(0.92);
+}
+
+/* Soft lower ambient sheen inside the velvet sphere. */
+.goat2-live-orb-sphere::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    62% 54% at 62% 86%,
+    var(--g3d-sheen, rgb(255 255 255 / 0.08)) 0%,
+    transparent 100%
+  );
   pointer-events: none;
 }
-@keyframes goat2-live-orb-turn {
+
+/* Soft internal top-left specular lumen highlight. */
+.goat2-live-orb-sphere::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(
+    46% 40% at 34% 24%,
+    rgb(255 255 255 / 0.16) 0%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+/* Harmonic 4-bar inner acoustic equalizer (assistant_speaking): compositor scaleY only, --g3d-eye ink. */
+.goat2-live-orb-bars {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10%;
+  width: 48%;
+  height: 44%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.goat2-live-orb-bar {
+  display: block;
+  width: 14%;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--g3d-eye, var(--fg-on-primary));
+  transform: scaleY(0.32);
+  transform-origin: center;
+}
+
+/* Single clean masked conic-gradient inner-rim orbital light sweep (2px inner rim, compositor rotate only). */
+.goat2-live-orb-ring {
+  position: absolute;
+  inset: 3px;
+  z-index: 2;
+  border-radius: 9999px;
+  padding: 2.25px;
+  box-sizing: border-box;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg 170deg,
+    var(--g3d-eye, var(--fg-on-primary)) 335deg,
+    transparent 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.92;
+  pointer-events: none;
+  animation: goat2-live-orb-sweep 1.35s linear infinite;
+}
+
+.goat2-live-orb[data-orb-ring="thinking"] .goat2-live-orb-ring {
+  opacity: 0.72;
+  animation: goat2-live-orb-sweep 2.2s linear infinite;
+}
+
+.goat2-live-orb[data-orb-ring="working"] .goat2-live-orb-ring {
+  animation: goat2-live-orb-sweep 1.45s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.goat2-live-orb[data-orb-ring="reconnecting"] .goat2-live-orb-ring {
+  opacity: 0.62;
+  animation: goat2-live-orb-sweep 2.6s linear infinite;
+}
+
+.goat2-live-orb[data-orb-ring="switching"] .goat2-live-orb-ring {
+  animation: goat2-live-orb-sweep 1.25s linear infinite;
+}
+
+/* Crisp accessible glyph for muted / error / setup_needed in --g3d-eye ink. */
+.goat2-live-orb-glyph {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--g3d-eye, var(--fg-on-primary));
+  pointer-events: none;
+}
+
+@keyframes goat2-live-orb-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.035);
+  }
+}
+
+@keyframes goat2-live-orb-sweep {
   to {
     transform: rotate(360deg);
   }
 }
-@keyframes goat2-live-orb-pulse {
-  0%,
-  100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 0.85;
-  }
-}
+
 @media (prefers-reduced-motion: reduce) {
-  /* As specific as the per-state rings above, and later, so the OS setting alone stops every ring. */
-  .goat2-live-orb[data-orb-ring] .goat2-live-orb-ring {
+  .goat2-live-orb[data-orb-state="listening"] .goat2-live-orb-core {
     animation: none;
   }
-  .goat2-live-orb .goat2-live-orb-ring > :not(.goat2-live-orb-ring-still) {
-    display: none;
+  .goat2-live-orb[data-orb-ring] .goat2-live-orb-ring {
+    animation: none;
+    opacity: 0.48;
   }
-  .goat2-live-orb .goat2-live-orb-ring > .goat2-live-orb-ring-still {
-    display: inline;
-  }
-  .goat2-live-orb > canvas {
+  .goat2-live-orb-core {
     transition: none;
   }
 }
-html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring {
+
+html[data-reduced-motion="true"] .goat2-live-orb[data-orb-state="listening"] .goat2-live-orb-core {
   animation: none;
 }
-html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring > :not(.goat2-live-orb-ring-still) {
-  display: none;
+
+html[data-reduced-motion="true"] .goat2-live-orb[data-orb-ring] .goat2-live-orb-ring {
+  animation: none;
+  opacity: 0.48;
 }
-html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring > .goat2-live-orb-ring-still {
-  display: inline;
-}
-html[data-reduced-motion="true"] .goat2-live-orb > canvas {
+
+html[data-reduced-motion="true"] .goat2-live-orb-core {
   transition: none;
 }

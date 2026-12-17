@@ -378,6 +378,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       disk: this.diskUsageSceneLevel !== null ? { level: this.diskUsageSceneLevel, since, availableBytes: 20_000_000_000, totalBytes: 100_000_000_000 } : { level: "ok", since, availableBytes: 0, totalBytes: 0 },
       admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
       botChatTabs: true,
+      executionMachineDefaults: true,
       boardWs: true,
       boardWsV2: true,
       remoteBoard: true,
@@ -643,7 +644,12 @@ export abstract class FakeHostScenes extends FakeHostState {
     return this.ok({ sshConnect: { target: frame.target, alias, outcome: "connected", step: "done", machine } });
   }
   protected fleetSnapshot(): FleetSnapshot {
-    if (this.fleetOverride !== null) return this.fleetOverride;
+    const snapshot = this.fleetOverride ?? this.defaultFleetSnapshot();
+    const nodeId = this.world.botHomeNodeId;
+    return nodeId && !snapshot.home ? { ...snapshot, home: { nodeId, voterCount: 1 } } : snapshot;
+  }
+
+  private defaultFleetSnapshot(): FleetSnapshot {
     // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
     const since = this.opts.now();
     const local = { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" as const, version: "0.0.0+demo" },

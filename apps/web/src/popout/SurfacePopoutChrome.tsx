@@ -65,7 +65,7 @@ export function PopoutWindowFrame({
         data-main-well=""
         style={{
           backgroundColor: "var(--surface-well)",
-          borderTop: "1px solid var(--well-rim)",
+          borderTop: "1px solid var(--well-rim-top)",
           display: "flex",
           flex: 1,
           flexDirection: "column",

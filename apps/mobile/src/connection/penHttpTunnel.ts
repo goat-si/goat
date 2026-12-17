@@ -4,6 +4,7 @@ import type * as PenModule from "@goat/mobile-pen-native";
 import * as Option from "effect/Option";
 
 import { dialPenRelays, loadPenRelays } from "./penRelays";
+import { loadPenShell } from "./penShell";
 import { loadCrypto, loadFileSystem, loadPenNative } from "../native/lazyNativeModules";
 import type { SecretStore } from "../persistence/namespaced-secure-store";
 
@@ -390,10 +391,16 @@ export const PEN_TUNNEL_EVICTION_WAIT_MS = 500;
 let latestEviction: Promise<void> = Promise.resolve();
 
 export function evictNativePenTunnelSessions(): Promise<void> {
-  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0.
-  const eviction = loadPenNativeModules()
-    .then(({ Pen }) =>
-      typeof Pen.evictPenTunnelSessions === "function" ? Pen.evictPenTunnelSessions() : 0,
+  // Lazily loaded, like every other native call here; a binary without the pool resolves to 0. Go holds tunnel
+  // sessions only after a Go dial in this process (the native shell records it, across JS reloads), so a launch whose
+  // machine sockets run on Rust and that made no Go request evicts nothing and never loads the Go module.
+  const eviction = loadPenShell()
+    .then((shell) => shell.goTransportUsed(), () => true)
+    .then((used) => (used ? loadPenNativeModules() : null))
+    .then((modules) =>
+      modules !== null && typeof modules.Pen.evictPenTunnelSessions === "function"
+        ? modules.Pen.evictPenTunnelSessions()
+        : 0,
     )
     .then(
       () => undefined,

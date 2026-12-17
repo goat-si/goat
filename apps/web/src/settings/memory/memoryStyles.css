@@ -98,15 +98,6 @@
   font-weight: 600;
 }
 
-@keyframes memory-skeleton-pulse {
-  0%, 100% {
-    opacity: 0.45;
-  }
-  50% {
-    opacity: 0.9;
-  }
-}
-
 @keyframes memory-dream-spin {
   to {
     transform: rotate(360deg);
@@ -118,17 +109,22 @@
   flex-shrink: 0;
 }
 
+html[data-reduced-motion="true"] .memory-dream-spinner,
+html[data-motion-rest="true"] .memory-dream-spinner {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .memory-dream-spinner {
     animation: none;
   }
 }
 
+/* Calm static neutral skeleton surface (INV-10: zero per-bar infinite loops). */
 :is([data-settings-page="memory"], [data-settings-page="memory-storage"], [data-memory-modal], [data-memory-drawer])
   .memory-skeleton {
-  background-color: var(--goat2-surface-muted, #F3F3F3);
+  background-color: var(--surface-code-well, var(--goat2-surface-muted));
   border-radius: 6px;
-  animation: memory-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
 /* Open editorial Live WYSIWYG TipTap canvas (zero dev toolbar, zero one-sided accent bars) */

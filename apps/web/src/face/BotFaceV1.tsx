@@ -1,16 +1,15 @@
-// GOAT 2 seam (lane F, face engine; owner FACE FINAL, PRD goat2-design b794ff3 "얼굴 결정 최종"): one GOAT 1 face engine
-// for every bot. The state is v1's (face.ts goatBotFace with its hold, faceHoldStep) from the bot's activity
-// (faceShell.ts); the motion is v1's (faceMotion.ts keyframes on the eyes layer only, one moving face per page). The GOAT
-// bot draws v1's own face (components/goatBot/GoatBotFace.tsx, lifted verbatim: GOAT_BOT_HEAD_PATH, its two short horns
-// part of the silhouette). A member bot draws its packages/bot-face shape (no horns, tuft or snout) in the same 20-unit
-// box with the same eyes, states and timings: GoatBotFace's markup (GoatBotFace.tsx:47-105) with the shape's body and
-// v1's eye drawing at the shape's eye centres (faceArt.ts). No circle or plate behind any face. A waiting face carries
-// GOAT 2's blue needs-you dot (structure/71 §5 colour, as in the owner's reference).
+// GOAT 2 seam (lane F -> Phase 13-14 Recessed Precision): unified 3D obsidian/porcelain GOAT Bot &
+// borderless velvet-dome member bots with independent left/right spherical eye projection compositor layers,
+// single-owner WAAPI arbiter (<= 1 moving face/runtime screen), zero medallion backing, 0px outer stroke.
 import type { GoatBotFaceInput } from "@goat2/client-runtime/goatBot/face";
 import type { FaceMotion } from "@goat2/client/bot-face-motion";
 import type { GoatBotFaceState } from "@goat2/client/bot-face-head";
 import { goatBotRowReadingUntil } from "@goat2/client-runtime/goatBot/face";
-import { botFacePhaseDelayMs, FACE_MOTION_RANK } from "@goat2/client/bot-face-motion";
+import {
+  botFacePhaseDelayMs,
+  FACE_MOTION_RANK,
+  projectSphericalEyes,
+} from "@goat2/client/bot-face-motion";
 import {
   GOAT_BOT_HEAD_SLEEP_MARK_PATH,
   GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH,
@@ -19,11 +18,13 @@ import {
   goatBotFaceLabel,
 } from "@goat2/client/bot-face-head";
 import { isNeutralMainFaceColor, normalizeBotAvatarCrop, resolveFaceColorHex, resolveFaceColorKey, SHAPES } from "@goat2/bot-face";
-import { memo, useState } from "react";
+import { memo, useId, useState, useSyncExternalStore } from "react";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useBotAvatarSrc } from "../bot-home/botAvatarApi.ts";
 import { GoatBotFace } from "../components/goatBot/GoatBotFace";
 import { cn } from "../lib/utils";
-import { faceArt } from "./faceArt.ts";
+import "./botFace3d.css";
+import { faceSplitEyeArt } from "./faceArt.ts";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
 import { useDeadlinePassed, useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
@@ -32,8 +33,9 @@ import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 /** The face spans 20 grid units, so one unit is 5% of the eyes layer's width (GoatBotFace.tsx:16-18). */
 const PERCENT_PER_UNIT = 5;
 const MEMBER_EYES_INK = "var(--goat2-bot-face-eyes, #FFFFFF)";
-const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
-const BODY_ORIGIN = { transformOrigin: "50% 62%" };
+const NEEDS_YOU = "var(--signal-needs, var(--goat2-accent-blue, #115EA6))";
+const BODY_ORIGIN = { transformOrigin: "50% 60%" };
+const noSubscribe = () => () => {};
 
 function cropBorderRadius(crop: string | null | undefined): string {
   const normalized = normalizeBotAvatarCrop(crop);
@@ -51,60 +53,185 @@ const MemberFace = memo(function MemberFace({
   color,
   state,
   motion,
+  size,
   phaseDelayMs = 0,
 }: {
   readonly shape: string;
   readonly color: string;
   readonly state: GoatBotFaceState;
   readonly motion: FaceMotion | null;
+  readonly size: number;
   readonly phaseDelayMs?: number | undefined;
 }) {
   // Fade only on a change, never when the face first appears.
   const [firstState] = useState(state);
   const [changed, setChanged] = useState(false);
   if (!changed && state !== firstState) setChanged(true);
+
+  const uid = useId();
+  const domeId = `${uid}-mdome`;
+  const sheenId = `${uid}-msheen`;
+  const groundId = `${uid}-mground`;
+
   const id = memberShapeId(shape);
   const eyesAt = memberEyes(id);
-  const art = faceArt(state, eyesAt);
+  const art = faceSplitEyeArt(state, eyesAt);
+  const isFlat = size <= 20;
+  const showGround = size >= 56;
+  const halfSep = Math.max(0.5, (eyesAt.right - eyesAt.left) / 2);
+
   const origin = { transformOrigin: `${(((eyesAt.left + eyesAt.right) / 2 - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
-  const delay = phaseDelayMs > 0 && motion ? -(phaseDelayMs % motion.cycleMs) : 0;
+  const leftOrigin = { transformOrigin: `${((eyesAt.left - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
+  const rightOrigin = { transformOrigin: `${((eyesAt.right - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
+
+  const iterations = motion?.iterations ?? Infinity;
+  const isOneShot = iterations === 1;
+  const delay = !isOneShot && phaseDelayMs > 0 && motion ? -(phaseDelayMs % motion.cycleMs) : 0;
+  const timingBase = motion
+    ? {
+        duration: motion.cycleMs,
+        delay,
+        iterations,
+        ...(isOneShot ? { fill: "forwards" as const } : {}),
+      }
+    : null;
+
+  const projectedFrames = motion
+    ? motion.frames.map((frame) => {
+        const proj = frame.yawDeg !== undefined ? projectSphericalEyes(frame.yawDeg, halfSep) : null;
+        return {
+          at: frame.at,
+          meanX: proj ? proj.meanDx : frame.x,
+          y: frame.y ?? 0,
+          scaleY: frame.scaleY,
+          leftDx: proj ? proj.leftOffset : 0,
+          rightDx: proj ? proj.rightOffset : 0,
+          leftScaleX: proj ? proj.left.scaleX : 1,
+          rightScaleX: proj ? proj.right.scaleX : 1,
+        };
+      })
+    : null;
+
   const animateBody = (body: HTMLSpanElement | null) => {
-    if (body === null || motion === null || !motion.bodyFrames || motion.bodyFrames.length < 2) return;
+    if (body === null || timingBase === null || !motion?.bodyFrames || motion.bodyFrames.length < 2) return;
     const animation = body.animate(
       motion.bodyFrames.map((frame) => ({
         offset: frame.at,
         transform: `translate3d(${frame.tx * PERCENT_PER_UNIT}%, ${frame.ty * PERCENT_PER_UNIT}%, 0) rotate(${frame.rotateDeg}deg) scale(${frame.scaleX}, ${frame.scaleY})`,
       })),
-      { duration: motion.cycleMs, delay, iterations: Infinity, easing: "ease-in-out" },
+      { ...timingBase, easing: "ease-in-out" },
     );
     return () => animation.cancel();
   };
+
   const animateEyes = (eyes: HTMLSpanElement | null) => {
-    if (eyes === null || motion === null) return;
+    if (eyes === null || timingBase === null || projectedFrames === null) return;
     const animation = eyes.animate(
-      motion.frames.map((frame) => ({
+      projectedFrames.map((frame) => ({
         offset: frame.at,
-        transform: `translate3d(${frame.x * PERCENT_PER_UNIT}%, ${(frame.y ?? 0) * PERCENT_PER_UNIT}%, 0) scaleY(${frame.scaleY})`,
+        transform: `translate3d(${frame.meanX * PERCENT_PER_UNIT}%, ${frame.y * PERCENT_PER_UNIT}%, 0) scaleY(${frame.scaleY})`,
       })),
-      { duration: motion.cycleMs, delay, iterations: Infinity, easing: "linear" },
+      { ...timingBase, easing: "linear" },
     );
     return () => animation.cancel();
   };
+
+  const animateLeftEye = (eye: HTMLSpanElement | null) => {
+    if (eye === null || timingBase === null || projectedFrames === null) return;
+    const animation = eye.animate(
+      projectedFrames.map((frame) => ({
+        offset: frame.at,
+        transform: `translate3d(${frame.leftDx * PERCENT_PER_UNIT}%, 0, 0) scaleX(${frame.leftScaleX})`,
+      })),
+      { ...timingBase, easing: "linear" },
+    );
+    return () => animation.cancel();
+  };
+
+  const animateRightEye = (eye: HTMLSpanElement | null) => {
+    if (eye === null || timingBase === null || projectedFrames === null) return;
+    const animation = eye.animate(
+      projectedFrames.map((frame) => ({
+        offset: frame.at,
+        transform: `translate3d(${frame.rightDx * PERCENT_PER_UNIT}%, 0, 0) scaleX(${frame.rightScaleX})`,
+      })),
+      { ...timingBase, easing: "linear" },
+    );
+    return () => animation.cancel();
+  };
+
+  const bodyPath = memberBody(id);
+
   return (
-    <span key={state} data-face={state} className={cn("relative inline-block size-full", changed && "transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none")}>
+    <span
+      key={state}
+      data-face={state}
+      data-face-tier={isFlat ? "solid" : showGround ? "hero" : "velvet"}
+      className={cn("relative inline-block size-full", changed && "transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none")}
+    >
+      {showGround ? (
+        <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="pointer-events-none absolute inset-0 size-full!" overflow="visible" data-face-ground="">
+          <defs>
+            <radialGradient id={groundId} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="var(--g3d-ground, rgb(0 0 0 / 0.14))" />
+              <stop offset="100%" stopColor="transparent" />
+            </radialGradient>
+          </defs>
+          <ellipse cx="12" cy="21" rx="6.0" ry="1.25" fill={`url(#${groundId})`} stroke="none" />
+        </svg>
+      ) : null}
       <span ref={animateBody} data-face-body style={BODY_ORIGIN} className="absolute inset-0">
         <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="absolute inset-0 size-full!" overflow="visible">
-          <path d={memberBody(id)} transform={MEMBER_BODY_TRANSFORM} fill={color} data-part="body" />
+          {!isFlat ? (
+            <defs>
+              <radialGradient id={domeId} cx="38%" cy="30%" r="68%" fx="36%" fy="26%">
+                <stop offset="0%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0.2" />
+                <stop offset="48%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0" />
+                <stop offset="100%" stopColor="var(--g3d-member-shade, rgb(0 0 0))" stopOpacity="0.22" />
+              </radialGradient>
+              <radialGradient id={sheenId} cx="62%" cy="86%" r="54%">
+                <stop offset="0%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0.1" />
+                <stop offset="100%" stopColor="var(--g3d-member-highlight, rgb(255 255 255))" stopOpacity="0" />
+              </radialGradient>
+            </defs>
+          ) : null}
+          <path d={bodyPath} transform={MEMBER_BODY_TRANSFORM} fill={color} stroke="none" data-part="body" />
+          {!isFlat ? (
+            <>
+              <path d={bodyPath} transform={MEMBER_BODY_TRANSFORM} fill={`url(#${domeId})`} stroke="none" data-part="velvet-dome" />
+              <path d={bodyPath} transform={MEMBER_BODY_TRANSFORM} fill={`url(#${sheenId})`} stroke="none" data-part="velvet-sheen" />
+            </>
+          ) : null}
           {art.sleepMark ? (
             <path d={GOAT_BOT_HEAD_SLEEP_MARK_PATH} stroke={color} strokeWidth={GOAT_BOT_HEAD_SLEEP_MARK_STROKE_WIDTH} strokeLinecap="round" strokeLinejoin="round" />
           ) : null}
         </svg>
-        <span ref={animateEyes} data-face-eyes style={origin} className="absolute inset-0">
-          <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="size-full!">
-            {art.eyes === "" ? null : <path d={art.eyes} fill={MEMBER_EYES_INK} />}
-            {art.strokes === "" ? null : <path d={art.strokes} stroke={MEMBER_EYES_INK} strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH} strokeLinecap="round" />}
-            {art.accent ? <path d={art.accent} stroke={MEMBER_EYES_INK} strokeWidth={1.05} strokeLinecap="round" opacity={0.9} /> : null}
-          </svg>
+        <span
+          ref={animateEyes}
+          data-face-eyes
+          style={{
+            ...origin,
+            ...(art.eyesOpacity !== undefined ? { opacity: art.eyesOpacity } : {}),
+          }}
+          className="absolute inset-0"
+        >
+          <span ref={animateLeftEye} data-face-eye="left" style={leftOrigin} className="absolute inset-0">
+            <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="size-full!">
+              {art.left.fill === "" ? null : <path d={art.left.fill} fill={MEMBER_EYES_INK} stroke="none" />}
+              {art.left.stroke === "" ? null : <path d={art.left.stroke} stroke={MEMBER_EYES_INK} strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH} strokeLinecap="round" />}
+            </svg>
+          </span>
+          <span ref={animateRightEye} data-face-eye="right" style={rightOrigin} className="absolute inset-0">
+            <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="size-full!">
+              {art.right.fill === "" ? null : <path d={art.right.fill} fill={MEMBER_EYES_INK} stroke="none" />}
+              {art.right.stroke === "" ? null : <path d={art.right.stroke} stroke={MEMBER_EYES_INK} strokeWidth={GOAT_BOT_HEAD_STROKE_WIDTH} strokeLinecap="round" />}
+            </svg>
+          </span>
+          {art.accent ? (
+            <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="pointer-events-none absolute inset-0 size-full!">
+              <path d={art.accent} stroke={MEMBER_EYES_INK} strokeWidth={1.05} strokeLinecap="round" opacity={0.9} />
+            </svg>
+          ) : null}
         </span>
       </span>
     </span>
@@ -159,6 +286,10 @@ export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; 
 /** A face in a given state (the face gallery, the new-bot preview): drawing and motion, no data behind it. */
 export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
   const { state } = props;
+  const [initialState] = useState(state);
+  const [stateChanged, setStateChanged] = useState(false);
+  if (!stateChanged && state !== initialState) setStateChanged(true);
+
   const seed = props.seed ?? `${props.shape}:${props.color}`;
   const resolvedImage = useBotAvatarSrc(props.imageUrl, props.machineId);
   const [failedImage, setFailedImage] = useState<string | null>(null);
@@ -172,11 +303,8 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
   const label = props.title ? (said ? `${props.title}, ${said}` : props.title) : said;
   const hex = resolveFaceColorHex(props.color);
   const drawGoatHead = props.shape === "goat" || (props.main && !Object.hasOwn(SHAPES, props.shape));
-  const goatColor = drawGoatHead
-    ? (isNeutralMainFaceColor(props.color) && resolveFaceColorKey(props.color) !== "goat"
-      ? "color-mix(in srgb, var(--foreground) 82%, transparent)"
-      : hex)
-    : undefined;
+  const isNeutralMain = isNeutralMainFaceColor(props.color) && resolveFaceColorKey(props.color) !== "goat";
+  const goatColor = drawGoatHead ? (isNeutralMain ? undefined : hex) : undefined;
   const phaseDelayMs = motion ? botFacePhaseDelayMs(seed, motion.cycleMs) : 0;
   return (
     <span
@@ -210,17 +338,39 @@ export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { r
             height: "100%",
             objectFit: "cover",
             borderRadius: cropBorderRadius(props.imageCrop),
-            opacity: state === "sleeping" ? 0.68 : 1,
+            opacity: state === "sleeping" ? 0.68 : state === "connecting" ? 0.72 : 1,
           }}
         />
       ) : drawGoatHead ? (
-        <StillGoatBotFace state={state} motion={motion} phaseDelayMs={phaseDelayMs} className="size-full" />
+        <StillGoatBotFace
+          state={state}
+          motion={motion}
+          phaseDelayMs={phaseDelayMs}
+          size={props.size}
+          customColor={!isNeutralMain}
+          className="size-full"
+        />
       ) : (
-        <MemberFace shape={props.shape} color={hex} state={state} motion={motion} phaseDelayMs={phaseDelayMs} />
+        <MemberFace
+          shape={props.shape}
+          color={hex}
+          state={state}
+          motion={motion}
+          size={props.size}
+          phaseDelayMs={phaseDelayMs}
+        />
       )}
       {state === "waiting" ? (
-        <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} className="absolute inset-0 size-full!" overflow="visible" data-needs-you-dot="">
-          <circle cx="20.2" cy="5.2" r="1.7" fill={NEEDS_YOU} stroke="var(--goat2-surface, #FFFFFF)" strokeWidth="0.8" />
+        <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} className="pointer-events-none absolute inset-0 size-full!" overflow="visible" data-needs-you-dot="">
+          <circle
+            cx="20.2"
+            cy="5.2"
+            r="1.7"
+            fill={NEEDS_YOU}
+            stroke="var(--face-surface, var(--goat2-surface, #FFFFFF))"
+            strokeWidth="0.8"
+            className={stateChanged ? "g3d-needs-dot-enter" : undefined}
+          />
         </svg>
       ) : null}
     </span>
@@ -248,16 +398,29 @@ export function V1BotFaceForCards(props: {
   readonly workers: ReadonlyArray<Goat2SidebarCard>;
   readonly waitingCount: number;
   readonly reading?: boolean;
+  readonly connecting?: boolean;
   readonly title?: string;
   readonly seed?: string | null | undefined;
   readonly machineId?: string | null | undefined;
 }) {
+  const client = useOptionalHostClient();
+  const hostConnection = useSyncExternalStore(
+    client?.subscribe ?? noSubscribe,
+    () => client?.getSnapshot().connection ?? "open",
+  );
+  const isConnecting = props.connecting ?? hostConnection === "connecting";
   const cardAt = props.card ? Date.parse(props.card.updatedAt) : Number.NaN;
   const queuedAt = props.card?.status === "queued" ? props.card.updatedAt : null;
   const readingUntil = queuedAt === null ? null : goatBotRowReadingUntil({ waitingCount: 0, latest: { at: queuedAt, author: "person" } });
   const readingEnded = useDeadlinePassed(readingUntil);
   const queuedReading = readingUntil !== null && !readingEnded;
-  const input = botFaceInput(props.card, props.workers, props.waitingCount, (props.reading ?? false) || queuedReading);
+  const input = botFaceInput(
+    props.card,
+    props.workers,
+    props.waitingCount,
+    (props.reading ?? false) || queuedReading,
+    isConnecting,
+  );
   const readingSince = queuedReading && Number.isFinite(cardAt) ? cardAt : null;
   const runSince = useHeldSince(props.card?.status === "running", Number.isFinite(cardAt) ? cardAt : null);
   const taskSince = useHeldSince((input.tasks?.active ?? 0) > 0, input.tasks?.activeSince ?? null);

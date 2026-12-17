@@ -231,7 +231,7 @@ function SecretRequestCardContent({
         data-secret-request-card=""
         data-secret-request-status={resolvedOutcome}
         data-v2-item-type="secret_request"
-        className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-xs text-muted-foreground"
+        className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
       >
         <div className="flex min-w-0 items-center gap-2">
           {isSaved ? (
@@ -257,7 +257,7 @@ function SecretRequestCardContent({
         data-secret-request-card=""
         data-secret-request-status="pending-elsewhere"
         data-v2-item-type="secret_request"
-        className="flex min-w-0 items-center gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-2 text-xs text-muted-foreground"
+        className="flex min-w-0 items-center gap-2 rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3 py-2 text-xs text-muted-foreground"
       >
         <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="min-w-0 truncate font-medium text-foreground/90">{item.label}</span>
@@ -341,19 +341,19 @@ function SecretRequestCardContent({
         "min-w-0 space-y-2.5 text-foreground",
         layout === "dock"
           ? "w-full px-3 py-2.5"
-          : "rounded-xl border border-border/70 bg-card/50 px-3.5 py-3 shadow-xs",
+          : "rounded-[10px] border-[length:var(--hairline-width,1px)] border-(--border-subtle) bg-(--surface-code-well) px-3.5 py-3",
       )}
     >
       <div className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background text-muted-foreground">
+        <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-(--surface-row-hover) text-muted-foreground">
           <LockIcon aria-hidden="true" className="size-3.5" />
         </span>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-1.5">
             {isCard || isLogin ? (
-              <h3 className="text-sm font-medium text-foreground">{item.label}</h3>
+              <h3 className="text-sm font-semibold text-foreground">{item.label}</h3>
             ) : (
-              <label htmlFor={secretId} className="text-sm font-medium text-foreground">
+              <label htmlFor={secretId} className="text-sm font-semibold text-foreground">
                 {item.label}
               </label>
             )}
@@ -530,7 +530,7 @@ function SecretRequestCardContent({
           {showSecret ? (
             <span
               data-protected-auto-hide=""
-              className="rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground"
+              className="rounded-md bg-(--surface-row-hover) px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground"
             >
               {t("secret.status.autoHide", { seconds: protectedSecret.remainingAutoHideSeconds })}
             </span>

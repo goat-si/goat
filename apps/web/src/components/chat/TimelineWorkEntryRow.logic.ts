@@ -1,12 +1,30 @@
+import * as DateTime from "effect/DateTime";
 import type { PluggableList } from "unified";
 import type { Root, RootContent } from "mdast";
+import {
+  computerUseAppToolIcon,
+  computerUseObservedApp,
+  computerUseRun,
+} from "@goat2/client-runtime/work-log/computer-use";
+import { notificationChildThreadId } from "@goat2/client-runtime/state/thread-execution";
 import { resolveWorkEntryToolPresentation } from "@goat2/client-runtime/work-log/presentation";
+import { formatDuration } from "@goat2/shared/orchestrationTiming";
 import { isJavaScriptReplTool } from "@goat2/shared/toolActivity";
+import {
+  workEntryDisplayIndicatesToolFailure,
+  workEntrySignalsSevereFailure,
+  workLogEntryIsToolLike,
+} from "../../session-logic";
+import type { ToolRowDecoration } from "../../timeline/toolRowDecorations";
 import { toolGroupAction } from "./MessagesTimeline.logic";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import { splitsSurrogatePair } from "./timelineMinimapItems";
 import { type TimelineWorkEntry, type TimelineRow } from "./timelineRowContext";
-import { type WorkEntryIconName } from "./TimelineToolActivityIcon";
+import {
+  workIconNameToGlyphKind,
+  type WorkEntryIconName,
+  type WorkLogGlyphKind,
+} from "./TimelineToolActivityIcon";
 
 export function toolGroupSummaryIconName(
   kind: Extract<TimelineRow, { kind: "work-toggle" }>["summaryKind"],
@@ -276,3 +294,113 @@ export function remarkThoughtPreview(fallback: string) {
 
 export const THOUGHT_PREVIEW_PLUGINS: PluggableList = [[remarkThoughtPreview, "Thought"]];
 export const THINKING_PREVIEW_PLUGINS: PluggableList = [[remarkThoughtPreview, "Thinking"]];
+
+/** Phase 10: omit sub-5s work-log duration noise (`3ms`, `1s`, `4.9s`). */
+export const WORK_LOG_MIN_DURATION_MS = 5_000;
+
+function toEpochMs(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (DateTime.isDateTime(value)) {
+    const ms = DateTime.toEpochMillis(value);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "string") {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  return null;
+}
+
+/** Format a work-log duration only when it is at least 5 seconds; otherwise omit noise. */
+export function formatWorkLogDuration(durationMs: number | null | undefined): string | null {
+  if (durationMs === null || durationMs === undefined || !Number.isFinite(durationMs)) {
+    return null;
+  }
+  if (durationMs < WORK_LOG_MIN_DURATION_MS) return null;
+  return formatDuration(durationMs);
+}
+
+/** Elapsed milliseconds of a completed work-log entry from its projected item timestamps. */
+export function workEntryDurationMs(workEntry: TimelineWorkEntry): number | null {
+  if (workEntry.toolLifecycleStatus === "inProgress") return null;
+  const item = workEntry.projectedItem?.item;
+  if (!item) return null;
+  const startedAt = toEpochMs(item.startedAt);
+  const completedAt = toEpochMs(item.completedAt);
+  if (startedAt === null || completedAt === null) return null;
+  return Math.max(0, completedAt - startedAt);
+}
+
+/** Elapsed milliseconds across a work group, using completed item bounds when available. */
+export function workGroupDurationMs(
+  entries: ReadonlyArray<TimelineWorkEntry>,
+): number | undefined {
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+  for (const entry of entries) {
+    if (entry.toolLifecycleStatus === "inProgress") return undefined;
+    const item = entry.projectedItem?.item;
+    const startedAt = toEpochMs(item?.startedAt);
+    const completedAt = toEpochMs(item?.completedAt);
+    if (startedAt === null || completedAt === null) continue;
+    if (minStart === null || startedAt < minStart) minStart = startedAt;
+    if (maxEnd === null || completedAt > maxEnd) maxEnd = completedAt;
+  }
+  if (minStart === null || maxEnd === null) return undefined;
+  return Math.max(0, maxEnd - minStart);
+}
+
+/** Resolve a work-log entry to one of the 6 canonical micro-glyph kinds (`INV-09`), or null if non-dedupable. */
+export function workEntryGlyphKind(workEntry: TimelineWorkEntry): WorkLogGlyphKind | null {
+  if (workEntry.id.startsWith("session_cleared:")) return null;
+  const item = workEntry.projectedItem?.item;
+  if (item?.type === "error" && item.status === "failed") return null;
+  if (item?.type === "notification" && notificationChildThreadId(item.source) !== undefined) {
+    return null;
+  }
+  if (workEntry.sourceActivityKind === "runtime.warning") return null;
+  if (workEntryDisplayIndicatesToolFailure(workEntry)) return null;
+  if (workEntrySignalsSevereFailure(workEntry) && !workLogEntryIsToolLike(workEntry)) return null;
+  return workIconNameToGlyphKind(workEntryIconName(workEntry));
+}
+
+function workEntryHasCustomVisualIcon(
+  workEntry: TimelineWorkEntry,
+  decorations: ReadonlyMap<string, ToolRowDecoration>,
+): boolean {
+  const item = workEntry.projectedItem?.item;
+  if (item && decorations.get(item.id)?.screenRun !== undefined) return true;
+  if (workEntry.toolIcon !== undefined || workEntry.toolSource?.icon !== undefined) return true;
+  const computerUse = computerUseRun(item);
+  if (!computerUse) return false;
+  const observedApp =
+    item?.type === "dynamic_tool" ? computerUseObservedApp(item.output) : null;
+  return computerUseAppToolIcon(computerUse.app, observedApp) !== undefined;
+}
+
+/**
+ * Phase 09 same-kind run deduplication (`INV-09`):
+ * Returns the set of entry IDs whose leading glyph should collapse into a centered 3px mid-dot
+ * because the immediately preceding row renders the exact same micro-glyph kind, neither row has
+ * a custom icon/screenRun/error/warning/Needs-you state, and the predecessor is not expanded.
+ */
+export function computeDeduplicatedWorkEntryIds(
+  entries: ReadonlyArray<TimelineWorkEntry>,
+  decorations: ReadonlyMap<string, ToolRowDecoration>,
+  expandedEntryIds?: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const dedup = new Set<string>();
+  let previousKind: WorkLogGlyphKind | null = null;
+  for (const entry of entries) {
+    const hasCustomIcon = workEntryHasCustomVisualIcon(entry, decorations);
+    const kind = hasCustomIcon ? null : workEntryGlyphKind(entry);
+    if (kind !== null && previousKind !== null && kind === previousKind) {
+      dedup.add(entry.id);
+    }
+    previousKind = expandedEntryIds?.has(entry.id) ? null : kind;
+  }
+  return dedup;
+}

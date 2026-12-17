@@ -189,6 +189,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.toolSurface === bw.toolSurface &&
         Equal.equals(a.toolIcon, bw.toolIcon) &&
         a.hasFailure === bw.hasFailure &&
+        a.durationMs === bw.durationMs &&
         a.lineCounts?.additions === bw.lineCounts?.additions &&
         a.lineCounts?.deletions === bw.lineCounts?.deletions
       );

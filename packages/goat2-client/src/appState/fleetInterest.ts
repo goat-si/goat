@@ -13,10 +13,23 @@ export { VISIBLE_IDLE_MACHINES, VISIBLE_MACHINES_MAX, fleetMachineBusy, visibleF
 export interface MobileFleetSnapshot {
   readonly environmentId: string;
   readonly localNodeId: string;
+  readonly homeNodeId?: string | null;
   readonly machines: ReadonlyArray<FleetMachine>;
 }
 
+export interface MobileExecutionSettings {
+  readonly canWrite: boolean;
+  readonly defaultExecutionMachine?: string;
+  readonly executionMachineReadFailed?: true;
+}
+
+// The same applied phone socket owns both routing inputs. Its pending settings snapshot
+// has a fresh identity even if React never rendered an intervening disconnected state.
 const sessions = new Set<FleetInterestSession>();
+const currentSessions = new Map<string, FleetInterestSession>();
+export function getMobileExecutionSettings(environmentId: string | null) {
+  return environmentId === null ? undefined : currentSessions.get(environmentId)?.executionSettings;
+}
 const listeners = new Set<() => void>();
 let snapshots: ReadonlyArray<MobileFleetSnapshot> = [];
 let hidden = false;
@@ -31,13 +44,16 @@ interface ScreenHold {
 }
 const screenHolds = new Set<ScreenHold>();
 
-function publish() {
-  snapshots = [...sessions].map((session) => ({
-    environmentId: session.environmentId,
-    localNodeId: session.localNodeId,
-    machines: session.machines,
-  }));
+function notifyListeners() {
   for (const listener of listeners) listener();
+}
+
+function publish() {
+  // A different host answering first must not make a pending fleet look empty.
+  snapshots = [...currentSessions.values()].flatMap(({ environmentId, localNodeId, homeNodeId, machines }) =>
+    homeNodeId === undefined ? [] : [{ environmentId, localNodeId, homeNodeId, machines }],
+  );
+  notifyListeners();
 }
 
 export function getMobileFleetSnapshots(): ReadonlyArray<MobileFleetSnapshot> {
@@ -84,14 +100,39 @@ export class FleetInterestSession {
   readonly environmentId: string;
   readonly localNodeId: string;
   machines: ReadonlyArray<FleetMachine> = [];
-  private published = false;
+  /** Undefined until the first frame, null when the fleet has no Home. */
+  homeNodeId: string | null | undefined;
+  executionSettings: { readonly value?: MobileExecutionSettings } = {};
+  private candidate = true;
+
+  private get current(): boolean {
+    return currentSessions.get(this.environmentId) === this;
+  }
+
+  updateExecutionSettings(value: MobileExecutionSettings): void {
+    if (!this.candidate && !this.current) return;
+    this.executionSettings = { value };
+    if (this.current) notifyListeners();
+  }
+
+  invalidateFleet(): void {
+    if (this.homeNodeId === undefined) return;
+    this.homeNodeId = undefined;
+    if (this.current) publish();
+  }
+
   /** Plane ① counter order for this socket's fleet: every frame is ordered here, before it is published. */
   private readonly counters = createMachineCounterStore();
   private readonly visible = new Map<string, () => void>();
   private focus: { nodeId: string; release: () => void } | null = null;
   private readonly screen = new Map<ScreenHold, () => void>();
 
-  constructor(environmentId: string, localNodeId: string, sink: MachineInterestSink) {
+  constructor(
+    environmentId: string,
+    localNodeId: string,
+    sink: MachineInterestSink,
+    initial: "applied" | "candidate" = "applied",
+  ) {
     this.environmentId = environmentId;
     this.localNodeId = localNodeId;
     // The phone opens a machine once per connection: coming back from the background restores its level only.
@@ -99,6 +140,17 @@ export class FleetInterestSession {
     sessions.add(this);
     this.coordinator.onOpen();
     for (const hold of screenHolds) this.applyScreenHold(hold);
+    if (initial === "applied") this.apply();
+  }
+
+  /** A candidate folds frames and holds interest on its own socket until the supervisor chooses it. */
+  apply(): void {
+    if (!this.candidate) return;
+    this.candidate = false;
+    const replacing = currentSessions.has(this.environmentId);
+    currentSessions.set(this.environmentId, this);
+    if (replacing || this.homeNodeId !== undefined) publish();
+    else notifyListeners();
   }
 
   applyScreenHold(hold: ScreenHold): void {
@@ -111,12 +163,13 @@ export class FleetInterestSession {
     this.screen.delete(hold);
   }
 
-  update(incoming: ReadonlyArray<FleetMachine>): void {
+  update(incoming: ReadonlyArray<FleetMachine>, homeNodeId: string | null = null): void {
+    if (!this.candidate && !this.current) return;
     const machines = orderFleetMachines(this.counters, incoming, Date.now());
-    const changed = !this.published || !sameFleetMembers(this.machines, machines);
+    const changed = this.homeNodeId !== homeNodeId || !sameFleetMembers(this.machines, machines);
     this.machines = machines;
     if (!changed) return;
-    this.published = true;
+    this.homeNodeId = homeNodeId;
     this.syncFocus();
     // Every remote fleet member stays "visible" whatever its momentary state: peer links flap online/offline under
     // load, and releasing the hold on each flap made the host drop that machine's cards again (live, 2026-12-03).
@@ -132,7 +185,7 @@ export class FleetInterestSession {
       if (!this.visible.has(status.machine.nodeId)) {
         this.visible.set(status.machine.nodeId, this.coordinator.hold(status.machine, "visible"));
       }
-    publish();
+    if (this.current) publish();
   }
 
   setHidden(value: boolean): void {
@@ -154,9 +207,12 @@ export class FleetInterestSession {
   }
 
   close(): void {
+    if (!sessions.delete(this)) return;
+    this.candidate = false;
     this.screen.clear();
     this.coordinator.onClosed();
-    sessions.delete(this);
+    if (!this.current) return;
+    currentSessions.delete(this.environmentId);
     publish();
   }
 }

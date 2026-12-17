@@ -8,7 +8,6 @@ import {
 } from "./penTransportSwitch";
 
 const goNative = vi.hoisted(() => ({
-  lanCandidates: vi.fn((_node: string): string[] => []),
   isMachineSocketCapEnforced: vi.fn(() => false),
   MAX_ACTIVE_SOCKETS: 2,
   openSocket: vi.fn(async () => "go-sock-1"),
@@ -21,7 +20,11 @@ const goNative = vi.hoisted(() => ({
   onSocketMessage: vi.fn(() => ({ remove: vi.fn() })),
   onSocketClose: vi.fn(() => ({ remove: vi.fn() })),
   onTransportActivity: vi.fn(() => ({ remove: vi.fn() })),
+  // The Rust adapters below spread this object; only they answer the compiled relay list.
+  compiledRelays: vi.fn((): readonly string[] | null => ["wss://relay.example"]),
 }));
+// LAN discovery's live hints come from the Go-free native shell (penShell.ts).
+const shell = vi.hoisted(() => ({ lanCandidates: vi.fn((_node: string): string[] => []) }));
 
 const rustAdapterMock = vi.hoisted(() => ({
   current: null as null | typeof goNative,
@@ -35,6 +38,7 @@ vi.mock("./penRelays", async (load) => ({
 vi.mock("./penTransportBridge", () => ({
   resolveRustPenAdapter: vi.fn(async () => rustAdapterMock.current),
 }));
+vi.mock("./penShell", () => ({ loadPenShell: async () => shell }));
 
 import { PenSocket } from "./penSocket";
 
@@ -145,7 +149,7 @@ describe("PenSocket machine transport dispatch", () => {
     penTransportLaunch({ kv, isDurable: () => true });
     const openSocket = vi.fn(async () => "rs-probe");
     rustAdapterMock.current = { ...goNative, openSocket };
-    goNative.lanCandidates.mockReturnValueOnce(["10.2.3.4:4321"]);
+    shell.lanCandidates.mockReturnValueOnce(["10.2.3.4:4321"]);
     const options = { nodeId: "probe", noisePub: "pub", relays: [], loadNoiseKey: async () => "priv" };
     const probe = new PenSocket(options);
     await vi.waitFor(() => expect(openSocket).toHaveBeenCalledWith(expect.objectContaining({
@@ -154,7 +158,7 @@ describe("PenSocket machine transport dispatch", () => {
     probe.close();
     const reconnect = new PenSocket(options);
     await vi.waitFor(() => expect(openSocket).toHaveBeenCalledTimes(2));
-    expect(goNative.lanCandidates.mock.calls).toEqual([["probe"], ["probe"]]);
+    expect(shell.lanCandidates.mock.calls).toEqual([["probe"], ["probe"]]);
     expect(goNative.openSocket).not.toHaveBeenCalled();
     reconnect.close();
   });

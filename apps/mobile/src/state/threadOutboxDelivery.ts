@@ -1,3 +1,4 @@
+import { rememberExecutionMachine } from "./lastExecutionMachine";
 import {
   queuedMessageRetryRequestAtom,
   UPLOAD_RETRY_EXHAUSTED_REASON,
@@ -641,6 +642,9 @@ export function createThreadOutboxDelivery(): {
       deliveryResult.value.threadId
         ? deliveryResult.value.threadId
         : undefined;
+    if (AsyncResult.isSuccess(deliveryResult) && creation.primaryHost) {
+      rememberExecutionMachine(creation.primaryHost, queuedMessage.environmentId);
+    }
     await finalizeCreationDelivery({
       persistedMessage,
       ...(resolvedThreadId !== undefined ? { resolvedThreadId } : {}),

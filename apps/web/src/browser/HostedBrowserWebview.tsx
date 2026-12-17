@@ -579,7 +579,7 @@ export function HostedBrowserWebview(props: {
     >
       <div className="relative" style={{ width: layout.canvasWidth, height: layout.canvasHeight }}>
         {active && waitingForGuest !== registeredGuestId && stalledGuestId === registeredGuestId && stalledGuestId !== null ? (
-          <div data-preview-stall role="alert" className="absolute inset-x-0 top-0 z-50 flex flex-wrap items-center gap-2 border-b border-border/70 bg-background/95 p-3 text-xs text-foreground shadow-md backdrop-blur-sm">
+          <div data-preview-stall role="alert" className="absolute inset-x-0 top-0 z-50 flex flex-wrap items-center gap-2 border-b border-border bg-popover p-3 text-[length:max(12px,0.75rem)] text-popover-foreground shadow-md">
             <span className="font-medium">{t("browser.preview.stallTitle")}</span>
             <span className="min-w-0 flex-1 text-muted-foreground">{t("browser.preview.stallWarning")}</span>
             <button type="button" className="shrink-0 rounded-md border border-border/70 bg-popover px-2.5 py-1 font-medium text-popover-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring" onClick={waitForGuest}>
@@ -595,7 +595,7 @@ export function HostedBrowserWebview(props: {
           </div>
         ) : null}
         {active && stalledGuestId !== registeredGuestId && slowGuest?.id === registeredGuestId ? (
-          <div data-preview-slow-loading role="status" className="absolute inset-x-0 top-0 z-40 flex items-center gap-2 border-b border-border/70 bg-background/95 px-3 py-2 text-xs text-muted-foreground">
+          <div data-preview-slow-loading role="status" className="absolute inset-x-0 top-0 z-40 flex items-center gap-2 border-b border-border bg-popover px-3 py-2 text-[length:max(12px,0.75rem)] text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">{t("browser.preview.slowLoading", { host: slowGuest.host })}</span>
             {previewBridge?.stopLoading ? (
               <button type="button" className="shrink-0 rounded-md px-2 py-1 text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { void previewBridge?.stopLoading?.(runtimeTabId).catch(() => undefined); }}>
@@ -691,7 +691,7 @@ export function HostedBrowserWebview(props: {
             />
             {activeDrag ? (
               <div
-                className="pointer-events-none absolute z-40 -translate-x-1/2 rounded-md border border-border/80 bg-background/95 px-2 py-1 text-2xs font-medium tabular-nums text-foreground shadow-md backdrop-blur-sm"
+                className="pointer-events-none absolute z-40 -translate-x-1/2 rounded-lg border border-border bg-popover px-2 py-1 text-[length:max(12px,0.75rem)] font-medium tabular-nums text-popover-foreground shadow-md"
                 style={{
                   left: layout.viewportX + layout.viewportWidth / 2,
                   top: layout.viewportY + 10,

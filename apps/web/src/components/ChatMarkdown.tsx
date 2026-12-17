@@ -3,6 +3,7 @@ import { selectInlineCode } from "./chat/selectInlineCode";
 import { isElectronRenderer } from "../electronEnv";
 import { resolveWorkspaceFilePath } from "@goat2/shared/path";
 import { GITHUB_ALERT_PRESENTATIONS } from "./chat/markdownAlertPresentations";
+import "./chat/recessedPrecisionChat.css";
 import { orderedListGutterStyle } from "./chat/orderedListGutterStyle";
 import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat2/shared/fileLinks";
 import {
@@ -1007,12 +1008,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
         role="note"
         data-markdown-alert={alertKind}
         dir={props.dir}
-        className={cn("my-1 border-s-2 ps-3", alert.borderClassName)}
+        className={cn(
+          "my-2 rounded-[10px] border-[length:var(--hairline-width,1px)] px-3.5 py-2.5",
+          alert.surfaceClassName,
+        )}
       >
         <p
           data-thread-find-ignore="true"
           data-markdown-alert-label=""
-          className={cn("flex items-center gap-1.5 font-medium", alert.titleClassName)}
+          className={cn("mb-1 flex items-center gap-1.5 font-semibold", alert.titleClassName)}
         >
           <alert.Icon aria-hidden className="size-3.5 shrink-0" />
           {alert.label}

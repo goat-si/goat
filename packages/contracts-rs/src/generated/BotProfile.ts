@@ -77,4 +77,11 @@ finalConfirm?: boolean,
  * The session thread is always the first tab and is never listed here. Absent (the
  * default) = the bot has its one session thread only, as before.
  */
-chatTabs?: Array<BotChatTab>, };
+chatTabs?: Array<BotChatTab>,
+/**
+ * The machine this bot starts its work on (#6216 Level 1): a machine node id, named in the
+ * bot's session brief with the tool fields that target it. Absent (the default, and in every
+ * profile written before it) = the bot's existing behavior. A stored id this build cannot
+ * use reads as absent.
+ */
+defaultWorkMachineId?: string, };

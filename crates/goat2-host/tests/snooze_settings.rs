@@ -129,6 +129,7 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
         ]),
         "{first}"
     );
+    assert_eq!(first["defaultExecutionMachine"], "last");
     assert_eq!(first["snoozeLimitedThreads"], false, "{first}");
     assert_eq!(first["autoResumeLimitedThreads"], false, "{first}");
     // C5-35: v1's default keeps the machine awake.
@@ -144,9 +145,10 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
         "set",
         "u1",
         json!({"snoozePresets":mine,"snoozeLimitedThreads":true,"autoResumeLimitedThreads":true,
-            "keepAwakeWhileAgentsWork":false}),
+            "keepAwakeWhileAgentsWork":false,"defaultExecutionMachine":"desk-2"}),
     )
     .await;
+    assert_eq!(changed["defaultExecutionMachine"], "desk-2");
     assert_eq!(changed["snoozePresets"], mine, "{changed}");
     assert_eq!(changed["snoozeLimitedThreads"], true, "{changed}");
     assert_eq!(changed["autoResumeLimitedThreads"], true, "{changed}");
@@ -168,6 +170,7 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
     // Reopening reads the saved values back.
     let (running, mut ws) = start(dir.path()).await;
     let reopened = subscribe(&mut ws, "again").await;
+    assert_eq!(reopened["defaultExecutionMachine"], "desk-2");
     assert_eq!(reopened["snoozePresets"], mine, "{reopened}");
     assert_eq!(reopened["snoozeLimitedThreads"], false, "{reopened}");
     assert_eq!(reopened["autoResumeLimitedThreads"], true, "{reopened}");
@@ -180,6 +183,7 @@ async fn snooze_settings_update_reach_the_feed_and_survive_reopening() {
     assert_eq!(saved(dir.path())["snoozePresets"], json!([]));
     let (running, mut ws) = start(dir.path()).await;
     let reopened = subscribe(&mut ws, "third").await;
+    assert_eq!(reopened["defaultExecutionMachine"], "desk-2");
     assert_eq!(reopened["snoozePresets"], json!([]), "{reopened}");
     stop(running, ws).await;
 }

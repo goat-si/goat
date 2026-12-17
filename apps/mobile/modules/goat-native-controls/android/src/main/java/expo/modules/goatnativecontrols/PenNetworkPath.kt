@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 import android.content.Context
 import android.net.ConnectivityManager

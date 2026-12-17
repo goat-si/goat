@@ -33,6 +33,7 @@ import { failedTimelineRunIds, itemizedFailedRunIds } from "../../components/cha
 import { deriveUnsettledRunId, timelineIsWorking } from "../../components/chat/timelineLiveRun";
 import { lastResponseBoundaryIndex, timelineEntryIsCompaction } from "../../components/chat/timelineResponseBoundary";
 import { attachTurnThreadCards } from "../../components/chat/turnThreadTargets";
+import { workGroupDurationMs } from "../../components/chat/TimelineWorkEntryRow.logic";
 import { scanCompactionRuns } from "./compaction";
 import {
   attachTrailingToolGroupsToAssistant,
@@ -542,9 +543,10 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
             createdAt: timelineEntry.createdAt,
             groupedEntries: visibleGroupedEntries,
             isExpandedToolGroup: false,
-            // A lone edit names its file like an edit inside a group; the row
-            // resolves that path against the workspace root.
-            ...(toolGroupAction(singleEntry) === "edit"
+            // A lone edit or command resolves its path/directory against workspaceRoot in the row.
+            ...(toolGroupAction(singleEntry) === "edit" ||
+            (Boolean(singleEntry.command?.trim()) &&
+              !resolveWorkEntryToolPresentation(singleEntry, "completed"))
               ? {}
               : { displayLabel: singleToolCallLabel(singleEntry) }),
           });
@@ -584,6 +586,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
                   visibleGroupedEntries.map((entry) => entry.structuredPayload),
                 )
               : undefined;
+          const durationMs = workGroupDurationMs(visibleGroupedEntries);
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -602,6 +605,7 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
             ...(summaryToolIcon ? { summaryToolIcon } : {}),
             ...(lineCounts ? { lineCounts } : {}),
+            ...(durationMs !== undefined ? { durationMs } : {}),
             hasFailure:
               latestToolEntry !== undefined &&
               workEntryDisplayIndicatesToolFailure(latestToolEntry),

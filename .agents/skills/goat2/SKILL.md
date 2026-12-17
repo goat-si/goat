@@ -1,6 +1,6 @@
 ---
 name: goat2
-description: "Develop GOAT 2 (Rust host + TypeScript/React UI on the goat2 branch of goat-si/goat): build and test at the right depth, prepare and land a pull request, lift behaviour from GOAT 1, cut a release, clean up disk, set up a build machine, and apply the GOAT 2 design system (Recessed Precision / Layered Neutral, OLED/carbon tokens, 14px left-arc seams, 720px Settings stack, Live WYSIWYG Memory, SVG icons, zero-flicker streaming). Use when editing, testing, reviewing, landing or releasing goat2 code, and before creating, changing or reviewing any UI in apps/web, apps/desktop, apps/mobile or Inline Visualize. Not for operating a running GOAT app."
+description: "Develop GOAT 2 (Rust host + TypeScript/React UI on the goat2 branch of goat-si/goat): build and test at the right depth, prepare and land a pull request, lift behaviour from GOAT 1, cut a release, clean up disk, set up a build machine, and apply the GOAT 2 Recessed Precision design system (INV-01..10, 6 verified Light/Dark palettes, 0.5px retina hairlines, flush-dock double 14px BL curve + 8px Terminals tray, opaque-default overlays, 6 work-log micro-glyphs, Unified 3D GOAT Bot + spherical eye math, Velvet Live Orbs, 12px floor + Korean >=600 typography, 720px Settings stack, Live WYSIWYG Memory, mobile 24pt/28dp + Native Animated, zero-flicker streaming). Use when editing, testing, reviewing, landing or releasing goat2 code, and before creating, changing or reviewing any UI in apps/web, apps/desktop, apps/mobile or Inline Visualize. Not for operating a running GOAT app."
 metadata:
   short-description: "One routing skill for changing GOAT 2: build, PR, land, lift, release, cleanup, machines, design system."
 ---
@@ -23,7 +23,7 @@ capability runs the wiring check below before it claims done.
 | **Release** | Cutting a Nightly or stable build | `node scripts/goat2-release.ts --check-only` | [release](references/release.md) |
 | **Cleanup** | Freeing disk, removing a finished worktree, refreshing an old checkout | `scripts/sweep-lane.sh --list`, `kache clean --dry-run` | [cleanup](references/cleanup.md) |
 | **Machine setup** | A build machine lacks kache, Go or a toolchain | `scripts/dev-machine-check.sh` | [machine setup](references/machine-setup.md) |
-| **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face` or Inline Visualize | root [DESIGN.md](../../../DESIGN.md), then the module | [design system](references/design-system.md) |
+| **UI design system** | Creating, changing or reviewing UI in `apps/web`, `apps/desktop`, `apps/mobile`, `packages/provider-icons`, `packages/bot-face`, `packages/goat2-client`, `packages/shared` or Inline Visualize (`crates/goat2-host-assets`) | root [DESIGN.md](../../../DESIGN.md) and [MOTION.md](../../../docs/MOTION.md), then the module | [design system](references/design-system.md) |
 | **Mobile E2E** | Simulator or emulator proof for an `apps/mobile` change: isolated seeded GOAT Dev host, real pairing, target screen | `node scripts/mobile-paired-e2e.ts --platform ios --open-thread fix` | [test-goat-mobile](../test-goat-mobile/SKILL.md) |
 | **Wiring check** | A new capability, flag or screen, before it is called done | the four layers below | this file |
 

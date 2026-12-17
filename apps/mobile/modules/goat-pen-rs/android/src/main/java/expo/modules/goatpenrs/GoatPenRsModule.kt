@@ -7,6 +7,7 @@ import expo.modules.goatpenrs.core.PenOpenOptions
 import expo.modules.goatpenrs.core.clientWsZstdOffer
 import expo.modules.goatpenrs.core.decodeClientWsZstd
 import expo.modules.goatpenrs.core.defaultPenTransportConfig
+import expo.modules.goatpenrs.core.penCompiledRelays
 import expo.modules.goatpenrs.core.penDirectHintCacheOpen
 import expo.modules.goatpenrs.core.penNewIdentity
 import expo.modules.goatthreadfeed.FeedReducerRegistry
@@ -222,6 +223,9 @@ class GoatPenRsModule : Module() {
 
     // Default transport for machine WebSockets on linked builds.
     Function("penTransportAvailable") { true }
+    // The relays compiled into this build's channel (pen_compiled_relays): the machine socket path's list, read without
+    // the Go module (mobile Pen L1-E). Static data in this library; no I/O.
+    Function("penCompiledRelays") { penCompiledRelays(channel()) }
 
     Function("penNewIdentity") {
       val keys = penNewIdentity()
