@@ -46,6 +46,7 @@ goat2-secret-redaction.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -64,5 +65,4 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 async-trait.workspace = true
 goat2-host-testkit.workspace = true
 goat2-host-store = { workspace = true, features = ["test-support"] }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -68,40 +68,66 @@ fn git_dir_of(workdir: &Path) -> Option<PathBuf> {
 }
 
 /// Bytes a git child may print before it is stopped (v1 VcsProcess `maxOutputBytes` 16 MiB).
-const GIT_OUTPUT_MAX: usize = 16 * 1024 * 1024;
+pub(super) const GIT_OUTPUT_MAX: usize = 16 * 1024 * 1024;
 /// How long a git child may run (v1 `timeoutMs: 10_000`).
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Runs git in `workdir` with v1's bounds (10 s, 16 MiB, `core.fsmonitor=false` set by callers that
-/// classify). `None` when git cannot start, times out or prints too much.
-pub(crate) fn run_git(
-    workdir: &Path,
-    args: &[&str],
-    stdin: Option<Vec<u8>>,
-) -> Option<(i32, Vec<u8>)> {
-    run_git_without(workdir, args, stdin, &[])
-}
-
-/// [run_git] with `unset` removed from the child's environment (a status read must name the
-/// workspace's own repository, never one the host was started with through `GIT_DIR`).
-pub(crate) fn run_git_without(
-    workdir: &Path,
-    args: &[&str],
-    stdin: Option<Vec<u8>>,
-    unset: &[&str],
-) -> Option<(i32, Vec<u8>)> {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-    let mut command = Command::new("git");
+/// Shared by metadata queries, check-ignore and the isolated status read. Never inherit
+/// another repository, injected command-line config or an external diff from the host.
+pub(super) fn read_command(workdir: &Path) -> std::process::Command {
     use goat2_engine_api::spawn_guard::NoConsoleWindow;
+    let mut command = std::process::Command::new("git");
     command.no_console_window();
+    goat2_engine_api::process::scrub_host_runtime_env(&mut command);
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
-    for name in unset {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_EXTERNAL_DIFF",
+    ] {
         command.env_remove(name);
     }
+    let hooks = if cfg!(windows) {
+        "core.hooksPath=NUL"
+    } else {
+        "core.hooksPath=/dev/null"
+    };
     command
-        .args(args)
         .current_dir(workdir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["--no-pager", "--no-optional-locks"])
+        .args(["-c", "core.fsmonitor=false", "-c", hooks])
+        .args(["-c", "core.sshCommand=", "-c", "protocol.ext.allow=never"])
+        .args(["-c", "core.pager=cat", "-c", "diff.external="]);
+    command
+}
+
+pub(super) fn run_git(
+    workdir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+) -> Option<(i32, Vec<u8>)> {
+    run_read(read_command(workdir).args(args), stdin)
+}
+
+/// Bound all reads to 10 s and 16 MiB. No retry with a less restrictive command.
+pub(super) fn run_read(
+    command: &mut std::process::Command,
+    stdin: Option<Vec<u8>>,
+) -> Option<(i32, Vec<u8>)> {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+    command
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -295,7 +321,7 @@ impl Repo {
     }
 
     /// Git's own discovery (`rev-parse --show-toplevel` from `start`), so `GIT_CEILING_DIRECTORIES`,
-    /// filesystem boundaries, `GIT_DIR` and safe.directory decide exactly as for `check-ignore`.
+    /// filesystem boundaries and safe.directory decide exactly as for `check-ignore`.
     /// Cached per folder for 10 s; `None` without a repository or without git (v1: no labels).
     pub(crate) fn discover(start: &Path) -> Option<Self> {
         type Cached = (Instant, Option<PathBuf>);
@@ -802,17 +828,7 @@ pub(crate) fn git_check_ignore(workdir: &Path, paths: &[String]) -> Option<Vec<b
             .iter()
             .flat_map(|p| format!("./{p}\0").into_bytes())
             .collect();
-        let (code, out) = run_git(
-            workdir,
-            &[
-                "-c",
-                "core.fsmonitor=false",
-                "check-ignore",
-                "-z",
-                "--stdin",
-            ],
-            Some(input),
-        )?;
+        let (code, out) = run_git(workdir, &["check-ignore", "-z", "--stdin"], Some(input))?;
         if !matches!(code, 0 | 1) {
             return None;
         }

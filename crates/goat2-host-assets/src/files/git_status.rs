@@ -10,20 +10,109 @@ use goat2_contracts::{
     WorkspaceGitStatus, WorkspaceGitStatusEntry, WorkspaceGitStatusList, limits,
 };
 
-use super::ignore_rules::run_git_without;
+use super::ignore_rules::{GIT_OUTPUT_MAX, Repo, read_command, run_git, run_read};
 use super::paths::{FilesError, normalize_root};
 
-/// Variables that would point git at another repository than the workspace's own (lane C review on
-/// 931a77ebb: a host started with `GIT_DIR` set otherwise reports that repository for every folder).
-const REPOSITORY_ENV: [&str; 4] = [
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-];
+/// Git status may run clean/process drivers selected by attributes. Driver names are
+/// arbitrary, so enumerating config and overriding individual names is racy. Give
+/// status a private git dir containing only data, never the repository's config.
+/// Keep the checkout's own index and shared object store for linked worktrees.
+fn read_status(root: &std::path::Path) -> Option<(i32, Vec<u8>)> {
+    use std::fs;
+    let repo = Repo::discover(root)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let private = builder.prefix("goat-status-").tempdir().ok()?;
+    let dir = private.path();
+    fs::create_dir(dir.join("refs")).ok()?;
+    let (code, head) = run_git(
+        &repo.workdir,
+        &["rev-parse", "--verify", "--quiet", "HEAD"],
+        None,
+    )?;
+    match code {
+        0 if head.len() == 2 * repo.hash_len + 1
+            && head.ends_with(b"\n")
+            && head[..head.len() - 1].iter().all(u8::is_ascii_hexdigit) =>
+        {
+            fs::write(dir.join("HEAD"), head).ok()?
+        }
+        // Unborn branch.
+        1 => fs::write(dir.join("HEAD"), b"ref: refs/heads/unborn\n").ok()?,
+        _ => return None,
+    }
+    if repo.hash_len == 32 {
+        fs::write(
+            dir.join("config"),
+            b"[core]\nrepositoryformatversion = 1\n[extensions]\nobjectFormat = sha256\n",
+        )
+        .ok()?;
+    }
+    copy_exclude(&repo, dir)?;
+    let mut command = read_command(root);
+    command
+        .env("GIT_CONFIG_GLOBAL", dir.join("empty-global"))
+        .env("GIT_DIR", dir)
+        .env("GIT_WORK_TREE", &repo.workdir)
+        .env("GIT_INDEX_FILE", repo.git_dir.join("index"))
+        .env("GIT_OBJECT_DIRECTORY", repo.common_dir.join("objects"))
+        .args([
+            "-c",
+            if repo.ignore_case {
+                "core.ignoreCase=true"
+            } else {
+                "core.ignoreCase=false"
+            },
+        ]);
+    let mut excludes = std::ffi::OsString::from("core.excludesFile=");
+    if let Some(path) = repo.excludes_file {
+        excludes.push(path);
+    }
+    command.arg("-c").arg(excludes).args([
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=normal",
+        "--ignore-submodules=all",
+        "--",
+        ".",
+    ]);
+    run_read(&mut command, None)
+}
 
-fn run_git(root: &std::path::Path, args: &[&str]) -> Option<(i32, Vec<u8>)> {
-    run_git_without(root, args, None, &REPOSITORY_ENV)
+fn copy_exclude(repo: &Repo, dir: &std::path::Path) -> Option<()> {
+    use std::fs;
+    // Bound the one local rule file that Git normally looks up under GIT_DIR.
+    // Leave .gitignore files in the checkout and core.excludesFile in place.
+    let exclude = repo.common_dir.join("info/exclude");
+    if exclude.is_file() {
+        use std::io::Read;
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options.open(exclude).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut rules = Vec::new();
+        file.take(GIT_OUTPUT_MAX as u64 + 1)
+            .read_to_end(&mut rules)
+            .ok()?;
+        if rules.len() > GIT_OUTPUT_MAX {
+            return None;
+        }
+        fs::create_dir(dir.join("info")).ok()?;
+        fs::write(dir.join("info/exclude"), rules).ok()?;
+    }
+    Some(())
 }
 
 /// The changed paths under `cwd`, relative to it. No entries when `cwd` is not in a git work tree.
@@ -40,6 +129,7 @@ pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
     let Some((code, out)) = run_git(
         &root,
         &["rev-parse", "--is-inside-work-tree", "--show-prefix"],
+        None,
     ) else {
         return Err(FilesError::GitStatus);
     };
@@ -53,21 +143,7 @@ pub fn git_status(cwd: &str) -> Result<WorkspaceGitStatusList, FilesError> {
         return Ok(empty);
     };
     let prefix = rest.trim_end_matches(['\n', '\r']).to_owned();
-    let (code, out) = run_git(
-        &root,
-        &[
-            "--no-optional-locks",
-            "-c",
-            "core.fsmonitor=false",
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=normal",
-            "--",
-            ".",
-        ],
-    )
-    .ok_or(FilesError::GitStatus)?;
+    let (code, out) = read_status(&root).ok_or(FilesError::GitStatus)?;
     if code != 0 {
         return Err(FilesError::GitStatus);
     }
@@ -228,6 +304,90 @@ mod tests {
                 .unwrap();
             assert!(status.success());
         }
+    }
+
+    #[test]
+    fn inspection_ignores_repository_commands_and_keeps_worktree_rules() {
+        use super::super::ignore_rules::git_check_ignore;
+        use std::fs::write;
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-q"]);
+        write(root.join("tracked"), "initial").unwrap();
+        write(root.join(".gitignore"), "*.ignored\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "init"]);
+
+        // A linked checkout has its own HEAD and index but shares config and objects.
+        let linked = tempfile::tempdir().unwrap();
+        let tree = linked.path();
+        git(
+            root,
+            &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+        );
+        // Same size, changed timestamp: force a content comparison even on coarse filesystems.
+        write(tree.join("tracked"), "updated").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(tree.join("tracked"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        write(tree.join("a.ignored"), "").unwrap();
+        write(tree.join(".gitattributes"), "tracked filter=inspection\n").unwrap();
+        git(
+            root,
+            &["config", "filter.inspection.clean", "tee inspection-marker"],
+        );
+        git(root, &["config", "core.fsmonitor", "touch monitor-marker"]);
+        git(root, &["config", "core.hooksPath", "inspection-hooks"]);
+        let (code, hooks) = run_git(tree, &["config", "--get", "core.hooksPath"], None).unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(
+            String::from_utf8(hooks).unwrap().trim(),
+            if cfg!(windows) { "NUL" } else { "/dev/null" }
+        );
+
+        let markers_absent = || {
+            for name in ["inspection-marker", "monitor-marker"] {
+                assert!(!tree.join(name).exists(), "inspection ran {name}");
+            }
+        };
+        assert_eq!(
+            git_check_ignore(tree, &["a.ignored".into(), "tracked".into()]),
+            Some(vec![true, false])
+        );
+        markers_absent();
+        let list = git_status(tree.to_str().unwrap()).unwrap();
+        markers_absent();
+        assert!(
+            list.entries
+                .contains(&entry("tracked", WorkspaceGitStatus::Modified))
+        );
+        assert!(!list.entries.iter().any(|e| e.path == "a.ignored"));
+    }
+
+    #[test]
+    fn status_keeps_excludes_on_unborn_and_split_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q"]);
+        std::fs::write(root.join(".git/info/exclude"), "local\n").unwrap();
+        std::fs::write(root.join(".git/no-global-excludes"), "other\n").unwrap();
+        for name in ["local", "other", "kept"] {
+            std::fs::write(root.join(name), "data").unwrap();
+        }
+        let cwd = root.to_str().unwrap();
+        assert_eq!(
+            git_status(cwd).unwrap().entries,
+            vec![entry("kept", WorkspaceGitStatus::Untracked)]
+        );
+        git(root, &["add", "kept"]);
+        git(root, &["update-index", "--split-index"]);
+        assert_eq!(
+            git_status(cwd).unwrap().entries,
+            vec![entry("kept", WorkspaceGitStatus::Added)]
+        );
     }
 
     #[test]
