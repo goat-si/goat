@@ -68,6 +68,12 @@ impl BotRuntime for NoBots {
             host.bot_admission().stalled.notify_one();
             std::future::pending().await
         }
+        if matches!(
+            host.bot_admission().stall.get(),
+            Some(super::Stall::Receipt)
+        ) {
+            return Ok(());
+        }
         Err("Hub transfer runtime is unavailable".into())
     }
 

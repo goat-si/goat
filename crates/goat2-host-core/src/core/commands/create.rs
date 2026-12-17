@@ -59,7 +59,7 @@ pub async fn ask<T>(
     ask_send(host, id, make)?.await
 }
 
-const BOT_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const TOOL_RECEIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
@@ -77,6 +77,10 @@ where
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
     // A UI send acknowledges the actor's durable acceptance, not the end of its turn.
     let msg = make(tx);
+    let tool = matches!(&msg,
+        Msg::Input(input, _) | Msg::TracedInput(input, ..)
+        | Msg::InputWithCeiling(input, ..) | Msg::Wake(input, _)
+        if input.caller_run.is_some());
     let bot = host.is_bot_conversation(id);
     let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && bot {
         let (done, receipt) = oneshot::channel();
@@ -92,14 +96,23 @@ where
             format!("thread {id} not found"),
         ));
     }
-    let confirmation = async move {
+    Ok(async move {
         let answer = rx.await.map_err(|_| match deadline {
             Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
             _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
         })??;
         if let Some(receipt) = receipt {
-            receipt
-                .await
+            // The actor has accepted this input. Only another run waiting
+            // on its tool needs a deadline for the retained Hub receipt.
+            let result = if tool {
+                tokio::time::timeout(TOOL_RECEIPT_TIMEOUT, receipt).await.map_err(|_| {
+                    Refusal::new(Reason::UnknownOutcome,
+                        "The thread accepted the message but the Hub has not confirmed it. Please read the thread before resending.")
+                })?
+            } else {
+                receipt.await
+            };
+            result
                 .map_err(|_| {
                     Refusal::new(
                         Reason::UnknownOutcome,
@@ -109,21 +122,6 @@ where
                 .map_err(|why| Refusal::new(Reason::UnknownOutcome, why))?;
         }
         Ok(answer)
-    };
-    Ok(async move {
-        if !bot {
-            return confirmation.await;
-        }
-        // One budget covers both mailbox backlog and a retained turn's
-        // receipt. Timing out does not cancel the enqueued message.
-        tokio::time::timeout(BOT_CONFIRMATION_TIMEOUT, confirmation)
-            .await
-            .map_err(|_| {
-                Refusal::new(
-                    Reason::UnknownOutcome,
-                    "The Hub did not confirm in time. Please read the thread before resending.",
-                )
-            })?
     })
 }
 

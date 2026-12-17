@@ -235,15 +235,7 @@ mod tests {
 
     async fn stalled_send(stall: Stall, seconds: u64) -> Refusal {
         use tokio::time::{Duration, timeout};
-        let auto_finish = !matches!(stall, Stall::Receipt);
-        let (host, _dir, fake) = make_host_with(
-            |_| {},
-            FakeScript {
-                auto_finish,
-                ..Default::default()
-            },
-        )
-        .await;
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
         let bot = host
             .bot(&goat2_contracts::BotId::new("goat"))
             .unwrap()
@@ -253,15 +245,7 @@ mod tests {
         tokio::pin!(send);
         // Wait for the exact blocking point before advancing virtual time.
         // Engine setup includes disk work outside the paused runtime.
-        let ready = async {
-            if auto_finish {
-                host.bot_admission().stalled.notified().await;
-            } else {
-                while fake.active_turn(&bot).is_none() {
-                    tokio::task::yield_now().await;
-                }
-            }
-        };
+        let ready = host.bot_admission().stalled.notified();
         tokio::select! {
             _ = &mut send => panic!("send completed before reaching the stall"),
             result = timeout(Duration::from_secs(10), ready) => result.expect("stall not reached"),
@@ -290,37 +274,158 @@ mod tests {
         assert!(err.message.contains("replication timed out"));
     }
 
-    #[tokio::test]
-    async fn receipt_6212_never_arrives() {
-        let err = stalled_send(Stall::Receipt, 125).await;
-        assert_eq!(err.code, Reason::UnknownOutcome);
-        assert!(err.message.contains("read the thread before resending"));
+    fn input(text: &str) -> NewInput {
+        NewInput {
+            from: InputSource::User,
+            mode: Some(InputMode::Followup),
+            ..NewInput::system(text.to_owned(), text.to_owned())
+        }
     }
 
     async fn send(host: &Host, thread: &ThreadId, text: &str) -> Result<InputAck, Refusal> {
-        ask(host, thread, |reply| {
-            Msg::Input(
-                NewInput {
-                    caller_run: None,
-                    from: InputSource::User,
-                    created_by: None,
-                    sender_thread_id: None,
-                    creation_source: None,
-                    text: text.to_owned(),
-                    attachments: vec![],
-                    context_records: vec![],
-                    mode: Some(InputMode::Followup),
-                    client_request_id: text.to_owned(),
-                    kind: None,
-                    source: None,
-                    request_hash: None,
-                    target_boundary: None,
-                    model_override: None,
-                },
-                reply,
-            )
-        })
-        .await
+        ask(host, thread, |reply| Msg::Input(input(text), reply)).await
+    }
+
+    #[tokio::test]
+    async fn scheduled_6212_long_turn_records_one_input() {
+        use tokio::time::{Duration, timeout};
+        let (host, _dir, fake) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        host.bot_admission().stall.set(Stall::Receipt).unwrap();
+        let mut fire = input("firing");
+        fire.from = InputSource::System;
+        let send = ask(&host, &bot, |reply| Msg::Input(fire, reply));
+        tokio::pin!(send);
+        tokio::select! {
+            result = &mut send => panic!("premature receipt: {result:?}"),
+            result = timeout(Duration::from_secs(10), async {
+                while fake.active_turn(&bot).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            }) => result.expect("scheduled turn did not start"),
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(180)).await;
+        tokio::select! {
+            biased;
+            result = &mut send => panic!("scheduled turn timed out: {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+        tokio::time::resume();
+        assert!(fake.finish_turn(&bot, "done"));
+        let ack = timeout(Duration::from_secs(10), send)
+            .await
+            .unwrap()
+            .unwrap();
+        let accepted = host
+            .store()
+            .read_after(&bot, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::InputAccepted(input) if input.client_request_id == "firing" => {
+                    Some(input.input_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(accepted, [ack.input_id]);
+        assert_eq!(fake.turn_inputs(&bot).len(), 1);
+        host.shutdown().await;
+    }
+
+    async fn delayed_answer(ui: bool) {
+        use crate::core::commands::CallerRun;
+        use tokio::time::{Duration, timeout};
+        let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        let (tx, mut mailbox) = mpsc::unbounded_channel();
+        host.inner.actors.lock().unwrap().insert(bot.clone(), tx);
+        let send = ask(&host, &bot, |reply| {
+            let mut msg = input("delayed");
+            if ui {
+                Msg::UiInput(
+                    msg,
+                    reply,
+                    UiSend {
+                        expected_pool_owner: None,
+                    },
+                    None,
+                )
+            } else {
+                msg.caller_run = Some(CallerRun {
+                    thread_id: ThreadId::new("caller"),
+                    run_id: RunId::new("run"),
+                    process_generation: 1,
+                });
+                Msg::Input(msg, reply)
+            }
+        });
+        tokio::pin!(send);
+        let msg = tokio::select! {
+            result = &mut send => panic!("premature result: {result:?}"),
+            msg = mailbox.recv() => msg.unwrap()
+        };
+        tokio::time::pause();
+        assert!(
+            timeout(Duration::from_secs(180), &mut send).await.is_err(),
+            "timed out before actor acceptance"
+        );
+        let (reply, _receipt) = match msg {
+            Msg::UiInput(_, reply, ..) => (reply, None),
+            Msg::BotReceipt(receipt, _, msg) => {
+                let Msg::Input(_, reply) = *msg else {
+                    panic!("wrong message")
+                };
+                (reply, Some(receipt))
+            }
+            _ => panic!("wrong envelope"),
+        };
+        reply
+            .send(Ok(InputAck {
+                input_id: InputId::new("accepted"),
+                run_id: None,
+            }))
+            .unwrap();
+        let result = timeout(Duration::from_secs(125), send)
+            .await
+            .expect("bot send still waiting");
+        tokio::time::resume();
+        if ui {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert_eq!(err.code, Reason::UnknownOutcome);
+            assert!(
+                err.message.contains("accepted")
+                    && err.message.contains("read the thread before resending")
+            );
+        }
+        host.inner.actors.lock().unwrap().remove(&bot);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn receipt_6212_never_arrives() {
+        delayed_answer(false).await;
+    }
+
+    #[tokio::test]
+    async fn ui_6212_waits_for_actor_acceptance() {
+        delayed_answer(true).await;
     }
 
     #[tokio::test]
