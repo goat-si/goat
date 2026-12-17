@@ -113,8 +113,9 @@ select_scope hold, the canonical bot targets, Bot Live and read-only proposals, 
 (`Earlier turn about the release` sent over the data channel). Some failures there come from v2 being off by
 default on the base.
 
-Gates on this head: `vitest --project unit` on `src/voice`, `catalogGroups`, `entryIsolation` and
-`VoiceSettingsPage` (143 passed), `LiveVoice.browser.test.tsx` (8 passed), web typecheck, oxlint on
+The entry's gzip size moves by a few bytes between builds because it names the hashed lazy chunks; its raw
+bytes are identical to the base. Gates on this head: `vitest --project unit` on `src/voice`, `catalogGroups`, `entryIsolation` and
+`VoiceSettingsPage` (155 passed), `LiveVoice.browser.test.tsx` (8 passed), web typecheck, oxlint on
 `apps/web/src/voice`, `pnpm check:ratchets`, `check-discipline`, `check-web-flat` and its test, `git diff --check`.
 
 Bundle, `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs`, no ceiling changed:
@@ -122,10 +123,10 @@ Bundle, `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bun
 | | base c4cd423907 | this head | ceiling |
 |---|---|---|---|
 | entry raw | 4,827,837 B | 4,827,837 B | 4,877,000 B |
-| entry gzip | 1,426,967 B | 1,426,956 B | 1,428,000 B |
-| first frame, threads with a terminal drawer, gzip | 2,955,386 B | 2,955,341 B | 2,960,000 B |
-| lazy Live session chunk gzip | 19,827 B | 20,181 B | 21,000 B |
-| lazy Live panel chunk gzip | 18,009 B | 17,990 B | 24,000 B |
+| entry gzip | 1,426,967 B | 1,426,942 B | 1,428,000 B |
+| first frame, threads with a terminal drawer, gzip | 2,955,386 B | 2,955,348 B | 2,960,000 B |
+| lazy Live session chunk gzip | 19,827 B | 20,688 B | 21,000 B |
+| lazy Live panel chunk gzip | 18,009 B | 17,989 B | 24,000 B |
 
 - NOT RUN: real calls on the OpenAI, Gemini and on-device v2 routes. The scratch host had no OpenAI or Gemini key and
   no speech engine in its debug build; those routes are covered by unit tests against the host's frame shapes only.
