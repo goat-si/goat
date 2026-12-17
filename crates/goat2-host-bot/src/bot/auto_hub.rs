@@ -608,9 +608,34 @@ async fn refresh_owner(
     Ok(())
 }
 
+async fn prune_learners(cp: &ControlPlaneHandle, bound: impl Fn(&str) -> bool) {
+    let Some(node) = cp.node() else { return };
+    let view = node.metrics_view();
+    if !view.leading {
+        return;
+    }
+    for machine in view.learners {
+        if !bound(&machine)
+            && let Err(error) = cp.remove_learner(&machine).await
+        {
+            tracing::warn!(%error, "could not prune unbound Hub learner");
+        }
+    }
+}
+
 async fn tick(host: &Host, previous: &mut Option<OwnerKey>) -> Result<()> {
     let cp = host.control_plane();
     let n = node(host)?;
+    // Persisted bindings survive transient outages and snapshot gaps.
+    // Detached Pen says nothing about the membership of this record.
+    let links = host
+        .pen_links_slot()
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    if let Some(links) = links {
+        prune_learners(&cp, |machine| links.is_bound_device(machine)).await;
+    }
     if n.read(|s| s.hub.is_none()).await && n.metrics_view().leading {
         init(host).await?;
     }

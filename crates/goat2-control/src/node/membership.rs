@@ -175,6 +175,35 @@ impl ControlNode {
             .map_err(ProposeError::from)
     }
 
+    /// Forget a learner without changing any voting configuration. Automatic
+    /// records also have to retire the last replica's protected revision.
+    pub async fn remove_learner(&self, id: NodeId) -> Result<bool, ProposeError> {
+        self.writable()?;
+        if id == self.id {
+            return Err(ProposeError::NotConfirmed("cannot remove self".into()));
+        }
+        if self.lineage.is_auto() {
+            return self.auto_remove_learner(id, None).await;
+        }
+        let _gate = self.format_gate.lock().await;
+        let membership = self
+            .raft
+            .metrics()
+            .borrow_watched()
+            .membership_config
+            .clone();
+        if membership.voter_ids().any(|v| v == id) {
+            return Err(ProposeError::NotConfirmed("cannot remove a voter".into()));
+        }
+        if membership.membership().get_node(&id).is_none() {
+            return Ok(false);
+        }
+        self.raft
+            .change_membership(ChangeMembers::RemoveNodes([id].into()), false)
+            .await?;
+        Ok(true)
+    }
+
     /// Makes exactly these nodes the voters (each must already be a learner or voter); others
     /// stay as learners. Refuses an even count (PRD home.md: 1, 3 or 5 voters, never 2); which
     /// machines vote is the host's choice (always-on, direct paths first).

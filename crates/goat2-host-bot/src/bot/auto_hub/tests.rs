@@ -798,3 +798,63 @@ pub(crate) async fn timer_admission(hosts: &BTreeMap<String, Host>) {
     );
     assert!(state(owner).await.unwrap().clean.is_some());
 }
+
+async fn assert_solo_progress(owner: &Host) {
+    let before = state(owner).await.unwrap();
+    let writer = transfer::begin(owner).await.unwrap();
+    let mut claims = 0;
+    for _ in 0..2 {
+        transfer::claim_timers(owner, &mut || claims += 1)
+            .await
+            .unwrap();
+        transfer::tick(owner).await.unwrap();
+    }
+    drop(writer);
+    assert_eq!(claims, 2);
+    let after = state(owner).await.unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.dirty, before.dirty);
+}
+
+pub(crate) async fn ineligible_learner(hosts: &BTreeMap<String, Host>) {
+    use crate::bot::pool::{NodeRecord, PoolRecord as _};
+    let (_locks, _) = join_learners(hosts).await;
+    let owner = &hosts["first"];
+    // The learner advertises its format asynchronously at startup. Use
+    // the persistent worker flag so its ineligibility cannot race that task.
+    NodeRecord(node(owner).unwrap())
+        .declare_worker("second")
+        .await
+        .unwrap();
+    assert!(
+        node(owner)
+            .unwrap()
+            .read(|s| s.pool_is_worker("second"))
+            .await
+    );
+    assert_eq!(node(owner).unwrap().metrics_view().learners, ["second"]);
+    assert_solo_progress(owner).await;
+}
+
+pub(crate) async fn prune_forgotten(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    let n = node(owner).unwrap();
+    assert_eq!(clean(owner).await.replica, "second");
+    assert_eq!(n.metrics_view().learners, ["second"]);
+    let cp = owner.control_plane();
+    prune_learners(&cp, |name| name == "second").await;
+    assert_eq!(n.metrics_view().learners, ["second"]);
+    let changes = cp.watch_membership();
+    prune_learners(&cp, |_| false).await;
+    assert!(changes.has_changed().unwrap());
+    assert!(
+        n.metrics_view().learners.is_empty(),
+        "unbound learner retained"
+    );
+    let hub = state(owner).await.unwrap();
+    assert!(hub.clean.is_none());
+    assert!(hub.dirty.unwrap().replicas.is_empty());
+    assert_solo_progress(owner).await;
+}

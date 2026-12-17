@@ -1542,3 +1542,23 @@ async fn issue_6135_multivoter_timer_claim_must_have_a_free_seal() {
         host.control_plane().shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn timers_6212_ignore_non_hub_learner() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::ineligible_learner(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn prune_6212_keeps_bound_and_restores_solo_writes_after_forget() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::tests::prune_forgotten(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}

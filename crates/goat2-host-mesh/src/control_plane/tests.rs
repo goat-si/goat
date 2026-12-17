@@ -1578,3 +1578,28 @@ async fn auto_hub_cold_start_has_relay_budget_before_pen_reports_paths() {
     assert_eq!(cp.recommended_timings(), ControlTimings::relay());
     cp.shutdown().await;
 }
+
+#[tokio::test]
+async fn policy_6212_refuses_join_before_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let cp = ControlPlaneHandle::start(auto_config(&dir, "A"))
+        .await
+        .unwrap();
+    await_home(&cp, "A").await;
+    let node = cp.node().unwrap();
+    let id = ControlPlaneHandle::auto_node_id(&node.lineage().id, "B");
+    cp.set_auto_peer_policy(|_| None);
+    let result = tokio::time::timeout(Duration::from_secs(2), cp.add_learner(id, "B")).await;
+    assert!(
+        node.metrics_view().learners.is_empty(),
+        "unauthorized learner appended"
+    );
+    assert!(
+        result
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("automatic Raft peer not authorized")
+    );
+    cp.shutdown().await;
+}

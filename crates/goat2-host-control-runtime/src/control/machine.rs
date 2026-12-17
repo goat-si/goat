@@ -941,7 +941,9 @@ pub async fn forget(host: &Host, caller: &Caller, args: MachineForgetArgs) -> Su
         return crate::control::command_error_to_surface(host, error);
     }
 
+    let record = super::decommission::forget_control(host, &args.node_id, true).await;
     let mut out = json!({
+        "controlRecord": record,
         "forgotten": true,
         "nodeId": args.node_id,
     });

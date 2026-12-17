@@ -59,6 +59,8 @@ pub async fn ask<T>(
     ask_send(host, id, make)?.await
 }
 
+const BOT_CONFIRMATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// [ask] in two steps: the message is in `id`'s mailbox when this returns, and the returned
 /// future waits for the actor's answer. A caller that orders the send against something else
 /// (under a lock) awaits the answer after letting go of it.
@@ -75,7 +77,8 @@ where
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
     // A UI send acknowledges the actor's durable acceptance, not the end of its turn.
     let msg = make(tx);
-    let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && host.is_bot_conversation(id) {
+    let bot = host.is_bot_conversation(id);
+    let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && bot {
         let (done, receipt) = oneshot::channel();
         let outer = crate::bot::runtime::BotWrite::current(host);
         (Msg::BotReceipt(done, outer, Box::new(msg)), Some(receipt))
@@ -89,7 +92,7 @@ where
             format!("thread {id} not found"),
         ));
     }
-    Ok(async move {
+    let confirmation = async move {
         let answer = rx.await.map_err(|_| match deadline {
             Some(d) if d.passed() => Refusal::new(Reason::BrainFenced, BRAIN_PERMIT_RAN_OUT),
             _ => Refusal::new(Reason::Internal, "the thread's actor stopped"),
@@ -106,6 +109,21 @@ where
                 .map_err(|why| Refusal::new(Reason::UnknownOutcome, why))?;
         }
         Ok(answer)
+    };
+    Ok(async move {
+        if !bot {
+            return confirmation.await;
+        }
+        // One budget covers both mailbox backlog and a retained turn's
+        // receipt. Timing out does not cancel the enqueued message.
+        tokio::time::timeout(BOT_CONFIRMATION_TIMEOUT, confirmation)
+            .await
+            .map_err(|_| {
+                Refusal::new(
+                    Reason::UnknownOutcome,
+                    "The Hub did not confirm in time. Please read the thread before resending.",
+                )
+            })?
     })
 }
 

@@ -38,6 +38,13 @@ pub use config::{
     ControlTransportMode, resolve_control_timings, timings_preset,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearnerRemoval {
+    Removed,
+    NotMember,
+    Voter,
+}
+
 /// Errors produced by [`ControlPlaneHandle`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum ControlPlaneError {
@@ -421,6 +428,9 @@ impl ControlPlaneHandle {
             {
                 return Err(ControlPlaneError::Inactive("invalid learner reservation"));
             }
+            // Use the exact outgoing route policy. Transport rechecks it on
+            // every dial and invalidates open routes on a policy change.
+            self.dialer.route_watch(Some(machine))?;
             let members = self
                 .membership_by_machine
                 .read()
@@ -433,23 +443,46 @@ impl ControlPlaneHandle {
             }
         }
         let mut stop = self.shutdown_tx.subscribe();
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             _ = stop.wait_for(|stopped| *stopped) => return Err(ControlPlaneError::Inactive("stopped")),
-            result = node.add_learner(id, machine) => result.map_err(map_propose_error)?,
-        }
-        let changed = {
-            let mut map = self
-                .membership_by_machine
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            map.insert(machine.to_owned(), id) != Some(id)
+            result = node.add_learner(id, machine) => result.map_err(map_propose_error),
         };
-        if changed {
-            self.membership_version
-                .send_modify(|v| *v = v.saturating_add(1));
+        // A failed join can itself have committed a rollback.
+        self.refresh_membership(&node).await;
+        result
+    }
+
+    pub async fn remove_learner(&self, machine: &str) -> Result<LearnerRemoval, ControlPlaneError> {
+        let _admission = self
+            .lifecycle
+            .try_read()
+            .map_err(|_| ControlPlaneError::Inactive("control record changing"))?;
+        let node = self.active_node()?;
+        let status = node
+            .status()
+            .await
+            .ok_or(ControlPlaneError::Inactive("control node unavailable"))?;
+        let mut matches = status.members.iter().filter(|m| m.machine == machine);
+        let Some(member) = matches.next() else {
+            return Ok(LearnerRemoval::NotMember);
+        };
+        if member.voter {
+            return Ok(LearnerRemoval::Voter);
         }
-        Ok(())
+        if matches.next().is_some() {
+            return Err(ControlPlaneError::Inactive("ambiguous learner identity"));
+        }
+        let removed = node
+            .remove_learner(member.node_id)
+            .await
+            .map_err(map_propose_error)?;
+        self.refresh_membership(&node).await;
+        Ok(if removed {
+            LearnerRemoval::Removed
+        } else {
+            LearnerRemoval::NotMember
+        })
     }
 
     pub async fn set_voters(&self, voters: BTreeSet<NodeId>) -> Result<(), ControlPlaneError> {

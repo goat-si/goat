@@ -3,6 +3,9 @@
 use super::*;
 use crate::bot::runtime::BotWrite;
 
+const ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const FINISH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 type Receipt = oneshot::Sender<Result<(), String>>;
 
 #[derive(Default)]
@@ -86,7 +89,7 @@ impl Writes {
                     | Msg::Wake(..)
             ) || permit
                 || (outer.is_none() && msg_part(&msg) == 1));
-        let admission = async {
+        let admission = tokio::time::timeout(ADMISSION_TIMEOUT, async {
             let permit = || host.bot_runtime().output_permit(host, &actor.id);
             let fence = if check_owner {
                 crate::bot::output_allowed(host, &actor.id).await?;
@@ -112,8 +115,9 @@ impl Writes {
                 crate::bot::output_still_valid(host, &actor.id)?;
             }
             Ok(write)
-        }
-        .await;
+        })
+        .await
+        .unwrap_or_else(|_| Err("Hub write admission timed out".to_owned()));
         match admission {
             Ok(write) => {
                 entry.write = Some(write);
@@ -195,7 +199,18 @@ impl Writes {
             return;
         }
         let result = match message.write {
-            Some(write) if !message.borrowed => write.finish(&actor.host).await,
+            Some(write) if !message.borrowed => {
+                // Losing the receipt cannot undo an effect. Leave its dirty
+                // revision to the coordinator and let the mailbox advance.
+                tokio::time::timeout(FINISH_TIMEOUT, write.finish(&actor.host))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(
+                            "Hub replication timed out. Please read the thread before resending."
+                                .into(),
+                        )
+                    })
+            }
             other => {
                 drop(other);
                 Ok(())
@@ -213,9 +228,74 @@ impl Writes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bot::runtime::Stall;
     use crate::core::commands::{NewThread, ask, create_thread, engine_config};
     use crate::core::test_hosts::{make_host_with, selection};
     use crate::engine::fake::FakeScript;
+
+    async fn stalled_send(stall: Stall, seconds: u64) -> Refusal {
+        use tokio::time::{Duration, timeout};
+        let auto_finish = !matches!(stall, Stall::Receipt);
+        let (host, _dir, fake) = make_host_with(
+            |_| {},
+            FakeScript {
+                auto_finish,
+                ..Default::default()
+            },
+        )
+        .await;
+        let bot = host
+            .bot(&goat2_contracts::BotId::new("goat"))
+            .unwrap()
+            .session_thread_id;
+        host.bot_admission().stall.set(stall).unwrap();
+        let send = send(&host, &bot, "test");
+        tokio::pin!(send);
+        // Wait for the exact blocking point before advancing virtual time.
+        // Engine setup includes disk work outside the paused runtime.
+        let ready = async {
+            if auto_finish {
+                host.bot_admission().stalled.notified().await;
+            } else {
+                while fake.active_turn(&bot).is_none() {
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        tokio::select! {
+            _ = &mut send => panic!("send completed before reaching the stall"),
+            result = timeout(Duration::from_secs(10), ready) => result.expect("stall not reached"),
+        }
+        tokio::time::pause();
+        let result = timeout(Duration::from_secs(seconds), send).await;
+        tokio::time::resume();
+        let refusal = result
+            .expect("bot send still waiting")
+            .expect_err("premature success");
+        host.shutdown().await;
+        refusal
+    }
+
+    #[tokio::test]
+    async fn admission_6212_times_out_before_mutation() {
+        let err = stalled_send(Stall::Admission, 35).await;
+        assert_eq!(err.code, Reason::BrainFenced);
+        assert!(err.message.contains("Hub write admission timed out"));
+    }
+
+    #[tokio::test]
+    async fn finish_6212_times_out_with_uncertain_delivery() {
+        let err = stalled_send(Stall::Finish, 70).await;
+        assert_eq!(err.code, Reason::UnknownOutcome);
+        assert!(err.message.contains("replication timed out"));
+    }
+
+    #[tokio::test]
+    async fn receipt_6212_never_arrives() {
+        let err = stalled_send(Stall::Receipt, 125).await;
+        assert_eq!(err.code, Reason::UnknownOutcome);
+        assert!(err.message.contains("read the thread before resending"));
+    }
 
     async fn send(host: &Host, thread: &ThreadId, text: &str) -> Result<InputAck, Refusal> {
         ask(host, thread, |reply| {

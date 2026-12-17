@@ -337,7 +337,7 @@ pub(super) async fn interrupt_local_runs(host: &Host) -> u32 {
 }
 
 /// A hub that decommissioned `device_id` asks this machine to forget it too (`PeerRpcBody::MachineForget`).
-pub fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
+pub async fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
     if !crate::control::machine::validate_device_id(device_id) {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -355,5 +355,8 @@ pub fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
         );
     }
     let forgotten = forget_locally(host, device_id);
-    SurfaceResult::ok(json!({"deviceId": device_id, "forgotten": forgotten}))
+    let record = forget_control(host, device_id, false).await;
+    SurfaceResult::ok(
+        json!({"deviceId": device_id, "forgotten": forgotten, "controlRecord": record}),
+    )
 }

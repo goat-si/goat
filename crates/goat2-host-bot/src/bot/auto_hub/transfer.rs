@@ -462,7 +462,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             v = View::read(host).await?;
         }
     }
-    if v.me == v.hub.owner && v.hub.dirty.is_some() {
+    if !solo(&v) && v.me == v.hub.owner && v.hub.dirty.is_some() {
         flush_pending(host, true).await?;
         v = View::read(host).await?;
     }

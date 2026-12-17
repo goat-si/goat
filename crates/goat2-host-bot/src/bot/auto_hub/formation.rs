@@ -325,11 +325,11 @@ pub(super) async fn accept(
                 return Err("learner identity changed".into());
             }
             let cp = host.control_plane();
-            let already = n.status().await.is_some_and(|status| {
+            let voter = n.status().await.is_some_and(|status| {
                 status
                     .members
                     .iter()
-                    .any(|entry| entry.node_id == id && entry.machine == peer)
+                    .any(|entry| entry.voter && entry.node_id == id && entry.machine == peer)
             });
             #[cfg(test)]
             if mesh.fixtures.is_some() {
@@ -340,8 +340,13 @@ pub(super) async fn accept(
                     noise_pub: None,
                 });
             }
-            if !already {
-                cp.add_learner(id, peer).await.map_err(|e| e.to_string())?;
+            // A previous attempt may have stopped after the membership
+            // append. Recheck admission and catch-up for existing learners.
+            if !voter {
+                cp.add_learner(id, peer).await.map_err(|error| {
+                    tracing::warn!(%error, "automatic Hub learner join failed");
+                    error.to_string()
+                })?;
             }
             host.bot_services().auto_hub.wake.notify_one();
             Ok(Value::Null)

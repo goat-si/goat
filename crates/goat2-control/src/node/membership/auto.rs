@@ -2,7 +2,7 @@
 //! transition ID. A uniform target is the completion record, including after a lost reply.
 //! Only the coordinator can submit this reserved key. Peers supply format claims for themselves.
 use super::*;
-use crate::state::HubTransfer;
+use crate::state::{HubCommand, HubDirty, HubTransfer};
 use openraft::storage::RaftStateMachine;
 use openraft::type_config::alias::{CommittedLeaderIdOf, LogIdOf, StoredMembershipOf};
 use openraft::{EntryPayload, Membership, Precondition};
@@ -285,15 +285,14 @@ impl ControlNode {
             ));
         }
         let mut nodes = view.nodes.clone();
-        let index = if nodes.insert(id, BasicNode::new(machine)).is_none() {
-            self.auto_append(&view, view.sets.clone(), nodes)
-                .await?
-                .index()
+        let log = if nodes.insert(id, BasicNode::new(machine)).is_none() {
+            self.auto_append(&view, view.sets.clone(), nodes).await?
         } else {
-            view.log.index()
+            view.log
         };
         drop(gate);
-        self.raft
+        let result = self
+            .raft
             .wait(Some(std::time::Duration::from_secs(30)))
             .metrics(
                 |m| {
@@ -302,13 +301,121 @@ impl ControlNode {
                         .and_then(|progress| progress.get(&id))
                         .copied()
                         .flatten()
-                        .is_some_and(|matched| matched.index() >= index)
+                        .is_some_and(|matched| matched.index() >= log.index())
                 },
                 "auto learner reached membership",
             )
-            .await
-            .map_err(refused)?;
-        Ok(())
+            .await;
+        let Err(error) = result else { return Ok(()) };
+        // WaitError's display includes a dump of membership and metrics.
+        let cause = match error {
+            openraft::metrics::WaitError::Timeout(..) => "learner replication timed out",
+            openraft::metrics::WaitError::ShuttingDown => "control node shutting down",
+        };
+        let outcome = match self.auto_remove_learner(id, Some((view.leader, log))).await {
+            Ok(true) => "join rolled back".to_owned(),
+            Ok(false) => "learner already absent".to_owned(),
+            Err(why) => format!("join rollback refused: {why}"),
+        };
+        Err(refused(format!("{outcome}: {cause}")))
+    }
+
+    pub(super) async fn auto_remove_learner(
+        &self,
+        id: NodeId,
+        rollback: Option<(Leader, LogId)>,
+    ) -> Result<bool, ProposeError> {
+        // The gate serializes the final check with transfers, protected writes
+        // and promotions. Never hold it across propose (Dirty takes it too).
+        for _ in 0..3 {
+            let gate = self.format_gate.lock().await;
+            let view = self.auto_leader_view().await?;
+            let Some(node) = view.nodes.get(&id) else {
+                return Ok(false);
+            };
+            if view.sets.iter().any(|set| set.contains(&id)) || view.pending.is_some() {
+                return Err(refused("voter or pending voter transition"));
+            }
+            let release = self.learner_release(&view, id, &node.addr).await?;
+            if let Some((leader, log)) = rollback {
+                // Never undo a later admission, or one that caught up while
+                // the timeout raced with a successful replication response.
+                let metrics = self.raft.metrics();
+                let current = metrics.borrow_watched();
+                if view.leader != leader
+                    || view.log != log
+                    || current
+                        .replication
+                        .as_ref()
+                        .and_then(|r| r.get(&id))
+                        .copied()
+                        .flatten()
+                        .is_some_and(|matched| matched.index() >= log.index())
+                {
+                    return Err(refused("membership changed or learner caught up"));
+                }
+            }
+            if let Some(dirty) = release {
+                drop(gate);
+                match self.propose(HubCommand::Dirty { dirty }.into()).await?.1 {
+                    Response::HubApplied { .. } => continue,
+                    Response::HubRefused { reason } if reason == "revision conflict" => continue,
+                    Response::HubRefused { reason } => return Err(refused(reason)),
+                    _ => return Err(refused("Hub release not applied")),
+                }
+            }
+            let mut nodes = view.nodes.clone();
+            nodes.remove(&id);
+            self.auto_append(&view, view.sets.clone(), nodes).await?;
+            return Ok(true);
+        }
+        Err(refused("Hub revision changed during learner removal"))
+    }
+
+    // An empty replica set can only be reserved while the second node still
+    // exists. A new revision fences acknowledgments for the old replica.
+    async fn learner_release(
+        &self,
+        view: &View,
+        id: NodeId,
+        machine: &str,
+    ) -> Result<Option<HubDirty>, ProposeError> {
+        self.read(|s| {
+            let Some(hub) = &s.hub else { return Ok(None) };
+            if hub.owner == machine
+                || hub.transfer.as_ref().is_some_and(|t| t.target == machine)
+                || hub.grant.as_ref().is_some_and(|g| g.machine == machine)
+            {
+                return Err(refused("learner is required by the Hub"));
+            }
+            if view.nodes.len() != 2
+                || view.nodes[&self.id].addr != hub.owner
+                || (hub.clean.is_none() && hub.dirty.as_ref().is_none_or(|d| d.replicas.is_empty()))
+            {
+                return Ok(None);
+            }
+            let lease = s
+                .pool
+                .brain_lease
+                .as_ref()
+                .filter(|l| {
+                    l.holder_machine == hub.owner && l.live_at(s.clock_ms.max(self.now_ms()))
+                })
+                .ok_or_else(|| refused("last replica requires a live Hub owner lease"))?;
+            Ok(Some(HubDirty {
+                generation: hub.generation,
+                previous_revision: hub.revision,
+                roster_revision: hub.roster_revision,
+                operation: hub
+                    .dirty
+                    .as_ref()
+                    .map(|d| d.operation.clone())
+                    .unwrap_or_else(|| format!("release-{id}-{}", hub.revision)),
+                fence: lease.fence,
+                replicas: BTreeSet::new(),
+            }))
+        })
+        .await
     }
 
     async fn auto_append(
