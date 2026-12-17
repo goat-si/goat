@@ -180,3 +180,20 @@ These replace the matching parts of the design above.
    forget-only plan (cleanup at `fleet_forget`), hostile reasons (`ocx_data_` + 40 `a`) kept out of answers, records
    and traces. host-service: ledger unit tests and the live `ocx` calls against a fake `ocx` (argv, null stdin, scrubbed
    environment, scratch home). Also run `fleet_forget_6212_removes_learner_and_keeps_voter` (control-runtime).
+
+## Plan review r2 (REVISE: r1 #2, #4, #5 resolved; 2 P1) and dispositions
+
+1. P1 a retry must not pick new targets. The first cleanup attempt of a decommission freezes, in its stage receipt and
+   before any side effect (one record write, `data.opencodex.frozen`): the ledger entries of the machine (possibly
+   none) and the Child link id the machine reported to its owner (when it answered). Every retry uses only that frozen
+   set: a ledger entry added later (a new generation GOAT issued meanwhile) is never revoked by this decommission, and a
+   Child that now reports another link id than the frozen one is left alone (`replaced`). A ledger entry is eligible only
+   when it names the record's pinned Pen node (`penNodeId` is required in the ledger), so a device id reused by another
+   Pen node never matches. The Home's row must still be a lease of the frozen instance id and generation.
+2. P1 Windows discovery. `runtime_install_windows::native_command` (every native runtime probe, the Windows OpenCodex
+   probe and the final `ocx` argv) scrubs the host runtime environment itself; the local `sh` probe does too. Tests
+   check the scrubbed keys on both command builders.
+- Empty ledger short-circuits before any probe or `ocx` call (`none`); `ledger_unreadable` is distinct; no alias
+  fallback; no capability is advertised for the Home side.
+- P2 tests added to the list: abort while the cleanup stage runs, a replacement generation recorded between attempts
+  (not revoked on retry), and `GOAT2_CONTRACTS_BLESS` generation checked by `cargo test -p goat2-contracts --test generated`.
