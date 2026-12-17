@@ -12,6 +12,10 @@
       "types": "./src/liveTranscript/index.ts",
       "import": "./src/liveTranscript/index.ts"
     },
+    "./live-transcript/phantom": {
+      "types": "./src/liveTranscript/phantom.ts",
+      "import": "./src/liveTranscript/phantom.ts"
+    },
     "./fleet-text": {
       "types": "./src/shared/fleetText.ts",
       "import": "./src/shared/fleetText.ts"

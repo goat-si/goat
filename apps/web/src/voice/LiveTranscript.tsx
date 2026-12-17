@@ -33,16 +33,18 @@ function ItemRow({
   id,
   assistantName,
   spin,
+  canCorrect,
   onPreviewThread,
 }: {
   readonly id: string;
   readonly assistantName: string | null;
   readonly spin: boolean;
+  readonly canCorrect: boolean;
   readonly onPreviewThread: (threadId: string, anchor: HTMLElement) => void;
 }) {
   const item = useLiveTimelineItem(id);
   if (!item) return null;
-  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} />;
+  if (item.kind === "utterance") return <LiveUtteranceBlock item={item} assistantName={assistantName} canCorrect={canCorrect} />;
   if (item.kind === "marker") return <MarkerRow marker={item} />;
   return <LiveActivityCard id={id} spin={spin} onPreviewThread={onPreviewThread} />;
 }
@@ -122,7 +124,7 @@ export function LiveTranscript({ visualState, muted, assistantName, canType, act
             row.kind === "group" ? (
               <LiveActivityGroup key={row.id} memberIds={row.memberIds} onPreviewThread={onPreviewThread} />
             ) : (
-              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} onPreviewThread={onPreviewThread} />
+              <ItemRow key={row.id} id={row.id} assistantName={assistantName} spin={row.id === runningId} canCorrect={canType && active} onPreviewThread={onPreviewThread} />
             ),
           )}
         </div>

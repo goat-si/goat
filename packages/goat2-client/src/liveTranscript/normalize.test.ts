@@ -7,6 +7,7 @@ import {
   detectLang,
   paragraphBreaks,
 } from "./normalize.ts";
+import { isSilencePhantom, collapseRepeats } from "./phantom.ts";
 
 it("normalizes N1–N6 only on display copies", () => {
   for (const [raw, expected] of [
@@ -42,4 +43,19 @@ it("never cuts a grapheme, number, URL or abbreviation", () => {
   expect(heardPrefix("a    b c", 5)).toBe("a");
   expect(paragraphBreaks("a".repeat(420) + " U.S. next 2.3 https://a.b/c now")).toEqual([]);
   expect(["가", "abc", "中文 a"].map(detectLang)).toEqual(["ko", "en", "und"]);
+});
+
+it("recognizes only whole silence phantoms, never real short replies", () => {
+  for (const phantom of ["시청해 주셔서 감사합니다.", "구독과 좋아요 부탁드립니다!", "MBC 뉴스 이덕영입니다.", "Thanks for watching!", "Subtitles by the Amara.org community", "♪♪", "[Music]", "..."])
+    expect(isSilencePhantom(phantom), phantom).toBe(true);
+  for (const real of ["감사합니다", "네", "thank you", "Thanks!", "자막", "이 영상 시청해 주셔서 감사합니다 라고 끝에 넣어줘", "subscribe 버튼 어디 있어?", ""])
+    expect(isSilencePhantom(real), real).toBe(false);
+});
+
+it("collapses a speech model's repetition loop but keeps doubled words", () => {
+  expect(collapseRepeats("안녕하세요 안녕하세요 안녕하세요 안녕하세요")).toBe("안녕하세요");
+  expect(collapseRepeats("I think so I think so I think so.")).toBe("I think so.");
+  expect(collapseRepeats("감사합니다감사합니다감사합니다")).toBe("감사합니다");
+  expect(collapseRepeats("네 네 알겠어요")).toBe("네 네 알겠어요");
+  expect(collapseRepeats("PR 올려줘 그리고 리뷰 요청해줘")).toBe("PR 올려줘 그리고 리뷰 요청해줘");
 });

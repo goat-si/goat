@@ -28,6 +28,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::auth::ws_ticket::WsTicketStore;
 use crate::http_guard::constant_time_token_eq;
+use crate::speech::endpoint::{LiveTurn, live_vad};
 use crate::speech::relay::{
     MAX_WS_FRAME_BYTES, SpeechRouteState, is_bearer_authorized, is_valid_session_id, json_error,
 };
@@ -211,6 +212,7 @@ fn composable_stt_session(session: &LiveVoiceSession, turn_id: u64) -> String {
 #[derive(Default)]
 struct ComposableStt {
     open_turn: Option<u64>,
+    turn: LiveTurn,
     bytes: u64,
 }
 
@@ -251,8 +253,12 @@ async fn commit_composable_turn(
         .await;
     stt.open_turn = None;
     stt.bytes = 0;
+    let turn = std::mem::take(&mut stt.turn);
     match finished {
-        Ok(text) if !text.trim().is_empty() && session.gate.should_accept_output(turn_id) => {
+        Ok(text) if session.gate.should_accept_output(turn_id) => {
+            let Some(text) = turn.finish(&text) else {
+                return;
+            };
             session.emit_event(LiveVoiceServerEvent::TranscriptDone {
                 session_id: session.session_id.clone(),
                 turn_id,
@@ -347,6 +353,93 @@ async fn wait_for_cancel(cancel_rx: &mut Option<watch::Receiver<bool>>) {
     }
 }
 
+fn emit_vad(session: &LiveVoiceSession, summary: &crate::speech::VadChunkSummary) {
+    let rms_dbfs = crate::speech::rms_to_dbfs(summary.peak_rms).round() as i32;
+    for vad_ev in summary.events.iter().copied() {
+        let label = match vad_ev {
+            VadEventKind::SpeechStart => "speech_start",
+            VadEventKind::EndOfSpeech => "end_of_speech",
+        };
+        if let Some(barge) = session.gate.evaluate_vad_barge_in(vad_ev) {
+            session.emit_event(LiveVoiceServerEvent::BargeInAck {
+                session_id: session.session_id.clone(),
+                cancelled_turn_id: barge.cancelled_turn_id,
+                active_turn_id: barge.active_turn_id,
+                reason: barge.reason,
+            });
+            session.emit_event(LiveVoiceServerEvent::StateChanged {
+                session_id: session.session_id.clone(),
+                turn_id: barge.active_turn_id,
+                state: barge.state,
+            });
+        }
+        session.emit_event(LiveVoiceServerEvent::Vad {
+            session_id: session.session_id.clone(),
+            turn_id: session.gate.active_turn_id(),
+            event: label.into(),
+            rms_dbfs,
+        });
+    }
+}
+
+async fn feed_composable(
+    service: &SpeechService,
+    session: &LiveVoiceSession,
+    cfg: &SpeechSessionConfig,
+    stt: &mut ComposableStt,
+    vad: &mut EnergyVad,
+    mut pcm: &[u8],
+) {
+    while !pcm.is_empty() {
+        if stt
+            .open_turn
+            .is_some_and(|open| open != session.gate.active_turn_id())
+        {
+            stt.cancel_open(service, session).await;
+            stt.turn = LiveTurn::default();
+            vad.reset();
+        }
+        let chunk = stt.turn.push(vad, pcm);
+        emit_vad(session, &chunk);
+        // A speech onset can itself interrupt playback. Its audio belongs to the new turn.
+        let turn_id = session.gate.active_turn_id();
+        if stt.open_turn.is_some_and(|open| open != turn_id) {
+            stt.cancel_open(service, session).await;
+            stt.turn.restart_with(vad, &chunk);
+        }
+        let Some(backend) = service.current_backend() else {
+            return;
+        };
+        // Only split at an actual end. Incomplete frames are buffered by the VAD,
+        // but the backend still needs those bytes exactly once.
+        let len = if chunk.end_of_speech {
+            chunk.processed_bytes
+        } else {
+            pcm.len()
+        };
+        let (audio, tail) = pcm.split_at(len);
+        stt.open_turn = Some(turn_id);
+        stt.bytes = stt.bytes.saturating_add(len as u64);
+        let accel = service.fallback().snapshot().active_backend;
+        let slot = composable_stt_session(session, turn_id);
+        if let Ok(Some(partial)) = backend.transcribe_chunk(&slot, cfg, audio, &accel).await
+            && session.gate.should_accept_output(turn_id)
+            && let Some(delta) = stt.turn.preview(&partial)
+        {
+            session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
+                session_id: session.session_id.clone(),
+                turn_id,
+                role: "user".into(),
+                delta,
+            });
+        }
+        if chunk.end_of_speech {
+            commit_composable_turn(service, session, cfg, stt).await;
+        }
+        pcm = tail;
+    }
+}
+
 async fn drive_live_ws(
     mut socket: WebSocket,
     service: &Arc<SpeechService>,
@@ -369,12 +462,17 @@ async fn drive_live_ws(
 
     let mut events_rx = session.subscribe();
     let mut shutdown_rx = service.subscribe_shutdown();
-    let mut vad = EnergyVad::new(VadConfig::for_sample_rate(sample_rate_hz));
+
     let speech_cfg = SpeechSessionConfig {
         sample_rate_hz,
         locale: session.locale.clone(),
     };
     let composable = session.transport == LiveVoiceTransportKind::ComposablePipeline;
+    let mut vad = if composable {
+        live_vad(sample_rate_hz)
+    } else {
+        EnergyVad::new(VadConfig::for_sample_rate(sample_rate_hz))
+    };
     // Composable turns are cut by end of speech, so its VAD always runs.
     let run_vad = session.vad_enabled || composable;
 
@@ -472,6 +570,9 @@ async fn drive_live_ws(
                                 }
                             }
                             LiveWsClientFrame::CommitUtterance => {
+                                if composable {
+                                    vad.reset();
+                                }
                                 tokio::select! {
                                     biased;
                                     _ = wait_for_cancel(&mut cancel_rx) => break,
@@ -490,75 +591,14 @@ async fn drive_live_ws(
                         }
                     }
                     Some(Ok(Message::Binary(pcm))) => {
-                        let mut end_of_speech = false;
-                        if run_vad {
-                            let summary = vad.push_pcm16(&pcm);
-                            let rms_dbfs = crate::speech::rms_to_dbfs(summary.peak_rms).round() as i32;
-                            for vad_ev in summary.events {
-                                let label = match vad_ev {
-                                    VadEventKind::SpeechStart => "speech_start",
-                                    VadEventKind::EndOfSpeech => {
-                                        end_of_speech = true;
-                                        "end_of_speech"
-                                    }
-                                };
-                                if let Some(barge) = session.gate.evaluate_vad_barge_in(vad_ev) {
-                                    session.emit_event(LiveVoiceServerEvent::BargeInAck {
-                                        session_id: session.session_id.clone(),
-                                        cancelled_turn_id: barge.cancelled_turn_id,
-                                        active_turn_id: barge.active_turn_id,
-                                        reason: barge.reason,
-                                    });
-                                    session.emit_event(LiveVoiceServerEvent::StateChanged {
-                                        session_id: session.session_id.clone(),
-                                        turn_id: barge.active_turn_id,
-                                        state: barge.state,
-                                    });
-                                }
-                                session.emit_event(LiveVoiceServerEvent::Vad {
-                                    session_id: session.session_id.clone(),
-                                    turn_id: session.gate.active_turn_id(),
-                                    event: label.into(),
-                                    rms_dbfs,
-                                });
-                            }
-                        }
-                        // STT runs after the VAD (speech that barges in belongs to the new turn)
-                        // and before the commit (the committed turn holds this frame's audio).
-                        if composable
-                            && let Some(backend) = service.current_backend()
-                        {
-                            let turn_id = session.gate.active_turn_id();
-                            if stt.open_turn.is_some_and(|open| open != turn_id) {
-                                // A barge-in moved to a new turn: drop the old STT slot first.
-                                stt.cancel_open(service, session).await;
-                            }
-                            stt.open_turn = Some(turn_id);
-                            stt.bytes = stt.bytes.saturating_add(pcm.len() as u64);
-                            let accel = service.fallback().snapshot().active_backend;
-                            let stt_session = composable_stt_session(session, turn_id);
-                            let transcribe = tokio::select! {
-                                biased;
-                                _ = wait_for_cancel(&mut cancel_rx) => break,
-                                res = backend.transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel) => res,
-                            };
-                            if let Ok(Some(partial)) = transcribe
-                                && session.gate.should_accept_output(turn_id)
-                            {
-                                session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
-                                    session_id: session.session_id.clone(),
-                                    turn_id,
-                                    role: "user".into(),
-                                    delta: partial,
-                                });
-                            }
-                        }
-                        if composable && end_of_speech {
+                        if composable {
                             tokio::select! {
                                 biased;
                                 _ = wait_for_cancel(&mut cancel_rx) => break,
-                                _ = commit_composable_turn(service, session, &speech_cfg, stt) => {}
+                                _ = feed_composable(service, session, &speech_cfg, stt, &mut vad, &pcm) => {}
                             }
+                        } else if run_vad {
+                            emit_vad(session, &vad.push_pcm16(&pcm));
                         }
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
@@ -609,7 +649,8 @@ pub(super) async fn local_v2(
     let mut shutdown = service.subscribe_shutdown();
     let mut open = None;
     let run = async {
-        let mut vad = EnergyVad::new(VadConfig::for_sample_rate(config.sample_rate_hz));
+        let mut vad = live_vad(config.sample_rate_hz);
+        let mut endpoint = LiveTurn::default();
         let mut turn = 1_u64;
         let mut bytes = 0_u64;
         while let Some(frame) = pcm.recv().await {
@@ -621,7 +662,7 @@ pub(super) async fn local_v2(
             }
             let mut remaining = frame.as_slice();
             while !remaining.is_empty() {
-                let chunk = vad.push_pcm16_with_options(remaining, true);
+                let chunk = endpoint.push(&mut vad, remaining);
                 if chunk.speech_started {
                     emit_local(&events, LocalEvent::Speech(true))?;
                     open = Some(format!("{key}:{turn}"));
@@ -634,7 +675,7 @@ pub(super) async fn local_v2(
                         .transcribe_chunk(slot, &config, &chunk.voiced_pcm16, &accel)
                         .await
                         .map_err(|_| LiveV2Code::ProviderError)?;
-                    if let Some(text) = preview.filter(|text| !text.trim().is_empty()) {
+                    if let Some(text) = preview.and_then(|text| endpoint.preview(&text)) {
                         emit_local(
                             &events,
                             LocalEvent::Caption {
@@ -655,10 +696,9 @@ pub(super) async fn local_v2(
                     .await
                     .map_err(|_| LiveV2Code::ProviderError)?;
                 open = None;
-                let op = if text.trim().is_empty() {
-                    LiveV2Op::Discard
-                } else {
-                    LiveV2Op::Final
+                let (op, text) = match std::mem::take(&mut endpoint).finish(&text) {
+                    Some(clean) => (LiveV2Op::Final, clean),
+                    None => (LiveV2Op::Discard, String::new()),
                 };
                 emit_local(
                     &events,

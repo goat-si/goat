@@ -57,10 +57,24 @@ export function voiceCaptureSupported(): boolean {
     typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
 }
 
+/** The microphone every Live call and dictation asks for: one channel with the browser's echo, noise and level processing. */
+export const LIVE_MIC_CONSTRAINTS: MediaTrackConstraints = { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+
+/** Opens the microphone with LIVE_MIC_CONSTRAINTS. A device that cannot meet them (OverconstrainedError) opens plain. */
+export async function openLiveMicrophone(devices: MediaDevices): Promise<MediaStream> {
+  let audio: MediaTrackConstraints | true = LIVE_MIC_CONSTRAINTS;
+  for (;;) {
+    try {
+      return await devices.getUserMedia({ audio });
+    } catch (error) {
+      if (audio === true || !(error instanceof Error) || error.name !== "OverconstrainedError") throw error;
+      audio = true;
+    }
+  }
+}
+
 export async function startVoiceCapture(options: VoiceCaptureOptions): Promise<VoiceCapture> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
+  const stream = await openLiveMicrophone(navigator.mediaDevices);
   noteVoiceCaptureDelta(1);
   let context: AudioContext | null = null;
   let released = false;

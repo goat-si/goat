@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createLiveTimeline, reduceLiveTimeline, type LiveTimeline } from "@goat2/client/live-transcript";
 import {
   adoptAssistantAudioElement,
+  attachOutputAnalyser,
+  peekLiveVoiceAudioLevels,
+  pushPcmSamplesLevel,
+  sampleLiveVoiceAudioLevels,
+  updateLiveVoiceAudioLevels,
   cutAssistantOutputWithRamp,
   duckAssistantOutput,
   resetAllLiveVoiceMeters,
@@ -210,4 +215,71 @@ it("takes the playing generation from a snapshot when the phase that announced i
   expect(audio.volume).toBe(1);
   expect(livePlayout.state).toBe("normal");
   livePlayout.reset({ clearSpeakerMute: true });
+});
+
+describe("meter timing", () => {
+  const fakeAnalyser = (amplitude: () => number) =>
+    ({
+      fftSize: 512,
+      frequencyBinCount: 256,
+      context: { sampleRate: 48_000 },
+      getFloatTimeDomainData: (buf: Float32Array) => buf.fill(amplitude()),
+      getFloatFrequencyData: (buf: Float32Array) => buf.fill(-40),
+      disconnect: () => undefined,
+    }) as unknown as AnalyserNode;
+
+  it("a second orb reading in the same frame does not speed up the motion", () => {
+    attachOutputAnalyser(fakeAnalyser(() => 0.2));
+    sampleLiveVoiceAudioLevels(false, 1_000);
+    const one = sampleLiveVoiceAudioLevels(false, 1_016).outputLevel;
+    resetAllLiveVoiceMeters();
+    attachOutputAnalyser(fakeAnalyser(() => 0.2));
+    sampleLiveVoiceAudioLevels(false, 1_000);
+    sampleLiveVoiceAudioLevels(false, 1_016);
+    const two = sampleLiveVoiceAudioLevels(false, 1_017).outputLevel;
+    expect(two).toBe(one);
+    // A render only peeks.
+    expect(peekLiveVoiceAudioLevels().outputLevel).toBe(one);
+  });
+
+  it("meters a reply played through its own audio graph and stops when the player closes", () => {
+    const stop = attachOutputAnalyser(fakeAnalyser(() => 0.2));
+    let level = 0;
+    for (let t = 0; t <= 400; t += 16) level = sampleLiveVoiceAudioLevels(false, 2_000 + t).outputLevel;
+    expect(level).toBeGreaterThan(0.5);
+    stop();
+    expect(peekLiveVoiceAudioLevels().outputLevel).toBe(0);
+  });
+
+  it("latches the person's speech so a level near the threshold cannot flicker", () => {
+    const chunk = (amplitude: number) => new Float32Array(1_600).fill(amplitude);
+    let now = 5_000;
+    const feed = (amplitude: number, ms: number) => {
+      for (let t = 0; t < ms; t += 33) pushPcmSamplesLevel(chunk(amplitude), false, (now += 33));
+    };
+    feed(0, 500); // a quiet room
+    feed(0.1, 300); // a clear word
+    expect(peekLiveVoiceAudioLevels().inputSpeaking).toBe(true);
+    feed(0.015, 800); // the voice drops between the release and the threshold
+    const level = peekLiveVoiceAudioLevels().inputLevel;
+    expect(level).toBeGreaterThan(0.05);
+    expect(level).toBeLessThan(0.08);
+    expect(peekLiveVoiceAudioLevels().inputSpeaking).toBe(true);
+    // Silence: off only after the 250 ms hold.
+    const silentFrom = now;
+    let offAt: number | null = null;
+    for (let t = 0; t < 1_500 && offAt === null; t += 33) {
+      pushPcmSamplesLevel(chunk(0), false, (now += 33));
+      if (!peekLiveVoiceAudioLevels().inputSpeaking) offAt = now;
+    }
+    expect(offAt).not.toBeNull();
+    expect(offAt! - silentFrom).toBeGreaterThanOrEqual(250);
+  });
+
+  it("does not read a steady fan as speech once the floor has learned it", () => {
+    let now = 9_000;
+    for (let t = 0; t < 3_000; t += 33) pushPcmSamplesLevel(new Float32Array(1_600).fill(0.012), false, (now += 33));
+    expect(peekLiveVoiceAudioLevels().inputLevel).toBe(0);
+    expect(peekLiveVoiceAudioLevels().inputSpeaking).toBe(false);
+  });
 });

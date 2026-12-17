@@ -1,7 +1,7 @@
 // Lazy entry of the Live UI: the side panel while expanded, the floating pill while docked.
 // Loaded by LiveVoiceWorkspaceHost only while a call runs, failed, or ended with its transcript on screen.
 import "../i18n/groups/liveVoiceOrb.ts";
-import { sampleLiveVoiceAudioLevels } from "./liveVoiceAudioMeter.ts";
+import { peekLiveVoiceAudioLevels } from "./liveVoiceAudioMeter.ts";
 import { isLiveVoiceSessionActive, useLiveVoiceSnapshot } from "./liveVoiceSession.ts";
 import { deriveLiveVoiceOrbState } from "./liveVoiceStateMachine.ts";
 import { useLiveTimelineSummary } from "./liveVoiceTimeline.ts";
@@ -17,12 +17,14 @@ export interface LiveVoiceOrbHostProps {
 export function LiveVoiceOrbHost({ onOpenVoiceSettings, onOpenThread }: LiveVoiceOrbHostProps) {
   const snap = useLiveVoiceSnapshot();
   const summary = useLiveTimelineSummary();
-  const levels = sampleLiveVoiceAudioLevels(snap.muted);
+  // A render only reads the meter; the orb's frame loop is the one place that advances it.
+  const levels = peekLiveVoiceAudioLevels();
   const visualState = deriveLiveVoiceOrbState({
     sessionState: snap.state,
     muted: snap.muted,
     vadActive: snap.vadActive,
     inputLevel: levels.inputLevel,
+    inputSpeaking: levels.inputSpeaking,
     outputLevel: levels.outputLevel,
     runningActivityCount: summary.runningCount,
     interruptedAtMs: snap.interruptedAtMs,

@@ -22,6 +22,7 @@ import {
   toggleLiveVoiceSpeakerMute,
 } from "./liveVoiceSession.ts";
 import { getLiveTimelineItems } from "./liveVoiceTimeline.ts";
+import { LIVE_CORRECTION_PREFIX, sendLiveVoiceCorrection } from "./liveVoiceCorrection.ts";
 import {
   buildByokSessionInstructions,
   buildLiveVoiceInitialItems,
@@ -888,6 +889,14 @@ describe("live transcript, recovery and approvals", () => {
     expect(getLiveVoiceSnapshot().canType).toBe(false);
     expect(sendLiveVoiceTypedInput("hello")).toBe(false);
   });
+
+  it("fixes a misheard line in the call: the model reads the correction, the transcript shows the fixed words", async () => {
+    await start("byok_realtime");
+    expect(sendLiveVoiceCorrection("  PR 4532 머지해줘  ")).toBe(true);
+    const typed = sentDc.map((raw) => JSON.parse(raw) as { type: string; item?: { content?: unknown[] } }).filter((ev) => ev.type === "conversation.item.create").at(-1);
+    expect([typed?.item?.content?.[0], utterances().at(-1), sendLiveVoiceCorrection("   ")]).toEqual([{ type: "input_text", text: LIVE_CORRECTION_PREFIX + "PR 4532 머지해줘" }, ["user", "PR 4532 머지해줘", "final"], false]);
+  });
+
 
   it("holds several approvals at once, sends exactly the shown text on approve, and declines the rest when the call moves", async () => {
     const dispatchSpy = vi.fn(async () => ({ ok: true }));

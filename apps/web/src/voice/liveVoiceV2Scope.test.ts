@@ -278,6 +278,8 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     "thr-3": { id: "thr-3", kind: "user" },
     "bot-chat": { id: "bot-chat", kind: "bot", botId: "main" },
     "peer-thr": { id: "peer-thr", kind: "user", machine: { nodeId: "node-7", name: "studio" } },
+    ':remote:["node-7","peer-raw"]': { id: "peer-raw", kind: "user", machine: { nodeId: "node-7", name: "studio" } },
+    ':remote:["hub-1","hub-chat"]': { id: "hub-chat", kind: "bot", botId: "hub-main", machine: { nodeId: "hub-1", name: "hub" } },
   };
   let unregister: () => void = () => {};
   beforeEach(() => {
@@ -358,6 +360,44 @@ describe("a running v2 call on a moving target (v2 host)", () => {
     expect(kinds(socket)).not.toContain("select_scope");
     expect(starts).toEqual(["thread:thr-1", "thread:peer-thr"]);
   });
+
+  // How this page keys a card another machine holds (host/threadIdentity.ts threadKey).
+  const remoteKey = ':remote:["node-7","peer-raw"]';
+  const remoteBotKey = ':remote:["hub-1","hub-chat"]';
+
+  it("names a thread another machine holds by its own id on v2, so the host resolves its peer card", async () => {
+    const { starts } = await startMovableCall();
+    expect(followLiveVoiceThread(remoteKey, "On the studio")).toBe(true);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    // Before the fix the machine-scoped key could not be named and the call fell back to a v1 start on this host.
+    expect(starts).toEqual(["thread:thr-1", "thread:peer-raw"]);
+    expect(getLiveVoiceSnapshot()).toMatchObject({ protocol: 2, activeThreadId: remoteKey, errorCause: null });
+  });
+
+  it.each([
+    ["a thread another machine holds", { scopeKey: remoteKey, mode: "thread_live" as const, threadId: remoteKey }],
+    ["a Hub bot's chat seen from a secondary", { scopeKey: remoteBotKey, mode: "bot_live" as const, threadId: remoteBotKey, botId: "hub-main" }],
+  ])("never starts %s as a local v1 call this host cannot serve", async (_case, input) => {
+    // v2 switched off: only v1 remains, and the on-device v1 route would run here with an id this host does not hold.
+    localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "0");
+    writeLiveVoicePreferences({ ...DEFAULT_LIVE_VOICE_PREFERENCES, liveTransport: "composable_pipeline" });
+    const posted: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        posted.push(url);
+        if (url.endsWith("/api/speech/live/capabilities")) return json(capabilitiesWith("composable_pipeline"));
+        if (url.endsWith("/api/speech/live/sessions")) return json({ sessionId: "v1-1", mode: input.mode, transport: "composable_pipeline", state: "listening", turnId: 1, voices: ["marin"], authPolicy: "local_only", consumerOauthProxyingAllowed: false }, 201);
+        if (url.endsWith("/auth/ws-ticket")) return json({ ticket: "t" });
+        return json({ ok: true });
+      }),
+    );
+    await startLiveVoiceSession(input);
+    for (let i = 0; i < 6; i += 1) await flushPromises();
+    expect(getLiveVoiceSnapshot()).toMatchObject({ state: "error", errorCause: "remote_machine" });
+    expect(posted.some((url) => url.endsWith("/api/speech/live/sessions"))).toBe(false);
+  });
+
 
   it("activates nothing once the opt-in is withdrawn while the start answer is read", async () => {
     localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");

@@ -29,7 +29,8 @@ export type LiveIconName =
   | "wrench"
   | "ear"
   | "volume"
-  | "refresh";
+  | "refresh"
+  | "pencil";
 
 const PATHS: Readonly<Record<LiveIconName, ReactNode>> = {
   mic: (
@@ -87,6 +88,7 @@ const PATHS: Readonly<Record<LiveIconName, ReactNode>> = {
     </>
   ),
   check: <polyline points="5 12.5 10 17.5 19 7" />,
+  pencil: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" />,
   alert: (
     <>
       <circle cx="12" cy="12" r="9" />

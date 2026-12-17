@@ -83,6 +83,7 @@ fn energy_vad_onset_debounce_ignores_single_frame_click_and_emits_preroll() {
     let cfg = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 2,
@@ -118,6 +119,7 @@ fn energy_vad_hangover_hysteresis_bridges_brief_pause_and_detects_end_of_speech(
     let cfg = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 2,
@@ -162,6 +164,7 @@ fn energy_vad_produces_identical_output_across_unaligned_chunk_splits() {
     let cfg = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.04,
         silence_rms_threshold: 0.025,
         min_speech_frames: 2,
@@ -196,6 +199,7 @@ fn trim_silence_pcm16_and_f32_trim_edges_and_detect_pure_silence() {
     let cfg = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 2,
@@ -450,6 +454,7 @@ fn energy_vad_hangover_one_schmitt_release_and_eos_cutoff_work_precisely() {
     let cfg_h1 = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 1,
@@ -471,6 +476,7 @@ fn energy_vad_hangover_one_schmitt_release_and_eos_cutoff_work_precisely() {
     let cfg_schmitt = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 1,
@@ -489,6 +495,7 @@ fn energy_vad_hangover_one_schmitt_release_and_eos_cutoff_work_precisely() {
     let cfg_eos = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 1,
@@ -515,6 +522,7 @@ fn energy_vad_unaligned_eos_cutoff_reports_only_current_input_bytes() {
     let cfg = VadConfig {
         sample_rate_hz: 16_000,
         frame_duration_ms: 20,
+        adaptive_noise_floor: false,
         speech_rms_threshold: 0.05,
         silence_rms_threshold: 0.03,
         min_speech_frames: 1,
@@ -541,5 +549,84 @@ fn energy_vad_unaligned_eos_cutoff_reports_only_current_input_bytes() {
     assert_eq!(
         s2.processed_bytes, 440,
         "must report only current-chunk bytes up to EOS (640 - 200 prior = 440), not 640"
+    );
+}
+
+#[test]
+fn adaptive_floor_releases_over_noise_and_still_hears_speech() {
+    let mut value = serde_json::to_value(VadConfig::default()).unwrap();
+    value["adaptiveNoiseFloor"] = json!(true);
+    let mut vad = EnergyVad::new(serde_json::from_value(value).unwrap());
+    let bed = 328_i16.to_le_bytes().repeat(320);
+    let speech = 2068_i16.to_le_bytes().repeat(320);
+    assert!(!vad.push_pcm16(&bed.repeat(150)).speech_started);
+    assert!(!vad.push_pcm16(&speech).speech_started);
+    assert!(vad.push_pcm16(&speech).speech_started);
+    assert!(vad.push_pcm16(&bed.repeat(15)).end_of_speech);
+    assert!(
+        !vad.push_pcm16(&530_i16.to_le_bytes().repeat(640))
+            .speech_started
+    );
+    vad.push_pcm16(&[0; 640 * 20]);
+    assert!(
+        vad.push_pcm16(&500_i16.to_le_bytes().repeat(640))
+            .speech_started
+    );
+}
+
+#[test]
+fn changing_hangover_preserves_quiet_time_but_checks_the_next_whole_frame() {
+    let mut vad = EnergyVad::new(VadConfig::default());
+    let loud = [32; 640];
+    let quiet = [0; 640];
+    assert_eq!(vad.push_pcm16(&loud.repeat(2)).voiced_frames, 2);
+    assert_eq!(vad.push_pcm16(&quiet.repeat(10)).voiced_frames, 0);
+    vad.set_hangover_ms(60);
+    assert_eq!(vad.state(), VadState::Hangover { quiet_frames: 10 });
+    assert!(!vad.push_pcm16(&loud[..160]).end_of_speech);
+    assert_eq!(vad.push_pcm16(&loud[160..]).voiced_frames, 1);
+    assert_eq!(vad.state(), VadState::Speech);
+    vad.push_pcm16(&quiet.repeat(2));
+    vad.set_hangover_ms(81);
+    assert!(!vad.push_pcm16(&quiet.repeat(2)).end_of_speech);
+    assert!(vad.push_pcm16(&quiet).end_of_speech);
+    vad.push_pcm16(&loud.repeat(2));
+    vad.push_pcm16(&quiet.repeat(3));
+    vad.set_hangover_ms(20);
+    assert!(!vad.push_pcm16(&quiet[..100]).end_of_speech);
+    assert!(vad.push_pcm16(&quiet[100..]).end_of_speech);
+}
+
+#[test]
+fn adaptive_floor_is_opt_in_bounded_and_frozen_during_speech() {
+    let legacy = serde_json::to_value(VadConfig::default()).unwrap();
+    assert!(legacy.get("adaptiveNoiseFloor").is_none());
+    let mut fixed = EnergyVad::new(serde_json::from_value(legacy).unwrap());
+    let bed = 328_i16.to_le_bytes().repeat(320);
+    fixed.push_pcm16(&bed.repeat(150));
+    assert!(
+        fixed
+            .push_pcm16(&500_i16.to_le_bytes().repeat(640))
+            .speech_started
+    );
+    assert!(!fixed.push_pcm16(&bed.repeat(15)).end_of_speech);
+
+    let mut vad = EnergyVad::new(VadConfig {
+        adaptive_noise_floor: true,
+        ..Default::default()
+    });
+    vad.push_pcm16(&bed.repeat(50));
+    assert!((rms_to_dbfs(vad.noise_floor) + 46.0).abs() < 0.1);
+    vad.push_pcm16(&bed.repeat(100));
+    let floor = vad.noise_floor;
+    vad.push_pcm16(&[32; 640 * 30]);
+    vad.push_pcm16(&[0; 640 * 14]);
+    assert_eq!(vad.noise_floor, floor);
+    vad.push_pcm16(&[0; 640]);
+    vad.push_pcm16(&700_i16.to_le_bytes().repeat(320 * 150));
+    assert_eq!(vad.noise_floor, MAX_NOISE_RMS);
+    assert!(
+        vad.push_pcm16(&2068_i16.to_le_bytes().repeat(640))
+            .speech_started
     );
 }

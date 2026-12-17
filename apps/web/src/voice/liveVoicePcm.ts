@@ -1,7 +1,8 @@
 // PCM16 playback for Live transports that send raw audio (v2 gemini_pcm and local_stt). Audio is scheduled on one
-// AudioContext through one gain node, so the playout controller cuts and restores it like any other output.
+// AudioContext through one gain node, so the playout controller cuts and restores it like any other output. An
+// analyser taps that gain node so the orb follows the reply on these routes too.
 // The capture side feeds the same 16 kHz PCM16 frames the on-device v1 route already sends.
-import { pushPcmSamplesLevel } from "./liveVoiceAudioMeter.ts";
+import { attachOutputAnalyser, pushPcmSamplesLevel } from "./liveVoiceAudioMeter.ts";
 import { StreamingPcmEncoder } from "./streamingPcmEncoder.ts";
 import { startVoiceCapture, voiceCaptureSupported, type VoiceCapture } from "./voiceCapture.ts";
 
@@ -41,6 +42,16 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
   }
   const gainNode = ctx.createGain();
   gainNode.connect(ctx.destination);
+  let stopMeter: (() => void) | null = null;
+  try {
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.5;
+    gainNode.connect(analyser);
+    stopMeter = attachOutputAnalyser(analyser);
+  } catch {
+    // A context without analysers still plays; the orb then rests while the reply plays.
+  }
   const active = new Map<AudioBufferSourceNode, string>();
   const clocks = new Map<string, GenerationClock>();
   const cutGenerations = new Set<string>();
@@ -101,6 +112,8 @@ export function createLivePcmPlayer(sampleRateHz: number): LivePcmPlayer | null 
       gainNode.gain.linearRampToValueAtTime(gain, now + Math.max(0, rampSeconds));
     },
     close() {
+      stopMeter?.();
+      stopMeter = null;
       for (const source of active.keys()) {
         try {
           source.stop();

@@ -44,9 +44,17 @@ export interface LiveVoiceOrbStateInput {
   readonly setupNeeded?: boolean | undefined;
   /** The v2 host's own view of the call, when the session runs on the v2 wire. */
   readonly phase?: { readonly input: LiveV2InputPhase; readonly output: LiveV2OutputPhase } | null | undefined;
+  /**
+   * The meter's latched view of the microphone (enter at USER_SPEAKING_RMS_THRESHOLD, leave below
+   * USER_SPEAKING_RMS_RELEASE after a short hold). When given it replaces the raw level test, so a level hovering at
+   * the threshold cannot flicker between two states.
+   */
+  readonly inputSpeaking?: boolean | undefined;
 }
 
 export const USER_SPEAKING_RMS_THRESHOLD = 0.08;
+/** Once "hearing you" shows, the level must fall below this to leave it (hysteresis against flicker). */
+export const USER_SPEAKING_RMS_RELEASE = 0.05;
 export const ASSISTANT_SPEAKING_RMS_THRESHOLD = 0.08;
 export const HELD_WORK_MIN_QUIET_MS = 400;
 export const INTERRUPTED_VISIBLE_MS = 1_200;
@@ -76,7 +84,8 @@ export function deriveLiveVoiceOrbState(
     if (input.phase.output === "thinking") return working ? "working" : "thinking";
     return working ? "working" : "listening";
   }
-  if (input.vadActive || input.inputLevel >= USER_SPEAKING_RMS_THRESHOLD) return "user_speaking";
+  const hearing = input.inputSpeaking ?? input.inputLevel >= USER_SPEAKING_RMS_THRESHOLD;
+  if (input.vadActive || hearing) return "user_speaking";
   const sinceInterrupt =
     input.interruptedAtMs === null || input.interruptedAtMs === undefined
       ? Number.POSITIVE_INFINITY

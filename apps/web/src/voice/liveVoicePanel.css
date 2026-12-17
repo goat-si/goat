@@ -191,6 +191,7 @@
   line-break: strict;
 }
 .goat2-live-utterance[data-role="user"] {
+  position: relative;
   align-self: flex-end;
   max-width: 85%;
   padding: 8px 12px;
@@ -198,8 +199,66 @@
   border-radius: 14px;
   background-color: var(--surface-user-bubble);
 }
-.goat2-live-utterance[data-state="interim"] {
+/* While the person speaks, the settled words keep full ink and the words still open to revision follow muted. */
+.goat2-live-utterance-tentative {
   color: var(--fg-muted);
+}
+.goat2-live-utterance[data-corrected] .goat2-live-utterance-paragraph {
+  color: var(--fg-muted);
+}
+.goat2-live-correct-trigger {
+  /* Beside the bubble's start edge, outside its box: the bubble keeps its size whether or not the fix is offered. */
+  position: absolute;
+  inset-inline-end: calc(100% + 2px);
+  top: 50%;
+  translate: 0 -50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 90ms ease-out;
+}
+.goat2-live-utterance:hover .goat2-live-correct-trigger,
+.goat2-live-correct-trigger:hover,
+.goat2-live-correct-trigger:focus-visible {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+.goat2-live-correct-trigger:hover {
+  color: var(--fg-primary);
+}
+@media (hover: none) {
+  .goat2-live-correct-trigger {
+    opacity: 0.7;
+  }
+}
+.goat2-live-correct {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(320px, 70cqi);
+}
+.goat2-live-correct > input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: 8px;
+  background-color: var(--surface-bevel-inner);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 14px;
+}
+.goat2-live-correct-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .goat2-live-utterance[data-state="interrupted"] {
   color: var(--fg-secondary);
@@ -237,6 +296,13 @@
   height: 4px;
   border-radius: 9999px;
   background-color: var(--fg-faint);
+  animation: goat2-live-pulse 1.2s ease-in-out infinite;
+}
+.goat2-live-utterance-waiting > i:nth-child(2) {
+  animation-delay: 160ms;
+}
+.goat2-live-utterance-waiting > i:nth-child(3) {
+  animation-delay: 320ms;
 }
 .goat2-live-cut-chip {
   display: inline-block;
@@ -855,12 +921,14 @@ button.goat2-live-card.goat2-live-act-row {
 @media (prefers-reduced-motion: reduce) {
   .goat2-live-panel,
   .goat2-live-streaming-dot,
+  .goat2-live-utterance-waiting > i,
   .goat2-live-act-state[data-spin] > svg {
     animation: none;
   }
 }
 html[data-reduced-motion="true"] .goat2-live-panel,
 html[data-reduced-motion="true"] .goat2-live-streaming-dot,
+html[data-reduced-motion="true"] .goat2-live-utterance-waiting > i,
 html[data-reduced-motion="true"] .goat2-live-act-state[data-spin] > svg {
   animation: none;
 }

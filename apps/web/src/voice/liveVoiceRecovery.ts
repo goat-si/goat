@@ -16,7 +16,8 @@ export type LiveVoiceErrorCause =
   | "host_outdated"
   | "provider_error"
   | "overloaded"
-  | "scope_changed";
+  | "scope_changed"
+  | "remote_machine";
 
 export type LiveVoiceRecoveryAction = "retry" | "reconnect" | "call_again" | "open_settings" | "close";
 
@@ -35,6 +36,7 @@ const ACTIONS: Readonly<Record<LiveVoiceErrorCause, readonly LiveVoiceRecoveryAc
   provider_error: ["retry", "close"],
   overloaded: ["retry", "close"],
   scope_changed: ["call_again", "close"],
+  remote_machine: ["open_settings", "close"],
 };
 
 /** The first action is the primary one. */

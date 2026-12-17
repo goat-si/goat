@@ -3,6 +3,7 @@
 // controls. An approval never renders here: the pill shows the signal and one click opens the panel.
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { tailForPill } from "@goat2/client/live-transcript";
+import { collapseRepeats, isSilencePhantom } from "@goat2/client/live-transcript/phantom";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { liveActivityTitle } from "./LiveActivityCard.tsx";
@@ -105,7 +106,9 @@ export function LiveVoicePill({ snap, visualState, summary }: LiveVoicePillProps
   const needsOk = summary.approvalCount > 0;
   // The newest words, cut at a word boundary to what one line holds (Hangul and CJK glyphs are about twice as wide).
   const wide = /[\u1100-\u11ff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/u.test(summary.tail);
-  const tail = summary.tail ? tailForPill(summary.tail, wide ? 16 : 30) : "";
+  // The newest words, without a speech model's loops or a silence phantom the transcript does not show either.
+  const latest = summary.tail && !isSilencePhantom(summary.tail) ? collapseRepeats(summary.tail) : "";
+  const tail = latest ? tailForPill(latest, wide ? 16 : 30) : "";
   const line = needsOk
     ? t("liveVoiceOrb.jumpNeedsOk")
     : summary.running

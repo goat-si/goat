@@ -978,3 +978,6 @@ async fn append_context_ws_frame_is_non_fatal_when_no_bridge_is_attached() {
     service.shutdown().await;
     server.abort();
 }
+
+#[path = "composable_quality_tests.rs"]
+mod composable_quality_tests;

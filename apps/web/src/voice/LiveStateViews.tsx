@@ -68,6 +68,7 @@ const ERROR_COPY: Readonly<Record<LiveVoiceErrorCause, WebTranslationKey>> = {
   provider_error: "liveVoiceOrb.errorProvider",
   overloaded: "liveVoiceOrb.errorOverloaded",
   scope_changed: "liveVoiceOrb.errorScopeChanged",
+  remote_machine: "liveVoiceOrb.errorRemoteMachine",
 };
 
 const ACTION_LABEL: Readonly<Record<LiveVoiceRecoveryAction, WebTranslationKey>> = {

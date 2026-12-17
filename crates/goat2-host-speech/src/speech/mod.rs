@@ -2,6 +2,7 @@
 
 pub mod audio_lock;
 pub mod catalog;
+mod endpoint;
 pub mod fallback;
 pub mod helper;
 pub mod live_action;
@@ -10,6 +11,7 @@ pub mod models;
 pub mod realtime;
 pub mod relay;
 pub mod settings;
+mod transcript_guard;
 pub mod vad;
 pub mod warm_pool;
 pub mod worker;

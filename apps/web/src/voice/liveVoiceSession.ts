@@ -18,7 +18,7 @@ import { adaptLegacyLiveEvent } from "@goat2/client/live-transcript";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { consumeEscape, escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import type { VoiceCapture } from "./voiceCapture.ts";
+import { openLiveMicrophone, type VoiceCapture } from "./voiceCapture.ts";
 import { readVoicePreferences, voiceLocale } from "./voicePreferences.ts";
 import { readLiveVoicePreferences } from "./liveVoicePreferences.ts";
 import {
@@ -100,7 +100,7 @@ import {
   type LiveV2Effect,
 } from "./liveVoiceV2.ts";
 import { LiveV2ProviderQueue } from "./liveVoiceV2ProviderQueue.ts";
-import { createLiveV2ScopeSwitchWatch, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
+import { createLiveV2ScopeSwitchWatch, liveTargetIsRemote, liveV2MoveTarget, liveV2ProposalTarget, liveV2TargetOf } from "./liveVoiceV2Binding.ts";
 
 registerLiveVoiceEndpointResetHook(() => {
   // Endpoint changed: tear down any active/connecting Live Voice call immediately.
@@ -422,7 +422,7 @@ export function pushLiveVoiceContextUpdate(text: string): boolean {
  * Typed text into the live conversation. It is the person's own message (never wrapped as workspace context)
  * and is possible only where the session can take it: a v2 session that accepted canType, or the OpenAI key route.
  */
-export function sendLiveVoiceTypedInput(raw: string): boolean {
+export function sendLiveVoiceTypedInput(raw: string, shown?: string): boolean {
   const text = raw.trim().slice(0, 4_000);
   const snap = getLiveVoiceSnapshot();
   if (!text || !isLiveVoiceSessionActive(snap) || !snap.canType) return false;
@@ -430,7 +430,7 @@ export function sendLiveVoiceTypedInput(raw: string): boolean {
   if (snap.protocol === 2) return activeV2 !== null && activeV2.control("typed_input", { text });
   if (!activeByok?.sendTypedInput(text)) return false;
   typedSerial += 1;
-  dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "typed-" + typedSerial, mode: "final", sourceKind: "text", text, atMs: liveTimelineNow() });
+  dispatchLiveTimeline({ kind: "transcript", role: "user", itemId: "typed-" + typedSerial, mode: "final", sourceKind: "text", text: shown ?? text, atMs: liveTimelineNow() });
   return true;
 }
 
@@ -623,7 +623,7 @@ async function openWebRtc(gen: number): Promise<string | undefined> {
   const devices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
   const created = await createLiveWebRtcOffer({
     isMuted: () => micMuted,
-    openMicrophone: async () => (devices?.getUserMedia ? devices.getUserMedia({ audio: true }) : null),
+    openMicrophone: async () => (devices?.getUserMedia ? openLiveMicrophone(devices) : null),
     // The new output starts at the gain the call asks for: a muted speaker stays muted across a reconnect.
     onRemoteStream: (stream) => {
       if (typeof Audio !== "undefined") activeAudioElement = adoptAssistantAudioElement(new Audio(), stream);
@@ -780,7 +780,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
     const latest = await awaitLiveVoiceCapabilities();
     if (gen !== activeGeneration) return;
     const caps = latest.phase === "loaded" ? latest.capabilities : null;
-    // A target the v2 wire cannot name stays on v1.
+    // A target the v2 wire cannot name stays on v1; one on another machine only on the key route (liveTargetIsRemote).
     const v2Transport = liveV2TargetOf(input) === null ? null : pickLiveV2Transport(prefs.liveTransport, latest.phase === "loaded" ? liveV2DescriptorOf(latest) : null);
     // Gemini exists only on the v2 wire: a host that does not offer it gets no silent substitute.
     if (prefs.liveTransport === "gemini_live" && v2Transport !== "gemini_pcm") return failLiveVoiceCall("transport_unavailable", null);
@@ -788,6 +788,7 @@ async function connect(input: StartLiveVoiceInput, reason: "start" | "reconnect"
       return failLiveVoiceCall("setup_needed", null);
     }
     transport = v2Transport ? liveV1KindForV2(v2Transport) : resolvePreferredLiveTransport(prefs.liveTransport, caps);
+    if (!v2Transport && transport !== "byok_realtime" && liveTargetIsRemote(input)) return failLiveVoiceCall("remote_machine", null);
     turnGuard.reset(1);
     patchLiveVoiceSnapshot({ transport, protocol: v2Transport ? 2 : 1, v2Transport });
     if (v2Transport) await connectV2(gen, base, input, v2Transport, prefs.liveVoice);

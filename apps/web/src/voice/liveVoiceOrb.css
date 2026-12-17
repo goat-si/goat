@@ -1,5 +1,7 @@
-/* Presence orb of a Live call: a monochrome ink disc drawn on a canvas, a thin ring for the transient states and
-   a glyph for muted and error. Tokens only; the one animation is a compositor-only rotation. */
+/* Presence orb of a Live call: a monochrome ink disc drawn on a canvas, a ring for each transient state and a glyph
+   for muted and error. Tokens only; the animations are compositor-only rotations and opacity. Each waiting state has
+   its own ring so they read apart without color: connecting and switching turn one arc, working turns two, thinking
+   turns a ring of dots, reconnecting pulses a dashed ring in place. Reduced motion shows one still dotted ring. */
 .goat2-live-orb {
   position: relative;
   display: inline-flex;
@@ -10,6 +12,7 @@
 }
 .goat2-live-orb > canvas {
   display: block;
+  transition: opacity 160ms ease-out;
 }
 .goat2-live-orb[data-orb-dim] > canvas {
   opacity: 0.5;
@@ -22,6 +25,21 @@
   color: var(--fg-muted);
   animation: goat2-live-orb-turn 1.2s linear infinite;
   pointer-events: none;
+}
+.goat2-live-orb[data-orb-ring="working"] .goat2-live-orb-ring {
+  animation: goat2-live-orb-turn 1.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+.goat2-live-orb[data-orb-ring="thinking"] .goat2-live-orb-ring {
+  stroke-dasharray: 0.01 2;
+  animation: goat2-live-orb-turn 3.2s linear infinite;
+}
+.goat2-live-orb[data-orb-ring="reconnecting"] .goat2-live-orb-ring {
+  stroke-dasharray: 1.4 1;
+  animation: goat2-live-orb-pulse 1.6s ease-in-out infinite;
+}
+.goat2-live-orb-ring-still {
+  display: none;
+  stroke-dasharray: 0.01 2;
 }
 .goat2-live-orb-glyph {
   position: absolute;
@@ -37,11 +55,38 @@
     transform: rotate(360deg);
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  .goat2-live-orb-ring {
-    animation: none;
+@keyframes goat2-live-orb-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.85;
   }
 }
-html[data-reduced-motion="true"] .goat2-live-orb-ring {
+@media (prefers-reduced-motion: reduce) {
+  .goat2-live-orb .goat2-live-orb-ring {
+    animation: none;
+  }
+  .goat2-live-orb .goat2-live-orb-ring > :not(.goat2-live-orb-ring-still) {
+    display: none;
+  }
+  .goat2-live-orb .goat2-live-orb-ring > .goat2-live-orb-ring-still {
+    display: inline;
+  }
+  .goat2-live-orb > canvas {
+    transition: none;
+  }
+}
+html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring {
   animation: none;
+}
+html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring > :not(.goat2-live-orb-ring-still) {
+  display: none;
+}
+html[data-reduced-motion="true"] .goat2-live-orb .goat2-live-orb-ring > .goat2-live-orb-ring-still {
+  display: inline;
+}
+html[data-reduced-motion="true"] .goat2-live-orb > canvas {
+  transition: none;
 }

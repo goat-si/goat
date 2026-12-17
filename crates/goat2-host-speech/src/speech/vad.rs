@@ -38,6 +38,9 @@ pub struct VadConfig {
     pub min_speech_frames: usize,
     pub hangover_frames: usize,
     pub pre_roll_frames: usize,
+    /// Learn the background level from idle frames in streaming mode only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive_noise_floor: bool,
 }
 
 impl Default for VadConfig {
@@ -50,6 +53,7 @@ impl Default for VadConfig {
             min_speech_frames: DEFAULT_MIN_SPEECH_FRAMES,
             hangover_frames: DEFAULT_HANGOVER_FRAMES,
             pre_roll_frames: DEFAULT_PRE_ROLL_FRAMES,
+            adaptive_noise_floor: false,
         }
     }
 }
@@ -90,6 +94,7 @@ impl VadConfig {
             min_speech_frames,
             hangover_frames: self.hangover_frames,
             pre_roll_frames,
+            adaptive_noise_floor: self.adaptive_noise_floor,
         }
     }
 
@@ -178,6 +183,8 @@ pub enum VadEventKind {
 pub struct VadChunkSummary {
     pub frames_processed: usize,
     pub speech_frames: usize,
+    /// Debounced speech, excluding pre-roll and the entire quiet tail.
+    pub voiced_frames: u32,
     pub peak_rms: f32,
     pub mean_rms: f32,
     pub speech_started: bool,
@@ -272,6 +279,10 @@ pub fn rms_to_dbfs(rms: f32) -> f32 {
     20.0 * clamped.log10()
 }
 
+// -50 to -34 dBFS. Even at the ceiling a -24 dBFS voice clears onset.
+const MIN_NOISE_RMS: f32 = 0.003162;
+const MAX_NOISE_RMS: f32 = 0.019953;
+
 /// Streaming pure-Rust energy/RMS voice activity detector with onset debounce, hangover
 /// hysteresis, pre-roll ring buffer, and end-of-speech detection.
 #[derive(Debug, Clone)]
@@ -279,6 +290,7 @@ pub struct EnergyVad {
     config: VadConfig,
     frame_bytes: usize,
     state: VadState,
+    noise_floor: f32,
     onset_frames: usize,
     detected_any_speech: bool,
     pending_bytes: Vec<u8>,
@@ -296,6 +308,7 @@ impl EnergyVad {
             config,
             frame_bytes,
             state: VadState::Silence,
+            noise_floor: MIN_NOISE_RMS,
             onset_frames: 0,
             detected_any_speech: false,
             pending_bytes: Vec::with_capacity(frame_bytes),
@@ -319,9 +332,41 @@ impl EnergyVad {
         self.detected_any_speech
     }
 
+    /// Round up to complete frames. Preserve elapsed quiet time but never fire here.
+    /// Even if the new limit has passed, a voiced next frame still cancels the end.
+    pub fn set_hangover_ms(&mut self, ms: u32) {
+        self.config.hangover_frames = ms.div_ceil(self.config.frame_duration_ms) as usize;
+    }
+
+    fn thresholds(&self) -> (f32, f32) {
+        let onset = self.config.speech_rms_threshold;
+        let release = self.config.silence_rms_threshold;
+        if self.config.adaptive_noise_floor {
+            // Linear RMS ratios for +9 dB and +5 dB respectively.
+            (
+                onset.max(self.noise_floor * 2.81838),
+                release.max(self.noise_floor * 1.77828),
+            )
+        } else {
+            (onset, release)
+        }
+    }
+
+    fn learn_noise(&mut self, rms: f32) {
+        // Slew in dB per second so frame geometry does not change the time constant.
+        let seconds = self.config.frame_duration_ms as f32 / 1000.0;
+        let target = rms.clamp(MIN_NOISE_RMS, MAX_NOISE_RMS);
+        self.noise_floor = if target > self.noise_floor {
+            target.min(self.noise_floor * 10_f32.powf(4.0 * seconds / 20.0))
+        } else {
+            target.max(self.noise_floor * 10_f32.powf(-32.0 * seconds / 20.0))
+        };
+    }
+
     /// Resets detector state and internal buffers for a new utterance.
     pub fn reset(&mut self) {
         self.state = VadState::Silence;
+        self.noise_floor = MIN_NOISE_RMS;
         self.onset_frames = 0;
         self.detected_any_speech = false;
         self.pending_bytes.clear();
@@ -346,6 +391,7 @@ impl EnergyVad {
         let mut summary = VadChunkSummary {
             frames_processed: 0,
             speech_frames: 0,
+            voiced_frames: 0,
             peak_rms: 0.0,
             mean_rms: 0.0,
             speech_started: false,
@@ -417,9 +463,10 @@ impl EnergyVad {
     }
 
     fn process_frame(&mut self, frame: &[u8], rms: f32, summary: &mut VadChunkSummary) -> bool {
+        let (onset, release) = self.thresholds();
         match self.state {
             VadState::Silence => {
-                if rms >= self.config.speech_rms_threshold {
+                if rms >= onset {
                     self.onset_frames = self.onset_frames.saturating_add(1);
                     self.onset_buffer.push(frame.to_vec());
                     if self.onset_frames >= self.config.min_speech_frames {
@@ -432,12 +479,17 @@ impl EnergyVad {
                             summary.voiced_pcm16.extend_from_slice(&pre);
                         }
                         let buffered = self.onset_buffer.len();
+                        summary.voiced_frames =
+                            summary.voiced_frames.saturating_add(buffered as u32);
                         for onset_frame in self.onset_buffer.drain(..) {
                             summary.voiced_pcm16.extend_from_slice(&onset_frame);
                         }
                         summary.speech_frames = summary.speech_frames.saturating_add(buffered);
                     }
                 } else {
+                    if self.config.adaptive_noise_floor {
+                        self.learn_noise(rms);
+                    }
                     self.onset_frames = 0;
                     let cap = self.config.pre_roll_frames;
                     for cancelled in self.onset_buffer.drain(..) {
@@ -448,7 +500,7 @@ impl EnergyVad {
                 false
             }
             VadState::Speech => {
-                if rms < self.config.silence_rms_threshold {
+                if rms < release {
                     if self.config.hangover_frames == 0 {
                         self.state = VadState::Silence;
                         summary.end_of_speech = true;
@@ -466,6 +518,7 @@ impl EnergyVad {
                     self.state = VadState::Hangover { quiet_frames: 1 };
                     return false;
                 }
+                summary.voiced_frames = summary.voiced_frames.saturating_add(1);
                 summary.speech_frames = summary.speech_frames.saturating_add(1);
                 summary.voiced_pcm16.extend_from_slice(frame);
                 false
@@ -474,7 +527,8 @@ impl EnergyVad {
                 // Schmitt-trigger release hysteresis: while active/in hangover, any frame at or
                 // above the lower release threshold keeps speech active rather than counting as
                 // quiet.
-                if rms >= self.config.silence_rms_threshold {
+                if rms >= release {
+                    summary.voiced_frames = summary.voiced_frames.saturating_add(1);
                     self.state = VadState::Speech;
                     summary.speech_frames = summary.speech_frames.saturating_add(1);
                     summary.voiced_pcm16.extend_from_slice(frame);

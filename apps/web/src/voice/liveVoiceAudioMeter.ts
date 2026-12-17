@@ -1,33 +1,87 @@
-// Imperative audio RMS meter for Live Voice plus the entry points of the playout controller (liveVoicePlayback.ts).
-// Kept outside React state so the orb reads levels with zero React re-renders. The analyser only measures: the
+// Imperative audio meter for Live Voice plus the entry points of the playout controller (liveVoicePlayback.ts).
+// Kept outside React state so the orb reads levels with zero React re-renders. The analysers only measure: the
 // real output is the WebRTC audio element (or the PCM player), and the playout controller is the one place that
-// sets its volume.
+// sets its volume. Levels follow the audio with time constants, not per call, so two orbs on screen, a render
+// that reads the meter or a 144 Hz display never speed up or slow down the motion. The microphone level is gated by
+// the room's tracked noise floor, so a fan or a cafe does not read as speech.
 import { livePlayout } from "./liveVoicePlayback.ts";
+import {
+  bandEnergy,
+  followLevel,
+  gateAboveFloor,
+  NO_BANDS,
+  NO_FLOOR,
+  rmsToVisualLevel,
+  trackNoiseFloor,
+  type BandEnergy,
+  type NoiseFloor,
+} from "./orbLevels.ts";
 
 export interface LiveVoiceAudioLevels {
   readonly inputLevel: number;
   readonly outputLevel: number;
+  readonly inputBands: BandEnergy;
+  readonly outputBands: BandEnergy;
   readonly localMicQuietMs: number;
+  /** Latched microphone speech: on at 0.08, off only after 250 ms below 0.05, so the state never flickers. */
+  readonly inputSpeaking: boolean;
 }
 
-const SMOOTH_ATTACK = 0.35;
-const SMOOTH_RELEASE = 0.14;
+/** Microphone: opens on a syllable (28 ms) and holds through the dips between them (160 ms). */
+const INPUT_ATTACK_MS = 28;
+const INPUT_RELEASE_MS = 160;
+/** Reply: a little softer, so synthetic speech reads as calm rather than twitchy. */
+const OUTPUT_ATTACK_MS = 45;
+const OUTPUT_RELEASE_MS = 200;
 const SPEECH_ACTIVE_THRESHOLD = 0.08;
+const SPEECH_RELEASE_THRESHOLD = 0.05;
+const SPEECH_RELEASE_HOLD_MS = 250;
+/** Readings closer together than this belong to the same frame: the second reader gets the first reading. */
+const SAME_FRAME_MS = 4;
+
+interface MeterChannel {
+  analyser: AnalyserNode | null;
+  source: MediaStreamAudioSourceNode | null;
+  wave: Float32Array<ArrayBuffer> | null;
+  spectrum: Float32Array<ArrayBuffer> | null;
+  level: number;
+  bands: BandEnergy;
+  floor: NoiseFloor;
+}
+
+const blankChannel = (): MeterChannel => ({ analyser: null, source: null, wave: null, spectrum: null, level: 0, bands: NO_BANDS, floor: NO_FLOOR });
 
 let meterContext: AudioContext | null = null;
-let inputAnalyser: AnalyserNode | null = null;
-let inputSource: MediaStreamAudioSourceNode | null = null;
-let inputBuf: Float32Array<ArrayBuffer> | null = null;
-
-let outputAnalyser: AnalyserNode | null = null;
-let outputSource: MediaStreamAudioSourceNode | null = null;
-let outputBuf: Float32Array<ArrayBuffer> | null = null;
-
-let smoothedInput = 0;
-let smoothedOutput = 0;
+const input: MeterChannel = blankChannel();
+const output: MeterChannel = blankChannel();
 let lastLocalSpeechMs = 0;
+let inputSpeaking = false;
+let belowReleaseSinceMs: number | null = null;
+let lastSampleMs: number | null = null;
+let lastPcmMs: number | null = null;
 let boundAudio: HTMLAudioElement | null = null;
 let unbindAudio: (() => void) | null = null;
+
+const clockMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+
+/** Updates the latched speech flag from the current microphone level. */
+function latchSpeech(nowMs: number): void {
+  if (input.level >= SPEECH_ACTIVE_THRESHOLD) {
+    inputSpeaking = true;
+    belowReleaseSinceMs = null;
+    lastLocalSpeechMs = Date.now();
+    return;
+  }
+  if (!inputSpeaking || input.level >= SPEECH_RELEASE_THRESHOLD) {
+    belowReleaseSinceMs = null;
+    return;
+  }
+  belowReleaseSinceMs ??= nowMs;
+  if (nowMs - belowReleaseSinceMs >= SPEECH_RELEASE_HOLD_MS) {
+    inputSpeaking = false;
+    belowReleaseSinceMs = null;
+  }
+}
 
 function computeRms(samples: Float32Array): number {
   if (samples.length === 0) return 0;
@@ -36,15 +90,17 @@ function computeRms(samples: Float32Array): number {
     const v = samples[i] ?? 0;
     sum += v * v;
   }
-  const rms = Math.sqrt(sum / samples.length);
-  // Boost speech-range RMS (~0.01..0.28) into a responsive 0..1 curve.
-  return Math.min(1, Math.pow(rms * 3.4, 0.85));
+  return Math.sqrt(sum / samples.length);
 }
 
-function smooth(current: number, target: number): number {
-  const factor = target > current ? SMOOTH_ATTACK : SMOOTH_RELEASE;
-  const next = current + (target - current) * factor;
-  return next < 0.002 ? 0 : Math.min(1, next);
+/**
+ * One microphone reading: the floor learns the room only while the reading sits near it, so a long sentence never
+ * becomes the new background; the level is what stands above the floor's gate.
+ */
+function readInput(rms: number, dtMs: number): number {
+  const gated = gateAboveFloor(rms, input.floor);
+  if (input.floor.rms === null || rms < (input.floor.rms ?? 0) * 2.5 || gated === 0) input.floor = trackNoiseFloor(input.floor, rms, dtMs);
+  return rmsToVisualLevel(gated);
 }
 
 function ensureAudioContext(): AudioContext | null {
@@ -62,64 +118,72 @@ function ensureAudioContext(): AudioContext | null {
   return meterContext;
 }
 
-export function attachLocalStreamMeter(stream: MediaStream | null): void {
-  detachLocalStreamMeter();
+function detach(channel: MeterChannel, keepFloor: boolean): void {
+  try {
+    channel.source?.disconnect();
+    if (channel.source) channel.analyser?.disconnect();
+  } catch {
+    // Ignore teardown errors.
+  }
+  channel.source = null;
+  channel.analyser = null;
+  channel.wave = null;
+  channel.spectrum = null;
+  channel.level = 0;
+  channel.bands = NO_BANDS;
+  if (!keepFloor) channel.floor = NO_FLOOR;
+}
+
+function adopt(channel: MeterChannel, analyser: AnalyserNode, source: MediaStreamAudioSourceNode | null): void {
+  channel.analyser = analyser;
+  channel.source = source;
+  channel.wave = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+  channel.spectrum = new Float32Array(new ArrayBuffer(analyser.frequencyBinCount * 4));
+}
+
+function attachStream(channel: MeterChannel, stream: MediaStream | null): void {
+  detach(channel, false);
   if (!stream) return;
   const ctx = ensureAudioContext();
   if (!ctx) return;
   try {
-    inputSource = ctx.createMediaStreamSource(stream);
-    inputAnalyser = ctx.createAnalyser();
-    inputAnalyser.fftSize = 256;
-    inputAnalyser.smoothingTimeConstant = 0.65;
-    inputSource.connect(inputAnalyser);
-    inputBuf = new Float32Array(new ArrayBuffer(inputAnalyser.fftSize * 4));
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    analyser.smoothingTimeConstant = 0.5;
+    source.connect(analyser);
+    adopt(channel, analyser, source);
   } catch {
-    detachLocalStreamMeter();
+    detach(channel, false);
   }
+}
+
+export function attachLocalStreamMeter(stream: MediaStream | null): void {
+  attachStream(input, stream);
 }
 
 export function attachRemoteStreamMeter(stream: MediaStream | null): void {
-  detachRemoteStreamMeter();
-  if (!stream) return;
-  const ctx = ensureAudioContext();
-  if (!ctx) return;
-  try {
-    outputSource = ctx.createMediaStreamSource(stream);
-    outputAnalyser = ctx.createAnalyser();
-    outputAnalyser.fftSize = 256;
-    outputAnalyser.smoothingTimeConstant = 0.65;
-    outputSource.connect(outputAnalyser);
-    outputBuf = new Float32Array(new ArrayBuffer(outputAnalyser.fftSize * 4));
-  } catch {
-    detachRemoteStreamMeter();
-  }
+  attachStream(output, stream);
+}
+
+/**
+ * Meters a reply that plays through its own audio graph (the PCM player of the gemini_pcm and local_stt routes).
+ * The analyser stays owned by that graph; the returned function stops metering it.
+ */
+export function attachOutputAnalyser(analyser: AnalyserNode): () => void {
+  detach(output, false);
+  adopt(output, analyser, null);
+  return () => {
+    if (output.analyser === analyser) detach(output, false);
+  };
 }
 
 export function detachLocalStreamMeter(): void {
-  try {
-    inputSource?.disconnect();
-    inputAnalyser?.disconnect();
-  } catch {
-    // Ignore teardown errors.
-  }
-  inputSource = null;
-  inputAnalyser = null;
-  inputBuf = null;
-  smoothedInput = 0;
+  detach(input, false);
 }
 
 export function detachRemoteStreamMeter(): void {
-  try {
-    outputSource?.disconnect();
-    outputAnalyser?.disconnect();
-  } catch {
-    // Ignore teardown errors.
-  }
-  outputSource = null;
-  outputAnalyser = null;
-  outputBuf = null;
-  smoothedOutput = 0;
+  detach(output, false);
 }
 
 export function resetAllLiveVoiceMeters(): void {
@@ -129,6 +193,10 @@ export function resetAllLiveVoiceMeters(): void {
   unbindAudio = null;
   boundAudio = null;
   lastLocalSpeechMs = 0;
+  inputSpeaking = false;
+  belowReleaseSinceMs = null;
+  lastSampleMs = null;
+  lastPcmMs = null;
   if (meterContext && meterContext.state !== "closed") {
     const ctx = meterContext;
     meterContext = null;
@@ -136,18 +204,20 @@ export function resetAllLiveVoiceMeters(): void {
   }
 }
 
-/** Feeds worklet PCM samples (ComposablePipeline) into the shared imperative mic level meter. */
-export function pushPcmSamplesLevel(samples: Float32Array, muted: boolean): number {
+/** Feeds worklet PCM samples (the PCM routes' capture) into the shared microphone level. */
+export function pushPcmSamplesLevel(samples: Float32Array, muted: boolean, now = clockMs()): number {
+  const dt = lastPcmMs === null ? 0 : now - lastPcmMs;
+  lastPcmMs = now;
+  // A chunk covers its own duration; the follower needs at least that much time to move.
+  const span = Math.max(dt, (samples.length / 48_000) * 1_000);
   if (muted) {
-    smoothedInput = smooth(smoothedInput, 0);
-    return smoothedInput;
+    input.level = followLevel(input.level, 0, span, INPUT_ATTACK_MS, INPUT_RELEASE_MS);
+    latchSpeech(now);
+    return input.level;
   }
-  const level = computeRms(samples);
-  smoothedInput = smooth(smoothedInput, level);
-  if (smoothedInput >= SPEECH_ACTIVE_THRESHOLD) {
-    lastLocalSpeechMs = Date.now();
-  }
-  return smoothedInput;
+  input.level = followLevel(input.level, readInput(computeRms(samples), span), span, INPUT_ATTACK_MS, INPUT_RELEASE_MS);
+  latchSpeech(now);
+  return input.level;
 }
 
 /** Makes the playout controller drive this audio element. The current gain (cut, speaker mute) applies at once. */
@@ -203,34 +273,59 @@ export function setAssistantSpeakerMuted(audioEl: HTMLAudioElement | null, muted
   livePlayout.setSpeakerMuted(muted);
 }
 
-/** Samples active AnalyserNodes imperatively (called inside Orb rAF loop; zero React renders). */
-export function sampleLiveVoiceAudioLevels(muted: boolean): LiveVoiceAudioLevels {
-  const now = Date.now();
-  if (muted) {
-    smoothedInput = smooth(smoothedInput, 0);
-  } else if (inputAnalyser && inputBuf) {
-    inputAnalyser.getFloatTimeDomainData(inputBuf);
-    smoothedInput = smooth(smoothedInput, computeRms(inputBuf));
-    if (smoothedInput >= SPEECH_ACTIVE_THRESHOLD) {
-      lastLocalSpeechMs = now;
-    }
-  }
-  if (outputAnalyser && outputBuf) {
-    outputAnalyser.getFloatTimeDomainData(outputBuf);
-    smoothedOutput = smooth(smoothedOutput, computeRms(outputBuf));
-  }
-  return {
-    inputLevel: smoothedInput,
-    outputLevel: smoothedOutput,
-    localMicQuietMs: lastLocalSpeechMs === 0 ? Number.POSITIVE_INFINITY : Math.max(0, now - lastLocalSpeechMs),
+function readChannel(channel: MeterChannel, sampleRateHz: number, dtMs: number, attackMs: number, releaseMs: number, gate: (rms: number) => number): void {
+  if (!channel.analyser || !channel.wave || !channel.spectrum) return;
+  channel.analyser.getFloatTimeDomainData(channel.wave);
+  channel.level = followLevel(channel.level, gate(computeRms(channel.wave)), dtMs, attackMs, releaseMs);
+  channel.analyser.getFloatFrequencyData(channel.spectrum);
+  const bands = channel.level > 0 ? bandEnergy(channel.spectrum, sampleRateHz) : NO_BANDS;
+  channel.bands = {
+    low: followLevel(channel.bands.low, bands.low, dtMs, attackMs, releaseMs),
+    high: followLevel(channel.bands.high, bands.high, dtMs, attackMs, releaseMs),
   };
 }
 
-/** Updates imperative audio levels directly (used for Composable/VAD reactivity when no WebAudio AnalyserNode is attached, and in deterministic tests). */
-export function updateLiveVoiceAudioLevels(input: number, output: number): void {
-  smoothedInput = Math.max(0, Math.min(1, input));
-  smoothedOutput = Math.max(0, Math.min(1, output));
-  if (smoothedInput >= SPEECH_ACTIVE_THRESHOLD) {
-    lastLocalSpeechMs = Date.now();
+function snapshot(): LiveVoiceAudioLevels {
+  return {
+    inputLevel: input.level,
+    outputLevel: output.level,
+    inputBands: input.bands,
+    outputBands: output.bands,
+    localMicQuietMs: lastLocalSpeechMs === 0 ? Number.POSITIVE_INFINITY : Math.max(0, Date.now() - lastLocalSpeechMs),
+    inputSpeaking,
+  };
+}
+
+/**
+ * Advances the meter to now and returns the levels (called from the orb's frame loop). A second call in the same
+ * frame reads nothing new, so any number of orbs move exactly like one.
+ */
+export function sampleLiveVoiceAudioLevels(muted: boolean, nowMs = clockMs()): LiveVoiceAudioLevels {
+  const dt = lastSampleMs === null ? 16 : nowMs - lastSampleMs;
+  if (lastSampleMs !== null && dt >= 0 && dt < SAME_FRAME_MS) return snapshot();
+  lastSampleMs = nowMs;
+  if (muted) {
+    input.level = followLevel(input.level, 0, dt, INPUT_ATTACK_MS, INPUT_RELEASE_MS);
+    input.bands = NO_BANDS;
+  } else {
+    const rate = input.analyser?.context.sampleRate ?? 48_000;
+    readChannel(input, rate, dt, INPUT_ATTACK_MS, INPUT_RELEASE_MS, (rms) => readInput(rms, dt));
   }
+  latchSpeech(nowMs);
+  readChannel(output, output.analyser?.context.sampleRate ?? 48_000, dt, OUTPUT_ATTACK_MS, OUTPUT_RELEASE_MS, (rms) => rmsToVisualLevel(gateAboveFloor(rms, NO_FLOOR)));
+  return snapshot();
+}
+
+/** The current levels without advancing the meter: for renders, which must never move the motion. */
+export function peekLiveVoiceAudioLevels(): LiveVoiceAudioLevels {
+  return snapshot();
+}
+
+/** Sets the levels directly (routes that report speech without audio to measure, and deterministic tests). */
+export function updateLiveVoiceAudioLevels(inputLevel: number, outputLevel: number): void {
+  input.level = Math.max(0, Math.min(1, inputLevel));
+  output.level = Math.max(0, Math.min(1, outputLevel));
+  inputSpeaking = input.level >= SPEECH_ACTIVE_THRESHOLD;
+  belowReleaseSinceMs = null;
+  if (inputSpeaking) lastLocalSpeechMs = Date.now();
 }
