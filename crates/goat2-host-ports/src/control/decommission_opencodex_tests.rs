@@ -48,8 +48,8 @@ struct Fake {
     home: Mutex<Option<HomeLinksRead>>,
     home_hangs: bool,
     revoke_ok: bool,
-    /// How long each revoke takes.
-    revoke_takes: Duration,
+    /// Each revoke never ends.
+    revoke_hangs: bool,
     freeze_ok: bool,
     frozen: Mutex<Vec<Frozen>>,
     calls: Mutex<Vec<String>>,
@@ -119,7 +119,9 @@ impl CleanupEffects for Fake {
     }
     async fn home_revoke(&self, link_id: &str) -> bool {
         self.log(format!("revoke {link_id}"));
-        tokio::time::sleep(self.revoke_takes).await;
+        if self.revoke_hangs {
+            std::future::pending::<()>().await;
+        }
         self.revoke_ok
     }
 }
@@ -348,7 +350,7 @@ async fn unreadable_earlier_targets_change_nothing_and_are_never_echoed() {
 #[tokio::test(start_paused = true)]
 async fn past_the_home_budget_no_revoke_starts() {
     let fake = Fake {
-        revoke_takes: HOME_BUDGET + Duration::from_secs(10),
+        revoke_hangs: true,
         ..Fake::new()
     };
     *fake.ledger.lock().unwrap() = Some(Ok(vec![issued(LINK, 1), issued(OTHER, 1)]));
