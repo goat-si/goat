@@ -18,6 +18,9 @@ Shipped in this lane: the crash screen's Technical details now show where the er
 - `apps/mobile/src/components/RenderErrorBoundary.logic.ts` `errorDetailsLocation`
 - `apps/mobile/src/components/RenderErrorBoundary.tsx` `RenderFailureView`
 - Red first: `524c7cefa7` (3 failing, 2 passing), green `391e72eb76` (5 passing).
+- Review round 1 (P2: bare paths, URLs and prose read as names; P3: `(native)` frames first): red `d80ce7f8bb`
+  (1 failing, 3 passing), green in the following commit (6 passing). Only whole indented frame lines with an
+  identifier name count, source-file names and `(native)` frames are skipped.
 
 ## What the message means on Hermes
 
