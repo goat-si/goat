@@ -149,9 +149,15 @@ pub(crate) fn diff_fleet_summary(
     }
 }
 
+struct FleetSummaryState {
+    machines: BTreeMap<String, goat2_contracts::FleetMachineSummary>,
+    alerts: u32,
+    home: Option<String>,
+    seq: u64,
+}
+
 /// Compact fleet feed (`subscribe_fleet_summary`): sends `fleet_summary` on the first snapshot,
-/// then incremental `fleet_delta` frames only when a machine's summary fields, membership, or
-/// alert count actually change.
+/// then incremental `fleet_delta` frames when machine summaries, membership, alert count or Home change.
 pub(super) async fn fleet_summary(
     host: Arc<dyn WsHost>,
     mut rx: tokio::sync::watch::Receiver<u64>,
@@ -159,16 +165,16 @@ pub(super) async fn fleet_summary(
     sub_id: String,
     policy: Arc<push::PushPolicy>,
 ) {
-    let mut state: Option<(
-        BTreeMap<String, goat2_contracts::FleetMachineSummary>,
-        u32,
-        u64,
-    )> = None;
+    let mut state: Option<FleetSummaryState> = None;
     loop {
         rx.borrow_and_update();
         match host.fleet() {
             Some(Ok(snapshot)) => {
                 let (machines, alert_count) = project_fleet_summary(&snapshot);
+                let home = snapshot
+                    .home
+                    .map(|home| home.node_id)
+                    .or_else(|| snapshot.control_plane.and_then(|plane| plane.home_node_id));
                 let next_map: BTreeMap<String, goat2_contracts::FleetMachineSummary> = machines
                     .iter()
                     .cloned()
@@ -179,31 +185,45 @@ pub(super) async fn fleet_summary(
                         send(
                             &tx,
                             HostFrame::FleetSummary {
+                                home_node_id: home.clone(),
                                 sub_id: sub_id.clone(),
                                 seq: 1,
                                 machines,
                                 alert_count,
                             },
                         );
-                        state = Some((next_map, alert_count, 1));
+                        state = Some(FleetSummaryState {
+                            machines: next_map,
+                            alerts: alert_count,
+                            home,
+                            seq: 1,
+                        });
                     }
-                    Some((prev_map, prev_alerts, seq)) => {
-                        if let Some((updated, removed, delta_alert_count)) =
-                            diff_fleet_summary(prev_map, *prev_alerts, &next_map, alert_count)
-                        {
-                            *seq = seq.saturating_add(1);
+                    Some(previous) => {
+                        let changed_home = (previous.home != home).then(|| home.clone());
+                        let delta = diff_fleet_summary(
+                            &previous.machines,
+                            previous.alerts,
+                            &next_map,
+                            alert_count,
+                        );
+                        if delta.is_some() || changed_home.is_some() {
+                            let (updated, removed, delta_alert_count) = delta.unwrap_or_default();
+                            previous.seq = previous.seq.saturating_add(1);
                             send(
                                 &tx,
                                 HostFrame::FleetDelta {
+                                    home_node_id: changed_home,
                                     sub_id: sub_id.clone(),
-                                    seq: *seq,
+                                    seq: previous.seq,
                                     updated,
                                     removed,
                                     alert_count: delta_alert_count,
                                 },
                             );
-                            *prev_map = next_map;
-                            *prev_alerts = alert_count;
+                            previous.machines = next_map;
+                            previous.alerts = alert_count;
+                            previous.home = home;
                             policy.pace().await;
                         }
                     }

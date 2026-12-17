@@ -49,6 +49,8 @@ describe("terminal locations", () => {
       y: card({ effectiveCwd: "/Users/me/web" }),
     }, machineOf);
     expect(groupLocations(locations, "").map((g) => g.machineName)).toEqual(["This machine", "Studio"]);
+    expect(groupLocations(locations, "", { machineId: "n2", machineName: "Studio" })[0]?.machineId).toBe("n2");
+    expect(groupLocations(locations, "", { machineId: "n3", machineName: "Mini" })[0]).toEqual({ machineId: "n3", machineName: "Mini", locations: [] });
     expect(groupLocations(locations, "studio api").flatMap((g) => g.locations.map((l) => l.cwd))).toEqual(["/srv/api"]);
     expect(folderName("/Users/me/web/")).toBe("web");
     expect(folderName("C:\\work\\goat")).toBe("goat");

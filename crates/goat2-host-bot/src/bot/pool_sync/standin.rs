@@ -99,6 +99,7 @@ async fn activate(host: &Host, main: &MainRef, fence: u64) -> Result<bool, Strin
             b.name = profile.name.clone();
             b.purpose = profile.purpose.clone();
             b.instructions = profile.instructions.clone();
+            b.default_work_machine_id = profile.default_work_machine_id.clone();
             b.face = registry::face_for(&BotRole::Main, face.clone());
             true
         })

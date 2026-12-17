@@ -20,6 +20,7 @@ export * from "./exports/threads.ts";
 export * from "./hostClientCore.ts";
 export * from "./hostClient/index.ts";
 export * from "./hubPolicy.ts";
+export * from "./defaultExecutionMachine.ts";
 export * from "./onboarding/index.ts";
 export * from "./videoInput.ts";
 export * from "./audioInput.ts";

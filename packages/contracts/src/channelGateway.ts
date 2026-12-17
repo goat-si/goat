@@ -7,6 +7,7 @@ import {
   AuthSessionId,
   EnvironmentId,
   IsoDateTime,
+  MachineNodeId,
   NonNegativeInt,
   PositiveInt,
   ThreadId,
@@ -448,6 +449,8 @@ export const ChannelUpdateBotInput = Schema.Struct({
   instructions: BotProfile.fields.instructions,
   tools: BotProfile.fields.tools,
   defaultModelSelection: Schema.optionalKey(BotProfile.fields.defaultModelSelection),
+  /** Omit to leave unchanged, null to clear the bot's default work machine. */
+  defaultWorkMachineId: Schema.optionalKey(Schema.NullOr(MachineNodeId)),
   runtimeMode: BotProfile.fields.runtimeMode,
   color: Schema.optionalKey(Schema.NullOr(BotColor)),
   avatarImageUrl: BotProfile.fields.avatarImageUrl,

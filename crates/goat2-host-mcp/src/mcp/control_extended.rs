@@ -157,6 +157,8 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
             None
         }
         "bot.update" => {
+            // BotUpdateArgs validates the node id before approval and preserves an explicit
+            // null as a non-empty patch that clears the work machine.
             let decoded: BotUpdateArgs = match serde_json::from_value(args.clone()) {
                 Ok(v) => v,
                 Err(err) => return Some(super::invalid(entry, err.to_string())),
@@ -494,6 +496,25 @@ pub async fn dispatch(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn work_machine_is_validated_before_bot_update_approval() {
+        for (value, valid) in [
+            (json!("desk-1"), true),
+            (Value::Null, true),
+            (json!(""), false),
+            (json!("bad id"), false),
+            (json!(1), false),
+        ] {
+            let patch =
+                json!({"botId":"helper","clientRequestId":"r","defaultWorkMachineId":value});
+            assert_eq!(
+                prevalidate("bot.update", &patch, &json!({})).is_none(),
+                valid
+            );
+            assert_eq!(write_gate_target("bot.update", &patch).is_some(), valid);
+        }
+    }
 
     #[test]
     fn write_gate_target_is_deterministic_and_scoped_per_bot_payload() {

@@ -95,6 +95,7 @@ export interface SplitGoatBotHeadArt {
   readonly right: SingleEyeArt;
   readonly sleepMark: boolean;
   readonly accent?: string | undefined;
+  readonly eyesOpacity?: number | undefined;
 }
 
 const HALF_WIDTH = 0.9;
@@ -139,6 +140,32 @@ function capsule(x: number, y: number, halfWidth: number, halfHeight: number, ti
   );
 }
 
+/** Half-lidded eye (flat upper lid, rounded lower bowl, 0.42× idle height = 1.554u) for connecting handshake. */
+function halfLid(x: number, y: number, halfWidth: number, lidHeight: number): string {
+  const top = y - lidHeight * 0.32;
+  const rx = halfWidth;
+  const ry = Math.max(0.25, lidHeight);
+  return (
+    "M" +
+    n(x - rx) +
+    " " +
+    n(top) +
+    " L" +
+    n(x + rx) +
+    " " +
+    n(top) +
+    " A" +
+    n(rx) +
+    " " +
+    n(ry) +
+    " 0 0 1 " +
+    n(x - rx) +
+    " " +
+    n(top) +
+    " Z"
+  );
+}
+
 function arc(x: number, y: number, halfSpan: number, bend: number): string {
   return (
     "M" +
@@ -173,6 +200,18 @@ const SPLIT_HEAD_ART: Record<GoatBotFaceState, SplitGoatBotHeadArt> = {
     right: { eyes: capsule(GOAT_BOT_EYE_RIGHT_X, GOAT_BOT_EYE_Y + 0.3, HALF_WIDTH, 1.02, -LEAN), strokes: "" },
     sleepMark: false,
     accent: arc(12, 16.05, 1.05, 0.55),
+  },
+  connecting: {
+    left: {
+      eyes: halfLid(GOAT_BOT_EYE_LEFT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42),
+      strokes: "",
+    },
+    right: {
+      eyes: halfLid(GOAT_BOT_EYE_RIGHT_X, GOAT_BOT_EYE_Y + 0.15, HALF_WIDTH, HALF_HEIGHT * 2 * 0.42),
+      strokes: "",
+    },
+    sleepMark: false,
+    eyesOpacity: 0.72,
   },
   waiting: {
     left: { eyes: "", strokes: arc(GOAT_BOT_EYE_LEFT_X, GOAT_BOT_EYE_Y + 0.6, 1.4, -1.8) },

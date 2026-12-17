@@ -20,7 +20,7 @@ import {
 } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/shell";
 import type { EnvironmentId } from "@goat2/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Platform, Pressable, View, type TextInputInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
@@ -40,6 +40,9 @@ import { useWorkspaceState } from "../../state/workspace";
 
 import { usePromptLinkResolver } from "../prompt-links/usePromptLinkResolver";
 import { useIncomingShare } from "../sharing/IncomingShareProvider";
+import { parseRemoteMachineKey } from "../../lib/fleetMachineKey";
+import { useExecutionMachine } from "../../state/execution-machine/useExecutionMachine";
+import { MachineNotice, machineBlockMessage } from "../../components/ui/MachinePicker";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { getProjectScopeSelectionTarget } from "./new-task-project-selection";
 import { buildProjectPickerRows, filterProjectPickerRows } from "./new-task-project-picker";
@@ -51,6 +54,7 @@ import { type SafeGTFn, useSafeGT } from "../../i18n/safeGT";
 const UNREACHABLE_PHASES: ReadonlySet<string> = new Set(["offline", "error", "reconnecting", "unsupported"]);
 
 type NewTaskRouteParams = {
+  readonly defaultMachine?: string;
   readonly incomingShareId?: string | string[];
   /** An existing draft whose project is gone; the chosen project takes it over. */
   readonly draftId?: string | string[];
@@ -219,7 +223,68 @@ function StartLocationRow(props: {
   );
 }
 
-export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRouteParams | undefined>) {
+type PickerProps = StaticScreenProps<NewTaskRouteParams | undefined>;
+
+export function NewTaskRouteScreen(props: PickerProps) {
+  return props.route.params?.defaultMachine === "1" ? (
+    <InitialProjectPicker {...props} />
+  ) : (
+    <ProjectPicker {...props} />
+  );
+}
+
+// New thread can open the project picker directly, with no draft underneath (#5610).
+function InitialProjectPicker(props: PickerProps) {
+  const host = useExecutionMachine();
+  const gt = useSafeGT();
+  const navigation = useNavigation();
+  const flow = useNewTaskFlow();
+  const [picked, setPicked] = useState<EnvironmentId | null>(null);
+  const [opened, setOpened] = useState<{ id: EnvironmentId; ok: boolean }>();
+  const target = picked ?? host.environmentId;
+  const remote = target !== null && parseRemoteMachineKey(target) !== null;
+  const open = useEffectEvent((id: EnvironmentId, current: () => boolean) =>
+    flow.openMachineProjects(id, current),
+  );
+  // oxlint-disable-next-line goat/react-effect-budget -- load projects through the selected fleet relay before showing any choices
+  useEffect(() => {
+    if (!target || !remote || opened?.id === target) return;
+    let active = true;
+    void open(target, () => active).then((projects) => {
+      if (active) setOpened({ id: target, ok: projects !== null });
+    });
+    return () => {
+      active = false;
+    };
+  }, [target, remote, opened]);
+  if (target && (!remote || (opened?.id === target && opened.ok))) {
+    return <ProjectPicker {...props} initialMachine={target} />;
+  }
+  const failed = opened?.id === target && !opened.ok;
+  const message = failed
+    ? gt("Could not open {machine}", {
+        machine: host.machines.find((m) => m.environmentId === target)?.name ?? target,
+      })
+    : (machineBlockMessage(gt, host.resolution) ?? gt("Finding your default machine…"));
+  return (
+    <View className="flex-1 bg-sheet">
+      <AppBar title={gt("Choose project")} onBack={() => navigation.goBack()} sidebar={false} />
+      <ScrollView contentContainerClassName="px-5">
+        <MachineNotice
+          catalog={host}
+          message={message}
+          onPick={setPicked}
+          retry={failed ? () => setOpened(undefined) : host.failed ? host.retry : undefined}
+        />
+      </ScrollView>
+    </View>
+  );
+}
+
+function ProjectPicker({
+  route,
+  initialMachine,
+}: PickerProps & { initialMachine?: EnvironmentId }) {
   const gt = useSafeGT();
   const projects = useProjects();
   const threads = useQuietThreadShells();
@@ -227,12 +292,14 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const searchInputRef = useRef<TextInputInstance | null>(null);
   const {
     projectScopes,
-    selectedEnvironmentId,
-    selectedEnvironmentChosen,
+    selectedEnvironmentId: flowEnvironmentId,
+    selectedEnvironmentChosen: flowEnvironmentChosen,
     setProject,
     environments,
     fleetTarget,
   } = useNewTaskFlow();
+  const selectedEnvironmentId = initialMachine ?? flowEnvironmentId;
+  const selectedEnvironmentChosen = initialMachine !== undefined || flowEnvironmentChosen;
   const { connectedEnvironments } = useRemoteConnectionStatus();
   // A machine that cannot answer now. "available" (a saved machine the 1-hop policy dials on demand, which naming it in
   // the route does) and "connecting" can still answer.
@@ -256,9 +323,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     sendsSelectedEnvironment && selectedEnvironmentId !== null
       ? { environmentId: String(selectedEnvironmentId) }
       : undefined;
-  const routeMachineId = Array.isArray(route.params?.machine)
-    ? route.params.machine[0]
-    : route.params?.machine;
+  const routeMachineId =
+    initialMachine ??
+    (Array.isArray(route.params?.machine) ? route.params.machine[0] : route.params?.machine);
   // A fleet machine picked without its copy of the draft's project: only its projects, starting there.
   const choosingOn =
     environments.find(
@@ -410,7 +477,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       : navigation.getParent();
     const rootState = root?.getState();
     const threadRoute = rootState?.routes[rootState.index - 1];
-    if (routeDraftId === undefined && isDraftThreadRoute(threadRoute)) {
+    if (!initialMachine && routeDraftId === undefined && isDraftThreadRoute(threadRoute)) {
       setProject(project);
       root?.goBack();
       return;

@@ -90,6 +90,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "defaultExecutionMachine": "desk-b",
             "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
@@ -110,6 +111,10 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     .await;
     assert_eq!(remote_updated["machine"], remote_machine());
     assert_eq!(
+        remote_updated["settings"]["defaultExecutionMachine"],
+        "desk-b"
+    );
+    assert_eq!(
         remote_updated["settings"]["newWorktreesStartFromOrigin"],
         false
     );
@@ -119,6 +124,8 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
     let remote_settings = WsHost::watch_settings(&mesh.b.host).borrow().clone();
     assert!(local_settings.computer_use_enabled);
     assert!(local_settings.new_worktrees_start_from_origin);
+    assert_eq!(local_settings.default_execution_machine, "last");
+    assert_eq!(remote_settings.default_execution_machine, "desk-b");
     assert!(!remote_settings.computer_use_enabled);
     assert!(!remote_settings.new_worktrees_start_from_origin);
     assert_eq!(
@@ -142,6 +149,7 @@ async fn remote_settings_subscription_and_update_only_change_target_machine() {
             "clientRequestId": "upd-key-1",
             "computerUseEnabled": false,
             "newWorktreesStartFromOrigin": false,
+            "defaultExecutionMachine": "desk-b",
             "pullRequestWatchPolicy": {"checksFailed":"keep_as_context","botRemarks":"react","allowedBotLogins":["ci-bot"],"conflictMaxIdleDays":7},
             "machine": remote_machine()
         }),
@@ -1097,6 +1105,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             cua_strict_input_guards: None,
             enable_computer_screen_capture: None,
             final_confirm: None,
+            default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
             blocked_browser_hosts: None,

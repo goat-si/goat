@@ -229,6 +229,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
                         fence: 1,
                         seq: 1,
                         profile: goat2_contracts::pool_replica::PoolReplicaProfile {
+                            default_work_machine_id: None,
                             name: "GOAT".into(),
                             purpose: String::new(),
                             instructions: None,

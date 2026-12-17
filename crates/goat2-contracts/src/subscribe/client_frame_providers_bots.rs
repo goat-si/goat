@@ -394,6 +394,18 @@ macro_rules! client_frame_providers_bots {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 final_confirm: Option<bool>,
+                /// Sets `BotProfile.defaultWorkMachineId` (#6216): a machine node id sets it, null clears
+                /// it, absent leaves it. An invalid id refuses the update. A host that does not advertise
+                /// `host_status.executionMachineDefaults` ignores it, so a client checks the answer.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    serialize_with = "crate::execution_machine::work_machine::serialize_patch",
+                    deserialize_with = "crate::execution_machine::work_machine::deserialize_patch"
+                )]
+                #[ts(optional, as = "Option<Option<String>>")]
+                #[schemars(with = "Option<String>")]
+                default_work_machine_id: Option<Option<String>>,
                 /// Settings > Bots & Channels for another Pen-linked machine (only sent when
                 /// `host_status.remoteBots`): that machine's bots and channels answer.
                 #[serde(

@@ -204,8 +204,13 @@ vi.mock("../cloud/connectOnboarding", () => ({
 }));
 vi.mock("./GoatBotFace", () => ({ GoatBotFaceAvatar: () => null }));
 vi.mock("./MobileBotRosterView", () => ({ MobileHomeSegments: () => null }));
+vi.mock("./MobileBotCreationForm", () => ({ RosterNewBotSheet: () => null }));
 vi.mock("./MobileBotEditSheet", () => ({ MobileBotEditSheet: () => null }));
 vi.mock("./useMobileBotPreview", () => ({ useMobileBotPreview: () => null }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({ primary: "env", environmentId: "env" }),
+  useExecutionCatalog: () => ({ machines: [] }),
+}));
 vi.mock("./useMobileBotManage", () => ({ useMobileBotManage: () => ({}) }));
 vi.mock("../../state/query", () => ({
   useEnvironmentQuery: () => ({

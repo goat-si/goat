@@ -723,6 +723,7 @@ export function goatBotIngestInput(input: {
 
 /** A bot's editable profile fields, as a person sees them in a form. */
 export interface BotProfileValues {
+  readonly defaultWorkMachineId?: string | null;
   readonly name: string;
   readonly avatar: string | null;
   readonly purpose: string;
@@ -744,6 +745,7 @@ export function botProfileChanges(
   mode: "edit" | "create",
   initial: BotProfileValues,
   draft: {
+    readonly defaultWorkMachineId?: string | null;
     readonly name: string;
     readonly avatar: string;
     readonly purpose: string;
@@ -775,6 +777,9 @@ export function botProfileChanges(
     ...(next.name === initial.name ? {} : { name: next.name }),
     ...(next.avatar === initial.avatar ? {} : { avatar: next.avatar }),
     ...(next.purpose === initial.purpose ? {} : { purpose: next.purpose }),
+    ...(draft.defaultWorkMachineId === undefined || draft.defaultWorkMachineId === (initial.defaultWorkMachineId ?? null)
+      ? {}
+      : { defaultWorkMachineId: draft.defaultWorkMachineId }),
     ...(draft.instructions === undefined || draft.instructions === (initial.instructions ?? "")
       ? {}
       : { instructions: draft.instructions }),

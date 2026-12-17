@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
+import { DEFAULT_HOST_SETTINGS } from "@goat2/client";
+import { getMobileExecutionSettings, getMobileFleetSnapshots, subscribeMobileFleetSnapshots } from "@goat2/client/fleet-interest";
 import { Cause, Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
@@ -66,9 +68,15 @@ const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = fa
               } }] : []),
               { type: "cards_caught_up", cursor: { epoch: "ep", cardSeq: 1 } },
             ],
-            subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
+            subscribe_fleet_summary: [{
+              type: "fleet_summary", seq: 1, machines: [], alertCount: 0,
+              homeNodeId: options?.preferDirect ? "lab" : "machine",
+            }],
             subscribe_providers: [{ type: "providers", providers: [] }],
-            subscribe_settings: [{ type: "error", code: "not_available", message: "no settings" }],
+            subscribe_settings: [{
+              type: "settings",
+              settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: options?.preferDirect ? "hub" : "last" },
+            }],
             subscribe_host_status: [],
           },
           onSend(frame, { push }) {
@@ -118,6 +126,54 @@ const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = fa
     return during;
   });
   return { race, hosts, host, supervisor, session, statuses, subId, refresh, deny };
+});
+
+const routing = () => ({
+  setting: getMobileExecutionSettings(id)?.value?.defaultExecutionMachine,
+  home: getMobileFleetSnapshots().find((fleet) => fleet.environmentId === id)?.homeNodeId,
+});
+
+it("keeps the relay's settings and fleet live after discarding a second relay", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { race, host, hosts } = yield* connect("relay");
+    expect(routing()).toEqual({ setting: "last", home: "machine" });
+    const before = getMobileExecutionSettings(id);
+    const fleet = getMobileFleetSnapshots();
+    yield* race;
+    expect(hosts[1]!.socket.readyState).toBe(3);
+    expect(host.socket.readyState).toBe(1);
+    expect(getMobileExecutionSettings(id)).toBe(before);
+    expect(getMobileFleetSnapshots()).toBe(fleet);
+    host.push({
+      type: "settings", subId: host.sent.find((frame) => frame.type === "subscribe_settings")!.subId,
+      settings: { ...DEFAULT_HOST_SETTINGS, defaultExecutionMachine: "hub" },
+    });
+    host.push({
+      type: "fleet_delta", subId: host.sent.find((frame) => frame.type === "subscribe_fleet_summary")!.subId,
+      seq: 2, homeNodeId: "studio",
+    });
+    yield* TestClock.adjust(1);
+    expect(routing()).toEqual({ setting: "hub", home: "studio" });
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("publishes the direct socket's buffered settings and fleet together only on adoption", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { race, hosts, supervisor } = yield* connect("direct");
+    const seen: ReturnType<typeof routing>[] = [];
+    const stop = subscribeMobileFleetSnapshots(() => seen.push(routing()));
+    try {
+      yield* race;
+      expect(hosts[0]!.socket.readyState).toBe(3);
+      expect(seen).toEqual([{ setting: "hub", home: "lab" }]);
+      yield* supervisor.disconnect;
+      yield* TestClock.adjust(1);
+      expect(getMobileExecutionSettings(id)).toBeUndefined();
+      expect(getMobileFleetSnapshots()).toEqual([]);
+    } finally {
+      stop();
+    }
+  })).pipe(Effect.provide(TestClock.layer())));
 });
 
 it("keeps A through a losing relay upgrade and accepts its next generation", async () => {

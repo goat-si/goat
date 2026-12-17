@@ -21,6 +21,7 @@ import { Combobox, ComboboxEmpty, ComboboxItem, ComboboxList, ComboboxPopup, Com
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./components/ui/tooltip";
 import { shortcutLabelForCommand } from "./keybindings";
 import { cn } from "./lib/utils";
+import { ExecutionMachineNotice } from "./executionMachine.tsx";
 import { useFleetFeed } from "./fleet/useFleetFeed.ts";
 import { findLocalFleetMachine } from "./fleet/localMachine.ts";
 import { machineSample } from "./hostLoad.ts";
@@ -213,7 +214,7 @@ export function NewThreadMachinePicker() {
     return () => document.removeEventListener("goat2:cycle-composer-host", cycle);
   });
   // GOAT 1 shows no machine control while this is the only machine (shouldShowEnvironmentIndicator).
-  if (listed.length <= 1) return null;
+  if (listed.length <= 1 && !draft.blocked) return null;
   const activeProject = newThreadProject(draft);
   const activeRealProject = activeProject.id === GOAT2_SCRATCH_PROJECT_ID ? null : activeProject;
   const entryOf = (row: NewThreadMachineRow): MachineProjectsEntry | null => (row.machine ? (projectsByMachine.get(row.machine.nodeId) ?? null) : null);
@@ -273,6 +274,8 @@ export function NewThreadMachinePicker() {
     : null;
   const tooltip = shortcut ? chosen.name + " · " + shortcut : chosen.name;
   return <div ref={pickerRef} className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground" data-new-thread-machine-picker="">
+    {draft.blocked && <ExecutionMachineNotice resolved={draft.blocked} onLocal={() => pick(rows[0])}
+      onChoose={() => { openRef.current = true; setOpen(true); loadProjects(); }} />}
     <Combobox
       items={allItems}
       filteredItems={groups}

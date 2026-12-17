@@ -1,6 +1,7 @@
 import { withoutPersistence } from "@goat2/client/persistence";
 import type { MachineRef, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { defaultSelection, startableSelection, type Selection } from "../providers/ModelChip.tsx";
+import { readNewThreadDraft } from "../newThreadDraft.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 export function selectionForMachine(
@@ -34,9 +35,16 @@ export async function waitForRemoteThread(
   threadId: string,
   machine: MachineRef,
   isMounted: () => boolean,
+  onReady?: (key: string) => void,
 ): Promise<string | null> {
-  for (let attempt = 0; attempt <= 32 && isMounted(); attempt++) {
-    if (knownRemoteThread(cards(), threadId, machine)) return remoteThreadKey(threadId, machine);
+  // Both Send and Cmd+J reset the accepted draft before waiting for its remote card.
+  const generation = readNewThreadDraft().generation;
+  for (let attempt = 0; attempt <= 32 && isMounted() && readNewThreadDraft().generation === generation; attempt++) {
+    if (knownRemoteThread(cards(), threadId, machine)) {
+      const key = remoteThreadKey(threadId, machine);
+      onReady?.(key);
+      return key;
+    }
     if (attempt < 32) await new Promise<void>((resolve) => setTimeout(resolve, 250));
   }
   return null;

@@ -76,6 +76,7 @@ const defaults = {
   cuaStrictInputGuards: true,
   finalConfirm: false,
   promptSuggestions: true,
+  defaultExecutionMachine: "last",
   enableAgentBrowserAccess: true,
   blockedBrowserHosts: [],
   showAgentCursor: true,

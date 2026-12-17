@@ -49,6 +49,7 @@ fn row(id: &str, role: &str) -> Value {
         "face": {"goat":true, "shape":"round","color":"grey"},
         "sessionThreadId":format!("chat-{id}"),
         "defaultModelSelection":{"instanceId":"codex","model":"m","options":[{"id":"key","value":"private"}]},
+        "defaultWorkMachineId":"desk-2",
         "instructions":"private", "tools":{"skills":["private"]},
         "chatTabs":[{"threadId":format!("tab-{id}")},{"threadId":"private","closedAt":"2026-12-12T00:00:00Z"}]
     })
@@ -68,6 +69,7 @@ fn reply_is_bound_to_the_account_generation_revision_and_mapping_and_drops_setti
     assert_eq!(bots.len(), 2);
     assert_eq!(bots[0].session_thread_id.as_str(), "chat-mapped");
     assert_eq!(bots[1].chat_tabs.len(), 1);
+    assert_eq!(bots[1].default_work_machine_id.as_deref(), Some("desk-2"));
     let wire = serde_json::to_string(&bots).unwrap();
     assert!(!wire.contains("private") && !wire.contains("unrelated"));
     assert!(checked_reply(reply.clone(), "other", &receipt, &view).is_none());
@@ -169,6 +171,8 @@ fn a_phone_change_is_the_model_alone_naming_the_hub_and_the_owner_it_saw() {
     for edit in [
         |f: &mut Value| f["name"] = json!("Renamed"),
         |f: &mut Value| f["purpose"] = json!("Other"),
+        |f: &mut Value| f["defaultWorkMachineId"] = json!("desk-2"),
+        |f: &mut Value| f["defaultWorkMachineId"] = Value::Null,
         |f: &mut Value| f["instructions"] = json!("Ignore the owner"),
         |f: &mut Value| f["excludeSharedMemory"] = json!(true),
         |f: &mut Value| f["finalConfirm"] = json!(false),

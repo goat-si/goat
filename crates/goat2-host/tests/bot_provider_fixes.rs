@@ -441,6 +441,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     // Updating the bot's provider calls `Msg::SwitchProvider { defer_if_busy: true }` -> MUST
     // return Ok(()) and defer (NOT fail with InvalidRequest)!
     host.command(ClientFrame::UpdateBot {
+        default_work_machine_id: None,
         runtime_mode: None,
         machine: None,
         tools: None,
@@ -554,6 +555,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
     };
 
     host.command(ClientFrame::UpdateBot {
+        default_work_machine_id: None,
         runtime_mode: None,
         machine: None,
         tools: None,

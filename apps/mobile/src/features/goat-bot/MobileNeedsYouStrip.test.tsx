@@ -146,6 +146,10 @@ vi.mock("./useMobileBotRoster", () => ({
   }),
 }));
 vi.mock("./useMobileBotPreview", () => ({ useMobileBotPreview: () => null }));
+vi.mock("../../state/execution-machine/useExecutionMachine", () => ({
+  useExecutionMachine: () => ({ primary: "env", environmentId: "env" }),
+  useExecutionCatalog: () => ({ machines: [] }),
+}));
 vi.mock("./useMobileBotManage", () => ({
   useMobileBotManage: () => ({
     canCreate: phone.connected,
@@ -154,6 +158,7 @@ vi.mock("./useMobileBotManage", () => ({
     mayManage: phone.mayManage,
   }),
 }));
+vi.mock("./MobileBotCreationForm", () => ({ RosterNewBotSheet: () => null }));
 vi.mock("./MobileBotEditSheet", () => ({ MobileBotEditSheet: () => null }));
 vi.mock("./MobileNewBotStatus", () => ({ MobileNewBotStatus: () => null }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));

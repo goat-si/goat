@@ -1,0 +1,25 @@
+.goat-machine-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 0.5em;
+  color: var(--fg-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.goat-machine-action {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.goat-machine-action:hover {
+  color: var(--fg-primary);
+}

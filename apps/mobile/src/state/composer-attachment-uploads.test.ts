@@ -323,6 +323,7 @@ it.each(["decode", "write"] as const)(
     const message = queuedMessage();
     expect(message.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
     const queued = await enqueueAndReadBack(message);
+    expect(queued).toMatchObject({ ...message, classificationUnknown: true });
     const prepared = await prepareQueuedMessageAttachments(queued, true);
     expect(prepared.status).toBe("ready");
     if (prepared.status !== "ready") throw new Error("Outbox preparation abandoned");

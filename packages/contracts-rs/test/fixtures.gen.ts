@@ -9646,6 +9646,7 @@ export const host_frame__settings = {
     "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
+    "defaultExecutionMachine": "last",
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentBrowserAccess": true,
@@ -10445,6 +10446,7 @@ export const host_settings_file__example = {
     "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
+    "defaultExecutionMachine": "last",
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentBrowserAccess": true,
@@ -10585,6 +10587,7 @@ export const host_settings_file__future_values = {
     "cuaStrictInputGuards": true,
     "cursorNameLabel": "minimal",
     "cursorWindowBorder": true,
+    "defaultExecutionMachine": "last",
     "disabledBuiltInSkills": [
       "goat-docs"
     ],

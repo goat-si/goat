@@ -71,6 +71,7 @@ async fn host_status_advertises_remote_bots() {
     })
     .await;
     assert_eq!(frame["remoteBots"], true, "{frame}");
+    assert_eq!(frame["executionMachineDefaults"], true, "{frame}");
     mesh.close().await;
 }
 
@@ -112,10 +113,11 @@ async fn bots_are_created_and_changed_on_the_target_only() {
         &mut ws,
         "u-1",
         json!({"type": "update_bot", "clientRequestId": "u-k1", "botId": bot_id,
-        "name": "Scribe 4411", "instructions": "Write short notes.", "machine": remote_machine()}),
+        "name": "Scribe 4411", "instructions": "Write short notes.", "defaultWorkMachineId": "desk-b", "machine": remote_machine()}),
     )
     .await;
     assert_eq!(renamed["ok"], true, "{renamed}");
+    assert_eq!(renamed["value"]["bot"]["defaultWorkMachineId"], "desk-b");
     let archived = command(
         &mut ws,
         "a-1",
