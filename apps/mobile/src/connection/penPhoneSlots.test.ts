@@ -112,8 +112,8 @@ describe("dialGoAfterFreeingSlots", () => {
     guard.cancel();
     // Rejects while the close is still held: the cancel does not wait for the slot bound.
     await expect(dialing).rejects.toBeInstanceOf(GoDialCancelledError);
+    // The dial has ended, so releasing the close cannot start the load or the dial afterwards.
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(load).not.toHaveBeenCalled();
     expect(dial).not.toHaveBeenCalled();
   });

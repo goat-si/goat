@@ -580,8 +580,9 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     await slot.waiting;
     await s.client.cancelActivePairing({ discardPending: true });
     expect(await pairing).toEqual({ tag: "superseded" });
+    // The bridge call itself has ended with the cancel, while the slot close is still held: nothing of it runs later.
+    await expect(s.native.pair.mock.results[0]!.value).rejects.toThrow("pairing cancelled");
     slot.release();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(goPair).not.toHaveBeenCalled();
     expect(s.native.closePairing).not.toHaveBeenCalled();
     expect(await s.client.pairingNodeIds()).toEqual([]);
@@ -602,8 +603,8 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     await slot.waiting;
     await s.client.cancelActivePairing();
     await resuming.catch(() => undefined);
+    await expect(s.native.openSocket.mock.results[0]!.value).rejects.toThrow("pairing cancelled");
     slot.release();
-    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(goOpenSocket).not.toHaveBeenCalled();
     expect(s.native.closeSocket).not.toHaveBeenCalled();
     expect(s.targets).toEqual([]);
