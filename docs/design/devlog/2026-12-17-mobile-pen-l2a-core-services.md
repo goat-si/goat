@@ -222,7 +222,7 @@ Go oracle command (scratch, nothing in the checkout): a test file `zz_l2a_oracle
 
 ## Build record (B) and deviations from the plan
 
-- Files as planned: `src/svc/{mod,pairing,login,room,push}.rs` plus `src/svc/room/subscription.rs` (ratchet split, below) with unit tests in `src/svc/{pairing,login,room,push}/tests.rs`
+- Files as planned: `src/svc/{mod,pairing,login,room,push}.rs` plus `src/svc/room/subscription.rs` and `src/svc/login/https.rs` (ratchet splits, below) with unit tests in `src/svc/{pairing,login,room,push}/tests.rs`
   (in-crate so the Go vector checks can reach `RoomCipher::seal_with_nonce`, which stays private), and
   `tests/svc_l2a_interop.rs`. The Go oracle vectors live in those unit tests (`room/tests.rs`, `push/tests.rs`,
   `login/tests.rs`) instead of a separate `tests/svc_l2a_vectors.rs`.
@@ -315,3 +315,6 @@ record"), unknown assertion members ignored (`token_and_assertion_shapes_are_str
 
 - Load proof after the round 1 fixes: both binaries again 50 runs each, `RUST_TEST_THREADS=4` + 8 busy cores, on top of an
   ambient load average near 61 from other lanes on the machine: 0 failures; busy loops reaped.
+
+- The round 1 fixes brought `svc/login.rs` to 1025 lines (ratchet 135 / 134 again); its HTTPS client moved to
+  `svc/login/https.rs` (re-exported), so `login.rs` is 774 lines; `pnpm check:ratchets` passes again.
