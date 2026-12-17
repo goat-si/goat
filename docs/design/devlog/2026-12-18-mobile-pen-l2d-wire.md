@@ -232,6 +232,7 @@ alone, the named test run red, then reverted (final tree green):
 | ack step without the superseded/closed check | reopen-inside-send test (old delivery acks) |
 | superseded `failClosed` not routed to the live wrapper | `a superseded wrapper's fail closed revokes through the live one` |
 | identity read whatever the launch backend | default-off test (identity called) |
+| no fence recheck between the lease step and `send` | `no send starts once a revocation landed, at any microtask after the lease` (red at 4 turns) |
 
 Shown red against the previous implementation (`e69fc7ab7d`) instead of by mutation, because the fix is structural: the
 reopen-inside-send test (the delivery never settles: deadlock) and the identity retirement test (create and closeAll
@@ -247,7 +248,7 @@ Gates on the final tree:
   smoke prints `smoke: outbox ok` (Go vector grant, enqueue, lease, ack, sealed export and restore, Go sealed state with
   Go's tombstone bytes, `ERR_SEALED_KEY_LOST` for a wrong key, `ERR_OFFLINE_INVALID` for a bad identity).
 - vitest (`penOfflineOutbox`, `encrypted-approval-outbox`, `penServicesSwitch`, `serviceGroups`, `startupModuleGraph`,
-  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 263 tests passed.
+  `encrypted-offline-store`, `revocation-wipe`, `penTransportSwitch`): 8 files, 264 tests passed.
 - `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2
   HEAD` (0 findings), `git diff --check`: clean.
 - Worst case on the JS thread (decision 2), release build on an M-series Mac Studio, 256 approvals of 64 KiB with
@@ -289,3 +290,8 @@ Gates on the final tree:
   call and settlement share one turn, so a retirement during the read dispatches nothing; (P2) a superseded wrapper's
   `failClosed` revokes through the live one. No third review round was run; the coordinator's QA and CI on the PR
   head remain the gates before Ready.
+- 2026-12-18 Astra 6.3 confirm-only round (coordinator request) at `5acce14c4e`: FAIL, 1 P1: the microtask gap between the
+  queued lease step and `send` let a revocation land after the last fence check. Fixed in `d5ead2a6c4` (fences rechecked
+  right before `send`); the regression revokes at every microtask from 0 to 20 after the lease and requires that no send
+  starts after the revocation (red at 4 turns without the fix). Gates rerun green on the fix (vitest 264, typecheck,
+  oxlint, ratchets, discipline, `git diff --check`); not reviewed again.
