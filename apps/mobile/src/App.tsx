@@ -89,6 +89,7 @@ import {
 } from "./features/workspace/workspace-selection-store";
 import { workspaceDetailLinkAction } from "./features/workspace/workspace-detail-selection";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
+import { AdaptiveLayoutProvider } from "./native/AdaptiveLayoutProvider";
 
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
@@ -431,45 +432,47 @@ function AppContent() {
             <VoiceInputProvider>
               <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
               {/* native-stack needs the theme's dark flag to select dark native headers. */}
-              <GlobalVoiceInputControl>
-                <NativeLayoutMetricsProvider>
-                  <IncomingShareProvider>
-                    <Navigation
-                      ref={attachRootNavigation}
-                      linking={appLinking}
-                      onReady={() => {
-                        const state = navigationRef.getRootState();
-                        recordWorkspaceSelections(state);
-                        coldLinks.markReady();
-                        // A launch that opens another route has no Home rows for the splash to wait for.
-                        if (state && state.routes[state.index]?.name !== "Home") {
-                          settleLaunchSplashHomeRows();
-                          markInteractive({ source: "navigation-ready-non-home" });
-                        }
-                        if (state) {
-                          pruneDraftState(state);
-                        }
-                      }}
-                      theme={navigationTheme}
-                      onStateChange={(state) => {
-                        recordWorkspaceSelections(state);
-                        // A launch that opens another route has no Home rows for the splash to wait for.
-                        if (state && state.routes[state.index]?.name !== "Home") {
-                          settleLaunchSplashHomeRows();
-                        }
-                        if (state) {
-                          pruneDraftState(state);
-                        }
-                      }}
-                    />
-                  </IncomingShareProvider>
-                  <Dialog.Host />
-                  <DeferredThreadArrangementHost />
-                  <DeferredProjectChipIconRasterizer />
-                  <DeferredHostAppearanceBridge />
-                </NativeLayoutMetricsProvider>
-              </GlobalVoiceInputControl>
-              <OverlayPortalHost />
+              <NativeLayoutMetricsProvider>
+                <AdaptiveLayoutProvider>
+                  <GlobalVoiceInputControl>
+                    <IncomingShareProvider>
+                      <Navigation
+                        ref={attachRootNavigation}
+                        linking={appLinking}
+                        onReady={() => {
+                          const state = navigationRef.getRootState();
+                          recordWorkspaceSelections(state);
+                          coldLinks.markReady();
+                          // A launch that opens another route has no Home rows for the splash to wait for.
+                          if (state && state.routes[state.index]?.name !== "Home") {
+                            settleLaunchSplashHomeRows();
+                            markInteractive({ source: "navigation-ready-non-home" });
+                          }
+                          if (state) {
+                            pruneDraftState(state);
+                          }
+                        }}
+                        theme={navigationTheme}
+                        onStateChange={(state) => {
+                          recordWorkspaceSelections(state);
+                          // A launch that opens another route has no Home rows for the splash to wait for.
+                          if (state && state.routes[state.index]?.name !== "Home") {
+                            settleLaunchSplashHomeRows();
+                          }
+                          if (state) {
+                            pruneDraftState(state);
+                          }
+                        }}
+                      />
+                    </IncomingShareProvider>
+                    <Dialog.Host />
+                    <DeferredThreadArrangementHost />
+                    <DeferredProjectChipIconRasterizer />
+                    <DeferredHostAppearanceBridge />
+                  </GlobalVoiceInputControl>
+                  <OverlayPortalHost />
+                </AdaptiveLayoutProvider>
+              </NativeLayoutMetricsProvider>
             </VoiceInputProvider>
           </SafeAreaProvider>
         </KeyboardProvider>

@@ -68,8 +68,12 @@ import { WorkspaceInspectorPane } from "./workspace-inspector-pane";
 import { WorkspaceContentWidthContext, WorkspaceSettledContentWidthContext } from "./workspace-content-width";
 import { NativeWorkspaceModeContext, NativeWorkspaceInspectorContext } from "../../native/v5-workspace-context";
 import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
-import { AndroidHingeObserver } from "../../native/AndroidHingeObserver";
-import { WindowHingeContext } from "../../native/window-hinge-context";
+import {
+  deriveDetailFrame,
+  deriveHingeSafeContentPlacement,
+  verticalHingeOf,
+} from "../../lib/adaptive-viewport";
+import { useAdaptiveViewport, useRegisterDetailFrame } from "../../native/adaptive-layout-context";
 import { useAndroidWorkspaceRoot } from "../workspace/AndroidWorkspaceTabsProvider";
 import { openSettings } from "../settings/settings-navigation";
 import { rootStackState } from "../../lib/root-stack-reset";
@@ -559,6 +563,17 @@ function useAdaptiveWorkspaceCore(props: ContentProps, nativeWorkspace: boolean,
 
   const inspectorColumnTargetWidth =
     workspaceInspector !== null && workspaceInspector.active && panes.auxiliaryPaneVisible ? (panes.auxiliaryPaneWidth ?? 0) : 0;
+  // Window-level overlays (the Live pill and panel) place themselves inside the selected detail.
+  const rootViewport = useAdaptiveViewport();
+  useRegisterDetailFrame(
+    rootViewport
+      ? deriveDetailFrame({
+          viewport: rootViewport,
+          sidebarVisible: panes.primarySidebarVisible && !workspacePage,
+          inspectorWidth: inspectorColumnTargetWidth,
+        })
+      : null,
+  );
   const sidebarOverRotates = nativeWorkspace && nativeMetrics?.hasHinge === true && layout.usesSplitView;
   const sidebarInLandscape = baseLayout.primarySidebarOverlaysContent
     ? primarySidebarPinned || primarySidebarPreferredVisible
@@ -663,13 +678,20 @@ function NativeAdaptiveWorkspaceLayout(props: ContentProps) {
 
 function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
   const usesPresentationHost = use(WorkspacePresentationHostContext);
-  const [hinge, setHinge] = useState<VerticalHinge | null>(null);
-  const [windowHinge, setWindowHinge] = useState<VerticalHinge | null>(null);
   const [railOverlay, setRailOverlay] = useState(false);
-  const handleHingeChange = useCallback((next: VerticalHinge | null, nextWindow: VerticalHinge | null) => {
-    setHinge(next);
-    setWindowHinge(nextWindow);
-  }, []);
+  // The root layout owns the one fold observer. The workspace spans the window, so window and view
+  // coordinates agree. iOS columns keep their own UIKit placement.
+  const viewport = useAdaptiveViewport();
+  const separatingVerticalFold =
+    Platform.OS === "android" && viewport?.axis === "vertical" && viewport.separating ? viewport.hingeBounds : null;
+  const legacyHinge = viewport && separatingVerticalFold ? verticalHingeOf(viewport) : null;
+  const hingeX = legacyHinge?.x;
+  const hingeWidth = legacyHinge?.width;
+  // Kept by value so the layout (and the workspace context) only change when the hinge moves.
+  const hinge = useMemo(
+    () => (hingeX === undefined || hingeWidth === undefined ? null : { x: hingeX, width: hingeWidth }),
+    [hingeX, hingeWidth],
+  );
   const core = useAdaptiveWorkspaceCore(props, false, hinge);
   const {
     baseLayout, layout, panes, viewportWidth, safeAreaInsets, workspace, androidSettingsOpen, workspacePage,
@@ -719,7 +741,7 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
   );
   const handleOpenDecisions = useCallback(() => navigation.navigate("Decisions"), [navigation]);
 
-  const contentTargetWidth = layout.usesSplitView ? Math.max(0, panes.contentPaneWidth - inspectorColumnTargetWidth) : null;
+  const splitContentWidth = layout.usesSplitView ? Math.max(0, panes.contentPaneWidth - inspectorColumnTargetWidth) : null;
   const [listPaneSizing, setListPaneSizing] = useState({
     viewportWidth,
     workspacePage,
@@ -765,6 +787,15 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
     (shouldRenderPrimarySidebar && !workspacePage && panes.primarySidebarVisible
       ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
       : 0);
+  // With the list hidden on a book fold or a spanned dual-screen window, the detail keeps to one side
+  // of the hinge (after it when that side is wide enough) instead of laying text across it.
+  const hingePlacement = deriveHingeSafeContentPlacement({
+    contentStart: contentLeftTarget,
+    contentEnd: viewportWidth - inspectorColumnTargetWidth,
+    hinge: separatingVerticalFold,
+  });
+  const contentTargetWidth = hingePlacement ? hingePlacement.width : splitContentWidth;
+  const contentAnchoredEnd = hingePlacement ? hingePlacement.anchorEnd : null;
   const [contentAnchor, setContentAnchor] = useState({
     viewportWidth,
     left: contentLeftTarget,
@@ -812,7 +843,6 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
         testID="adaptive-workspace-layout"
         className={Platform.OS === "android" ? "flex-1 flex-row bg-header" : "flex-1 flex-row"}
       >
-        <AndroidHingeObserver onChange={handleHingeChange} />
         {shouldRenderNavigationRail ? <Animated.View className="shrink self-stretch" style={railAnimatedStyle} /> : null}
         {shouldRenderPrimarySidebar && layout.listPaneWidth !== null ? (
           <Animated.View
@@ -874,7 +904,11 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
             collapsable={false}
             style={[
               contentTargetWidth !== null
-                ? { flex: 1, width: contentTargetWidth, alignSelf: contentAnchor.end ? "flex-end" : "flex-start" }
+                ? {
+                    flex: 1,
+                    width: contentTargetWidth,
+                    alignSelf: (contentAnchoredEnd ?? contentAnchor.end) ? "flex-end" : "flex-start",
+                  }
                 : { flex: 1 },
               Platform.OS === "android" ? androidNavigatorLimit : undefined,
             ]}
@@ -920,13 +954,13 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
       </View>
     ),
     [
-      handleHingeChange, shouldRenderNavigationRail, railAnimatedStyle, shouldRenderPrimarySidebar,
+      shouldRenderNavigationRail, railAnimatedStyle, shouldRenderPrimarySidebar,
       layout.listPaneWidth, layout.usesSplitView, panes, workspacePage, sidebarAnimatedStyle,
       listPaneAnimatedStyle, handleOpenSettings, workspace, revealPrimarySidebar, props.selectedPullRequestKey,
       baseLayout.usesSplitView, handleStartNewTask, handleSelectThreadRoute, selectedThreadKey,
       handleOpenDecisions, handleOpenEnvironmentSettings, handleNewThreadInProject, handleNewThreadOnBranch,
       handleSelectThread, setPrimarySidebarSearchQuery, primarySidebarSearchQuery, androidContentSlotStyle,
-      contentTargetWidth, contentAnchor.end, androidNavigatorLimit, renderedContentWidth, safeAreaInsets,
+      contentTargetWidth, contentAnchor.end, contentAnchoredEnd, androidNavigatorLimit, renderedContentWidth, safeAreaInsets,
       compactAndroidSettings, workspaceInspector, inspectorPathname, renderedInspectorWidth,
       setAuxiliaryPaneWidth, handleWorkspaceInspectorClosed, shouldObserveSplitKeyboard, setSoftKeyboardVisible,
       navigationRailWidth, railOverlay, viewportWidth, compactAndroidRail,
@@ -935,13 +969,11 @@ function ColumnsAdaptiveWorkspaceLayout(props: ContentProps) {
   return (
     <HomeListOptionsProvider projectGroupingMode={props.projectGroupingMode} savedFilters={props.savedThreadListFilters}>
       <AdaptiveWorkspaceContext.Provider value={contextValue}>
-        <WindowHingeContext value={windowHinge}>
-          {usesPresentationHost ? (
-            <WorkspaceColumnsRendererContext value={renderColumns}>{props.children}</WorkspaceColumnsRendererContext>
-          ) : (
-            renderColumns(props.children)
-          )}
-        </WindowHingeContext>
+        {usesPresentationHost ? (
+          <WorkspaceColumnsRendererContext value={renderColumns}>{props.children}</WorkspaceColumnsRendererContext>
+        ) : (
+          renderColumns(props.children)
+        )}
       </AdaptiveWorkspaceContext.Provider>
     </HomeListOptionsProvider>
   );

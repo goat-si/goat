@@ -8,7 +8,9 @@ import {
   type EndedLiveCall,
   type LiveCall,
 } from "../../state/liveCall";
+import { deriveLiveSheetPresentation } from "../../lib/adaptive-viewport";
 import { deferredScreen } from "../layout/deferredRouteScreen";
+import { useAdaptiveViewport, useWindowDetailFrame } from "../../native/adaptive-layout-context";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -32,9 +34,17 @@ function LiveOverlay() {
   const call = useLiveCall();
   // A finished call can leave its transcript on screen; it holds no microphone.
   const ended = useEndedLiveCall();
+  const viewport = useAdaptiveViewport();
+  const detail = useWindowDetailFrame();
   if (!call && !ended) return null;
+  // The tablet panel is non-modal: VoiceOver keeps reaching the list and the thread beside it.
+  const docked = viewport !== null && deriveLiveSheetPresentation({ viewport, detail }).kind === "panel";
   const orb = <DeferredLiveOrb call={call} ended={ended} />;
-  return Platform.OS === "ios" ? <FullWindowOverlay unstable_accessibilityContainerViewIsModal={call?.expanded ?? true}>{orb}</FullWindowOverlay> : orb;
+  return Platform.OS === "ios" ? (
+    <FullWindowOverlay unstable_accessibilityContainerViewIsModal={(call?.expanded ?? true) && !docked}>{orb}</FullWindowOverlay>
+  ) : (
+    orb
+  );
 }
 
 export function GlobalVoiceInputControl(props: { readonly children: ReactNode }) {

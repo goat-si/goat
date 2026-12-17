@@ -105,7 +105,7 @@ import { collectProviderUsageLimits } from "@goat2/shared/usageLimits";
 import type { ComposerEditorHandle } from "../../components/ComposerEditor";
 import { getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
-import { ANDROID_READING_MAX_WIDTH, CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
+import { CHAT_CONTENT_MAX_WIDTH } from "../../lib/layout";
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
 import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
@@ -802,12 +802,8 @@ function ThreadDetailBody(
   const visibleQueuedCount = isRemoteMachineThread(props.selectedThread) ? 0 : queuedCount;
   const layoutVariant = props.layoutVariant ?? "compact";
   const isSplitLayout = layoutVariant === "split";
-  const contentMaxWidth =
-    Platform.OS === "android"
-      ? ANDROID_READING_MAX_WIDTH
-      : isSplitLayout
-        ? CHAT_CONTENT_MAX_WIDTH
-        : undefined;
+  // One chat measure on every platform and window: phone landscape and wide panes center it.
+  const contentMaxWidth = CHAT_CONTENT_MAX_WIDTH;
   const showScrollToEndButton =
     !props.draftMode && contentPresentationKind === "ready" && !endFollowEnabled;
   const baseFloatingStatus = ((): FloatingWorkingStatus | null => {

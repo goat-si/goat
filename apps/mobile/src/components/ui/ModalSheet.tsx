@@ -1,15 +1,17 @@
 import type { ReactNode } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useSafeGT } from "../../i18n/safeGT";
+import { AdaptiveSheetContainer } from "./AdaptiveSheetContainer";
 import { SymbolView } from "./AppSymbol";
 import { AppText as Text } from "./AppText";
 
 /**
  * A sheet presented with React Native's Modal (iOS form sheet, Android full screen), the same presentation as the
  * machine switcher. Its content stays interactive and re-renders while it is up, and a second one can open right after
- * the first closes, which the native-stack Sheet (components/ui/Sheet) does not do from the workspace root.
+ * the first closes, which the native-stack Sheet (components/ui/Sheet) does not do from the workspace root. It rotates
+ * with the app and keeps its content in a centered column on tablets and unfolded foldables.
  */
 export function ModalSheet(props: {
   readonly title: string;
@@ -21,17 +23,18 @@ export function ModalSheet(props: {
   const insets = useSafeAreaInsets();
   const ios = Platform.OS === "ios";
   return (
-    <Modal
+    <AdaptiveSheetContainer
       visible
       presentationStyle={ios ? "formSheet" : "fullScreen"}
       allowSwipeDismissal={ios}
       animationType="slide"
       onRequestClose={props.onClose}
+      className="flex-1 bg-sheet-solid"
     >
       <KeyboardAvoidingView
         testID={props.testID}
         behavior={ios ? "padding" : undefined}
-        className="flex-1 bg-sheet-solid"
+        className="flex-1"
         style={{ paddingTop: ios ? 0 : insets.top }}
       >
         <View style={{ minHeight: 56, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16 }}>
@@ -50,7 +53,7 @@ export function ModalSheet(props: {
         </View>
         {props.children}
       </KeyboardAvoidingView>
-    </Modal>
+    </AdaptiveSheetContainer>
   );
 }
 

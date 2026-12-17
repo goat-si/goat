@@ -5,6 +5,8 @@ import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { runOnJS, type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSafeGT } from "../../i18n/safeGT";
+import { deriveLiveSheetPresentation } from "../../lib/adaptive-viewport";
+import { useAdaptiveViewport, useWindowDetailFrame } from "../../native/adaptive-layout-context";
 import type { LiveErrorCause, LiveTarget } from "../../state/liveCall";
 import { liveNow } from "../../state/liveTimeline";
 import { formatLiveElapsed, LiveDock } from "./LiveDock";
@@ -95,6 +97,10 @@ function Action(props: {
 /**
  * The expanded call. The words get the space: a header, the transcript, and a dock in the thumb
  * zone. Chrome is neutral; hue appears only on the needs-you dot and on an error.
+ *
+ * On a phone it covers the window. On a tablet, an unfolded foldable or a spanned dual-screen
+ * window it is a non-modal panel at the trailing edge of the selected detail, on one side of any
+ * fold, so the list and the thread stay usable while talking.
  */
 export function LiveCallSheet(props: {
   readonly mode: LiveSheetMode;
@@ -126,10 +132,14 @@ export function LiveCallSheet(props: {
   const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
+  const viewport = useAdaptiveViewport();
+  const detail = useWindowDetailFrame();
+  const presentation = viewport ? deriveLiveSheetPresentation({ viewport, detail }) : null;
+  const panel = presentation?.kind === "panel" ? presentation : null;
   const { mode, target, items } = props;
   const [preview, setPreview] = useState<LiveTarget | null>(null);
   const error = useErrorCopy(props.errorCause);
-  const compact = height - insets.top - insets.bottom < 540;
+  const compact = (panel ? panel.height : height - insets.top - insets.bottom) < 540;
   const collapse = props.onCollapse;
   // oxlint-disable-next-line react/capitalized-calls -- Gesture Handler builder.
   const swipe = Gesture.Pan()
@@ -172,10 +182,24 @@ export function LiveCallSheet(props: {
   );
   return (
     <View
-      className="absolute inset-0 bg-screen"
-      accessibilityViewIsModal
+      testID={panel ? "live-call-panel" : "live-call-sheet"}
+      className={
+        panel
+          ? "absolute overflow-hidden rounded-3xl border border-border bg-screen shadow-md"
+          : "absolute inset-0 bg-screen"
+      }
+      accessibilityViewIsModal={panel === null}
       onAccessibilityEscape={mode === "ended" ? props.onClose : collapse}
-      style={{ paddingTop: insets.top, paddingBottom: insets.bottom + 12 }}
+      style={
+        panel
+          ? { left: panel.x, top: panel.y, width: panel.width, height: panel.height, paddingTop: 4, paddingBottom: 12 }
+          : {
+              paddingTop: insets.top,
+              paddingBottom: insets.bottom + 12,
+              paddingLeft: insets.left,
+              paddingRight: insets.right,
+            }
+      }
     >
       <GestureDetector gesture={swipe}>
         <View className="h-[52px] flex-row items-center gap-1 px-2">

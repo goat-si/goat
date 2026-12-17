@@ -27,7 +27,11 @@ const SPLIT_SIDEBAR_DEFAULT_MAX_WIDTH = 380;
 const DUO_PORTRAIT_SIDEBAR_WIDTH = 300;
 
 export const AUXILIARY_PANE_MIN_CONTENT_WIDTH = 960;
-export const CHAT_CONTENT_MAX_WIDTH = 960;
+/**
+ * The chat column (feed, cards, composer) on every platform and window: 760 outer, which leaves a
+ * 720 prose measure inside the split feed's 20 side padding. Narrower panes use their full width.
+ */
+export const CHAT_CONTENT_MAX_WIDTH = 760;
 // Limit Android reading width on wide foldables and tablets for comfortable desktop-parity prose lines.
 export const ANDROID_READING_MAX_WIDTH = 760;
 // min-h-8 uses the 14px rem configured in metro.config.js.

@@ -228,3 +228,25 @@ it("ignores GOAT_ANDROID_SELF_UPDATE=1 when loaded by @expo/env from local .env 
   expect(config.android?.blockedPermissions ?? []).toContain("android.permission.REQUEST_INSTALL_PACKAGES");
   expect(getPluginOptions(config, "./plugins/withAndroidSelfUpdate.cjs")).toEqual({ enabled: false });
 });
+
+it.each([undefined, "1"])(
+  "supports all four iPad orientations whether or not this is a capture build (GOAT_SHOWCASE_CAPTURE_BUILD=%j)",
+  async (capture) => {
+    vi.stubEnv("GOAT_SHOWCASE_CAPTURE_BUILD", capture);
+    const config = await loadConfig("development");
+    expect(config.ios?.supportsTablet).toBe(true);
+    expect(config.ios?.infoPlist?.["UISupportedInterfaceOrientations~ipad"]).toEqual([
+      "UIInterfaceOrientationPortrait",
+      "UIInterfaceOrientationPortraitUpsideDown",
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationLandscapeRight",
+    ]);
+    // iPhone keeps its own list; only capture builds give up iPad multitasking.
+    expect(config.ios?.infoPlist?.UISupportedInterfaceOrientations).toEqual([
+      "UIInterfaceOrientationPortrait",
+      "UIInterfaceOrientationLandscapeLeft",
+      "UIInterfaceOrientationLandscapeRight",
+    ]);
+    expect(config.ios?.requireFullScreen).toBe(capture === "1");
+  },
+);

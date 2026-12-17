@@ -297,6 +297,7 @@ const reactTests = [
   "src/state/entities.threadLinks.test.tsx",
   "src/AppProviders.test.tsx",
   "src/features/layout/useCollapsedSplitColumn.test.tsx",
+  "src/native/AdaptiveLayoutProvider.test.tsx",
   "src/features/pull-requests/PullRequestFilterSearchScreen.test.tsx",
   "src/features/pull-requests/PullRequestInlineCommentScreen.test.tsx",
   "src/features/threads/HtmlRenderWebView.test.tsx",
@@ -333,6 +334,7 @@ const devCompiledSources = [
   "/features/threads/useThreadHistoryMenu.tsx",
   "/features/terminal/TerminalHeader.tsx",
   "/features/threads/ComposerAttachmentButton.tsx",
+  "/native/AdaptiveLayoutProvider.tsx",
 ];
 const require = NodeModule.createRequire(import.meta.url);
 const babel: {

@@ -13,7 +13,7 @@ import {
   type NativeStackNavigationOptions,
 } from "@react-navigation/native-stack";
 import { createElement, useEffect, useRef, type ComponentType, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet } from "react-native";
 import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "./components/ui/AppText";
 import { useMotionReduced } from "./components/motion/useMotionReduced";
@@ -63,8 +63,7 @@ import {
   transitionIncomingSharePresentation,
 } from "./features/sharing/incoming-share-presentation";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "./native/native-glass";
-import { deriveLayout } from "./lib/layout";
-import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
+import { useRequiredAdaptiveViewport } from "./native/adaptive-layout-context";
 import { nativeHeaderScrollEdgeEffects } from "./native/StackHeader";
 import { HORIZONTAL_FORM_SHEET_OPTIONS, formSheetDetents } from "./native/sheet-surface";
 import {
@@ -1149,9 +1148,8 @@ registerPresentedRoutes(
 );
 
 export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navigator }) {
-  const { width, height } = useWindowDimensions();
-  const nativeMetrics = useNativeLayoutMetrics();
-  const usesSplitView = deriveLayout({ width, height, nativeMetrics }).usesSplitView;
+  // The same window measurement the workspace uses (platform rail, iPad native columns, folds).
+  const usesSplitView = useRequiredAdaptiveViewport().layout.usesSplitView;
   const reducedMotion = useMotionReduced();
   const themeVariables = useUniwindTheme();
   const screenToken = themeVariables["--color-screen"];

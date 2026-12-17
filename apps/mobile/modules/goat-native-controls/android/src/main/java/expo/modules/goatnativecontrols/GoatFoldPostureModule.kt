@@ -34,9 +34,15 @@ class GoatFoldPostureModule : Module() {
 }
 
 /**
- * Reports a vertical hinge, in this view's dp coordinates, while the device is bent like a book.
- * The hinge sensor is only registered while a vertical fold is on screen and the lifecycle is started.
- * A horizontal fold (tabletop or Flex Mode) is not a book posture: it reports no hinge and stops the sensor.
+ * Reports the window's fold.
+ *
+ * Legacy fields (`x` in this view's dp, `windowX`, `width`) describe a vertical hinge while the device is
+ * bent like a book, or while a vertical fold fully hides content (a dual-screen gap, even lying flat).
+ * The `feature` field carries the whole fold in window dp for every posture that matters to layout:
+ * FULL occlusion, a vertical book fold, and a horizontal (tabletop) fold that separates or is half
+ * opened. A flat, non-separating fold reports nothing, so a wide flat foldable lays out by width.
+ * The hinge sensor is only registered while a vertical, non-occluding fold is on screen and the
+ * lifecycle is started.
  */
 class GoatFoldPostureView(
   context: Context,
@@ -119,10 +125,8 @@ class GoatFoldPostureView(
   }
 
   internal fun applyDisplayFeatures(features: List<DisplayFeature>) {
-    fold = features.filterIsInstance<FoldingFeature>().firstOrNull {
-      it.orientation == FoldingFeature.Orientation.VERTICAL
-    }
-    listen(fold != null)
+    fold = selectFold(features.filterIsInstance<FoldingFeature>())
+    listen(fold?.let { usesHingeSensor(it) } == true)
     report()
   }
 
@@ -176,27 +180,68 @@ class GoatFoldPostureView(
     if (feature?.state == FoldingFeature.State.FLAT) {
       bent = false
     }
-    // Without a hinge sensor (or before its first event), the platform's half-opened posture is the closest signal.
-    val aligned = feature != null &&
-      if (hingeSensor != null && hasSensorReading) {
-        bent
-      } else {
-        feature.state == FoldingFeature.State.HALF_OPENED
-      }
-    val hinge = if (aligned) {
-      val nonNullFeature = requireNotNull(feature)
-      val origin = IntArray(2).also { getLocationInWindow(it) }
-      val density = resources.displayMetrics.density
-      mapOf(
-        "x" to (nonNullFeature.bounds.left - origin[0]) / density,
-        "windowX" to nonNullFeature.bounds.left / density,
-        "width" to nonNullFeature.bounds.width() / density
-      )
-    } else {
-      emptyMap()
-    }
+    val hinge = if (feature != null && isActive(feature)) payload(feature) else emptyMap()
     if (hinge == reported) return
     reported = hinge
     onHingeEventForTest?.invoke(hinge) ?: onHingeChange(hinge)
+  }
+
+  private fun isActive(feature: FoldingFeature): Boolean {
+    if (feature.occlusionType == FoldingFeature.OcclusionType.FULL) return true
+    if (feature.orientation == FoldingFeature.Orientation.HORIZONTAL) {
+      return feature.isSeparating || feature.state == FoldingFeature.State.HALF_OPENED
+    }
+    // Without a hinge sensor (or before its first event), the platform's half-opened posture is the closest signal.
+    return if (hingeSensor != null && hasSensorReading) {
+      bent
+    } else {
+      feature.state == FoldingFeature.State.HALF_OPENED
+    }
+  }
+
+  private fun payload(feature: FoldingFeature): Map<String, Any> {
+    // One px to dp conversion, with the density of the window this view is attached to.
+    val density = resources.displayMetrics.density
+    val bounds = feature.bounds
+    val decor = (appContext.currentActivity ?: context as? Activity)?.window?.decorView
+    val described = mutableMapOf<String, Any>(
+      "bounds" to mapOf(
+        "x" to bounds.left / density,
+        "y" to bounds.top / density,
+        "width" to bounds.width() / density,
+        "height" to bounds.height() / density
+      ),
+      "axis" to if (feature.orientation == FoldingFeature.Orientation.VERTICAL) "vertical" else "horizontal",
+      "state" to if (feature.state == FoldingFeature.State.HALF_OPENED) "half-opened" else "flat",
+      "isSeparating" to feature.isSeparating,
+      "occlusionType" to if (feature.occlusionType == FoldingFeature.OcclusionType.FULL) "full" else "none"
+    )
+    // The window size lets JavaScript drop a late event measured for the previous window (rotation).
+    if (decor != null && decor.width > 0 && decor.height > 0) {
+      described["windowWidth"] = decor.width / density
+      described["windowHeight"] = decor.height / density
+    }
+    val result = mutableMapOf<String, Any>("feature" to described)
+    if (feature.orientation == FoldingFeature.Orientation.VERTICAL) {
+      val origin = IntArray(2).also { getLocationInWindow(it) }
+      result["x"] = (bounds.left - origin[0]) / density
+      result["windowX"] = bounds.left / density
+      result["width"] = bounds.width() / density
+    }
+    return result
+  }
+
+  internal companion object {
+    /** A fully occluding fold first, then a separating one, then a half-opened one, then any. */
+    fun selectFold(folds: List<FoldingFeature>): FoldingFeature? =
+      folds.firstOrNull { it.occlusionType == FoldingFeature.OcclusionType.FULL }
+        ?: folds.firstOrNull { it.isSeparating }
+        ?: folds.firstOrNull { it.state == FoldingFeature.State.HALF_OPENED }
+        ?: folds.firstOrNull()
+
+    /** The angle sensor only refines a vertical crease; a FULL gap or a horizontal fold needs no angle. */
+    fun usesHingeSensor(feature: FoldingFeature): Boolean =
+      feature.orientation == FoldingFeature.Orientation.VERTICAL &&
+        feature.occlusionType != FoldingFeature.OcclusionType.FULL
   }
 }

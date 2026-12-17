@@ -11,6 +11,8 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSafeGT } from "../../i18n/safeGT";
+import { deriveLivePillFrame } from "../../lib/adaptive-viewport";
+import { useAdaptiveViewport, useWindowDetailFrame } from "../../native/adaptive-layout-context";
 import { LiveGlyph, LivePresenceOrb, type LiveVisualState } from "./LivePresenceOrb";
 
 const HEIGHT = 48;
@@ -27,7 +29,8 @@ function bound(value: number) {
 /**
  * The collapsed call: a capsule under the navigation header with the state in words and working
  * Mute and End, so threads stay usable while talking. It can be dragged to rest above the
- * composer. Tapping it opens the sheet.
+ * composer. Tapping it opens the sheet. On a split window it sits in the middle of the selected
+ * detail, never on the list/detail seam or across a fold.
  */
 export function LiveCallPill(props: {
   readonly title: string;
@@ -49,9 +52,15 @@ export function LiveCallPill(props: {
   const reduced = useReducedMotion();
   const y = useSharedValue(0);
   const startY = useSharedValue(0);
-  const pill = Math.min(340, width - insets.left - insets.right - 32);
-  const top = insets.top + HEADER;
-  const low = height - HEIGHT - GAP - COMPOSER;
+  const viewport = useAdaptiveViewport();
+  const detail = useWindowDetailFrame();
+  const frame = viewport ? deriveLivePillFrame({ viewport, detail }) : null;
+  const pill = frame ? frame.width : Math.min(340, width - insets.left - insets.right - 32);
+  const left = frame ? frame.left : (width - pill) / 2;
+  // Beside a horizontal fold the pill stays in the half the detail uses.
+  const top = Math.max(insets.top, frame?.regionTop ?? 0) + HEADER;
+  const floor = frame && frame.regionBottom < height - insets.bottom ? frame.regionBottom + insets.bottom : height;
+  const low = floor - HEIGHT - GAP - COMPOSER;
   const bottom = insets.bottom;
   const keyboardHeight = keyboard.height;
   const position = useAnimatedStyle(() => ({
@@ -87,7 +96,7 @@ export function LiveCallPill(props: {
     <GestureDetector gesture={drag}>
       <Animated.View
         className="absolute top-0 h-12 flex-row items-center rounded-full border border-border bg-card pl-2 pr-1 shadow-md"
-        style={[{ left: (width - pill) / 2, width: pill }, position]}
+        style={[{ left, width: pill }, position]}
       >
         <Pressable
           accessibilityRole="button"

@@ -18,6 +18,9 @@ const harness = vi.hoisted(() => ({
   inspectorPaneMounts: 0,
   openWorkspaceTabCalls: [] as Array<unknown>,
   navigateCalls: [] as Array<unknown>,
+  onHinge: null as null | ((hinge: unknown, windowHinge: unknown, feature: unknown) => void),
+  contentTargetWidths: [] as Array<number | null>,
+  contentAlignments: [] as Array<unknown>,
 }));
 
 vi.mock("react-native", () => ({
@@ -36,7 +39,12 @@ vi.mock("react-native", () => ({
 
 vi.mock("react-native-reanimated", () => ({
   default: {
-    View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+    View: ({ children, style }: { children?: ReactNode; style?: unknown }) => {
+      const flat = [style].flat(2) as Array<{ alignSelf?: unknown; width?: unknown } | null | undefined>;
+      const placed = flat.find((entry) => entry && typeof entry.width === "number" && "alignSelf" in entry);
+      if (placed) harness.contentAlignments.push(placed.alignSelf);
+      return <div>{children}</div>;
+    },
   },
 }));
 
@@ -185,7 +193,13 @@ vi.mock("../goat-bot/MobileBotList", () => ({
   ),
 }));
 vi.mock("../../native/AndroidHingeObserver", () => ({
-  AndroidHingeObserver: () => null,
+  AndroidHingeObserver: (props: { onChange: typeof harness.onHinge }) => {
+    harness.onHinge = props.onChange;
+    return null;
+  },
+}));
+vi.mock("../../native/NativeWorkspaceColumns", () => ({
+  nativeWorkspaceColumnsSupportedFor: () => false,
 }));
 vi.mock("../../native/window-hinge-context", () => ({
   WindowHingeContext: createContext(null),
@@ -213,8 +227,9 @@ vi.mock("./workspace-overlay-routes", () => ({
   workspaceRoutesOf: () => ({ workspace: [], overlays: [] }),
 }));
 vi.mock("./android-content-styles", () => ({
-  useAndroidContentStyles: () => {
+  useAndroidContentStyles: (_split: boolean, _rendered: unknown, contentTargetWidth: number | null) => {
     harness.androidContentStyleCalls += 1;
+    harness.contentTargetWidths.push(contentTargetWidth);
     return { androidContentSlotStyle: {}, androidNavigatorLimit: {} };
   },
 }));
@@ -240,6 +255,7 @@ vi.mock("./android-split-helpers", () => ({
 
 import { NativeWorkspaceModeContext } from "../../native/v5-workspace-context";
 import { AdaptiveWorkspaceLayout, useAdaptiveWorkspaceLayout } from "./AdaptiveWorkspaceLayout";
+import { AdaptiveLayoutProvider, useWindowDetailFrame } from "../../native/AdaptiveLayoutProvider";
 import * as homeSwitch from "./AndroidSidebarHomeSwitch";
 import * as botList from "../goat-bot/MobileBotList";
 
@@ -374,6 +390,106 @@ describe("AdaptiveWorkspaceLayout startup & navigation perf", () => {
       render();
       expect(container.querySelector("aside, section, nav")).toBeNull();
       expect(childInstanceCount).toBe(1);
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("AdaptiveWorkspaceLayout under the root adaptive layout", () => {
+  it("keeps one detail instance from phone to Fold to spanned Duo and back, and never lays it across the hinge", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    harness.platform = "android";
+    harness.selectedTab = "threads";
+    harness.contentTargetWidths = [];
+    harness.contentAlignments = [];
+    const original = Module.prototype.require;
+    using _metro = vi.spyOn(Module.prototype, "require").mockImplementation(function (this: Module, path: string) {
+      if (path === "./AndroidSidebarHomeSwitch") return homeSwitch;
+      if (path === "../goat-bot/MobileBotList") return botList;
+      return original.call(this, path);
+    });
+
+    let instances = 0;
+    const Detail = memo(function Detail() {
+      const [instance] = useState(() => ++instances);
+      const [draft] = useState("unsent 초안");
+      return <span data-testid="detail">{instance + ":" + draft}</span>;
+    });
+    let workspace: ReturnType<typeof useAdaptiveWorkspaceLayout> | null = null;
+    function Controls() {
+      workspace = useAdaptiveWorkspaceLayout();
+      return null;
+    }
+    let detailFrame: ReturnType<typeof useWindowDetailFrame> = null;
+    function Overlay() {
+      detailFrame = useWindowDetailFrame();
+      return null;
+    }
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = () =>
+      act(() =>
+        root.render(
+          <AdaptiveLayoutProvider>
+            <NativeWorkspaceModeContext value={false}>
+              <AdaptiveWorkspaceLayout pathname="/threads/env-1/t-1" workspaceRouteKey="thread-1">
+                <Detail />
+                <Controls />
+              </AdaptiveWorkspaceLayout>
+            </NativeWorkspaceModeContext>
+            <Overlay />
+          </AdaptiveLayoutProvider>,
+        ),
+      );
+    const resize = (width: number, height: number) => {
+      harness.width = width;
+      harness.height = height;
+      render();
+    };
+    try {
+      resize(390, 844);
+      expect(detailFrame).toMatchObject({ x: 0, width: 390 });
+      resize(717, 841);
+      expect(detailFrame).toMatchObject({ x: 264, width: 453 });
+
+      // Spanned across a dual-screen gap: the list ends at the hinge and the detail starts after it.
+      harness.width = 1114;
+      harness.height = 720;
+      act(() =>
+        harness.onHinge!({ x: 540, width: 34 }, { x: 540, width: 34 }, {
+          bounds: { x: 540, y: 0, width: 34, height: 720 },
+          axis: "vertical",
+          state: "flat",
+          isSeparating: true,
+          occlusionType: "full",
+          windowWidth: 1114,
+          windowHeight: 720,
+        }),
+      );
+      render();
+      expect(detailFrame).toMatchObject({ x: 574, width: 540 });
+      expect(workspace!.layout.listPaneWidth).toBe(468);
+
+      // Hiding the list leaves the detail beside the hinge instead of across it.
+      harness.contentTargetWidths = [];
+      harness.contentAlignments = [];
+      act(() => workspace!.togglePrimarySidebar());
+      expect(workspace!.panes.primarySidebarVisible).toBe(false);
+      expect(detailFrame).toMatchObject({ x: 574, width: 540 });
+      expect(harness.contentTargetWidths.at(-1)).toBe(540);
+      expect(harness.contentAlignments.at(-1)).toBe("flex-end");
+      act(() => workspace!.togglePrimarySidebar());
+
+      act(() => harness.onHinge!(null, null, null));
+      resize(717, 841);
+      expect(detailFrame).toMatchObject({ x: 264, width: 453 });
+      resize(390, 844);
+
+      expect(container.querySelector('[data-testid="detail"]')?.textContent).toBe("1:unsent 초안");
+      expect(instances).toBe(1);
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();
