@@ -58,9 +58,9 @@ use records::{fault, invalid, shut_down};
 mod errors;
 pub use errors::dial_failure;
 use errors::{
-    admit_failure, apple_failure, decode_key_32, identity_from_key, login_failure, one_line,
-    pair_open_failure, pair_request_failure, push_failure, room_failure, room_key_failure,
-    safe_room_event_message, timeout_of,
+    admission_json, admit_failure, apple_failure, decode_key_32, identity_from_key, login_failure,
+    one_line, pair_open_failure, pair_request_failure, push_failure, room_failure,
+    room_key_failure, safe_room_event_message, timeout_of,
 };
 
 /// The longest bound a caller may give one call (the Go bridge's `checkTimeout`: 1..=120000 ms).
@@ -736,15 +736,7 @@ impl PenPairingService {
                 .await
                 .map_err(admit_failure)
             })?;
-            let json = serde_json::json!({
-                "requestId": admitted.request_id,
-                "code": admitted.code,
-                "machineName": admitted.machine_name,
-                "nodeId": admitted.node_id,
-                "noisePub": admitted.noise_pub,
-                "expiresAt": admitted.expires_at,
-            });
-            Ok(json.to_string())
+            Ok(admission_json(&admitted))
         })
     }
 

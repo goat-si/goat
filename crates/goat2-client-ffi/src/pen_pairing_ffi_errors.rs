@@ -6,7 +6,7 @@ use super::{APPLE_SIGN_IN_FAILED, MAX_PEN_SERVICE_TIMEOUT_MS, PenServiceError, c
 use goat2_mobile_transport::pen::client::PenClientError;
 use goat2_mobile_transport::pen::identity::{PenIdentity, decode_b64url};
 use goat2_mobile_transport::pen::wire::close_code;
-use goat2_mobile_transport::svc::login::{AccountAdmitError, LoginServiceError};
+use goat2_mobile_transport::svc::login::{AccountAdmitError, AccountPhoneAdmit, LoginServiceError};
 use goat2_mobile_transport::svc::pairing::PairingError;
 use goat2_mobile_transport::svc::push::PushError;
 use goat2_mobile_transport::svc::room::RoomError;
@@ -210,6 +210,19 @@ pub(super) fn one_line(s: &str) -> bool {
     !s.trim().is_empty() && !s.contains('\n') && !s.contains('\r')
 }
 
+/// A queued admission as the Go bridge's JSON (`pen/mobile/account_auth.go` `AccountPhoneAdmitResult`).
+pub(super) fn admission_json(a: &AccountPhoneAdmit) -> String {
+    serde_json::json!({
+        "requestId": a.request_id,
+        "code": a.code,
+        "machineName": a.machine_name,
+        "nodeId": a.node_id,
+        "noisePub": a.noise_pub,
+        "expiresAt": a.expires_at,
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +338,24 @@ mod tests {
         assert_eq!(
             safe_room_event_message("account room: pong timeout"),
             "account room: pong timeout"
+        );
+    }
+
+    #[test]
+    fn an_admission_crosses_with_the_go_bridge_field_names() {
+        let a = AccountPhoneAdmit {
+            request_id: "req-1".into(),
+            code: "123456".into(),
+            machine_name: "Studio".into(),
+            node_id: "n".into(),
+            noise_pub: "p".into(),
+            expires_at: "2026-12-18T00:00:00Z".into(),
+        };
+        let v: serde_json::Value = serde_json::from_str(&admission_json(&a)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"requestId":"req-1","code":"123456","machineName":"Studio","nodeId":"n",
+                "noisePub":"p","expiresAt":"2026-12-18T00:00:00Z"})
         );
     }
 }
