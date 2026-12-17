@@ -103,6 +103,70 @@ pub fn service_file(channel: PenChannel, home: &Path) -> Option<ServiceFile> {
     file.path.is_file().then_some(file)
 }
 
+/// The Windows logon task `goat2-pen up` registers for `account` (`MACHINE\name` or `DOMAIN\name`):
+/// `goat2-pen-<short name>-<hash>` (`goat2-dev-pen-` for Dev), the short name lowercased with every run of other
+/// characters than `a-z0-9._-` turned into one `-`, and the hash the first 4 bytes of SHA-256 of the lowercased account
+/// in hex (pen/internal/cli/service_task.go:41-64 taskName, pen/internal/state/names.go TaskPrefix).
+pub fn task_name(channel: PenChannel, account: &str) -> String {
+    use sha2::Digest as _;
+    // Go lowercases rune by rune (unicode.ToLower gives one rune); the first char of Rust's lowercase is that rune
+    let lower = |s: &str| -> String {
+        s.chars()
+            .map(|c| c.to_lowercase().next().unwrap_or(c))
+            .collect()
+    };
+    let short = &account[account.rfind('\\').map_or(0, |i| i + 1)..];
+    let mut name = String::new();
+    let mut dash = false;
+    for c in lower(short).chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
+            name.push(c);
+            dash = false;
+        } else if !dash {
+            name.push('-');
+            dash = true;
+        }
+    }
+    let sum = sha2::Sha256::digest(lower(account).as_bytes());
+    let hash: String = sum[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let prefix = match channel {
+        PenChannel::Release => "goat2-pen-",
+        PenChannel::Dev => "goat2-dev-pen-",
+    };
+    format!("{prefix}{name}-{hash}")
+}
+
+/// This user's account as Windows names it (`USERDOMAIN\USERNAME`, what Go's user.Current answers for the signed-in
+/// user); None when either is unset.
+pub fn windows_account() -> Option<String> {
+    let domain = std::env::var("USERDOMAIN").ok().filter(|v| !v.is_empty())?;
+    let user = std::env::var("USERNAME").ok().filter(|v| !v.is_empty())?;
+    Some(format!("{domain}\\{user}"))
+}
+
+/// Whether the Windows logon task that runs this channel's Go node for `account` exists (`schtasks /Query /TN <name>`
+/// succeeds, as pen/internal/cli/service.go:107 installedService asks). Only the `GOAT_PEN_IMPL=rust` supervisor asks,
+/// so a Rust opt-in never starts a node beside a Go task; the default path keeps today's launchd/systemd lookup.
+pub async fn windows_task_installed(
+    channel: PenChannel,
+    account: &str,
+    commands: &dyn ServiceCommands,
+) -> bool {
+    let name = task_name(channel, account);
+    commands
+        .run("schtasks", os(&["/Query", "/TN", &name], None))
+        .await
+        .is_ok()
+}
+
+/// Why the host leaves the Pen service alone under `selection`: with `GOAT_PEN_IMPL=rust` it never rewrites or
+/// restarts an OS service (D6), so a user's installed Go service keeps starting Go.
+pub fn refresh_refused(selection: &goat2_mesh::pen::ImplSelection) -> Option<&'static str> {
+    selection.is_rust().then_some(
+        "GOAT_PEN_IMPL=rust: the host changes no Pen service before Phase 4; the Go service was left as it is",
+    )
+}
+
 /// The program a unit's `ExecStart=` runs and its arguments, unquoted the way pen/internal/cli/service.go
 /// systemdWord quotes them (a double-quoted first word with `\\`, `\"` and `%%`), or a bare word with `%h` for
 /// the home folder (pen/install/pen.service).
@@ -342,6 +406,9 @@ pub async fn refresh_service(
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
+    if let Some(why) = refresh_refused(goat2_mesh::pen::impl_selection()) {
+        return Err(why.into());
+    }
     let temporary = Temporary::of_this_process();
     refresh_service_with(file, bundled, home, &temporary, commands, ready).await
 }
@@ -545,6 +612,9 @@ fn uid() -> u32 {
     0
 }
 
+#[cfg(test)]
+#[path = "pen_node_impl_tests.rs"]
+mod impl_tests;
 #[cfg(test)]
 #[path = "pen_node_tests.rs"]
 mod tests;
