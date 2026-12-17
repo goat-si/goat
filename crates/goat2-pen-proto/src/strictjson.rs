@@ -204,7 +204,8 @@ impl Parser<'_> {
             }
             self.digits();
         }
-        let text = std::str::from_utf8(&self.b[start..self.i]).map_err(|_| Error("number".into()))?;
+        let text =
+            std::str::from_utf8(&self.b[start..self.i]).map_err(|_| Error("number".into()))?;
         Ok(Value::Number(text.to_owned()))
     }
 
@@ -214,7 +215,9 @@ impl Parser<'_> {
         };
         let mut n = 0u32;
         for &c in h {
-            let d = char::from(c).to_digit(16).ok_or_else(|| Error("invalid \\u escape".into()))?;
+            let d = char::from(c)
+                .to_digit(16)
+                .ok_or_else(|| Error("invalid \\u escape".into()))?;
             n = n * 16 + d;
         }
         self.i += 4;
@@ -492,7 +495,9 @@ impl<'a> Fields<'a> {
         let mut out = 0;
         for v in self.get(name) {
             if **v != Value::Null {
-                out = v.as_i64().ok_or_else(|| Error(format!("cannot unmarshal into int field {name}")))?;
+                out = v
+                    .as_i64()
+                    .ok_or_else(|| Error(format!("cannot unmarshal into int field {name}")))?;
             }
         }
         Ok(out)
@@ -504,7 +509,10 @@ impl<'a> Fields<'a> {
         for v in self.get(name) {
             out = match v {
                 Value::Null => None,
-                v => Some(v.as_i64().ok_or_else(|| Error(format!("cannot unmarshal into int field {name}")))?),
+                v => Some(
+                    v.as_i64()
+                        .ok_or_else(|| Error(format!("cannot unmarshal into int field {name}")))?,
+                ),
             };
         }
         Ok(out)
@@ -515,7 +523,9 @@ impl<'a> Fields<'a> {
         let mut out = 0;
         for v in self.get(name) {
             if **v != Value::Null {
-                out = v.as_u64().ok_or_else(|| Error(format!("cannot unmarshal into uint field {name}")))?;
+                out = v
+                    .as_u64()
+                    .ok_or_else(|| Error(format!("cannot unmarshal into uint field {name}")))?;
             }
         }
         Ok(out)
@@ -527,7 +537,10 @@ impl<'a> Fields<'a> {
         for v in self.get(name) {
             out = match v {
                 Value::Null => None,
-                v => Some(v.as_u64().ok_or_else(|| Error(format!("cannot unmarshal into uint field {name}")))?),
+                v => Some(
+                    v.as_u64()
+                        .ok_or_else(|| Error(format!("cannot unmarshal into uint field {name}")))?,
+                ),
             };
         }
         Ok(out)
@@ -545,7 +558,9 @@ impl<'a> Fields<'a> {
                         match it {
                             Value::Null => list.push(String::new()),
                             Value::String(s) => list.push(s.clone()),
-                            _ => return err(format!("cannot unmarshal into []string field {name}")),
+                            _ => {
+                                return err(format!("cannot unmarshal into []string field {name}"));
+                            }
                         }
                     }
                     Some(list)
@@ -562,9 +577,10 @@ impl<'a> Fields<'a> {
         for v in self.get(name) {
             out = match v {
                 Value::Null => None,
-                Value::String(s) => {
-                    Some(std_b64_decode(s).ok_or_else(|| Error(format!("illegal base64 data in {name}")))?)
-                }
+                Value::String(s) => Some(
+                    std_b64_decode(s)
+                        .ok_or_else(|| Error(format!("illegal base64 data in {name}")))?,
+                ),
                 _ => return err(format!("cannot unmarshal into []byte field {name}")),
             };
         }
@@ -573,12 +589,18 @@ impl<'a> Fields<'a> {
 
     /// A slice field of elements with their own decoder (`[]T`): `None` is nil; `elem` decodes one element (a `null`
     /// element included, which Go leaves as the zero value or hands to the element's `UnmarshalJSON`).
-    pub fn list<T>(&self, name: &str, elem: impl Fn(&Value) -> Result<T, Error>) -> Result<Option<Vec<T>>, Error> {
+    pub fn list<T>(
+        &self,
+        name: &str,
+        elem: impl Fn(&Value) -> Result<T, Error>,
+    ) -> Result<Option<Vec<T>>, Error> {
         let mut out = None;
         for v in self.get(name) {
             out = match v {
                 Value::Null => None,
-                Value::Array(items) => Some(items.iter().map(&elem).collect::<Result<Vec<T>, Error>>()?),
+                Value::Array(items) => {
+                    Some(items.iter().map(&elem).collect::<Result<Vec<T>, Error>>()?)
+                }
                 _ => return err(format!("cannot unmarshal into slice field {name}")),
             };
         }
@@ -588,7 +610,11 @@ impl<'a> Fields<'a> {
     /// A `map[string]V` field: `None` is a nil map; objects merge into the map (Go keeps earlier keys), and `null`
     /// clears it. `elem` decodes one value (`null` included, which Go stores as the zero value).
     #[allow(clippy::type_complexity)] // reason: Go's ordered map of decoded values, used by two codecs only
-    pub fn map<V>(&self, name: &str, elem: impl Fn(&Value) -> Result<V, Error>) -> Result<Option<Vec<(String, V)>>, Error> {
+    pub fn map<V>(
+        &self,
+        name: &str,
+        elem: impl Fn(&Value) -> Result<V, Error>,
+    ) -> Result<Option<Vec<(String, V)>>, Error> {
         let mut out: Option<Vec<(String, V)>> = None;
         for v in self.get(name) {
             match v {
@@ -685,7 +711,7 @@ pub fn std_b64_encode(b: &[u8]) -> String {
 /// `encoding/json`'s decode of a `[]byte`: padded standard base64; non-zero trailing bits accepted, no newlines.
 pub fn std_b64_decode(s: &str) -> Option<Vec<u8>> {
     let b = s.as_bytes();
-    if b.len() % 4 != 0 {
+    if !b.len().is_multiple_of(4) {
         return None;
     }
     let groups = b.len() / 4;
@@ -813,20 +839,35 @@ mod tests {
     #[test]
     fn strings_decode_as_go() {
         let v = parse(b"\"a\\ud800b\\udc00\\ud83d\\ude00\xffz\"").expect("parse");
-        assert_eq!(v, Value::String("a\u{FFFD}b\u{FFFD}\u{1F600}\u{FFFD}z".into()));
+        assert_eq!(
+            v,
+            Value::String("a\u{FFFD}b\u{FFFD}\u{1F600}\u{FFFD}z".into())
+        );
         assert!(parse(b"\"a\x01\"").is_err());
         // A truncated 3-byte sequence is one U+FFFD per byte, as utf8.DecodeRune reads it.
-        assert_eq!(parse(b"\"\xe2\x82a\"").expect("parse"), Value::String("\u{FFFD}\u{FFFD}a".into()));
+        assert_eq!(
+            parse(b"\"\xe2\x82a\"").expect("parse"),
+            Value::String("\u{FFFD}\u{FFFD}a".into())
+        );
     }
 
     #[test]
     fn writes_as_go() {
         let s = Value::String("\u{8}\u{c}\n<>&\u{2028}\u{2029}\u{1}\u{7f}é".into());
-        assert_eq!(encode(&s), "\"\\b\\f\\n\\u003c\\u003e\\u0026\\u2028\\u2029\\u0001\u{7f}é\"".as_bytes());
+        assert_eq!(
+            encode(&s),
+            "\"\\b\\f\\n\\u003c\\u003e\\u0026\\u2028\\u2029\\u0001\u{7f}é\"".as_bytes()
+        );
         let v = Value::Object(vec![
             ("a".into(), Value::Array(vec![])),
             ("b".into(), Value::Object(vec![])),
-            ("c".into(), Value::Array(vec![Value::int(1), Value::Object(vec![("d".into(), Value::Null)])])),
+            (
+                "c".into(),
+                Value::Array(vec![
+                    Value::int(1),
+                    Value::Object(vec![("d".into(), Value::Null)]),
+                ]),
+            ),
         ]);
         assert_eq!(
             String::from_utf8(encode_indent(&v)).expect("utf8"),
@@ -837,7 +878,10 @@ mod tests {
     #[test]
     fn keys_follow_the_decoder() {
         assert!(keys(br#"{"a":1,"a":2}"#).is_err());
-        assert_eq!(keys(br#"{"a":1}}"#).expect("Go's decoder stops at the first value"), vec!["a".to_owned()]);
+        assert_eq!(
+            keys(br#"{"a":1}}"#).expect("Go's decoder stops at the first value"),
+            vec!["a".to_owned()]
+        );
         assert!(keys(br#"{"a":1}x"#).is_err());
         assert!(keys(b"[1]").is_err());
     }
@@ -849,7 +893,8 @@ mod tests {
         assert!(fold_eq("\u{212A}eys", "keys"));
         assert!(!fold_eq("\u{131}nviter", "inviter"));
         assert!(!fold_eq("sign_pub", "signPub"));
-        let v = parse(br#"{"Inviter":"x","inviter":"y","INVITER":"z","n":1,"n":null}"#).expect("parse");
+        let v =
+            parse(br#"{"Inviter":"x","inviter":"y","INVITER":"z","n":1,"n":null}"#).expect("parse");
         let f = Fields::of(&v, &["inviter", "n"]).expect("object");
         assert_eq!(f.string("inviter").expect("string"), "z");
         assert_eq!(f.i64("n").expect("int"), 1);

@@ -15,12 +15,20 @@ pub const MAX_SESSION_RECORDS: usize = MAX_RECORDS + MAX_POOL;
 
 /// `announce`: a set of the shared epoch announces [`VERSION_SHARED`] whatever `pen` says.
 pub fn announce(s: &RecordSet, pen: &str) -> String {
-    if s.shares { VERSION_SHARED.into() } else { pen.into() }
+    if s.shares {
+        VERSION_SHARED.into()
+    } else {
+        pen.into()
+    }
 }
 
 /// `own`: an empty set (joining) announces [`VERSION_SHARED`], else [`VERSION`].
 pub fn own(s: &RecordSet) -> &'static str {
-    if s.is_empty() { VERSION_SHARED } else { VERSION }
+    if s.is_empty() {
+        VERSION_SHARED
+    } else {
+        VERSION
+    }
 }
 
 /// `refuseEpoch`: a set of the shared epoch closes 4509 unless the peer announced it.

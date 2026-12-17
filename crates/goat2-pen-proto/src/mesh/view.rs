@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use super::owner::{self, Owner};
 use super::record::{
-    Account, EPOCH_SHARED, Record, TYPE_ACCOUNT, TYPE_ADDRS, TYPE_ADMIT, TYPE_FOUND, TYPE_HOST_KEYS, TYPE_LOCK,
-    TYPE_NAME, TYPE_OWNER, TYPE_REVOKE, account_of, mesh_id_of, node_id_of,
+    Account, EPOCH_SHARED, Record, TYPE_ACCOUNT, TYPE_ADDRS, TYPE_ADMIT, TYPE_FOUND,
+    TYPE_HOST_KEYS, TYPE_LOCK, TYPE_NAME, TYPE_OWNER, TYPE_REVOKE, account_of, mesh_id_of,
+    node_id_of,
 };
 use crate::strictjson::{self, Value};
 
@@ -200,7 +201,10 @@ pub fn compute(mesh_id: &str, recs: &[&Record]) -> View {
 /// own previous one counts only when named in its prev (ADR-0026).
 pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, direct: bool) -> View {
     let order = canonical_order_bare(recs, bare);
-    let mut v = View { mesh_id: mesh_id.to_owned(), ..View::default() };
+    let mut v = View {
+        mesh_id: mesh_id.to_owned(),
+        ..View::default()
+    };
     let mut pos: HashMap<&str, usize> = HashMap::with_capacity(order.len());
     for (i, r) in order.iter().enumerate() {
         pos.insert(r.hash.as_str(), i);
@@ -221,20 +225,31 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
             a[j / 64] |= 1 << (j % 64);
         }
         anc.push(a);
-        by_chain.entry((r.b.by.as_str(), r.b.n)).or_default().push(i);
+        by_chain
+            .entry((r.b.by.as_str(), r.b.n))
+            .or_default()
+            .push(i);
     }
     let has = |a: &Vec<u64>, j: usize| a[j / 64] & (1 << (j % 64)) != 0;
     let mut claimed: HashSet<(&str, u64)> = HashSet::new();
     let mut used_nonces: HashSet<String> = HashSet::new();
     let mut admitted: HashMap<String, Vec<String>> = HashMap::new();
     let mut compromised: HashSet<String> = HashSet::new();
-    let (mut accounts, mut locks_on, mut locks_off, mut owners) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut accounts, mut locks_on, mut locks_off, mut owners) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
 
     fn revoke(v: &mut View, k: &str) {
         if let Some(m) = v.members.remove(k) {
             v.revoked.insert(k.to_owned(), m);
         } else if !v.revoked.contains_key(k) {
-            v.revoked.insert(k.to_owned(), Member { sign_pub: k.to_owned(), node_id: node_id_of(k), ..Member::default() });
+            v.revoked.insert(
+                k.to_owned(),
+                Member {
+                    sign_pub: k.to_owned(),
+                    node_id: node_id_of(k),
+                    ..Member::default()
+                },
+            );
         }
     }
 
@@ -302,7 +317,10 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
                 if v.members.contains_key(&c.sign_pub) {
                     continue;
                 }
-                if v.members.values().any(|m| m.noise_pub == c.noise_pub || m.node_id == c.node_id) {
+                if v.members
+                    .values()
+                    .any(|m| m.noise_pub == c.noise_pub || m.node_id == c.node_id)
+                {
                     continue;
                 }
                 used_nonces.insert(c.nonce.clone());
@@ -321,7 +339,10 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
                 }
                 v.members.insert(c.sign_pub.clone(), m);
                 v.admission.insert(c.sign_pub.clone(), r.hash.clone());
-                admitted.entry(b.by.clone()).or_default().push(c.sign_pub.clone());
+                admitted
+                    .entry(b.by.clone())
+                    .or_default()
+                    .push(c.sign_pub.clone());
             }
             TYPE_REVOKE => {
                 for s in b.subjects() {
@@ -346,7 +367,9 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
                 }
             }
             TYPE_NAME => {
-                let Some(m) = v.members.get_mut(&b.subject) else { continue };
+                let Some(m) = v.members.get_mut(&b.subject) else {
+                    continue;
+                };
                 m.name.clone_from(&b.name);
             }
             TYPE_HOST_KEYS => {
@@ -382,7 +405,10 @@ pub fn compute_with(mesh_id: &str, recs: &[&Record], bare: &HashSet<String>, dir
         v.effective.insert(r.hash.clone());
     }
     let kept = |idx: &[usize]| -> Vec<usize> {
-        idx.iter().copied().filter(|&i| !compromised.contains(&order[i].b.by)).collect()
+        idx.iter()
+            .copied()
+            .filter(|&i| !compromised.contains(&order[i].b.by))
+            .collect()
     };
     if let Some(&last) = kept(&accounts).last() {
         let rec = order[last];

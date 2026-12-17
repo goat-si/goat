@@ -21,7 +21,11 @@ impl Subject {
         let bytes = strictjson::encode(v);
         let obj = strictjson::unmarshal_exact(&bytes, NAMES)?;
         let f = Fields::of(&obj, NAMES)?;
-        Ok(Subject { sign_pub: f.string("signPub")?, noise_pub: f.string("noisePub")?, name: f.string("name")? })
+        Ok(Subject {
+            sign_pub: f.string("signPub")?,
+            noise_pub: f.string("noisePub")?,
+            name: f.string("name")?,
+        })
     }
 
     /// `Subject`'s JSON.
@@ -59,5 +63,7 @@ impl Subject {
 
 /// `ValidMintID`: 1 to 64 ASCII letters, digits, `-`, `_`, `.` or `:`.
 pub fn valid_mint_id(m: &str) -> bool {
-    (1..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+    (1..=64).contains(&m.len())
+        && m.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
 }

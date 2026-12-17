@@ -3,8 +3,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::lineage::{Intro, SHARE_LOCKS, SHARE_ORDINARY, SHARE_REVOKES, introductions, sort_by_hash};
-use super::record::{EPOCH_SHARED, Record, TYPE_ADMIT, TYPE_FOUND, TYPE_LOCK, TYPE_OWNER, TYPE_REVOKE};
+use super::lineage::{
+    Intro, SHARE_LOCKS, SHARE_ORDINARY, SHARE_REVOKES, introductions, sort_by_hash,
+};
+use super::record::{
+    EPOCH_SHARED, Record, TYPE_ADMIT, TYPE_FOUND, TYPE_LOCK, TYPE_OWNER, TYPE_REVOKE,
+};
 use super::view::compute_with;
 
 /// The kept records by hash, and the introductions they were chosen by.
@@ -13,7 +17,8 @@ pub type Kept<'a> = (HashMap<String, &'a Record>, HashMap<String, Intro>);
 /// `selectShares`.
 pub fn select_shares<'a>(mesh_id: &str, cands: &[&'a Record]) -> Kept<'a> {
     let (keys, admits) = introductions(mesh_id, cands, true);
-    let mut kept: HashMap<String, &'a Record> = admits.iter().map(|r| (r.hash.clone(), *r)).collect();
+    let mut kept: HashMap<String, &'a Record> =
+        admits.iter().map(|r| (r.hash.clone(), *r)).collect();
     let mut groups: HashMap<(usize, bool), Vec<&'a Record>> = HashMap::new();
     let mut revokes: HashMap<(String, usize, bool), &'a Record> = HashMap::new();
     let mut owners: Vec<&'a Record> = Vec::new();
@@ -36,7 +41,10 @@ pub fn select_shares<'a>(mesh_id: &str, cands: &[&'a Record]) -> Kept<'a> {
             owners.push(r);
             continue;
         }
-        groups.entry((k.lineage, r.b.typ == TYPE_LOCK && !r.opaque)).or_default().push(r);
+        groups
+            .entry((k.lineage, r.b.typ == TYPE_LOCK && !r.opaque))
+            .or_default()
+            .push(r);
     }
     let mut by_lineage: HashMap<usize, Vec<&'a Record>> = HashMap::new();
     for ((_, lineage, _), r) in &revokes {
@@ -64,7 +72,11 @@ pub fn select_shares<'a>(mesh_id: &str, cands: &[&'a Record]) -> Kept<'a> {
             if *lock {
                 continue;
             }
-            let limit = if Some(*lineage) == winner_lineage { SHARE_ORDINARY - 1 } else { SHARE_ORDINARY };
+            let limit = if Some(*lineage) == winner_lineage {
+                SHARE_ORDINARY - 1
+            } else {
+                SHARE_ORDINARY
+            };
             for r in rs.iter().take(limit) {
                 into.insert(r.hash.clone(), r);
             }
@@ -101,7 +113,9 @@ pub fn select_shares<'a>(mesh_id: &str, cands: &[&'a Record]) -> Kept<'a> {
         let mut trial = kept.clone();
         trial.insert(winner.hash.clone(), winner);
         ordinary(&mut trial, Some(winner_lineage));
-        if owners.len() == 1 && groups.get(&(winner_lineage, false)).map_or(0, Vec::len) < SHARE_ORDINARY {
+        if owners.len() == 1
+            && groups.get(&(winner_lineage, false)).map_or(0, Vec::len) < SHARE_ORDINARY
+        {
             return (trial, keys);
         }
         let recs: Vec<&Record> = trial.values().copied().collect();

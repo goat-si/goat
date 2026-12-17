@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::lineage::sort_by_hash;
 use super::owner::{self, Owner};
 use super::record::{
-    self, EPOCH_SHARED, MAX_ACCOUNT_ADMIT_PREV, MAX_PREV, MAX_SHARED_PREV, MeshError, Record, RecordFields,
-    TYPE_ADMIT, TYPE_FOUND, TYPE_OWNER, TYPE_REVOKE, mesh_id_of,
+    self, EPOCH_SHARED, MAX_ACCOUNT_ADMIT_PREV, MAX_PREV, MAX_SHARED_PREV, MeshError, Record,
+    RecordFields, TYPE_ADMIT, TYPE_FOUND, TYPE_OWNER, TYPE_REVOKE, mesh_id_of,
 };
 use super::shares::{bare_of, select_shares};
 use super::view::{View, canonical_order_bare, compute_with};
@@ -119,8 +119,12 @@ impl RecordSet {
             if r.b.typ == TYPE_FOUND && mesh_id_of(&r) == self.mesh_id {
                 self.version = r.b.v;
                 self.shares = self.shares || r.b.v == EPOCH_SHARED;
-                let stale: Vec<String> =
-                    self.pool.values().filter(|e| !self.belongs(&e.r)).map(|e| e.r.hash.clone()).collect();
+                let stale: Vec<String> = self
+                    .pool
+                    .values()
+                    .filter(|e| !self.belongs(&e.r))
+                    .map(|e| e.r.hash.clone())
+                    .collect();
                 for h in stale {
                     self.pool_remove(&h);
                 }
@@ -145,12 +149,18 @@ impl RecordSet {
             self.learn_version(recs);
         }
         if self.shares {
-            return Merged { added: self.merge_shared(recs), full: false };
+            return Merged {
+                added: self.merge_shared(recs),
+                full: false,
+            };
         }
         let mut out = Merged::default();
         for r in recs {
             let Some(r) = self.verified(r) else { continue };
-            if !self.belongs(&r) || self.recs.contains_key(&r.hash) || self.pool.contains_key(&r.hash) {
+            if !self.belongs(&r)
+                || self.recs.contains_key(&r.hash)
+                || self.pool.contains_key(&r.hash)
+            {
                 continue;
             }
             if self.prev_present(&r) {
@@ -162,7 +172,12 @@ impl RecordSet {
         let mut progress = !out.added.is_empty();
         while progress {
             progress = false;
-            let mut ready: Vec<Pooled> = self.pool.values().filter(|e| self.prev_present(&e.r)).cloned().collect();
+            let mut ready: Vec<Pooled> = self
+                .pool
+                .values()
+                .filter(|e| self.prev_present(&e.r))
+                .cloned()
+                .collect();
             ready.sort_by_key(|e| e.seq);
             for e in ready {
                 self.pool_remove(&e.r.hash);
@@ -189,13 +204,21 @@ impl RecordSet {
     /// `store`: keeps a record whose prev is present, if its signer was introduced in its past and the caps allow it.
     fn store(&mut self, r: &Record) -> Result<bool, ()> {
         let revoke = r.b.typ == TYPE_REVOKE && !r.opaque;
-        if !self.uncapped && (self.recs.len() >= MAX_RECORDS || (!revoke && self.recs.len() >= MAX_ORDINARY)) {
+        if !self.uncapped
+            && (self.recs.len() >= MAX_RECORDS || (!revoke && self.recs.len() >= MAX_ORDINARY))
+        {
             return Err(());
         }
         if !self.introduced(r) {
             return Ok(false);
         }
-        if revoke && !r.b.subjects().iter().all(|k| self.introduced_in(k, r.b.prev())) {
+        if revoke
+            && !r
+                .b
+                .subjects()
+                .iter()
+                .all(|k| self.introduced_in(k, r.b.prev()))
+        {
             return Ok(false);
         }
         self.recs.insert(r.hash.clone(), r.clone());
@@ -210,7 +233,10 @@ impl RecordSet {
     }
 
     fn mark(&mut self, key: &str, hash: &str) {
-        self.reach.entry(key.to_owned()).or_default().insert(hash.to_owned());
+        self.reach
+            .entry(key.to_owned())
+            .or_default()
+            .insert(hash.to_owned());
     }
 
     fn introduced(&self, r: &Record) -> bool {
@@ -253,7 +279,13 @@ impl RecordSet {
         }
         self.pool_seq += 1;
         *self.pool_by.entry(r.b.by.clone()).or_insert(0) += 1;
-        self.pool.insert(r.hash.clone(), Pooled { r, seq: self.pool_seq });
+        self.pool.insert(
+            r.hash.clone(),
+            Pooled {
+                r,
+                seq: self.pool_seq,
+            },
+        );
     }
 
     fn oldest(&self, by: Option<&str>) -> Option<String> {
@@ -265,7 +297,9 @@ impl RecordSet {
     }
 
     fn pool_remove(&mut self, hash: &str) {
-        let Some(e) = self.pool.remove(hash) else { return };
+        let Some(e) = self.pool.remove(hash) else {
+            return;
+        };
         if let Some(n) = self.pool_by.get_mut(&e.r.b.by) {
             *n -= 1;
             if *n == 0 {
@@ -285,7 +319,11 @@ impl RecordSet {
         let mut seen: HashSet<String> = HashSet::new();
         for r in recs {
             let Some(r) = self.verified(r) else { continue };
-            if self.recs.contains_key(&r.hash) || seen.contains(&r.hash) || !self.belongs(&r) || self.pool.contains_key(&r.hash) {
+            if self.recs.contains_key(&r.hash)
+                || seen.contains(&r.hash)
+                || !self.belongs(&r)
+                || self.pool.contains_key(&r.hash)
+            {
                 continue;
             }
             seen.insert(r.hash.clone());
@@ -312,8 +350,15 @@ impl RecordSet {
                 self.pool_add((*r).clone());
             }
         }
-        let new_recs: HashMap<String, Record> = kept.iter().map(|(h, r)| (h.clone(), (*r).clone())).collect();
-        let mut added: Vec<Record> = new_recs.values().filter(|r| !self.recs.contains_key(&r.hash)).cloned().collect();
+        let new_recs: HashMap<String, Record> = kept
+            .iter()
+            .map(|(h, r)| (h.clone(), (*r).clone()))
+            .collect();
+        let mut added: Vec<Record> = new_recs
+            .values()
+            .filter(|r| !self.recs.contains_key(&r.hash))
+            .cloned()
+            .collect();
         let new_bare = bare_of(&kept);
         drop(cands);
         self.recs = new_recs;
@@ -329,7 +374,10 @@ impl RecordSet {
 
     /// `Records`: the stored set in canonical order.
     pub fn records(&self) -> Vec<Record> {
-        canonical_order_bare(&self.all(), &self.bare).into_iter().cloned().collect()
+        canonical_order_bare(&self.all(), &self.bare)
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     /// `Bare`: the hashes kept without a record, sorted.
@@ -391,13 +439,25 @@ impl RecordSet {
     /// `missingFrom`: stored records not in `have`, in canonical order.
     pub fn missing_from(&self, have: &[String]) -> Vec<Record> {
         let known: HashSet<&str> = have.iter().map(String::as_str).collect();
-        self.records().into_iter().filter(|r| !known.contains(r.hash.as_str())).collect()
+        self.records()
+            .into_iter()
+            .filter(|r| !known.contains(r.hash.as_str()))
+            .collect()
     }
 
     /// `heads`: the tips (records no stored record names in prev), by hash.
     pub fn heads(&self) -> Vec<String> {
-        let referenced: HashSet<&str> = self.recs.values().flat_map(|r| r.b.prev().iter().map(String::as_str)).collect();
-        let mut out: Vec<String> = self.recs.keys().filter(|h| !referenced.contains(h.as_str())).cloned().collect();
+        let referenced: HashSet<&str> = self
+            .recs
+            .values()
+            .flat_map(|r| r.b.prev().iter().map(String::as_str))
+            .collect();
+        let mut out: Vec<String> = self
+            .recs
+            .keys()
+            .filter(|h| !referenced.contains(h.as_str()))
+            .cloned()
+            .collect();
         out.sort();
         out
     }
@@ -413,7 +473,10 @@ impl RecordSet {
         let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
         for r in self.recs.values() {
             for p in r.b.prev() {
-                children.entry(p.as_str()).or_default().push(r.hash.as_str());
+                children
+                    .entry(p.as_str())
+                    .or_default()
+                    .push(r.hash.as_str());
             }
         }
         for c in children.values_mut() {
@@ -451,7 +514,13 @@ impl RecordSet {
     }
 
     /// `appendLocked`: signs the signer's next record over the current heads and stores it. The caller saves.
-    pub fn append(&mut self, id: &PenIdentity, typ: &str, at: i64, f: &RecordFields) -> Result<Record, MeshError> {
+    pub fn append(
+        &mut self,
+        id: &PenIdentity,
+        typ: &str,
+        at: i64,
+        f: &RecordFields,
+    ) -> Result<Record, MeshError> {
         if typ == TYPE_OWNER && (!self.shares || self.version < EPOCH_SHARED) {
             return record::fail(owner::ERR_OWNER_REQUIRES_V2);
         }
@@ -492,10 +561,24 @@ impl RecordSet {
                 prev.sort();
             }
         }
-        let r = record::sign_v(self.version.max(1), id, self.channel, &self.mesh_id, typ, n, Some(&prev), at, f)?;
+        let r = record::sign_v(
+            self.version.max(1),
+            id,
+            self.channel,
+            &self.mesh_id,
+            typ,
+            n,
+            Some(&prev),
+            at,
+            f,
+        )?;
         let merged = self.merge_inner(std::slice::from_ref(&r));
         if merged.added.len() != 1 {
-            return record::fail(if merged.full { ERR_FULL } else { "mesh: own record was not stored" });
+            return record::fail(if merged.full {
+                ERR_FULL
+            } else {
+                "mesh: own record was not stored"
+            });
         }
         self.self_n = n;
         if by == self.self_key {
@@ -535,12 +618,20 @@ impl RecordSet {
 }
 
 /// `FromJoin`: a set from a joined record list, after checking a founding record names `mesh_id`.
-pub fn from_join(channel: ChannelTag, mesh_id: &str, recs: &[Record]) -> Result<RecordSet, MeshError> {
+pub fn from_join(
+    channel: ChannelTag,
+    mesh_id: &str,
+    recs: &[Record],
+) -> Result<RecordSet, MeshError> {
     let mut s = RecordSet::new(channel, mesh_id);
     if s.merge(recs).full {
         return record::fail(ERR_FULL);
     }
-    if !s.recs.values().any(|r| r.b.typ == TYPE_FOUND && mesh_id_of(r) == mesh_id) {
+    if !s
+        .recs
+        .values()
+        .any(|r| r.b.typ == TYPE_FOUND && mesh_id_of(r) == mesh_id)
+    {
         return record::fail("mesh: joined set has no founding record for its mesh id");
     }
     Ok(s)

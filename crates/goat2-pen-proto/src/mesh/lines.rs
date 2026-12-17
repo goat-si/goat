@@ -40,8 +40,26 @@ pub struct Msg {
 }
 
 const NAMES: &[&str] = &[
-    "t", "pen", "have", "records", "mesh", "inviter", "nonce", "card", "reason", "signPub", "notMember", "assertion", "id",
-    "member", "qrRequestId", "qrChallenge", "qrExpiresAt", "qrApproverNodeId", "qrVerifyCode", "deviceOs",
+    "t",
+    "pen",
+    "have",
+    "records",
+    "mesh",
+    "inviter",
+    "nonce",
+    "card",
+    "reason",
+    "signPub",
+    "notMember",
+    "assertion",
+    "id",
+    "member",
+    "qrRequestId",
+    "qrChallenge",
+    "qrExpiresAt",
+    "qrApproverNodeId",
+    "qrVerifyCode",
+    "deviceOs",
 ];
 
 fn put(m: &mut Vec<(String, Value)>, k: &str, v: &str) {
@@ -59,7 +77,14 @@ impl Msg {
             m.push(("have".into(), Value::strings(Some(h))));
         }
         if let Some(rs) = self.records.as_deref().filter(|r| !r.is_empty()) {
-            m.push(("records".into(), Value::Array(rs.iter().map(|r| r.as_ref().map_or(Value::Null, Record::to_value)).collect())));
+            m.push((
+                "records".into(),
+                Value::Array(
+                    rs.iter()
+                        .map(|r| r.as_ref().map_or(Value::Null, Record::to_value))
+                        .collect(),
+                ),
+            ));
         }
         put(&mut m, "mesh", &self.mesh);
         put(&mut m, "inviter", &self.inviter);
@@ -101,7 +126,9 @@ impl Msg {
         }
         let records = f.list("records", |r| match r {
             Value::Null => Ok(None),
-            r => Record::from_value(r).map(Some).map_err(|e| strictjson::Error(e.0)),
+            r => Record::from_value(r)
+                .map(Some)
+                .map_err(|e| strictjson::Error(e.0)),
         })?;
         Ok(Msg {
             t: f.string("t")?,
@@ -116,7 +143,11 @@ impl Msg {
             sign_pub: f.string("signPub")?,
             not_member: f.bool("notMember")?,
             // A RawMessage takes the member as it is, null included.
-            assertion: f.each("assertion").last().map(|v| (*v).clone()).filter(|v| *v != Value::Null),
+            assertion: f
+                .each("assertion")
+                .last()
+                .map(|v| (*v).clone())
+                .filter(|v| *v != Value::Null),
             id: f.string("id")?,
             member: f.string("member")?,
             qr_request_id: f.string("qrRequestId")?,
@@ -142,7 +173,11 @@ pub fn encode_line(m: &Msg) -> Result<Vec<Vec<u8>>, MeshError> {
 /// `writeRecords`: records lines of at most 64 records each.
 pub fn records_lines(recs: &[Record]) -> Vec<Msg> {
     recs.chunks(LINE_RECORDS)
-        .map(|c| Msg { t: "records".into(), records: Some(c.iter().cloned().map(Some).collect()), ..Msg::default() })
+        .map(|c| Msg {
+            t: "records".into(),
+            records: Some(c.iter().cloned().map(Some).collect()),
+            ..Msg::default()
+        })
         .collect()
 }
 
@@ -163,7 +198,7 @@ impl LineReader {
     }
 
     /// The next whole line, `Ok(None)` when more bytes are needed, or the close code for a bad line.
-    pub fn next(&mut self) -> Result<Option<Msg>, CloseWith> {
+    pub fn next_line(&mut self) -> Result<Option<Msg>, CloseWith> {
         if let Some(i) = self.buf.iter().position(|&c| c == b'\n') {
             if i + 1 > MAX_LINE {
                 return Err(CloseWith(close_code::CRYPTO));

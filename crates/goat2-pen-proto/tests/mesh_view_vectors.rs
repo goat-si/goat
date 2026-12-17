@@ -22,7 +22,12 @@ fn s(v: &Value, k: &str) -> String {
 
 fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     match v {
-        Value::Object(m) => &m.iter().find(|(n, _)| n == k).unwrap_or_else(|| panic!("missing {k}")).1,
+        Value::Object(m) => {
+            &m.iter()
+                .find(|(n, _)| n == k)
+                .unwrap_or_else(|| panic!("missing {k}"))
+                .1
+        }
         _ => panic!("not an object"),
     }
 }
@@ -43,25 +48,45 @@ fn b(v: &Value, k: &str) -> bool {
 }
 
 fn strs(v: &Value) -> Vec<String> {
-    arr(v).iter().map(|x| match x {
-        Value::String(s) => s.clone(),
-        other => panic!("not a string: {other:?}"),
-    }).collect()
+    arr(v)
+        .iter()
+        .map(|x| match x {
+            Value::String(s) => s.clone(),
+            other => panic!("not a string: {other:?}"),
+        })
+        .collect()
 }
 
 /// The comparable view form the Go generator writes (`meshViewJSON`).
 fn view_json(v: &View) -> String {
-    let effective: Vec<String> = v.order.iter().filter(|h| v.effective.contains(*h)).cloned().collect();
+    let effective: Vec<String> = v
+        .order
+        .iter()
+        .filter(|h| v.effective.contains(*h))
+        .cloned()
+        .collect();
     let out = Value::Object(vec![
         ("meshId".into(), Value::str(&v.mesh_id)),
-        ("members".into(), Value::Array(v.sorted_members().iter().map(|m| m.to_value()).collect())),
-        ("revoked".into(), Value::Array(v.sorted_revoked().iter().map(|m| m.to_value()).collect())),
+        (
+            "members".into(),
+            Value::Array(v.sorted_members().iter().map(|m| m.to_value()).collect()),
+        ),
+        (
+            "revoked".into(),
+            Value::Array(v.sorted_revoked().iter().map(|m| m.to_value()).collect()),
+        ),
         ("order".into(), Value::strings(Some(&v.order))),
         ("effective".into(), Value::strings(Some(&effective))),
-        ("account".into(), v.account.as_ref().map_or(Value::Null, |a| a.to_value())),
+        (
+            "account".into(),
+            v.account.as_ref().map_or(Value::Null, |a| a.to_value()),
+        ),
         ("locked".into(), Value::Bool(v.locked)),
         ("explicitLock".into(), Value::Bool(v.explicit_lock)),
-        ("owner".into(), v.owner.as_ref().map_or(Value::Null, |o| o.to_value())),
+        (
+            "owner".into(),
+            v.owner.as_ref().map_or(Value::Null, |o| o.to_value()),
+        ),
     ]);
     String::from_utf8(strictjson::encode(&out)).expect("utf8")
 }
@@ -74,7 +99,11 @@ fn rust_matches_go_on_every_seeded_record_set() {
     let mut records_checked = 0;
     for c in cases {
         let name = s(c, "name");
-        let ch = if s(c, "channel") == "dev" { ChannelTag::Dev } else { ChannelTag::Release };
+        let ch = if s(c, "channel") == "dev" {
+            ChannelTag::Dev
+        } else {
+            ChannelTag::Release
+        };
         let mesh_id = s(c, "meshId");
         let wires = strs(get(c, "records"));
         let expect = arr(get(c, "verify"));
@@ -82,12 +111,23 @@ fn rust_matches_go_on_every_seeded_record_set() {
         let mut decoded: Vec<Option<Record>> = Vec::new();
         let mut verified: Vec<Record> = Vec::new();
         for (i, (w, e)) in wires.iter().zip(expect).enumerate() {
-            let r = strictjson::parse(w.as_bytes()).ok().and_then(|v| Record::from_value(&v).ok());
-            assert_eq!(r.is_some(), b(e, "decoded"), "{name} record {i} decode: {w}");
+            let r = strictjson::parse(w.as_bytes())
+                .ok()
+                .and_then(|v| Record::from_value(&v).ok());
+            assert_eq!(
+                r.is_some(),
+                b(e, "decoded"),
+                "{name} record {i} decode: {w}"
+            );
             if let Some(r) = &r {
                 let mut probe = Record::new(r.body.clone(), r.sig.clone());
                 let res = probe.verify(ch);
-                assert_eq!(res.is_ok(), b(e, "ok"), "{name} record {i} verify ({res:?}): {}", String::from_utf8_lossy(&r.body));
+                assert_eq!(
+                    res.is_ok(),
+                    b(e, "ok"),
+                    "{name} record {i} verify ({res:?}): {}",
+                    String::from_utf8_lossy(&r.body)
+                );
                 if res.is_ok() {
                     assert_eq!(probe.opaque, b(e, "opaque"), "{name} record {i} opaque");
                     verified.push(probe);
@@ -100,7 +140,11 @@ fn rust_matches_go_on_every_seeded_record_set() {
         let refs: Vec<&Record> = verified.iter().collect();
         let computed = view_json(&compute(&mesh_id, &refs));
         let want_compute = s(c, "compute");
-        let want_compute = if want_compute == "store" { s(store, "view") } else { want_compute };
+        let want_compute = if want_compute == "store" {
+            s(store, "view")
+        } else {
+            want_compute
+        };
         assert_eq!(computed, want_compute, "{name} compute");
 
         let mut set = RecordSet::new(ch, &mesh_id);
@@ -118,13 +162,21 @@ fn rust_matches_go_on_every_seeded_record_set() {
             let merged = set.merge(&input);
             let got: Vec<String> = merged.added.iter().map(|r| r.hash.clone()).collect();
             assert_eq!(got, strs(&added[bi]), "{name} batch {bi} added");
-            assert_eq!(merged.full, full[bi] == Value::Bool(true), "{name} batch {bi} full");
+            assert_eq!(
+                merged.full,
+                full[bi] == Value::Bool(true),
+                "{name} batch {bi} full"
+            );
         }
         assert_eq!(set.shares, b(store, "shares"), "{name} shares");
         let recs: Vec<String> = set.records().iter().map(|r| r.hash.clone()).collect();
         assert_eq!(recs, strs(get(store, "records")), "{name} records");
         if let Some(found) = set.records().iter().find(|r| r.b.typ == "found") {
-            assert_eq!(Value::int(found.b.v), *get(store, "version"), "{name} version");
+            assert_eq!(
+                Value::int(found.b.v),
+                *get(store, "version"),
+                "{name} version"
+            );
         }
         assert_eq!(set.bare(), strs(get(store, "bare")), "{name} bare");
         assert_eq!(view_json(set.view()), s(store, "view"), "{name} store view");

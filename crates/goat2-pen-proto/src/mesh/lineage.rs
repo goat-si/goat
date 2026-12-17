@@ -21,12 +21,16 @@ pub struct Intro {
 }
 
 pub(crate) fn sort_by_hash(rs: &mut [&Record]) {
-    rs.sort_by(|a, b| a.sum.cmp(&b.sum));
+    rs.sort_by_key(|r| r.sum);
 }
 
 /// `introductions`: which keys the found and admit records of `recs` introduce, and in which lineage; with `limit`
 /// the founder-admit and per-lineage admit shares apply and the kept admits are returned.
-pub(crate) fn introductions<'a>(mesh_id: &str, recs: &[&'a Record], limit: bool) -> (HashMap<String, Intro>, Vec<&'a Record>) {
+pub(crate) fn introductions<'a>(
+    mesh_id: &str,
+    recs: &[&'a Record],
+    limit: bool,
+) -> (HashMap<String, Intro>, Vec<&'a Record>) {
     let mut kept = Vec::new();
     let mut founder = String::new();
     for r in recs {
@@ -43,7 +47,13 @@ pub(crate) fn introductions<'a>(mesh_id: &str, recs: &[&'a Record], limit: bool)
     if founder.is_empty() {
         return (keys, kept);
     }
-    keys.insert(founder.clone(), Intro { lineage: 0, depth: 0 });
+    keys.insert(
+        founder.clone(),
+        Intro {
+            lineage: 0,
+            depth: 0,
+        },
+    );
     let mut fa: Vec<&Record> = Vec::new();
     let mut by_signer: HashMap<&str, Vec<&Record>> = HashMap::new();
     for r in recs {
@@ -86,14 +96,19 @@ pub(crate) fn introductions<'a>(mesh_id: &str, recs: &[&'a Record], limit: bool)
             chosen.push(r);
         }
         kept.extend(chosen.iter().copied());
-        introduce(&mut keys, &chosen, depth, |keys, r| keys[r.b.by.as_str()].lineage);
+        introduce(&mut keys, &chosen, depth, |keys, r| {
+            keys[r.b.by.as_str()].lineage
+        });
         depth += 1;
     }
     (keys, kept)
 }
 
 fn card_nonce(r: &Record) -> String {
-    r.b.card.as_ref().map(|c| c.c.nonce.clone()).unwrap_or_default()
+    r.b.card
+        .as_ref()
+        .map(|c| c.c.nonce.clone())
+        .unwrap_or_default()
 }
 
 fn introduce(

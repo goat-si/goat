@@ -35,7 +35,7 @@ fn control_format_or_separator(c: char) -> bool {
 /// `ValidOwnerName`.
 pub fn valid_owner_name(s: &str) -> bool {
     let n = s.chars().count();
-    if n < 1 || n > MAX_OWNER_NAME_RUNES || s.trim().is_empty() {
+    if !(1..=MAX_OWNER_NAME_RUNES).contains(&n) || s.trim().is_empty() {
         return false;
     }
     !s.chars().any(control_format_or_separator)
@@ -46,7 +46,8 @@ pub fn valid_owner_account_id(s: &str) -> bool {
     if s.is_empty() || s.len() > MAX_OWNER_ACCOUNT_ID_LEN {
         return false;
     }
-    !s.chars().any(|c| c.is_whitespace() || control_format_or_separator(c))
+    !s.chars()
+        .any(|c| c.is_whitespace() || control_format_or_separator(c))
 }
 
 /// `ValidOwnerAvatar`: a safe https URL, or a short token or emoji sequence.
@@ -55,13 +56,19 @@ pub fn valid_owner_avatar(s: &str) -> bool {
         return false;
     }
     if s.starts_with("https://") {
-        if s.chars().any(|c| c.is_whitespace() || control_format_or_separator(c)) {
+        if s.chars()
+            .any(|c| c.is_whitespace() || control_format_or_separator(c))
+        {
             return false;
         }
         let Some(u) = gourl::parse(s) else {
             return false;
         };
-        return u.scheme == "https" && u.opaque.is_empty() && !u.user && !u.host.is_empty() && !u.hostname().is_empty();
+        return u.scheme == "https"
+            && u.opaque.is_empty()
+            && !u.user
+            && !u.host.is_empty()
+            && !u.hostname().is_empty();
     }
     if s.chars().count() > MAX_OWNER_AVATAR_TOKEN_RUNES {
         return false;
@@ -74,7 +81,9 @@ pub fn valid_owner_avatar(s: &str) -> bool {
             || r.is_whitespace()
             || matches!(
                 cat(r),
-                GeneralCategory::Control | GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator
+                GeneralCategory::Control
+                    | GeneralCategory::LineSeparator
+                    | GeneralCategory::ParagraphSeparator
             )
         {
             return false;
@@ -128,7 +137,9 @@ impl Owner {
 
 /// `ownerFromRecord`.
 pub(crate) fn owner_from_record(r: &Record) -> Option<Owner> {
-    let (Some(name), Some(lamport), Some(updated_at)) = (&r.b.owner_name, r.b.lamport, r.b.updated_at) else {
+    let (Some(name), Some(lamport), Some(updated_at)) =
+        (&r.b.owner_name, r.b.lamport, r.b.updated_at)
+    else {
         return None;
     };
     Some(Owner {

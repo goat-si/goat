@@ -17,7 +17,11 @@ pub fn admitted_cleanly(v: &View, own: &View, k: &str) -> bool {
         if own.revoked.contains_key(key) || m.admitted_by.is_empty() {
             return false;
         }
-        match v.members.get(&m.admitted_by).or_else(|| v.revoked.get(&m.admitted_by)) {
+        match v
+            .members
+            .get(&m.admitted_by)
+            .or_else(|| v.revoked.get(&m.admitted_by))
+        {
             Some(next) => m = next,
             None => return false,
         }

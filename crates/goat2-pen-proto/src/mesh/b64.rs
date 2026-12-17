@@ -37,7 +37,10 @@ pub fn decode(s: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(vals.len() * 3 / 4);
     for chunk in vals.chunks(4) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &d)| n | (d << (18 - 6 * i)));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &d)| n | (d << (18 - 6 * i)));
         let bytes = n.to_be_bytes();
         out.extend_from_slice(&bytes[1..chunk.len()]);
     }

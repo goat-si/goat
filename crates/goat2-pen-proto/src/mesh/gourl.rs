@@ -73,7 +73,8 @@ fn valid_optional_port(p: &[u8]) -> bool {
 }
 
 fn valid_userinfo(s: &str) -> bool {
-    s.chars().all(|r| r.is_ascii_alphanumeric() || "-._:~!$&'()*+,;=%@".contains(r))
+    s.chars()
+        .all(|r| r.is_ascii_alphanumeric() || "-._:~!$&'()*+,;=%@".contains(r))
 }
 
 /// `netip.ParseAddr`: `Some(true)` for an IPv4 address, `Some(false)` for IPv6 (zone allowed), `None` when invalid.
@@ -124,7 +125,11 @@ fn parse_host(scheme: &str, host: &[u8]) -> Option<Vec<u8>> {
         None => {
             if let Some(first) = host.iter().position(|&c| c == b':') {
                 let last = host.iter().rposition(|&c| c == b':').unwrap_or(first);
-                let i = if last != first && scheme != "http" && scheme != "https" { last } else { first };
+                let i = if last != first && scheme != "http" && scheme != "https" {
+                    last
+                } else {
+                    first
+                };
                 if !valid_optional_port(&host[i..]) {
                     return None;
                 }
@@ -263,14 +268,20 @@ mod tests {
     #[test]
     fn login_urls_as_go() {
         let u = parse("https://login.example/").expect("parse");
-        assert_eq!((u.scheme.as_str(), u.host.as_str(), u.path.as_str()), ("https", "login.example", "/"));
+        assert_eq!(
+            (u.scheme.as_str(), u.host.as_str(), u.path.as_str()),
+            ("https", "login.example", "/")
+        );
         assert!(parse("https://a b/").is_none());
         assert!(parse("https://localhost:1:2/").is_none());
         assert!(parse("http://[::1]:8080").is_some_and(|u| loopback(u.hostname())));
         assert!(parse("https://[1.2.3.4]/").is_none());
         assert!(parse("https://u@h/").is_some_and(|u| u.user));
         assert!(parse("https://h/%zz").is_none());
-        assert_eq!(parse("HTTPS://h/#").map(|u| u.scheme), Some("https".to_owned()));
+        assert_eq!(
+            parse("HTTPS://h/#").map(|u| u.scheme),
+            Some("https".to_owned())
+        );
         assert!(parse("https:opaque").is_some_and(|u| u.opaque == "opaque"));
     }
 }

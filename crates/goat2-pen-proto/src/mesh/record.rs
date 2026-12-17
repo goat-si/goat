@@ -40,7 +40,7 @@ const MAX_HOST_KEYS: usize = 8;
 const MAX_ADDRS: usize = 8;
 pub(crate) const FOUND_MESH: &str = "-";
 const HASH_LEN: usize = 43;
-pub(crate) const NONCE_BYTES: usize = 16;
+pub const NONCE_BYTES: usize = 16;
 const MAX_HOST_KEY_LINE: usize = 1024;
 const MAX_EMAIL: usize = 254;
 const MAX_LOGIN_URL: usize = 256;
@@ -100,12 +100,17 @@ fn ed25519_verify(key: &[u8; 32], msg: &[u8], sig: &[u8]) -> bool {
 }
 
 fn ed25519_sign(id: &PenIdentity, msg: &[u8]) -> Vec<u8> {
-    SigningKey::from_bytes(id.sign_seed()).sign(msg).to_bytes().to_vec()
+    SigningKey::from_bytes(id.sign_seed())
+        .sign(msg)
+        .to_bytes()
+        .to_vec()
 }
 
 /// `ident.NodeID` of a key in its base64url spelling, or "" when it does not decode.
 pub fn node_id_of(key: &str) -> String {
-    b64::decode_key(key).map(|k| identity::node_id(&k)).unwrap_or_default()
+    b64::decode_key(key)
+        .map(|k| identity::node_id(&k))
+        .unwrap_or_default()
 }
 
 /// A member card's signed content.
@@ -121,7 +126,9 @@ pub struct CardBody {
     pub name: String,
 }
 
-const CARD_NAMES: &[&str] = &["v", "mesh", "inviter", "nonce", "nodeId", "signPub", "noisePub", "name"];
+const CARD_NAMES: &[&str] = &[
+    "v", "mesh", "inviter", "nonce", "nodeId", "signPub", "noisePub", "name",
+];
 
 impl CardBody {
     fn to_value(&self) -> Value {
@@ -212,7 +219,10 @@ fn decode_signed(v: &Value, strict: bool) -> Result<(Vec<u8>, Vec<u8>), MeshErro
 }
 
 fn signed_value(body: &[u8], sig: &[u8]) -> Value {
-    Value::Object(vec![("body".into(), Value::str(b64::encode(body))), ("sig".into(), Value::str(b64::encode(sig)))])
+    Value::Object(vec![
+        ("body".into(), Value::str(b64::encode(body))),
+        ("sig".into(), Value::str(b64::encode(sig))),
+    ])
 }
 
 impl Card {
@@ -224,7 +234,11 @@ impl Card {
     /// `Card.UnmarshalJSON` (call [`Card::verify`] before trusting it).
     pub fn from_value(v: &Value) -> Result<Self, MeshError> {
         let (body, sig) = decode_signed(v, false)?;
-        Ok(Card { body, sig, c: CardBody::default() })
+        Ok(Card {
+            body,
+            sig,
+            c: CardBody::default(),
+        })
     }
 
     /// `MakeCard`: a card for `id`, signed and verified.
@@ -248,7 +262,11 @@ impl Card {
         };
         let body = strictjson::encode(&cb.to_value());
         let sig = ed25519_sign(id, &digest(&card_prefix(ch), &body));
-        let mut c = Card { body, sig, c: CardBody::default() };
+        let mut c = Card {
+            body,
+            sig,
+            c: CardBody::default(),
+        };
         c.verify(ch)?;
         Ok(c)
     }
@@ -258,7 +276,8 @@ impl Card {
         if self.body.len() > MAX_BODY {
             return fail("mesh: card body too large");
         }
-        let v = strictjson::unmarshal_nested(&self.body, CARD_NAMES).map_err(|e| MeshError(format!("mesh: card: {e}")))?;
+        let v = strictjson::unmarshal_nested(&self.body, CARD_NAMES)
+            .map_err(|e| MeshError(format!("mesh: card: {e}")))?;
         let cb = CardBody::from_value(&v).map_err(|e| MeshError(format!("mesh: card: {e}")))?;
         if cb.v != 1 {
             return fail("mesh: card v");
@@ -295,14 +314,20 @@ pub struct LoginKey {
 
 impl LoginKey {
     fn to_value(&self) -> Value {
-        Value::Object(vec![("kid".into(), Value::str(&self.kid)), ("pub".into(), Value::str(&self.pub_key))])
+        Value::Object(vec![
+            ("kid".into(), Value::str(&self.kid)),
+            ("pub".into(), Value::str(&self.pub_key)),
+        ])
     }
 
     fn from_value(v: &Value) -> Result<Self, MeshError> {
         const NAMES: &[&str] = &["kid", "pub"];
         check_nested(v, NAMES)?;
         let f = Fields::of(v, NAMES)?;
-        Ok(LoginKey { kid: f.string("kid")?, pub_key: f.string("pub")? })
+        Ok(LoginKey {
+            kid: f.string("kid")?,
+            pub_key: f.string("pub")?,
+        })
     }
 }
 
@@ -382,9 +407,34 @@ impl Body {
 
 /// Go's `Body` JSON names, in field order.
 pub const BODY_NAMES: &[&str] = &[
-    "v", "mesh", "type", "by", "n", "prev", "at", "card", "subjects", "compromised", "subject", "name", "keys", "user",
-    "addrs", "loginUrl", "loginKey", "sub", "accountId", "provider", "on", "via", "email", "assertion", "ownerName",
-    "avatar", "lamport", "updatedAt",
+    "v",
+    "mesh",
+    "type",
+    "by",
+    "n",
+    "prev",
+    "at",
+    "card",
+    "subjects",
+    "compromised",
+    "subject",
+    "name",
+    "keys",
+    "user",
+    "addrs",
+    "loginUrl",
+    "loginKey",
+    "sub",
+    "accountId",
+    "provider",
+    "on",
+    "via",
+    "email",
+    "assertion",
+    "ownerName",
+    "avatar",
+    "lamport",
+    "updatedAt",
 ];
 
 const HEAD_NAMES: &[&str] = &["v", "mesh", "type", "by", "n", "prev", "at"];
@@ -491,7 +541,14 @@ pub(crate) fn valid_hash(h: &str) -> bool {
 impl Record {
     /// An unverified record from its signed bytes.
     pub fn new(body: Vec<u8>, sig: Vec<u8>) -> Self {
-        Record { body, sig, b: Body::default(), hash: String::new(), sum: [0; 32], opaque: false }
+        Record {
+            body,
+            sig,
+            b: Body::default(),
+            hash: String::new(),
+            sum: [0; 32],
+            opaque: false,
+        }
     }
 
     /// `Record.MarshalJSON`.
@@ -532,7 +589,9 @@ impl Record {
                 continue;
             }
             if let Some(n) = BODY_NAMES.iter().find(|n| strictjson::fold_eq(k, n)) {
-                return fail(format!("mesh: body: member {k:?} differs from {n:?} only by case"));
+                return fail(format!(
+                    "mesh: body: member {k:?} differs from {n:?} only by case"
+                ));
             }
             unknown = true;
         }
@@ -559,7 +618,11 @@ impl Record {
             return fail("mesh: unknown record with no type or a found");
         }
         check_head(&h)?;
-        if h.mesh == FOUND_MESH || h.mesh.is_empty() || h.prev().is_empty() || h.prev().len() > MAX_PREV {
+        if h.mesh == FOUND_MESH
+            || h.mesh.is_empty()
+            || h.prev().is_empty()
+            || h.prev().len() > MAX_PREV
+        {
             return fail("mesh: record mesh or prev count");
         }
         let Some(by) = b64::decode_key(&h.by) else {
@@ -617,10 +680,19 @@ fn check_body(b: &mut Body, keys: &[String], ch: ChannelTag) -> Result<(), MeshE
         || has("updatedAt");
     let has_account = has_account_only || (has_account_id && b.typ != TYPE_OWNER);
     let has_owner = has_owner_only || (has_account_id && b.typ == TYPE_OWNER);
-    let extras = [has_card, has_revoke, has_name, has_keys, has_account, has_lock, has_addrs, has_owner]
-        .iter()
-        .filter(|x| **x)
-        .count();
+    let extras = [
+        has_card,
+        has_revoke,
+        has_name,
+        has_keys,
+        has_account,
+        has_lock,
+        has_addrs,
+        has_owner,
+    ]
+    .iter()
+    .filter(|x| **x)
+    .count();
     if extras > 1 {
         return fail("mesh: body mixes record types");
     }
@@ -640,7 +712,9 @@ fn check_body(b: &mut Body, keys: &[String], ch: ChannelTag) -> Result<(), MeshE
             let c = &card.c;
             if b.typ == TYPE_FOUND {
                 if c.mesh != FOUND_MESH || c.inviter != FOUND_MESH || c.sign_pub != b.by {
-                    return fail("mesh: founder card must be the signer's with mesh and inviter \"-\"");
+                    return fail(
+                        "mesh: founder card must be the signer's with mesh and inviter \"-\"",
+                    );
                 }
             } else {
                 let Some(by) = b64::decode_key(&b.by) else {
@@ -709,13 +783,20 @@ fn check_body(b: &mut Body, keys: &[String], ch: ChannelTag) -> Result<(), MeshE
             if b.v < EPOCH_SHARED {
                 return fail(owner::ERR_OWNER_REQUIRES_V2);
             }
-            let (Some(name), Some(lamport), Some(updated_at)) = (&b.owner_name, b.lamport, b.updated_at) else {
+            let (Some(name), Some(lamport), Some(updated_at)) =
+                (&b.owner_name, b.lamport, b.updated_at)
+            else {
                 return fail("mesh: owner needs ownerName, lamport and updatedAt");
             };
             if !owner::valid_owner_name(name) {
                 return fail("mesh: invalid owner name");
             }
-            if has("accountId") && !b.account_id.as_deref().is_some_and(owner::valid_owner_account_id) {
+            if has("accountId")
+                && !b
+                    .account_id
+                    .as_deref()
+                    .is_some_and(owner::valid_owner_account_id)
+            {
                 return fail("mesh: invalid owner accountId");
             }
             if has("avatar") && !b.avatar.as_deref().is_some_and(owner::valid_owner_avatar) {
@@ -788,7 +869,8 @@ pub(crate) fn account_of(b: &Body, keys: &[String]) -> Result<Option<Account>, M
     if !valid_login_url(login_url) {
         return fail("mesh: account needs loginUrl and loginKey");
     }
-    let kid_ok = b64::decode_key(&login_key.pub_key).is_some_and(|k| crate::login::login_kid(&k) == login_key.kid);
+    let kid_ok = b64::decode_key(&login_key.pub_key)
+        .is_some_and(|k| crate::login::login_kid(&k) == login_key.kid);
     if !kid_ok {
         return fail("mesh: account loginKey kid does not match its key");
     }
@@ -806,7 +888,13 @@ pub(crate) fn account_of(b: &Body, keys: &[String]) -> Result<Option<Account>, M
             _ => return fail("mesh: account provider"),
         }
     }
-    Ok(Some(Account { login_url: login_url.clone(), login_key: login_key.clone(), sub: sub.clone(), account_id, provider }))
+    Ok(Some(Account {
+        login_url: login_url.clone(),
+        login_key: login_key.clone(),
+        sub: sub.clone(),
+        account_id,
+        provider,
+    }))
 }
 
 /// `validLoginURL`: an https URL with no path beyond "/" (http only for loopback test services).
@@ -817,7 +905,12 @@ pub fn valid_login_url(s: &str) -> bool {
     let Some(u) = gourl::parse(s) else {
         return false;
     };
-    if u.host.is_empty() || !u.raw_query.is_empty() || !u.fragment.is_empty() || u.user || !(u.path.is_empty() || u.path == "/") {
+    if u.host.is_empty()
+        || !u.raw_query.is_empty()
+        || !u.fragment.is_empty()
+        || u.user
+        || !(u.path.is_empty() || u.path == "/")
+    {
         return false;
     }
     u.scheme == "https" || (u.scheme == "http" && gourl::loopback(u.hostname()))
@@ -952,10 +1045,16 @@ pub fn sign_v(
             m.push(("name".into(), Value::str(&f.name)));
         }
         TYPE_HOST_KEYS => {
-            m.push(("keys".into(), Value::strings(Some(f.keys.as_deref().unwrap_or(&[])))));
+            m.push((
+                "keys".into(),
+                Value::strings(Some(f.keys.as_deref().unwrap_or(&[]))),
+            ));
             push_nonempty(&mut m, "user", &f.user);
         }
-        TYPE_ADDRS => m.push(("addrs".into(), Value::strings(Some(f.addrs.as_deref().unwrap_or(&[]))))),
+        TYPE_ADDRS => m.push((
+            "addrs".into(),
+            Value::strings(Some(f.addrs.as_deref().unwrap_or(&[]))),
+        )),
         TYPE_OWNER => {
             if version < EPOCH_SHARED {
                 return fail(owner::ERR_OWNER_REQUIRES_V2);
@@ -1017,7 +1116,10 @@ mod tests {
         let ch = ChannelTag::Release;
         let nonce = b64::encode(&[7; 16]);
         let card = Card::make(&a, ch, "-", "-", &nonce, "alpha").expect("card");
-        let f = RecordFields { card: Some(card), ..RecordFields::default() };
+        let f = RecordFields {
+            card: Some(card),
+            ..RecordFields::default()
+        };
         let r = sign(&a, ch, "-", TYPE_FOUND, 1, None, 1000, &f).expect("found");
         assert!(!r.opaque);
         let mut wire = Record::from_value(&r.to_value()).expect("decode");
