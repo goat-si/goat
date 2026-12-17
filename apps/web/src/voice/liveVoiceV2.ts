@@ -17,7 +17,7 @@ import type {
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import type { LiveTimeline, LiveTimelineEvent } from "@goat2/client/live-transcript";
-import { isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { isLiveV2CodexEnabled, isLiveV2Enabled, type LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
 import { cutAssistantOutputWithRamp, resumeAssistantOutput } from "./liveVoiceAudioMeter.ts";
 import { openLiveVoiceSocket, postLiveVoiceStart, trackLiveVoiceRelease } from "./liveVoiceCapabilities.ts";
 import { createLivePcmPlayer, type LivePcmPlayer } from "./liveVoicePcm.ts";
@@ -112,18 +112,21 @@ export function liveV1KindForV2(transport: LiveV2Transport): LiveVoiceTransportK
 
 /**
  * The v2 transport to use, or null to stay on v1. An explicit preference maps to its v2 twin and never to a
- * different provider; "auto" keeps the v1 order and never picks Gemini.
+ * different provider; "auto" keeps the v1 order and never picks Gemini. Codex stays on v1 (the same provider)
+ * unless this browser opted in (isLiveV2CodexEnabled).
  */
 export function pickLiveV2Transport(
   preference: LiveVoiceTransportPreference,
   descriptor: LiveV2Capabilities | null,
 ): LiveV2Transport | null {
   if (!descriptor || descriptor.unavailableReason !== undefined || descriptor.transports.length === 0) return null;
-  if (preference !== "auto") {
-    const wanted = PREFERENCE_TO_V2[preference];
-    return descriptor.transports.includes(wanted) ? wanted : null;
-  }
-  return AUTO_ORDER.find((transport) => descriptor.transports.includes(transport)) ?? null;
+  const picked =
+    preference !== "auto"
+      ? descriptor.transports.includes(PREFERENCE_TO_V2[preference])
+        ? PREFERENCE_TO_V2[preference]
+        : null
+      : (AUTO_ORDER.find((transport) => descriptor.transports.includes(transport)) ?? null);
+  return picked === "codex_webrtc" && !isLiveV2CodexEnabled() ? null : picked;
 }
 
 /** A name the host's target resolver takes (http.rs target_kind): not empty, no surrounding space, no colon. */

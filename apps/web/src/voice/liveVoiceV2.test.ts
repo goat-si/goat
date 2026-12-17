@@ -82,6 +82,23 @@ describe("Live v2 negotiation", () => {
     expect(pickLiveV2Transport("auto", null)).toBeNull();
   });
 
+  it("keeps the Codex route on v1 unless this browser opted in, and never trades Codex for another provider", () => {
+    const codexFirst = parseLiveV2Capabilities({ ...descriptor, transports: ["codex_webrtc", "openai_webrtc", "local_stt"] });
+    try {
+      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+      // Default: auto's first route is Codex, which stays on v1 (null), not OpenAI on v2.
+      expect(pickLiveV2Transport("auto", codexFirst)).toBeNull();
+      expect(pickLiveV2Transport("codex_webrtc_v3_byos", codexFirst)).toBeNull();
+      expect(pickLiveV2Transport("byok_realtime", codexFirst)).toBe("openai_webrtc");
+      expect(pickLiveV2Transport("composable_pipeline", codexFirst)).toBe("local_stt");
+      localStorage.setItem(LIVE_V2_SWITCH_STORAGE_KEY, "1");
+      expect(pickLiveV2Transport("auto", codexFirst)).toBe("codex_webrtc");
+      expect(pickLiveV2Transport("codex_webrtc_v3_byos", codexFirst)).toBe("codex_webrtc");
+    } finally {
+      localStorage.removeItem(LIVE_V2_SWITCH_STORAGE_KEY);
+    }
+  });
+
   it("names the target in the host's canonical forms, and refuses a start answer for another transport", () => {
     // crates/goat2-host-mcp-dispatch/src/live_actions/scope.rs: thread:<id>, bot:<id> (its default session),
     // bot:<id>:thread:<id> (one of its chat tabs).
