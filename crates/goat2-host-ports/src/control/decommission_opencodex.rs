@@ -275,9 +275,15 @@ fn detach_outcome(link_id: String, answer: Option<ChildLinkAnswer>) -> ChildOutc
     }
 }
 
-/// The link rows of an `ocx link status --json` answer: id and lease (instance id, generation). None when the answer
-/// is not a link status.
-fn home_rows(json: &str) -> Option<Vec<(String, Option<(String, u64)>)>> {
+/// One row of an `ocx link status --json` answer: its link id and, for an ephemeral link, its lease.
+struct HomeRow {
+    id: String,
+    /// The lease's instance id and generation.
+    lease: Option<(String, u64)>,
+}
+
+/// The link rows of an `ocx link status --json` answer. None when the answer is not a link status.
+fn home_rows(json: &str) -> Option<Vec<HomeRow>> {
     let value: Value = serde_json::from_str(json.trim()).ok()?;
     let rows = value.get("links")?.as_array()?;
     Some(
@@ -290,7 +296,7 @@ fn home_rows(json: &str) -> Option<Vec<(String, Option<(String, u64)>)>> {
                         lease.get("generation")?.as_u64()?,
                     ))
                 });
-                Some((id, lease))
+                Some(HomeRow { id, lease })
             })
             .collect(),
     )
@@ -412,15 +418,16 @@ async fn home_step(effects: &dyn CleanupEffects, frozen: &Frozen, budget: Durati
     };
     let mut out = HomeOutcome::default();
     for link in &frozen.home_links {
-        let row = rows.iter().find(|(id, _)| *id == link.link_id);
+        let row = rows.iter().find(|row| row.id == link.link_id);
         match row {
             None => {
                 effects.forget_recorded(&link.link_id);
                 out.gone.push(link.link_id.clone());
             }
-            Some((_, Some((instance, generation))))
-                if *instance == link.instance_id && *generation == link.generation =>
-            {
+            Some(HomeRow {
+                lease: Some((instance, generation)),
+                ..
+            }) if *instance == link.instance_id && *generation == link.generation => {
                 let revoked = tokio::time::timeout_at(deadline, effects.home_revoke(&link.link_id))
                     .await
                     .unwrap_or(false);
