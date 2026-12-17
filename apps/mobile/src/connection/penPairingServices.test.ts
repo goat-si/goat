@@ -12,6 +12,8 @@ import {
   type PenServicesNative,
 } from "../lib/penServicesSwitch";
 import { createMobileCloudSessionController, type MobileAccountRoomBridge, type SecureKeyValueStore } from "../features/cloud/mobileCloudSession";
+import { encodePairQr } from "../../../../packages/pen-protocol/src/client/pairing";
+import { createPenPairing } from "./penPairing";
 import { createPenPairingServices, ERR_PEN_STALE, type PairingRustNative, type PenPairingServicesDependencies } from "./penPairingServices";
 
 const KEY = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -440,6 +442,71 @@ describe("mobileCloudSession over the routed bridge", () => {
     await flush();
     await flush();
     expect(w.rust.native.subscribeAccountRoom.mock.calls.length).toBe(subscribedBefore);
+    expect(w.goLoads).toBe(0);
+  });
+});
+
+describe("the pairing controller on Rust with GoatPen forbidden", () => {
+  beforeEach(() => resetPenServicesSwitchForTests());
+  afterEach(() => resetPenServicesSwitchForTests());
+
+  const relay = "wss://relay.example";
+  const nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const qr = encodePairQr({ nodeId, serverNoisePub: new Uint8Array(32).fill(1), secret: new Uint8Array(32).fill(2), expiresAt: 2000000000, relays: [relay] });
+  const hash = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM";
+
+  function controller(w: World) {
+    const items = (map: Map<string, string>) => ({ getItem: async (k: string) => map.get(k) ?? null,
+      setItem: async (k: string, v: string) => { map.set(k, v); }, removeItem: async (k: string) => { map.delete(k); } });
+    const targets: unknown[] = [];
+    w.rust.native.compiledRelays.mockReturnValue([relay]);
+    w.rust.native.pairOpen.mockResolvedValue({ pairingId: "pp-1", code: "123456", sas: "S", handshakeHash: hash });
+    const keys = new Map<string, string>();
+    const client = createPenPairing({
+      native: w.services.pairingNative, relays: w.services.loadPairingRelays,
+      storage: items(new Map()), phoneKeys: items(keys),
+      register: async (target) => { targets.push(target); },
+      random: (n) => new Uint8Array(n).fill(4),
+      clock: { now: Date.now, setTimer: (ms, fn) => { const t = setTimeout(fn, ms); return { cancel: () => clearTimeout(t) }; } },
+      device: { name: "Phone", platform: "ios", appVersion: "1" },
+      show: () => undefined, requestId: () => "r",
+      readIdentity: async (machine) => {
+        const noiseKey = keys.get(machine.phoneKeyRef)!;
+        return w.services.readFirstFrame(
+          { nodeId: machine.nodeId, noisePub: machine.noisePub, relays: [...machine.relays], noiseKey, service: "goat2", timeoutMs: 15_000, requestId: "r" },
+          (socket) => new Promise((resolve) => socket.addEventListener("message", (e) => resolve(JSON.parse(String(e.data))))),
+          async () => { throw new Error("GoatPen must not read the identity"); },
+        );
+      },
+    });
+    return { client, targets };
+  }
+
+  it("pairs through 202, 204 and 200 on Rust", async () => {
+    const w = world({ goForbidden: true });
+    w.rust.native.pairRequest
+      .mockResolvedValueOnce({ status: 202, body: "" })
+      .mockResolvedValueOnce({ status: 204, body: "" })
+      .mockResolvedValueOnce({ status: 200, body: JSON.stringify({ deviceId: "device-1", environmentId: "env-1", label: "Mac" }) });
+    const { client, targets } = controller(w);
+    expect(await client.pair(qr)).toEqual({ tag: "paired", deviceId: "device-1", machineNodeId: nodeId });
+    expect(targets).toHaveLength(1);
+    expect(w.rust.native.pairClose).toHaveBeenCalledWith({ pairingId: "pp-1" });
+    expect(w.goLoads).toBe(0);
+  });
+
+  it("recovers a lost 200 with the Rust probe and reads the machine's identity on Rust", async () => {
+    const w = world({ goForbidden: true });
+    w.rust.native.pairRequest
+      .mockResolvedValueOnce({ status: 202, body: "" })
+      .mockRejectedValueOnce(Object.assign(new Error("pairing: the pairing stream is closed"), { code: "ERR_PEN_PAIR_REQUEST" }));
+    w.rust.native.readFirstFrame.mockResolvedValueOnce(JSON.stringify({ environmentId: "env-1", label: "Mac", phoneId: "phone-1" }));
+    const { client, targets } = controller(w);
+    expect(await client.pair(qr)).toEqual({ tag: "paired", deviceId: null, machineNodeId: nodeId });
+    expect(await client.identified()).toBe("completed");
+    expect(w.rust.native.pairProbe).toHaveBeenCalledWith(expect.objectContaining({ nodeId, path: "/ws", relays: [relay] }));
+    expect(w.rust.native.readFirstFrame).toHaveBeenCalledOnce();
+    expect(targets[0]).toMatchObject({ environmentId: "env-1", label: "Mac" });
     expect(w.goLoads).toBe(0);
   });
 });
