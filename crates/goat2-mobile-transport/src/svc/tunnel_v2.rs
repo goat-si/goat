@@ -1104,15 +1104,15 @@ impl TunnelStream {
     /// Ends this session only (CLOSE on the tunnel, after any data already sent).
     pub async fn close(mut self, code: u16) {
         self.closed = true;
-        if self.live() {
-            if let Some(link) = self.sock.link.get() {
-                let _ = link
-                    .data_tx
-                    .send(Message::Binary(
-                        MuxFrame::close(self.sid, code).encode().into(),
-                    ))
-                    .await;
-            }
+        if self.live()
+            && let Some(link) = self.sock.link.get()
+        {
+            let _ = link
+                .data_tx
+                .send(Message::Binary(
+                    MuxFrame::close(self.sid, code).encode().into(),
+                ))
+                .await;
         }
         self.sock.forget(self.sid);
     }
@@ -1124,14 +1124,14 @@ impl Drop for TunnelStream {
             return;
         }
         self.closed = true;
-        if self.live() {
-            if let Some(link) = self.sock.link.get() {
-                let _ = link.ctrl_tx.send(Message::Binary(
-                    MuxFrame::close(self.sid, close_code::NORMAL)
-                        .encode()
-                        .into(),
-                ));
-            }
+        if self.live()
+            && let Some(link) = self.sock.link.get()
+        {
+            let _ = link.ctrl_tx.send(Message::Binary(
+                MuxFrame::close(self.sid, close_code::NORMAL)
+                    .encode()
+                    .into(),
+            ));
         }
         self.sock.forget(self.sid);
     }

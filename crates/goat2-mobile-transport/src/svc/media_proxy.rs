@@ -353,16 +353,15 @@ impl MediaProxy {
             return Ok(inner.route_url(&r.id, &r.file_name));
         }
         let id = random_token(ROUTE_ID_BYTES).ok_or(MediaProxyError::Random)?;
-        if st.routes.len() >= inner.cfg.max_routes {
-            if let Some(oldest) = st
+        if st.routes.len() >= inner.cfg.max_routes
+            && let Some(oldest) = st
                 .routes
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, r)| r.last_used)
                 .map(|(i, _)| i)
-            {
-                st.routes.swap_remove(oldest);
-            }
+        {
+            st.routes.swap_remove(oldest);
         }
         let url = inner.route_url(&id, &file_name);
         st.routes.push(Route {

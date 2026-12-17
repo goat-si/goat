@@ -715,10 +715,8 @@ impl PoolInner {
                 self.gc_locked(&mut st, key);
                 return Err(PoolError::Retired);
             }
-            if !fresh {
-                if let Some(s) = self.take_idle_locked(&mut st, key) {
-                    return Ok((s, true));
-                }
+            if !fresh && let Some(s) = self.take_idle_locked(&mut st, key) {
+                return Ok((s, true));
             }
             let np = st.nodes.get_mut(key).expect("node pool present");
             let (tx, rx) = oneshot::channel();
