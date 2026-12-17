@@ -235,6 +235,7 @@
   "providers.driver.cursor.blurb": "El agente de Cursor. Usa tu cuenta de Cursor.",
   "providers.driver.fx.blurb": "Se ejecuta con la configuración de tu terminal.",
   "providers.driver.grok.blurb": "El agente de programación de xAI. Usa tu inicio de sesión de Grok.",
+  "providers.driver.mhc.blurb": "Ejecuta mhc, un agente de programación nativo que comparte la configuración de OmO.",
   "providers.driver.muse.blurb": "El agente de programación de Meta. Beta.",
   "providers.driver.omo.blurb": "Se ejecuta sobre Pi con un equipo de agentes auxiliares.",
   "providers.driver.opencode.blurb": "Agente de código abierto que ejecuta modelos de muchos proveedores.",

@@ -165,6 +165,7 @@ pub enum EngineDriver {
     Muse,
     Pi,
     Omo,
+    Mhc,
     AcpRegistry { agent_id: String },
 }
 
@@ -182,6 +183,7 @@ impl EngineDriver {
             Self::Muse => "muse",
             Self::Pi => "pi",
             Self::Omo => "omo",
+            Self::Mhc => "mhc",
             Self::AcpRegistry { .. } => "acpRegistry",
         }
     }

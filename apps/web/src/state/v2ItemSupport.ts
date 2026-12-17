@@ -156,6 +156,7 @@ const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<readonly [string, string]> = [
   ["opencode", "opencode"],
   ["muse", "muse"],
   ["omo", "omo"],
+  ["mhc", "mhc"],
 ];
 
 /**

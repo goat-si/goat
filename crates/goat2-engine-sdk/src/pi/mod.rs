@@ -4,6 +4,9 @@ mod dialog;
 mod events;
 mod extension;
 mod failure;
+mod mhc;
+#[cfg(all(test, unix))]
+mod mhc_tests;
 mod probe;
 mod session;
 mod text_generation;

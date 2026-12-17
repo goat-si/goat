@@ -49,7 +49,7 @@ fn ordinary_input(card: &ThreadCard, text: &str, structured: bool) -> Option<boo
     };
     match card.engine_ref.as_ref().map(|r| &r.driver) {
         Some(EngineDriver::Codex) => Some(!codex_token(text)),
-        Some(EngineDriver::Pi | EngineDriver::Omo) => Some(!pi_token(text)),
+        Some(EngineDriver::Pi | EngineDriver::Omo | EngineDriver::Mhc) => Some(!pi_token(text)),
         _ if codex_token(text) || pi_token(text) => None,
         _ => Some(true),
     }
