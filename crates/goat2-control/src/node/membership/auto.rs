@@ -313,6 +313,12 @@ impl ControlNode {
             openraft::metrics::WaitError::Timeout(..) => "learner replication timed out",
             openraft::metrics::WaitError::ShuttingDown => "control node shutting down",
         };
+        // Only undo the admission this attempt appended. An existing learner
+        // that is behind (for example after an election) is left to the
+        // coordinator's sustained-evidence reconciliation.
+        if !appended {
+            return Err(refused(format!("existing learner not caught up: {cause}")));
+        }
         let outcome = match self
             .auto_remove_learner(id, Some((view.leader, log, appended)), &|| true)
             .await

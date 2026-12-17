@@ -77,10 +77,12 @@ where
     let deadline = goat2_host_ports::brain_deadline::call_brain_deadline();
     // A UI send acknowledges the actor's durable acceptance, not the end of its turn.
     let msg = make(tx);
+    // MCP thread.send carries no caller run, only its host-set MCP source.
     let tool = matches!(&msg,
         Msg::Input(input, _) | Msg::TracedInput(input, ..)
         | Msg::InputWithCeiling(input, ..) | Msg::Wake(input, _)
-        if input.caller_run.is_some());
+        if input.caller_run.is_some()
+            || input.creation_source == Some(goat2_contracts::CreationSource::Mcp));
     let bot = host.is_bot_conversation(id);
     let (msg, receipt) = if !matches!(msg, Msg::UiInput(..)) && bot {
         let (done, receipt) = oneshot::channel();

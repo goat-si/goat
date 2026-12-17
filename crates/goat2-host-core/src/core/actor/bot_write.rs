@@ -344,7 +344,14 @@ mod tests {
         host.shutdown().await;
     }
 
-    async fn delayed_answer(ui: bool) {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sender {
+        Ui,
+        Run,
+        Mcp,
+    }
+
+    async fn delayed_answer(sender: Sender) {
         use crate::core::commands::CallerRun;
         use tokio::time::{Duration, timeout};
         let (host, _dir, _) = make_host_with(|_| {}, FakeScript::default()).await;
@@ -356,22 +363,28 @@ mod tests {
         host.inner.actors.lock().unwrap().insert(bot.clone(), tx);
         let send = ask(&host, &bot, |reply| {
             let mut msg = input("delayed");
-            if ui {
-                Msg::UiInput(
+            match sender {
+                Sender::Ui => Msg::UiInput(
                     msg,
                     reply,
                     UiSend {
                         expected_pool_owner: None,
                     },
                     None,
-                )
-            } else {
-                msg.caller_run = Some(CallerRun {
-                    thread_id: ThreadId::new("caller"),
-                    run_id: RunId::new("run"),
-                    process_generation: 1,
-                });
-                Msg::Input(msg, reply)
+                ),
+                Sender::Run => {
+                    msg.caller_run = Some(CallerRun {
+                        thread_id: ThreadId::new("caller"),
+                        run_id: RunId::new("run"),
+                        process_generation: 1,
+                    });
+                    Msg::Input(msg, reply)
+                }
+                // The production MCP thread.send shape (mcp_ops/thread_send.rs).
+                Sender::Mcp => {
+                    msg.creation_source = Some(goat2_contracts::CreationSource::Mcp);
+                    Msg::InputWithCeiling(msg, goat2_contracts::RuntimeMode::FullAccess, reply)
+                }
             }
         });
         tokio::pin!(send);
@@ -386,12 +399,10 @@ mod tests {
         );
         let (reply, _receipt) = match msg {
             Msg::UiInput(_, reply, ..) => (reply, None),
-            Msg::BotReceipt(receipt, _, msg) => {
-                let Msg::Input(_, reply) = *msg else {
-                    panic!("wrong message")
-                };
-                (reply, Some(receipt))
-            }
+            Msg::BotReceipt(receipt, _, msg) => match *msg {
+                Msg::Input(_, reply) | Msg::InputWithCeiling(_, _, reply) => (reply, Some(receipt)),
+                _ => panic!("wrong message"),
+            },
             _ => panic!("wrong envelope"),
         };
         reply
@@ -404,7 +415,7 @@ mod tests {
             .await
             .expect("bot send still waiting");
         tokio::time::resume();
-        if ui {
+        if sender == Sender::Ui {
             result.unwrap();
         } else {
             let err = result.unwrap_err();
@@ -413,6 +424,13 @@ mod tests {
                 err.message.contains("accepted")
                     && err.message.contains("read the thread before resending")
             );
+            // thread.send reports it as an unknown outcome, never as unsendable.
+            match crate::core::peer_exec::thread_send_refusal(err) {
+                crate::api::SurfaceResult::Error { error } => {
+                    assert_eq!(error.reason, "unknown_outcome")
+                }
+                _ => panic!("refusal mapped to success"),
+            }
         }
         host.inner.actors.lock().unwrap().remove(&bot);
         host.shutdown().await;
@@ -420,12 +438,17 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_6212_never_arrives() {
-        delayed_answer(false).await;
+        delayed_answer(Sender::Run).await;
+    }
+
+    #[tokio::test]
+    async fn mcp_receipt_6212_never_arrives() {
+        delayed_answer(Sender::Mcp).await;
     }
 
     #[tokio::test]
     async fn ui_6212_waits_for_actor_acceptance() {
-        delayed_answer(true).await;
+        delayed_answer(Sender::Ui).await;
     }
 
     #[tokio::test]

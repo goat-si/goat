@@ -168,3 +168,14 @@ The first selected host integration build and workspace check failed with `queri
 NOT RUN: The two pre-existing ignored herdr-core and Pen smoke tests named above require external binaries. The host facade run used the requested filters. No live fleet was modified.
 
 NOT RUN: Independent round-two re-review, push, PR, labels, CI and merge. The assignment is local-only and prohibits subagents.
+
+## Round three: review follow-up
+
+The second independent review (Astra 6.3, high) marked all six first-round P1s resolved and judged the lone-owner roster limitation a documented follow-up. It found one new P1 and kept P2-2 partly open.
+
+- P1: the production MCP `thread.send` (`crates/goat2-host-mcp-dispatch/src/core/mcp_ops/thread_send.rs`) sends `InputWithCeiling` with `caller_run: None` and `creation_source: Mcp`, so the tool-only receipt deadline never applied to it. `crates/goat2-host-core/src/core/commands/create.rs` now also treats the host-set MCP source as a tool call. Scheduled, channel and UI inputs are unchanged. `thread_send_refusal` in `crates/goat2-host-core/src/core/peer_exec.rs` maps `UnknownOutcome` to `unknown_outcome` instead of `thread_not_sendable`.
+- P2-2: `auto_add_learner` rolls back only the admission this attempt appended. An existing learner that is behind (for example after an election) is reported and left to the coordinator's sustained-evidence reconciliation.
+- Red line before the fix: `mcp_receipt_6212_never_arrives` (production MCP shape) panicked at `crates/goat2-host-core/src/core/actor/bot_write.rs:416` with `bot send still waiting`. It passes after the fix and also asserts the `unknown_outcome` mapping.
+- Non-blocking caveat kept for follow-up: a malformed bindings cache that was moved aside counts as readable and empty, so ten minutes of unmatched replication on a new leader could still prune an established offline learner.
+
+Verification: `cargo test --locked -p goat2-host-core -p goat2-host-mcp-dispatch -p goat2-control --no-fail-fast` passed every suite except one load flake, `goat2-host-mcp-dispatch mcp::thread_groups::tests::force_stop_answers_when_the_engine_never_stops` (`pending` vs `stopped`, a non-bot thread untouched by this change), which passed 3/3 alone. `cargo clippy --locked --all-targets -p goat2-host-core -p goat2-control -p goat2-host-mcp-dispatch -- -D warnings`, `cargo fmt --all --check`, `pnpm check:ratchets`, `node scripts/check-discipline.ts e75a058c83 HEAD` (0 findings) and `git diff --check e75a058c83` passed. The five-package run on `8e18a8c574` passed 1,490 with 0 failures before this follow-up.

@@ -1087,6 +1087,8 @@ pub fn thread_send_refusal(r: crate::core::actor::Refusal) -> SurfaceResult {
         Reason::InvalidRequest => err(ErrorCode::InvalidRequest, "invalid_request", r.message),
         Reason::PayloadTooLarge => err(ErrorCode::InvalidRequest, "payload_too_large", r.message),
         Reason::BrainFenced => err(ErrorCode::FailedPrecondition, "brain_fenced", r.message),
+        // Accepted, but the Hub did not confirm it: never report it as unsendable.
+        Reason::UnknownOutcome => err(ErrorCode::UnknownOutcome, "unknown_outcome", r.message),
         _ => err(ErrorCode::Conflict, "thread_not_sendable", r.message),
     }
 }
