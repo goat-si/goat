@@ -180,6 +180,9 @@ impl Actor {
         // the guard clears it, so the session cannot keep the host alive.
         let mut start_watch = helpers::StartWatchGuard::new(&self.host, &self.id, &run_id);
         let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
+        let native_control = native_compact
+            || (warn_tools
+                && matches!(batch.as_slice(), [q] if q.attachments.is_empty() && q.context_records.is_empty() && settle::goal_control(&q.text)));
         let raw_user_query = batch.first().map(|q| q.text.clone());
         let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
         // Turn-start parallel memory prewarming: capture P0-01.8 policy generation/ceiling once
@@ -190,7 +193,7 @@ impl Actor {
                 &run_id,
                 &batch,
                 continuation.is_none(),
-                native_compact,
+                native_control,
                 raw_user_query.as_deref(),
                 &cwd,
             );
@@ -273,14 +276,14 @@ impl Actor {
         // for the next regular turn.
         let handoff_eligible = continuation.is_none()
             && portable.is_ok()
-            && !native_compact
+            && !native_control
             && !crate::core::handoff::is_deferred_slash_command(&batch);
         let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt, carryover_error) = self
             .prepare_turn_handoff(handoff_eligible, &card, &run_id, &input_ids, &mut inputs)
             .await;
         let personal_memory_allowed =
             crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
-        let mut brief = (!native_compact)
+        let mut brief = (!native_control)
             .then(|| self.brief_due.take())
             .flatten()
             .and_then(|engine_ref| {
@@ -310,10 +313,10 @@ impl Actor {
             crate::core::handoff::prepend_handoff_context(prompt_context, &mut inputs);
         }
         if warn_tools
-            && !native_compact
+            && !native_control
             && let Some(first) = inputs.first_mut()
         {
-            first.prepend_context("[System note] An interrupted tool call in the previous turn may have taken effect. Verify the workspace and any affected external state before retrying.\n\n");
+            first.prepend_context("[System note] An earlier tool call has an uncertain outcome and may have taken effect. Verify the workspace and any affected external state before retrying.\n\n");
         }
         // Commit capability changes only after the engine accepts the turn.
         let pending_caps_update = if handoff_eligible && !inputs.is_empty() {
@@ -323,7 +326,7 @@ impl Actor {
         };
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         // A bot's quick message (fast tier) carries the one-reply hint in its engine text.
-        if continuation.is_none() && !native_compact {
+        if continuation.is_none() && !native_control {
             crate::bot::frame_turn(
                 &self.host,
                 &card,
@@ -529,26 +532,10 @@ impl Actor {
                             &stopped_during_start,
                             &start_stop_notify,
                             async {
+                                let gate = memory_gate.clone();
                                 match &continuation {
-                                    Some(key) => {
-                                        session
-                                            .start_continuation_gated(
-                                                key,
-                                                inputs,
-                                                &settings,
-                                                memory_gate.clone(),
-                                            )
-                                            .await
-                                    }
-                                    None => {
-                                        session
-                                            .start_turn_gated(
-                                                inputs,
-                                                &settings,
-                                                memory_gate.clone(),
-                                            )
-                                            .await
-                                    }
+                                    Some(key) => session.start_continuation_gated(key, inputs, &settings, gate).await,
+                                    None => session.start_turn_gated(inputs, &settings, gate).await,
                                 }
                             },
                         )
@@ -651,6 +638,16 @@ impl Actor {
                 self.brief_due = Some(engine_ref);
             }
         }
+        let failed = |reason: &str| {
+            LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
+                token_usage: None,
+                run_id: run_id.clone(),
+                outcome: RunOutcome::Failed,
+                reason: Some(reason.into()),
+                model_unavailable: None,
+            })
+        };
         match result {
             TurnStartResult::Accepted { turn_id } => {
                 if let (Some(next_caps), Some(sess)) = (pending_caps_update, self.session.as_mut())
@@ -733,27 +730,22 @@ impl Actor {
             TurnStartResult::Declined { .. } | TurnStartResult::RefusedUnowned { .. }
                 if let Some(stop) = start_stop =>
             {
-                let run_id_for_report = run_id.clone();
                 let reason = stop.unstarted_reason();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
                     stopped_by: stop.stopped_by(),
                     token_usage: None,
-                    run_id,
+                    run_id: run_id.clone(),
                     outcome: RunOutcome::Interrupted,
                     reason: Some(reason.clone()),
                     model_unavailable: None,
                 }));
-                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                self.end_unstarted_run(&run_id, |_| events).await;
                 self.set_held(true);
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(
-                    Some(run_id_for_report),
-                    ChildResultStatus::Interrupted,
-                    Some(&reason),
-                )
-                .await;
+                self.after_run(Some(run_id), ChildResultStatus::Interrupted, Some(&reason))
+                    .await;
                 self.apply_deferred_bot_switch().await;
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -762,25 +754,13 @@ impl Actor {
                 // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172). `end_unstarted_run`
                 // clears live running items so no live `Pending` handoff dangles, while `pending_handoff`
                 // remains intact so the next turn still receives the conversation context.
-                let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
-                events.push(LogEvent::RunFinished(RunFinished {
-                    stopped_by: None,
-                    token_usage: None,
-                    run_id,
-                    outcome: RunOutcome::Failed,
-                    reason: Some(reason.clone()),
-                    model_unavailable: None,
-                }));
-                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                events.push(failed(&reason));
+                self.end_unstarted_run(&run_id, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(
-                    Some(run_id_for_report),
-                    ChildResultStatus::Failed,
-                    Some(&reason),
-                )
-                .await;
+                self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
+                    .await;
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
@@ -794,17 +774,9 @@ impl Actor {
                 // front of the queue (declined in their send window) and run on a fresh session
                 // started without that memory, never on this one, with no resend request.
                 crate::bot::inputs_unbound(&self.host, &run_id, &input_ids);
-                let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
-                events.push(LogEvent::RunFinished(RunFinished {
-                    stopped_by: None,
-                    token_usage: None,
-                    run_id,
-                    outcome: RunOutcome::Failed,
-                    reason: Some(MEMORY_WITHDRAWN_RESTART.to_owned()),
-                    model_unavailable: None,
-                }));
-                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                events.push(failed(MEMORY_WITHDRAWN_RESTART));
+                self.end_unstarted_run(&run_id, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.stop_session(MEMORY_WITHDRAWN_RESTART).await;
@@ -813,16 +785,8 @@ impl Actor {
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
                 // The engine no longer holds the continuation: dropped, never sent as a fresh
                 // prompt, and the queue goes on (nothing to retry).
-                let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
-                events.push(LogEvent::RunFinished(RunFinished {
-                    stopped_by: None,
-                    token_usage: None,
-                    run_id,
-                    outcome: RunOutcome::Failed,
-                    reason: Some(reason.clone()),
-                    model_unavailable: None,
-                }));
+                events.push(failed(&reason));
                 events.extend(input_ids.iter().map(|id| {
                     LogEvent::InputChanged(InputChanged {
                         input_id: id.clone(),
@@ -833,15 +797,11 @@ impl Actor {
                         starts_run: None,
                     })
                 }));
-                self.end_unstarted_run(&run_id_for_report, |_| events).await;
+                self.end_unstarted_run(&run_id, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(
-                    Some(run_id_for_report),
-                    ChildResultStatus::Failed,
-                    Some(&reason),
-                )
-                .await;
+                self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
+                    .await;
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
@@ -857,9 +817,7 @@ impl Actor {
                 // as reaching the engine for the store), the start-failure request would hold
                 // nothing and the inputs would be lost: they are held as maybe delivered instead,
                 // behind the same resend:<runId> request.
-                let run_id_for_report = run_id.clone();
-                let reason_for_report = reason.clone();
-                self.end_unstarted_run(&run_id_for_report, |actor| {
+                self.end_unstarted_run(&run_id, |actor| {
                     let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
                     let reached = fold.active_run_id.as_ref() == Some(&run_id)
                         && fold.active_run_reached_engine;
@@ -868,25 +826,14 @@ impl Actor {
                     } else {
                         vec![start_failed_hold(&run_id, None)]
                     };
-                    events.push(LogEvent::RunFinished(RunFinished {
-                        stopped_by: None,
-                        token_usage: None,
-                        run_id,
-                        outcome: RunOutcome::Failed,
-                        reason: Some(reason),
-                        model_unavailable: None,
-                    }));
+                    events.push(failed(&reason));
                     events
                 })
                 .await;
                 drop(permit);
                 self.phase = Phase::Idle;
-                self.after_run(
-                    Some(run_id_for_report),
-                    ChildResultStatus::Failed,
-                    Some(&reason_for_report),
-                )
-                .await;
+                self.after_run(Some(run_id), ChildResultStatus::Failed, Some(&reason))
+                    .await;
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
