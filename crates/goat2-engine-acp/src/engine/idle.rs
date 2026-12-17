@@ -22,6 +22,39 @@ pub(super) fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
         }
 }
 
+/// A step end is not a turn end. Keep the prompt and its children alive, and tell the
+/// person how to send a queued message now without silently converting it into a steer.
+pub(super) fn surface_background_hold(state: &mut State, out: &mut Vec<EngineEvent>) {
+    let Some(turn) = state.turn.as_ref() else {
+        return;
+    };
+    if turn.steps.followup_notice_sent
+        || !turn.steps.usage_update_ends_steps
+        || turn.steps.is_step_open()
+        || turn.interrupted
+        || turn.prompt_settled.is_some()
+        || !turn.steered_inputs.is_empty()
+        || !state.pending.is_empty()
+        || state.url_completions.holds(&turn.turn_id)
+        || turn.projector.has_open_reasoning()
+        || turn.projector.has_unfinished_markdown()
+        || !deferred_work(state, turn)
+        || turn
+            .projector
+            .has_running_tools_except(&turn.schedule_tool_calls)
+    {
+        return;
+    }
+    if let Some(turn) = state.turn.as_mut() {
+        turn.steps.followup_notice_sent = true;
+        turn.projector.notice(
+            "Antigravity still has background work running. Queued follow-ups wait until this turn ends. To send a message now, choose Steer on the queued message if available.".into(),
+            false,
+            out,
+        );
+    }
+}
+
 pub(super) fn format_silence_window(delay: Duration) -> String {
     if delay.as_secs() >= 60 && delay.as_secs().is_multiple_of(60) {
         let mins = delay.as_secs() / 60;

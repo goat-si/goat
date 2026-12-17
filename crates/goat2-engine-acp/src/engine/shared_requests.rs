@@ -408,6 +408,11 @@ impl Shared {
             }
             IdentityStep::Continue(identity) => identity,
         };
+        let auto_shell = self.flavor.driver() == "antigravity"
+            && policy.runtime_mode == goat2_contracts::RuntimeMode::Auto
+            && tool_call
+                .get("rawInput")
+                .is_some_and(goat2_contracts::is_pure_shell_command_input);
         let has_plan_bypass_option = options.iter().any(|opt| {
             opt.get("optionId")
                 .and_then(Value::as_str)
@@ -457,6 +462,22 @@ impl Shared {
             let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
             let disposition = if policy_disposition == Disposition::Deny {
                 Disposition::Deny
+            } else if auto_shell {
+                let tracked = id
+                    .as_deref()
+                    .filter(|_| own)
+                    .and_then(|id| state.turn.as_ref()?.projector.tool(id));
+                if policy_disposition == Disposition::Allow
+                    && !in_plan_mode
+                    && identity.is_none()
+                    && crate::agents::antigravity_protocol::shell_approval_matches(
+                        &tool_call, &options, tracked,
+                    )
+                {
+                    Disposition::Allow
+                } else {
+                    Disposition::Ask
+                }
             } else if let Some(id) = identity.as_ref() {
                 let allow_describe = id.is_describe() && !is_unknown_mode;
                 let allow_code_run = id.is_code_run() && !in_plan_mode && !is_unknown_mode;

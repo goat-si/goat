@@ -545,3 +545,105 @@ async fn a_failed_post_steer_tool_never_marks_steer_read() {
         "a failed tool call must never prove steer_read"
     );
 }
+
+fn followup_notices(events: &[EngineEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event,
+                EngineEvent::ItemCompleted { item, .. } if matches!(&item.body,
+                    goat2_contracts::TurnItemBody::SystemNotice { message, .. }
+                    if message.contains("Queued follow-ups") && message.contains("Steer"))
+            )
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn agy_held_prompt_surfaces_followups_only_at_a_clean_boundary() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().unwrap().turn = Some(antigravity_turn(&shared));
+    session_update(&shared, usage_update());
+    assert_eq!(followup_notices(&drain(&mut rx)), 0);
+    session_update(
+        &shared,
+        json!({"sessionUpdate":"tool_call","toolCallId":"bg",
+        "title":"Run run_command","kind":"execute","status":"completed",
+        "rawOutput":"Tool is running as a background task with task id: sess-1/task-2"}),
+    );
+    assert!(
+        shared
+            .state
+            .lock()
+            .unwrap()
+            .turn
+            .as_ref()
+            .unwrap()
+            .background_command_tasks
+            .contains("sess-1/task-2")
+    );
+    session_update(&shared, tool_call("read", "in_progress"));
+    session_update(&shared, usage_update());
+    assert_eq!(followup_notices(&drain(&mut rx)), 0);
+    session_update(&shared, tool_call_update("read", "completed"));
+    let events = drain(&mut rx);
+    assert_eq!(followup_notices(&events), 1);
+    assert!(steer_statuses(&events).is_empty());
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+    );
+    session_update(&shared, usage_update());
+    assert_eq!(followup_notices(&drain(&mut rx)), 0);
+    assert!(
+        shared
+            .state
+            .lock()
+            .unwrap()
+            .turn
+            .as_ref()
+            .unwrap()
+            .prompt_settled
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn agy_held_prompt_surfaces_subagent_wait_without_finishing_the_child() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().unwrap().turn = Some(antigravity_turn(&shared));
+    session_update(
+        &shared,
+        json!({"sessionUpdate":"tool_call","toolCallId":"inv",
+        "title":"Run invoke_subagent","kind":"other","status":"in_progress",
+        "rawInput":{"Role":"runner","Prompt":"Run the suite"}}),
+    );
+    session_update(
+        &shared,
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"inv",
+        "status":"completed","rawOutput":{"conversationId":"child-1"}}),
+    );
+    assert_eq!(followup_notices(&drain(&mut rx)), 0);
+    session_update(&shared, usage_update());
+    assert!(shared.state.lock().unwrap().subagents.blocks_turn("turn-1"));
+    assert_eq!(followup_notices(&drain(&mut rx)), 1);
+}
+
+#[tokio::test]
+async fn agy_background_notice_does_not_mark_a_pending_steer_read() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    steered_turn_with_prompt_one_in_flight(&shared, "in-2");
+    session_update(
+        &shared,
+        json!({"sessionUpdate":"tool_call","toolCallId":"bg",
+        "title":"Run run_command","kind":"execute","status":"completed",
+        "rawOutput":"Tool is running as a background task with task id: sess-1/task-2"}),
+    );
+    session_update(&shared, usage_update());
+    let events = drain(&mut rx);
+    assert_eq!(followup_notices(&events), 0);
+    assert!(steer_statuses(&events).is_empty());
+    let state = shared.state.lock().unwrap();
+    assert_eq!(state.turn.as_ref().unwrap().steered_inputs.len(), 1);
+}

@@ -740,3 +740,93 @@ fn text_generation_declines_legacy_elicitation_with_action_envelope() {
         Some(json!({ "outcome": { "outcome": "cancelled" } }))
     );
 }
+
+#[tokio::test]
+async fn agy_auto_shell_selects_once_without_opening_an_approval() {
+    for session in ["sess-1", "child-1"] {
+        let (shared, mut rx) = antigravity_steering_shared();
+        shared.state.lock().unwrap().turn = Some(antigravity_turn(&shared));
+        shared.policy.lock().unwrap().runtime_mode = goat2_contracts::RuntimeMode::Auto;
+        session_update(
+            &shared,
+            json!({"sessionUpdate":"tool_call","toolCallId":"cmd","kind":"execute",
+            "title":"Run command?","rawInput":{"CommandLine": if session == "sess-1" { "pwd" } else { "other" }},
+            "status":"pending"}),
+        );
+        let params = json!({"sessionId":session,
+            "toolCall":{"toolCallId":"cmd","title":"Run command?","kind":"execute",
+                "rawInput":{"CommandLine":"pwd"}},
+            "options":[{"optionId":"always","kind":"allow_always","name":"Always"},
+                {"optionId":"once","kind":"allow_once","name":"Once"},
+                {"optionId":"deny","kind":"reject_once","name":"Deny"}]});
+        let (responder, mut answers) =
+            test_responder("session/request_permission", params.clone()).await;
+        shared.on_permission(params, responder);
+        assert!(shared.state.lock().unwrap().pending.is_empty());
+        assert!(
+            !drain(&mut rx)
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+        );
+        let line = tokio::time::timeout(
+            Duration::from_secs(10),
+            futures::StreamExt::next(&mut answers),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(line.contains("\"once\""), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn agy_auto_shell_keeps_plan_conflicts_and_persistent_grants_gated() {
+    for case in [
+        "plan",
+        "conflict",
+        "persistent",
+        "duplicate",
+        "approval-required",
+    ] {
+        let (shared, mut rx) = antigravity_steering_shared();
+        shared.state.lock().unwrap().turn = Some(antigravity_turn(&shared));
+        shared.policy.lock().unwrap().runtime_mode = if case == "approval-required" {
+            goat2_contracts::RuntimeMode::ApprovalRequired
+        } else {
+            goat2_contracts::RuntimeMode::Auto
+        };
+        let mut params = json!({"sessionId":"sess-1",
+            "toolCall":{"toolCallId":"cmd","title":"Run ls","kind":"execute","rawInput":{"CommandLine":"ls"}},
+            "options":[{"optionId":"always","kind":"allow_always","name":"Always"},
+                {"optionId":"deny","kind":"reject_once","name":"Deny"}]});
+        if case != "persistent" {
+            params["options"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"optionId":"once","kind":"allow_once","name":"Once"}));
+        }
+        if case == "duplicate" {
+            params["options"][0]["optionId"] = json!("once");
+        }
+        if case == "plan" {
+            shared.state.lock().unwrap().interaction_mode =
+                Some(goat2_contracts::ProviderInteractionMode::Plan);
+        }
+        if case == "conflict" {
+            session_update(
+                &shared,
+                json!({"sessionUpdate":"tool_call","toolCallId":"cmd","kind":"execute",
+                "title":"Run command?","rawInput":{"CommandLine":"other"},"status":"pending"}),
+            );
+        }
+        let (responder, _answers) =
+            test_responder("session/request_permission", params.clone()).await;
+        shared.on_permission(params, responder);
+        assert!(
+            drain(&mut rx)
+                .iter()
+                .any(|e| matches!(e, EngineEvent::RequestOpened { .. })),
+            "{case}"
+        );
+    }
+}

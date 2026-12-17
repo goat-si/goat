@@ -58,6 +58,8 @@ pub(super) struct SteerSteps {
     /// ([crate::flavor::AcpFlavor::reply_ends_with_usage_update]); without it a `usage_update`
     /// ends nothing.
     pub usage_update_ends_steps: bool,
+    /// The host owns queued follow-ups. Explain a background hold at most once per turn.
+    pub followup_notice_sent: bool,
     /// A steer of this turn was written to the agent.
     pub steer_sent: bool,
     /// Monotonic index of the current model step (incremented on every step-ending `usage_update`).

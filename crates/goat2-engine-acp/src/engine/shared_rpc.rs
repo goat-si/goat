@@ -918,6 +918,18 @@ impl Shared {
                     active.last_deferred_update = std::time::Instant::now();
                 }
             }
+            // A tool can finish after usage_update with no later model output.
+            if !replay
+                && root_update
+                && matches!(kind, "usage_update" | "tool_call" | "tool_call_update")
+                && flavor.driver() == "antigravity"
+                && self
+                    .init
+                    .get()
+                    .is_some_and(|init| flavor.steers_with_prompt(init))
+            {
+                surface_background_hold(state, &mut out);
+            }
         }
         if let Some(options) = updated_config_options {
             if self.probe || self.suppress_instance_notifications {
