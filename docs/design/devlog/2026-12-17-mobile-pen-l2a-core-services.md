@@ -222,7 +222,7 @@ Go oracle command (scratch, nothing in the checkout): a test file `zz_l2a_oracle
 
 ## Build record (B) and deviations from the plan
 
-- Files as planned: `src/svc/{mod,pairing,login,room,push}.rs` with unit tests in `src/svc/{pairing,login,room,push}/tests.rs`
+- Files as planned: `src/svc/{mod,pairing,login,room,push}.rs` plus `src/svc/room/subscription.rs` (ratchet split, below) with unit tests in `src/svc/{pairing,login,room,push}/tests.rs`
   (in-crate so the Go vector checks can reach `RoomCipher::seal_with_nonce`, which stays private), and
   `tests/svc_l2a_interop.rs`. The Go oracle vectors live in those unit tests (`room/tests.rs`, `push/tests.rs`,
   `login/tests.rs`) instead of a separate `tests/svc_l2a_vectors.rs`.
@@ -267,3 +267,10 @@ Failure-first mutations (each made the named test fail, then was reverted):
 | 8 KiB combined room key cap | never trip `CappedIo` | `a_room_key_answer_over_8_kib_in_all_is_refused` |
 | pong wait | re-arm the pong deadline on every tick | `a_peer_that_stops_answering_pings_fails_the_pong_deadline` |
 | 256 early frames | 257 | `more_than_256_early_frames_end_the_connection` |
+
+- `pnpm check:ratchets`: passed after `svc/room.rs` was split (the first run failed `rust-file-lines-over-1000` 135 / 134 with
+  `room.rs` at 1441 lines; the WebSocket upgrade and the subscription loop moved to `svc/room/subscription.rs`, public items
+  re-exported, so `room.rs` is 709 lines and `subscription.rs` 742). `node scripts/check-discipline.ts origin/goat2`: 0 findings.
+  `git diff --check`: clean.
+- Load proof (AGENTS.md short-deadline rule, the lane Mac Studio, never the owner's laptop): the `svc_l2a_interop` binary and the
+  lib's `svc::` tests, 50 runs each, `RUST_TEST_THREADS=4` with 8 busy cores: 0 failures; every busy loop reaped by the script's trap.
