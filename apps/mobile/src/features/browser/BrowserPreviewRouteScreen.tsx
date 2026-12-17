@@ -230,9 +230,12 @@ function Goat2LiveViewScreen({
   const stopInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   const hostComputerUseStateRef = useRef(hostComputerUseState);
-  hostComputerUseStateRef.current = hostComputerUseState;
   const lastHostComputerUseStateRef = useRef(hostComputerUseState);
-  if (hostComputerUseState !== null) lastHostComputerUseStateRef.current = hostComputerUseState;
+  // Read by the Stop handler at press and at its reply, never during render.
+  useEffect(() => {
+    hostComputerUseStateRef.current = hostComputerUseState;
+    if (hostComputerUseState !== null) lastHostComputerUseStateRef.current = hostComputerUseState;
+  }, [hostComputerUseState]);
 
   useEffect(() => {
     mountedRef.current = true;
